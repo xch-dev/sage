@@ -4,11 +4,14 @@ mod cancel_offer;
 mod combine_offers;
 mod make_offer;
 mod offer_assets;
+mod offer_royalties;
 mod take_offer;
 
 pub use combine_offers::*;
 pub use make_offer::*;
 pub use take_offer::*;
+
+pub(crate) use offer_royalties::*;
 
 #[cfg(test)]
 mod tests {
