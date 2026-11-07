@@ -33,6 +33,8 @@ mod nfts;
 mod offer;
 mod options;
 mod partial_offer;
+#[cfg(test)]
+mod selected_singleton_tests;
 mod signing;
 mod wallet_kind;
 mod xch;
