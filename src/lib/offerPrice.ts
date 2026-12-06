@@ -1,0 +1,213 @@
+import { OfferAsset, OfferSummary } from '@/bindings';
+import { formatNumber } from '@/i18n';
+import { fromMojos } from '@/lib/utils';
+import { Assets, OfferState } from '@/state';
+import BigNumber from 'bignumber.js';
+
+/** One side of a token swap, in whole units. */
+export interface PriceSide {
+  assetId: string | null;
+  amount: BigNumber;
+  unit: string;
+}
+
+/** A one token for one token swap, which is what a price can be given for. */
+export interface SwapPrice {
+  offered: PriceSide;
+  requested: PriceSide;
+}
+
+/** A price in quote units per one base unit, such as 1.2 XCH/USDC. */
+export interface Quote {
+  value: BigNumber;
+  base: string;
+  quote: string;
+}
+
+/**
+ * Whether a swap is quoted in the requested asset by default. XCH is the quote
+ * whenever it's on one side, as marketplaces show it; otherwise the requested
+ * asset is.
+ */
+export function defaultQuoteIsRequested(offeredAssetId: string | null) {
+  return offeredAssetId !== null;
+}
+
+export function quoteFor(swap: SwapPrice, quoteIsRequested: boolean): Quote {
+  const [base, quote] = quoteIsRequested
+    ? [swap.offered, swap.requested]
+    : [swap.requested, swap.offered];
+  return {
+    value: quote.amount.div(base.amount),
+    base: base.unit,
+    quote: quote.unit,
+  };
+}
+
+function summaryAmount({ amount, royalty, asset }: OfferAsset) {
+  return fromMojos(BigNumber(amount).plus(royalty), asset.precision);
+}
+
+function summaryUnit({ asset }: OfferAsset, unknown: string) {
+  return asset.ticker ?? asset.name ?? unknown;
+}
+
+/** The swap in an offer that trades exactly one token for one other. */
+export function summarySwap(
+  summary: Pick<OfferSummary, 'maker' | 'taker'>,
+  unknown = '?',
+): SwapPrice | null {
+  if (summary.maker.length !== 1 || summary.taker.length !== 1) return null;
+  const [maker] = summary.maker;
+  const [taker] = summary.taker;
+  if (maker.asset.kind !== 'token' || taker.asset.kind !== 'token') {
+    return null;
+  }
+
+  const offered = summaryAmount(maker);
+  const requested = summaryAmount(taker);
+  if (!offered.gt(0) || !requested.gt(0)) return null;
+
+  return {
+    offered: {
+      assetId: maker.asset.asset_id,
+      amount: offered,
+      unit: summaryUnit(maker, unknown),
+    },
+    requested: {
+      assetId: taker.asset.asset_id,
+      amount: requested,
+      unit: summaryUnit(taker, unknown),
+    },
+  };
+}
+
+/** The single token on each side of an offer being made, or null if it isn't a swap. */
+export function stateSwapTokens(
+  state: Pick<OfferState, 'offered' | 'requested'>,
+) {
+  const onlyToken = (assets: Assets) =>
+    assets.tokens.length === 1 &&
+    assets.nfts.length === 0 &&
+    assets.options.length === 0
+      ? assets.tokens[0]
+      : null;
+
+  const offered = onlyToken(state.offered);
+  const requested = onlyToken(state.requested);
+  if (!offered || !requested) return null;
+  return { offered, requested };
+}
+
+/** Decimal places for the amount input of a token, matching the offer form. */
+export function tokenInputPrecision(assetId: string | null) {
+  return assetId === null ? 12 : 3;
+}
+
+function positive(value: string | number | null | undefined) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = BigNumber(value);
+  return number.isFinite() && number.gt(0) ? number : null;
+}
+
+/**
+ * The amount to request for an offered amount at a price, rounded up to what
+ * the requested token can hold so the offer is never under the price.
+ */
+export function requestedAmountAtPrice(
+  offeredAmount: string | number,
+  price: string,
+  quoteIsRequested: boolean,
+  requestedPrecision: number,
+): string {
+  const offered = positive(offeredAmount);
+  const value = positive(price);
+  if (!offered || !value) return '';
+
+  const requested = quoteIsRequested
+    ? offered.times(value)
+    : offered.div(value);
+  return requested
+    .decimalPlaces(requestedPrecision, BigNumber.ROUND_UP)
+    .toFixed();
+}
+
+/** The price given by an offered and requested amount, or an empty string. */
+export function priceFromAmounts(
+  offeredAmount: string | number,
+  requestedAmount: string | number,
+  quoteIsRequested: boolean,
+): string {
+  const offered = positive(offeredAmount);
+  const requested = positive(requestedAmount);
+  if (!offered || !requested) return '';
+
+  const value = quoteIsRequested
+    ? requested.div(offered)
+    : offered.div(requested);
+  return value.decimalPlaces(12, BigNumber.ROUND_HALF_UP).toFixed();
+}
+
+/** One over a price, or an empty string if it isn't above zero. */
+export function invertedPrice(price: string | null | undefined): string {
+  const value = positive(price);
+  if (!value) return '';
+  return BigNumber(1)
+    .div(value)
+    .decimalPlaces(12, BigNumber.ROUND_HALF_UP)
+    .toFixed();
+}
+
+/**
+ * Sets the requested amount of a swap from its price, when the offer is being
+ * made by price. Anything else is returned as it is, as are amounts that
+ * already give the price, so turning the price round doesn't change them.
+ */
+export function applyOfferPrice(state: OfferState): OfferState {
+  const { price } = state;
+  if (!price) return state;
+  // Removing the requested token ends pricing, rather than keeping it for the next one.
+  if (state.requested.tokens.length === 0) return { ...state, price: null };
+
+  const swap = stateSwapTokens(state);
+  if (!swap) return state;
+
+  const current = priceFromAmounts(
+    swap.offered.amount.toString(),
+    swap.requested.amount.toString(),
+    price.quoteIsRequested,
+  );
+  if (current !== '' && BigNumber(current).eq(price.value || NaN)) return state;
+
+  const amount = requestedAmountAtPrice(
+    swap.offered.amount.toString(),
+    price.value,
+    price.quoteIsRequested,
+    tokenInputPrecision(swap.requested.asset_id),
+  );
+  if (amount === swap.requested.amount.toString()) return state;
+
+  return {
+    ...state,
+    requested: {
+      ...state.requested,
+      tokens: [{ ...swap.requested, amount }],
+    },
+  };
+}
+
+/** Enough decimal places to show six significant digits of a price. */
+export function priceFractionDigits(value: BigNumber) {
+  if (!value.isFinite() || value.isZero()) return 2;
+  const magnitude = Math.floor(Math.log10(value.abs().toNumber()));
+  return Math.min(12, Math.max(2, 5 - magnitude));
+}
+
+export function formatQuote({ value, base, quote }: Quote) {
+  const shown = formatNumber({
+    value,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: priceFractionDigits(value),
+  });
+  return `${shown} ${quote}/${base}`;
+}

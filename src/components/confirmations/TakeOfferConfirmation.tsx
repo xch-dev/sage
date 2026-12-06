@@ -1,6 +1,8 @@
 import { commands, OfferRecord, OfferSummary } from '@/bindings';
 import { Assets, CatPresence } from '@/components/Assets';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
+import { OfferPrice } from '@/components/OfferPrice';
+import { summarySwap } from '@/lib/offerPrice';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
 import { Trans } from '@lingui/react/macro';
 import { ArrowUpIcon, ArrowDownIcon, HandshakeIcon } from 'lucide-react';
@@ -44,6 +46,17 @@ export function TakeOfferConfirmation({ offer }: TakeOfferConfirmationProps) {
       </ConfirmationAlert>
 
       <MutableNftWarning labels={mutableNftLabels} />
+
+      {summarySwap(summary) && (
+        <ConfirmationCard>
+          <div className='flex items-center justify-between gap-2'>
+            <span className='font-medium'>
+              <Trans>Price</Trans>
+            </span>
+            <OfferPrice summary={summary} flippable />
+          </div>
+        </ConfirmationCard>
+      )}
 
       <div className='grid grid-cols-1 gap-2'>
         <ConfirmationCard>

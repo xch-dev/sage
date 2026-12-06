@@ -35,6 +35,14 @@ export interface OfferState {
   /** Split coins before making the offer, paying `preSplitFee`. */
   preSplit: boolean;
   preSplitFee: string;
+  /** Set while a token swap is made by price; the requested amount follows it. */
+  price?: OfferPriceInput | null;
+}
+
+export interface OfferPriceInput {
+  value: string;
+  /** The price is in requested units per offered unit, rather than the reverse. */
+  quoteIsRequested: boolean;
 }
 
 export interface Assets {

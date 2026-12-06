@@ -6,6 +6,7 @@ import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 import { AssetIcon } from './AssetIcon';
 import { MutableNftBadge } from './MutableNftBadge';
+import { OfferPrice } from './OfferPrice';
 import { SelectionState } from './SelectableCard';
 import { Checkbox } from './ui/checkbox';
 
@@ -54,6 +55,9 @@ export function OfferSummaryCard({
                 <span>Block: {record.summary.expiration_height}</span>
               </div>
             )}
+            <div className='text-muted-foreground text-sm min-w-0'>
+              <OfferPrice summary={record.summary} />
+            </div>
           </div>
 
           <AssetPreview label='Offered' assets={record.summary.maker} />

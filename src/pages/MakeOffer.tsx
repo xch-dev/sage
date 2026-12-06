@@ -17,8 +17,12 @@ import { FeeAmountInput } from '@/components/ui/masked-input';
 import { useDefaultOfferExpiry } from '@/hooks/useDefaultOfferExpiry';
 import { useErrors } from '@/hooks/useErrors';
 import { useNowSeconds } from '@/hooks/useNowSeconds';
+import { useOfferPriceControl } from '@/hooks/useOfferPriceControl';
 import useOfferStateWithDefault from '@/hooks/useOfferStateWithDefault';
 import { expirationError, futureExpirationTimestamp } from '@/lib/expiration';
+import { applyOfferPrice, stateSwapTokens } from '@/lib/offerPrice';
+import { OfferState } from '@/state';
+import BigNumber from 'bignumber.js';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { HandCoins, Handshake } from 'lucide-react';
@@ -26,7 +30,12 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 export function MakeOffer() {
-  const [state, setState] = useOfferStateWithDefault();
+  const [state, setStoredState] = useOfferStateWithDefault();
+  // A swap made by price keeps its requested amount in step with the price.
+  const setState = (newState: Partial<OfferState> | null) =>
+    setStoredState(newState && applyOfferPrice({ ...state, ...newState }));
+  const isPriced = !!state.price && stateSwapTokens(state) !== null;
+  const priceControl = useOfferPriceControl(state, setState);
   const { expiry } = useDefaultOfferExpiry();
   const navigate = useNavigate();
   const { addError } = useErrors();
@@ -53,6 +62,14 @@ export function MakeOffer() {
         addError({ kind: 'invalid', reason: (error as Error).message });
         return;
       }
+    }
+
+    if (isPriced && !BigNumber(state.price?.value || NaN).gt(0)) {
+      addError({
+        kind: 'invalid',
+        reason: t`Enter a price above zero.`,
+      });
+      return;
     }
 
     for (const cat of [...state.offered.tokens, ...state.requested.tokens]) {
@@ -166,6 +183,7 @@ export function MakeOffer() {
                   prefix='requested'
                   assets={state.requested}
                   setAssets={(assets) => setState({ requested: assets })}
+                  priceControl={priceControl}
                   emptyMessage={
                     <Trans>
                       Add the assets you are requesting, or leave this empty to

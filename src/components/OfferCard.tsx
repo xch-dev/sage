@@ -3,7 +3,9 @@ import { Assets } from '@/components/Assets';
 import { MarketplaceCard } from '@/components/MarketplaceCard';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
+import { OfferPrice } from '@/components/OfferPrice';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
+import { summarySwap } from '@/lib/offerPrice';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
@@ -180,6 +182,14 @@ export function OfferCard({
                   }
                 />
               </div>
+            )}
+
+            {summarySwap(offerSummary) && (
+              <LabeledItem label={t`Price`} content={null}>
+                <div className='text-sm'>
+                  <OfferPrice summary={offerSummary} flippable />
+                </div>
+              </LabeledItem>
             )}
 
             <LabeledItem label={t`Maker Fee`} content={null}>
