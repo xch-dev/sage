@@ -133,6 +133,7 @@ commands.allow = [
     "remove_peer",
     "filter_unlocked_coins",
     "get_asset_coins",
+    "get_asset_balance",
     "sign_message_with_public_key",
     "sign_message_by_address",
     "send_transaction_immediately",

@@ -50,6 +50,17 @@ pub enum AssetFilter {
     Dids,
 }
 
+/// What the wallet holds of an asset, or of every asset of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetBalance {
+    /// The total of the coins the wallet owns, including those locked in offers and those a
+    /// pending transaction is creating.
+    pub owned: u128,
+    /// The total of the coins that can be selected for a new transaction or offer.
+    pub selectable: u128,
+    pub selectable_coin_count: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CoinRow {
     pub coin: Coin,
@@ -98,6 +109,10 @@ impl Database {
             filter_mode,
         )
         .await
+    }
+
+    pub async fn asset_balance(&self, asset_filter: AssetFilter) -> Result<AssetBalance> {
+        asset_balance(&self.pool, asset_filter).await
     }
 
     pub async fn are_coins_spendable(&self, coin_ids: &[Bytes32]) -> Result<bool> {
@@ -629,6 +644,43 @@ async fn selectable_token_balance(
         Ok(amount as u128)
     })
     .sum()
+}
+
+async fn asset_balance(conn: &SqlitePool, asset_filter: AssetFilter) -> Result<AssetBalance> {
+    // One transaction, so that both totals describe the same set of coins.
+    let mut tx = conn.begin().await?;
+
+    let (owned, _) = coin_amounts(&mut *tx, "owned_coins", asset_filter).await?;
+    let (selectable, selectable_coin_count) =
+        coin_amounts(&mut *tx, "selectable_coins", asset_filter).await?;
+
+    Ok(AssetBalance {
+        owned,
+        selectable,
+        selectable_coin_count,
+    })
+}
+
+/// The total amount and the number of the coins in a coin view that match the filter. Amounts
+/// are stored as blobs, so they are added up here rather than in SQL.
+async fn coin_amounts(
+    conn: impl SqliteExecutor<'_>,
+    table: &str,
+    asset_filter: AssetFilter,
+) -> Result<(u128, u32)> {
+    let mut query = QueryBuilder::new(format!("SELECT amount FROM {table}"));
+    push_asset_filter(&mut query, asset_filter);
+
+    let rows = query.build().fetch_all(conn).await?;
+    let count = rows.len().try_into()?;
+    let mut total = 0u128;
+
+    for row in rows {
+        let amount: u64 = row.get::<Vec<u8>, _>("amount").convert()?;
+        total += u128::from(amount);
+    }
+
+    Ok((total, count))
 }
 
 async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Result<Vec<CoinRow>> {

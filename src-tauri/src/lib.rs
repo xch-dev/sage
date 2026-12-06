@@ -162,6 +162,7 @@ macro_rules! sage_commands {
             commands::remove_peer,
             commands::filter_unlocked_coins,
             commands::get_asset_coins,
+            commands::get_asset_balance,
             commands::sign_message_with_public_key,
             commands::sign_message_by_address,
             commands::send_transaction_immediately,
