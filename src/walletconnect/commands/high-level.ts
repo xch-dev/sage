@@ -1,5 +1,6 @@
-import { commands } from '@/bindings';
+import { commands, TokenRecord } from '@/bindings';
 import { withHandleConfirmation } from '@/lib/handles';
+import { isValidAssetId } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { Params, Return } from '../commands';
 import { HandlerContext } from '../handler';
@@ -69,6 +70,56 @@ export async function handleGetNfts(
         editionTotal: nft.edition_total,
       };
     }),
+  };
+}
+
+export async function handleGetWalletBalances(
+  params: Params<'chia_getWalletBalances'>,
+): Promise<Return<'chia_getWalletBalances'>> {
+  const requested = params.assetIds?.map((assetId) => {
+    if (assetId === null) return null;
+
+    const normalized = assetId.toLowerCase().replace(/^0x/, '');
+
+    if (!isValidAssetId(normalized)) {
+      throw new Error(`Invalid asset ID: ${assetId}`);
+    }
+
+    // Sage stores XCH under the all-zero asset ID.
+    return /^0+$/.test(normalized) ? null : normalized;
+  });
+
+  if (requested?.length === 0) return { balances: [] };
+
+  const [{ token: xch }, { cats }] = await Promise.all([
+    commands.getToken({ asset_id: null }),
+    commands.getCats({}),
+  ]);
+
+  const held = new Map<string | null, TokenRecord>();
+  if (xch) held.set(null, xch);
+  for (const cat of cats) held.set(cat.asset_id, cat);
+
+  const balance = (assetId: string | null) => {
+    const token = held.get(assetId);
+
+    return {
+      assetId,
+      confirmed: (token?.balance ?? 0).toString(),
+      spendable: (token?.selectable_balance ?? 0).toString(),
+    };
+  };
+
+  if (requested) {
+    return { balances: [...new Set(requested)].map(balance) };
+  }
+
+  // The wallet remembers CATs it has spent all of, which it no longer holds.
+  // XCH is always reported, even when the wallet is empty.
+  return {
+    balances: [null, ...cats.map((cat) => cat.asset_id)]
+      .map(balance)
+      .filter((entry) => entry.assetId === null || entry.confirmed !== '0'),
   };
 }
 

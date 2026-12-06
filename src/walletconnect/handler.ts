@@ -14,6 +14,7 @@ import {
   handleBulkMintNfts,
   handleGetAddress,
   handleGetNfts,
+  handleGetWalletBalances,
   handleSend,
   handleSignMessageByAddress,
   handleUpdateCat,
@@ -95,6 +96,8 @@ export const handleCommand = async (
       return await handleCancelOffer(parseCommand(command, params), context);
     case 'chia_getNfts':
       return await handleGetNfts(parseCommand(command, params));
+    case 'chia_getWalletBalances':
+      return await handleGetWalletBalances(parseCommand(command, params));
     case 'chia_send':
       return await handleSend(parseCommand(command, params), context);
     case 'chia_getAddress':
