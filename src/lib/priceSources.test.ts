@@ -44,9 +44,9 @@ describe('defaults', () => {
         url: 'https://forge.awizard.dev/token-index/v1/mainnet.json',
       },
     ]);
-    expect(activePriceSources(defaultPriceSources(), true).at(-1)?.url).toBe(
-      'https://forge.awizard.dev/token-index/v1/testnet11.json',
-    );
+    expect(
+      activePriceSources(defaultPriceSources(), true).slice(-1)[0]?.url,
+    ).toBe('https://forge.awizard.dev/token-index/v1/testnet11.json');
   });
 
   it('keep Dexie and CoinGecko ahead of The Forge', () => {
@@ -118,7 +118,7 @@ describe('normalizePriceSources', () => {
       'dexie',
       'coingecko',
     ]);
-    expect(sources.at(-1)?.id).toBe(customSourceId(URL_B));
+    expect(sources.slice(-1)[0]?.id).toBe(customSourceId(URL_B));
     expect(sources[1].enabled).toBe(false);
     expect(sources[2].enabled).toBe(true);
   });
@@ -127,7 +127,7 @@ describe('normalizePriceSources', () => {
 describe('editing the list', () => {
   it('adds https custom sources once, last', () => {
     const added = addCustomSource(defaultPriceSources(), ` ${URL_A} `);
-    expect(added?.at(-1)).toEqual({
+    expect(added?.slice(-1)[0]).toEqual({
       id: customSourceId(URL_A),
       enabled: true,
       url: URL_A,
@@ -156,7 +156,7 @@ describe('migrateLegacyTokenIndexUrl', () => {
       defaultPriceSources(),
       JSON.stringify(URL_A),
     );
-    expect(migrated.at(-1)?.url).toBe(URL_A);
+    expect(migrated.slice(-1)[0]?.url).toBe(URL_A);
   });
 
   it('ignores an empty, missing or invalid old URL', () => {

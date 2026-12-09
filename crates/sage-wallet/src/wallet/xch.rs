@@ -25,12 +25,7 @@ async fn unspent_clawback(
         return Err(WalletError::MissingCoin(coin_id));
     };
 
-    let Some(row) = db
-        .coins_by_ids(&[hex::encode(coin_id)])
-        .await?
-        .into_iter()
-        .next()
-    else {
+    let Some(row) = db.coins_by_ids(&[coin_id]).await?.into_iter().next() else {
         return Err(WalletError::MissingCoin(coin_id));
     };
 
@@ -134,6 +129,9 @@ impl Wallet {
         let coin_ids = dedup_coin_ids(coin_ids);
         let mut ctx = SpendContext::new();
 
+        // Anyone can push a clawback through to its receiver, and the spend can't carry any
+        // conditions, so it can't expire unless a fee spend is added below. Confirming late
+        // only sends the coin where it was always going.
         for &coin_id in &coin_ids {
             let (kind, row, clawback) = unspent_clawback(&self.db, coin_id, 2).await?;
 
@@ -184,6 +182,13 @@ impl Wallet {
         let mut ctx = SpendContext::new();
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
+        // Without a fee, the claim is the whole transaction, so it carries the expiration.
+        let mut conditions = Conditions::new();
+
+        if let Some(expires_at) = self.transaction_expires_at()? {
+            conditions = conditions.assert_before_seconds_absolute(expires_at);
+        }
+
         for &coin_id in &coin_ids {
             let (kind, row, clawback) = unspent_clawback(&self.db, coin_id, 1).await?;
 
@@ -213,7 +218,7 @@ impl Wallet {
                 &mut ctx,
                 row.coin,
                 &StandardLayer::new(receiver_key),
-                Conditions::new(),
+                conditions.clone(),
             )?;
         }
 
@@ -256,7 +261,7 @@ impl Wallet {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use chia_wallet_sdk::{
         chia::{
@@ -270,7 +275,7 @@ mod tests {
     use test_log::test;
     use tokio::time::sleep;
 
-    use crate::{TestWallet, WalletError};
+    use crate::{CoinSelectionAsset, SyncEvent, TestWallet, WalletError, assert_before_seconds};
 
     // Test-only: Sage never creates V1. Emits REMARK metadata + receiver discovery hint.
     // Returns (coin_id, info, inclusion_block_timestamp).
@@ -352,37 +357,29 @@ mod tests {
         timestamp: u64,
     ) -> anyhow::Result<()> {
         for _ in 0..50 {
-            let rows = wallet
-                .wallet
-                .db
-                .coins_by_ids(&[hex::encode(coin_id)])
-                .await?;
+            let rows = wallet.wallet.db.coins_by_ids(&[coin_id]).await?;
             if let Some(row) = rows.first()
                 && let Some(height) = row.created_height
             {
-                let header_hash = wallet
-                    .wallet
-                    .db
-                    .latest_peak()
-                    .await?
-                    .map(|(peak_height, hash)| {
-                        if peak_height == height {
-                            hash
-                        } else {
-                            Bytes32::default()
-                        }
-                    })
-                    .unwrap_or_default();
+                let header_hash =
+                    wallet
+                        .wallet
+                        .db
+                        .latest_peak()
+                        .await?
+                        .map_or_default(|(peak_height, hash)| {
+                            if peak_height == height {
+                                hash
+                            } else {
+                                Bytes32::default()
+                            }
+                        });
                 wallet
                     .wallet
                     .db
                     .insert_block(height, header_hash, Some(timestamp.try_into()?), false)
                     .await?;
-                let rows = wallet
-                    .wallet
-                    .db
-                    .coins_by_ids(&[hex::encode(coin_id)])
-                    .await?;
+                let rows = wallet.wallet.db.coins_by_ids(&[coin_id]).await?;
                 if rows.first().and_then(|r| r.created_timestamp) == Some(timestamp) {
                     return Ok(());
                 }
@@ -411,6 +408,90 @@ mod tests {
 
         assert_eq!(test.wallet.db.xch_balance().await?, 1000);
         assert_eq!(test.wallet.db.selectable_xch_coins().await?.len(), 1);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_send_xch_short_of_the_fee() -> anyhow::Result<()> {
+        let test = TestWallet::new(1000).await?;
+
+        let error = test
+            .wallet
+            .send_xch(vec![(test.puzzle_hash, 1000)], 1, vec![], None)
+            .await
+            .expect_err("the fee doesn't fit");
+
+        assert!(matches!(
+            error,
+            WalletError::InsufficientCoins {
+                asset: CoinSelectionAsset::Xch,
+                needed: 1001,
+                available: 1000,
+                ..
+            }
+        ));
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_send_xch_transaction_expiration() -> anyhow::Result<()> {
+        let mut test = TestWallet::new(1000).await?;
+
+        // Without an expiration, nothing is asserted.
+        let coin_spends = test
+            .wallet
+            .send_xch(vec![(test.puzzle_hash, 1000)], 0, vec![], None)
+            .await?;
+        assert!(assert_before_seconds(&coin_spends)?.is_empty());
+
+        test.wallet.set_transaction_expiration(3600);
+
+        let before = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let coin_spends = test
+            .wallet
+            .send_xch(vec![(test.puzzle_hash, 1000)], 0, vec![], None)
+            .await?;
+        let after = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
+        let timestamps = assert_before_seconds(&coin_spends)?;
+        assert_eq!(timestamps.len(), 1);
+        assert!((before + 3600..=after + 3600).contains(&timestamps[0]));
+
+        // It can still be confirmed before it expires.
+        test.transact(coin_spends).await?;
+        test.wait_for_coins().await;
+
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_expired_transaction_is_dropped() -> anyhow::Result<()> {
+        let mut test = TestWallet::new(1000).await?;
+        test.wallet.set_transaction_expiration(3600);
+
+        let coin_spends = test
+            .wallet
+            .send_xch(vec![(Bytes32::new([1; 32]), 1000)], 0, vec![], None)
+            .await?;
+        let expires_at = assert_before_seconds(&coin_spends)?[0];
+
+        // The chain reaches the expiration before the transaction is submitted.
+        {
+            let mut sim = test.sim.lock().await;
+            sim.set_next_timestamp(expires_at)?;
+            sim.create_block();
+        }
+
+        test.transact(coin_spends).await?;
+        test.consume_until(|event| matches!(event, SyncEvent::TransactionFailed { .. }))
+            .await;
+
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
+        assert!(test.wallet.db.mempool_items().await?.is_empty());
 
         Ok(())
     }
@@ -655,13 +736,80 @@ mod tests {
         sleep(Duration::from_secs(timelock + 1)).await;
         bob.new_block_with_current_time().await?;
 
+        // Without a fee, the claim is the whole transaction, so it carries the expiration.
+        bob.wallet.set_transaction_expiration(3600);
         let coin_spends = bob.wallet.claim_clawback(vec![clawback_id], 0).await?;
-        assert!(!coin_spends.is_empty());
+        assert_eq!(assert_before_seconds(&coin_spends)?.len(), 1);
         bob.transact(coin_spends).await?;
         bob.wait_for_coins().await;
 
         assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1000);
         assert_eq!(alice.wallet.db.selectable_xch_balance().await?, 0);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_clawback_v1_expired_receiver_coin_is_not_selected() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+
+        alice.new_block_with_current_time().await?;
+
+        // The smallest coin and an exact match for the send, so selection would prefer it.
+        let timelock = 1;
+        let (clawback_id, _, inclusion_ts) =
+            create_v1_clawback(&alice, bob.puzzle_hash, 1, timelock).await?;
+
+        alice.wait_for_coins().await;
+        bob.wait_for_puzzles().await;
+        seed_created_timestamp(&bob, clawback_id, inclusion_ts).await?;
+
+        sleep(Duration::from_secs(timelock + 1)).await;
+        bob.new_block_with_current_time().await?;
+
+        // It stays visible as a clawback, but isn't part of the balance until it's claimed.
+        wait_for_clawback_coin(&bob, clawback_id, CoinFilterMode::Clawback).await?;
+        assert_eq!(bob.wallet.db.xch_balance().await?, 1000);
+        assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1000);
+        assert!(
+            !bob.wallet
+                .db
+                .selectable_xch_coins()
+                .await?
+                .iter()
+                .any(|coin| coin.coin_id() == clawback_id)
+        );
+
+        // Explicitly spending it through the normal path points at claim_clawback.
+        let err = bob
+            .wallet
+            .combine(vec![clawback_id], 0)
+            .await
+            .expect_err("V1 receiver coins must be claimed");
+        assert!(
+            matches!(err, WalletError::ClawbackClaimRequired),
+            "unexpected error: {err:?}"
+        );
+
+        let coin_spends = bob
+            .wallet
+            .send_xch(vec![(alice.puzzle_hash, 1)], 0, vec![], None)
+            .await?;
+        assert!(
+            !coin_spends
+                .iter()
+                .any(|spend| spend.coin.coin_id() == clawback_id)
+        );
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+        assert_eq!(bob.wallet.db.xch_balance().await?, 999);
+
+        let coin_spends = bob.wallet.claim_clawback(vec![clawback_id], 0).await?;
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+        assert_eq!(bob.wallet.db.xch_balance().await?, 1000);
+        assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1000);
 
         Ok(())
     }
