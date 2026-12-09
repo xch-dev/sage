@@ -43,7 +43,7 @@ export default function Token() {
 
   const { addError } = useErrors();
   const refreshTokenInfo = useRefreshTokenInfo();
-  const { getBalanceInUsd, getSuggestedLabel } = usePrices();
+  const { getBalanceInFiat, getSuggestedLabel } = usePrices();
 
   const [asset, setAsset] = useState<TokenRecord | null>(null);
   const [response, setResponse] = useState<EnhancedTransactionResponse | null>(
@@ -88,13 +88,13 @@ export default function Token() {
     };
   }, [assetId, updateToken]);
 
-  const balanceInUsd = useMemo(() => {
+  const balanceInFiat = useMemo(() => {
     if (!asset) return '0';
-    return getBalanceInUsd(
+    return getBalanceInFiat(
       asset.asset_id,
       toDecimal(asset.balance, asset.precision),
     );
-  }, [asset, getBalanceInUsd]);
+  }, [asset, getBalanceInFiat]);
 
   // The header may show a token index's suggested label for an unnamed CAT;
   // the record itself (and every edit) stays the wallet's own.
@@ -235,11 +235,11 @@ export default function Token() {
       {asset && (
         <>
           <Container>
-            <div className='flex flex-col gap-4 max-w-screen-lg'>
+            <div className='flex flex-col gap-4 max-w-(--breakpoint-lg)'>
               <TokenCard
                 asset={asset}
                 display={shownAsset ?? undefined}
-                balanceInUsd={balanceInUsd}
+                balanceInFiat={balanceInFiat}
                 onRedownload={redownload}
                 onVisibilityChange={() => {
                   setVisibility(asset?.visible ?? true);

@@ -1,8 +1,8 @@
-import { DataTable } from '@/components/ui/data-table';
+import { DataTable, DataTableRow } from '@/components/ui/data-table';
 import { useAssetLabel } from '@/hooks/useAssetLabel';
 import { getAssetDisplayName } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
-import { Row, SortingState } from '@tanstack/react-table';
+import { SortingState } from '@tanstack/react-table';
 import BigNumber from 'bignumber.js';
 import { motion } from 'framer-motion';
 import { useState } from 'react';
@@ -161,7 +161,7 @@ export function TransactionListView({
   ];
 
   // Function to determine if a row is the first in a transaction group
-  const getRowStyles = (row: Row<FlattenedTransaction>) => {
+  const getRowStyles = (row: DataTableRow<FlattenedTransaction>) => {
     const currentKey = row.original.groupKey;
     const rowIndex = allFlattenedTransactions.indexOf(row.original);
 

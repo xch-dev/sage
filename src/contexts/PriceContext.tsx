@@ -1,4 +1,5 @@
 import { useNetwork } from '@/hooks/useNetwork';
+import { FiatCurrency, usePriceSettings } from '@/hooks/usePriceSettings';
 import { usePriceSources } from '@/hooks/usePriceSources';
 import {
   ActivePriceSource,
@@ -47,13 +48,16 @@ interface DexieResponse {
 }
 
 export interface PriceContextType {
-  getBalanceInUsd: (assetId: string | null, balance: string) => string;
-  getPriceInUsd: (assetId: string | null) => number;
+  getBalanceInFiat: (assetId: string | null, balance: string) => string;
+  getPriceInFiat: (assetId: string | null) => number;
   getCatAskPriceInXch: (assetId: string) => number | null;
   /** A display-only label from a token index, for a CAT with no name. */
   getSuggestedLabel: (assetId: string | null) => TokenIndexEntry | null;
   /** Which source Refresh Info reads for a CAT, by the user's order. */
   getRefreshPlan: (assetId: string) => RefreshPlan;
+  /** The currency that fiat values are in, or null when price lookups are off and fiat values are
+   *  all zero. */
+  fiatCurrency: FiatCurrency | null;
   isLoading: boolean;
 }
 
@@ -62,7 +66,8 @@ export const PriceContext = createContext<PriceContextType | undefined>(
 );
 
 export function PriceProvider({ children }: { children: ReactNode }) {
-  const [xchUsdPrice, setXchUsdPrice] = useState<number>(0);
+  const { currency, pricesEnabled } = usePriceSettings();
+  const [xchFiatPrice, setXchFiatPrice] = useState<number>(0);
   const [catPrices, setCatPrices] = useState<Record<string, CatPriceData>>({});
   const [indexes, setIndexes] = useState<Record<string, TokenIndex>>({});
   const { network, isTestnet } = useNetwork();
@@ -70,9 +75,10 @@ export function PriceProvider({ children }: { children: ReactNode }) {
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const { sources } = usePriceSources();
 
+  // With price lookups off, no source is contacted at all.
   const active = useMemo(
-    () => activePriceSources(sources, isTestnet),
-    [sources, isTestnet],
+    () => (pricesEnabled ? activePriceSources(sources, isTestnet) : []),
+    [sources, isTestnet, pricesEnabled],
   );
 
   // What to fetch, independent of order: reordering sources needs no refetch.
@@ -86,15 +92,28 @@ export function PriceProvider({ children }: { children: ReactNode }) {
   }, [network, isTestnet]);
 
   useEffect(() => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+
+    // A price in another currency, or one from before lookups were turned off, is wrong now.
+    setXchFiatPrice(0);
+
+    if (!pricesEnabled) {
+      setCatPrices({});
+      setIndexes({});
+      return;
+    }
+
     // Don't fetch prices until network is loaded
     if (network === null) {
       return;
     }
 
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
+    const vsCurrency = currency.toLowerCase();
+    // A response that arrives after the currency or the sources change is for the old ones.
+    let cancelled = false;
 
     const targets: ActivePriceSource[] = JSON.parse(fetchKey);
     const useDexie = targets.some((source) => source.kind === 'dexie');
@@ -137,10 +156,10 @@ export function PriceProvider({ children }: { children: ReactNode }) {
           },
           {},
         );
-        setCatPrices(tickers);
+        if (!cancelled) setCatPrices(tickers);
       } catch (error) {
         console.error('Failed to fetch CAT prices:', error);
-        setCatPrices({});
+        if (!cancelled) setCatPrices({});
       }
     };
 
@@ -149,7 +168,7 @@ export function PriceProvider({ children }: { children: ReactNode }) {
 
       try {
         const response = await fetch(
-          'https://api.coingecko.com/api/v3/simple/price?ids=chia&vs_currencies=usd',
+          `https://api.coingecko.com/api/v3/simple/price?ids=chia&vs_currencies=${vsCurrency}`,
         );
 
         if (!response.ok) {
@@ -157,10 +176,12 @@ export function PriceProvider({ children }: { children: ReactNode }) {
         }
 
         const data = await response.json();
-        const newPrice = data.chia?.usd;
+        const newPrice = data.chia?.[vsCurrency];
+
+        if (cancelled) return;
 
         if (newPrice && newPrice >= 0) {
-          setXchUsdPrice(newPrice);
+          setXchFiatPrice(newPrice);
         } else {
           console.warn('Invalid XCH price received:', newPrice);
           // Don't update the price if it's invalid, keep the previous value
@@ -192,6 +213,8 @@ export function PriceProvider({ children }: { children: ReactNode }) {
           throw new Error(`Token index is for ${index.network || 'unknown'}`);
         }
 
+        if (cancelled) return;
+
         setIndexes((previous) => ({ ...previous, [source.id]: index }));
       } catch (error) {
         console.warn(`Failed to fetch token index ${source.url}:`, error);
@@ -215,12 +238,13 @@ export function PriceProvider({ children }: { children: ReactNode }) {
     intervalRef.current = setInterval(fetchPrices, 60000);
 
     return () => {
+      cancelled = true;
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
       }
     };
-  }, [network, isTestnet, fetchKey]);
+  }, [network, isTestnet, fetchKey, currency, pricesEnabled]);
 
   // What each enabled source knows, in the user's order of priority.
   const layers = useMemo<PriceLayer[]>(
@@ -237,19 +261,31 @@ export function PriceProvider({ children }: { children: ReactNode }) {
               ),
             };
           case 'coingecko':
-            return { xchUsd: xchUsdPrice };
+            return { xchUsd: xchFiatPrice };
           case 'index':
             return indexLayer(indexes[source.id], isTestnet);
         }
       }),
-    [active, catPrices, xchUsdPrice, indexes, isTestnet],
+    [active, catPrices, xchFiatPrice, indexes, isTestnet],
   );
 
-  const usdPerXch = useMemo(() => firstXchUsd(layers), [layers]);
+  // CoinGecko's rate is already in the chosen currency (its layer's `xchUsd` holds that rate).
+  // A token index only publishes XCH/USD, so its rate counts only when the currency is USD.
+  const fiatPerXch = useMemo(
+    () =>
+      firstXchUsd(
+        layers.map((layer, index) =>
+          active[index].kind === 'index' && currency !== 'USD'
+            ? { ...layer, xchUsd: null }
+            : layer,
+        ),
+      ),
+    [layers, active, currency],
+  );
 
-  const getPriceInUsd = useCallback(
+  const getPriceInFiat = useCallback(
     (assetId: string | null) => {
-      if (!assetId) return usdPerXch;
+      if (!assetId) return fiatPerXch;
 
       const xchPrice = firstCatPriceXch(layers, assetId);
 
@@ -257,12 +293,12 @@ export function PriceProvider({ children }: { children: ReactNode }) {
         return 0;
       }
 
-      return xchPrice * usdPerXch;
+      return xchPrice * fiatPerXch;
     },
-    [usdPerXch, layers],
+    [fiatPerXch, layers],
   );
 
-  const getBalanceInUsd = useCallback(
+  const getBalanceInFiat = useCallback(
     (assetId: string | null, balance: string) => {
       // Validate balance input
       const balanceNum = Number(balance);
@@ -270,7 +306,7 @@ export function PriceProvider({ children }: { children: ReactNode }) {
         return '0.00';
       }
 
-      if (!assetId) return (balanceNum * usdPerXch).toFixed(2);
+      if (!assetId) return (balanceNum * fiatPerXch).toFixed(2);
 
       const xchPrice = firstCatPriceXch(layers, assetId);
 
@@ -278,9 +314,9 @@ export function PriceProvider({ children }: { children: ReactNode }) {
         return '0.00';
       }
 
-      return (balanceNum * xchPrice * usdPerXch).toFixed(2);
+      return (balanceNum * xchPrice * fiatPerXch).toFixed(2);
     },
-    [usdPerXch, layers],
+    [fiatPerXch, layers],
   );
 
   const getCatAskPriceInXch = useCallback(
@@ -304,12 +340,13 @@ export function PriceProvider({ children }: { children: ReactNode }) {
   return (
     <PriceContext.Provider
       value={{
-        getBalanceInUsd,
-        getPriceInUsd,
+        getBalanceInFiat,
+        getPriceInFiat,
         getCatAskPriceInXch,
         getSuggestedLabel,
         getRefreshPlan,
-        isLoading: network === null || isPriceLoading,
+        fiatCurrency: pricesEnabled ? currency : null,
+        isLoading: pricesEnabled && (network === null || isPriceLoading),
       }}
     >
       {children}
