@@ -267,7 +267,7 @@ async fn asset_balance_finds_dids_and_nfts_by_id() -> Result<()> {
 }
 
 #[tokio::test]
-async fn asset_balance_refuses_watch_wallets() -> Result<()> {
+async fn asset_balance_shows_nothing_spendable_for_watch_wallets() -> Result<()> {
     let mut app = TestApp::new().await?;
 
     app.setup_bls(1_000).await?;
@@ -281,7 +281,8 @@ async fn asset_balance_refuses_watch_wallets() -> Result<()> {
     })
     .await?;
 
-    // The watch wallet sees the coin, but can't spend it, so a dapp isn't told it can.
+    // The watch wallet sees the coin and can select it in its own views, but can't sign for it,
+    // so a dapp is told it owns the coin and can't spend it.
     let mut synced = false;
 
     for _ in 0..300 {
@@ -305,7 +306,7 @@ async fn asset_balance_refuses_watch_wallets() -> Result<()> {
         bail!("the watch wallet never saw its coin");
     }
 
-    assert!(balance(&app, None, None).await.is_err());
+    assert_balance(&balance(&app, None, None).await?, 1_000, 0, 0);
 
     Ok(())
 }

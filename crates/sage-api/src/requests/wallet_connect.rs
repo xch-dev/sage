@@ -70,7 +70,7 @@ pub type GetAssetCoinsResponse = Vec<SpendableCoin>;
     feature = "openapi",
     crate::openapi_attr(
         tag = "WalletConnect",
-        description = "Get the wallet's balance of an asset, or of every asset of a type. Fails for watch wallets, which can't spend their coins."
+        description = "Get the wallet's balance of an asset, or of every asset of a type. A watch wallet has nothing spendable, since it can't sign for its coins."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,7 +99,8 @@ pub struct GetAssetBalanceResponse {
     /// transaction is creating, such as unconfirmed change
     pub confirmed: Amount,
     /// Total of the coins that can be selected for a new transaction or offer: confirmed coins
-    /// that aren't locked in an offer or being spent by a pending transaction
+    /// that aren't locked in an offer or being spent by a pending transaction. Always zero for a
+    /// watch wallet, which can't sign for its coins
     pub spendable: Amount,
     /// Number of the coins counted in `spendable`
     pub spendable_coin_count: u32,

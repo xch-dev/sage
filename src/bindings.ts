@@ -1527,7 +1527,8 @@ export type GetAssetBalanceResponse = {
 confirmed: Amount; 
 /**
  * Total of the coins that can be selected for a new transaction or offer: confirmed coins
- * that aren't locked in an offer or being spent by a pending transaction
+ * that aren't locked in an offer or being spent by a pending transaction. Always zero for a
+ * watch wallet, which can't sign for its coins
  */
 spendable: Amount; 
 /**

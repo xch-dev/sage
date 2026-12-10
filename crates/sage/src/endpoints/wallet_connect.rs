@@ -167,16 +167,19 @@ impl Sage {
     pub async fn get_asset_balance(&self, req: GetAssetBalance) -> Result<GetAssetBalanceResponse> {
         let wallet = self.wallet()?;
 
-        // A watch wallet can't spend its coins, so it has nothing a dapp could spend, and
-        // `get_asset_coins` refuses it for the same reason.
-        if self.is_watch_only() {
-            return Err(WalletError::WatchOnly.into());
-        }
-
         let balance = wallet
             .db
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
+
+        // A watch wallet can't sign for its coins, so none of them can be spent.
+        if self.is_watch_only() {
+            return Ok(GetAssetBalanceResponse {
+                confirmed: Amount::u128(balance.owned),
+                spendable: Amount::u64(0),
+                spendable_coin_count: 0,
+            });
+        }
 
         Ok(GetAssetBalanceResponse {
             confirmed: Amount::u128(balance.owned),
