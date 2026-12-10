@@ -273,6 +273,25 @@ export const walletConnectCommands = {
     }),
     confirm: false,
   },
+  chia_getWalletBalances: {
+    paramsType: z.object({
+      // The tokens to report, with null for XCH. A token the wallet doesn't
+      // hold is reported with zero balances. Leave it out (or send null) to
+      // get XCH and every visible CAT the wallet holds. Asset IDs come back in
+      // lower case without 0x.
+      assetIds: z.array(z.string().nullable()).max(100).nullish(),
+    }),
+    returnType: z.object({
+      balances: z.array(
+        z.object({
+          assetId: z.string().nullable(),
+          confirmed: z.string(),
+          spendable: z.string(),
+        }),
+      ),
+    }),
+    confirm: false,
+  },
   chia_send: {
     paramsType: z.object({
       assetId: z.string().optional(),

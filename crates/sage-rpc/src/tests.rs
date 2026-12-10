@@ -44,11 +44,11 @@ use sage_api::{
     CoinSortMode, CoinSpendJson, CreateDid, CreateTransaction, GetAreCoinsSpendable, GetCats,
     GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft, GetNftMetadataUpdater,
     GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions, GetSyncStatus,
-    GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification, Id as ApiId,
-    ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer, NewNftUri,
-    NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus, ResolveHandle, SendXch,
-    SignCoinSpends, TakeOffer, UpdateNftAction, ViewCoinSpends, ViewOffer,
-    wallet_connect::FilterUnlockedCoins,
+    GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
+    Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
+    NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
+    ResolveHandle, SendXch, SignCoinSpends, TakeOffer, UpdateCat, UpdateNftAction, ViewCoinSpends,
+    ViewOffer, wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -2216,6 +2216,55 @@ async fn test_nft_metadata_updater_of_unspent_singleton() -> Result<()> {
         .await?;
     assert_eq!(updater.metadata_updater_kind, None);
     assert_eq!(updater.name, None);
+
+    Ok(())
+}
+
+/// NFTs, DIDs and options share the assets table with tokens, but a token lookup or a CAT
+/// update mustn't treat them as tokens.
+#[tokio::test]
+async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let fingerprint = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint }).await?;
+    app.wait_for_coins().await;
+
+    app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let did_id = hex::encode(Address::decode(&did_id)?.puzzle_hash);
+
+    let token = app
+        .get_token(GetToken {
+            asset_id: Some(did_id.clone()),
+        })
+        .await?
+        .token;
+    assert!(token.is_none(), "a DID isn't a token: {token:?}");
+
+    let mut record = app
+        .get_token(GetToken { asset_id: None })
+        .await?
+        .token
+        .expect("XCH should be a token");
+    record.asset_id = Some(did_id);
+    record.name = Some("Renamed".to_string());
+    assert!(
+        app.update_cat(UpdateCat { record }).await.is_err(),
+        "a DID can't be updated as a CAT"
+    );
+    assert_eq!(
+        app.get_dids(GetDids {}).await?.dids[0].name.as_deref(),
+        Some("Alice")
+    );
 
     Ok(())
 }

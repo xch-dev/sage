@@ -60,7 +60,12 @@ impl Sage {
             .transpose()?
             .unwrap_or_default();
 
-        let Some(mut asset) = wallet.db.asset(asset_id).await? else {
+        let Some(mut asset) = wallet
+            .db
+            .asset(asset_id)
+            .await?
+            .filter(|asset| asset.kind == AssetKind::Token)
+        else {
             return Err(Error::MissingCat(asset_id));
         };
 

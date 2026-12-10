@@ -29,7 +29,13 @@ import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
 import { useErrors } from '@/hooks/useErrors';
 import { xchandlesEnabled } from '@/lib/features';
-import { decodeHexMessage, fromMojos, toMojos, isHex } from '@/lib/utils';
+import {
+  decodeHexMessage,
+  fromMojos,
+  toMojos,
+  isHex,
+  normalizeAssetId,
+} from '@/lib/utils';
 import { useWalletState } from '@/state';
 import {
   Params,
@@ -799,7 +805,7 @@ function SendDialog({ params, onFeeChange }: CommandDialogProps<'chia_send'>) {
 function UpdateCatDialog({ params }: CommandDialogProps<'chia_updateCat'>) {
   const [token, setToken] = useState<TokenRecord | null | undefined>(undefined);
   const { addError } = useErrors();
-  const assetId = (params.assetId ?? '').toLowerCase().replace(/^0x/, '');
+  const assetId = normalizeAssetId(params.assetId ?? '');
 
   useEffect(() => {
     commands

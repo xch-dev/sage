@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatFiatPrice } from './utils';
+import { formatFiatPrice, normalizeAssetId } from './utils';
 
 beforeEach(() => {
   vi.stubGlobal('navigator', { language: 'en-US' });
@@ -34,5 +34,13 @@ describe('formatFiatPrice', () => {
     expect(formatFiatPrice(1234.5, 'JPY')).toBe('¥1,235');
     expect(formatFiatPrice(0, 'JPY')).toBe('¥0');
     expect(formatFiatPrice(0.5, 'JPY')).toBe('¥0.50');
+  });
+});
+
+describe('normalizeAssetId', () => {
+  it('strips 0x and whitespace and lower-cases the ID', () => {
+    expect(normalizeAssetId(' 0xABcd\n')).toBe('abcd');
+    expect(normalizeAssetId('0XABCD')).toBe('abcd');
+    expect(normalizeAssetId('abcd')).toBe('abcd');
   });
 });
