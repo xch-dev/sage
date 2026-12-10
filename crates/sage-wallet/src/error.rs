@@ -211,7 +211,8 @@ impl WalletError {
     /// the same way. Local errors, such as a failed database write, aren't the peer's fault.
     ///
     /// A reorg rejection only gets here once the sync has run out of earlier peaks to fall
-    /// back to, at which point it's the peer's doing.
+    /// back to, or when it rejects a later page of a sync, which an honest peer only does if
+    /// its chain reorgs in between.
     pub fn is_peer_fault(&self) -> bool {
         match self {
             Self::Client(..)

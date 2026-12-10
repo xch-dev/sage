@@ -50,9 +50,11 @@ pub async fn sync_wallet(
 
     // The last peak is the peer's claim when a previous sync finished, so it may have been
     // reorged out since. Peers reject syncing from a block that isn't on their chain, so fall
-    // back to an earlier peak, a few times at most, and then to genesis. No honest peer rejects
-    // genesis, so a rejection there is the peer's fault and it's banned. The rejected peaks are
-    // only forgotten once the sync succeeds.
+    // back to an earlier peak, a few times at most, and then to genesis. Genesis can't be
+    // reorged out, so a rejection there is treated as the peer's fault and it's banned, as is a
+    // rejection of a later page. An honest peer only sends one of those if its chain reorgs
+    // while the pages are being fetched, which is rare. The rejected peaks are only forgotten
+    // once the sync succeeds.
     let mut start = if delta_sync {
         wallet.db.latest_peak().await?
     } else {
