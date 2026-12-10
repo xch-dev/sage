@@ -13,7 +13,7 @@ use crate::{
     SharedRuntime, emit_runtime_manager_runtimes_changed, emit_user_runtime_event_to_app_id,
     find_active_taskbar_runtime, find_runtime_by_runtime_id_optional,
     find_runtime_id_by_app_id_optional, find_webview_in_sage_window, get_runtime_by_app_id,
-    remove_before_stop_listeners_by_app_id, remove_pending_stop_ready,
+    remove_before_stop_listeners_by_app_id, remove_bridge_subscriptions, remove_pending_stop_ready,
     remove_runtime_by_runtime_id, remove_runtime_id_by_app_id, sync_modal_runtime_visibility,
     write_pending_stop_ready,
 };
@@ -116,9 +116,13 @@ pub(super) async fn close_runtime_internal_with_reason(
 
     let _ = wait_for_before_stop_ack(app, apps_state, &runtime).await;
 
-    if let Some(webview) = find_webview_in_sage_window(app, &runtime.app().webview_label()) {
+    let webview_label = runtime.app().webview_label();
+
+    if let Some(webview) = find_webview_in_sage_window(app, &webview_label) {
         let _ = webview.close();
     }
+
+    remove_bridge_subscriptions(&apps_state.bridge, &webview_label);
 
     remove_runtime_by_runtime_id(apps_state, &runtime_id).await;
     remove_runtime_id_by_app_id(apps_state, app_id).await;

@@ -1,6 +1,9 @@
 use tauri::{AppHandle, State, Webview};
 
-use crate::{AppState, RustBridgeInvokeResult, RustBridgeRequest, process, process_system};
+use crate::{
+    AppState, BridgeRegistryKind, RustBridgeInvokeResult, RustBridgeRequest, process,
+    process_system, subscribe,
+};
 
 #[tauri::command]
 #[specta::specta]
@@ -22,4 +25,28 @@ pub async fn apps_invoke_system_bridge(
     request: RustBridgeRequest,
 ) -> Result<RustBridgeInvokeResult, String> {
     process_system(app, webview, app_state, request).await
+}
+
+/// Registers the callback, made with `transformCallback`, that this app webview receives answers
+/// to pending requests and runtime events through.
+#[tauri::command]
+#[specta::specta]
+pub async fn apps_subscribe_bridge(
+    app: AppHandle,
+    webview: Webview,
+    callback: u32,
+) -> Result<(), String> {
+    subscribe(&app, &webview, BridgeRegistryKind::User, callback).await
+}
+
+/// Registers the callback that this system app webview receives answers to pending system bridge
+/// requests and system runtime events through.
+#[tauri::command]
+#[specta::specta]
+pub async fn apps_subscribe_system_bridge(
+    app: AppHandle,
+    webview: Webview,
+    callback: u32,
+) -> Result<(), String> {
+    subscribe(&app, &webview, BridgeRegistryKind::System, callback).await
 }

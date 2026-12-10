@@ -37,7 +37,7 @@ pub(crate) async fn emit_timeout_for_pending_approval(
         "Approval request timed out",
     );
 
-    emit_bridge_response_to_app(app_handle, &app, &response).await
+    emit_bridge_response_to_app(app_handle, &app, pending.registry_kind, &response)
 }
 
 pub(crate) async fn emit_runtime_manager_runtimes_changed(

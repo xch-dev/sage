@@ -198,6 +198,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             apps::apps_leave_workspace,
             apps::apps_invoke_bridge,
             apps::apps_invoke_system_bridge,
+            apps::apps_subscribe_bridge,
+            apps::apps_subscribe_system_bridge,
             apps::apps_set_environment_theme,
             apps::apps_get_sandbox_state,
             apps::apps_get_app_launch_gate,
@@ -594,6 +596,17 @@ mod tests {
             .collect()
     }
 
+    fn permission_identifiers(permissions: &str) -> Vec<String> {
+        let permissions: toml::Value = toml::from_str(permissions).unwrap();
+
+        permissions["permission"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|permission| permission["identifier"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     /// Webviews can only call commands that a permission allows, and a command they aren't
     /// allowed to call fails without an error Sage can show. So every registered command has to
     /// be allowed for the main webview, or for app webviews in `bridge.toml`, and the names the
@@ -631,6 +644,33 @@ mod tests {
                 commands.contains(&name.as_str()),
                 "`{name}` in main-host.toml isn't a command"
             );
+        }
+    }
+
+    /// App webviews may only use the bridge. In particular they mustn't listen for Tauri events,
+    /// because a listener registered for any target receives what Sage sends to every webview,
+    /// including other apps' bridge responses and the main webview's pending approvals.
+    #[test]
+    fn app_webviews_are_only_granted_the_bridge() {
+        let bridge = permission_identifiers(include_str!("../permissions/bridge.toml"));
+
+        for capability in [
+            include_str!("../capabilities/apps.json"),
+            include_str!("../capabilities/system-apps.json"),
+        ] {
+            let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+            let permissions = capability["permissions"].as_array().unwrap();
+
+            assert!(!permissions.is_empty());
+
+            for permission in permissions {
+                let permission = permission.as_str().unwrap();
+
+                assert!(
+                    bridge.iter().any(|allowed| allowed == permission),
+                    "app webviews are granted `{permission}`, which isn't in bridge.toml"
+                );
+            }
         }
     }
 

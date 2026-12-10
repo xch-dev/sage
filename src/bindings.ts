@@ -479,6 +479,20 @@ async appsInvokeBridge(request: RustBridgeRequest) : Promise<RustBridgeInvokeRes
 async appsInvokeSystemBridge(request: RustBridgeRequest) : Promise<RustBridgeInvokeResult> {
     return await TAURI_INVOKE("apps_invoke_system_bridge", { request });
 },
+/**
+ * Registers the callback, made with `transformCallback`, that this app webview receives answers
+ * to pending requests and runtime events through.
+ */
+async appsSubscribeBridge(callback: number) : Promise<null> {
+    return await TAURI_INVOKE("apps_subscribe_bridge", { callback });
+},
+/**
+ * Registers the callback that this system app webview receives answers to pending system bridge
+ * requests and system runtime events through.
+ */
+async appsSubscribeSystemBridge(callback: number) : Promise<null> {
+    return await TAURI_INVOKE("apps_subscribe_system_bridge", { callback });
+},
 async appsSetEnvironmentTheme(theme: EnvironmentThemeView) : Promise<null> {
     return await TAURI_INVOKE("apps_set_environment_theme", { theme });
 },

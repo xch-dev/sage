@@ -3,9 +3,9 @@ use specta::Type;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
-    AppsHostState, RustBridgeResponse, SharedSageApp, SystemBridgeCapability, UserBridgeCapability,
-    comms_debug, ensure_app_is_enabled_for_scope, get_sage_webview, get_webview_in_sage_window,
-    list_runtimes, resolve_running_app,
+    AppsHostState, BridgeRegistryKind, RustBridgeResponse, SharedSageApp, SystemBridgeCapability,
+    UserBridgeCapability, bridge_subscription, comms_debug, ensure_app_is_enabled_for_scope,
+    get_sage_webview, get_webview_in_sage_window, list_runtimes, resolve_running_app,
 };
 
 const SAGE_RUNTIME_EVENT_NAME: &str = "apps:runtime-event";
@@ -19,19 +19,13 @@ pub(crate) struct RuntimeEvent<T> {
     pub payload: T,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AppRuntimeEventRail {
-    User,
-    System,
-}
-
-impl AppRuntimeEventRail {
-    pub(crate) fn event_name(self) -> &'static str {
-        match self {
-            Self::User => "sage-bridge:event",
-            Self::System => "sage-system-bridge:event",
-        }
-    }
+/// What Sage sends to an app webview, through the callback its SDK subscribed with.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "payload", rename_all = "camelCase")]
+enum BridgeMessage<'a, T> {
+    /// The answer to a request that was pending, such as one waiting for the user's approval.
+    Response(&'a RustBridgeResponse),
+    Event(RuntimeEvent<T>),
 }
 
 pub(crate) trait UserRuntimeEvent: Serialize + Type + Clone {
@@ -194,14 +188,7 @@ pub(crate) async fn emit_user_runtime_event_to_app_id<T>(
 where
     T: UserRuntimeEvent,
 {
-    emit_runtime_event_to_app_id(
-        app_handle,
-        app_id,
-        AppRuntimeEventRail::User,
-        T::TYPE,
-        event,
-    )
-    .await
+    emit_runtime_event_to_app_id(app_handle, app_id, BridgeRegistryKind::User, T::TYPE, event).await
 }
 
 pub(crate) async fn emit_system_runtime_event_to_app_id<T>(
@@ -215,7 +202,7 @@ where
     emit_runtime_event_to_app_id(
         app_handle,
         app_id,
-        AppRuntimeEventRail::System,
+        BridgeRegistryKind::System,
         T::TYPE,
         event,
     )
@@ -242,14 +229,12 @@ where
         ));
     }
 
-    let webview_label = app.webview_label();
-    get_webview_in_sage_window(app_handle, &webview_label)?
-        .emit_to(
-            webview_label.as_str(),
-            AppRuntimeEventRail::System.event_name(),
-            runtime_event(T::TYPE, event),
-        )
-        .map_err(|err| format!("failed to emit runtime event: {err}"))
+    deliver_bridge_message(
+        app_handle,
+        &app.webview_label(),
+        BridgeRegistryKind::System,
+        &BridgeMessage::Event(runtime_event(T::TYPE, event)),
+    )
 }
 
 pub(crate) fn emit_user_runtime_event_to_sage_webview<T>(
@@ -276,21 +261,53 @@ where
         .map_err(|err| format!("failed to emit runtime event to Sage webview: {err}"))
 }
 
-pub(crate) async fn emit_bridge_response_to_app(
+pub(crate) fn emit_bridge_response_to_app(
     app_handle: &AppHandle,
     app: &SharedSageApp,
+    registry_kind: BridgeRegistryKind,
     response: &RustBridgeResponse,
 ) -> Result<(), String> {
-    let webview_label = app.webview_label();
-    get_webview_in_sage_window(app_handle, &webview_label)?
-        .emit_to(webview_label.as_str(), "sage-bridge:response", response)
-        .map_err(|err| format!("failed to emit bridge response: {err}"))
+    deliver_bridge_message::<()>(
+        app_handle,
+        &app.webview_label(),
+        registry_kind,
+        &BridgeMessage::Response(response),
+    )
+}
+
+/// Sends a message to one app webview by calling the callback its SDK subscribed with.
+///
+/// This doesn't use Tauri events, because `emit_to` still reaches listeners that any webview
+/// registers for every target, so an app could read what's sent to other apps. Tauri channels
+/// aren't used either, because they hand larger messages over through a queue any webview can
+/// read from.
+fn deliver_bridge_message<T>(
+    app_handle: &AppHandle,
+    webview_label: &str,
+    registry_kind: BridgeRegistryKind,
+    message: &BridgeMessage<'_, T>,
+) -> Result<(), String>
+where
+    T: Serialize,
+{
+    let apps_state = app_handle.state::<AppsHostState>();
+    let callback = bridge_subscription(&apps_state.bridge, webview_label, registry_kind)
+        .ok_or_else(|| format!("'{webview_label}' hasn't subscribed to the bridge"))?;
+
+    let message = serde_json::to_string(message)
+        .map_err(|err| format!("failed to serialize bridge message: {err}"))?;
+
+    get_webview_in_sage_window(app_handle, webview_label)?
+        .eval(format!(
+            "window.__TAURI_INTERNALS__.runCallback({callback}, {message});"
+        ))
+        .map_err(|err| format!("failed to send bridge message: {err}"))
 }
 
 async fn emit_runtime_event_to_app_id<T>(
     app_handle: &AppHandle,
     app_id: &str,
-    rail: AppRuntimeEventRail,
+    registry_kind: BridgeRegistryKind,
     event_type: &'static str,
     event: T,
 ) -> Result<(), String>
@@ -308,18 +325,17 @@ where
 
     let webview_label = app.webview_label();
     comms_debug!(
-        "runtime:event:emit_to_app app_id={} webview_label={} rail={:?} type={}",
+        "runtime:event:emit_to_app app_id={} webview_label={} registry={:?} type={}",
         app_id,
         webview_label,
-        rail,
+        registry_kind,
         event_type,
     );
 
-    get_webview_in_sage_window(app_handle, &webview_label)?
-        .emit_to(
-            webview_label.as_str(),
-            rail.event_name(),
-            runtime_event(event_type, event),
-        )
-        .map_err(|err| format!("failed to emit runtime event: {err}"))
+    deliver_bridge_message(
+        app_handle,
+        &webview_label,
+        registry_kind,
+        &BridgeMessage::Event(runtime_event(event_type, event)),
+    )
 }

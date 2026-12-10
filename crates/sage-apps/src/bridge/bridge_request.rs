@@ -3,14 +3,14 @@ use tauri::{AppHandle, Manager, State, Webview};
 use crate::{
     AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
-    BridgeTools, PendingBridgeApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
-    RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp,
-    SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin,
+    BridgeTools, MAX_PENDING_APPROVALS_PER_APP, PendingBridgeApproval, ResolveBridgeApprovalArgs,
+    RustBridgeApprovalRequest, RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse,
+    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin,
     emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
     ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
     get_user_capability_definition, list_pending_approvals, resolve_app,
-    start_bridge_approval_runtime, sync_bridge_approval_runtime, take_pending_approval,
-    unix_timestamp_ms, write_pending_approval,
+    start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
+    take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -78,6 +78,33 @@ pub(crate) async fn process_system(
     .await
 }
 
+/// Registers the callback that an app webview's SDK receives pending responses and runtime events
+/// through. Only the webview itself can subscribe, and only while it shows its app.
+pub(crate) async fn subscribe(
+    app_handle: &AppHandle,
+    webview: &Webview,
+    registry_kind: BridgeRegistryKind,
+    callback: u32,
+) -> Result<(), String> {
+    let webview_label = webview.label().to_string();
+
+    match registry_kind {
+        BridgeRegistryKind::User => assert_bridge_origin(app_handle, &webview_label).await?,
+        BridgeRegistryKind::System => {
+            assert_system_bridge_origin(app_handle, &webview_label).await?
+        }
+    };
+
+    subscribe_bridge(
+        &app_handle.state::<AppsHostState>().bridge,
+        webview_label,
+        registry_kind,
+        callback,
+    );
+
+    Ok(())
+}
+
 pub(crate) async fn process_after_approval(
     app_handle: &AppHandle,
     app_state: &State<'_, AppState>,
@@ -127,8 +154,12 @@ pub(crate) async fn process_after_approval(
         .into()
     };
 
-    emit_bridge_response_to_app(app_handle, &origin.app, &invoke_result.try_into()?).await?;
-    Ok(())
+    emit_bridge_response_to_app(
+        app_handle,
+        &origin.app,
+        pending.registry_kind,
+        &invoke_result.try_into()?,
+    )
 }
 
 async fn process_shared(
@@ -193,8 +224,7 @@ async fn process_shared(
                 approval,
                 request,
             )
-            .await?;
-            Ok(RustBridgeInvokeResult::Pending {})
+            .await
         }
         Ok(None) => {
             let response =
@@ -335,19 +365,29 @@ async fn request_approval(
     registry_kind: BridgeRegistryKind,
     approval: RustBridgeApprovalRequest,
     request: &RustBridgeRequest,
-) -> Result<(), String> {
+) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
     let approved_fingerprint = active_wallet_fingerprint(app_state).await;
 
-    write_pending_approval(
-        &apps_state,
+    if write_pending_approval(
+        &apps_state.bridge,
         app_id.clone(),
         registry_kind,
         &approval,
         request,
         approved_fingerprint,
     )
-    .await;
+    .await
+    .is_err()
+    {
+        return Ok(RustBridgeInvokeResult::error(
+            &request.id,
+            "too_many_pending_approvals",
+            format!(
+                "This app already has {MAX_PENDING_APPROVALS_PER_APP} requests waiting for approval"
+            ),
+        ));
+    }
 
     ensure_approval_expiry_loop(app_handle, &apps_state).await;
 
@@ -357,7 +397,7 @@ async fn request_approval(
 
     start_bridge_approval_runtime(app_handle, &apps_state, Vec::from([app_id])).await?;
 
-    Ok(())
+    Ok(RustBridgeInvokeResult::Pending {})
 }
 
 fn verify_capability(

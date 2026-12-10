@@ -4,24 +4,9 @@ import {
   createBridgeRuntimeCore,
   debugComms,
   getSageClient,
-  parseJsonOrNull,
 } from 'sage-app-sdk';
 
 export const SAGE_SYSTEM_BRIDGE_VERSION: SageSystemBridgeVersion = 'v1';
-
-type SageSystemListenEvent<T = unknown> = {
-  payload: T;
-};
-
-type SageUnlisten = () => void;
-
-type SageWebviewHandle = {
-  label: string;
-  listen<T = unknown>(
-    event: string,
-    handler: (event: SageSystemListenEvent<T>) => void,
-  ): Promise<SageUnlisten>;
-};
 
 type SageSystemWindow = Window &
   typeof globalThis & {
@@ -32,27 +17,6 @@ type SystemRuntimeEventEnvelope<T = unknown> = {
   type: string;
   payload: T;
 };
-
-type RustLikeSystemBridgeSuccessResponse = {
-  bridgeVersion: SageSystemBridgeVersion;
-  id: string;
-  ok: true;
-  result?: unknown;
-  resultJson?: string;
-};
-
-type RustLikeSystemBridgeErrorResponse = {
-  bridgeVersion: SageSystemBridgeVersion;
-  id: string;
-  ok: false;
-  error: {
-    code: string;
-    message: string;
-  };
-};
-
-type RustLikeSystemBridgeResponse =
-  RustLikeSystemBridgeSuccessResponse | RustLikeSystemBridgeErrorResponse;
 
 function getSageWindow(): SageSystemWindow {
   return window as SageSystemWindow;
@@ -140,16 +104,6 @@ function onSystemRuntimeEventType<T>(
   };
 }
 
-function bridgeResponseResult(
-  data: RustLikeSystemBridgeSuccessResponse,
-): unknown {
-  if ('result' in data) {
-    return data.result;
-  }
-
-  return parseJsonOrNull(data.resultJson);
-}
-
 export function initSageSystemRuntimeBridge(): boolean {
   const w = getSageWindow();
 
@@ -160,62 +114,9 @@ export function initSageSystemRuntimeBridge(): boolean {
   const core = createBridgeRuntimeCore({
     version: SAGE_SYSTEM_BRIDGE_VERSION,
     invokeCommand: 'apps_invoke_system_bridge',
+    subscribeCommand: 'apps_subscribe_system_bridge',
     requestIdPrefix: 'sage-system',
-  });
-
-  if (!core) {
-    return false;
-  }
-
-  const webview = core.webview as SageWebviewHandle;
-  const callHost = core.callHost;
-
-  webview
-    .listen<RustLikeSystemBridgeResponse>(
-      'sage-system-bridge:response',
-      (event: SageSystemListenEvent<RustLikeSystemBridgeResponse>) => {
-        const data = event.payload;
-        debugComms('system:response:raw', data);
-
-        if (!data || data.bridgeVersion !== SAGE_SYSTEM_BRIDGE_VERSION) {
-          console.warn(
-            '[Sage System SDK] Dropped malformed bridge response:',
-            data,
-          );
-          return;
-        }
-
-        const pending = core.pendingRequests.get(data.id);
-        if (!pending) {
-          console.warn(
-            '[Sage System SDK] Response for unknown request id:',
-            data.id,
-            data,
-          );
-          return;
-        }
-
-        core.pendingRequests.delete(data.id);
-        window.clearTimeout(pending.timeoutId);
-
-        if (data.ok) {
-          pending.resolve(bridgeResponseResult(data));
-        } else {
-          pending.reject(
-            new Error(
-              data.error?.message || 'Unknown Sage system bridge error',
-            ),
-          );
-        }
-      },
-    )
-    .catch((error: unknown) => {
-      console.error('Failed to subscribe to system bridge response:', error);
-    });
-
-  webview
-    .listen('sage-system-bridge:event', (event: SageSystemListenEvent) => {
-      const data = event.payload;
+    onEvent(data) {
       debugComms('system:event:raw', data);
 
       if (!isSystemRuntimeEventEnvelope(data)) {
@@ -226,19 +127,16 @@ export function initSageSystemRuntimeBridge(): boolean {
         return;
       }
 
-      try {
-        debugComms('system:event:dispatch', data);
-        dispatchSystemRuntimeEvent(data);
-      } catch (error: unknown) {
-        console.error(
-          'Failed to dispatch Sage system bridge runtime event:',
-          error,
-        );
-      }
-    })
-    .catch((error: unknown) => {
-      console.error('Failed to subscribe to system bridge event:', error);
-    });
+      debugComms('system:event:dispatch', data);
+      dispatchSystemRuntimeEvent(data);
+    },
+  });
+
+  if (!core) {
+    return false;
+  }
+
+  const callHost = core.callHost;
 
   void getSageClient()
     .then((userClient) => {
