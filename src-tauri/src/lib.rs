@@ -651,10 +651,17 @@ mod tests {
             let capability: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
-            let labels: Vec<&str> = ["webviews", "windows"]
-                .into_iter()
-                .filter_map(|key| capability[key].as_array())
-                .flatten()
+            // A capability for a window applies to every webview in it, and app webviews are
+            // children of the main window.
+            assert!(
+                capability.get("windows").is_none(),
+                "{name} applies to windows, which include app webviews"
+            );
+
+            let labels: Vec<&str> = capability["webviews"]
+                .as_array()
+                .unwrap()
+                .iter()
                 .map(|label| label.as_str().unwrap())
                 .collect();
 

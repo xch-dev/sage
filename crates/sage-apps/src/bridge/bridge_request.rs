@@ -5,12 +5,12 @@ use crate::{
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
     BridgeTools, MAX_PENDING_APPROVALS_PER_APP, PendingBridgeApproval, ResolveBridgeApprovalArgs,
     RustBridgeApprovalRequest, RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse,
-    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin, comms_debug,
-    emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
-    ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
-    get_user_capability_definition, list_pending_approvals, resolve_app,
-    start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
-    take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin,
+    bridge_subscription, comms_debug, emit_bridge_response_to_app,
+    emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
+    ensure_approval_expiry_loop, get_system_capability_definition, get_user_capability_definition,
+    list_pending_approvals, resolve_app, start_bridge_approval_runtime, subscribe_bridge,
+    sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -179,6 +179,23 @@ async fn process_shared(
         .await
     {
         Ok(Some(approval)) => {
+            // The answer arrives after the user decides, through the app's subscription. Without
+            // one, the user could approve a request whose outcome the app never hears.
+            if bridge_subscription(
+                &app_handle.state::<AppsHostState>().bridge,
+                &app.webview_label(),
+                registry_kind,
+            )
+            .is_none()
+            {
+                return Ok(RustBridgeInvokeResult::error(
+                    &request.id,
+                    "bridge_not_subscribed",
+                    "This request needs approval, but the app hasn't subscribed to receive the \
+                     answer. Rebuild it with the current sage-app-sdk.",
+                ));
+            }
+
             request_approval(
                 app_handle,
                 app_state,
@@ -477,7 +494,7 @@ async fn assert_origin(
     webview_label: &str,
     registry_kind: BridgeRegistryKind,
 ) -> Result<BridgeOrigin, String> {
-    let origin = assert_bridge_origin(app_handle, &webview_label.to_string()).await?;
+    let origin = assert_bridge_origin(app_handle, webview_label).await?;
 
     match registry_kind {
         BridgeRegistryKind::User => {}

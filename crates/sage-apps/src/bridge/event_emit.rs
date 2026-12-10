@@ -408,8 +408,8 @@ mod tests {
             id: "sage-2".to_string(),
             ok: false,
             error: RustBridgeErrorPayload {
-                code: "too_many_pending_approvals".to_string(),
-                message: "busy".to_string(),
+                code: "user_denied".to_string(),
+                message: "denied".to_string(),
             },
         });
 
@@ -423,7 +423,7 @@ mod tests {
                     "bridgeVersion": "v1",
                     "id": "sage-2",
                     "ok": false,
-                    "error": { "code": "too_many_pending_approvals", "message": "busy" },
+                    "error": { "code": "user_denied", "message": "denied" },
                 },
             })
         );

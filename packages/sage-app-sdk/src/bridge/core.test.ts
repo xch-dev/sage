@@ -115,6 +115,24 @@ describe('createBridgeRuntimeCore', () => {
     await expect(core.callHost('wallet.getAddress')).resolves.toBe('xch1abc');
   });
 
+  it('rejects a request answered immediately with an error', async () => {
+    host.invoke.mockImplementation(
+      async (command: string, args: { request?: { id: string } }) => {
+        if (command === 'apps_subscribe_bridge') return null;
+        return {
+          kind: 'error',
+          bridgeVersion: 'v1',
+          id: args.request!.id,
+          ok: false,
+          error: { code: 'too_many_pending_approvals', message: 'busy' },
+        };
+      },
+    );
+
+    const { core } = createCore();
+    await expect(core.callHost('wallet.sendXch')).rejects.toThrow('busy');
+  });
+
   it('resolves a pending request from its response message', async () => {
     const ids = answerPending();
     const { core } = createCore();
@@ -148,11 +166,11 @@ describe('createBridgeRuntimeCore', () => {
         bridgeVersion: 'v1',
         id: ids[0],
         ok: false,
-        error: { code: 'too_many_pending_approvals', message: 'busy' },
+        error: { code: 'user_denied', message: 'denied' },
       },
     });
 
-    await expect(result).rejects.toThrow('busy');
+    await expect(result).rejects.toThrow('denied');
   });
 
   it('ignores responses for other requests or bridge versions', async () => {

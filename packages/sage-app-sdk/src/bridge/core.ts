@@ -125,11 +125,6 @@ export function createBridgeRuntimeCore(
   function settle(response: RustBridgeResponse) {
     debugComms('response', response);
 
-    if (!response || response.bridgeVersion !== config.version) {
-      console.warn('[Sage SDK] Dropped malformed bridge response:', response);
-      return;
-    }
-
     const pending = pendingRequests.get(response.id);
     if (!pending) {
       console.warn('[Sage SDK] Response for unknown request id:', response);
@@ -150,6 +145,11 @@ export function createBridgeRuntimeCore(
 
   function handleMessage(message: BridgeMessage) {
     if (message?.kind === 'response') {
+      if (message.payload?.bridgeVersion !== config.version) {
+        console.warn('[Sage SDK] Dropped malformed bridge response:', message);
+        return;
+      }
+
       settle(message.payload);
     } else if (message?.kind === 'event') {
       try {
