@@ -1,4 +1,5 @@
 use std::{
+    error::Error,
     pin::Pin,
     sync::{
         Arc, LazyLock,
@@ -18,7 +19,7 @@ use tokio::{
 };
 use tracing::debug;
 
-use crate::{UriError, check_public_url, public_client_builder};
+use crate::{ForbiddenAddress, UriError, check_public_url, public_client_builder};
 
 use super::{Thumbnail, thumbnail as make_thumbnail, uri_candidates};
 
@@ -240,7 +241,7 @@ async fn download_source(
     match source {
         Source::Archive(hash) => {
             let url = format!("{MINTGARDEN_ARCHIVE_URL}/{hash}");
-            match download(&url, streaming).await {
+            match download(&CLIENT, &url, streaming).await {
                 Err(UriError::Fetch(error)) if error.status() == Some(StatusCode::NOT_FOUND) => {
                     Ok(None)
                 }
@@ -250,7 +251,7 @@ async fn download_source(
                 result => result.map(Some),
             }
         }
-        Source::Url(url) => download(url, streaming).await.map(Some),
+        Source::Url(url) => download(&CLIENT, url, streaming).await.map(Some),
     }
 }
 
@@ -270,11 +271,21 @@ impl Drop for StreamingGuard<'_> {
     }
 }
 
-async fn download(url: &str, streaming: &AtomicUsize) -> Result<Download, UriError> {
+/// Downloads a URL with `client`, which is [`CLIENT`] outside of tests.
+async fn download(
+    client: &Client,
+    url: &str,
+    streaming: &AtomicUsize,
+) -> Result<Download, UriError> {
     let url = Url::parse(url).map_err(|_| UriError::InvalidUrl)?;
     check_public_url(&url)?;
 
-    let response = CLIENT.get(url).timeout(REQUEST_TIMEOUT).send().await?;
+    let response = client
+        .get(url)
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(fetch_error)?;
 
     // Error pages (such as a gateway's 404, 429, or bot challenge) aren't the
     // file, so treat them as a failure rather than as mismatched content.
@@ -313,6 +324,22 @@ async fn download(url: &str, streaming: &AtomicUsize) -> Result<Download, UriErr
         mime_type,
         hash,
     })
+}
+
+/// A failed request, as a [`UriError::ForbiddenAddress`] if the client refused the address it
+/// resolved to or was redirected to, so that the reason isn't lost inside a generic error.
+fn fetch_error(error: reqwest::Error) -> UriError {
+    let mut source = error.source();
+
+    while let Some(inner) = source {
+        if let Some(forbidden) = inner.downcast_ref::<ForbiddenAddress>() {
+            return UriError::ForbiddenAddress(forbidden.clone());
+        }
+
+        source = inner.source();
+    }
+
+    UriError::Fetch(error)
 }
 
 /// Reads a response's body, failing once it's larger than `limit` rather than reading the rest.
@@ -562,10 +589,8 @@ mod tests {
     }
 
     /// Serves one HTTP response with the given headers and body on a local port.
-    async fn serve_once(
-        headers: &'static str,
-        body: Vec<u8>,
-    ) -> (u16, tokio::task::JoinHandle<bool>) {
+    /// Serves one HTTP response on a local port. The task returns whether anything connected.
+    async fn serve_once(head: String, body: Vec<u8>) -> (u16, tokio::task::JoinHandle<bool>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
@@ -578,9 +603,7 @@ mod tests {
 
             let mut request = [0; 1024];
             let _ = stream.read(&mut request).await;
-            let _ = stream
-                .write_all(format!("HTTP/1.1 200 OK\r\n{headers}\r\n").as_bytes())
-                .await;
+            let _ = stream.write_all(format!("{head}\r\n").as_bytes()).await;
             let _ = stream.write_all(&body).await;
             true
         });
@@ -588,15 +611,74 @@ mod tests {
         (port, server)
     }
 
+    fn ok_head(headers: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\n{headers}")
+    }
+
     #[tokio::test]
     async fn test_download_refuses_local_addresses() {
         for host in ["127.0.0.1", "localhost"] {
-            let (port, server) = serve_once("Content-Length: 2\r\n", b"ok".to_vec()).await;
+            let (port, server) = serve_once(ok_head("Content-Length: 2\r\n"), b"ok".to_vec()).await;
 
-            let result = download(&format!("http://{host}:{port}/"), &AtomicUsize::new(0)).await;
-            assert!(result.is_err(), "expected {host} to be refused");
+            let result = download(
+                &CLIENT,
+                &format!("http://{host}:{port}/"),
+                &AtomicUsize::new(0),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(UriError::ForbiddenAddress(_))),
+                "expected {host} to be refused, got {result:?}"
+            );
             assert!(!server.await.unwrap(), "expected no connection to {host}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_download_refuses_redirects_to_local_addresses() {
+        let (target_port, target) =
+            serve_once(ok_head("Content-Length: 2\r\n"), b"ok".to_vec()).await;
+        let (port, redirect) = serve_once(
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/\r\nContent-Length: 0\r\n"
+            ),
+            Vec::new(),
+        )
+        .await;
+
+        // `download` would refuse the first URL itself, so this requests it directly, as if it
+        // were public, to check the redirect.
+        let error = CLIENT
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .expect_err("the redirect should be refused");
+
+        assert!(redirect.await.unwrap());
+        assert!(matches!(fetch_error(error), UriError::ForbiddenAddress(_)));
+        assert!(
+            !target.await.unwrap(),
+            "expected no connection to the target"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_download_refuses_large_files() {
+        // A client that can reach the local server, since the public one refuses it.
+        let client = Client::new();
+        let (port, _server) = serve_once(
+            ok_head(&format!("Content-Length: {}\r\n", MAX_DOWNLOAD_SIZE + 1)),
+            Vec::new(),
+        )
+        .await;
+
+        let result = download(
+            &client,
+            &format!("http://localhost:{port}/"),
+            &AtomicUsize::new(0),
+        )
+        .await;
+        assert!(matches!(result, Err(UriError::TooLarge(MAX_DOWNLOAD_SIZE))));
     }
 
     #[tokio::test]
@@ -604,7 +686,7 @@ mod tests {
         let client = Client::new();
 
         for headers in ["Content-Length: 11\r\n", "Connection: close\r\n"] {
-            let (port, _server) = serve_once(headers, b"hello world".to_vec()).await;
+            let (port, _server) = serve_once(ok_head(headers), b"hello world".to_vec()).await;
             let response = client
                 .get(format!("http://127.0.0.1:{port}/"))
                 .send()
@@ -615,7 +697,7 @@ mod tests {
                 Err(UriError::TooLarge(10))
             ));
 
-            let (port, _server) = serve_once(headers, b"hello world".to_vec()).await;
+            let (port, _server) = serve_once(ok_head(headers), b"hello world".to_vec()).await;
             let response = client
                 .get(format!("http://127.0.0.1:{port}/"))
                 .send()

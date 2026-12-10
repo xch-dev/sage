@@ -213,6 +213,12 @@ mod tests {
             Err(WalletError::NoCoinsSelected)
         ));
 
+        // The most outputs allowed are fine. Submitting the split is slow, so it's only built.
+        test.wallet
+            .split(coin_ids, MAX_SPLIT_OUTPUTS, 0)
+            .await
+            .expect("the maximum output count is allowed");
+
         Ok(())
     }
 }

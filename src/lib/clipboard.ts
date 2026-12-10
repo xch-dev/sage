@@ -10,10 +10,7 @@ let pendingClear: ReturnType<typeof setTimeout> | null = null;
  * been copied since. The timer outlives the page that copied it, so leaving the page doesn't leave
  * the text behind. Clipboard history and sync may already have a copy, which this can't remove.
  */
-export async function copySensitiveText(
-  text: string,
-  timeoutMs = SENSITIVE_CLIPBOARD_TIMEOUT_MS,
-): Promise<void> {
+export async function copySensitiveText(text: string): Promise<void> {
   await writeText(text);
 
   if (pendingClear !== null) clearTimeout(pendingClear);
@@ -26,5 +23,5 @@ export async function copySensitiveText(
         if (current === text) return writeText('');
       })
       .catch(() => undefined);
-  }, timeoutMs);
+  }, SENSITIVE_CLIPBOARD_TIMEOUT_MS);
 }

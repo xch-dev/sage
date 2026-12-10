@@ -14,6 +14,7 @@ use reqwest::{
     redirect::Policy,
 };
 use thiserror::Error;
+use url::Host;
 
 /// How many redirects a download follows, as reqwest does by default.
 const MAX_REDIRECTS: usize = 10;
@@ -51,15 +52,13 @@ pub(crate) fn public_client_builder() -> ClientBuilder {
 /// Refuses a URL whose host is an IP address that isn't public. Host names are checked by
 /// [`PublicResolver`] instead, when they're resolved.
 pub(crate) fn check_public_url(url: &Url) -> Result<(), ForbiddenAddress> {
-    // The URL parser normalizes IP addresses, and puts IPv6 ones in brackets.
-    let Some(Ok(ip)) = url
-        .host_str()
-        .map(|host| host.trim_start_matches('[').trim_end_matches(']').parse())
-    else {
-        return Ok(());
+    let ip = match url.host() {
+        Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
+        Some(Host::Domain(_)) | None => return Ok(()),
     };
 
-    if is_forbidden_ip(ip, false) {
+    if !is_public_download_ip(ip) {
         return Err(ForbiddenAddress {
             host: ip.to_string(),
             ip,
@@ -69,9 +68,25 @@ pub(crate) fn check_public_url(url: &Url) -> Result<(), ForbiddenAddress> {
     Ok(())
 }
 
-/// Resolves host names with the system resolver, and refuses any that resolve to an address
-/// that isn't public. Every address is checked rather than skipping the bad ones, since a name
-/// that resolves to both is likely an attempt to get around the check.
+/// Whether a download may connect to an address: anything public, plus the benchmarking range
+/// (198.18.0.0/15). That range isn't a LAN, and proxies such as Clash and Surge resolve every
+/// name into it ("fake IP" DNS), so refusing it would stop every download for their users.
+fn is_public_download_ip(ip: IpAddr) -> bool {
+    let ipv4 = match ip {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(ip) => ip.to_ipv4_mapped(),
+    };
+
+    let is_benchmarking = ipv4.is_some_and(|ip| {
+        let [first, second, ..] = ip.octets();
+        first == 198 && matches!(second, 18 | 19)
+    });
+
+    is_benchmarking || !is_forbidden_ip(ip, false)
+}
+
+/// Resolves host names with the system resolver, and only returns their public addresses, so
+/// those are the only ones connected to. A name with none is refused.
 #[derive(Debug, Clone, Copy)]
 struct PublicResolver;
 
@@ -79,16 +94,21 @@ impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
             let host = name.as_str();
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+            let (public, refused): (Vec<SocketAddr>, Vec<SocketAddr>) =
+                tokio::net::lookup_host((host, 0))
+                    .await?
+                    .partition(|addr| is_public_download_ip(addr.ip()));
 
-            if let Some(addr) = addrs.iter().find(|addr| is_forbidden_ip(addr.ip(), false)) {
+            if public.is_empty()
+                && let Some(addr) = refused.first()
+            {
                 return Err(Box::new(ForbiddenAddress {
                     host: host.to_string(),
                     ip: addr.ip(),
                 }) as Box<dyn Error + Send + Sync>);
             }
 
-            Ok(Box::new(addrs.into_iter()) as Addrs)
+            Ok(Box::new(public.into_iter()) as Addrs)
         })
     }
 }
@@ -247,6 +267,30 @@ mod tests {
                 "expected {url} to be accepted"
             );
         }
+    }
+
+    #[test]
+    fn downloads_allow_the_benchmarking_range() {
+        for ip in ["198.18.0.1", "198.19.255.254", "::ffff:198.18.0.1"] {
+            assert!(forbidden(ip), "{ip} is still forbidden for apps");
+            assert!(
+                is_public_download_ip(ip.parse().unwrap()),
+                "expected {ip} to be allowed"
+            );
+        }
+
+        for ip in ["198.17.255.255", "198.20.0.1"] {
+            assert!(is_public_download_ip(ip.parse().unwrap()));
+        }
+
+        for ip in ["127.0.0.1", "10.0.0.1", "192.168.1.1", "fc00::1"] {
+            assert!(
+                !is_public_download_ip(ip.parse().unwrap()),
+                "expected {ip} to be refused"
+            );
+        }
+
+        assert!(check_public_url(&Url::parse("http://198.18.0.1/").unwrap()).is_ok());
     }
 
     #[tokio::test]
