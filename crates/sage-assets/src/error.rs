@@ -1,7 +1,7 @@
 use chia_wallet_sdk::prelude::*;
 use thiserror::Error;
 
-use crate::ThumbnailError;
+use crate::{ForbiddenAddress, ThumbnailError};
 
 #[derive(Debug, Error)]
 pub enum UriError {
@@ -29,6 +29,15 @@ pub enum UriError {
     #[error("Failed to create thumbnail: {0}")]
     Thumbnail(#[from] ThumbnailError),
 
+    #[error("Invalid URL")]
+    InvalidUrl,
+
+    #[error("Download refused: {0}")]
+    ForbiddenAddress(#[from] ForbiddenAddress),
+
+    #[error("The file is larger than the {} MiB limit", .0 / (1024 * 1024))]
+    TooLarge(usize),
+
     #[error("Invalid XCH/USD price response")]
     InvalidPriceResponse,
 }
@@ -45,7 +54,34 @@ impl UriError {
                     })
             }
             Self::Timeout | Self::InvalidArchiveContent => true,
-            _ => false,
+            // A refused address or an oversized file won't change by retrying soon, and retrying
+            // them every batch would let a spam NFT keep the queue busy.
+            Self::InvalidContentType
+            | Self::MimeTypeMismatch { .. }
+            | Self::HashMismatch { .. }
+            | Self::NoUris
+            | Self::Thumbnail(_)
+            | Self::InvalidUrl
+            | Self::ForbiddenAddress(_)
+            | Self::TooLarge(_)
+            | Self::InvalidPriceResponse => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_are_not_transient() {
+        let forbidden = ForbiddenAddress {
+            host: "10.0.0.1".to_string(),
+            ip: "10.0.0.1".parse().unwrap(),
+        };
+
+        assert!(!UriError::ForbiddenAddress(forbidden).is_transient());
+        assert!(!UriError::TooLarge(1).is_transient());
+        assert!(UriError::Timeout.is_transient());
     }
 }

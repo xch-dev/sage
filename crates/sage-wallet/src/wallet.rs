@@ -33,6 +33,7 @@ mod signing;
 mod wallet_kind;
 mod xch;
 
+pub use coin_management::*;
 pub use memos::*;
 pub use multi_send::*;
 pub use nfts::*;

@@ -6930,6 +6930,7 @@ dependencies = [
  "reqwest 0.12.24",
  "sage",
  "sage-api",
+ "sage-assets",
  "sage-wallet",
  "semver",
  "serde",
@@ -6969,6 +6970,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "url",
  "webp",
 ]
 
