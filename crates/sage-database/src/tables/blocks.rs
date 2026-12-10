@@ -20,6 +20,12 @@ impl Database {
     pub async fn latest_peak(&self) -> Result<Option<(u32, Bytes32)>> {
         latest_peak(&self.pool).await
     }
+
+    /// Stops using the block at a height as a peak to sync from, such as when it has been
+    /// reorged out. The block itself is kept, since coins may refer to it.
+    pub async fn remove_peak(&self, height: u32) -> Result<()> {
+        remove_peak(&self.pool, height).await
+    }
 }
 
 impl DatabaseTx<'_> {
@@ -106,4 +112,12 @@ async fn latest_peak(conn: impl SqliteExecutor<'_>) -> Result<Option<(u32, Bytes
             .map(|hash| Ok((row.height.convert()?, hash.convert()?)))
     })
     .transpose()
+}
+
+async fn remove_peak(conn: impl SqliteExecutor<'_>, height: u32) -> Result<()> {
+    sqlx::query!("UPDATE blocks SET is_peak = FALSE WHERE height = ?", height)
+        .execute(conn)
+        .await?;
+
+    Ok(())
 }

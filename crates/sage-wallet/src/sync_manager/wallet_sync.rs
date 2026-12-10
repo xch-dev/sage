@@ -41,41 +41,43 @@ pub async fn sync_wallet(
         .into_iter()
         .partition(|p2_puzzle_hash| unsynced.contains(p2_puzzle_hash));
 
-    let (start_height, start_header_hash) = if delta_sync {
-        wallet.db.latest_peak().await?
-    } else {
-        None
-    }
-    .map_or_else(
-        || (None, wallet.genesis_challenge),
-        |(peak, header_hash)| (Some(peak), header_hash),
-    );
-
     let coin_ids = wallet.db.subscription_coin_ids().await?;
 
-    sync_coin_ids(
-        &wallet,
-        &peer,
-        start_height,
-        start_header_hash,
-        coin_ids,
-        sync_sender.clone(),
-        command_sender.clone(),
-        false,
-    )
-    .await?;
+    // The last peak is the peer's claim when a previous sync finished, so it may have been
+    // reorged out since. Peers reject syncing from a block that isn't on their chain, so fall
+    // back to the peak before it until one is.
+    loop {
+        let start = if delta_sync {
+            wallet.db.latest_peak().await?
+        } else {
+            None
+        };
 
-    for batch in p2_puzzle_hashes.chunks(1000) {
-        sync_puzzle_hashes(
+        let result = sync_from_peak(
             &wallet,
             &peer,
-            start_height,
-            start_header_hash,
-            batch,
-            sync_sender.clone(),
-            command_sender.clone(),
+            start,
+            coin_ids.clone(),
+            &p2_puzzle_hashes,
+            &sync_sender,
+            &command_sender,
         )
-        .await?;
+        .await;
+
+        match (result, start) {
+            (Err(WalletError::Reorg), Some((height, header_hash))) => {
+                warn!(
+                    "Peak {height} with header hash {header_hash} is no longer on peer {}'s \
+                     chain, syncing from the one before it",
+                    peer.socket_addr()
+                );
+                wallet.db.remove_peak(height).await?;
+            }
+            (result, _) => {
+                result?;
+                break;
+            }
+        }
     }
 
     for batch in unsynced.chunks(1000) {
@@ -136,6 +138,50 @@ pub async fn sync_wallet(
         } else {
             warn!("No peak found");
         }
+    }
+
+    Ok(())
+}
+
+/// Syncs the coins and puzzle hashes the wallet has already synced, from a peak or, without
+/// one, from genesis.
+async fn sync_from_peak(
+    wallet: &Wallet,
+    peer: &WalletPeer,
+    start: Option<(u32, Bytes32)>,
+    coin_ids: Vec<Bytes32>,
+    p2_puzzle_hashes: &[Bytes32],
+    sync_sender: &mpsc::Sender<SyncEvent>,
+    command_sender: &mpsc::Sender<SyncCommand>,
+) -> Result<(), WalletError> {
+    let (start_height, start_header_hash) = start.map_or_else(
+        || (None, wallet.genesis_challenge),
+        |(height, header_hash)| (Some(height), header_hash),
+    );
+
+    sync_coin_ids(
+        wallet,
+        peer,
+        start_height,
+        start_header_hash,
+        coin_ids,
+        sync_sender.clone(),
+        command_sender.clone(),
+        false,
+    )
+    .await?;
+
+    for batch in p2_puzzle_hashes.chunks(1000) {
+        sync_puzzle_hashes(
+            wallet,
+            peer,
+            start_height,
+            start_header_hash,
+            batch,
+            sync_sender.clone(),
+            command_sender.clone(),
+        )
+        .await?;
     }
 
     Ok(())

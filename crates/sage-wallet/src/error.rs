@@ -60,6 +60,11 @@ pub enum WalletError {
     #[error("Peer misbehaved")]
     PeerMisbehaved,
 
+    /// The peer rejected a request from a block that isn't on its chain, which is what an
+    /// honest peer does once that block has been reorged out.
+    #[error("The block to sync from is no longer on the peer's chain")]
+    Reorg,
+
     #[error("No peers are connected")]
     NoPeers,
 
@@ -197,6 +202,22 @@ pub enum WalletError {
 
     #[error("Try from int error: {0}")]
     TryFromInt(#[from] TryFromIntError),
+}
+
+impl WalletError {
+    /// Whether the error came from the peer a request was sent to, such as a response that
+    /// couldn't be decoded, a timeout or a rejected request, so that another peer may not fail
+    /// the same way. Local errors, such as a failed database write, aren't the peer's fault,
+    /// and neither is a reorg, which honest peers report too.
+    pub fn is_peer_fault(&self) -> bool {
+        matches!(
+            self,
+            Self::Client(..)
+                | Self::Elapsed(..)
+                | Self::PeerMisbehaved
+                | Self::SubscriptionLimitReached
+        )
+    }
 }
 
 /// The asset that coin selection ran short of.

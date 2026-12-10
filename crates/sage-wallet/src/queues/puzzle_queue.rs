@@ -226,12 +226,7 @@ impl PuzzleQueue {
                         error
                     );
 
-                    if matches!(
-                        error,
-                        WalletError::Elapsed(..)
-                            | WalletError::PeerMisbehaved
-                            | WalletError::Client(..)
-                    ) {
+                    if error.is_peer_fault() {
                         self.state.lock().await.ban(
                             addr.ip(),
                             Duration::from_mins(5),
