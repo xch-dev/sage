@@ -13,6 +13,8 @@ use sage_database::{CoinKind, DatabaseError};
 use thiserror::Error;
 use tokio::{task::JoinError, time::error::Elapsed};
 
+use crate::MAX_SPLIT_OUTPUTS;
+
 #[derive(Debug, Error)]
 pub enum WalletError {
     #[error("Database error: {0}")]
@@ -86,6 +88,15 @@ pub enum WalletError {
 
     #[error("The transaction's amounts add up to more than the maximum amount")]
     AmountOverflow,
+
+    #[error(
+        "A split must create between 1 and {} coins, not {0}",
+        MAX_SPLIT_OUTPUTS
+    )]
+    InvalidSplitOutputCount(usize),
+
+    #[error("No coins were selected")]
+    NoCoinsSelected,
 
     #[error("Insufficient derivations")]
     InsufficientDerivations,

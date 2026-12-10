@@ -56,6 +56,9 @@ import {
 } from '../bindings';
 import { FeeAmountInput } from './ui/masked-input';
 
+/** The most coins a split can create, as `MAX_SPLIT_OUTPUTS` in `sage-wallet` allows. */
+const MAX_SPLIT_OUTPUTS = 1000;
+
 interface OwnedCoinsCardProps {
   asset: TokenRecord;
   setResponse: (response: TransactionResponse) => void;
@@ -316,7 +319,7 @@ export function OwnedCoinsCard({
   };
 
   const splitFormSchema = z.object({
-    outputCount: z.number().int().min(2).max(4294967295),
+    outputCount: z.number().int().min(2).max(MAX_SPLIT_OUTPUTS),
     splitFee: feeWithinBalance(
       walletState.sync.unit.precision,
       walletState.sync.selectable_balance,
@@ -607,6 +610,8 @@ export function OwnedCoinsCard({
                     <FormControl>
                       <Input
                         type='number'
+                        min={2}
+                        max={MAX_SPLIT_OUTPUTS}
                         {...field}
                         onChange={(e) =>
                           field.onChange(parseInt(e.target.value))
