@@ -55,6 +55,7 @@ const host = vi.hoisted(() => ({
   addError: vi.fn(),
   attention: vi.fn(async () => undefined),
   handleCommand: vi.fn(async (..._args: unknown[]) => 'handled'),
+  walletError: null as Error | null,
   promptIfEnabled: async () => true,
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
 }));
@@ -66,12 +67,15 @@ vi.mock('@walletconnect/sign-client', () => ({
 vi.mock('@/bindings', () => ({
   events: { syncEvent: { listen: async () => () => undefined } },
   commands: {
-    getWallet: async () => ({
-      wallet:
-        host.fingerprint === null
-          ? null
-          : { name: 'Alice', fingerprint: host.fingerprint },
-    }),
+    getWallet: async () => {
+      if (host.walletError) throw host.walletError;
+      return {
+        wallet:
+          host.fingerprint === null
+            ? null
+            : { name: 'Alice', fingerprint: host.fingerprint },
+      };
+    },
     getNetwork: async () => ({ kind: host.network }),
   },
 }));
@@ -193,6 +197,7 @@ beforeEach(() => {
   });
   host.fingerprint = 1;
   host.network = 'testnet';
+  host.walletError = null;
 });
 
 afterEach(() => {
@@ -355,6 +360,36 @@ describe('WalletConnectProvider requests', () => {
     expect(responses()).toHaveLength(1);
   });
 
+  it('answers a prompt whose wallet check fails at approval', async () => {
+    await renderProvider();
+    const req = signMessage();
+    await emit('session_request', req);
+
+    host.fingerprint = null;
+    host.walletError = new Error('backend busy');
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(host.handleCommand).not.toHaveBeenCalled();
+    expect(responses()).toEqual([
+      {
+        id: req.id,
+        jsonrpc: '2.0',
+        error: { code: 4001, message: 'backend busy' },
+      },
+    ]);
+  });
+
+  it("doesn't answer a prompt when asking for attention fails", async () => {
+    await renderProvider();
+    host.attention.mockRejectedValueOnce(new Error('no window'));
+
+    await emit('session_request', signMessage());
+
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(responses()).toEqual([]);
+  });
+
   it('drops prompts from a session which ended', async () => {
     await renderProvider();
     await emit('session_request', signMessage());
@@ -472,8 +507,15 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).not.toHaveBeenCalled();
   });
 
-  it('rejects a proposal which requires another network', async () => {
+  it('rejects a proposal for another network, required or optional', async () => {
     await renderProvider();
+    const optional = proposal();
+    optional.params.optionalNamespaces.chia.chains = ['chia:mainnet'];
+    await emit('session_proposal', optional);
+    expect(wc.client.reject).toHaveBeenCalledWith(
+      expect.objectContaining({ id: optional.id }),
+    );
+
     const prop = proposal(['chia:mainnet']);
 
     await emit('session_proposal', prop);

@@ -218,11 +218,11 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const method = request.params.request
+        .method as keyof typeof walletConnectCommands;
       let result: unknown;
 
       try {
-        const method = request.params.request
-          .method as keyof typeof walletConnectCommands;
         result = await handleCommand(method, request.params.request.params, {
           promptIfEnabled,
           isReadOnly,
@@ -277,10 +277,14 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         });
       } catch (error) {
         console.error('WalletConnect response failed:', error);
-        addError({
-          kind: 'walletconnect',
-          reason: t`The request was completed, but the site could not be told, for example because it disconnected.`,
-        });
+
+        // Requests answered without a prompt weren't seen by the user.
+        if (walletConnectCommands[method].confirm) {
+          addError({
+            kind: 'walletconnect',
+            reason: t`The request was completed, but the site could not be told, for example because it disconnected.`,
+          });
+        }
       }
     },
     [signClient, addError, promptIfEnabled, isReadOnly, respondWithError],
@@ -313,14 +317,13 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           optionalNamespaces,
         );
 
-        // A site which requires a chain can only be approved on that network.
+        // The session is for the active network, so the site must have asked
+        // for it, whether as a required or an optional chain.
         const network = await commands.getNetwork({});
-        const requiredChains = requiredNamespaces.chia?.chains ?? [];
-        if (
-          requiredChains.length > 0 &&
-          !requiredChains.includes(`chia:${network.kind}`)
-        ) {
-          throw new Error('The site requires a network which is not active');
+        const chains =
+          (requiredNamespaces.chia ?? optionalNamespaces?.chia)?.chains ?? [];
+        if (!chains.includes(`chia:${network.kind}`)) {
+          throw new Error('The site asked for a network which is not active');
         }
 
         // One prompt at a time, so a proposal can't replace a prompt the
@@ -500,7 +503,21 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     try {
       // The user may have switched wallets or networks while the prompt was
       // open, and the session can't use another wallet.
-      if (await isForActiveWallet(request)) {
+      let isActive: boolean;
+      try {
+        isActive = await isForActiveWallet(request);
+      } catch (error) {
+        await respondWithError(request, {
+          code: 4001,
+          message:
+            error instanceof Error
+              ? error.message
+              : 'Failed to check the active wallet',
+        });
+        throw error;
+      }
+
+      if (isActive) {
         await handleAndRespond(request);
       } else {
         addError({
