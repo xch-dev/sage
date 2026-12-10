@@ -101,6 +101,14 @@ interface JsonRpcError {
   data?: string;
 }
 
+/** Asks the desktop window for attention, for a prompt the user should see. */
+async function requestAttention() {
+  const os = platform();
+  if (os === 'macos' || os === 'windows' || os === 'linux') {
+    await getCurrentWindow().requestUserAttention(UserAttentionType.Critical);
+  }
+}
+
 /** The account of the wallet and network active in Sage now, if any. */
 async function activeAccount(): Promise<string | null> {
   const [{ wallet }, network] = await Promise.all([
@@ -203,11 +211,6 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        if (!(await isForActiveWallet(request))) {
-          await respondWithError(request, WRONG_WALLET_ERROR);
-          return;
-        }
-
         const method = request.params.request
           .method as keyof typeof walletConnectCommands;
         const result = await handleCommand(
@@ -253,32 +256,18 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             ? error.recipients
             : null;
 
-        await signClient.respond({
-          topic: request.topic,
-          response: {
-            id: request.id,
-            jsonrpc: '2.0',
-            error: {
-              code: 4001,
-              message: errorMessage,
-              ...(error instanceof WalletConnectError
-                ? { data: JSON.stringify({ code: error.code }) }
-                : recipients
-                  ? { data: JSON.stringify({ recipients }) }
-                  : {}),
-            },
-          },
+        await respondWithError(request, {
+          code: 4001,
+          message: errorMessage,
+          ...(error instanceof WalletConnectError
+            ? { data: JSON.stringify({ code: error.code }) }
+            : recipients
+              ? { data: JSON.stringify({ recipients }) }
+              : {}),
         });
       }
     },
-    [
-      signClient,
-      addError,
-      promptIfEnabled,
-      isReadOnly,
-      isForActiveWallet,
-      respondWithError,
-    ],
+    [signClient, addError, promptIfEnabled, isReadOnly, respondWithError],
   );
 
   useEffect(() => {
@@ -303,8 +292,10 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           throw new Error('Pairing topic not found');
         }
 
-        if (pendingProposalRef.current) {
-          throw new Error('Another connection request is waiting');
+        // One prompt at a time, so a proposal can't replace a prompt the
+        // user is looking at.
+        if (pendingProposalRef.current || pendingRef.current.length > 0) {
+          throw new Error('Another request is waiting for the user');
         }
 
         const approval = approveChiaNamespace(
@@ -312,16 +303,20 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           optionalNamespaces,
         );
 
+        // A site which requires a chain can only be approved on that network.
+        const network = await commands.getNetwork({});
+        const requiredChains = requiredNamespaces.chia?.chains ?? [];
+        if (
+          requiredChains.length > 0 &&
+          !requiredChains.includes(`chia:${network.kind}`)
+        ) {
+          throw new Error('The site requires a network which is not active');
+        }
+
         // The user approves every session, including a new one on a pairing
         // which already exists, after seeing who is asking.
         updatePendingProposal({ proposal, approval });
-
-        const os = platform();
-        if (os === 'macos' || os === 'windows' || os === 'linux') {
-          await getCurrentWindow().requestUserAttention(
-            UserAttentionType.Critical,
-          );
-        }
+        await requestAttention();
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : 'Failed to connect';
@@ -382,52 +377,48 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
           // Only the first prompt in the queue asks for attention, so a site
           // can't keep the window flashing.
-          const os = platform();
-          if (
-            wasEmpty &&
-            (os === 'macos' || os === 'windows' || os === 'linux')
-          ) {
-            await getCurrentWindow().requestUserAttention(
-              UserAttentionType.Critical,
-            );
-          }
+          if (wasEmpty) await requestAttention();
         } else {
           await handleAndRespond(request);
         }
       } catch (error) {
         console.error('WalletConnect session request failed:', error);
 
-        if (signClient) {
-          await signClient.respond({
-            topic: request.topic,
-            response: {
-              id: request.id,
-              jsonrpc: '2.0',
-              error: {
-                code: 4001,
-                message:
-                  error instanceof Error ? error.message : 'Request failed',
-              },
-            },
-          });
-        }
+        await respondWithError(request, {
+          code: 4001,
+          message: error instanceof Error ? error.message : 'Request failed',
+        }).catch((error) =>
+          console.error('WalletConnect response failed:', error),
+        );
       }
+    }
+
+    // WalletConnect drops requests which expire or whose session ends, and
+    // they can no longer be answered.
+    function handleRequestExpire({ id }: { id: number }) {
+      updatePending((pending) => pending.filter((r) => r.id !== id));
     }
 
     async function handleSessionDelete() {
       if (!signClient) throw new Error('Sign client not initialized');
 
-      setSessions(signClient.session.getAll());
+      const sessions = signClient.session.getAll();
+      setSessions(sessions);
+      updatePending((pending) =>
+        pending.filter((r) => sessions.some((s) => s.topic === r.topic)),
+      );
     }
 
     signClient.on('session_proposal', handleSessionProposal);
     signClient.on('proposal_expire', handleProposalExpire);
     signClient.on('session_request', handleSessionRequest);
+    signClient.on('session_request_expire', handleRequestExpire);
     signClient.on('session_delete', handleSessionDelete);
     return () => {
       signClient.off('session_proposal', handleSessionProposal);
       signClient.off('proposal_expire', handleProposalExpire);
       signClient.off('session_request', handleSessionRequest);
+      signClient.off('session_request_expire', handleRequestExpire);
       signClient.off('session_delete', handleSessionDelete);
     };
   }, [
@@ -490,7 +481,19 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     answeringRef.current.add(request.id);
 
     try {
-      await handleAndRespond(request);
+      // The user may have switched wallets or networks while the prompt was
+      // open, and the session can't use another wallet.
+      if (await isForActiveWallet(request)) {
+        await handleAndRespond(request);
+      } else {
+        addError({
+          kind: 'walletconnect',
+          reason: t`The site connected to another wallet or network, so its request was refused.`,
+        });
+        await respondWithError(request, WRONG_WALLET_ERROR);
+      }
+    } catch (error) {
+      console.error('WalletConnect request failed:', error);
     } finally {
       answeringRef.current.delete(request.id);
       removeRequest(request);
@@ -542,6 +545,17 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         error instanceof Error ? error.message : 'Failed to connect';
       addError({ kind: 'walletconnect', reason: errorMessage });
       console.error('WalletConnect session approval failed:', error);
+
+      // Tell the site, so it doesn't wait for the proposal to expire. This
+      // fails if the approval already reached it.
+      await signClient
+        .reject({
+          id: pending.proposal.id,
+          reason: { code: 4001, message: errorMessage },
+        })
+        .catch((error) =>
+          console.warn('WalletConnect proposal rejection failed:', error),
+        );
     }
   };
 
