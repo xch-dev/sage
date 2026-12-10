@@ -276,9 +276,10 @@ export const walletConnectCommands = {
   chia_getWalletBalances: {
     paramsType: z.object({
       // The tokens to report, with null for XCH. A token the wallet doesn't
-      // hold is reported with zero balances. Leave it out to get XCH and every
-      // CAT the wallet holds. Asset IDs come back in lower case without 0x.
-      assetIds: z.array(z.string().nullable()).optional(),
+      // hold is reported with zero balances. Leave it out (or send null) to
+      // get XCH and every visible CAT the wallet holds. Asset IDs come back in
+      // lower case without 0x.
+      assetIds: z.array(z.string().nullable()).max(100).nullish(),
     }),
     returnType: z.object({
       balances: z.array(

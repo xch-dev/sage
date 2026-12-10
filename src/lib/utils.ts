@@ -209,6 +209,11 @@ function normalizeHex(hex: string): string {
   return hex.replace(/\s+/g, '').replace(/^0x/i, '');
 }
 
+/** An asset ID as the wallet stores it: lower case, without 0x. */
+export function normalizeAssetId(assetId: string): string {
+  return normalizeHex(assetId).toLowerCase();
+}
+
 export function withHexPrefix(hex: string): string {
   const normalized = normalizeHex(hex);
   return '0x' + normalized;
