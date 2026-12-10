@@ -61,7 +61,7 @@ impl PeerState {
     /// median of their claimed peaks. A peer's claim isn't verified, so this keeps any single
     /// peer from deciding which peers are behind, or which one to sync from. It's `None` with
     /// fewer than two peers, since one claim can't be checked against anything.
-    pub fn agreed_peak(&self) -> Option<u32> {
+    fn agreed_peak(&self) -> Option<u32> {
         agreed_peak(self.peers.values().map(|info| info.claimed_peak))
     }
 
@@ -80,9 +80,7 @@ impl PeerState {
 
         self.peers
             .iter()
-            .filter(|(_, info)| {
-                !info.user_managed && info.claimed_peak.saturating_add(MAX_PEER_LAG) < agreed_peak
-            })
+            .filter(|(_, info)| !info.user_managed && is_behind(info.claimed_peak, agreed_peak))
             .map(|(&ip, _)| ip)
             .collect()
     }
@@ -91,14 +89,7 @@ impl PeerState {
     /// connected peers agree on.
     pub(super) fn is_behind(&self, peak: u32) -> bool {
         self.agreed_peak()
-            .is_some_and(|agreed_peak| peak.saturating_add(MAX_PEER_LAG) < agreed_peak)
-    }
-
-    /// Whether a peer's claimed peak is within [`MAX_PEER_LAG`] blocks of the agreed peak, in
-    /// either direction. Every peer is when there's no agreed peak.
-    fn near_agreed_peak(info: &PeerInfo, agreed_peak: Option<u32>) -> bool {
-        agreed_peak
-            .is_none_or(|agreed_peak| info.claimed_peak.abs_diff(agreed_peak) <= MAX_PEER_LAG)
+            .is_some_and(|agreed_peak| is_behind(peak, agreed_peak))
     }
 
     /// Every peer, best first: peers near the agreed peak before the rest, then the highest
@@ -106,7 +97,7 @@ impl PeerState {
     fn ranked_peers(&self) -> impl Iterator<Item = &PeerInfo> {
         let agreed_peak = self.agreed_peak();
         self.peers.values().sorted_by_key(move |info| {
-            Reverse((Self::near_agreed_peak(info, agreed_peak), info.claimed_peak))
+            Reverse((is_near(info.claimed_peak, agreed_peak), info.claimed_peak))
         })
     }
 
@@ -164,9 +155,8 @@ impl PeerState {
         self.peers
             .values()
             .max_by_key(|info| {
-                let near_agreed_peak = Self::near_agreed_peak(info, agreed_peak);
                 (
-                    near_agreed_peak,
+                    is_near(info.claimed_peak, agreed_peak),
                     info.sends_mempool_updates,
                     info.claimed_peak,
                 )
@@ -277,6 +267,17 @@ impl PeerState {
         });
         &self.banned_peers
     }
+}
+
+/// Whether a claimed peak is more than [`MAX_PEER_LAG`] blocks behind the agreed peak.
+fn is_behind(peak: u32, agreed_peak: u32) -> bool {
+    peak.saturating_add(MAX_PEER_LAG) < agreed_peak
+}
+
+/// Whether a claimed peak is within [`MAX_PEER_LAG`] blocks of the agreed peak, in either
+/// direction. Every peak is when there's no agreed peak.
+fn is_near(peak: u32, agreed_peak: Option<u32>) -> bool {
+    agreed_peak.is_none_or(|agreed_peak| peak.abs_diff(agreed_peak) <= MAX_PEER_LAG)
 }
 
 /// The lower median of the claimed peaks, or `None` with fewer than two.
@@ -415,12 +416,27 @@ mod tests {
         let mut state = PeerState::default();
         add_peer(&mut state, 2, 100, now, false).await?;
         add_peer(&mut state, 3, 100, now, false).await?;
-        let behind = add_peer(&mut state, 4, 90, now, false).await?;
-        add_peer(&mut state, 5, 90, now, true).await?;
-        let within_lag = add_peer(&mut state, 6, 100 - MAX_PEER_LAG, now, false).await?;
+        add_peer(&mut state, 4, 100, now, false).await?;
+        let behind = add_peer(&mut state, 5, 100 - MAX_PEER_LAG - 1, now, false).await?;
+        add_peer(&mut state, 6, 100 - MAX_PEER_LAG - 1, now, true).await?;
+        add_peer(&mut state, 7, 100 - MAX_PEER_LAG, now, false).await?;
 
+        // With the newcomer, the agreed peak is 100. Only the auto-discovered peer more than
+        // `MAX_PEER_LAG` behind it is dropped.
         assert_eq!(state.peers_behind(100), [behind]);
-        assert!(state.peer(within_lag).is_some());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_newcomer_counts_towards_the_agreed_peak() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+        let behind = add_peer(&mut state, 2, 90, now, false).await?;
+        add_peer(&mut state, 3, 100, now, false).await?;
+
+        // Without the newcomer, the agreed peak would be 90.
+        assert_eq!(state.peers_behind(100), [behind]);
 
         Ok(())
     }

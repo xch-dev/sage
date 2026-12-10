@@ -12,6 +12,10 @@ use crate::{SyncCommand, Wallet, WalletError, WalletKind, WalletPeer};
 
 use super::{PeerState, SyncEvent};
 
+/// How many times a sync falls back to an earlier peak when the peer rejects one as reorged
+/// out. A reorg rarely goes deeper than the last peak, so more than this is the peer's doing.
+const MAX_PEAK_FALLBACKS: usize = 3;
+
 pub async fn sync_wallet(
     wallet: Arc<Wallet>,
     peer: WalletPeer,
@@ -45,14 +49,17 @@ pub async fn sync_wallet(
 
     // The last peak is the peer's claim when a previous sync finished, so it may have been
     // reorged out since. Peers reject syncing from a block that isn't on their chain, so fall
-    // back to the peak before it until one is.
-    loop {
-        let start = if delta_sync {
-            wallet.db.latest_peak().await?
-        } else {
-            None
-        };
+    // back to an earlier peak, a few times at most. Once the fallbacks run out, the rejection
+    // is the peer's fault and it's banned. The rejected peaks are only forgotten once the sync
+    // succeeds, so a peer that rejects everything can't make the wallet forget them.
+    let mut start = if delta_sync {
+        wallet.db.latest_peak().await?
+    } else {
+        None
+    };
+    let mut rejected_peaks = Vec::new();
 
+    loop {
         let result = sync_from_peak(
             &wallet,
             &peer,
@@ -65,19 +72,26 @@ pub async fn sync_wallet(
         .await;
 
         match (result, start) {
-            (Err(WalletError::Reorg), Some((height, header_hash))) => {
+            (Err(WalletError::Reorg), Some((height, header_hash)))
+                if rejected_peaks.len() < MAX_PEAK_FALLBACKS =>
+            {
                 warn!(
-                    "Peak {height} with header hash {header_hash} is no longer on peer {}'s \
-                     chain, syncing from the one before it",
+                    "Peak {height} with header hash {header_hash} isn't on peer {}'s chain, \
+                     syncing from an earlier one",
                     peer.socket_addr()
                 );
-                wallet.db.remove_peak(height).await?;
+                start = wallet.db.latest_peak_below(height).await?;
+                rejected_peaks.push(height);
             }
             (result, _) => {
                 result?;
                 break;
             }
         }
+    }
+
+    for height in rejected_peaks {
+        wallet.db.remove_peak(height).await?;
     }
 
     for batch in unsynced.chunks(1000) {

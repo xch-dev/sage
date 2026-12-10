@@ -61,7 +61,8 @@ pub enum WalletError {
     PeerMisbehaved,
 
     /// The peer rejected a request from a block that isn't on its chain, which is what an
-    /// honest peer does once that block has been reorged out.
+    /// honest peer does once that block has been reorged out. Syncing falls back to an earlier
+    /// peak when this happens.
     #[error("The block to sync from is no longer on the peer's chain")]
     Reorg,
 
@@ -207,16 +208,69 @@ pub enum WalletError {
 impl WalletError {
     /// Whether the error came from the peer a request was sent to, such as a response that
     /// couldn't be decoded, a timeout or a rejected request, so that another peer may not fail
-    /// the same way. Local errors, such as a failed database write, aren't the peer's fault,
-    /// and neither is a reorg, which honest peers report too.
+    /// the same way. Local errors, such as a failed database write, aren't the peer's fault.
+    ///
+    /// A reorg rejection only gets here once the sync has run out of earlier peaks to fall
+    /// back to, at which point it's the peer's doing.
     pub fn is_peer_fault(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Client(..)
-                | Self::Elapsed(..)
-                | Self::PeerMisbehaved
-                | Self::SubscriptionLimitReached
-        )
+            | Self::Elapsed(..)
+            | Self::PeerMisbehaved
+            | Self::Reorg
+            | Self::SubscriptionLimitReached => true,
+            Self::Database(..)
+            | Self::Driver(..)
+            | Self::Signer(..)
+            | Self::CoinSelection(..)
+            | Self::InsufficientCoins { .. }
+            | Self::Request(..)
+            | Self::Uri(..)
+            | Self::Coinset(..)
+            | Self::MissingSpend(..)
+            | Self::MissingChild(..)
+            | Self::NoPeers
+            | Self::SystemTime(..)
+            | Self::Join(..)
+            | Self::ToClvm(..)
+            | Self::FromClvm(..)
+            | Self::Clvm(..)
+            | Self::InsufficientFunds
+            | Self::AmountOverflow
+            | Self::InsufficientDerivations
+            | Self::DerivationsNotSupported
+            | Self::WatchOnly
+            | Self::UnknownPublicKey
+            | Self::AggSigUnsafe
+            | Self::MissingXchCoin(..)
+            | Self::MissingCatCoin(..)
+            | Self::MissingDidCoin(..)
+            | Self::MissingNftCoin(..)
+            | Self::MissingCoin(..)
+            | Self::MissingOptionCoin(..)
+            | Self::MissingDid(..)
+            | Self::MissingNft(..)
+            | Self::MissingOption(..)
+            | Self::MissingAsset(..)
+            | Self::UncancellableOffer
+            | Self::CannotImportOffer
+            | Self::MissingPreSplitCoin
+            | Self::NftMetadataNotAppendOnly(..)
+            | Self::NotOptionCreator(..)
+            | Self::MissingStrikeCoin
+            | Self::MissingMeltCoin
+            | Self::NftOptionNotSupported
+            | Self::UnsupportedUnderlyingCoinKind(..)
+            | Self::UnsupportedClawbackCoinKind(..)
+            | Self::MissingClawbackInfo(..)
+            | Self::ClawbackNotYetClaimable(..)
+            | Self::ClawbackVersionMismatch { .. }
+            | Self::ClawbackSpendNotAllowed
+            | Self::ClawbackClaimRequired
+            | Self::ClawbackAlreadySpentOrPending(..)
+            | Self::ClawbackUnconfirmed(..)
+            | Self::TryFromInt(..) => false,
+        }
     }
 }
 
