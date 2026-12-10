@@ -38,6 +38,7 @@ import {
 } from '@/walletconnect/commands';
 import { WalletConnectError } from '@/walletconnect/errors';
 import { handleCommand } from '@/walletconnect/handler';
+import { approveChiaNamespace } from '@/walletconnect/namespaces';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
@@ -194,19 +195,10 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           throw new Error('Pairing topic not found');
         }
 
-        const requiredNamespace =
-          requiredNamespaces.chia || optionalNamespaces.chia;
-        if (!requiredNamespace) {
-          throw new Error('Missing required chia namespace');
-        }
-
-        const { chains, methods, events } = requiredNamespace;
-        const chain = chains?.find((item) =>
-          ['chia:testnet', 'chia:mainnet'].includes(item),
+        const { methods, events } = approveChiaNamespace(
+          requiredNamespaces,
+          optionalNamespaces,
         );
-        if (!chain) {
-          throw new Error('Chain not supported');
-        }
 
         const network = await commands.getNetwork({});
 
@@ -215,16 +207,13 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         }
 
         const account = `chia:${network.kind}:${wallet.fingerprint}`;
-        const availableMethods = methods;
-        const availableEvents = events;
-
         const { acknowledged } = await signClient.approve({
           id: proposal.id,
           namespaces: {
             chia: {
               accounts: [account],
-              methods: availableMethods,
-              events: availableEvents,
+              methods,
+              events,
             },
           },
         });
