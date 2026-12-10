@@ -3,14 +3,15 @@ use tauri::{AppHandle, Manager, State, Webview};
 use crate::{
     AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
-    BridgeTools, MAX_PENDING_APPROVALS_PER_APP, PendingBridgeApproval, ResolveBridgeApprovalArgs,
-    RustBridgeApprovalRequest, RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse,
-    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin,
-    bridge_subscription, comms_debug, emit_bridge_response_to_app,
-    emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
-    ensure_approval_expiry_loop, get_system_capability_definition, get_user_capability_definition,
-    list_pending_approvals, resolve_app, start_bridge_approval_runtime, subscribe_bridge,
-    sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    BridgeState, BridgeTools, MAX_PENDING_APPROVALS_PER_APP, PendingBridgeApproval,
+    ResolveBridgeApprovalArgs, RustBridgeApprovalRequest, RustBridgeInvokeResult,
+    RustBridgeRequest, RustBridgeResponse, SharedSageApp, SystemBridgeCapability,
+    UserBridgeCapability, assert_bridge_origin, bridge_subscription, comms_debug,
+    emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
+    ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
+    get_user_capability_definition, list_pending_approvals, resolve_app,
+    start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
+    take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -179,21 +180,13 @@ async fn process_shared(
         .await
     {
         Ok(Some(approval)) => {
-            // The answer arrives after the user decides, through the app's subscription. Without
-            // one, the user could approve a request whose outcome the app never hears.
-            if bridge_subscription(
+            if let Err(response) = require_subscription(
                 &app_handle.state::<AppsHostState>().bridge,
                 &app.webview_label(),
                 registry_kind,
-            )
-            .is_none()
-            {
-                return Ok(RustBridgeInvokeResult::error(
-                    &request.id,
-                    "bridge_not_subscribed",
-                    "This request needs approval, but the app hasn't subscribed to receive the \
-                     answer. Rebuild it with the current sage-app-sdk.",
-                ));
+                request,
+            ) {
+                return Ok(response);
             }
 
             request_approval(
@@ -336,6 +329,26 @@ async fn wallet_binding_violated(
     };
 
     active_wallet_fingerprint(app_state).await != Some(approved_fingerprint)
+}
+
+/// The answer to a request that needs approval arrives after the user decides, through the app's
+/// subscription. Without one, the user could approve a request whose outcome the app never hears.
+fn require_subscription(
+    bridge: &BridgeState,
+    webview_label: &str,
+    registry_kind: BridgeRegistryKind,
+    request: &RustBridgeRequest,
+) -> Result<(), RustBridgeInvokeResult> {
+    if bridge_subscription(bridge, webview_label, registry_kind).is_some() {
+        return Ok(());
+    }
+
+    Err(RustBridgeInvokeResult::error(
+        &request.id,
+        "bridge_not_subscribed",
+        "This request needs approval, but the app hasn't subscribed to receive the answer. \
+         Rebuild it with the current Sage app SDK.",
+    ))
 }
 
 async fn request_approval(
@@ -520,4 +533,38 @@ fn assert_bridge_version(request: &RustBridgeRequest) -> Result<(), RustBridgeIn
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::subscribe_bridge;
+
+    #[test]
+    fn approvals_need_a_subscription_to_the_same_bridge() {
+        let bridge = BridgeState::default();
+        let request = RustBridgeRequest {
+            bridge_version: None,
+            id: "sage-1".to_string(),
+            method: "wallet.sendXch".to_string(),
+            params_json: None,
+        };
+
+        let Err(RustBridgeInvokeResult::Error(response)) =
+            require_subscription(&bridge, "app-a", BridgeRegistryKind::User, &request)
+        else {
+            panic!("an unsubscribed app was allowed to ask for approval");
+        };
+        assert_eq!(response.id, "sage-1");
+        assert_eq!(response.error.code, "bridge_not_subscribed");
+
+        subscribe_bridge(&bridge, "app-a".to_string(), BridgeRegistryKind::System, 1);
+        assert!(
+            require_subscription(&bridge, "app-a", BridgeRegistryKind::User, &request).is_err()
+        );
+
+        subscribe_bridge(&bridge, "app-a".to_string(), BridgeRegistryKind::User, 2);
+        assert!(require_subscription(&bridge, "app-a", BridgeRegistryKind::User, &request).is_ok());
+    }
 }
