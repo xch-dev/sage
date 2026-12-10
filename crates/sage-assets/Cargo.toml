@@ -26,6 +26,9 @@ tracing = { workspace = true }
 mime-sniffer = { workspace = true }
 image = { workspace = true }
 webp = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "net"] }
 base64 = { workspace = true }
 percent-encoding = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }

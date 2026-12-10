@@ -1,7 +1,7 @@
 use chia_wallet_sdk::prelude::*;
 use thiserror::Error;
 
-use crate::ThumbnailError;
+use crate::{ForbiddenAddress, ThumbnailError};
 
 #[derive(Debug, Error)]
 pub enum UriError {
@@ -28,6 +28,15 @@ pub enum UriError {
 
     #[error("Failed to create thumbnail: {0}")]
     Thumbnail(#[from] ThumbnailError),
+
+    #[error("Invalid URL")]
+    InvalidUrl,
+
+    #[error("Download refused: {0}")]
+    ForbiddenAddress(#[from] ForbiddenAddress),
+
+    #[error("The file is larger than the {} MiB limit", .0 / (1024 * 1024))]
+    TooLarge(usize),
 
     #[error("Invalid XCH/USD price response")]
     InvalidPriceResponse,

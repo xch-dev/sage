@@ -1,0 +1,262 @@
+//! Keeps downloads of untrusted URLs, such as an NFT's URIs, from reaching the local machine or
+//! network. An NFT can be sent to anyone, and its URIs are fetched automatically, so otherwise it
+//! could probe the user's LAN or local services.
+
+use std::{
+    error::Error,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+};
+
+use reqwest::{
+    ClientBuilder, Url,
+    dns::{Addrs, Name, Resolve, Resolving},
+    redirect::Policy,
+};
+use thiserror::Error;
+
+/// How many redirects a download follows, as reqwest does by default.
+const MAX_REDIRECTS: usize = 10;
+
+/// A download was refused because its host is, or resolves to, an address that isn't public.
+#[derive(Debug, Clone, Error)]
+#[error("refusing to connect to {host}, which is at the non-public address {ip}")]
+pub struct ForbiddenAddress {
+    pub host: String,
+    pub ip: IpAddr,
+}
+
+/// A client builder that only connects to public addresses. Every host name is checked when it's
+/// resolved, and a URL whose host is an IP address (which isn't resolved) is checked when it's
+/// requested or redirected to. Requests made with the client still have to check their own URL
+/// with [`check_public_url`].
+///
+/// Proxies are turned off, since a proxy would resolve the host itself and skip the check.
+pub(crate) fn public_client_builder() -> ClientBuilder {
+    ClientBuilder::new()
+        .dns_resolver(Arc::new(PublicResolver))
+        .no_proxy()
+        .redirect(Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+
+            match check_public_url(attempt.url()) {
+                Ok(()) => attempt.follow(),
+                Err(error) => attempt.error(error),
+            }
+        }))
+}
+
+/// Refuses a URL whose host is an IP address that isn't public. Host names are checked by
+/// [`PublicResolver`] instead, when they're resolved.
+pub(crate) fn check_public_url(url: &Url) -> Result<(), ForbiddenAddress> {
+    // The URL parser normalizes IP addresses, and puts IPv6 ones in brackets.
+    let Some(Ok(ip)) = url
+        .host_str()
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']').parse())
+    else {
+        return Ok(());
+    };
+
+    if is_forbidden_ip(ip, false) {
+        return Err(ForbiddenAddress {
+            host: ip.to_string(),
+            ip,
+        });
+    }
+
+    Ok(())
+}
+
+/// Resolves host names with the system resolver, and refuses any that resolve to an address
+/// that isn't public. Every address is checked rather than skipping the bad ones, since a name
+/// that resolves to both is likely an attempt to get around the check.
+#[derive(Debug, Clone, Copy)]
+struct PublicResolver;
+
+impl Resolve for PublicResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let host = name.as_str();
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+
+            if let Some(addr) = addrs.iter().find(|addr| is_forbidden_ip(addr.ip(), false)) {
+                return Err(Box::new(ForbiddenAddress {
+                    host: host.to_string(),
+                    ip: addr.ip(),
+                }) as Box<dyn Error + Send + Sync>);
+            }
+
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Whether an address is loopback, private, link-local, or otherwise not a public destination.
+/// Loopback addresses are allowed if `allow_loopback` is set.
+pub fn is_forbidden_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_forbidden_ipv4(ip, allow_loopback),
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return is_forbidden_ipv4(mapped, allow_loopback);
+            }
+
+            is_forbidden_ipv6(ip, allow_loopback)
+        }
+    }
+}
+
+fn is_forbidden_ipv4(ip: Ipv4Addr, allow_loopback: bool) -> bool {
+    if ip.is_loopback() {
+        return !allow_loopback;
+    }
+
+    let [first, second, third, _] = ip.octets();
+    ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_multicast()
+        // "This network" (0.0.0.0/8), CGNAT (100.64.0.0/10), IETF protocol
+        // assignments (192.0.0.0/24), deprecated 6to4 relay (192.88.99.0/24),
+        // benchmark testing (198.18.0.0/15), and reserved space (240.0.0.0/4).
+        || first == 0
+        || (first == 100 && (second & 0xc0) == 64)
+        || (first == 192 && second == 0 && third == 0)
+        || (first == 192 && second == 88 && third == 99)
+        || (first == 198 && matches!(second, 18 | 19))
+        || first >= 240
+}
+
+fn is_forbidden_ipv6(ip: Ipv6Addr, allow_loopback: bool) -> bool {
+    if ip.is_loopback() {
+        return !allow_loopback;
+    }
+
+    let segments = ip.segments();
+    let first = segments[0];
+
+    ip.is_unspecified()
+        || ip.is_multicast()
+        // IPv4-compatible addresses (::/96) are not public IPv6 destinations.
+        || segments[..6].iter().all(|segment| *segment == 0)
+        // Unique-local (fc00::/7), link-local (fe80::/10), and deprecated
+        // site-local (fec0::/10) addresses.
+        || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfe80
+        || (first & 0xffc0) == 0xfec0
+        // Discard-only (100::/64), Teredo (2001::/32), ORCHIDv2
+        // (2001:20::/28), documentation (2001:db8::/32), and 6to4 (2002::/16).
+        || (first == 0x0100
+            && segments[1] == 0
+            && segments[2] == 0
+            && segments[3] == 0)
+        || (first == 0x2001 && segments[1] == 0)
+        || (first == 0x2001 && (segments[1] & 0xfff0) == 0x0020)
+        || (first == 0x2001 && segments[1] == 0x0db8)
+        || first == 0x2002
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forbidden(host: &str) -> bool {
+        is_forbidden_ip(host.parse().unwrap(), false)
+    }
+
+    #[test]
+    fn rejects_non_public_addresses() {
+        for host in [
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.0.0.1",
+            "192.88.99.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "203.0.113.1",
+            "240.0.0.1",
+            "::",
+            "::1",
+            "::10.0.0.1",
+            "::ffff:10.0.0.1",
+            "fc00::1",
+            "fe80::1",
+            "fec0::1",
+            "100::1",
+            "2001::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "2002:c0a8:1::",
+        ] {
+            assert!(forbidden(host), "expected {host} to be rejected");
+        }
+    }
+
+    #[test]
+    fn accepts_public_addresses() {
+        for host in ["1.1.1.1", "8.8.8.8", "104.16.0.1", "2606:4700::1111"] {
+            assert!(!forbidden(host), "expected {host} to be accepted");
+        }
+    }
+
+    #[test]
+    fn loopback_is_only_allowed_when_asked_for() {
+        assert!(is_forbidden_ip("127.0.0.1".parse().unwrap(), false));
+        assert!(!is_forbidden_ip("127.0.0.1".parse().unwrap(), true));
+        assert!(is_forbidden_ip("::1".parse().unwrap(), false));
+        assert!(!is_forbidden_ip("::1".parse().unwrap(), true));
+
+        assert!(is_forbidden_ip("10.0.0.1".parse().unwrap(), true));
+        assert!(is_forbidden_ip("169.254.169.254".parse().unwrap(), true));
+    }
+
+    #[test]
+    fn checks_ip_literal_urls() {
+        for url in [
+            "http://127.0.0.1/a.png",
+            "https://192.168.1.1/",
+            "http://[::1]:8080/",
+            "http://[::ffff:10.0.0.1]/",
+            // The URL parser normalizes other spellings of an IPv4 address.
+            "http://2130706433/",
+            "http://0x7f.1/",
+        ] {
+            assert!(
+                check_public_url(&Url::parse(url).unwrap()).is_err(),
+                "expected {url} to be rejected"
+            );
+        }
+
+        for url in [
+            "https://1.1.1.1/",
+            "https://[2606:4700::1111]/",
+            // Host names are checked when they're resolved instead.
+            "http://localhost/",
+            "https://example.com/",
+        ] {
+            assert!(
+                check_public_url(&Url::parse(url).unwrap()).is_ok(),
+                "expected {url} to be accepted"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_refuses_names_for_non_public_addresses() {
+        let error = PublicResolver
+            .resolve("localhost".parse().unwrap())
+            .await
+            .err()
+            .expect("localhost resolves to a loopback address");
+
+        assert!(error.downcast_ref::<ForbiddenAddress>().is_some());
+    }
+}
