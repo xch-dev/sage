@@ -1521,15 +1521,17 @@ assetId?: string | null }
  */
 export type GetAssetBalanceResponse = { 
 /**
- * Total of the coins the wallet owns, including those locked in offers
+ * Total of the coins the wallet owns, including those locked in offers and those a pending
+ * transaction is creating, such as unconfirmed change
  */
 confirmed: Amount; 
 /**
- * Total of the coins that can be spent now
+ * Total of the coins that can be selected for a new transaction or offer: confirmed coins
+ * that aren't locked in an offer or being spent by a pending transaction
  */
 spendable: Amount; 
 /**
- * Number of coins that can be spent now
+ * Number of the coins counted in `spendable`
  */
 spendableCoinCount: number }
 /**

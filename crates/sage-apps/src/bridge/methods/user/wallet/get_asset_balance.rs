@@ -26,8 +26,13 @@ pub struct WalletGetAssetBalanceParams {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletGetAssetBalanceResult {
+    /// Total of the coins the wallet owns, including those locked in offers and those a pending
+    /// transaction is creating, such as unconfirmed change.
     pub confirmed: String,
+    /// Total of the coins that can be selected for a new transaction or offer: confirmed coins
+    /// that aren't locked in an offer or being spent by a pending transaction.
     pub spendable: String,
+    /// Number of the coins counted in `spendable`.
     pub spendable_coin_count: u32,
 }
 

@@ -610,40 +610,16 @@ async fn synced_coin_count(conn: impl SqliteExecutor<'_>) -> Result<u32> {
 }
 
 async fn token_balance(conn: impl SqliteExecutor<'_>, asset_id: Bytes32) -> Result<u128> {
-    let asset_id_ref = asset_id.as_ref();
-
-    query!(
-        "SELECT amount FROM owned_coins WHERE asset_hash = ?",
-        asset_id_ref
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let amount: u64 = row.amount.convert()?;
-        Ok(amount as u128)
-    })
-    .sum()
+    let (total, _) = coin_amounts(conn, "owned_coins", AssetFilter::Id(asset_id)).await?;
+    Ok(total)
 }
 
 async fn selectable_token_balance(
     conn: impl SqliteExecutor<'_>,
     asset_id: Bytes32,
 ) -> Result<u128> {
-    let asset_id_ref = asset_id.as_ref();
-
-    query!(
-        "SELECT amount FROM selectable_coins WHERE asset_hash = ?",
-        asset_id_ref
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let amount: u64 = row.amount.convert()?;
-        Ok(amount as u128)
-    })
-    .sum()
+    let (total, _) = coin_amounts(conn, "selectable_coins", AssetFilter::Id(asset_id)).await?;
+    Ok(total)
 }
 
 async fn asset_balance(conn: &SqlitePool, asset_filter: AssetFilter) -> Result<AssetBalance> {

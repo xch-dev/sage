@@ -1,10 +1,14 @@
 //! The endpoints behind the `WalletConnect` commands.
 
-use anyhow::Result;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
 use sage_api::{
-    Amount, GetCats, GetSyncStatus, IssueCat, Login, MakeOffer, OfferAmount, SendXch,
+    Amount, BulkMintNfts, CreateDid, GetCats, GetDids, GetSyncStatus, ImportWatchWallet, IssueCat,
+    Login, MakeOffer, OfferAmount, SendXch,
     wallet_connect::{AssetCoinType, GetAssetBalance, GetAssetBalanceResponse, GetAssetCoins},
 };
+use tokio::time::sleep;
 
 use super::TestApp;
 
@@ -163,6 +167,144 @@ async fn asset_balance_needs_an_asset_id_for_cats() -> Result<()> {
         0,
         0,
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn asset_balance_rejects_malformed_cat_asset_ids() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let alice = app.setup_bls(0).await?;
+    app.login(Login { fingerprint: alice }).await?;
+
+    assert!(
+        balance(&app, Some(AssetCoinType::Cat), Some("not hex".to_string()))
+            .await
+            .is_err()
+    );
+    assert!(
+        balance(&app, Some(AssetCoinType::Cat), Some("ab".to_string()))
+            .await
+            .is_err()
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn asset_balance_finds_dids_and_nfts_by_id() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1_000).await?;
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let nft_id = app
+        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
+            "mints": [{}],
+            "did_id": did_id,
+            "fee": 0,
+            "auto_submit": true,
+        }))?)
+        .await?
+        .nft_ids
+        .remove(0);
+    app.wait_for_coins().await;
+
+    let did = || Some(did_id.clone());
+    let nft = || Some(nft_id.clone());
+
+    // Each singleton is a single coin of one mojo.
+    assert_balance(
+        &balance(&app, Some(AssetCoinType::Did), None).await?,
+        1,
+        1,
+        1,
+    );
+    assert_balance(
+        &balance(&app, Some(AssetCoinType::Did), did()).await?,
+        1,
+        1,
+        1,
+    );
+    assert_balance(
+        &balance(&app, Some(AssetCoinType::Nft), None).await?,
+        1,
+        1,
+        1,
+    );
+    assert_balance(
+        &balance(&app, Some(AssetCoinType::Nft), nft()).await?,
+        1,
+        1,
+        1,
+    );
+
+    // An ID is only read as the type it's given as.
+    assert!(
+        balance(&app, Some(AssetCoinType::Did), nft())
+            .await
+            .is_err()
+    );
+    assert!(
+        balance(&app, Some(AssetCoinType::Nft), did())
+            .await
+            .is_err()
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn asset_balance_refuses_watch_wallets() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    app.setup_bls(1_000).await?;
+    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
+
+    app.import_watch_wallet(ImportWatchWallet {
+        name: "Watch".to_string(),
+        addresses: vec![address],
+        login: true,
+        emoji: None,
+    })
+    .await?;
+
+    // The watch wallet sees the coin, but can't spend it, so a dapp isn't told it can.
+    let mut synced = false;
+
+    for _ in 0..300 {
+        while app.events.try_recv().is_ok() {}
+
+        if app
+            .get_sync_status(GetSyncStatus {})
+            .await?
+            .selectable_balance
+            .to_u64()
+            == Some(1_000)
+        {
+            synced = true;
+            break;
+        }
+
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    if !synced {
+        bail!("the watch wallet never saw its coin");
+    }
+
+    assert!(balance(&app, None, None).await.is_err());
 
     Ok(())
 }

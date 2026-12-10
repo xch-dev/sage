@@ -70,7 +70,7 @@ pub type GetAssetCoinsResponse = Vec<SpendableCoin>;
     feature = "openapi",
     crate::openapi_attr(
         tag = "WalletConnect",
-        description = "Get the wallet's balance of an asset, or of every asset of a type."
+        description = "Get the wallet's balance of an asset, or of every asset of a type. Fails for watch wallets, which can't spend their coins."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,11 +95,13 @@ pub struct GetAssetBalance {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GetAssetBalanceResponse {
-    /// Total of the coins the wallet owns, including those locked in offers
+    /// Total of the coins the wallet owns, including those locked in offers and those a pending
+    /// transaction is creating, such as unconfirmed change
     pub confirmed: Amount,
-    /// Total of the coins that can be spent now
+    /// Total of the coins that can be selected for a new transaction or offer: confirmed coins
+    /// that aren't locked in an offer or being spent by a pending transaction
     pub spendable: Amount,
-    /// Number of coins that can be spent now
+    /// Number of the coins counted in `spendable`
     pub spendable_coin_count: u32,
 }
 
