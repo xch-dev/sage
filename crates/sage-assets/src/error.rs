@@ -68,3 +68,20 @@ impl UriError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_are_not_transient() {
+        let forbidden = ForbiddenAddress {
+            host: "10.0.0.1".to_string(),
+            ip: "10.0.0.1".parse().unwrap(),
+        };
+
+        assert!(!UriError::ForbiddenAddress(forbidden).is_transient());
+        assert!(!UriError::TooLarge(1).is_transient());
+        assert!(UriError::Timeout.is_transient());
+    }
+}

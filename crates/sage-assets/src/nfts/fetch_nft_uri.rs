@@ -664,7 +664,7 @@ mod tests {
     #[tokio::test]
     async fn test_download_refuses_large_files() {
         // A client that can reach the local server, since the public one refuses it.
-        let client = Client::new();
+        let client = Client::builder().no_proxy().build().unwrap();
         let (port, _server) = serve_once(
             ok_head(&format!("Content-Length: {}\r\n", MAX_DOWNLOAD_SIZE + 1)),
             Vec::new(),
@@ -682,7 +682,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_body_limit() {
-        let client = Client::new();
+        let client = Client::builder().no_proxy().build().unwrap();
 
         for headers in ["Content-Length: 11\r\n", "Connection: close\r\n"] {
             let (port, _server) = serve_once(ok_head(headers), b"hello world".to_vec()).await;
