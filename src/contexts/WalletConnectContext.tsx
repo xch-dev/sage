@@ -44,7 +44,19 @@ import {
 } from '@/walletconnect/commands';
 import { WalletConnectError } from '@/walletconnect/errors';
 import { handleCommand } from '@/walletconnect/handler';
-import { approveChiaNamespace } from '@/walletconnect/namespaces';
+import {
+  approveChiaNamespace,
+  ChiaNamespaceApproval,
+} from '@/walletconnect/namespaces';
+import {
+  canQueueRequest,
+  isSessionForAccount,
+  TOO_MANY_PENDING_REQUESTS_ERROR,
+  USER_REJECTED_ERROR,
+  USER_REJECTED_PROPOSAL,
+  walletAccount,
+  WRONG_WALLET_ERROR,
+} from '@/walletconnect/sessions';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
@@ -58,6 +70,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useTheme } from 'theme-o-rama';
@@ -75,9 +88,31 @@ export const WalletConnectContext = createContext<
 >(undefined);
 
 type SessionRequest = SignClientTypes.EventArguments['session_request'];
+type SessionProposal = SignClientTypes.EventArguments['session_proposal'];
+
+interface PendingProposal {
+  proposal: SessionProposal;
+  approval: ChiaNamespaceApproval;
+}
+
+interface JsonRpcError {
+  code: number;
+  message: string;
+  data?: string;
+}
+
+/** The account of the wallet and network active in Sage now, if any. */
+async function activeAccount(): Promise<string | null> {
+  const [{ wallet }, network] = await Promise.all([
+    commands.getWallet({}),
+    commands.getNetwork({}),
+  ]);
+
+  return wallet ? walletAccount(network.kind, wallet.fingerprint) : null;
+}
 
 export function WalletConnectProvider({ children }: { children: ReactNode }) {
-  const { wallet, isReadOnly } = useWallet();
+  const { isReadOnly } = useWallet();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
@@ -86,7 +121,31 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   > | null>(null);
   const [sessions, setSessions] = useState<SessionTypes.Struct[]>([]);
   const [pendingRequests, setPendingRequests] = useState<SessionRequest[]>([]);
+  const [pendingProposal, setPendingProposal] =
+    useState<PendingProposal | null>(null);
   const [connecting, setConnecting] = useState(false);
+
+  // The queue is also kept in a ref, so that the cap and "answered once" checks
+  // see requests added or removed since the last render.
+  const pendingRef = useRef<SessionRequest[]>([]);
+  const pendingProposalRef = useRef<PendingProposal | null>(null);
+  const answeringRef = useRef(new Set<number>());
+
+  const updatePending = useCallback(
+    (update: (pending: SessionRequest[]) => SessionRequest[]) => {
+      pendingRef.current = update(pendingRef.current);
+      setPendingRequests(pendingRef.current);
+    },
+    [],
+  );
+
+  const updatePendingProposal = useCallback(
+    (proposal: PendingProposal | null) => {
+      pendingProposalRef.current = proposal;
+      setPendingProposal(proposal);
+    },
+    [],
+  );
 
   useEffect(() => {
     SignClient.init({
@@ -105,6 +164,37 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const respondWithError = useCallback(
+    async (request: SessionRequest, error: JsonRpcError) => {
+      if (!signClient) throw new Error('Sign client not initialized');
+
+      await signClient.respond({
+        topic: request.topic,
+        response: { id: request.id, jsonrpc: '2.0', error },
+      });
+    },
+    [signClient],
+  );
+
+  /**
+   * Whether the request's session was approved for the wallet and network
+   * active now. It's checked when a request arrives and again when it runs,
+   * since the user can switch wallets while a prompt is open.
+   */
+  const isForActiveWallet = useCallback(
+    async (request: SessionRequest) => {
+      if (!signClient) return false;
+
+      const account = await activeAccount();
+      const session = signClient.session
+        .getAll()
+        .find((session) => session.topic === request.topic);
+
+      return account !== null && isSessionForAccount(session, account);
+    },
+    [signClient],
+  );
+
   const handleAndRespond = useCallback(
     async (request: SessionRequest) => {
       if (!signClient) {
@@ -113,6 +203,11 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       }
 
       try {
+        if (!(await isForActiveWallet(request))) {
+          await respondWithError(request, WRONG_WALLET_ERROR);
+          return;
+        }
+
         const method = request.params.request
           .method as keyof typeof walletConnectCommands;
         const result = await handleCommand(
@@ -176,7 +271,14 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [signClient, addError, promptIfEnabled, isReadOnly],
+    [
+      signClient,
+      addError,
+      promptIfEnabled,
+      isReadOnly,
+      isForActiveWallet,
+      respondWithError,
+    ],
   );
 
   useEffect(() => {
@@ -184,13 +286,13 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
     setSessions(signClient.session.getAll());
 
-    async function handleSessionProposal(
-      proposal: SignClientTypes.EventArguments['session_proposal'],
-    ) {
+    async function handleSessionProposal(proposal: SessionProposal) {
       if (!signClient) {
         console.error('Sign client not initialized');
         return;
       }
+
+      setConnecting(false);
 
       try {
         const {
@@ -201,38 +303,30 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           throw new Error('Pairing topic not found');
         }
 
-        const { methods, events } = approveChiaNamespace(
+        if (pendingProposalRef.current) {
+          throw new Error('Another connection request is waiting');
+        }
+
+        const approval = approveChiaNamespace(
           requiredNamespaces,
           optionalNamespaces,
         );
 
-        const network = await commands.getNetwork({});
+        // The user approves every session, including a new one on a pairing
+        // which already exists, after seeing who is asking.
+        updatePendingProposal({ proposal, approval });
 
-        if (!wallet) {
-          throw new Error('No active wallet');
+        const os = platform();
+        if (os === 'macos' || os === 'windows' || os === 'linux') {
+          await getCurrentWindow().requestUserAttention(
+            UserAttentionType.Critical,
+          );
         }
-
-        const account = `chia:${network.kind}:${wallet.fingerprint}`;
-        const { acknowledged } = await signClient.approve({
-          id: proposal.id,
-          namespaces: {
-            chia: {
-              accounts: [account],
-              methods,
-              events,
-            },
-          },
-        });
-
-        await acknowledged();
-        setSessions(signClient.session.getAll());
-        setConnecting(false);
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : 'Failed to connect';
         addError({ kind: 'walletconnect', reason: errorMessage });
         console.error('WalletConnect session proposal failed:', error);
-        setConnecting(false);
 
         await signClient.reject({
           id: proposal.id,
@@ -241,6 +335,12 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             message: errorMessage,
           },
         });
+      }
+    }
+
+    function handleProposalExpire({ id }: { id: number }) {
+      if (pendingProposalRef.current?.proposal.id === id) {
+        updatePendingProposal(null);
       }
     }
 
@@ -266,10 +366,27 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           );
         }
 
+        if (!(await isForActiveWallet(request))) {
+          await respondWithError(request, WRONG_WALLET_ERROR);
+          return;
+        }
+
         if (walletConnectCommands[method].confirm) {
-          setPendingRequests((p: SessionRequest[]) => [...p, request]);
+          if (!canQueueRequest(pendingRef.current, request.topic)) {
+            await respondWithError(request, TOO_MANY_PENDING_REQUESTS_ERROR);
+            return;
+          }
+
+          const wasEmpty = pendingRef.current.length === 0;
+          updatePending((pending) => [...pending, request]);
+
+          // Only the first prompt in the queue asks for attention, so a site
+          // can't keep the window flashing.
           const os = platform();
-          if (os === 'macos' || os === 'windows' || os === 'linux') {
+          if (
+            wasEmpty &&
+            (os === 'macos' || os === 'windows' || os === 'linux')
+          ) {
             await getCurrentWindow().requestUserAttention(
               UserAttentionType.Critical,
             );
@@ -304,14 +421,24 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     }
 
     signClient.on('session_proposal', handleSessionProposal);
+    signClient.on('proposal_expire', handleProposalExpire);
     signClient.on('session_request', handleSessionRequest);
     signClient.on('session_delete', handleSessionDelete);
     return () => {
       signClient.off('session_proposal', handleSessionProposal);
+      signClient.off('proposal_expire', handleProposalExpire);
       signClient.off('session_request', handleSessionRequest);
       signClient.off('session_delete', handleSessionDelete);
     };
-  }, [signClient, wallet, handleAndRespond, setPendingRequests, addError]);
+  }, [
+    signClient,
+    handleAndRespond,
+    isForActiveWallet,
+    respondWithError,
+    updatePending,
+    updatePendingProposal,
+    addError,
+  ]);
 
   const pair = async (uri: string) => {
     if (!signClient) {
@@ -348,35 +475,90 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const approveRequest = async (request: SessionRequest) => {
-    if (!pendingRequests.find((r) => r.id === request.id)) {
-      return;
-    }
+  const isQueued = (request: SessionRequest) =>
+    pendingRef.current.some((r) => r.id === request.id);
 
-    await handleAndRespond(request);
-    setPendingRequests((p: SessionRequest[]) =>
-      p.filter((r) => r.id !== request.id),
-    );
+  const removeRequest = (request: SessionRequest) =>
+    updatePending((pending) => pending.filter((r) => r.id !== request.id));
+
+  // Each request is answered once, even when the dialog's Reject and its close
+  // both fire, or the user rejects while an approval runs.
+  const approveRequest = async (request: SessionRequest) => {
+    if (!isQueued(request) || answeringRef.current.has(request.id)) return;
+
+    // The request stays queued while it runs, so its dialog stays open.
+    answeringRef.current.add(request.id);
+
+    try {
+      await handleAndRespond(request);
+    } finally {
+      answeringRef.current.delete(request.id);
+      removeRequest(request);
+    }
   };
 
   const rejectRequest = async (request: SessionRequest) => {
-    if (!signClient) throw new Error('Sign client not initialized');
+    if (!isQueued(request) || answeringRef.current.has(request.id)) return;
 
-    if (!pendingRequests.find((r) => r.id === request.id)) {
-      return;
+    removeRequest(request);
+
+    try {
+      await respondWithError(request, USER_REJECTED_ERROR);
+    } catch (error) {
+      console.error('WalletConnect reject failed:', error);
     }
+  };
 
-    await signClient.respond({
-      topic: request.topic,
-      response: {
-        id: request.id,
-        jsonrpc: '2.0',
-        result: null,
-      },
-    });
-    setPendingRequests((p: SessionRequest[]) =>
-      p.filter((r) => r.id !== request.id),
-    );
+  const approveProposal = async () => {
+    const pending = pendingProposalRef.current;
+    if (!signClient || !pending) return;
+
+    updatePendingProposal(null);
+
+    try {
+      // The session is for the wallet and network active when the user
+      // approves, which is the one the dialog showed.
+      const account = await activeAccount();
+
+      if (!account) {
+        throw new Error('No active wallet');
+      }
+
+      const { acknowledged } = await signClient.approve({
+        id: pending.proposal.id,
+        namespaces: {
+          chia: {
+            accounts: [account],
+            methods: pending.approval.methods,
+            events: pending.approval.events,
+          },
+        },
+      });
+
+      await acknowledged();
+      setSessions(signClient.session.getAll());
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : 'Failed to connect';
+      addError({ kind: 'walletconnect', reason: errorMessage });
+      console.error('WalletConnect session approval failed:', error);
+    }
+  };
+
+  const rejectProposal = async () => {
+    const pending = pendingProposalRef.current;
+    if (!signClient || !pending) return;
+
+    updatePendingProposal(null);
+
+    try {
+      await signClient.reject({
+        id: pending.proposal.id,
+        reason: USER_REJECTED_PROPOSAL,
+      });
+    } catch (error) {
+      console.error('WalletConnect session rejection failed:', error);
+    }
   };
 
   return (
@@ -384,13 +566,22 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       value={{ pair, sessions, disconnect, connecting }}
     >
       {children}
-      {pendingRequests.length > 0 && (
-        <RequestDialog
-          request={pendingRequests[0]}
-          approve={approveRequest}
-          reject={rejectRequest}
-          signClient={signClient}
+      {pendingProposal ? (
+        <ProposalDialog
+          pending={pendingProposal}
+          approve={approveProposal}
+          reject={rejectProposal}
         />
+      ) : (
+        pendingRequests.length > 0 && (
+          <RequestDialog
+            key={pendingRequests[0].id}
+            request={pendingRequests[0]}
+            approve={approveRequest}
+            reject={rejectRequest}
+            signClient={signClient}
+          />
+        )
       )}
     </WalletConnectContext.Provider>
   );
@@ -1034,6 +1225,141 @@ const OFF_CHAIN_CANCEL_METADATA = {
   title: 'Delete Offer',
   description: 'Review and delete the offer from your wallet',
 };
+
+interface ProposalDialogProps {
+  pending: PendingProposal;
+  approve: () => void;
+  reject: () => void;
+}
+
+/**
+ * Asks the user before a site connects, showing who is asking, the wallet it
+ * will connect to and the methods it asked for.
+ */
+function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
+  const { wallet } = useWallet();
+  const { proposal, approval } = pending;
+  const metadata = proposal.params.proposer.metadata;
+  const verified = proposal.verifyContext?.verified;
+  const origin = verified?.origin;
+
+  return (
+    <Dialog open={true} onOpenChange={(open) => !open && reject()}>
+      <DialogContent className='max-w-xl'>
+        <DialogHeader>
+          <DialogTitle>
+            <Trans>Connect to a site</Trans>
+          </DialogTitle>
+          <DialogDescription>
+            <Trans>
+              Only connect if you trust this site and opened the connection
+              yourself.
+            </Trans>
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className='max-h-[60vh] overflow-y-auto space-y-4 p-1'>
+          {verified?.isScam ? (
+            <ProposalWarning>
+              <Trans>WalletConnect reports this site as a scam.</Trans>
+            </ProposalWarning>
+          ) : verified?.validation === 'INVALID' ? (
+            <ProposalWarning>
+              <Trans>
+                The site&apos;s address doesn&apos;t match the domain it claims
+                to be. It was opened from{' '}
+                <span className='font-mono break-all'>{origin}</span>.
+              </Trans>
+            </ProposalWarning>
+          ) : null}
+
+          <div>
+            <div className='font-medium'>
+              <Trans>Site</Trans>
+            </div>
+            <div className='text-sm text-muted-foreground wrap-break-word'>
+              {metadata.name || <Trans>Unnamed site</Trans>}
+            </div>
+            <div className='text-sm text-muted-foreground font-mono break-all'>
+              {metadata.url}
+            </div>
+            {verified?.validation === 'VALID' && !verified.isScam ? (
+              <div className='text-xs text-muted-foreground mt-1'>
+                <Trans>WalletConnect verified this address.</Trans>
+              </div>
+            ) : verified?.validation !== 'INVALID' ? (
+              <div className='text-xs text-muted-foreground mt-1'>
+                <Trans>
+                  WalletConnect couldn&apos;t verify this address, so the site
+                  may not be what it says.
+                </Trans>
+              </div>
+            ) : null}
+          </div>
+
+          <div>
+            <div className='font-medium'>
+              <Trans>Wallet</Trans>
+            </div>
+            <div className='text-sm text-muted-foreground wrap-break-word'>
+              {wallet ? `${wallet.name} (${wallet.fingerprint})` : t`None`}
+            </div>
+            <div className='text-xs text-muted-foreground mt-1'>
+              <Trans>
+                The site can only use this wallet. If you switch wallets or
+                networks, it can&apos;t reach the other one.
+              </Trans>
+            </div>
+          </div>
+
+          <div>
+            <div className='font-medium'>
+              <Trans>Requests it may make</Trans>
+            </div>
+            <div className='text-xs text-muted-foreground mb-2'>
+              <Trans>
+                Some, such as reading your addresses, balances, coins and NFTs,
+                are answered without asking you. Signing, sending and offers
+                always ask.
+              </Trans>
+            </div>
+            {approval.methods.length > 0 ? (
+              <ul className='text-xs font-mono text-muted-foreground space-y-0.5'>
+                {approval.methods.map((method) => (
+                  <li key={method}>{method}</li>
+                ))}
+              </ul>
+            ) : (
+              <div className='text-sm text-muted-foreground'>
+                <Trans>None</Trans>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant='outline' onClick={reject}>
+            <Trans>Reject</Trans>
+          </Button>
+          <Button onClick={approve} disabled={!wallet}>
+            <Trans>Connect</Trans>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ProposalWarning({ children }: { children: ReactNode }) {
+  return (
+    <div className='rounded-lg bg-red-50 dark:bg-red-950 p-4 border border-red-200 dark:border-red-800'>
+      <div className='flex items-start gap-3'>
+        <AlertTriangleIcon className='h-5 w-5 text-red-500 mt-0.5 shrink-0' />
+        <p className='text-sm text-red-700 dark:text-red-300'>{children}</p>
+      </div>
+    </div>
+  );
+}
 
 function RequestDialog({
   request,
