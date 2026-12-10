@@ -7097,6 +7097,7 @@ dependencies = [
  "sage",
  "sage-api",
  "sage-api-macro",
+ "sage-rpc",
  "sage-wallet",
  "serde",
  "serde_json",

@@ -127,7 +127,10 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
 - Mini-apps. They run in native webviews, so the Apps page lists nothing and can't start an app.
   The app logs "Failed to refresh sandbox state" to the console on each load because of this.
 - Native features: file dialogs, biometrics, NFC, QR scanning, the share sheet, and window controls.
-- The RPC server settings, since starting it would bind the real RPC port.
+- The RPC server's "Run on startup" setting. Start and Stop do run the real server, on the port set
+  in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
+  certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
+  the settings show a server that fails to start.
 - CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
   The backends run in Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never

@@ -416,8 +416,8 @@ async getSelectedTheme(req: GetSelectedTheme) : Promise<GetSelectedThemeResponse
 async setSelectedTheme(req: SetSelectedTheme) : Promise<EmptyResponse> {
     return await TAURI_INVOKE("set_selected_theme", { req });
 },
-async isRpcRunning() : Promise<boolean> {
-    return await TAURI_INVOKE("is_rpc_running");
+async getRpcStatus() : Promise<RpcStatus> {
+    return await TAURI_INVOKE("get_rpc_status");
 },
 async startRpcServer() : Promise<null> {
     return await TAURI_INVOKE("start_rpc_server");
@@ -3636,6 +3636,11 @@ export type ResyncCatResponse = Record<string, never>
  * Response from resynchronizing the wallet
  */
 export type ResyncResponse = Record<string, never>
+export type RpcStatus = { running: boolean; 
+/**
+ * Why the server last failed to start, or stopped on its own, if it did.
+ */
+error: string | null }
 export type RuntimeTargetParams = { appId: string }
 export type RustBridgeErrorPayload = { code: string; message: string }
 export type RustBridgeErrorResponse = { bridgeVersion: string; id: string; ok: boolean; error: RustBridgeErrorPayload }

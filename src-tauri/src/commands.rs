@@ -2,7 +2,7 @@ use std::{fs, time::Duration};
 
 use crate::{
     app_state::{self, AppState, Initialized, RpcTask},
-    error::Result,
+    error::{Error, Result},
 };
 use reqwest::StatusCode;
 use sage_api::{wallet_connect::*, *};
@@ -10,7 +10,6 @@ use sage_api_macro::impl_endpoints_tauri;
 #[cfg(not(mobile))]
 use sage_apps::ensure_initial_sandbox_run;
 use sage_config::{NetworkConfig, Wallet, WalletDefaults};
-use sage_rpc::start_rpc;
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
 use tauri::{AppHandle, State, command};
@@ -61,7 +60,11 @@ pub async fn initialize(
     let app_state = state.read().await;
 
     if app_state.config.rpc.enabled {
-        *rpc_task.0.lock().await = Some(tokio::spawn(start_rpc((*state).clone())));
+        drop(app_state);
+
+        // The app is usable without the RPC server, so a failure to start it is only logged, and
+        // the settings show it instead of the server as running.
+        let _ = rpc_task.0.lock().await.start((*state).clone()).await;
     }
 
     Ok(())
@@ -109,10 +112,23 @@ pub async fn default_wallet_config(state: State<'_, AppState>) -> Result<WalletD
     Ok(state.read().await.wallet_config.defaults)
 }
 
+#[derive(Serialize, Type)]
+pub struct RpcStatus {
+    running: bool,
+    /// Why the server last failed to start, or stopped on its own, if it did.
+    error: Option<String>,
+}
+
 #[command]
 #[specta]
-pub async fn is_rpc_running(rpc_task: State<'_, RpcTask>) -> Result<bool> {
-    Ok(rpc_task.0.lock().await.is_some())
+pub async fn get_rpc_status(rpc_task: State<'_, RpcTask>) -> Result<RpcStatus> {
+    let mut server = rpc_task.0.lock().await;
+    let running = server.is_running().await;
+
+    Ok(RpcStatus {
+        running,
+        error: server.error().map(str::to_string),
+    })
 }
 
 #[command]
@@ -121,18 +137,19 @@ pub async fn start_rpc_server(
     state: State<'_, AppState>,
     rpc_task: State<'_, RpcTask>,
 ) -> Result<()> {
-    let mut rpc_task = rpc_task.0.lock().await;
-    *rpc_task = Some(tokio::spawn(start_rpc((*state).clone())));
-    Ok(())
+    rpc_task
+        .0
+        .lock()
+        .await
+        .start((*state).clone())
+        .await
+        .map_err(|error| Error::internal(format!("{error:#}")))
 }
 
 #[command]
 #[specta]
 pub async fn stop_rpc_server(rpc_task: State<'_, RpcTask>) -> Result<()> {
-    let mut rpc_task = rpc_task.0.lock().await;
-    if let Some(handle) = rpc_task.take() {
-        handle.abort();
-    }
+    rpc_task.0.lock().await.stop().await;
     Ok(())
 }
 

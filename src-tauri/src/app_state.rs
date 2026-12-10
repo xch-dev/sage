@@ -3,21 +3,19 @@ use std::sync::Arc;
 use sage::{RefreshDebouncer, Result, Sage, api_sync_event};
 #[cfg(not(mobile))]
 use sage_apps::{AppsHostState, emit_selected_wallet_changed, process_sage_network_change};
+use sage_rpc::RpcServer;
 use sage_wallet::SyncEvent;
 #[cfg(not(mobile))]
 use tauri::Manager;
 use tauri::{AppHandle, Emitter};
-use tokio::{
-    sync::{Mutex, RwLock},
-    task::JoinHandle,
-};
+use tokio::sync::{Mutex, RwLock};
 
 use crate::error;
 
 /// The outcome of initialization, once it has been attempted.
 pub struct Initialized(pub Mutex<Option<error::Result<()>>>);
 
-pub struct RpcTask(pub Mutex<Option<JoinHandle<anyhow::Result<()>>>>);
+pub struct RpcTask(pub Mutex<RpcServer>);
 
 /// Endpoints that only read `Sage` share it, and run at the same time. Spends are kept from
 /// conflicting by the wallet's spend lock, rather than by this lock.

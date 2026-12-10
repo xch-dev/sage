@@ -167,7 +167,7 @@ macro_rules! sage_commands {
             commands::send_transaction_immediately,
             commands::get_selected_theme,
             commands::set_selected_theme,
-            commands::is_rpc_running,
+            commands::get_rpc_status,
             commands::start_rpc_server,
             commands::stop_rpc_server,
             commands::get_rpc_run_on_startup,
@@ -353,7 +353,7 @@ pub fn run() {
             let app_state = AppState::new(RwLock::new(Sage::new(&path, false)));
 
             app.manage(Initialized(Mutex::new(None)));
-            app.manage(RpcTask(Mutex::new(None)));
+            app.manage(RpcTask(Mutex::default()));
             app.manage(app_state);
 
             #[cfg(not(mobile))]
