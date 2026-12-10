@@ -138,20 +138,17 @@ async fn invoke_rpc_command(
     rpc: &Mutex<RpcServer>,
     command: &str,
 ) -> Option<Result<Value, BridgeError>> {
-    let mut rpc = rpc.lock().await;
-
     Some(match command {
-        "get_rpc_status" => {
-            let running = rpc.is_running().await;
-            Ok(json!({ "running": running, "error": rpc.error() }))
-        }
+        "get_rpc_status" => BridgeError::to_value(rpc.lock().await.status().await),
         "start_rpc_server" => rpc
+            .lock()
+            .await
             .start(sage.clone())
             .await
             .map(|()| Value::Null)
             .map_err(|error| BridgeError::internal(format!("{error:#}"))),
         "stop_rpc_server" => {
-            rpc.stop().await;
+            rpc.lock().await.stop().await;
             Ok(Value::Null)
         }
         _ => return None,

@@ -1,7 +1,7 @@
 use std::{fs, time::Duration};
 
 use crate::{
-    app_state::{self, AppState, Initialized, RpcTask},
+    app_state::{self, AppState, Initialized, RpcServerState},
     error::{Error, Result},
 };
 use reqwest::StatusCode;
@@ -22,7 +22,7 @@ pub async fn initialize(
     app_handle: AppHandle,
     state: State<'_, AppState>,
     initialized: State<'_, Initialized>,
-    rpc_task: State<'_, RpcTask>,
+    rpc_server: State<'_, RpcServerState>,
 ) -> Result<()> {
     let mut initialized = initialized.0.lock().await;
 
@@ -57,14 +57,10 @@ pub async fn initialize(
         }
     });
 
-    let app_state = state.read().await;
-
-    if app_state.config.rpc.enabled {
-        drop(app_state);
-
+    if state.read().await.config.rpc.enabled {
         // The app is usable without the RPC server, so a failure to start it is only logged, and
         // the settings show it instead of the server as running.
-        let _ = rpc_task.0.lock().await.start((*state).clone()).await;
+        let _ = rpc_server.0.lock().await.start((*state).clone()).await;
     }
 
     Ok(())
@@ -112,32 +108,19 @@ pub async fn default_wallet_config(state: State<'_, AppState>) -> Result<WalletD
     Ok(state.read().await.wallet_config.defaults)
 }
 
-#[derive(Serialize, Type)]
-pub struct RpcStatus {
-    running: bool,
-    /// Why the server last failed to start, or stopped on its own, if it did.
-    error: Option<String>,
-}
-
 #[command]
 #[specta]
-pub async fn get_rpc_status(rpc_task: State<'_, RpcTask>) -> Result<RpcStatus> {
-    let mut server = rpc_task.0.lock().await;
-    let running = server.is_running().await;
-
-    Ok(RpcStatus {
-        running,
-        error: server.error().map(str::to_string),
-    })
+pub async fn get_rpc_status(rpc_server: State<'_, RpcServerState>) -> Result<RpcStatus> {
+    Ok(rpc_server.0.lock().await.status().await)
 }
 
 #[command]
 #[specta]
 pub async fn start_rpc_server(
     state: State<'_, AppState>,
-    rpc_task: State<'_, RpcTask>,
+    rpc_server: State<'_, RpcServerState>,
 ) -> Result<()> {
-    rpc_task
+    rpc_server
         .0
         .lock()
         .await
@@ -148,8 +131,8 @@ pub async fn start_rpc_server(
 
 #[command]
 #[specta]
-pub async fn stop_rpc_server(rpc_task: State<'_, RpcTask>) -> Result<()> {
-    rpc_task.0.lock().await.stop().await;
+pub async fn stop_rpc_server(rpc_server: State<'_, RpcServerState>) -> Result<()> {
+    rpc_server.0.lock().await.stop().await;
     Ok(())
 }
 

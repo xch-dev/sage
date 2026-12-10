@@ -15,7 +15,7 @@ use crate::error;
 /// The outcome of initialization, once it has been attempted.
 pub struct Initialized(pub Mutex<Option<error::Result<()>>>);
 
-pub struct RpcTask(pub Mutex<RpcServer>);
+pub struct RpcServerState(pub Mutex<RpcServer>);
 
 /// Endpoints that only read `Sage` share it, and run at the same time. Spends are kept from
 /// conflicting by the wallet's spend lock, rather than by this lock.

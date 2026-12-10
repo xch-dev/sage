@@ -4,8 +4,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use axum_server::tls_rustls::{self, RustlsConfig};
+use axum_server::{
+    Handle,
+    tls_rustls::{self, RustlsConfig},
+};
 use sage::Sage;
+use sage_api::RpcStatus;
 use tokio::{sync::RwLock, task::JoinHandle};
 use tracing::{error, info};
 
@@ -55,9 +59,16 @@ pub async fn bind_rpc(sage: Arc<RwLock<Sage>>) -> Result<RpcListener> {
 impl RpcListener {
     /// Serves requests until the server fails.
     pub async fn serve(self) -> Result<()> {
+        self.serve_with_handle(Handle::new()).await
+    }
+
+    /// Serves requests until the server fails or `handle` shuts it down, which also closes the
+    /// connections it has open.
+    pub async fn serve_with_handle(self, handle: Handle) -> Result<()> {
         let router = make_router(self.sage);
 
         tls_rustls::from_tcp_rustls(self.listener, self.config)
+            .handle(handle)
             .serve(router.into_make_service())
             .await?;
 
@@ -69,6 +80,7 @@ impl RpcListener {
 #[derive(Debug, Default)]
 pub struct RpcServer {
     pub(crate) task: Option<JoinHandle<Result<()>>>,
+    pub(crate) handle: Handle,
     pub(crate) error: Option<String>,
 }
 
@@ -81,7 +93,10 @@ impl RpcServer {
 
         match bind_rpc(sage).await {
             Ok(listener) => {
-                self.task = Some(tokio::spawn(listener.serve()));
+                self.handle = Handle::new();
+                self.task = Some(tokio::spawn(
+                    listener.serve_with_handle(self.handle.clone()),
+                ));
                 Ok(())
             }
             Err(error) => {
@@ -92,9 +107,11 @@ impl RpcServer {
         }
     }
 
-    /// Stops the server, and waits until it has released its port.
+    /// Stops the server and closes its open connections, so clients can't keep using it, and waits
+    /// until it has released its port.
     pub async fn stop(&mut self) {
         if let Some(task) = self.task.take() {
+            self.handle.shutdown();
             task.abort();
             let _ = task.await;
         }
@@ -122,5 +139,12 @@ impl RpcServer {
     /// Why the server last failed to start, or stopped on its own, if it did.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub async fn status(&mut self) -> RpcStatus {
+        RpcStatus {
+            running: self.is_running().await,
+            error: self.error.clone(),
+        }
     }
 }

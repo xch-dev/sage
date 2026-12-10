@@ -3,6 +3,9 @@
 use std::net::TcpListener;
 
 use anyhow::{Result, bail};
+use reqwest::Identity;
+use sage_api::{GetVersion, RpcStatus};
+use sage_client::Client;
 use tokio::task::JoinHandle;
 
 use crate::RpcServer;
@@ -15,6 +18,31 @@ async fn use_port(app: &TestApp, port: u16) {
 
 fn free_port() -> Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+/// A client with the wallet's certificate, as `sage-cli` uses.
+async fn client(app: &TestApp, port: u16) -> Result<Client> {
+    let ssl = app.sage.read().await.path.join("ssl");
+    let mut pem = std::fs::read(ssl.join("wallet.crt"))?;
+    pem.extend(std::fs::read(ssl.join("wallet.key"))?);
+
+    Ok(Client::from_addr_and_identity(
+        ([127, 0, 0, 1], port).into(),
+        Identity::from_pem(&pem)?,
+    )?)
+}
+
+async fn stopped_task(task: JoinHandle<Result<()>>) -> RpcServer {
+    let server = RpcServer {
+        task: Some(task),
+        ..RpcServer::default()
+    };
+
+    while !server.task.as_ref().is_some_and(JoinHandle::is_finished) {
+        tokio::task::yield_now().await;
+    }
+
+    server
 }
 
 #[tokio::test]
@@ -71,22 +99,60 @@ async fn test_restart_releases_the_old_port() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_stop_closes_open_connections() -> Result<()> {
+    let app = TestApp::new().await?;
+    let port = free_port()?;
+    use_port(&app, port).await;
+
+    let mut server = RpcServer::default();
+    server.start(app.sage.clone()).await?;
+
+    // The client keeps this connection open for the next request.
+    let client = client(&app, port).await?;
+    client.get_version(GetVersion {}).await?;
+
+    server.stop().await;
+    assert!(client.get_version(GetVersion {}).await.is_err());
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_a_server_that_stopped_is_not_running() -> Result<()> {
-    let mut server = RpcServer {
-        task: Some(tokio::spawn(async { bail!("the listener failed") })),
-        error: None,
-    };
+    let mut server = stopped_task(tokio::spawn(async { bail!("the listener failed") })).await;
 
-    while !server.task.as_ref().is_some_and(JoinHandle::is_finished) {
-        tokio::task::yield_now().await;
-    }
-
-    assert!(!server.is_running().await);
-    assert_eq!(server.error(), Some("the listener failed"));
+    assert_eq!(
+        server.status().await,
+        RpcStatus {
+            running: false,
+            error: Some("the listener failed".to_string()),
+        }
+    );
 
     // Stopping clears the error.
     server.stop().await;
     assert_eq!(server.error(), None);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_server_that_returned_or_panicked_is_not_running() -> Result<()> {
+    let tasks = [
+        tokio::spawn(async { Ok(()) }),
+        tokio::spawn(async { panic!("the server panicked") }),
+    ];
+
+    for task in tasks {
+        let mut server = stopped_task(task).await;
+        assert!(!server.is_running().await);
+
+        let error = server.error().expect("no error");
+        assert!(
+            error.starts_with("The RPC server stopped unexpectedly"),
+            "{error}"
+        );
+    }
 
     Ok(())
 }

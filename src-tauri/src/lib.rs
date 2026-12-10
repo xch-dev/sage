@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use app_state::{AppState, Initialized, RpcTask};
+use app_state::{AppState, Initialized, RpcServerState};
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage::Sage;
 use sage_api::SyncEvent;
@@ -353,7 +353,7 @@ pub fn run() {
             let app_state = AppState::new(RwLock::new(Sage::new(&path, false)));
 
             app.manage(Initialized(Mutex::new(None)));
-            app.manage(RpcTask(Mutex::default()));
+            app.manage(RpcServerState(Mutex::default()));
             app.manage(app_state);
 
             #[cfg(not(mobile))]

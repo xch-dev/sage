@@ -106,7 +106,7 @@ function WalletConnectSettings() {
   );
 }
 
-function RpcSettings() {
+export function RpcSettings() {
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 

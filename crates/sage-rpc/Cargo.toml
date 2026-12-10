@@ -30,6 +30,8 @@ serde_json = { workspace = true }
 indexmap = { workspace = true }
 
 [dev-dependencies]
+sage-client = { workspace = true }
+reqwest = { workspace = true }
 tempfile = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 rand = { workspace = true }

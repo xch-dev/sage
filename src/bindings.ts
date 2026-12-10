@@ -3636,6 +3636,9 @@ export type ResyncCatResponse = Record<string, never>
  * Response from resynchronizing the wallet
  */
 export type ResyncResponse = Record<string, never>
+/**
+ * Whether the app's RPC server is running.
+ */
 export type RpcStatus = { running: boolean; 
 /**
  * Why the server last failed to start, or stopped on its own, if it did.
