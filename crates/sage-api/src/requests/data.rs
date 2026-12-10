@@ -201,7 +201,7 @@ pub struct GetVersion {}
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GetVersionResponse {
     /// Semantic version string
-    #[cfg_attr(feature = "openapi", schema(example = "0.13.1"))]
+    #[cfg_attr(feature = "openapi", schema(example = "0.14.0"))]
     pub version: String,
 }
 

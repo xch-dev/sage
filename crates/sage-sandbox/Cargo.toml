@@ -1,6 +1,6 @@
 [package]
 name = "sage-sandbox"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "A throwaway Sage backend on a simulated chain, for testing the UI in a browser."
