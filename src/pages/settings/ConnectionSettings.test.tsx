@@ -51,6 +51,8 @@ function renderWith(status: RpcStatus) {
 }
 
 beforeEach(() => {
+  // Without the status poll, the page has to refresh the status itself after a click.
+  vi.spyOn(window, 'setInterval').mockReturnValue(0 as never);
   commands.getRpcRunOnStartup.mockResolvedValue(false);
   commands.getRpcPort.mockResolvedValue(9257);
 });
@@ -58,6 +60,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('RpcSettings', () => {

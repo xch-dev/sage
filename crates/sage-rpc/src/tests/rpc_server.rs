@@ -3,6 +3,7 @@
 use std::net::TcpListener;
 
 use anyhow::{Result, bail};
+use axum_server::Handle;
 use reqwest::Identity;
 use sage_api::{GetVersion, RpcStatus};
 use sage_client::Client;
@@ -33,16 +34,28 @@ async fn client(app: &TestApp, port: u16) -> Result<Client> {
 }
 
 async fn stopped_task(task: JoinHandle<Result<()>>) -> RpcServer {
-    let server = RpcServer {
-        task: Some(task),
-        ..RpcServer::default()
-    };
-
-    while !server.task.as_ref().is_some_and(JoinHandle::is_finished) {
+    while !task.is_finished() {
         tokio::task::yield_now().await;
     }
 
-    server
+    RpcServer {
+        running: Some((task, Handle::new())),
+        error: None,
+    }
+}
+
+fn running() -> RpcStatus {
+    RpcStatus {
+        running: true,
+        error: None,
+    }
+}
+
+fn stopped() -> RpcStatus {
+    RpcStatus {
+        running: false,
+        error: None,
+    }
 }
 
 #[tokio::test]
@@ -57,14 +70,18 @@ async fn test_start_reports_a_port_in_use() -> Result<()> {
     let error = format!("{:#}", server.start(app.sage.clone()).await.unwrap_err());
 
     assert!(error.contains(&format!("port {port}")), "{error}");
-    assert!(!server.is_running().await);
-    assert_eq!(server.error(), Some(error.as_str()));
+    assert_eq!(
+        server.status().await,
+        RpcStatus {
+            running: false,
+            error: Some(error),
+        }
+    );
 
     // Starting again once the port is free clears the error.
     drop(taken);
     server.start(app.sage.clone()).await?;
-    assert!(server.is_running().await);
-    assert_eq!(server.error(), None);
+    assert_eq!(server.status().await, running());
 
     Ok(())
 }
@@ -81,18 +98,18 @@ async fn test_restart_releases_the_old_port() -> Result<()> {
 
     // Starting again on the same port stops the old server first, rather than failing to bind.
     server.start(app.sage.clone()).await?;
-    assert!(server.is_running().await);
+    assert_eq!(server.status().await, running());
 
     // After a port change, the old port is released.
     let second = free_port()?;
     use_port(&app, second).await;
     server.start(app.sage.clone()).await?;
-    assert!(server.is_running().await);
+    assert_eq!(server.status().await, running());
     drop(TcpListener::bind(("127.0.0.1", first))?);
     assert!(TcpListener::bind(("127.0.0.1", second)).is_err());
 
     server.stop().await;
-    assert!(!server.is_running().await);
+    assert_eq!(server.status().await, stopped());
     drop(TcpListener::bind(("127.0.0.1", second))?);
 
     Ok(())
@@ -131,7 +148,7 @@ async fn test_a_server_that_stopped_is_not_running() -> Result<()> {
 
     // Stopping clears the error.
     server.stop().await;
-    assert_eq!(server.error(), None);
+    assert_eq!(server.status().await, stopped());
 
     Ok(())
 }
@@ -144,10 +161,10 @@ async fn test_a_server_that_returned_or_panicked_is_not_running() -> Result<()> 
     ];
 
     for task in tasks {
-        let mut server = stopped_task(task).await;
-        assert!(!server.is_running().await);
+        let status = stopped_task(task).await.status().await;
+        assert!(!status.running);
 
-        let error = server.error().expect("no error");
+        let error = status.error.expect("no error");
         assert!(
             error.starts_with("The RPC server stopped unexpectedly"),
             "{error}"

@@ -79,8 +79,9 @@ impl RpcListener {
 /// The RPC server run by the app, which can be started and stopped from the settings.
 #[derive(Debug, Default)]
 pub struct RpcServer {
-    pub(crate) task: Option<JoinHandle<Result<()>>>,
-    pub(crate) handle: Handle,
+    /// The running server's task, and the handle that shuts it down.
+    pub(crate) running: Option<(JoinHandle<Result<()>>, Handle)>,
+    /// Why the server last failed to start, or stopped on its own, if it did.
     pub(crate) error: Option<String>,
 }
 
@@ -93,10 +94,9 @@ impl RpcServer {
 
         match bind_rpc(sage).await {
             Ok(listener) => {
-                self.handle = Handle::new();
-                self.task = Some(tokio::spawn(
-                    listener.serve_with_handle(self.handle.clone()),
-                ));
+                let handle = Handle::new();
+                let task = tokio::spawn(listener.serve_with_handle(handle.clone()));
+                self.running = Some((task, handle));
                 Ok(())
             }
             Err(error) => {
@@ -110,8 +110,8 @@ impl RpcServer {
     /// Stops the server and closes its open connections, so clients can't keep using it, and waits
     /// until it has released its port.
     pub async fn stop(&mut self) {
-        if let Some(task) = self.task.take() {
-            self.handle.shutdown();
+        if let Some((task, handle)) = self.running.take() {
+            handle.shutdown();
             task.abort();
             let _ = task.await;
         }
@@ -119,10 +119,10 @@ impl RpcServer {
         self.error = None;
     }
 
-    /// Whether the server is running. A server that has stopped on its own isn't, and its error is
-    /// kept for [`RpcServer::error`].
-    pub async fn is_running(&mut self) -> bool {
-        if let Some(task) = self.task.take_if(|task| task.is_finished()) {
+    /// Whether the server is running, and why it isn't if it failed. A server that has stopped on
+    /// its own isn't running.
+    pub async fn status(&mut self) -> RpcStatus {
+        if let Some((task, _)) = self.running.take_if(|(task, _)| task.is_finished()) {
             let error = match task.await {
                 Ok(Ok(())) => anyhow!("The RPC server stopped unexpectedly"),
                 Ok(Err(error)) => error,
@@ -133,17 +133,8 @@ impl RpcServer {
             self.error = Some(format!("{error:#}"));
         }
 
-        self.task.is_some()
-    }
-
-    /// Why the server last failed to start, or stopped on its own, if it did.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    pub async fn status(&mut self) -> RpcStatus {
         RpcStatus {
-            running: self.is_running().await,
+            running: self.running.is_some(),
             error: self.error.clone(),
         }
     }
