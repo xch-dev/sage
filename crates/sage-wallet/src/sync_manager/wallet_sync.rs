@@ -12,9 +12,10 @@ use crate::{SyncCommand, Wallet, WalletError, WalletKind, WalletPeer};
 
 use super::{PeerState, SyncEvent};
 
-/// How many times a sync falls back to an earlier peak when the peer rejects one as reorged
-/// out. A reorg rarely goes deeper than the last peak, so more than this is the peer's doing.
-const MAX_PEAK_FALLBACKS: usize = 3;
+/// How many peaks a sync tries before falling back to genesis, when the peer rejects them as
+/// reorged out. A reorg rarely goes deeper than the last peak, so this only bounds the round
+/// trips spent on peaks that aren't on the chain, such as ones a peer on a fork claimed.
+pub(super) const MAX_PEAK_FALLBACKS: usize = 3;
 
 pub async fn sync_wallet(
     wallet: Arc<Wallet>,
@@ -49,9 +50,9 @@ pub async fn sync_wallet(
 
     // The last peak is the peer's claim when a previous sync finished, so it may have been
     // reorged out since. Peers reject syncing from a block that isn't on their chain, so fall
-    // back to an earlier peak, a few times at most. Once the fallbacks run out, the rejection
-    // is the peer's fault and it's banned. The rejected peaks are only forgotten once the sync
-    // succeeds, so a peer that rejects everything can't make the wallet forget them.
+    // back to an earlier peak, a few times at most, and then to genesis. No honest peer rejects
+    // genesis, so a rejection there is the peer's fault and it's banned. The rejected peaks are
+    // only forgotten once the sync succeeds.
     let mut start = if delta_sync {
         wallet.db.latest_peak().await?
     } else {
@@ -64,7 +65,7 @@ pub async fn sync_wallet(
             &wallet,
             &peer,
             start,
-            coin_ids.clone(),
+            &coin_ids,
             &p2_puzzle_hashes,
             &sync_sender,
             &command_sender,
@@ -72,16 +73,18 @@ pub async fn sync_wallet(
         .await;
 
         match (result, start) {
-            (Err(WalletError::Reorg), Some((height, header_hash)))
-                if rejected_peaks.len() < MAX_PEAK_FALLBACKS =>
-            {
+            (Err(WalletError::Reorg), Some((height, header_hash))) => {
                 warn!(
                     "Peak {height} with header hash {header_hash} isn't on peer {}'s chain, \
                      syncing from an earlier one",
                     peer.socket_addr()
                 );
-                start = wallet.db.latest_peak_below(height).await?;
                 rejected_peaks.push(height);
+                start = if rejected_peaks.len() < MAX_PEAK_FALLBACKS {
+                    wallet.db.latest_peak_below(height).await?
+                } else {
+                    None
+                };
             }
             (result, _) => {
                 result?;
@@ -163,7 +166,7 @@ async fn sync_from_peak(
     wallet: &Wallet,
     peer: &WalletPeer,
     start: Option<(u32, Bytes32)>,
-    coin_ids: Vec<Bytes32>,
+    coin_ids: &[Bytes32],
     p2_puzzle_hashes: &[Bytes32],
     sync_sender: &mpsc::Sender<SyncEvent>,
     command_sender: &mpsc::Sender<SyncCommand>,
@@ -207,7 +210,7 @@ async fn sync_coin_ids(
     peer: &WalletPeer,
     start_height: Option<u32>,
     start_header_hash: Bytes32,
-    coin_ids: Vec<Bytes32>,
+    coin_ids: &[Bytes32],
     sync_sender: mpsc::Sender<SyncEvent>,
     command_sender: mpsc::Sender<SyncCommand>,
     only_send_event_if_spent: bool,
@@ -444,7 +447,7 @@ pub async fn add_new_subscriptions(
             peer,
             None,
             wallet.genesis_challenge,
-            batch.to_vec(),
+            batch,
             sync_sender.clone(),
             command_sender.clone(),
             true,

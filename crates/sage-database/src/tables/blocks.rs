@@ -18,7 +18,7 @@ impl Database {
     }
 
     pub async fn latest_peak(&self) -> Result<Option<(u32, Bytes32)>> {
-        latest_peak(&self.pool).await
+        latest_peak_below(&self.pool, i64::from(u32::MAX) + 1).await
     }
 
     /// Stops using the block at a height as a peak to sync from, once it has been reorged out.
@@ -29,7 +29,7 @@ impl Database {
 
     /// The highest peak below a height, such as when the peak at that height was reorged out.
     pub async fn latest_peak_below(&self, height: u32) -> Result<Option<(u32, Bytes32)>> {
-        latest_peak_below(&self.pool, height).await
+        latest_peak_below(&self.pool, height.into()).await
     }
 }
 
@@ -100,28 +100,9 @@ async fn insert_block(
     Ok(())
 }
 
-async fn latest_peak(conn: impl SqliteExecutor<'_>) -> Result<Option<(u32, Bytes32)>> {
-    sqlx::query!(
-        "
-        SELECT height, header_hash
-        FROM blocks
-        WHERE header_hash IS NOT NULL AND is_peak = TRUE
-        ORDER BY height DESC
-        LIMIT 1
-        "
-    )
-    .fetch_optional(conn)
-    .await?
-    .and_then(|row| {
-        row.header_hash
-            .map(|hash| Ok((row.height.convert()?, hash.convert()?)))
-    })
-    .transpose()
-}
-
 async fn latest_peak_below(
     conn: impl SqliteExecutor<'_>,
-    height: u32,
+    height: i64,
 ) -> Result<Option<(u32, Bytes32)>> {
     sqlx::query!(
         "

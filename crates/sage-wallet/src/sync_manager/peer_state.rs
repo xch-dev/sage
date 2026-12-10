@@ -62,14 +62,14 @@ impl PeerState {
     /// peer from deciding which peers are behind, or which one to sync from. It's `None` with
     /// fewer than two peers, since one claim can't be checked against anything.
     fn agreed_peak(&self) -> Option<u32> {
-        agreed_peak(self.peers.values().map(|info| info.claimed_peak))
+        lower_median_peak(self.peers.values().map(|info| info.claimed_peak))
     }
 
     /// Auto-discovered peers that are more than [`MAX_PEER_LAG`] blocks behind the peak agreed
     /// on by every peer including a new one claiming `new_peak`. User-managed peers are left
     /// alone, since the user chose them.
     pub(super) fn peers_behind(&self, new_peak: u32) -> Vec<IpAddr> {
-        let Some(agreed_peak) = agreed_peak(
+        let Some(agreed_peak) = lower_median_peak(
             self.peers
                 .values()
                 .map(|info| info.claimed_peak)
@@ -80,7 +80,9 @@ impl PeerState {
 
         self.peers
             .iter()
-            .filter(|(_, info)| !info.user_managed && is_behind(info.claimed_peak, agreed_peak))
+            .filter(|(_, info)| {
+                !info.user_managed && is_too_far_behind(info.claimed_peak, agreed_peak)
+            })
             .map(|(&ip, _)| ip)
             .collect()
     }
@@ -89,7 +91,7 @@ impl PeerState {
     /// connected peers agree on.
     pub(super) fn is_behind(&self, peak: u32) -> bool {
         self.agreed_peak()
-            .is_some_and(|agreed_peak| is_behind(peak, agreed_peak))
+            .is_some_and(|agreed_peak| is_too_far_behind(peak, agreed_peak))
     }
 
     /// Every peer, best first: peers near the agreed peak before the rest, then the highest
@@ -170,8 +172,7 @@ impl PeerState {
         }
     }
 
-    /// Every peer, best first: peers near the agreed peak before the rest, then the highest
-    /// claimed peak first.
+    /// Every peer, best first. See [`Self::ranked_peers`].
     pub fn peers_by_peak(&self) -> impl Iterator<Item = &WalletPeer> {
         self.ranked_peers().map(|info| &info.peer)
     }
@@ -270,7 +271,7 @@ impl PeerState {
 }
 
 /// Whether a claimed peak is more than [`MAX_PEER_LAG`] blocks behind the agreed peak.
-fn is_behind(peak: u32, agreed_peak: u32) -> bool {
+fn is_too_far_behind(peak: u32, agreed_peak: u32) -> bool {
     peak.saturating_add(MAX_PEER_LAG) < agreed_peak
 }
 
@@ -281,7 +282,7 @@ fn is_near(peak: u32, agreed_peak: Option<u32>) -> bool {
 }
 
 /// The lower median of the claimed peaks, or `None` with fewer than two.
-fn agreed_peak(claimed_peaks: impl Iterator<Item = u32>) -> Option<u32> {
+fn lower_median_peak(claimed_peaks: impl Iterator<Item = u32>) -> Option<u32> {
     let claimed_peaks = claimed_peaks.sorted_unstable().collect_vec();
 
     if claimed_peaks.len() < 2 {
@@ -380,14 +381,20 @@ mod tests {
     }
 
     #[test]
-    fn agreed_peak_is_the_lower_median() {
-        assert_eq!(agreed_peak([].into_iter()), None);
-        assert_eq!(agreed_peak([100].into_iter()), None);
-        assert_eq!(agreed_peak([100, u32::MAX].into_iter()), Some(100));
-        assert_eq!(agreed_peak([u32::MAX, 90, 100].into_iter()), Some(100));
-        assert_eq!(agreed_peak([100, 101, 99, 100].into_iter()), Some(100));
+    fn lower_median_peak_needs_two_claims() {
+        assert_eq!(lower_median_peak([].into_iter()), None);
+        assert_eq!(lower_median_peak([100].into_iter()), None);
+        assert_eq!(lower_median_peak([100, u32::MAX].into_iter()), Some(100));
         assert_eq!(
-            agreed_peak([u32::MAX, u32::MAX, 100, 100, 100].into_iter()),
+            lower_median_peak([u32::MAX, 90, 100].into_iter()),
+            Some(100)
+        );
+        assert_eq!(
+            lower_median_peak([100, 101, 99, 100].into_iter()),
+            Some(100)
+        );
+        assert_eq!(
+            lower_median_peak([u32::MAX, u32::MAX, 100, 100, 100].into_iter()),
             Some(100)
         );
     }
