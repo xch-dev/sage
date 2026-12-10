@@ -131,13 +131,14 @@ async fn asset_balance_leaves_pending_coins_out_of_spendable() -> Result<()> {
     app.wait_for_coins().await;
 
     // Sending to itself, the wallet owns both the payment and the change, but can't select
-    // either until the transaction confirms.
+    // either until the transaction confirms. The fee makes the outputs differ from the input, so
+    // the confirmed total shows it counts the coins being created, not the one being spent.
     let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
     app.send_xch(SendXch {
         confirmed_handles: Vec::new(),
         address,
         amount: Amount::u64(600),
-        fee: Amount::u64(0),
+        fee: Amount::u64(100),
         memos: Vec::new(),
         clawback: None,
         auto_submit: true,
@@ -146,10 +147,10 @@ async fn asset_balance_leaves_pending_coins_out_of_spendable() -> Result<()> {
         deduct_fee: false,
     })
     .await?;
-    assert_balance(&balance(&app, None, None).await?, 1_000, 0, 0);
+    assert_balance(&balance(&app, None, None).await?, 900, 0, 0);
 
     app.wait_for_coins().await;
-    assert_balance(&balance(&app, None, None).await?, 1_000, 1_000, 2);
+    assert_balance(&balance(&app, None, None).await?, 900, 900, 2);
 
     Ok(())
 }

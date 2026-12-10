@@ -2,7 +2,7 @@ use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
 };
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteExecutor, SqlitePool, query};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query};
 
 use crate::{
     AssetKind, Convert, Database, DatabaseError, DatabaseTx, Result, SerializedDid,
@@ -112,7 +112,8 @@ impl Database {
     }
 
     pub async fn asset_balance(&self, asset_filter: AssetFilter) -> Result<AssetBalance> {
-        asset_balance(&self.pool, asset_filter).await
+        let mut tx = self.read_tx().await?;
+        asset_balance(&mut tx.tx, asset_filter).await
     }
 
     pub async fn are_coins_spendable(&self, coin_ids: &[Bytes32]) -> Result<bool> {
@@ -622,13 +623,17 @@ async fn selectable_token_balance(
     Ok(total)
 }
 
-async fn asset_balance(conn: &SqlitePool, asset_filter: AssetFilter) -> Result<AssetBalance> {
-    // One transaction, so that both totals describe the same set of coins.
-    let mut tx = conn.begin().await?;
-
-    let (owned, _) = coin_amounts(&mut *tx, "owned_coins", asset_filter).await?;
+async fn asset_balance(
+    conn: &mut SqliteConnection,
+    asset_filter: AssetFilter,
+) -> Result<AssetBalance> {
+    // Both views compare clawback and option expirations with the time each statement starts,
+    // and every selectable coin is also owned. Reading the selectable coins first means a coin
+    // that unlocks between the two statements is counted in neither or only in owned, so the
+    // spendable total never exceeds the owned one.
     let (selectable, selectable_coin_count) =
-        coin_amounts(&mut *tx, "selectable_coins", asset_filter).await?;
+        coin_amounts(&mut *conn, "selectable_coins", asset_filter).await?;
+    let (owned, _) = coin_amounts(&mut *conn, "owned_coins", asset_filter).await?;
 
     Ok(AssetBalance {
         owned,
@@ -641,7 +646,7 @@ async fn asset_balance(conn: &SqlitePool, asset_filter: AssetFilter) -> Result<A
 /// are stored as blobs, so they are added up here rather than in SQL.
 async fn coin_amounts(
     conn: impl SqliteExecutor<'_>,
-    table: &str,
+    table: &'static str,
     asset_filter: AssetFilter,
 ) -> Result<(u128, u32)> {
     let mut query = QueryBuilder::new(format!("SELECT amount FROM {table}"));
