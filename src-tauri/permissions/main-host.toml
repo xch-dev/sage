@@ -139,7 +139,7 @@ commands.allow = [
     "send_transaction_immediately",
     "get_selected_theme",
     "set_selected_theme",
-    "is_rpc_running",
+    "get_rpc_status",
     "start_rpc_server",
     "stop_rpc_server",
     "get_rpc_run_on_startup",

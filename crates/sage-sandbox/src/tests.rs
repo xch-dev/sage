@@ -225,10 +225,13 @@ async fn test_hand_written_commands() -> Result<()> {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.is_object(), "{body}");
 
-    for command in ["is_rpc_running", "get_rpc_run_on_startup"] {
-        let (_, body) = bridge.invoke("alice", command, json!({})).await;
-        assert_eq!(body, Value::Bool(false), "{command}");
-    }
+    let (_, body) = bridge
+        .invoke("alice", "get_rpc_run_on_startup", json!({}))
+        .await;
+    assert_eq!(body, Value::Bool(false));
+
+    let (_, body) = bridge.invoke("alice", "get_rpc_status", json!({})).await;
+    assert_eq!(body, json!({ "running": false, "error": null }));
 
     let (_, body) = bridge.invoke("alice", "get_logs", json!({})).await;
     assert_eq!(body, json!([]));
@@ -269,6 +272,40 @@ async fn test_hand_written_commands() -> Result<()> {
         .invoke("alice", "move_key", json!({ "fingerprint": 1, "index": 0 }))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rpc_server_reports_a_port_in_use() -> Result<()> {
+    let bridge = TestBridge::start().await?;
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = taken.local_addr()?.port();
+    let (status, _) = bridge
+        .invoke("alice", "set_rpc_port", json!({ "port": port }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = bridge.invoke("alice", "start_rpc_server", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let reason = body["reason"].as_str().expect("no reason");
+    assert!(reason.contains(&port.to_string()), "{reason}");
+
+    let (_, body) = bridge.invoke("alice", "get_rpc_status", json!({})).await;
+    assert_eq!(body, json!({ "running": false, "error": reason }));
+
+    // Once the port is free, the server starts.
+    drop(taken);
+    let (status, body) = bridge.invoke("alice", "start_rpc_server", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = bridge.invoke("alice", "get_rpc_status", json!({})).await;
+    assert_eq!(body, json!({ "running": true, "error": null }));
+
+    let (status, _) = bridge.invoke("alice", "stop_rpc_server", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = bridge.invoke("alice", "get_rpc_status", json!({})).await;
+    assert_eq!(body, json!({ "running": false, "error": null }));
 
     Ok(())
 }

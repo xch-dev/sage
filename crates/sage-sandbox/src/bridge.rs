@@ -20,11 +20,15 @@ use chia_wallet_sdk::test::PeerSimulator;
 use futures_util::{Stream, stream};
 use sage::Sage;
 use sage_api::SyncEvent as ApiEvent;
+use sage_rpc::RpcServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::broadcast::{self, error::RecvError},
+    sync::{
+        Mutex, RwLock,
+        broadcast::{self, error::RecvError},
+    },
 };
 
 use crate::{
@@ -104,7 +108,13 @@ async fn invoke(
     // Run the command on its own task, so that it finishes even if the page goes away mid-request,
     // as a Tauri command would.
     let sage = wallet.sage.clone();
+    let rpc = wallet.rpc.clone();
     let result = tokio::spawn(async move {
+        // The RPC server reads `Sage` when it starts, so these run without holding it.
+        if let Some(result) = invoke_rpc_command(&sage, &rpc, &command).await {
+            return result;
+        }
+
         // The commands run one at a time here, for simplicity, rather than concurrently like
         // the read-only ones do in the app.
         let mut sage = sage.write().await;
@@ -119,6 +129,30 @@ async fn invoke(
             "The command panicked: {error}"
         ))),
     }
+}
+
+/// Handles the RPC server's commands as `src-tauri/src/commands.rs` does, running the real server.
+/// Returns `None` for any other command.
+async fn invoke_rpc_command(
+    sage: &Arc<RwLock<Sage>>,
+    rpc: &Mutex<RpcServer>,
+    command: &str,
+) -> Option<Result<Value, BridgeError>> {
+    Some(match command {
+        "get_rpc_status" => BridgeError::to_value(rpc.lock().await.status().await),
+        "start_rpc_server" => rpc
+            .lock()
+            .await
+            .start(sage.clone())
+            .await
+            .map(|()| Value::Null)
+            .map_err(|error| BridgeError::internal(format!("{error:#}"))),
+        "stop_rpc_server" => {
+            rpc.lock().await.stop().await;
+            Ok(Value::Null)
+        }
+        _ => return None,
+    })
 }
 
 /// Handles the commands that `src-tauri/src/commands.rs` implements by hand, then falls back to
@@ -146,9 +180,8 @@ async fn invoke_command(sage: &mut Sage, command: &str, args: Value) -> Result<V
             sage.move_key(fingerprint, index)?;
             Ok(Value::Null)
         }
-        // The RPC server would listen on the real RPC port, which could clash with a running Sage.
-        "is_rpc_running" | "get_rpc_run_on_startup" => Ok(Value::Bool(false)),
-        // The port is saved, but the sandbox never starts the RPC server.
+        // The sandbox never starts the RPC server on its own.
+        "get_rpc_run_on_startup" => Ok(Value::Bool(false)),
         "get_rpc_port" => BridgeError::to_value(sage.config.rpc.port),
         "set_rpc_port" => {
             let PortArgs { port } = parse_args(args)?;
