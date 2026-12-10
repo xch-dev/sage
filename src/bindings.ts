@@ -401,6 +401,9 @@ async filterUnlockedCoins(req: FilterUnlockedCoins) : Promise<FilterUnlockedCoin
 async getAssetCoins(req: GetAssetCoins) : Promise<SpendableCoin[]> {
     return await TAURI_INVOKE("get_asset_coins", { req });
 },
+async getAssetBalance(req: GetAssetBalance) : Promise<GetAssetBalanceResponse> {
+    return await TAURI_INVOKE("get_asset_balance", { req });
+},
 async signMessageWithPublicKey(req: SignMessageWithPublicKey) : Promise<SignMessageWithPublicKeyResponse> {
     return await TAURI_INVOKE("sign_message_with_public_key", { req });
 },
@@ -1501,6 +1504,37 @@ export type GetAreCoinsSpendableResponse = {
  * Whether all coins are spendable
  */
 spendable: boolean }
+/**
+ * Get the balance of an asset
+ */
+export type GetAssetBalance = { 
+/**
+ * Type of asset coin
+ */
+type?: AssetCoinType | null; 
+/**
+ * Asset ID to filter by
+ */
+assetId?: string | null }
+/**
+ * Response with the balance of an asset
+ */
+export type GetAssetBalanceResponse = { 
+/**
+ * Total of the coins the wallet owns, including those locked in offers and those a pending
+ * transaction is creating, such as unconfirmed change
+ */
+confirmed: Amount; 
+/**
+ * Total of the coins that can be selected for a new transaction or offer: confirmed coins
+ * that aren't locked in an offer or being spent by a pending transaction. Always zero for a
+ * watch wallet, which can't sign for its coins
+ */
+spendable: Amount; 
+/**
+ * Number of the coins counted in `spendable`
+ */
+spendableCoinCount: number }
 /**
  * Get spendable coins for an asset
  */

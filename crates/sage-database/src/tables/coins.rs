@@ -2,7 +2,7 @@ use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
 };
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteExecutor, SqlitePool, query};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query};
 
 use crate::{
     AssetKind, Convert, Database, DatabaseError, DatabaseTx, Result, SerializedDid,
@@ -48,6 +48,17 @@ pub enum AssetFilter {
     Id(Bytes32),
     Nfts,
     Dids,
+}
+
+/// What the wallet holds of an asset, or of every asset of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetBalance {
+    /// The total of the coins the wallet owns, including those locked in offers and those a
+    /// pending transaction is creating.
+    pub owned: u128,
+    /// The total of the coins that can be selected for a new transaction or offer.
+    pub selectable: u128,
+    pub selectable_coin_count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +109,11 @@ impl Database {
             filter_mode,
         )
         .await
+    }
+
+    pub async fn asset_balance(&self, asset_filter: AssetFilter) -> Result<AssetBalance> {
+        let mut tx = self.read_tx().await?;
+        asset_balance(&mut tx.tx, asset_filter).await
     }
 
     pub async fn are_coins_spendable(&self, coin_ids: &[Bytes32]) -> Result<bool> {
@@ -595,40 +611,57 @@ async fn synced_coin_count(conn: impl SqliteExecutor<'_>) -> Result<u32> {
 }
 
 async fn token_balance(conn: impl SqliteExecutor<'_>, asset_id: Bytes32) -> Result<u128> {
-    let asset_id_ref = asset_id.as_ref();
-
-    query!(
-        "SELECT amount FROM owned_coins WHERE asset_hash = ?",
-        asset_id_ref
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let amount: u64 = row.amount.convert()?;
-        Ok(amount as u128)
-    })
-    .sum()
+    let (total, _) = coin_amounts(conn, "owned_coins", AssetFilter::Id(asset_id)).await?;
+    Ok(total)
 }
 
 async fn selectable_token_balance(
     conn: impl SqliteExecutor<'_>,
     asset_id: Bytes32,
 ) -> Result<u128> {
-    let asset_id_ref = asset_id.as_ref();
+    let (total, _) = coin_amounts(conn, "selectable_coins", AssetFilter::Id(asset_id)).await?;
+    Ok(total)
+}
 
-    query!(
-        "SELECT amount FROM selectable_coins WHERE asset_hash = ?",
-        asset_id_ref
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let amount: u64 = row.amount.convert()?;
-        Ok(amount as u128)
+async fn asset_balance(
+    conn: &mut SqliteConnection,
+    asset_filter: AssetFilter,
+) -> Result<AssetBalance> {
+    // Both views compare clawback and option expirations with the time each statement starts,
+    // and every selectable coin is also owned. Reading the selectable coins first means a coin
+    // that unlocks between the two statements is counted in neither or only in owned, so the
+    // spendable total never exceeds the owned one.
+    let (selectable, selectable_coin_count) =
+        coin_amounts(&mut *conn, "selectable_coins", asset_filter).await?;
+    let (owned, _) = coin_amounts(&mut *conn, "owned_coins", asset_filter).await?;
+
+    Ok(AssetBalance {
+        owned,
+        selectable,
+        selectable_coin_count,
     })
-    .sum()
+}
+
+/// The total amount and the number of the coins in a coin view that match the filter. Amounts
+/// are stored as blobs, so they are added up here rather than in SQL.
+async fn coin_amounts(
+    conn: impl SqliteExecutor<'_>,
+    table: &'static str,
+    asset_filter: AssetFilter,
+) -> Result<(u128, u32)> {
+    let mut query = QueryBuilder::new(format!("SELECT amount FROM {table}"));
+    push_asset_filter(&mut query, asset_filter);
+
+    let rows = query.build().fetch_all(conn).await?;
+    let count = rows.len().try_into()?;
+    let mut total = 0u128;
+
+    for row in rows {
+        let amount: u64 = row.get::<Vec<u8>, _>("amount").convert()?;
+        total += u128::from(amount);
+    }
+
+    Ok((total, count))
 }
 
 async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Result<Vec<CoinRow>> {

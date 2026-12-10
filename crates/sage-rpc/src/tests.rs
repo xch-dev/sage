@@ -4,6 +4,7 @@ mod keys;
 mod locking;
 mod recipients;
 mod spend_lock;
+mod wallet_connect;
 mod wallets;
 mod watch_wallets;
 
