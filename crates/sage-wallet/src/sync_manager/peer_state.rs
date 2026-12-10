@@ -12,9 +12,9 @@ use tracing::debug;
 
 use crate::WalletPeer;
 
-/// How many blocks apart peers' peaks can be. A new peer further behind than this isn't added,
-/// and a peer that sends mempool updates is only preferred for syncing within this of the
-/// highest peak.
+/// How many blocks a peer's claimed peak can be from the peak the peers agree on. A new peer
+/// further behind than this isn't added, an existing one is disconnected, and only peers within
+/// this of it (in either direction) are preferred for syncing and requests.
 pub(super) const MAX_PEER_LAG: u32 = 3;
 
 #[derive(Debug)]
@@ -49,12 +49,65 @@ impl PeerState {
         self.banned_peers.clear();
     }
 
+    /// The peak of the peer that ranks first, which is the highest claim among peers close to
+    /// the agreed peak. A single peer claiming a higher peak than every other peer can't move it.
     pub fn peak(&self) -> Option<(u32, Bytes32)> {
-        self.peers
-            .values()
-            .map(|peer| (peer.claimed_peak, peer.header_hash))
-            .sorted_by_key(|(height, _)| -i64::from(*height))
+        self.ranked_peers()
             .next()
+            .map(|info| (info.claimed_peak, info.header_hash))
+    }
+
+    /// A height that at least half of the connected peers claim to have reached: the lower
+    /// median of their claimed peaks. A peer's claim isn't verified, so this keeps any single
+    /// peer from deciding which peers are behind, or which one to sync from. It's `None` with
+    /// fewer than two peers, since one claim can't be checked against anything.
+    pub fn agreed_peak(&self) -> Option<u32> {
+        agreed_peak(self.peers.values().map(|info| info.claimed_peak))
+    }
+
+    /// Auto-discovered peers that are more than [`MAX_PEER_LAG`] blocks behind the peak agreed
+    /// on by every peer including a new one claiming `new_peak`. User-managed peers are left
+    /// alone, since the user chose them.
+    pub(super) fn peers_behind(&self, new_peak: u32) -> Vec<IpAddr> {
+        let Some(agreed_peak) = agreed_peak(
+            self.peers
+                .values()
+                .map(|info| info.claimed_peak)
+                .chain([new_peak]),
+        ) else {
+            return Vec::new();
+        };
+
+        self.peers
+            .iter()
+            .filter(|(_, info)| {
+                !info.user_managed && info.claimed_peak.saturating_add(MAX_PEER_LAG) < agreed_peak
+            })
+            .map(|(&ip, _)| ip)
+            .collect()
+    }
+
+    /// Whether a peer claiming `peak` is more than [`MAX_PEER_LAG`] blocks behind the peak the
+    /// connected peers agree on.
+    pub(super) fn is_behind(&self, peak: u32) -> bool {
+        self.agreed_peak()
+            .is_some_and(|agreed_peak| peak.saturating_add(MAX_PEER_LAG) < agreed_peak)
+    }
+
+    /// Whether a peer's claimed peak is within [`MAX_PEER_LAG`] blocks of the agreed peak, in
+    /// either direction. Every peer is when there's no agreed peak.
+    fn near_agreed_peak(info: &PeerInfo, agreed_peak: Option<u32>) -> bool {
+        agreed_peak
+            .is_none_or(|agreed_peak| info.claimed_peak.abs_diff(agreed_peak) <= MAX_PEER_LAG)
+    }
+
+    /// Every peer, best first: peers near the agreed peak before the rest, then the highest
+    /// claimed peak first.
+    fn ranked_peers(&self) -> impl Iterator<Item = &PeerInfo> {
+        let agreed_peak = self.agreed_peak();
+        self.peers.values().sorted_by_key(move |info| {
+            Reverse((Self::near_agreed_peak(info, agreed_peak), info.claimed_peak))
+        })
     }
 
     pub fn peak_of(&self, ip: IpAddr) -> Option<(u32, Bytes32)> {
@@ -103,17 +156,18 @@ impl PeerState {
     }
 
     /// The peer to subscribe the wallet with. Only that peer announces the wallet's mempool
-    /// transactions, so one that sends mempool updates is preferred, as long as it's within
-    /// a few blocks of the highest peak.
+    /// transactions, so one that sends mempool updates is preferred among the peers near the
+    /// agreed peak.
     pub fn acquire_sync_peer(&self) -> Option<WalletPeer> {
-        let highest_peak = self.peers.values().map(|info| info.claimed_peak).max()?;
+        let agreed_peak = self.agreed_peak();
 
         self.peers
             .values()
             .max_by_key(|info| {
-                let close_to_peak = info.claimed_peak.saturating_add(MAX_PEER_LAG) >= highest_peak;
+                let near_agreed_peak = Self::near_agreed_peak(info, agreed_peak);
                 (
-                    info.sends_mempool_updates && close_to_peak,
+                    near_agreed_peak,
+                    info.sends_mempool_updates,
                     info.claimed_peak,
                 )
             })
@@ -126,12 +180,10 @@ impl PeerState {
         }
     }
 
-    /// Every peer, the one claiming the highest peak first.
+    /// Every peer, best first: peers near the agreed peak before the rest, then the highest
+    /// claimed peak first.
     pub fn peers_by_peak(&self) -> impl Iterator<Item = &WalletPeer> {
-        self.peers
-            .values()
-            .sorted_by_key(|info| Reverse(info.claimed_peak))
-            .map(|info| &info.peer)
+        self.ranked_peers().map(|info| &info.peer)
     }
 
     /// Auto-discovered peers that haven't sent a new peak within `max_silence`. A connection can
@@ -227,6 +279,17 @@ impl PeerState {
     }
 }
 
+/// The lower median of the claimed peaks, or `None` with fewer than two.
+fn agreed_peak(claimed_peaks: impl Iterator<Item = u32>) -> Option<u32> {
+    let claimed_peaks = claimed_peaks.sorted_unstable().collect_vec();
+
+    if claimed_peaks.len() < 2 {
+        return None;
+    }
+
+    Some(claimed_peaks[(claimed_peaks.len() - 1) / 2])
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::time::sleep;
@@ -266,9 +329,9 @@ mod tests {
     async fn peers_by_peak_orders_highest_peak_first() -> anyhow::Result<()> {
         let now = Instant::now();
         let mut state = PeerState::default();
-        let lowest = add_peer(&mut state, 2, 10, now, false).await?;
-        let highest = add_peer(&mut state, 3, 30, now, false).await?;
-        let middle = add_peer(&mut state, 4, 20, now, false).await?;
+        let lowest = add_peer(&mut state, 2, 100, now, false).await?;
+        let highest = add_peer(&mut state, 3, 102, now, false).await?;
+        let middle = add_peer(&mut state, 4, 101, now, false).await?;
 
         let addr = |ip| state.peer(ip).map(|info| info.peer.socket_addr());
 
@@ -289,9 +352,13 @@ mod tests {
         let addr = |state: &PeerState, ip| state.peer(ip).map(|info| info.peer.socket_addr());
         let sync_addr = |state: &PeerState| state.acquire_sync_peer().map(|p| p.socket_addr());
 
-        // Without any that send mempool updates, the highest peak wins.
-        let old = add_peer(&mut state, 2, 30, now, false).await?;
+        // Without any that send mempool updates, the highest peak wins. The agreed peak is the
+        // lower median, 30.
+        let old = add_peer(&mut state, 2, 31, now, false).await?;
         let older = add_peer(&mut state, 3, 25, now, false).await?;
+        add_peer(&mut state, 4, 30, now, false).await?;
+        add_peer(&mut state, 5, 30, now, false).await?;
+        assert_eq!(state.agreed_peak(), Some(30));
         assert_eq!(sync_addr(&state), addr(&state, old));
 
         // One that's too far behind isn't preferred.
@@ -299,14 +366,105 @@ mod tests {
         assert_eq!(sync_addr(&state), addr(&state, old));
 
         // One a few blocks behind is.
-        let new = add_peer(&mut state, 4, 30 - MAX_PEER_LAG, now, false).await?;
+        let new = add_peer(&mut state, 6, 30 - MAX_PEER_LAG, now, false).await?;
         state.set_sends_mempool_updates(new);
         assert_eq!(sync_addr(&state), addr(&state, new));
 
         // Among those, the highest peak wins.
-        let newer = add_peer(&mut state, 5, 29, now, false).await?;
+        let newer = add_peer(&mut state, 7, 29, now, false).await?;
         state.set_sends_mempool_updates(newer);
         assert_eq!(sync_addr(&state), addr(&state, newer));
+
+        Ok(())
+    }
+
+    #[test]
+    fn agreed_peak_is_the_lower_median() {
+        assert_eq!(agreed_peak([].into_iter()), None);
+        assert_eq!(agreed_peak([100].into_iter()), None);
+        assert_eq!(agreed_peak([100, u32::MAX].into_iter()), Some(100));
+        assert_eq!(agreed_peak([u32::MAX, 90, 100].into_iter()), Some(100));
+        assert_eq!(agreed_peak([100, 101, 99, 100].into_iter()), Some(100));
+        assert_eq!(
+            agreed_peak([u32::MAX, u32::MAX, 100, 100, 100].into_iter()),
+            Some(100)
+        );
+    }
+
+    #[tokio::test]
+    async fn one_high_claim_does_not_get_other_peers_dropped() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+        add_peer(&mut state, 2, 100, now, false).await?;
+        add_peer(&mut state, 3, 99, now, false).await?;
+        add_peer(&mut state, 4, 101, now, false).await?;
+
+        // A newcomer's claim alone doesn't make the peers that agree with each other behind.
+        assert!(state.peers_behind(u32::MAX).is_empty());
+
+        // Nor does a newcomer that's really ahead, if the others haven't caught up yet. They
+        // keep sending peaks, or are dropped once they go silent.
+        assert!(state.peers_behind(110).is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn peers_behind_the_agreed_peak_are_dropped_unless_user_managed() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+        add_peer(&mut state, 2, 100, now, false).await?;
+        add_peer(&mut state, 3, 100, now, false).await?;
+        let behind = add_peer(&mut state, 4, 90, now, false).await?;
+        add_peer(&mut state, 5, 90, now, true).await?;
+        let within_lag = add_peer(&mut state, 6, 100 - MAX_PEER_LAG, now, false).await?;
+
+        assert_eq!(state.peers_behind(100), [behind]);
+        assert!(state.peer(within_lag).is_some());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn newcomers_are_compared_with_the_agreed_peak() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+
+        // One existing peer's claim can't be checked, so it doesn't keep newcomers out.
+        add_peer(&mut state, 2, u32::MAX, now, false).await?;
+        assert!(!state.is_behind(100));
+
+        // Once a second peer agrees on a lower peak, the high claim no longer counts.
+        add_peer(&mut state, 3, 100, now, false).await?;
+        assert!(!state.is_behind(100 - MAX_PEER_LAG));
+        assert!(state.is_behind(100 - MAX_PEER_LAG - 1));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn high_claims_are_not_preferred_for_syncing_or_requests() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+        let honest = add_peer(&mut state, 2, 100, now, false).await?;
+        add_peer(&mut state, 3, 99, now, false).await?;
+        let liar = add_peer(&mut state, 4, 100, now, false).await?;
+
+        // A peer that joined honestly and later claims a high peak isn't trusted either.
+        state.set_sends_mempool_updates(liar);
+        state.update_peak(liar, u32::MAX, Bytes32::default());
+
+        let addr = |ip| state.peer(ip).map(|info| info.peer.socket_addr());
+        assert_eq!(
+            state.acquire_sync_peer().map(|p| p.socket_addr()),
+            addr(honest)
+        );
+        assert_eq!(state.acquire_peer().map(|p| p.socket_addr()), addr(honest));
+        assert_eq!(state.peak().map(|(height, _)| height), Some(100));
+        assert_eq!(
+            state.peers_by_peak().last().map(WalletPeer::socket_addr),
+            addr(liar)
+        );
 
         Ok(())
     }

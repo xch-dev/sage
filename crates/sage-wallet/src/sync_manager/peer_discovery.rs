@@ -474,20 +474,21 @@ impl SyncManager {
             }
         }
 
-        for (existing_peer, height) in state.peers_with_heights() {
-            if message.height < height.saturating_sub(MAX_PEER_LAG) {
-                debug!(
-                    "Peer {} is behind by more than {MAX_PEER_LAG} blocks, disconnecting",
-                    peer.socket_addr()
-                );
-                return false;
-            } else if message.height > height.saturating_add(MAX_PEER_LAG) {
-                state.ban(
-                    existing_peer.socket_addr().ip(),
-                    Duration::from_mins(15),
-                    "peer is behind",
-                );
-            }
+        // Peers' claimed peaks aren't verified, so the new peer is only compared with the peak
+        // most peers agree on, and can't get existing peers dropped by claiming a high one.
+        if state.is_behind(message.height) {
+            debug!(
+                "Peer {} is behind by more than {MAX_PEER_LAG} blocks, disconnecting",
+                peer.socket_addr()
+            );
+            return false;
+        }
+
+        // Peers that are behind are disconnected rather than banned, so they can reconnect
+        // once they catch up.
+        for ip in state.peers_behind(message.height) {
+            debug!("Peer {ip} is behind by more than {MAX_PEER_LAG} blocks, disconnecting");
+            state.remove_peer(ip);
         }
 
         state.add_peer(PeerInfo {
