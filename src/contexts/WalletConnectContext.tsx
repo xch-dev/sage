@@ -101,11 +101,19 @@ interface JsonRpcError {
   data?: string;
 }
 
-/** Asks the desktop window for attention, for a prompt the user should see. */
-async function requestAttention() {
+/**
+ * Asks the desktop window for attention, for a prompt the user should see. It
+ * isn't awaited, so that a failure can't become the answer to a prompt which
+ * is already showing.
+ */
+function requestAttention() {
   const os = platform();
   if (os === 'macos' || os === 'windows' || os === 'linux') {
-    await getCurrentWindow().requestUserAttention(UserAttentionType.Critical);
+    getCurrentWindow()
+      .requestUserAttention(UserAttentionType.Critical)
+      .catch((error) =>
+        console.warn('Failed to request window attention:', error),
+      );
   }
 }
 
@@ -210,22 +218,14 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      let result: unknown;
+
       try {
         const method = request.params.request
           .method as keyof typeof walletConnectCommands;
-        const result = await handleCommand(
-          method,
-          request.params.request.params,
-          { promptIfEnabled, isReadOnly },
-        );
-
-        await signClient.respond({
-          topic: request.topic,
-          response: {
-            id: request.id,
-            jsonrpc: '2.0',
-            result: result,
-          },
+        result = await handleCommand(method, request.params.request.params, {
+          promptIfEnabled,
+          isReadOnly,
         });
       } catch (error) {
         const errorMessage =
@@ -265,6 +265,22 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
               ? { data: JSON.stringify({ recipients }) }
               : {}),
         });
+        return;
+      }
+
+      // The command has run, so a failure to tell the site isn't reported as
+      // the request failing, which could lead the user to repeat it.
+      try {
+        await signClient.respond({
+          topic: request.topic,
+          response: { id: request.id, jsonrpc: '2.0', result },
+        });
+      } catch (error) {
+        console.error('WalletConnect response failed:', error);
+        addError({
+          kind: 'walletconnect',
+          reason: t`The request was completed, but the site could not be told, for example because it disconnected.`,
+        });
       }
     },
     [signClient, addError, promptIfEnabled, isReadOnly, respondWithError],
@@ -292,12 +308,6 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           throw new Error('Pairing topic not found');
         }
 
-        // One prompt at a time, so a proposal can't replace a prompt the
-        // user is looking at.
-        if (pendingProposalRef.current || pendingRef.current.length > 0) {
-          throw new Error('Another request is waiting for the user');
-        }
-
         const approval = approveChiaNamespace(
           requiredNamespaces,
           optionalNamespaces,
@@ -313,10 +323,17 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           throw new Error('The site requires a network which is not active');
         }
 
+        // One prompt at a time, so a proposal can't replace a prompt the
+        // user is looking at. Nothing is awaited between this check and
+        // showing the proposal, so two proposals can't both pass it.
+        if (pendingProposalRef.current || pendingRef.current.length > 0) {
+          throw new Error('Another request is waiting for the user');
+        }
+
         // The user approves every session, including a new one on a pairing
         // which already exists, after seeing who is asking.
         updatePendingProposal({ proposal, approval });
-        await requestAttention();
+        requestAttention();
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : 'Failed to connect';
@@ -377,7 +394,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
           // Only the first prompt in the queue asks for attention, so a site
           // can't keep the window flashing.
-          if (wasEmpty) await requestAttention();
+          if (wasEmpty) requestAttention();
         } else {
           await handleAndRespond(request);
         }

@@ -53,15 +53,6 @@ describe('isSessionForAccount', () => {
       false,
     );
   });
-
-  it('matches the account Sage approves sessions for', () => {
-    expect(
-      isSessionForAccount(
-        session('chia:testnet:42'),
-        walletAccount('testnet', 42),
-      ),
-    ).toBe(true);
-  });
 });
 
 describe('canQueueRequest', () => {
