@@ -25,8 +25,8 @@ use sage_api::{
     TransactionCoinRecord, TransactionRecord,
 };
 use sage_database::{
-    AssetFilter, CoinFilterMode, CoinSortMode, NftGroupSearch, NftRow, NftSortMode, OptionSortMode,
-    ParsedNftMetadata, Transaction, TransactionCoin,
+    AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftGroupSearch, NftRow, NftSortMode,
+    OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
 };
 use sage_wallet::WalletKind;
 
@@ -341,7 +341,12 @@ impl Sage {
             .map(parse_asset_id)
             .transpose()?
             .unwrap_or_default();
-        let token = wallet.db.asset(asset_id).await?;
+        // NFTs, DIDs and options share the assets table, but aren't tokens.
+        let token = wallet
+            .db
+            .asset(asset_id)
+            .await?
+            .filter(|asset| asset.kind == AssetKind::Token);
         let balance = wallet.db.cat_balance(asset_id).await?;
         // selectable_cat_balance works for any token including xch
         // holde over from when cats and xch were distinct entities
