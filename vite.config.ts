@@ -25,14 +25,34 @@ function sandboxPlugin(): Plugin {
   };
 }
 
-function appVersion(): string {
-  const config = JSON.parse(
+function tauriConfig() {
+  return JSON.parse(
     readFileSync(
       path.resolve(import.meta.dirname, 'src-tauri/tauri.conf.json'),
       'utf8',
     ),
   );
-  return config.version;
+}
+
+function appVersion(): string {
+  return tauriConfig().version;
+}
+
+/**
+ * The main window's CSP from `tauri.conf.json`, so that the sandbox catches anything it would
+ * block. Tauri only applies it to built assets, so it never applies in `tauri dev`. Vite's dev
+ * server needs two additions: an inline script for React Refresh, and a WebSocket for HMR.
+ */
+function sandboxCsp(): string {
+  const csp: Record<string, string> = tauriConfig().app.security.csp;
+  const directives = {
+    ...csp,
+    'script-src': `${csp['script-src']} 'unsafe-inline'`,
+    'connect-src': `${csp['connect-src']} ws:`,
+  };
+  return Object.entries(directives)
+    .map(([directive, sources]) => `${directive} ${sources}`)
+    .join('; ');
 }
 
 // https://vitejs.dev/config/
@@ -55,6 +75,7 @@ export default defineConfig({
         // The launcher picks the port and passes it with `--port`.
         strictPort: true,
         host: '127.0.0.1',
+        headers: { 'Content-Security-Policy': sandboxCsp() },
         proxy: {
           '/__sandbox': {
             target: sandboxBridge,

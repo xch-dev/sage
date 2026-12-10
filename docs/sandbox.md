@@ -53,6 +53,14 @@ while the sandbox is running.
   bridge, forwards sync events to the app, and gives the plugins the UI uses browser stand-ins. Vite
   only injects it in sandbox mode, so it never ships in a build.
 
+## Content Security Policy
+
+Vite serves the UI with the main window's CSP from `src-tauri/tauri.conf.json`, so anything the
+CSP would block in a release build is blocked here too, and shows up as a CSP error in the browser
+console. Two additions let Vite's dev server work: inline scripts (React Refresh) and `ws:` (HMR).
+`tauri dev` doesn't apply the CSP at all, so the sandbox is where to catch a change that needs a new
+source, such as an image host over a new scheme or a new kind of connection.
+
 ## Two wallets
 
 The host name picks the wallet: `alice.localhost` is alice and `bob.localhost` is bob. Browsers
