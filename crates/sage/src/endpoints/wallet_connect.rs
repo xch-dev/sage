@@ -173,18 +173,16 @@ impl Sage {
             .await?;
 
         // A watch wallet can't sign for its coins, so none of them can be spent.
-        if self.is_watch_only() {
-            return Ok(GetAssetBalanceResponse {
-                confirmed: Amount::u128(balance.owned),
-                spendable: Amount::u64(0),
-                spendable_coin_count: 0,
-            });
-        }
+        let (spendable, spendable_coin_count) = if self.is_watch_only() {
+            (0, 0)
+        } else {
+            (balance.selectable, balance.selectable_coin_count)
+        };
 
         Ok(GetAssetBalanceResponse {
             confirmed: Amount::u128(balance.owned),
-            spendable: Amount::u128(balance.selectable),
-            spendable_coin_count: balance.selectable_coin_count,
+            spendable: Amount::u128(spendable),
+            spendable_coin_count,
         })
     }
 
