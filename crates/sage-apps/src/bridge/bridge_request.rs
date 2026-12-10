@@ -5,7 +5,7 @@ use crate::{
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
     BridgeTools, MAX_PENDING_APPROVALS_PER_APP, PendingBridgeApproval, ResolveBridgeApprovalArgs,
     RustBridgeApprovalRequest, RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse,
-    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin,
+    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin, comms_debug,
     emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
     ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
     get_user_capability_definition, list_pending_approvals, resolve_app,
@@ -17,15 +17,14 @@ pub(crate) async fn process(
     app_handle: AppHandle,
     webview: Webview,
     app_state: State<'_, AppState>,
+    registry_kind: BridgeRegistryKind,
     request: RustBridgeRequest,
 ) -> Result<RustBridgeInvokeResult, String> {
     if let Err(result) = assert_bridge_version(&request) {
         return Ok(result);
     }
 
-    let webview_label = webview.label().to_string();
-
-    let origin = match assert_bridge_origin(&app_handle, &webview_label).await {
+    let origin = match assert_origin(&app_handle, webview.label(), registry_kind).await {
         Ok(origin) => origin,
         Err(err) => {
             return Ok(RustBridgeInvokeResult::error(
@@ -36,46 +35,7 @@ pub(crate) async fn process(
         }
     };
 
-    process_shared(
-        &app_handle,
-        &app_state,
-        &origin,
-        BridgeRegistryKind::User,
-        &request,
-    )
-    .await
-}
-
-pub(crate) async fn process_system(
-    app_handle: AppHandle,
-    webview: Webview,
-    app_state: State<'_, AppState>,
-    request: RustBridgeRequest,
-) -> Result<RustBridgeInvokeResult, String> {
-    if let Err(result) = assert_bridge_version(&request) {
-        return Ok(result);
-    }
-    let webview_label = webview.label().to_string();
-
-    let origin = match assert_system_bridge_origin(&app_handle, &webview_label).await {
-        Ok(origin) => origin,
-        Err(err) => {
-            return Ok(RustBridgeInvokeResult::error(
-                &request.id,
-                "permission_denied",
-                format!("Bridge origin denied: {err}"),
-            ));
-        }
-    };
-
-    process_shared(
-        &app_handle,
-        &app_state,
-        &origin,
-        BridgeRegistryKind::System,
-        &request,
-    )
-    .await
+    process_shared(&app_handle, &app_state, &origin, registry_kind, &request).await
 }
 
 /// Registers the callback that an app webview's SDK receives pending responses and runtime events
@@ -86,18 +46,11 @@ pub(crate) async fn subscribe(
     registry_kind: BridgeRegistryKind,
     callback: u32,
 ) -> Result<(), String> {
-    let webview_label = webview.label().to_string();
-
-    match registry_kind {
-        BridgeRegistryKind::User => assert_bridge_origin(app_handle, &webview_label).await?,
-        BridgeRegistryKind::System => {
-            assert_system_bridge_origin(app_handle, &webview_label).await?
-        }
-    };
+    assert_origin(app_handle, webview.label(), registry_kind).await?;
 
     subscribe_bridge(
         &app_handle.state::<AppsHostState>().bridge,
-        webview_label,
+        webview.label().to_string(),
         registry_kind,
         callback,
     );
@@ -154,12 +107,22 @@ pub(crate) async fn process_after_approval(
         .into()
     };
 
-    emit_bridge_response_to_app(
+    // The request has run by now, so failing here would tell the user it didn't. An app that
+    // never subscribed, or was closed meanwhile, just doesn't hear the answer.
+    if let Err(err) = emit_bridge_response_to_app(
         app_handle,
         &origin.app,
         pending.registry_kind,
         &invoke_result.try_into()?,
-    )
+    ) {
+        comms_debug!(
+            "approval:response_undelivered app={} error={}",
+            pending.app_id,
+            err,
+        );
+    }
+
+    Ok(())
 }
 
 async fn process_shared(
@@ -507,14 +470,22 @@ fn assert_method<'a>(
     Ok(method)
 }
 
-async fn assert_system_bridge_origin(
+/// Checks that the webview shows its own app, and for the system bridge, that the app is a system
+/// app.
+async fn assert_origin(
     app_handle: &AppHandle,
-    webview_label: &String,
+    webview_label: &str,
+    registry_kind: BridgeRegistryKind,
 ) -> Result<BridgeOrigin, String> {
-    let origin = assert_bridge_origin(app_handle, webview_label).await?;
+    let origin = assert_bridge_origin(app_handle, &webview_label.to_string()).await?;
 
-    if !origin.app.is_system_app() {
-        return Err("origin app is not a system app".to_string());
+    match registry_kind {
+        BridgeRegistryKind::User => {}
+        BridgeRegistryKind::System => {
+            if !origin.app.is_system_app() {
+                return Err("origin app is not a system app".to_string());
+            }
+        }
     }
 
     Ok(origin)

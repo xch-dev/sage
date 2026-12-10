@@ -61,7 +61,6 @@ export type BridgeRuntimeCoreConfig = {
 };
 
 export type BridgeRuntimeCore = {
-  pendingRequests: Map<string, PendingBridgeRequest>;
   callHost<T>(method: string, params?: unknown): Promise<T>;
   rejectAllPending(reason: string): void;
 };
@@ -122,7 +121,8 @@ export function createBridgeRuntimeCore(
   const pendingRequests = new Map<string, PendingBridgeRequest>();
   const timeoutMs = config.timeoutMs ?? DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS;
 
-  function handleResponse(response: RustBridgeResponse) {
+  /** Settles the request a response answers, whether it came back from `invoke` or later. */
+  function settle(response: RustBridgeResponse) {
     debugComms('response', response);
 
     if (!response || response.bridgeVersion !== config.version) {
@@ -150,7 +150,7 @@ export function createBridgeRuntimeCore(
 
   function handleMessage(message: BridgeMessage) {
     if (message?.kind === 'response') {
-      handleResponse(message.payload);
+      settle(message.payload);
     } else if (message?.kind === 'event') {
       try {
         config.onEvent(message.payload);
@@ -231,19 +231,9 @@ export function createBridgeRuntimeCore(
           );
           debugComms('invoke-result', result);
 
-          if (result.kind === 'success' || result.kind === 'error') {
-            pendingRequests.delete(id);
-            window.clearTimeout(timeoutId);
-            if (result.kind === 'success') {
-              const response = toSdkBridgeSuccessResponse(
-                config.version,
-                result,
-              );
-              resolve(response.result as T);
-            } else {
-              const response = toSdkBridgeErrorResponse(config.version, result);
-              reject(new Error(response.error.message));
-            }
+          // A pending request is answered later, through the subscription.
+          if (result.kind !== 'pending') {
+            settle(result);
           }
         } catch (error: unknown) {
           debugComms('request-error', { id, method, error });
@@ -261,7 +251,6 @@ export function createBridgeRuntimeCore(
   }
 
   return {
-    pendingRequests,
     callHost,
     rejectAllPending,
   };

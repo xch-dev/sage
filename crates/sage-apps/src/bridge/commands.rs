@@ -1,8 +1,7 @@
 use tauri::{AppHandle, State, Webview};
 
 use crate::{
-    AppState, BridgeRegistryKind, RustBridgeInvokeResult, RustBridgeRequest, process,
-    process_system, subscribe,
+    AppState, BridgeRegistryKind, RustBridgeInvokeResult, RustBridgeRequest, process, subscribe,
 };
 
 #[tauri::command]
@@ -13,7 +12,7 @@ pub async fn apps_invoke_bridge(
     app_state: State<'_, AppState>,
     request: RustBridgeRequest,
 ) -> Result<RustBridgeInvokeResult, String> {
-    process(app, webview, app_state, request).await
+    process(app, webview, app_state, BridgeRegistryKind::User, request).await
 }
 
 #[tauri::command]
@@ -24,7 +23,7 @@ pub async fn apps_invoke_system_bridge(
     app_state: State<'_, AppState>,
     request: RustBridgeRequest,
 ) -> Result<RustBridgeInvokeResult, String> {
-    process_system(app, webview, app_state, request).await
+    process(app, webview, app_state, BridgeRegistryKind::System, request).await
 }
 
 /// Registers the callback, made with `transformCallback`, that this app webview receives answers

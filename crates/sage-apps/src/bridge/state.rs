@@ -23,7 +23,7 @@ pub(crate) const MAX_PENDING_APPROVALS_PER_APP: usize = 3;
 pub struct BridgeState {
     pending_approvals: Mutex<BTreeMap<String, PendingBridgeApproval>>,
     approval_expiry_task: Mutex<Option<JoinHandle<()>>>,
-    /// The callback each app webview's SDK registered for each bridge, keyed by webview label.
+    /// The callback each app webview's SDK registered, keyed by webview label and bridge.
     subscriptions: SyncMutex<HashMap<(String, BridgeRegistryKind), u32>>,
 }
 

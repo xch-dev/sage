@@ -596,17 +596,6 @@ mod tests {
             .collect()
     }
 
-    fn permission_identifiers(permissions: &str) -> Vec<String> {
-        let permissions: toml::Value = toml::from_str(permissions).unwrap();
-
-        permissions["permission"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|permission| permission["identifier"].as_str().unwrap().to_string())
-            .collect()
-    }
-
     /// Webviews can only call commands that a permission allows, and a command they aren't
     /// allowed to call fails without an error Sage can show. So every registered command has to
     /// be allowed for the main webview, or for app webviews in `bridge.toml`, and the names the
@@ -649,29 +638,60 @@ mod tests {
 
     /// App webviews may only use the bridge. In particular they mustn't listen for Tauri events,
     /// because a listener registered for any target receives what Sage sends to every webview,
-    /// including other apps' bridge responses and the main webview's pending approvals.
+    /// including other apps' bridge responses and the main webview's pending approvals. User apps
+    /// mustn't get the system bridge either.
     #[test]
     fn app_webviews_are_only_granted_the_bridge() {
-        let bridge = permission_identifiers(include_str!("../permissions/bridge.toml"));
+        let capabilities = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut checked = Vec::new();
 
-        for capability in [
-            include_str!("../capabilities/apps.json"),
-            include_str!("../capabilities/system-apps.json"),
-        ] {
-            let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
-            let permissions = capability["permissions"].as_array().unwrap();
+        for entry in std::fs::read_dir(capabilities).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let capability: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
-            assert!(!permissions.is_empty());
+            let labels: Vec<&str> = ["webviews", "windows"]
+                .into_iter()
+                .filter_map(|key| capability[key].as_array())
+                .flatten()
+                .map(|label| label.as_str().unwrap())
+                .collect();
 
-            for permission in permissions {
-                let permission = permission.as_str().unwrap();
+            let permissions: Vec<&str> = capability["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|permission| {
+                    permission
+                        .as_str()
+                        .or_else(|| permission["identifier"].as_str())
+                        .unwrap()
+                })
+                .collect();
 
-                assert!(
-                    bridge.iter().any(|allowed| allowed == permission),
-                    "app webviews are granted `{permission}`, which isn't in bridge.toml"
-                );
-            }
+            let expected: &[&str] = match name.as_str() {
+                "apps.json" => &["allow-apps-invoke-bridge"],
+                "system-apps.json" => &[
+                    "allow-apps-invoke-bridge",
+                    "allow-apps-invoke-system-bridge",
+                ],
+                _ => {
+                    // Other capabilities must name the main webview, not patterns which could
+                    // match an app's label.
+                    for label in &labels {
+                        assert_eq!(*label, "main", "{name} applies to `{label}`");
+                    }
+                    continue;
+                }
+            };
+
+            assert_eq!(permissions, expected, "{name} grants the wrong permissions");
+            checked.push(name);
         }
+
+        checked.sort();
+        assert_eq!(checked, ["apps.json", "system-apps.json"]);
     }
 
     #[test]
