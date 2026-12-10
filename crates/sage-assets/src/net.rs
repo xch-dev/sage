@@ -3,7 +3,6 @@
 //! could probe the user's LAN or local services.
 
 use std::{
-    error::Error,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
@@ -94,23 +93,33 @@ impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
             let host = name.as_str();
-            let (public, refused): (Vec<SocketAddr>, Vec<SocketAddr>) =
-                tokio::net::lookup_host((host, 0))
-                    .await?
-                    .partition(|addr| is_public_download_ip(addr.ip()));
-
-            if public.is_empty()
-                && let Some(addr) = refused.first()
-            {
-                return Err(Box::new(ForbiddenAddress {
-                    host: host.to_string(),
-                    ip: addr.ip(),
-                }) as Box<dyn Error + Send + Sync>);
-            }
-
+            let addrs = tokio::net::lookup_host((host, 0)).await?;
+            let public = public_addrs(host, addrs)?;
             Ok(Box::new(public.into_iter()) as Addrs)
         })
     }
+}
+
+/// The addresses a host name resolved to that a download may connect to. A name with none is
+/// refused, unless it didn't resolve to anything at all, which connecting reports instead.
+fn public_addrs(
+    host: &str,
+    addrs: impl IntoIterator<Item = SocketAddr>,
+) -> Result<Vec<SocketAddr>, ForbiddenAddress> {
+    let (public, refused): (Vec<SocketAddr>, Vec<SocketAddr>) = addrs
+        .into_iter()
+        .partition(|addr| is_public_download_ip(addr.ip()));
+
+    if public.is_empty()
+        && let Some(addr) = refused.first()
+    {
+        return Err(ForbiddenAddress {
+            host: host.to_string(),
+            ip: addr.ip(),
+        });
+    }
+
+    Ok(public)
 }
 
 /// Whether an address is loopback, private, link-local, or otherwise not a public destination.
@@ -154,6 +163,14 @@ fn is_forbidden_ipv4(ip: Ipv4Addr, allow_loopback: bool) -> bool {
 fn is_forbidden_ipv6(ip: Ipv6Addr, allow_loopback: bool) -> bool {
     if ip.is_loopback() {
         return !allow_loopback;
+    }
+
+    // NAT64's well-known prefix (64:ff9b::/96) embeds an IPv4 address, which DNS64 uses to give
+    // IPv4-only hosts an IPv6 address. It's as public as the address it embeds.
+    if let [0x0064, 0xff9b, 0, 0, 0, 0, high, low] = ip.segments() {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        return is_forbidden_ipv4(Ipv4Addr::new(a, b, c, d), allow_loopback);
     }
 
     let segments = ip.segments();
@@ -215,6 +232,8 @@ mod tests {
             "2001:20::1",
             "2001:db8::1",
             "2002:c0a8:1::",
+            "64:ff9b::c0a8:101",
+            "64:ff9b::7f00:1",
         ] {
             assert!(forbidden(host), "expected {host} to be rejected");
         }
@@ -222,7 +241,13 @@ mod tests {
 
     #[test]
     fn accepts_public_addresses() {
-        for host in ["1.1.1.1", "8.8.8.8", "104.16.0.1", "2606:4700::1111"] {
+        for host in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "104.16.0.1",
+            "2606:4700::1111",
+            "64:ff9b::101:101",
+        ] {
             assert!(!forbidden(host), "expected {host} to be accepted");
         }
     }
@@ -291,6 +316,22 @@ mod tests {
         }
 
         assert!(check_public_url(&Url::parse("http://198.18.0.1/").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn resolved_names_only_connect_to_public_addresses() {
+        let addr = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 0);
+
+        assert_eq!(
+            public_addrs("a", [addr("10.0.0.1"), addr("1.2.3.4"), addr("::1")]).unwrap(),
+            [addr("1.2.3.4")]
+        );
+        assert_eq!(
+            public_addrs("a", [addr("198.18.0.1"), addr("fc00::1")]).unwrap(),
+            [addr("198.18.0.1")]
+        );
+        assert!(public_addrs("a", [addr("127.0.0.1"), addr("192.168.1.1")]).is_err());
+        assert!(public_addrs("a", []).unwrap().is_empty());
     }
 
     #[tokio::test]

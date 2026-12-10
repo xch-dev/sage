@@ -15,6 +15,13 @@ function sandboxPlugin(): Plugin {
   return {
     name: 'sage-sandbox',
     apply: 'serve',
+    configureServer(server) {
+      // Read on every request, so that a change to the CSP applies without restarting.
+      server.middlewares.use((_req, res, next) => {
+        res.setHeader('Content-Security-Policy', sandboxCsp());
+        next();
+      });
+    },
     transformIndexHtml: () => [
       {
         tag: 'script',
@@ -75,7 +82,6 @@ export default defineConfig({
         // The launcher picks the port and passes it with `--port`.
         strictPort: true,
         host: '127.0.0.1',
-        headers: { 'Content-Security-Policy': sandboxCsp() },
         proxy: {
           '/__sandbox': {
             target: sandboxBridge,

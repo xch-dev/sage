@@ -41,12 +41,12 @@ describe('copySensitiveText', () => {
   });
 
   it('restarts the timer when copied again', async () => {
-    await copySensitiveText('first words');
+    await copySensitiveText('secret words');
     await vi.advanceTimersByTimeAsync(SENSITIVE_CLIPBOARD_TIMEOUT_MS / 2);
-    await copySensitiveText('second words');
+    await copySensitiveText('secret words');
 
     await vi.advanceTimersByTimeAsync(SENSITIVE_CLIPBOARD_TIMEOUT_MS / 2);
-    expect(clipboard).toBe('second words');
+    expect(clipboard).toBe('secret words');
 
     await vi.advanceTimersByTimeAsync(SENSITIVE_CLIPBOARD_TIMEOUT_MS / 2);
     expect(clipboard).toBe('');

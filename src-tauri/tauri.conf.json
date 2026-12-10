@@ -30,7 +30,7 @@
         "img-src": "'self' data: blob: https: http:",
         "media-src": "'self' data: blob:",
         "font-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost https: wss:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: wss: data: blob:",
         "frame-src": "https://verify.walletconnect.com https://verify.walletconnect.org",
         "object-src": "'none'",
         "base-uri": "'self'"

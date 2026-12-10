@@ -588,7 +588,6 @@ mod tests {
         );
     }
 
-    /// Serves one HTTP response with the given headers and body on a local port.
     /// Serves one HTTP response on a local port. The task returns whether anything connected.
     async fn serve_once(head: String, body: Vec<u8>) -> (u16, tokio::task::JoinHandle<bool>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

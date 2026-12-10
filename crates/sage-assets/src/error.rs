@@ -54,7 +54,17 @@ impl UriError {
                     })
             }
             Self::Timeout | Self::InvalidArchiveContent => true,
-            _ => false,
+            // A refused address or an oversized file won't change by retrying soon, and retrying
+            // them every batch would let a spam NFT keep the queue busy.
+            Self::InvalidContentType
+            | Self::MimeTypeMismatch { .. }
+            | Self::HashMismatch { .. }
+            | Self::NoUris
+            | Self::Thumbnail(_)
+            | Self::InvalidUrl
+            | Self::ForbiddenAddress(_)
+            | Self::TooLarge(_)
+            | Self::InvalidPriceResponse => false,
         }
     }
 }
