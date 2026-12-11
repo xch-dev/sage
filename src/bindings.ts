@@ -1054,7 +1054,21 @@ puzzle_hash: string;
 amount: Amount }
 export type CoinFilterMode = "all" | "selectable" | "owned" | "spent" | "clawback"
 export type CoinJson = { parent_coin_info: string; puzzle_hash: string; amount: Amount }
-export type CoinRecord = { coin_id: string; address: string; amount: Amount; transaction_id: string | null; offer_id: string | null; clawback_timestamp: number | null; clawback_version: number | null; clawback_is_sender: boolean | null; clawback_is_receiver: boolean | null; created_height: number | null; spent_height: number | null; spent_timestamp: number | null; created_timestamp: number | null }
+export type CoinRecord = { coin_id: string; 
+/**
+ * The parent coin's id
+ */
+parent_coin_id: string; 
+/**
+ * The coin's full puzzle hash, including outer layers such as the CAT layer. `address`
+ * is its inner p2 puzzle hash instead
+ */
+puzzle_hash: string; address: string; amount: Amount; 
+/**
+ * The id of the coin's asset, in the same form as `Asset::asset_id`: a hex asset id for
+ * CATs, an `nft1`, `did:chia:1` or `option1` address otherwise, and `null` for XCH
+ */
+asset_id: string | null; transaction_id: string | null; offer_id: string | null; clawback_timestamp: number | null; clawback_version: number | null; clawback_is_sender: boolean | null; clawback_is_receiver: boolean | null; created_height: number | null; spent_height: number | null; spent_timestamp: number | null; created_timestamp: number | null }
 export type CoinSortMode = "coin_id" | "amount" | "created_height" | "spent_height" | "clawback_timestamp" | "clawback_version"
 /**
  * Coin spend structure
@@ -1325,7 +1339,15 @@ delete_keys?: boolean }
  */
 export type DeleteWalletResponse = Record<string, never>
 export type DerivationRecord = { index: number; public_key: string; address: string }
-export type DidRecord = { launcher_id: string; name: string | null; visible: boolean; coin_id: string; address: string; amount: Amount; recovery_hash: string | null; created_height: number | null }
+export type DidRecord = { launcher_id: string; name: string | null; visible: boolean; coin_id: string; address: string; amount: Amount; recovery_hash: string | null; 
+/**
+ * How many recovery DIDs must approve a recovery
+ */
+num_verifications_required: number; created_height: number | null; created_timestamp: number | null; 
+/**
+ * The open offer the DID is locked in, if any
+ */
+offer_id: string | null }
 export type EmptyResponse = Record<string, never>
 export type EnvironmentThemeView = { name: string; displayName: string; mostLike?: string | null; inherits?: string | null; cssVars: Partial<{ [key in string]: string }> }
 export type Error = { kind: ErrorKind; reason: string; 
@@ -3198,7 +3220,7 @@ kind: NftUriKind;
  * The URI to add
  */
 uri: string }
-export type NftCollectionRecord = { collection_id: string; did_id: string; metadata_collection_id: string; visible: boolean; name: string | null; icon: string | null }
+export type NftCollectionRecord = { collection_id: string; did_id: string; metadata_collection_id: string; visible: boolean; name: string | null; icon: string | null; banner: string | null; description: string | null }
 export type NftData = { blob: string | null; mime_type: string | null; hash_matches: boolean; metadata_json: string | null; metadata_hash_matches: boolean }
 /**
  * Individual NFT to mint
@@ -3248,7 +3270,21 @@ royalty_address?: string | null;
  * Royalty percentage in ten-thousandths (e.g., 300 = 3%)
  */
 royalty_ten_thousandths?: number }
-export type NftRecord = { launcher_id: string; collection_id: string | null; collection_name: string | null; minter_did: string | null; owner_did: string | null; visible: boolean; sensitive_content: boolean; name: string | null; metadata_updater_kind: NftUpdaterKind; created_height: number | null; coin_id: string; address: string; royalty_address: string; royalty_ten_thousandths: number; data_uris: string[]; data_hash: string | null; metadata_uris: string[]; metadata_hash: string | null; license_uris: string[]; license_hash: string | null; edition_number: number | null; edition_total: number | null; icon_url: string | null; created_timestamp: number | null; special_use_type: NftSpecialUseType | null }
+export type NftRecord = { launcher_id: string; collection_id: string | null; collection_name: string | null; minter_did: string | null; owner_did: string | null; visible: boolean; sensitive_content: boolean; name: string | null; metadata_updater_kind: NftUpdaterKind; created_height: number | null; coin_id: string; address: string; royalty_address: string; royalty_ten_thousandths: number; data_uris: string[]; data_hash: string | null; metadata_uris: string[]; metadata_hash: string | null; license_uris: string[]; license_hash: string | null; edition_number: number | null; edition_total: number | null; icon_url: string | null; created_timestamp: number | null; special_use_type: NftSpecialUseType | null; 
+/**
+ * The owner-editable display name of an `XCHandles` NFT. It's a display value and lookup
+ * hint only, and doesn't prove ownership of a handle
+ */
+display_name: string | null; 
+/**
+ * The pending transaction spending the NFT, if any. NFTs with a pending spend aren't
+ * listed by `get_nfts`, so this is only set by `get_nft`
+ */
+transaction_id: string | null; 
+/**
+ * The open offer the NFT is locked in, if any
+ */
+offer_id: string | null }
 export type NftRoyalty = { royalty_address: string; royalty_basis_points: number }
 export type NftSortMode = "name" | "recent"
 export type NftSpecialUseType = "none" | "theme"

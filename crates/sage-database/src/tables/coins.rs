@@ -24,6 +24,28 @@ pub enum CoinKind {
     Option,
 }
 
+impl CoinKind {
+    /// The kind of a coin of the given asset. XCH is the token whose hash is all zeros.
+    pub fn from_asset(kind: AssetKind, asset_hash: Bytes32) -> Self {
+        match kind {
+            AssetKind::Token if asset_hash == Bytes32::default() => Self::Xch,
+            AssetKind::Token => Self::Cat,
+            AssetKind::Nft => Self::Nft,
+            AssetKind::Did => Self::Did,
+            AssetKind::Option => Self::Option,
+        }
+    }
+
+    pub fn asset_kind(self) -> AssetKind {
+        match self {
+            Self::Xch | Self::Cat => AssetKind::Token,
+            Self::Nft => AssetKind::Nft,
+            Self::Did => AssetKind::Did,
+            Self::Option => AssetKind::Option,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CoinSortMode {
     CoinId,
@@ -65,6 +87,8 @@ pub struct AssetBalance {
 pub struct CoinRow {
     pub coin: Coin,
     pub p2_puzzle_hash: Bytes32,
+    /// The hash of the coin's asset, which is all zeros for XCH
+    pub asset_hash: Bytes32,
     pub kind: CoinKind,
     pub mempool_item_hash: Option<Bytes32>,
     pub offer_hash: Option<Bytes32>,
@@ -669,7 +693,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
         "
        SELECT
             parent_coin_hash, puzzle_hash, amount, spent_height, created_height, p2_puzzle_hash,
-            mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
+            asset_hash, asset_kind, mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
             clawback_expiration_seconds AS clawback_timestamp, clawback_version,
             clawback_sender_p2_puzzle_id, clawback_receiver_p2_puzzle_id
         FROM wallet_coins
@@ -687,6 +711,9 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
     let coins = rows
         .into_iter()
         .map(|row| {
+            let asset_hash: Bytes32 = row.get::<Vec<u8>, _>("asset_hash").convert()?;
+            let asset_kind: AssetKind = row.get::<i64, _>("asset_kind").convert()?;
+
             Ok(CoinRow {
                 coin: Coin::new(
                     row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
@@ -694,6 +721,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
                     row.get::<Vec<u8>, _>("amount").convert()?,
                 ),
                 p2_puzzle_hash: row.get::<Vec<u8>, _>("p2_puzzle_hash").convert()?,
+                asset_hash,
                 mempool_item_hash: row
                     .get::<Option<Vec<u8>>, _>("mempool_item_hash")
                     .map(Convert::convert)
@@ -702,7 +730,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
                     .get::<Option<Vec<u8>>, _>("offer_hash")
                     .map(Convert::convert)
                     .transpose()?,
-                kind: CoinKind::Xch,
+                kind: CoinKind::from_asset(asset_kind, asset_hash),
                 clawback_timestamp: row.get::<Option<i64>, _>("clawback_timestamp").convert()?,
                 clawback_version: row.get::<Option<u8>, _>("clawback_version"),
                 clawback_is_sender: row
@@ -750,7 +778,7 @@ async fn coin_records(
         SELECT
             parent_coin_hash, puzzle_hash, amount,
             spent_height, created_height, p2_puzzle_hash,
-            mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
+            asset_hash, asset_kind, mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
             clawback_expiration_seconds AS clawback_timestamp,
             clawback_version,
             clawback_sender_p2_puzzle_id, clawback_receiver_p2_puzzle_id,
@@ -811,6 +839,9 @@ async fn coin_records(
     let coins = rows
         .into_iter()
         .map(|row| {
+            let asset_hash: Bytes32 = row.get::<Vec<u8>, _>("asset_hash").convert()?;
+            let asset_kind: AssetKind = row.get::<i64, _>("asset_kind").convert()?;
+
             Ok(CoinRow {
                 coin: Coin::new(
                     row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
@@ -818,6 +849,7 @@ async fn coin_records(
                     row.get::<Vec<u8>, _>("amount").convert()?,
                 ),
                 p2_puzzle_hash: row.get::<Vec<u8>, _>("p2_puzzle_hash").convert()?,
+                asset_hash,
                 mempool_item_hash: row
                     .get::<Option<Vec<u8>>, _>("mempool_item_hash")
                     .map(Convert::convert)
@@ -826,7 +858,7 @@ async fn coin_records(
                     .get::<Option<Vec<u8>>, _>("offer_hash")
                     .map(Convert::convert)
                     .transpose()?,
-                kind: CoinKind::Xch,
+                kind: CoinKind::from_asset(asset_kind, asset_hash),
                 clawback_timestamp: row.get::<Option<i64>, _>("clawback_timestamp").convert()?,
                 clawback_version: row.get::<Option<u8>, _>("clawback_version"),
                 clawback_is_sender: row

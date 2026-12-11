@@ -13,5 +13,10 @@ pub struct DidRecord {
     pub address: String,
     pub amount: Amount,
     pub recovery_hash: Option<String>,
+    /// How many recovery DIDs must approve a recovery
+    pub num_verifications_required: u64,
     pub created_height: Option<u32>,
+    pub created_timestamp: Option<u64>,
+    /// The open offer the DID is locked in, if any
+    pub offer_id: Option<String>,
 }
