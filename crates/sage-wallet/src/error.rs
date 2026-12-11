@@ -249,6 +249,8 @@ impl WalletError {
             | Self::Clvm(..)
             | Self::InsufficientFunds
             | Self::AmountOverflow
+            | Self::InvalidSplitOutputCount(..)
+            | Self::NoCoinsSelected
             | Self::InsufficientDerivations
             | Self::DerivationsNotSupported
             | Self::WatchOnly
