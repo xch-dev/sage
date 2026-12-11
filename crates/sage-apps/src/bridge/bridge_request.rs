@@ -15,7 +15,7 @@ use crate::{
     ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
     get_user_capability_definition, list_pending_approvals, resolve_app,
     start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
-    take_pending_approval, take_waiting_request, unix_timestamp_ms, write_pending_approval,
+    take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -69,12 +69,10 @@ pub(crate) async fn process_after_approval(
     apps_state: &State<'_, AppsHostState>,
     args: ResolveBridgeApprovalArgs,
 ) -> Result<(), String> {
-    let pending = take_pending_approval(apps_state, &args.approval_id)
+    // If this fails before answering, dropping the waiting request answers it with an error.
+    let (pending, waiting_request) = take_pending_approval(&apps_state.bridge, &args.approval_id)
         .await
         .ok_or_else(|| format!("No pending approval with id {}", args.approval_id))?;
-
-    // Taken now, so that if this fails early, dropping it tells the waiting request.
-    let waiting_request = take_waiting_request(&apps_state.bridge, &args.approval_id);
 
     sync_bridge_approval_runtime(app_handle, apps_state).await?;
 
@@ -97,7 +95,7 @@ pub(crate) async fn process_after_approval(
             args.reason
                 .unwrap_or_else(|| "User denied the request".to_string()),
         )
-    } else if unix_timestamp_ms() as u64 > pending.expires_at_ms {
+    } else if unix_timestamp_ms() as u64 >= pending.expires_at_ms {
         RustBridgeInvokeResult::error(
             &pending.request.id,
             "approval_timeout",
@@ -366,7 +364,7 @@ async fn request_approval(
         (Some(sender), Some(receiver))
     };
 
-    if write_pending_approval(
+    let Ok(approval_id) = write_pending_approval(
         &apps_state.bridge,
         app_id.clone(),
         registry_kind,
@@ -376,8 +374,7 @@ async fn request_approval(
         waiting_request,
     )
     .await
-    .is_err()
-    {
+    else {
         return Ok(RustBridgeInvokeResult::error(
             &request.id,
             "too_many_pending_approvals",
@@ -385,7 +382,7 @@ async fn request_approval(
                 "This app already has {MAX_PENDING_APPROVALS_PER_APP} requests waiting for approval"
             ),
         ));
-    }
+    };
 
     ensure_approval_expiry_loop(app_handle, &apps_state).await;
 
@@ -393,7 +390,18 @@ async fn request_approval(
         BridgeApprovalsChangedEvent::new_from_list(list_pending_approvals(&apps_state).await);
     emit_system_runtime_event_to_listeners(app_handle, &apps_state, approvals_changed_event).await;
 
-    start_bridge_approval_runtime(app_handle, &apps_state, Vec::from([app_id])).await?;
+    if let Err(err) =
+        start_bridge_approval_runtime(app_handle, &apps_state, Vec::from([app_id])).await
+    {
+        // The app is told this failed, so the user mustn't be able to approve it later.
+        take_pending_approval(&apps_state.bridge, &approval_id).await;
+        let approvals_changed_event =
+            BridgeApprovalsChangedEvent::new_from_list(list_pending_approvals(&apps_state).await);
+        emit_system_runtime_event_to_listeners(app_handle, &apps_state, approvals_changed_event)
+            .await;
+
+        return Err(err);
+    }
 
     match answer {
         None => Ok(RustBridgeInvokeResult::Pending {}),

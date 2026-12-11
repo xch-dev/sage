@@ -3,9 +3,9 @@ use tauri::{AppHandle, State};
 use crate::{
     AppsHostState, BridgeApprovalsChangedEvent, PendingBridgeApproval,
     RuntimeManagerActiveTaskbarRuntimeChangedEvent, RuntimeManagerRuntimesChangedEvent,
-    RustBridgeResponse, SageAppRuntimeRecordView, SharedRuntime, SharedSageApp, comms_debug,
-    emit_bridge_response_to_app, emit_system_runtime_event_to_listeners, list_pending_approvals,
-    list_runtimes, resolve_running_app, take_waiting_request,
+    RustBridgeResponse, SageAppRuntimeRecordView, SharedRuntime, SharedSageApp, WaitingRequest,
+    comms_debug, emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
+    list_pending_approvals, list_runtimes, resolve_running_app,
 };
 
 pub(crate) async fn emit_bridge_approvals_changed(
@@ -24,6 +24,7 @@ pub(crate) async fn emit_timeout_for_pending_approval(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     pending: &PendingBridgeApproval,
+    waiting_request: Option<WaitingRequest>,
 ) -> Result<(), String> {
     let response = RustBridgeResponse::error(
         &pending.request.id,
@@ -32,7 +33,7 @@ pub(crate) async fn emit_timeout_for_pending_approval(
     );
 
     // An app that hasn't subscribed is still waiting for its request to return.
-    if let Some(waiting_request) = take_waiting_request(&apps_state.bridge, &pending.approval_id) {
+    if let Some(waiting_request) = waiting_request {
         return waiting_request
             .send(response)
             .map_err(|_| "the request stopped waiting".to_string());
