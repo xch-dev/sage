@@ -4,16 +4,22 @@ use std::time::Duration;
 
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager, State};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
 use crate::{
     AppsHostState, BridgeRegistryKind, PendingBridgeApproval, RustBridgeApprovalRequest,
-    RustBridgeRequest, comms_debug, emit_bridge_approvals_changed,
+    RustBridgeRequest, RustBridgeResponse, comms_debug, emit_bridge_approvals_changed,
     emit_timeout_for_pending_approval, sync_bridge_approval_runtime, unix_timestamp_ms,
 };
 
-const BRIDGE_APPROVAL_TIMEOUT_MS: u64 = 3 * 60 * 1_000;
+pub(crate) const BRIDGE_APPROVAL_TIMEOUT_MS: u64 = 3 * 60 * 1_000;
+
+/// How long an approval waits when the app hasn't subscribed, so its answer is returned from the
+/// request itself. sage-app-sdk 0.13 gives up on a request after 3 minutes, counted from just
+/// before it's sent, so the approval expires early enough for an approved request to run and
+/// answer within that time.
+const UNSUBSCRIBED_APPROVAL_TIMEOUT_MS: u64 = BRIDGE_APPROVAL_TIMEOUT_MS - 15_000;
 
 /// How many approvals one app can have waiting at once. More are refused without a prompt, so
 /// an app can't flood the user with prompts in the hope that one is approved by mistake.
@@ -25,6 +31,9 @@ pub struct BridgeState {
     approval_expiry_task: Mutex<Option<JoinHandle<()>>>,
     /// The callback each app webview's SDK registered, keyed by webview label and bridge.
     subscriptions: SyncMutex<HashMap<(String, BridgeRegistryKind), u32>>,
+    /// Where to send the answer to an approval whose request is still waiting for it, keyed by
+    /// approval ID. These are requests from apps that haven't subscribed.
+    waiting_requests: SyncMutex<HashMap<String, oneshot::Sender<RustBridgeResponse>>>,
 }
 
 pub(crate) fn subscribe_bridge(
@@ -65,6 +74,9 @@ pub(crate) fn remove_bridge_subscriptions(bridge: &BridgeState, webview_label: &
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TooManyPendingApprovals;
 
+/// Stores an approval for the user to decide on. With `waiting_request`, the answer goes there
+/// instead of to the app's subscription, and the approval expires sooner (see
+/// [`UNSUBSCRIBED_APPROVAL_TIMEOUT_MS`]).
 pub(crate) async fn write_pending_approval(
     bridge: &BridgeState,
     app_id: String,
@@ -72,6 +84,7 @@ pub(crate) async fn write_pending_approval(
     approval: &RustBridgeApprovalRequest,
     request: &RustBridgeRequest,
     approved_fingerprint: Option<u32>,
+    waiting_request: Option<oneshot::Sender<RustBridgeResponse>>,
 ) -> Result<String, TooManyPendingApprovals> {
     let approval_id = Uuid::new_v4().to_string();
     let now = unix_timestamp_ms() as u64;
@@ -86,6 +99,17 @@ pub(crate) async fn write_pending_approval(
         return Err(TooManyPendingApprovals);
     }
 
+    let timeout_ms = if let Some(waiting_request) = waiting_request {
+        bridge
+            .waiting_requests
+            .lock()
+            .expect("bridge waiting requests lock poisoned")
+            .insert(approval_id.clone(), waiting_request);
+        UNSUBSCRIBED_APPROVAL_TIMEOUT_MS
+    } else {
+        BRIDGE_APPROVAL_TIMEOUT_MS
+    };
+
     pending.insert(
         approval_id.clone(),
         PendingBridgeApproval {
@@ -95,12 +119,24 @@ pub(crate) async fn write_pending_approval(
             approval: approval.clone(),
             request: request.clone(),
             created_at_ms: now,
-            expires_at_ms: now + BRIDGE_APPROVAL_TIMEOUT_MS,
+            expires_at_ms: now + timeout_ms,
             approved_fingerprint,
         },
     );
 
     Ok(approval_id)
+}
+
+/// Takes the request waiting for an approval's answer, if its app hadn't subscribed.
+pub(crate) fn take_waiting_request(
+    bridge: &BridgeState,
+    approval_id: &str,
+) -> Option<oneshot::Sender<RustBridgeResponse>> {
+    bridge
+        .waiting_requests
+        .lock()
+        .expect("bridge waiting requests lock poisoned")
+        .remove(approval_id)
 }
 
 pub(crate) async fn list_pending_approvals(
@@ -280,6 +316,7 @@ mod tests {
             &approval,
             &request,
             Some(1),
+            None,
         )
         .await
     }
@@ -308,6 +345,60 @@ mod tests {
         // Resolving one makes room for another.
         bridge.pending_approvals.lock().await.remove(&first_ids[0]);
         request_approval(&bridge, "flooder").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_waiting_request_gets_the_answer_once_and_expires_sooner() {
+        let bridge = BridgeState::default();
+        let request = RustBridgeRequest {
+            bridge_version: None,
+            id: "sage-1".to_string(),
+            method: "wallet.sendXch".to_string(),
+            params_json: None,
+        };
+        let approval = RustBridgeApprovalRequest {
+            body: RustBridgeApprovalBody::GetSecretKey { fingerprint: 1 },
+        };
+        let (sender, receiver) = oneshot::channel();
+
+        let waiting_id = write_pending_approval(
+            &bridge,
+            "old-sdk".to_string(),
+            BridgeRegistryKind::User,
+            &approval,
+            &request,
+            Some(1),
+            Some(sender),
+        )
+        .await
+        .unwrap();
+        let subscribed_id = request_approval(&bridge, "new-sdk").await.unwrap();
+
+        let pending = bridge.pending_approvals.lock().await;
+        let waiting = &pending[&waiting_id];
+        assert_eq!(
+            waiting.expires_at_ms - waiting.created_at_ms,
+            UNSUBSCRIBED_APPROVAL_TIMEOUT_MS
+        );
+        let subscribed = &pending[&subscribed_id];
+        assert_eq!(
+            subscribed.expires_at_ms - subscribed.created_at_ms,
+            BRIDGE_APPROVAL_TIMEOUT_MS
+        );
+        drop(pending);
+
+        assert!(take_waiting_request(&bridge, &subscribed_id).is_none());
+
+        let sender = take_waiting_request(&bridge, &waiting_id).unwrap();
+        assert!(take_waiting_request(&bridge, &waiting_id).is_none());
+
+        sender
+            .send(RustBridgeResponse::error("sage-1", "user_denied", "no"))
+            .unwrap();
+        let RustBridgeResponse::Error(response) = receiver.await.unwrap() else {
+            panic!("the waiting request got the wrong answer");
+        };
+        assert_eq!(response.error.code, "user_denied");
     }
 
     #[test]

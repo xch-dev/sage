@@ -1,17 +1,21 @@
+use std::time::Duration;
+
 use tauri::{AppHandle, Manager, State, Webview};
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use crate::{
-    AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
-    BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
-    BridgeState, BridgeTools, MAX_PENDING_APPROVALS_PER_APP, PendingBridgeApproval,
-    ResolveBridgeApprovalArgs, RustBridgeApprovalRequest, RustBridgeInvokeResult,
-    RustBridgeRequest, RustBridgeResponse, SharedSageApp, SystemBridgeCapability,
-    UserBridgeCapability, assert_bridge_origin, bridge_subscription, comms_debug,
-    emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
+    AppState, AppsHostState, BRIDGE_APPROVAL_TIMEOUT_MS, BridgeApprovalsChangedEvent,
+    BridgeCapability, BridgeContext, BridgeMethod, BridgeMethodCapability, BridgeOrigin,
+    BridgeRegistry, BridgeRegistryKind, BridgeTools, MAX_PENDING_APPROVALS_PER_APP,
+    PendingBridgeApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
+    RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp,
+    SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin, bridge_subscription,
+    comms_debug, emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
     ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
     get_user_capability_definition, list_pending_approvals, resolve_app,
     start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
-    take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    take_pending_approval, take_waiting_request, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -69,6 +73,9 @@ pub(crate) async fn process_after_approval(
         .await
         .ok_or_else(|| format!("No pending approval with id {}", args.approval_id))?;
 
+    // Taken now, so that if this fails early, dropping it tells the waiting request.
+    let waiting_request = take_waiting_request(&apps_state.bridge, &args.approval_id);
+
     sync_bridge_approval_runtime(app_handle, apps_state).await?;
 
     let approvals_changed_event =
@@ -108,14 +115,20 @@ pub(crate) async fn process_after_approval(
         .into()
     };
 
-    // The request has run by now, so failing here would tell the user it didn't. An app that
-    // never subscribed, or was closed meanwhile, just doesn't hear the answer.
-    if let Err(err) = emit_bridge_response_to_app(
-        app_handle,
-        &origin.app,
-        pending.registry_kind,
-        &invoke_result.try_into()?,
-    ) {
+    let response = invoke_result.try_into()?;
+
+    // The request has run by now, so failing here would tell the user it didn't. An app that was
+    // closed meanwhile just doesn't hear the answer.
+    let delivered = match waiting_request {
+        Some(waiting_request) => waiting_request
+            .send(response)
+            .map_err(|_| "the request stopped waiting".to_string()),
+        None => {
+            emit_bridge_response_to_app(app_handle, &origin.app, pending.registry_kind, &response)
+        }
+    };
+
+    if let Err(err) = delivered {
         comms_debug!(
             "approval:response_undelivered app={} error={}",
             pending.app_id,
@@ -180,14 +193,12 @@ async fn process_shared(
         .await
     {
         Ok(Some(approval)) => {
-            if let Err(response) = require_subscription(
+            let subscribed = bridge_subscription(
                 &app_handle.state::<AppsHostState>().bridge,
                 &app.webview_label(),
                 registry_kind,
-                request,
-            ) {
-                return Ok(response);
-            }
+            )
+            .is_some();
 
             request_approval(
                 app_handle,
@@ -196,6 +207,7 @@ async fn process_shared(
                 registry_kind,
                 approval,
                 request,
+                subscribed,
             )
             .await
         }
@@ -331,26 +343,11 @@ async fn wallet_binding_violated(
     active_wallet_fingerprint(app_state).await != Some(approved_fingerprint)
 }
 
-/// The answer to a request that needs approval arrives after the user decides, through the app's
-/// subscription. Without one, the user could approve a request whose outcome the app never hears.
-fn require_subscription(
-    bridge: &BridgeState,
-    webview_label: &str,
-    registry_kind: BridgeRegistryKind,
-    request: &RustBridgeRequest,
-) -> Result<(), RustBridgeInvokeResult> {
-    if bridge_subscription(bridge, webview_label, registry_kind).is_some() {
-        return Ok(());
-    }
-
-    Err(RustBridgeInvokeResult::error(
-        &request.id,
-        "bridge_not_subscribed",
-        "This request needs approval, but the app hasn't subscribed to receive the answer. \
-         Rebuild it with the current Sage app SDK.",
-    ))
-}
-
+/// Asks the user to approve a request.
+///
+/// An app that subscribed hears the answer through its subscription, so the request is answered
+/// as pending at once. Apps built with sage-app-sdk 0.13 don't subscribe, and can't be sent
+/// anything else, so their request waits for the user's decision and returns it as its result.
 async fn request_approval(
     app_handle: &AppHandle,
     app_state: &State<'_, AppState>,
@@ -358,9 +355,16 @@ async fn request_approval(
     registry_kind: BridgeRegistryKind,
     approval: RustBridgeApprovalRequest,
     request: &RustBridgeRequest,
+    subscribed: bool,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
     let approved_fingerprint = active_wallet_fingerprint(app_state).await;
+    let (waiting_request, answer) = if subscribed {
+        (None, None)
+    } else {
+        let (sender, receiver) = oneshot::channel();
+        (Some(sender), Some(receiver))
+    };
 
     if write_pending_approval(
         &apps_state.bridge,
@@ -369,6 +373,7 @@ async fn request_approval(
         &approval,
         request,
         approved_fingerprint,
+        waiting_request,
     )
     .await
     .is_err()
@@ -390,7 +395,33 @@ async fn request_approval(
 
     start_bridge_approval_runtime(app_handle, &apps_state, Vec::from([app_id])).await?;
 
-    Ok(RustBridgeInvokeResult::Pending {})
+    match answer {
+        None => Ok(RustBridgeInvokeResult::Pending {}),
+        Some(answer) => Ok(wait_for_answer(
+            &request.id,
+            answer,
+            Duration::from_millis(BRIDGE_APPROVAL_TIMEOUT_MS),
+        )
+        .await
+        .into()),
+    }
+}
+
+/// Waits for the answer to an approval. The approval expires before `limit`, and is answered when
+/// it does, so the limit only matters if something goes wrong.
+async fn wait_for_answer(
+    request_id: &str,
+    answer: oneshot::Receiver<RustBridgeResponse>,
+    limit: Duration,
+) -> RustBridgeResponse {
+    match timeout(limit, answer).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) | Err(_) => RustBridgeResponse::error(
+            request_id,
+            "approval_failed",
+            "The approval ended without an answer",
+        ),
+    }
 }
 
 fn verify_capability(
@@ -539,32 +570,38 @@ fn assert_bridge_version(request: &RustBridgeRequest) -> Result<(), RustBridgeIn
 mod tests {
     use super::*;
 
-    use crate::subscribe_bridge;
-
-    #[test]
-    fn approvals_need_a_subscription_to_the_same_bridge() {
-        let bridge = BridgeState::default();
-        let request = RustBridgeRequest {
-            bridge_version: None,
-            id: "sage-1".to_string(),
-            method: "wallet.sendXch".to_string(),
-            params_json: None,
-        };
-
-        let Err(RustBridgeInvokeResult::Error(response)) =
-            require_subscription(&bridge, "app-a", BridgeRegistryKind::User, &request)
+    #[tokio::test]
+    async fn a_waiting_request_gets_the_answer_or_fails() {
+        let (sender, receiver) = oneshot::channel();
+        sender
+            .send(RustBridgeResponse::error("sage-1", "user_denied", "no"))
+            .unwrap();
+        let RustBridgeResponse::Error(response) =
+            wait_for_answer("sage-1", receiver, Duration::from_secs(1)).await
         else {
-            panic!("an unsubscribed app was allowed to ask for approval");
+            panic!("the answer was lost");
         };
-        assert_eq!(response.id, "sage-1");
-        assert_eq!(response.error.code, "bridge_not_subscribed");
+        assert_eq!(response.error.code, "user_denied");
 
-        subscribe_bridge(&bridge, "app-a".to_string(), BridgeRegistryKind::System, 1);
-        assert!(
-            require_subscription(&bridge, "app-a", BridgeRegistryKind::User, &request).is_err()
+        // The approval was dropped without an answer, for example because approving it failed.
+        let (sender, receiver) = oneshot::channel::<RustBridgeResponse>();
+        drop(sender);
+        let RustBridgeResponse::Error(response) =
+            wait_for_answer("sage-2", receiver, Duration::from_secs(1)).await
+        else {
+            panic!("a dropped approval was answered as a success");
+        };
+        assert_eq!(
+            (response.id.as_str(), response.error.code.as_str()),
+            ("sage-2", "approval_failed")
         );
 
-        subscribe_bridge(&bridge, "app-a".to_string(), BridgeRegistryKind::User, 2);
-        assert!(require_subscription(&bridge, "app-a", BridgeRegistryKind::User, &request).is_ok());
+        let (_sender, receiver) = oneshot::channel::<RustBridgeResponse>();
+        let RustBridgeResponse::Error(response) =
+            wait_for_answer("sage-3", receiver, Duration::from_millis(10)).await
+        else {
+            panic!("an unanswered approval was answered as a success");
+        };
+        assert_eq!(response.error.code, "approval_failed");
     }
 }
