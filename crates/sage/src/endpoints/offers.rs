@@ -13,23 +13,21 @@ use sage_api::{
     OfferRecord, OfferRecordStatus, OfferSortMode, OfferSummary, OptionAssets, TakeOffer,
     TakeOfferResponse, ViewOffer, ViewOfferResponse,
 };
-use sage_assets::fetch_uris_with_hash;
 use sage_database::{
-    AssetKind, NftOfferInfo, NftUpdaterKind, NftUpdaterKindExt, OfferRow, OfferSearchSide,
-    OfferSortColumn, OfferStatus, OfferedAsset, OffersPageParams, ParsedNftMetadata,
+    AssetKind, NftOfferInfo, NftUpdaterKind, OfferRow, OfferSearchSide, OfferSortColumn,
+    OfferStatus, OfferedAsset, OffersPageParams,
 };
 use sage_wallet::{
     Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
     aggregate_offers, offer_royalty_amounts, sort_offer,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Error, ExtractedNftData, Result, Sage, build_with_fee,
-    encode_nft_updater_kind, extract_nft_data, json_bundle, offer_expiration, parse_amount,
-    parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id, parse_offer_id,
-    parse_option_id, selectable_coin_ids,
+    ConfirmationInfo, Error, Result, Sage, build_with_fee, encode_nft_updater_kind, json_bundle,
+    offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash,
+    parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -536,47 +534,9 @@ impl Sage {
             });
         }
 
-        let testnet = self.network().genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
-
         for nft in offer.offered_coins().nfts.values() {
             self.ensure_offer_nft_info(&wallet, nft.info.launcher_id)
                 .await?;
-
-            let _info = if let Some(metadata) = ParsedNftMetadata::parse(
-                &ctx,
-                nft.info.metadata.ptr(),
-                nft.info.metadata_updater_kind(),
-            ) {
-                let mut confirmation_info = ConfirmationInfo::default();
-
-                if let Some(hash) = metadata.data_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.data_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                if let Some(hash) = metadata.metadata_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.metadata_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                extract_nft_data(Some(&wallet.db), Some(metadata), &confirmation_info).await?
-            } else {
-                ExtractedNftData::default()
-            };
 
             nft_rows.push(AssetToOffer {
                 offer_id,
@@ -636,40 +596,6 @@ impl Sage {
             .await?;
 
             self.ensure_offer_nft_info(&wallet, launcher_id).await?;
-
-            let _info = if let Some(metadata) =
-                ParsedNftMetadata::parse(&ctx, nft.metadata.ptr(), nft.metadata_updater_kind())
-            {
-                let mut confirmation_info = ConfirmationInfo::default();
-
-                if let Some(hash) = metadata.data_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.data_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                if let Some(hash) = metadata.metadata_hash
-                    && let Some(data) = fetch_uris_with_hash(
-                        metadata.metadata_uris.clone(),
-                        hash,
-                        testnet,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                {
-                    confirmation_info.nft_data.insert(hash, data);
-                }
-
-                extract_nft_data(Some(&wallet.db), Some(metadata), &confirmation_info).await?
-            } else {
-                ExtractedNftData::default()
-            };
 
             nft_rows.push(AssetToOffer {
                 offer_id,
