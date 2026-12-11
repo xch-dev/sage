@@ -6,6 +6,8 @@ import { useOwnedNft } from '@/hooks/useOwnedNft';
 import { useOwnedOption } from '@/hooks/useOwnedOption';
 import { useRequestedNft } from '@/hooks/useRequestedNft';
 import { optionsEnabled } from '@/lib/features';
+import { SwapPriceControl } from '@/hooks/useOfferPriceControl';
+import { tokenInputPrecision } from '@/lib/offerPrice';
 import {
   cn,
   formatAddress,
@@ -19,6 +21,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUpToLine,
   ChevronDown,
   PlusIcon,
@@ -42,6 +45,8 @@ interface AssetSelectorProps {
   /** Shown in place of the asset rows while nothing has been added. */
   emptyMessage?: ReactNode;
   fee?: string;
+  /** Lets the token, the only one in a swap, be entered as a price. */
+  priceControl?: SwapPriceControl | null;
 }
 
 export function AssetSelector({
@@ -51,6 +56,7 @@ export function AssetSelector({
   setAssets,
   emptyMessage,
   fee,
+  priceControl = null,
 }: AssetSelectorProps) {
   const [tokens, setTokens] = useState<TokenRecord[]>([]);
   const [tokenIds, setTokenIds] = useState<number[]>([]);
@@ -265,6 +271,9 @@ export function AssetSelector({
           maxValue !== undefined &&
           amount !== '' &&
           BigNumber(amount.toString()).gt(maxValue);
+        const price = assets.tokens.length === 1 ? priceControl : null;
+        const byPrice = !!price?.byPrice;
+        const priceUnit = price?.unit ?? '';
 
         return (
           <OfferAssetRow
@@ -273,22 +282,26 @@ export function AssetSelector({
             removeLabel={t`Remove token`}
             tone={overBalance ? 'error' : undefined}
             footer={
-              ownedToken && (
-                <OfferAssetRowFooter tone={overBalance ? 'error' : undefined}>
-                  {overBalance ? (
-                    assetId === null ? (
-                      <Trans>
-                        More than your spendable balance after the network fee
-                      </Trans>
+              price ? (
+                <PriceFooter control={price} />
+              ) : (
+                ownedToken && (
+                  <OfferAssetRowFooter tone={overBalance ? 'error' : undefined}>
+                    {overBalance ? (
+                      assetId === null ? (
+                        <Trans>
+                          More than your spendable balance after the network fee
+                        </Trans>
+                      ) : (
+                        <Trans>More than your spendable balance</Trans>
+                      )
                     ) : (
-                      <Trans>More than your spendable balance</Trans>
-                    )
-                  ) : (
-                    <span className='truncate'>
-                      <SpendableBalance token={ownedToken} />
-                    </span>
-                  )}
-                </OfferAssetRowFooter>
+                      <span className='truncate'>
+                        <SpendableBalance token={ownedToken} />
+                      </span>
+                    )}
+                  </OfferAssetRowFooter>
+                )
               )
             }
           >
@@ -322,20 +335,42 @@ export function AssetSelector({
             <div className='relative min-w-0 flex-1'>
               <TokenAmountInput
                 id={`${prefix}-cat-${i}-amount`}
-                aria-label={t`Amount`}
+                aria-label={byPrice ? t`Price` : t`Amount`}
                 className={cn(
                   'h-12 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0',
                   offering && 'pr-11',
+                  byPrice && 'pr-28',
                 )}
-                placeholder={t`Amount`}
-                value={amount}
-                onValueChange={(values) =>
-                  updateToken(i, 'amount', values.value)
-                }
-                precision={assetId === null ? 12 : 3}
+                placeholder={byPrice ? t`Price` : t`Amount`}
+                value={byPrice ? (price?.value ?? '') : amount}
+                onValueChange={(values, sourceInfo) => {
+                  if (!byPrice) {
+                    updateToken(i, 'amount', values.value);
+                  } else if (sourceInfo?.source !== 'prop') {
+                    price?.setValue(values.value);
+                  }
+                }}
+                precision={byPrice ? 12 : tokenInputPrecision(assetId)}
                 hideMaxButton
                 autoFocus={tokenIds[i] === focusId}
               />
+              {price && byPrice && (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='sm'
+                  className='absolute right-1.5 top-1/2 h-8 max-w-[6.5rem] -translate-y-1/2 gap-1 px-2 font-normal text-muted-foreground hover:text-foreground'
+                  onClick={price.flip}
+                  aria-label={t`Price in ${priceUnit}. Enter it the other way round`}
+                  title={t`Enter the price the other way round`}
+                >
+                  <span className='truncate'>{priceUnit}</span>
+                  <ArrowLeftRight
+                    className='h-3 w-3 shrink-0'
+                    aria-hidden='true'
+                  />
+                </Button>
+              )}
               {offering && (
                 <Button
                   type='button'
@@ -451,6 +486,48 @@ export function AssetSelector({
           ))}
       </div>
     </div>
+  );
+}
+
+/** Switches a swap's requested token between an amount and a price. */
+function PriceFooter({ control }: { control: SwapPriceControl }) {
+  const modes = [
+    { byPrice: false, label: t`Amount` },
+    { byPrice: true, label: t`Price` },
+  ];
+
+  return (
+    <OfferAssetRowFooter className='justify-between'>
+      <div
+        role='group'
+        aria-label={t`Enter as`}
+        className='flex shrink-0 rounded-md border border-input p-0.5'
+      >
+        {modes.map(({ byPrice, label }) => (
+          <button
+            key={label}
+            type='button'
+            aria-pressed={control.byPrice === byPrice}
+            onClick={() =>
+              control.byPrice !== byPrice && control.setByPrice(byPrice)
+            }
+            className={cn(
+              'rounded-sm px-2 py-0.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              control.byPrice === byPrice
+                ? 'bg-background font-medium text-foreground shadow-sm'
+                : 'hover:text-foreground',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <span className='truncate' aria-live='polite'>
+        {control.byPrice
+          ? control.priceAmount && `= ${control.priceAmount}`
+          : control.amountsPrice}
+      </span>
+    </OfferAssetRowFooter>
   );
 }
 

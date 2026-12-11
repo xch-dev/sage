@@ -106,6 +106,7 @@ vi.mock('@/components/ui/masked-input', () => ({
 }));
 
 import { commands, TokenRecord } from '@/bindings';
+import { SwapPriceControl } from '@/hooks/useOfferPriceControl';
 import { Assets } from '@/state';
 import { AssetSelector } from './AssetSelector';
 
@@ -188,6 +189,7 @@ function renderSelector(props: {
   assets: Assets;
   offering?: boolean;
   emptyMessage?: string;
+  priceControl?: SwapPriceControl;
 }) {
   const setAssets = vi.fn();
   render(
@@ -198,6 +200,7 @@ function renderSelector(props: {
         assets={props.assets}
         setAssets={setAssets}
         emptyMessage={props.emptyMessage}
+        priceControl={props.priceControl}
         fee='0'
       />
     </I18nProvider>,
@@ -567,5 +570,71 @@ describe('AssetSelector row edits', () => {
       ...noAssets,
       options: ['option1example'],
     });
+  });
+});
+
+describe('AssetSelector price', () => {
+  const control = (overrides: Partial<SwapPriceControl>): SwapPriceControl => ({
+    byPrice: false,
+    value: '',
+    unit: 'XCH/CAT',
+    amountsPrice: null,
+    priceAmount: null,
+    setByPrice: vi.fn(),
+    setValue: vi.fn(),
+    flip: vi.fn(),
+    ...overrides,
+  });
+
+  it('shows the price the amounts give and switches to entering one', () => {
+    const priceControl = control({ amountsPrice: '1.2 XCH/CAT' });
+    renderSelector({ assets: tokens(null, '33.6'), priceControl });
+
+    expect(screen.getByText('1.2 XCH/CAT')).toBeTruthy();
+    expect(screen.getByLabelText('Amount')).toHaveProperty('value', '33.6');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Price' }));
+    expect(priceControl.setByPrice).toHaveBeenCalledWith(true);
+  });
+
+  it('enters a price in place of the amount', () => {
+    const priceControl = control({
+      byPrice: true,
+      value: '1.2',
+      priceAmount: '33.6 XCH',
+    });
+    const setAssets = renderSelector({
+      assets: tokens(null, '33.6'),
+      priceControl,
+    });
+
+    expect(screen.getByText('= 33.6 XCH')).toBeTruthy();
+    const input = screen.getByLabelText('Amount');
+    expect(input).toHaveProperty('value', '1.2');
+
+    fireEvent.change(input, { target: { value: '1.3' } });
+    expect(priceControl.setValue).toHaveBeenCalledWith('1.3');
+    expect(setAssets).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Price in XCH/CAT. Enter it the other way round',
+      }),
+    );
+    expect(priceControl.flip).toHaveBeenCalled();
+  });
+
+  it('leaves rows alone when there is more than one token', () => {
+    renderSelector({
+      assets: {
+        ...noAssets,
+        tokens: [
+          { asset_id: null, amount: '1' },
+          { asset_id: 'cat1', amount: '2' },
+        ],
+      },
+      priceControl: control({ amountsPrice: '1.2 XCH/CAT' }),
+    });
+    expect(screen.queryByText('1.2 XCH/CAT')).toBeNull();
   });
 });

@@ -5,6 +5,7 @@ import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 import { Blocks, Clock3, Hourglass } from 'lucide-react';
 import { AssetIcon } from './AssetIcon';
+import { OfferPrice } from './OfferPrice';
 import { OfferStatusBadge, offerStatusLabel } from './OfferStatusBadge';
 import { SelectionState } from './SelectableCard';
 import { Checkbox } from './ui/checkbox';
@@ -48,8 +49,9 @@ export function OfferTileCard({
         <TileSide assets={taker} label={t`Requested`} />
       </div>
 
-      <div className='text-xs text-muted-foreground'>
+      <div className='flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground'>
         <TileTime record={record} now={now} />
+        <OfferPrice summary={record.summary} className='min-w-0' />
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import { commands, NftRecord, OptionRecord, TokenRecord } from '@/bindings';
 import { AssetIcon } from '@/components/AssetIcon';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
+import { SwapPriceLabel } from '@/components/OfferPrice';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,6 +14,7 @@ import {
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useFeeRates } from '@/hooks/useFeeRates';
+import { useStateSwap } from '@/hooks/useStateSwap';
 import {
   autoFeeAtRate,
   autoFeeRateFor,
@@ -432,6 +434,7 @@ export function MakeOfferConfirmationDialog({
 }: MakeOfferConfirmationDialogProps) {
   const [xchToken, setXchToken] = useState<TokenRecord | null>(null);
   const feeRates = useFeeRates();
+  const { swap } = useStateSwap(offerState);
   // An automatic split fee is calculated when the offer is made, at this rate.
   const splitFeeRate = isAutoFee(preSplitFee)
     ? autoFeeRateFor(preSplitFee, feeRates)
@@ -517,6 +520,12 @@ export function MakeOfferConfirmationDialog({
                   You are about to create <span className='font-bold'>1</span>{' '}
                   offer.
                 </Trans>
+              </p>
+            )}
+            {swap && (
+              <p className='text-sm flex items-center gap-1'>
+                <Trans>Price:</Trans>
+                <SwapPriceLabel swap={swap} flippable />
               </p>
             )}
           </div>
