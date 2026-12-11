@@ -1,6 +1,7 @@
 use crate::{
-    Error, Result, Sage, address_kind, encode_nft_updater_kind, parse_any_asset_id, parse_asset_id,
-    parse_coin_ids, parse_collection_id, parse_did_id, parse_nft_id, parse_option_id,
+    Error, Result, Sage, address_kind, encode_asset_id, encode_nft_updater_kind,
+    parse_any_asset_id, parse_asset_id, parse_coin_ids, parse_collection_id, parse_did_id,
+    parse_nft_id, parse_option_id,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chia_wallet_sdk::prelude::*;
@@ -199,8 +200,11 @@ impl Sage {
         for row in rows {
             coins.push(CoinRecord {
                 coin_id: hex::encode(row.coin.coin_id()),
+                parent_coin_id: hex::encode(row.coin.parent_coin_info),
+                puzzle_hash: hex::encode(row.coin.puzzle_hash),
                 address: Address::new(row.p2_puzzle_hash, self.network().prefix()).encode()?,
                 amount: Amount::u64(row.coin.amount),
+                asset_id: encode_asset_id(row.asset_hash, row.kind.asset_kind())?,
                 transaction_id: row.mempool_item_hash.map(hex::encode),
                 offer_id: row.offer_hash.map(hex::encode),
                 clawback_timestamp: row.clawback_timestamp,
@@ -254,8 +258,11 @@ impl Sage {
         for row in rows {
             coins.push(CoinRecord {
                 coin_id: hex::encode(row.coin.coin_id()),
+                parent_coin_id: hex::encode(row.coin.parent_coin_info),
+                puzzle_hash: hex::encode(row.coin.puzzle_hash),
                 address: Address::new(row.p2_puzzle_hash, self.network().prefix()).encode()?,
                 amount: Amount::u64(row.coin.amount),
+                asset_id: encode_asset_id(row.asset_hash, row.kind.asset_kind())?,
                 transaction_id: row.mempool_item_hash.map(hex::encode),
                 offer_id: row.offer_hash.map(hex::encode),
                 clawback_timestamp: row.clawback_timestamp,
@@ -392,7 +399,10 @@ impl Sage {
                     .encode()?,
                 amount: Amount::u64(row.coin_row.coin.amount),
                 recovery_hash: row.did_info.recovery_list_hash.map(hex::encode),
+                num_verifications_required: row.did_info.num_verifications_required,
                 created_height: row.coin_row.created_height,
+                created_timestamp: row.coin_row.created_timestamp,
+                offer_id: row.coin_row.offer_hash.map(hex::encode),
             });
         }
 
@@ -509,7 +519,8 @@ impl Sage {
             expiration_seconds: row.expiration_seconds,
             created_height: row.coin_row.created_height,
             created_timestamp: row.coin_row.created_timestamp,
-            is_owned: row.coin_row.spent_height.is_none(),
+            is_owned: row.coin_row.spent_height.is_none()
+                && row.coin_row.mempool_item_hash.is_none(),
             is_creator: row.is_creator,
         };
 
@@ -606,6 +617,8 @@ impl Sage {
                     metadata_collection_id: row.uuid,
                     name: row.name,
                     icon: row.icon_url,
+                    banner: row.banner_url,
+                    description: row.description,
                     visible: row.is_visible,
                 })
             })
@@ -642,6 +655,8 @@ impl Sage {
                 visible: collection.is_visible,
                 name: collection.name,
                 icon: collection.icon_url,
+                banner: collection.banner_url,
+                description: collection.description,
             }
         } else {
             NftCollectionRecord {
@@ -651,6 +666,8 @@ impl Sage {
                 visible: true,
                 name: Some("Uncategorized".to_string()),
                 icon: None,
+                banner: None,
+                description: None,
             }
         };
 
@@ -901,6 +918,9 @@ impl Sage {
             created_timestamp: row.coin_row.created_timestamp,
             icon_url: row.asset.icon_url,
             special_use_type,
+            display_name: row.nft_info.display_name,
+            transaction_id: row.coin_row.mempool_item_hash.map(hex::encode),
+            offer_id: row.coin_row.offer_hash.map(hex::encode),
         })
     }
 

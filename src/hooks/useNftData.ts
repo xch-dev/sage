@@ -37,7 +37,10 @@ function createDefaultDidRecord(name: string, launcherId: string): DidRecord {
     address: 'No address',
     amount: 0,
     created_height: 0,
+    created_timestamp: null,
     recovery_hash: '',
+    num_verifications_required: 0,
+    offer_id: null,
   };
 }
 

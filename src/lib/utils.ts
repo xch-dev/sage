@@ -63,6 +63,9 @@ export function emptyNftRecord(nftId: string): NftRecord {
     edition_total: null,
     created_timestamp: null,
     special_use_type: null,
+    display_name: null,
+    transaction_id: null,
+    offer_id: null,
   };
 }
 export function getAssetDisplayName(
