@@ -12,6 +12,11 @@ use crate::{SyncCommand, Wallet, WalletError, WalletKind, WalletPeer};
 
 use super::{PeerState, SyncEvent};
 
+/// How many peaks a sync tries before falling back to genesis, when the peer rejects them as
+/// reorged out. A reorg rarely goes deeper than the last peak, so this only bounds the round
+/// trips spent on peaks that aren't on the chain, such as ones a peer on a fork claimed.
+pub(super) const MAX_PEAK_FALLBACKS: usize = 3;
+
 pub async fn sync_wallet(
     wallet: Arc<Wallet>,
     peer: WalletPeer,
@@ -41,41 +46,57 @@ pub async fn sync_wallet(
         .into_iter()
         .partition(|p2_puzzle_hash| unsynced.contains(p2_puzzle_hash));
 
-    let (start_height, start_header_hash) = if delta_sync {
+    let coin_ids = wallet.db.subscription_coin_ids().await?;
+
+    // The last peak is the peer's claim when a previous sync finished, so it may have been
+    // reorged out since. Peers reject syncing from a block that isn't on their chain, so fall
+    // back to an earlier peak, a few times at most, and then to genesis. Genesis can't be
+    // reorged out, so a rejection there is treated as the peer's fault and it's banned, as is a
+    // rejection of a later page. An honest peer only sends one of those if its chain reorgs
+    // while the pages are being fetched, which is rare. The rejected peaks are only forgotten
+    // once the sync succeeds.
+    let mut start = if delta_sync {
         wallet.db.latest_peak().await?
     } else {
         None
-    }
-    .map_or_else(
-        || (None, wallet.genesis_challenge),
-        |(peak, header_hash)| (Some(peak), header_hash),
-    );
+    };
+    let mut rejected_peaks = Vec::new();
 
-    let coin_ids = wallet.db.subscription_coin_ids().await?;
-
-    sync_coin_ids(
-        &wallet,
-        &peer,
-        start_height,
-        start_header_hash,
-        coin_ids,
-        sync_sender.clone(),
-        command_sender.clone(),
-        false,
-    )
-    .await?;
-
-    for batch in p2_puzzle_hashes.chunks(1000) {
-        sync_puzzle_hashes(
+    loop {
+        let result = sync_from_peak(
             &wallet,
             &peer,
-            start_height,
-            start_header_hash,
-            batch,
-            sync_sender.clone(),
-            command_sender.clone(),
+            start,
+            &coin_ids,
+            &p2_puzzle_hashes,
+            &sync_sender,
+            &command_sender,
         )
-        .await?;
+        .await;
+
+        match (result, start) {
+            (Err(WalletError::Reorg), Some((height, header_hash))) => {
+                warn!(
+                    "Peak {height} with header hash {header_hash} isn't on peer {}'s chain, \
+                     syncing from an earlier one",
+                    peer.socket_addr()
+                );
+                rejected_peaks.push(height);
+                start = if rejected_peaks.len() < MAX_PEAK_FALLBACKS {
+                    wallet.db.latest_peak_below(height).await?
+                } else {
+                    None
+                };
+            }
+            (result, _) => {
+                result?;
+                break;
+            }
+        }
+    }
+
+    for height in rejected_peaks {
+        wallet.db.remove_peak(height).await?;
     }
 
     for batch in unsynced.chunks(1000) {
@@ -141,13 +162,57 @@ pub async fn sync_wallet(
     Ok(())
 }
 
+/// Syncs the coins and puzzle hashes the wallet has already synced, from a peak or, without
+/// one, from genesis.
+async fn sync_from_peak(
+    wallet: &Wallet,
+    peer: &WalletPeer,
+    start: Option<(u32, Bytes32)>,
+    coin_ids: &[Bytes32],
+    p2_puzzle_hashes: &[Bytes32],
+    sync_sender: &mpsc::Sender<SyncEvent>,
+    command_sender: &mpsc::Sender<SyncCommand>,
+) -> Result<(), WalletError> {
+    let (start_height, start_header_hash) = start.map_or_else(
+        || (None, wallet.genesis_challenge),
+        |(height, header_hash)| (Some(height), header_hash),
+    );
+
+    sync_coin_ids(
+        wallet,
+        peer,
+        start_height,
+        start_header_hash,
+        coin_ids,
+        sync_sender.clone(),
+        command_sender.clone(),
+        false,
+    )
+    .await?;
+
+    for batch in p2_puzzle_hashes.chunks(1000) {
+        sync_puzzle_hashes(
+            wallet,
+            peer,
+            start_height,
+            start_header_hash,
+            batch,
+            sync_sender.clone(),
+            command_sender.clone(),
+        )
+        .await?;
+    }
+
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn sync_coin_ids(
     wallet: &Wallet,
     peer: &WalletPeer,
     start_height: Option<u32>,
     start_header_hash: Bytes32,
-    coin_ids: Vec<Bytes32>,
+    coin_ids: &[Bytes32],
     sync_sender: mpsc::Sender<SyncEvent>,
     command_sender: mpsc::Sender<SyncCommand>,
     only_send_event_if_spent: bool,
@@ -384,7 +449,7 @@ pub async fn add_new_subscriptions(
             peer,
             None,
             wallet.genesis_challenge,
-            batch.to_vec(),
+            batch,
             sync_sender.clone(),
             command_sender.clone(),
             true,

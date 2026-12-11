@@ -308,7 +308,7 @@ impl WalletPeer {
         .await??
         .map_err(|error| match error.reason {
             RejectStateReason::ExceededSubscriptionLimit => WalletError::SubscriptionLimitReached,
-            RejectStateReason::Reorg => WalletError::PeerMisbehaved,
+            RejectStateReason::Reorg => WalletError::Reorg,
         })?;
 
         Ok(response.coin_states)
@@ -334,7 +334,7 @@ impl WalletPeer {
         .await??
         .map_err(|error| match error.reason {
             RejectStateReason::ExceededSubscriptionLimit => WalletError::SubscriptionLimitReached,
-            RejectStateReason::Reorg => WalletError::PeerMisbehaved,
+            RejectStateReason::Reorg => WalletError::Reorg,
         })
     }
 

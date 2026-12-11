@@ -82,7 +82,13 @@ pub struct SyncManager {
     final_mempool_removals: FinalRemovals,
     /// Where announced transactions are fetched from, or `None` if the network has nowhere.
     mempool_source: Option<Arc<dyn MempoolSource>>,
+    /// When the wallet can be synced again after a local error, such as a failed database
+    /// write. Retrying right away would likely fail the same way.
+    retry_sync_at: Option<Instant>,
 }
+
+/// How long to wait before syncing again after a local error.
+const LOCAL_ERROR_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 impl fmt::Debug for SyncManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -176,6 +182,7 @@ impl SyncManager {
             mempool_queue: IndexMap::new(),
             mempool_in_flight: HashSet::new(),
             final_mempool_removals: FinalRemovals::default(),
+            retry_sync_at: None,
         };
 
         (manager, command_sender, event_receiver)
@@ -210,6 +217,9 @@ impl SyncManager {
                     self.wallet = wallet;
                     self.options.delta_sync = delta_sync;
 
+                    // The delay after a local error was for the previous wallet.
+                    self.retry_sync_at = None;
+
                     if previous_fingerprint != fingerprint {
                         let _ = self
                             .event_sender
@@ -230,6 +240,7 @@ impl SyncManager {
                     if is_different_network {
                         self.state.lock().await.reset();
                         self.abort_wallet_tasks();
+                        self.retry_sync_at = None;
                         let _ = self
                             .event_sender
                             .send(SyncEvent::NetworkChanged {
@@ -240,12 +251,9 @@ impl SyncManager {
                 }
                 SyncCommand::HandleMessage { ip, message } => {
                     if let Err(error) = self.handle_message(ip, message).await {
-                        debug!("Failed to handle message from {ip}: {error}");
-                        self.state.lock().await.ban(
-                            ip,
-                            Duration::from_mins(5),
-                            "failed to handle message",
-                        );
+                        warn!("Failed to handle message from {ip}: {error}");
+                        self.handle_sync_error(ip, &error, "failed to handle message")
+                            .await;
                     }
                 }
                 SyncCommand::ConnectPeer { ip, user_managed } => {
@@ -318,15 +326,62 @@ impl SyncManager {
         .await
         {
             warn!("Failed to add new subscriptions: {error}");
-            self.state.lock().await.ban(
-                ip,
-                Duration::from_mins(5),
-                "failed to add new subscriptions",
-            );
+
+            // The pending subscriptions are kept either way, and added once the wallet is
+            // subscribed again.
+            self.handle_sync_error(ip, &error, "failed to add new subscriptions")
+                .await;
         } else {
             self.pending_coin_subscriptions.clear();
             self.pending_puzzle_subscriptions.clear();
         }
+    }
+
+    /// The peer the wallet is syncing from or subscribed to, if any.
+    fn sync_peer_ip(&self) -> Option<IpAddr> {
+        match self.initial_wallet_sync {
+            InitialWalletSync::Idle => None,
+            InitialWalletSync::Syncing { ip, .. } | InitialWalletSync::Subscribed(ip) => Some(ip),
+        }
+    }
+
+    /// Handles an error syncing with or handling a message from the peer at `ip`. If the peer
+    /// caused it, the peer is banned, and the wallet syncs with another one. Otherwise the error
+    /// is local, such as a failed database write, and what it lost is synced again from the last
+    /// peak once [`LOCAL_ERROR_RETRY_DELAY`] has passed. The peer did nothing wrong, so it stays
+    /// connected and can be chosen again.
+    async fn handle_sync_error(&mut self, ip: IpAddr, error: &WalletError, reason: &str) {
+        if !error.is_peer_fault() {
+            self.retry_sync_later().await;
+            return;
+        }
+
+        self.state
+            .lock()
+            .await
+            .ban(ip, Duration::from_mins(5), reason);
+
+        if self.sync_peer_ip() == Some(ip) {
+            self.stop_sync().await;
+        }
+    }
+
+    /// Stops syncing, and syncs again from the last peak once [`LOCAL_ERROR_RETRY_DELAY`] has
+    /// passed, after an error that wasn't the peer's fault.
+    async fn retry_sync_later(&mut self) {
+        self.retry_sync_at = Some(Instant::now() + LOCAL_ERROR_RETRY_DELAY);
+        self.stop_sync().await;
+    }
+
+    /// Stops the initial sync or subscription, if there is one, so the wallet syncs again.
+    async fn stop_sync(&mut self) {
+        match std::mem::take(&mut self.initial_wallet_sync) {
+            InitialWalletSync::Idle => return,
+            InitialWalletSync::Syncing { task, .. } => task.abort(),
+            InitialWalletSync::Subscribed(_) => {}
+        }
+
+        self.event_sender.send(SyncEvent::Stop).await.ok();
     }
 
     /// The source to fetch announced transactions from, if mempool discovery is turned on and
@@ -588,6 +643,15 @@ impl SyncManager {
             ProtocolMessageTypes::CoinStateUpdate => {
                 let message =
                     CoinStateUpdate::from_bytes(&message.data).map_err(ClientError::from)?;
+
+                // The wallet only subscribes with the sync peer, so other peers have no reason
+                // to send coin states. Their updates aren't trusted, since any connected peer
+                // could otherwise write coin states into the wallet.
+                if self.sync_peer_ip() != Some(ip) {
+                    debug!("Ignoring coin state update from peer {ip}, which isn't the sync peer");
+                    return Ok(());
+                }
+
                 if let Some(wallet) = self.wallet.as_ref() {
                     let unspent_count = message
                         .items
@@ -609,12 +673,22 @@ impl SyncManager {
 
                     let spent_count = spent_coin_ids.len();
 
-                    if !spent_coin_ids.is_empty()
-                        && let InitialWalletSync::Subscribed(ip) = self.initial_wallet_sync
-                        && let Some(info) = self.state.lock().await.peer(ip)
-                    {
+                    // The peer is cloned out so the peer state isn't locked while waiting on it.
+                    let subscribed_peer = if spent_coin_ids.is_empty() {
+                        None
+                    } else if let InitialWalletSync::Subscribed(ip) = self.initial_wallet_sync {
+                        self.state
+                            .lock()
+                            .await
+                            .peer(ip)
+                            .map(|info| info.peer.clone())
+                    } else {
+                        None
+                    };
+
+                    if let Some(peer) = subscribed_peer {
                         // TODO: Handle cases
-                        info.peer.unsubscribe_coins(spent_coin_ids).await.ok();
+                        peer.unsubscribe_coins(spent_coin_ids).await.ok();
                     }
 
                     incremental_sync(
@@ -708,9 +782,13 @@ impl SyncManager {
 
         match &mut self.initial_wallet_sync {
             sync @ InitialWalletSync::Idle => {
-                if let Some(wallet) = self.wallet.clone()
+                if self
+                    .retry_sync_at
+                    .is_none_or(|retry_sync_at| Instant::now() >= retry_sync_at)
+                    && let Some(wallet) = self.wallet.clone()
                     && let Some(peer) = state.acquire_sync_peer()
                 {
+                    self.retry_sync_at = None;
                     let ip = peer.socket_addr().ip();
 
                     if self.options.mempool_discovery
@@ -857,22 +935,14 @@ impl SyncManager {
                 }
                 Ok(Err(error)) => {
                     warn!("Initial wallet sync failed: {error}");
-                    self.state
-                        .lock()
-                        .await
-                        .ban(*ip, Duration::from_mins(5), "wallet sync failed");
-                    self.initial_wallet_sync = InitialWalletSync::Idle;
-                    self.event_sender.send(SyncEvent::Stop).await.ok();
+                    let ip = *ip;
+                    self.handle_sync_error(ip, &error, "wallet sync failed")
+                        .await;
                 }
-                Err(_timeout) => {
-                    warn!("Initial wallet sync timed out");
-                    self.state.lock().await.ban(
-                        *ip,
-                        Duration::from_mins(5),
-                        "wallet sync timed out",
-                    );
-                    self.initial_wallet_sync = InitialWalletSync::Idle;
-                    self.event_sender.send(SyncEvent::Stop).await.ok();
+                Err(error) => {
+                    // A panic is a bug in the wallet, not something the peer did.
+                    warn!("Initial wallet sync panicked: {error}");
+                    self.retry_sync_later().await;
                 }
             }
         }
@@ -1011,9 +1081,9 @@ mod tests {
     };
     use sage_config::TESTNET11;
 
-    use crate::{FakeMempool, TestWallet, default_test_options};
+    use crate::{FakeMempool, TestWallet, closed_peer, default_test_options, unresponsive_peer};
 
-    use super::*;
+    use super::{wallet_sync::MAX_PEAK_FALLBACKS, *};
 
     #[tokio::test]
     async fn switching_wallets_drops_pending_subscriptions() -> anyhow::Result<()> {
@@ -1068,7 +1138,19 @@ mod tests {
     }
 
     fn bare_manager(wallet: Option<Arc<Wallet>>) -> (SyncManager, mpsc::Sender<SyncCommand>) {
-        let (mut manager, sender, _events) = SyncManager::new(
+        let (manager, sender, _events) = manager_with_events(wallet);
+        (manager, sender)
+    }
+
+    /// Like [`bare_manager`], but keeps the event receiver.
+    fn manager_with_events(
+        wallet: Option<Arc<Wallet>>,
+    ) -> (
+        SyncManager,
+        mpsc::Sender<SyncCommand>,
+        mpsc::Receiver<SyncEvent>,
+    ) {
+        let (mut manager, sender, events) = SyncManager::new(
             default_test_options(),
             Arc::new(Mutex::new(PeerState::default())),
             wallet,
@@ -1076,7 +1158,7 @@ mod tests {
             Connector::Plain,
         );
         manager.set_mempool_source(Some(Arc::new(FakeMempool::default())));
-        (manager, sender)
+        (manager, sender, events)
     }
 
     fn id(byte: u8) -> Bytes32 {
@@ -1504,5 +1586,466 @@ mod tests {
         assert_eq!(manager.state.lock().await.peer_count(), 1);
 
         Ok(())
+    }
+
+    fn coin_state_update(items: Vec<CoinState>) -> anyhow::Result<Message> {
+        Ok(Message {
+            msg_type: ProtocolMessageTypes::CoinStateUpdate,
+            id: None,
+            data: CoinStateUpdate::new(1, 1, Bytes32::default(), items)
+                .to_bytes()?
+                .into(),
+        })
+    }
+
+    fn unspent_coin_state(byte: u8, puzzle_hash: Bytes32) -> CoinState {
+        CoinState::new(Coin::new(id(byte), puzzle_hash, 1), None, Some(1))
+    }
+
+    /// A manager subscribed to a peer at `ip`, with another peer connected at `other_ip`.
+    async fn subscribed_manager(
+        wallet: Arc<Wallet>,
+        ip: IpAddr,
+        other_ip: IpAddr,
+    ) -> anyhow::Result<(
+        SyncManager,
+        mpsc::Sender<SyncCommand>,
+        mpsc::Receiver<SyncEvent>,
+    )> {
+        let (mut manager, sender, events) = manager_with_events(Some(wallet));
+        {
+            let mut state = manager.state.lock().await;
+            state.add_peer_at(ip, unresponsive_peer().await?);
+            state.add_peer_at(other_ip, unresponsive_peer().await?);
+        }
+        manager.initial_wallet_sync = InitialWalletSync::Subscribed(ip);
+        Ok((manager, sender, events))
+    }
+
+    #[tokio::test]
+    async fn coin_states_are_only_accepted_from_the_sync_peer() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let sync_ip = IpAddr::from([10, 0, 0, 1]);
+        let other_ip = IpAddr::from([10, 0, 0, 2]);
+        let (mut manager, sender, _events) =
+            subscribed_manager(test.wallet.clone(), sync_ip, other_ip).await?;
+
+        sender
+            .send(SyncCommand::HandleMessage {
+                ip: other_ip,
+                message: coin_state_update(vec![unspent_coin_state(1, test.puzzle_hash)])?,
+            })
+            .await?;
+        manager.process_commands().await;
+        assert_eq!(test.wallet.db.xch_balance().await?, 0);
+        assert!(manager.state.lock().await.is_connected(other_ip));
+
+        sender
+            .send(SyncCommand::HandleMessage {
+                ip: sync_ip,
+                message: coin_state_update(vec![unspent_coin_state(2, test.puzzle_hash)])?,
+            })
+            .await?;
+        manager.process_commands().await;
+        assert_eq!(test.wallet.db.xch_balance().await?, 1);
+
+        // The peer being synced from sends updates before the initial sync finishes too.
+        manager.initial_wallet_sync = InitialWalletSync::Syncing {
+            ip: sync_ip,
+            task: tokio::spawn(std::future::pending()),
+        };
+        for (ip, byte) in [(other_ip, 3), (sync_ip, 4)] {
+            sender
+                .send(SyncCommand::HandleMessage {
+                    ip,
+                    message: coin_state_update(vec![unspent_coin_state(byte, test.puzzle_hash)])?,
+                })
+                .await?;
+        }
+        manager.process_commands().await;
+        assert_eq!(test.wallet.db.xch_balance().await?, 2);
+
+        // Nor are they accepted from anyone while nothing is being synced.
+        manager.stop_sync().await;
+        sender
+            .send(SyncCommand::HandleMessage {
+                ip: sync_ip,
+                message: coin_state_update(vec![unspent_coin_state(5, test.puzzle_hash)])?,
+            })
+            .await?;
+        manager.process_commands().await;
+        assert_eq!(test.wallet.db.xch_balance().await?, 2);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_errors_resync_without_banning_the_sync_peer() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let sync_ip = IpAddr::from([10, 0, 0, 1]);
+        let other_ip = IpAddr::from([10, 0, 0, 2]);
+        let (mut manager, sender, mut events) =
+            subscribed_manager(test.wallet.clone(), sync_ip, other_ip).await?;
+
+        // Every database write fails from here on.
+        test.pool.close().await;
+
+        sender
+            .send(SyncCommand::HandleMessage {
+                ip: sync_ip,
+                message: coin_state_update(vec![unspent_coin_state(1, test.puzzle_hash)])?,
+            })
+            .await?;
+        manager.process_commands().await;
+
+        let mut state = manager.state.lock().await;
+        assert!(state.is_connected(sync_ip));
+        assert!(state.banned_peers().is_empty());
+        drop(state);
+
+        // The lost update is synced again from the last peak, after a delay.
+        assert!(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Idle
+        ));
+        assert!(matches!(events.try_recv(), Ok(SyncEvent::Stop)));
+        assert!(
+            manager
+                .retry_sync_at
+                .is_some_and(|retry_sync_at| retry_sync_at > Instant::now())
+        );
+        manager.update_tasks().await;
+        assert!(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Idle
+        ));
+
+        // Once the delay has passed, it syncs again.
+        manager.retry_sync_at = Some(Instant::now());
+        manager.update_tasks().await;
+        assert!(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Syncing { .. }
+        ));
+        assert!(manager.retry_sync_at.is_none());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_wallets_or_networks_skips_the_delay_after_a_local_error()
+    -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let (mut manager, sender, _events) = manager_with_events(Some(test.wallet.clone()));
+        manager.retry_sync_at = Some(Instant::now() + LOCAL_ERROR_RETRY_DELAY);
+
+        sender
+            .send(SyncCommand::SwitchWallet {
+                wallet: Some(test.wallet.clone()),
+                delta_sync: true,
+            })
+            .await?;
+        manager.process_commands().await;
+        assert!(manager.retry_sync_at.is_none());
+
+        // Nor does one on another network.
+        manager.retry_sync_at = Some(Instant::now() + LOCAL_ERROR_RETRY_DELAY);
+        sender
+            .send(SyncCommand::SwitchNetwork(Box::new(Network {
+                default_port: TESTNET11.default_port + 1,
+                ..TESTNET11.clone()
+            })))
+            .await?;
+        manager.process_commands().await;
+        assert!(manager.retry_sync_at.is_none());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_errors_adding_subscriptions_keep_them_and_the_peer() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let (mut manager, _sender, mut events) = manager_with_events(Some(test.wallet.clone()));
+        let (peer, receiver) = test.sim.connect_raw().await?;
+        let ip = peer.socket_addr().ip();
+        assert!(manager.try_add_peer(peer, receiver, true, false).await);
+        manager.initial_wallet_sync = InitialWalletSync::Subscribed(ip);
+        manager.pending_puzzle_subscriptions.push(id(1));
+
+        // The peer answers, but marking the puzzle hash synced fails.
+        test.pool.close().await;
+        manager.subscribe().await;
+
+        let state = manager.state.lock().await;
+        assert!(state.is_connected(ip));
+        assert!(!state.is_banned(ip));
+        drop(state);
+
+        assert_eq!(manager.pending_puzzle_subscriptions, [id(1)]);
+        assert!(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Idle
+        ));
+        assert!(matches!(events.try_recv(), Ok(SyncEvent::Stop)));
+        assert!(manager.retry_sync_at.is_some());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_errors_during_the_initial_sync_do_not_ban_the_peer() -> anyhow::Result<()> {
+        let mut test = TestWallet::new(0).await?;
+        test.pool.close().await;
+
+        test.sender
+            .send(SyncCommand::SwitchWallet {
+                wallet: Some(test.wallet.clone()),
+                delta_sync: true,
+            })
+            .await?;
+        test.consume_until(|event| matches!(event, SyncEvent::Start(_)))
+            .await;
+        test.consume_until(|event| matches!(event, SyncEvent::Stop))
+            .await;
+
+        let mut state = test.state.lock().await;
+        assert_eq!(state.peer_count(), 1);
+        assert!(state.banned_peers().is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn messages_the_peer_got_wrong_still_ban_it() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let sync_ip = IpAddr::from([10, 0, 0, 1]);
+        let other_ip = IpAddr::from([10, 0, 0, 2]);
+        let (mut manager, sender, _events) =
+            subscribed_manager(test.wallet.clone(), sync_ip, other_ip).await?;
+
+        sender
+            .send(SyncCommand::HandleMessage {
+                ip: other_ip,
+                message: Message {
+                    msg_type: ProtocolMessageTypes::CoinStateUpdate,
+                    id: None,
+                    data: vec![1, 2, 3].into(),
+                },
+            })
+            .await?;
+        manager.process_commands().await;
+
+        let state = manager.state.lock().await;
+        assert!(!state.is_connected(other_ip));
+        assert!(state.is_banned(other_ip));
+        assert!(state.is_connected(sync_ip));
+
+        Ok(())
+    }
+
+    /// Stores peaks with header hashes the simulator's chain doesn't have at each of `heights`,
+    /// as if they had been reorged out, then syncs the wallet again.
+    async fn resync_with_orphaned_peaks(
+        test: &TestWallet,
+        heights: impl IntoIterator<Item = u32>,
+    ) -> anyhow::Result<()> {
+        for height in heights {
+            test.wallet
+                .db
+                .insert_block(height, Bytes32::new([42; 32]), None, true)
+                .await?;
+        }
+
+        test.sender
+            .send(SyncCommand::SwitchWallet {
+                wallet: Some(test.wallet.clone()),
+                delta_sync: true,
+            })
+            .await?;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn orphaned_peaks_fall_back_to_an_earlier_one() -> anyhow::Result<()> {
+        let mut test = TestWallet::new(1000).await?;
+        let good_peak = test.wallet.db.latest_peak().await?.expect("no peak");
+        let orphaned_heights = (1..=MAX_PEAK_FALLBACKS as u32).map(|offset| good_peak.0 + offset);
+
+        resync_with_orphaned_peaks(&test, orphaned_heights).await?;
+        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+
+        assert_eq!(test.state.lock().await.peer_count(), 1);
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
+
+        // The orphaned peaks are forgotten, so the next sync starts from the good one.
+        assert_eq!(test.wallet.db.latest_peak().await?, Some(good_peak));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn too_many_orphaned_peaks_fall_back_to_genesis() -> anyhow::Result<()> {
+        let mut test = TestWallet::new(1000).await?;
+        let good_peak = test.wallet.db.latest_peak().await?.expect("no peak");
+        let top = good_peak.0 + MAX_PEAK_FALLBACKS as u32 + 1;
+
+        resync_with_orphaned_peaks(&test, good_peak.0 + 1..=top).await?;
+        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+
+        // The peer isn't banned, since peaks a peer on a fork left behind could be the cause.
+        assert_eq!(test.state.lock().await.peer_count(), 1);
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
+
+        // Only the peaks the peer rejected are forgotten, which leaves the lowest orphaned one
+        // for the next sync to reject.
+        assert_eq!(
+            test.wallet
+                .db
+                .latest_peak()
+                .await?
+                .map(|(height, _)| height),
+            Some(good_peak.0 + 1)
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn peer_faults_during_the_initial_sync_ban_the_peer() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let (mut manager, _sender, mut events) = manager_with_events(Some(test.wallet.clone()));
+
+        let peer = closed_peer().await?;
+        let ip = peer.socket_addr().ip();
+        manager.state.lock().await.add_peer_at(ip, peer);
+
+        manager.update_tasks().await;
+        assert!(matches!(events.recv().await, Some(SyncEvent::Start(_))));
+        timeout(Duration::from_secs(10), async {
+            while matches!(
+                manager.initial_wallet_sync,
+                InitialWalletSync::Syncing { .. }
+            ) {
+                manager.poll_tasks().await;
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+
+        assert!(manager.state.lock().await.is_banned(ip));
+        assert!(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Idle
+        ));
+        assert!(matches!(events.try_recv(), Ok(SyncEvent::Stop)));
+        assert!(manager.retry_sync_at.is_none());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_panicked_initial_sync_does_not_ban_the_peer() -> anyhow::Result<()> {
+        let (mut manager, _sender, mut events) = manager_with_events(None);
+        let ip = IpAddr::from([10, 0, 0, 1]);
+        manager
+            .state
+            .lock()
+            .await
+            .add_peer_at(ip, unresponsive_peer().await?);
+
+        let task = tokio::spawn(async { panic!("initial sync panicked") });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        manager.initial_wallet_sync = InitialWalletSync::Syncing { ip, task };
+        manager.poll_tasks().await;
+
+        let state = manager.state.lock().await;
+        assert!(state.is_connected(ip));
+        assert!(!state.is_banned(ip));
+        drop(state);
+
+        assert!(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Idle
+        ));
+        assert!(matches!(events.try_recv(), Ok(SyncEvent::Stop)));
+        assert!(manager.retry_sync_at.is_some());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn peers_behind_are_disconnected_without_being_banned() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        for _ in 0..10 {
+            sim.lock().await.create_block();
+        }
+        let height = sim.lock().await.height();
+
+        let (mut manager, _sender) = bare_manager(None);
+        manager.options.target_peers = 10;
+        let current = IpAddr::from([10, 0, 0, 1]);
+        let behind = IpAddr::from([10, 0, 0, 2]);
+        {
+            let mut state = manager.state.lock().await;
+            state.add_peer_at(current, unresponsive_peer().await?);
+            state.add_peer_at(behind, unresponsive_peer().await?);
+            state.update_peak(current, height, Bytes32::default());
+            state.update_peak(behind, height - MAX_PEER_LAG - 1, Bytes32::default());
+        }
+
+        let (peer, receiver) = sim.connect_raw().await?;
+        let ip = peer.socket_addr().ip();
+        assert!(manager.try_add_peer(peer, receiver, true, false).await);
+
+        let state = manager.state.lock().await;
+        assert!(state.is_connected(ip));
+        assert!(state.is_connected(current));
+        assert!(!state.is_connected(behind));
+        assert!(!state.is_banned(behind));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_newcomer_behind_the_agreed_peak_is_not_added() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let height = sim.lock().await.height();
+
+        let (mut manager, _sender) = bare_manager(None);
+        manager.options.target_peers = 10;
+        let ahead = [IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2])];
+        {
+            let mut state = manager.state.lock().await;
+            for ip in ahead {
+                state.add_peer_at(ip, unresponsive_peer().await?);
+                state.update_peak(ip, height + MAX_PEER_LAG + 1, Bytes32::default());
+            }
+        }
+
+        let (peer, receiver) = sim.connect_raw().await?;
+        assert!(!manager.try_add_peer(peer, receiver, true, false).await);
+
+        let state = manager.state.lock().await;
+        assert_eq!(state.peer_count(), 2);
+        assert!(ahead.iter().all(|&ip| state.is_connected(ip)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn only_errors_from_the_peer_are_its_fault() {
+        assert!(WalletError::PeerMisbehaved.is_peer_fault());
+        assert!(WalletError::Client(ClientError::MissingHandshake).is_peer_fault());
+        assert!(WalletError::SubscriptionLimitReached.is_peer_fault());
+        assert!(WalletError::Reorg.is_peer_fault());
+        assert!(
+            !WalletError::Database(sage_database::DatabaseError::InvalidLength(0, 32))
+                .is_peer_fault()
+        );
     }
 }
