@@ -31,6 +31,46 @@ export async function handleCreateOffer(
   };
 }
 
+export async function handleCreatePartialOffer(
+  params: Params<'chia_createPartialOffer'>,
+  context: HandlerContext,
+) {
+  if (!(await context.promptIfEnabled())) {
+    throw new Error('Authentication failed');
+  }
+
+  const data = await commands.makePartialOffer({
+    offered_asset: {
+      asset_id:
+        params.offerAsset.assetId === '' ? null : params.offerAsset.assetId,
+      hidden_puzzle_hash: params.offerAsset.hiddenPuzzleHash,
+      amount: params.offerAsset.amount,
+    },
+    requested_asset: {
+      asset_id:
+        params.requestAsset.assetId === '' ? null : params.requestAsset.assetId,
+      hidden_puzzle_hash: params.requestAsset.hiddenPuzzleHash,
+      amount: params.requestAsset.amount,
+    },
+    min_requested_amount: params.minRequestAmount ?? null,
+    required_fee: params.requiredFee ?? null,
+    expires_at_second: params.expiresAt ?? null,
+    fee: params.fee ?? 0,
+  });
+
+  return {
+    offer: data.offer,
+    id: data.offer_id,
+    transactionId: data.transaction_id,
+  };
+}
+
+export async function handleImportOffer(params: Params<'chia_importOffer'>) {
+  const data = await commands.importOffer({ offer: params.offer });
+
+  return { id: data.offer_id };
+}
+
 export async function handleTakeOffer(
   params: Params<'chia_takeOffer'>,
   context: HandlerContext,
@@ -42,6 +82,7 @@ export async function handleTakeOffer(
   const data = await commands.takeOffer({
     offer: params.offer,
     fee: params.fee ?? 0,
+    amount: params.amount ?? null,
     auto_submit: true,
   });
 
@@ -58,7 +99,19 @@ export async function handleCancelOffer(
 
   if (params.offChain) {
     // Deleting a missing offer succeeds silently, so check that it exists first.
-    await commands.getOffer({ offer_id: params.id });
+    const { offer } = await commands.getOffer({ offer_id: params.id });
+
+    // A partial offer's funds are on chain, so deleting it would hide them.
+    if (
+      offer.kind === 'partial' &&
+      offer.status !== 'completed' &&
+      offer.status !== 'cancelled'
+    ) {
+      throw new Error(
+        'A partial offer holds its funds on chain, so it can only be cancelled on chain',
+      );
+    }
+
     await commands.deleteOffer({ offer_id: params.id });
     return {};
   }

@@ -233,6 +233,44 @@ export const walletConnectCommands = {
     paramsType: z.object({
       offer: z.string(),
       fee: safeAmount.optional(),
+      // How much of a partial offer's requested asset to pay, in mojos.
+      // Leave it out to take everything that's left. A normal offer is
+      // always taken whole, so this is an error for one.
+      amount: safeAmount.optional(),
+    }),
+    returnType: z.object({
+      id: z.string(),
+    }),
+    confirm: true,
+  },
+  // Makes a CHIP-0052 partial offer, which trades one fungible asset for
+  // another and can be taken a part at a time. Unlike `chia_createOffer`, this
+  // submits a transaction that locks the offered amount on chain, and `fee`
+  // pays for that transaction.
+  chia_createPartialOffer: {
+    paramsType: z.object({
+      offerAsset: assetAmount,
+      requestAsset: assetAmount,
+      // The least of the requested asset that each fill must pay, in mojos.
+      minRequestAmount: safeAmount.optional(),
+      // The network fee that each fill must pay, in mojos.
+      requiredFee: safeAmount.optional(),
+      // When the offer stops being fillable, in seconds since the Unix epoch.
+      expiresAt: z.number().int().positive().optional(),
+      fee: safeAmount.optional(),
+    }),
+    returnType: z.object({
+      id: z.string(),
+      offer: z.string(),
+      transactionId: z.string(),
+    }),
+    confirm: true,
+  },
+  // Saves an offer in the wallet. For a partial offer the wallet made, which
+  // it found on chain without its terms, this is what makes the terms known.
+  chia_importOffer: {
+    paramsType: z.object({
+      offer: z.string(),
     }),
     returnType: z.object({
       id: z.string(),
@@ -256,7 +294,9 @@ export const walletConnectCommands = {
       id: z.string(),
       fee: safeAmount.optional(),
       // Only removes the offer from the wallet, without spending its coins.
-      // Anyone who already has the offer file can still take it.
+      // Anyone who already has the offer file can still take it. A partial
+      // offer holds its funds on chain, so this is an error for one that's
+      // still open.
       offChain: z.boolean().optional(),
     }),
     returnType: z.object({}),

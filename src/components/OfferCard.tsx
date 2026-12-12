@@ -26,6 +26,8 @@ import {
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 import { LabeledItem } from './LabeledItem';
+import { PartialOfferDetails } from './PartialOfferDetails';
+import { PartialOfferBadge } from './PartialOfferProgress';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 
 // Interface to track CAT presence in wallet
@@ -142,6 +144,9 @@ export function OfferCard({
                 {offerStatusLabel(status)}
               </div>
             )}
+            {offerSummary.partial && (
+              <PartialOfferBadge partial={offerSummary.partial} />
+            )}
           </div>
 
           <div className='grid grid-cols-1 md:grid-cols-3 gap-4'>
@@ -182,22 +187,32 @@ export function OfferCard({
               </div>
             )}
 
-            <LabeledItem label={t`Maker Fee`} content={null}>
-              <div className='text-sm'>
-                <NumberFormat
-                  value={fromMojos(
-                    offerSummary.fee,
-                    walletState.sync.unit.precision,
-                  )}
-                  minimumFractionDigits={0}
-                  maximumFractionDigits={walletState.sync.unit.precision}
-                />{' '}
-                {walletState.sync.unit.ticker}
-              </div>
-            </LabeledItem>
+            {/* A partial offer's fees are paid by whoever fills it. */}
+            {!offerSummary.partial && (
+              <LabeledItem label={t`Maker Fee`} content={null}>
+                <div className='text-sm'>
+                  <NumberFormat
+                    value={fromMojos(
+                      offerSummary.fee,
+                      walletState.sync.unit.precision,
+                    )}
+                    minimumFractionDigits={0}
+                    maximumFractionDigits={walletState.sync.unit.precision}
+                  />{' '}
+                  {walletState.sync.unit.ticker}
+                </div>
+              </LabeledItem>
+            )}
           </div>
         </CardContent>
       </Card>
+
+      {offerSummary.partial && (
+        <PartialOfferDetails
+          summary={offerSummary}
+          partial={offerSummary.partial}
+        />
+      )}
 
       <MutableNftWarning
         labels={[
@@ -241,7 +256,7 @@ export function OfferCard({
         </Card>
       </div>
 
-      {offerId && (
+      {offerId && !offerSummary.partial && (
         <Card>
           <CardHeader className='pb-2'>
             <CardTitle className='text-lg font-medium flex items-center'>
