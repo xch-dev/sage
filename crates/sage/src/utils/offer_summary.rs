@@ -235,6 +235,7 @@ impl Sage {
             taker,
             expiration_height: status.expiration_height,
             expiration_timestamp: status.expiration_timestamp,
+            partial: None,
         };
 
         let mut offer_status = OfferStatus::Active;

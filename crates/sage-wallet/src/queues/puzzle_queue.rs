@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use chia_wallet_sdk::prelude::*;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use sage_database::{Database, UnsyncedCoin};
+use sage_database::{Database, OfferStatus, PartialOfferRow, UnsyncedCoin};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -10,8 +10,9 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
-    ChildKind, PeerState, PuzzleContext, SyncCommand, SyncEvent, WalletError, WalletPeer,
-    database::insert_puzzle, validate_wallet_coin,
+    ChildKind, PartialOfferSpend, PeerState, PuzzleContext, SyncCommand, SyncEvent, WalletError,
+    WalletPeer, apply_partial_offer_spend, insert_puzzle, parse_partial_offer_spend,
+    validate_wallet_coin,
 };
 
 #[derive(Debug)]
@@ -87,10 +88,24 @@ impl PuzzleQueue {
                     .is_custody_p2_puzzle_hash(row.coin_state.coin.puzzle_hash)
                     .await?;
 
+                // The spend of a partial offer's coin is either a fill or a claw back.
+                let partial_offer = if row.is_children_unsynced {
+                    self.db
+                        .partial_offer_for_coin(row.coin_state.coin.coin_id())
+                        .await?
+                } else {
+                    None
+                };
+
                 futures.push(async move {
-                    let result =
-                        fetch_puzzles(&peer, genesis_challenge, row, is_custody_p2_puzzle_hash)
-                            .await;
+                    let result = fetch_puzzles(
+                        &peer,
+                        genesis_challenge,
+                        row,
+                        is_custody_p2_puzzle_hash,
+                        partial_offer,
+                    )
+                    .await;
                     (peer.socket_addr(), row, result)
                 });
             }
@@ -98,13 +113,28 @@ impl PuzzleQueue {
 
         let mut subscriptions = Vec::new();
         let mut send_events = false;
+        let mut offer_updates: Vec<(Bytes32, OfferStatus)> = Vec::new();
 
         while let Some((addr, root, synced_coins)) = futures.next().await {
             match synced_coins {
-                Ok(synced_coins) => {
+                Ok(FetchedPuzzles {
+                    synced_coins,
+                    partial_offer_spend,
+                    are_children_deferred,
+                }) => {
                     let mut tx = self.db.tx().await?;
 
-                    if root.is_children_unsynced {
+                    // This comes before the coins are inserted, since the coin that a fill
+                    // recreates is only accepted once the fill is recorded.
+                    if let Some((row, spend)) = partial_offer_spend {
+                        let status =
+                            apply_partial_offer_spend(&mut tx, &row, root.coin_state, spend)
+                                .await?;
+                        offer_updates.push((row.offer_id, status));
+                        send_events = true;
+                    }
+
+                    if root.is_children_unsynced && !are_children_deferred {
                         debug!(
                             "Children have been synced for coin {}",
                             root.coin_state.coin.coin_id()
@@ -250,8 +280,27 @@ impl PuzzleQueue {
                 .await
                 .ok();
         }
+
+        for (offer_id, status) in offer_updates {
+            self.sync_sender
+                .send(SyncEvent::OfferUpdated { offer_id, status })
+                .await
+                .ok();
+        }
+
         Ok(())
     }
+}
+
+#[derive(Debug, Clone)]
+struct FetchedPuzzles {
+    synced_coins: Vec<SyncedCoin>,
+    /// What the spend of the coin did to the partial offer that the coin belongs to.
+    partial_offer_spend: Option<(PartialOfferRow, PartialOfferSpend)>,
+    /// Whether the coin's children are left for the next batch. The spend of a partial offer
+    /// coin can only be understood once the offer is saved, which happens as the coin's own
+    /// puzzle is synced.
+    are_children_deferred: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -266,10 +315,13 @@ async fn fetch_puzzles(
     genesis_challenge: Bytes32,
     unsynced_coin: UnsyncedCoin,
     is_custody_p2_puzzle_hash: bool,
-) -> Result<Vec<SyncedCoin>, WalletError> {
+    partial_offer: Option<PartialOfferRow>,
+) -> Result<FetchedPuzzles, WalletError> {
     let coin = unsynced_coin.coin_state.coin;
 
     let mut synced_coins = Vec::new();
+    let mut partial_offer_spend = None;
+    let mut are_children_deferred = false;
 
     if unsynced_coin.is_asset_unsynced {
         let parent_spend = if is_custody_p2_puzzle_hash {
@@ -289,6 +341,9 @@ async fn fetch_puzzles(
 
             let context = PuzzleContext::fetch(peer, genesis_challenge, &kind).await?;
 
+            are_children_deferred =
+                partial_offer.is_none() && matches!(kind, ChildKind::PartialOffer { .. });
+
             synced_coins.push(SyncedCoin {
                 coin_state: unsynced_coin.coin_state,
                 kind: Some(kind),
@@ -304,13 +359,41 @@ async fn fetch_puzzles(
     }
 
     if unsynced_coin.is_children_unsynced
+        && !are_children_deferred
         && let Some(spent_height) = unsynced_coin.coin_state.spent_height
     {
         let (puzzle_reveal, solution) = peer
             .fetch_puzzle_solution(coin.coin_id(), spent_height)
             .await?;
 
-        let children = ChildKind::parse_children(coin, &puzzle_reveal, &solution)?;
+        let mut children = ChildKind::parse_children(coin, &puzzle_reveal, &solution)?;
+
+        if let Some(row) = partial_offer {
+            let spend = parse_partial_offer_spend(coin, &puzzle_reveal, &solution, &row);
+
+            // The coin that a fill recreates isn't hinted to the maker, so it's only found here.
+            if let PartialOfferSpend::Fill {
+                info,
+                child: Some(child),
+                ..
+            } = &spend
+            {
+                let kind = ChildKind::PartialOffer {
+                    cat: child
+                        .cat()
+                        .and_then(|cat| Some((cat.info, cat.lineage_proof?))),
+                    p2_puzzle_hash: info.p2_puzzle_hash(),
+                    maker_puzzle_hash: info.maker_puzzle_hash,
+                    requested_asset: info.requested_asset,
+                    info: Some(*info),
+                };
+
+                children.retain(|(coin, _)| *coin != child.coin);
+                children.push((child.coin, kind));
+            }
+
+            partial_offer_spend = Some((row, spend));
+        }
 
         let coin_states = peer
             .fetch_coins(
@@ -337,5 +420,9 @@ async fn fetch_puzzles(
         }
     }
 
-    Ok(synced_coins)
+    Ok(FetchedPuzzles {
+        synced_coins,
+        partial_offer_spend,
+        are_children_deferred,
+    })
 }

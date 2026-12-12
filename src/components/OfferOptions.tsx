@@ -1,6 +1,7 @@
 import { OfferFindSide } from '@/bindings';
 import { CardSize } from '@/hooks/useNftParams';
 import {
+  OfferKindFilter,
   OfferParams,
   OfferStatusFilter,
   SetOfferParams,
@@ -55,7 +56,7 @@ const optionsPaginationVariants = {
 };
 
 export function OfferOptions({
-  params: { query, status, findSide, sort, ascending, cardSize },
+  params: { query, status, kind, findSide, sort, ascending, cardSize },
   setParams,
   multiSelect,
   setMultiSelect,
@@ -78,8 +79,18 @@ export function OfferOptions({
     'cancelled',
     'expired',
   ];
+  const kindLabels: Record<OfferKindFilter, string> = {
+    all: t`All Kinds`,
+    normal: t`Normal`,
+    partial: t`Partial`,
+  };
+  const kindOptions: OfferKindFilter[] = ['all', 'normal', 'partial'];
   const currentStatusLabel = statusLabels[status];
-  const statusLabel = t`Filter by status: ${currentStatusLabel}`;
+  const currentKindLabel = kindLabels[kind];
+  const statusLabel =
+    kind === 'all'
+      ? t`Filter by status: ${currentStatusLabel}`
+      : t`Filter by status: ${currentStatusLabel}, kind: ${currentKindLabel}`;
   const sortLabel = t`View options`;
 
   return (
@@ -147,7 +158,7 @@ export function OfferOptions({
                 title={statusLabel}
               >
                 <FilterIcon className='h-4 w-4' aria-hidden='true' />
-                {status !== 'all' && (
+                {(status !== 'all' || kind !== 'all') && (
                   <span
                     className='absolute right-1 top-1 h-2 w-2 rounded-full bg-primary'
                     aria-hidden='true'
@@ -172,6 +183,26 @@ export function OfferOptions({
                     className='cursor-pointer'
                   >
                     {statusLabels[option]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>
+                <Trans>Kind</Trans>
+              </DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={kind}
+                onValueChange={(value) =>
+                  setParams({ kind: value as OfferKindFilter, page: 1 })
+                }
+              >
+                {kindOptions.map((option) => (
+                  <DropdownMenuRadioItem
+                    key={option}
+                    value={option}
+                    className='cursor-pointer'
+                  >
+                    {kindLabels[option]}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>

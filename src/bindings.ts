@@ -278,6 +278,9 @@ async validateAddress(address: string) : Promise<boolean> {
 async makeOffer(req: MakeOffer) : Promise<MakeOfferResponse> {
     return await TAURI_INVOKE("make_offer", { req });
 },
+async makePartialOffer(req: MakePartialOffer) : Promise<MakePartialOfferResponse> {
+    return await TAURI_INVOKE("make_partial_offer", { req });
+},
 async takeOffer(req: TakeOffer) : Promise<TakeOfferResponse> {
     return await TAURI_INVOKE("take_offer", { req });
 },
@@ -2135,6 +2138,10 @@ limit?: number | null;
  */
 status?: OfferRecordStatus | null; 
 /**
+ * Only return offers of this kind
+ */
+kind?: OfferKind | null; 
+/**
  * Search by asset name, ticker, asset/offer id, or NFT/DID/option address
  */
 find_value?: string | null; 
@@ -3092,6 +3099,61 @@ offer_id: string;
  * offer is pending until it's confirmed.
  */
 pre_split_transaction_id: string | null }
+/**
+ * Create a new partial offer
+ */
+export type MakePartialOffer = { 
+/**
+ * The asset and amount to lock in the offer
+ */
+offered_asset: OfferAmount; 
+/**
+ * The asset to be paid in, and the amount that fills the whole offer, which sets the price
+ */
+requested_asset: OfferAmount; 
+/**
+ * The least of the requested asset that each fill must pay (1 mojo when omitted)
+ */
+min_requested_amount?: Amount | null; 
+/**
+ * The blockchain fee that each fill must pay
+ */
+required_fee?: Amount | null; 
+/**
+ * Optional timestamp after which the offer can't be filled. The funds stay locked until
+ * the offer is cancelled.
+ */
+expires_at_second?: number | null; 
+/**
+ * Fee of the transaction that creates the offer
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, and `fee` is the least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Optional specific coin IDs to use for the offer instead of auto-selecting
+ */
+coin_ids?: string[] | null }
+/**
+ * Response with created partial offer
+ */
+export type MakePartialOfferResponse = { 
+/**
+ * Offer string (bech32 encoded, starting with `partial1`). It shouldn't be shared before
+ * the transaction is confirmed.
+ */
+offer: string; 
+/**
+ * Offer ID, which is the ID of the first offer coin
+ */
+offer_id: string; 
+/**
+ * The ID of the transaction that creates the offer coin
+ */
+transaction_id: string }
 export type MintNftAction = { 
 /**
  * The parent asset id of the minted NFT
@@ -3403,13 +3465,40 @@ export type OfferHandleStatus =
  * The handle couldn't be checked right now. The offer can't be taken until it is.
  */
 "unavailable"
-export type OfferRecord = { offer_id: string; offer: string; status: OfferRecordStatus; creation_timestamp: number; summary: OfferSummary }
+/**
+ * How an offer is taken
+ */
+export type OfferKind = 
+/**
+ * An offer that's taken all at once
+ */
+"normal" | 
+/**
+ * A CHIP-0052 partial offer, which is locked in a coin on chain and can be filled in parts
+ */
+"partial"
+export type OfferRecord = { offer_id: string; 
+/**
+ * The offer string. For a partial offer, this describes the coin that holds what's left
+ * of it, so it changes with every fill. It's empty for a partial offer whose terms
+ * aren't known yet.
+ */
+offer: string; 
+/**
+ * Whether the offer is taken all at once, or can be filled in parts.
+ */
+kind?: OfferKind; status: OfferRecordStatus; creation_timestamp: number; summary: OfferSummary }
 export type OfferRecordStatus = "pending" | "active" | "completed" | "cancelled" | "expired"
 /**
  * Offer list sort column
  */
 export type OfferSortMode = "created" | "expiration"
-export type OfferSummary = { fee: Amount; maker: OfferAsset[]; taker: OfferAsset[]; expiration_height: number | null; expiration_timestamp: number | null }
+export type OfferSummary = { fee: Amount; maker: OfferAsset[]; taker: OfferAsset[]; expiration_height: number | null; expiration_timestamp: number | null; 
+/**
+ * The details of a partial offer, which `maker` and `taker` describe in full: what it
+ * offered when it was made, and what filling all of that costs.
+ */
+partial?: PartialOfferSummary | null }
 /**
  * Asset specification for options
  */
@@ -3442,6 +3531,73 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
  */
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
+/**
+ * One fill of a partial offer
+ */
+export type PartialOfferFill = { 
+/**
+ * The offer coin that the fill spent
+ */
+coin_id: string; 
+/**
+ * The amount of the requested asset that was paid
+ */
+requested_amount: Amount; 
+/**
+ * The amount of the offered asset that was taken
+ */
+offered_amount: Amount; height: number; timestamp: number | null }
+/**
+ * The terms and progress of a CHIP-0052 partial offer
+ */
+export type PartialOfferSummary = { 
+/**
+ * The coin that holds what's left of the offer, unless it was used up or clawed back
+ */
+coin_id: string | null; 
+/**
+ * Whether the terms are known and produce the coin's puzzle hash. An offer found on
+ * chain is unverified until it's imported or first filled, since anyone can create a
+ * coin that claims to be one. The amounts that depend on the terms are null until then.
+ */
+is_verified: boolean; 
+/**
+ * The amount of the offered asset that was locked in the offer when it was made
+ */
+total_offered_amount: Amount; 
+/**
+ * The amount of the offered asset that can still be taken
+ */
+remaining_offered_amount: Amount; 
+/**
+ * The amount of the offered asset that was taken
+ */
+filled_offered_amount: Amount; 
+/**
+ * The amount of the requested asset that was paid
+ */
+filled_requested_amount: Amount; 
+/**
+ * The most of the requested asset that can still be paid
+ */
+remaining_requested_amount: Amount | null; 
+/**
+ * The least of the requested asset that each fill must pay
+ */
+min_requested_amount: Amount | null; 
+/**
+ * The blockchain fee that each fill must pay
+ */
+required_fee: Amount | null; 
+/**
+ * A fill that pays `r` of the requested asset takes `r * price_numerator /
+ * price_denominator` of the offered asset, rounded down
+ */
+price_numerator: Amount | null; price_denominator: Amount | null; 
+/**
+ * The fills so far, oldest first. This is only tracked for the wallet's own offers.
+ */
+fills: PartialOfferFill[] }
 export type PeerRecord = { ip_addr: string; port: number; peak_height: number; user_managed: boolean }
 export type PendingTransactionRecord = { transaction_id: string; fee: Amount; submitted_at: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
@@ -4207,7 +4363,12 @@ export type TakeOffer = {
  */
 offer: string; 
 /**
- * Transaction fee
+ * For a partial offer, the amount of the requested asset to pay. Fills all that's left
+ * of the offer when omitted. Not allowed for other offers.
+ */
+amount?: Amount | null; 
+/**
+ * Transaction fee. The fee that a partial offer requires of each fill is paid on top.
  */
 fee: Amount; 
 /**

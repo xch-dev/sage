@@ -2,6 +2,7 @@ import { OfferRecord } from '@/bindings';
 import { CancelOffersFlow } from '@/components/dialogs/CancelOffersFlow';
 import { DeleteOfferDialog } from '@/components/dialogs/DeleteOfferDialog';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
+import { partialCancelText } from '@/components/PartialOfferProgress';
 import { OfferTileCard, offerSummaryLabel } from '@/components/OfferTileCard';
 import { SelectableCard, SelectionState } from '@/components/SelectableCard';
 import { Button } from '@/components/ui/button';
@@ -17,6 +18,11 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { CardSize } from '@/hooks/useNftParams';
 import { deleteOffers } from '@/lib/offers';
+import {
+  canCancelOffer,
+  canDeleteOffer,
+  isPartialOffer,
+} from '@/lib/partialOffers';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
@@ -47,6 +53,8 @@ export function OfferRowCard({
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
+  // An expired partial offer can't be taken, but still holds what wasn't.
+  const isReclaim = isPartialOffer(record) && record.status === 'expired';
 
   const actions = (
     <DropdownMenu>
@@ -68,6 +76,8 @@ export function OfferRowCard({
               e.stopPropagation();
               writeText(record.offer);
             }}
+            // The offer string isn't known for a partial offer found on chain.
+            disabled={!record.offer}
           >
             <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
             <span>
@@ -81,6 +91,7 @@ export function OfferRowCard({
               e.stopPropagation();
               setIsDeleteOpen(true);
             }}
+            disabled={!canDeleteOffer(record)}
           >
             <TrashIcon className='mr-2 h-4 w-4' aria-hidden='true' />
             <span>
@@ -94,10 +105,10 @@ export function OfferRowCard({
               e.stopPropagation();
               setIsCancelOpen(true);
             }}
-            disabled={record.status !== 'active' || isTransactionDisabled}
+            disabled={!canCancelOffer(record) || isTransactionDisabled}
           >
             <CircleOff className='mr-2 h-4 w-4' aria-hidden='true' />
-            <Trans>Cancel</Trans>
+            {isReclaim ? <Trans>Reclaim Funds</Trans> : <Trans>Cancel</Trans>}
           </DropdownMenuItem>
 
           <DropdownMenuSeparator />
@@ -161,6 +172,7 @@ export function OfferRowCard({
         onOpenChange={setIsCancelOpen}
         offers={[record]}
         onConfirm={refresh}
+        {...(isPartialOffer(record) && partialCancelText(isReclaim))}
       />
     </>
   );

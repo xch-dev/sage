@@ -4,6 +4,7 @@ import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { deleteOffers, fetchOfferRecords } from '@/lib/offers';
+import { canCancelOffer, canDeleteOffer } from '@/lib/partialOffers';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { CircleOff, TrashIcon } from 'lucide-react';
@@ -50,7 +51,7 @@ export function OffersMultiSelectActions({
       const records = await fetchOfferRecords(selected, (error) =>
         addError(error as CustomError),
       );
-      const activeOffers = records.filter((offer) => offer.status === 'active');
+      const activeOffers = records.filter(canCancelOffer);
 
       if (activeOffers.length === 0) {
         toast.info(t`None of the selected offers are active`);
@@ -128,7 +129,20 @@ export function OffersMultiSelectActions({
         onOpenChange={setIsDeleteOpen}
         offerCount={selectedCount}
         onDelete={() => {
-          deleteOffers(selected)
+          // A partial offer that still holds funds has to be cancelled first.
+          fetchOfferRecords(selected, (error) => addError(error as CustomError))
+            .then((records) => {
+              const deletable = records.filter(canDeleteOffer);
+              const skipped = records.length - deletable.length;
+
+              if (skipped > 0) {
+                toast.info(
+                  t`${skipped} partial offers still hold funds and were kept. Cancel them first.`,
+                );
+              }
+
+              return deleteOffers(deletable.map((offer) => offer.offer_id));
+            })
             .then(onConfirm)
             .catch((error) =>
               addError({

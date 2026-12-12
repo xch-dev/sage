@@ -10,6 +10,7 @@ import { TakeOfferConfirmation } from '@/components/confirmations/TakeOfferConfi
 import Container from '@/components/Container';
 import Header from '@/components/Header';
 import { Loading } from '@/components/Loading';
+import { NumberFormat } from '@/components/NumberFormat';
 import { OfferCard } from '@/components/OfferCard';
 import {
   isOfferHandleBlocked,
@@ -18,15 +19,18 @@ import {
 import { ReadOnlyButton } from '@/components/ReadOnlyButton';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { FeeAmountInput } from '@/components/ui/masked-input';
+import { FeeAmountInput, TokenAmountInput } from '@/components/ui/masked-input';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { feeParams } from '@/lib/fees';
 import { resolveOfferData } from '@/lib/offerData';
+import { partialOfferedAmount } from '@/lib/partialOffers';
+import { fromMojos, toMojos } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import BigNumber from 'bignumber.js';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useNetwork } from '@/hooks/useNetwork';
@@ -45,6 +49,8 @@ export function Offer() {
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
   const [response, setResponse] = useState<TakeOfferResponse | null>(null);
   const [fee, setFee] = useState('');
+  // How much of a partial offer's requested asset to pay, or all that's left if empty.
+  const [fillAmount, setFillAmount] = useState('');
   const [resolvedOffer, setResolvedOffer] = useState<string | null>(null);
   const { isTestnet } = useNetwork();
 
@@ -86,8 +92,59 @@ export function Offer() {
     }
   };
 
+  const partial = summary?.partial ?? null;
+  const requestedAsset = summary?.taker[0]?.asset;
+  const offeredAsset = summary?.maker[0]?.asset;
+  const remainingRequested =
+    partial?.remaining_requested_amount != null
+      ? BigNumber(partial.remaining_requested_amount)
+      : null;
+  const fillMojos =
+    partial && requestedAsset
+      ? fillAmount.trim() === ''
+        ? remainingRequested
+        : BigNumber(toMojos(fillAmount, requestedAsset.precision))
+      : null;
+  const fillReceives =
+    partial && fillMojos ? partialOfferedAmount(partial, fillMojos) : null;
+  const fillError =
+    partial && fillMojos && remainingRequested
+      ? !fillMojos.isInteger() || fillMojos.lte(0)
+        ? t`Enter an amount to pay.`
+        : fillMojos.gt(remainingRequested)
+          ? t`This is more than the offer has left.`
+          : partial.min_requested_amount !== null &&
+              fillMojos.lt(partial.min_requested_amount)
+            ? t`This is less than the offer's smallest fill.`
+            : null
+      : null;
+
+  // A fill pays and receives only part of what the offer has in total.
+  const takenSummary: OfferSummary | null =
+    summary && partial && fillMojos && fillReceives
+      ? {
+          ...summary,
+          taker: summary.taker.map((asset) => ({
+            ...asset,
+            amount: fillMojos.toString(),
+          })),
+          maker: summary.maker.map((asset) => ({
+            ...asset,
+            amount: fillReceives.toString(),
+          })),
+        }
+      : null;
+
   const take = async () => {
     if (!resolvedOffer || !summary) return;
+
+    if (partial && (fillError || !fillMojos)) {
+      addError({
+        kind: 'invalid',
+        reason: fillError ?? t`This offer's terms aren't known.`,
+      });
+      return;
+    }
 
     // Taking an offer signs inline, so there is no unsigned bundle to export.
     // Guarded here as well as on the button, since Enter in the fee input
@@ -117,6 +174,7 @@ export function Offer() {
     try {
       const result = await commands.takeOffer({
         offer: resolvedOffer,
+        amount: partial && fillMojos ? fillMojos.toString() : null,
         ...(await feeParams(fee, walletState.sync.unit.precision)),
       });
       setResponse(result);
@@ -140,6 +198,54 @@ export function Offer() {
                 summary={summary}
                 content={
                   <div className='flex flex-col space-y-1.5'>
+                    {partial && requestedAsset && remainingRequested && (
+                      <div className='flex flex-col space-y-1.5 pb-2'>
+                        <Label htmlFor='fill-amount'>
+                          <Trans>Amount to pay</Trans>
+                        </Label>
+                        <TokenAmountInput
+                          id='fill-amount'
+                          precision={requestedAsset.precision}
+                          ticker={requestedAsset.ticker}
+                          hideMaxButton
+                          placeholder={fromMojos(
+                            remainingRequested,
+                            requestedAsset.precision,
+                          ).toString()}
+                          value={fillAmount}
+                          onValueChange={(values) =>
+                            setFillAmount(values.value)
+                          }
+                        />
+                        {fillError ? (
+                          <p className='text-sm text-destructive' role='alert'>
+                            {fillError}
+                          </p>
+                        ) : (
+                          fillReceives &&
+                          offeredAsset && (
+                            <p className='text-sm text-muted-foreground'>
+                              <Trans>You receive</Trans>{' '}
+                              <NumberFormat
+                                value={fromMojos(
+                                  fillReceives,
+                                  offeredAsset.precision,
+                                )}
+                                minimumFractionDigits={0}
+                                maximumFractionDigits={offeredAsset.precision}
+                              />{' '}
+                              {offeredAsset.ticker ?? offeredAsset.name}
+                            </p>
+                          )
+                        )}
+                        <p className='text-xs text-muted-foreground'>
+                          <Trans>
+                            Leave this empty to take everything that&apos;s
+                            left.
+                          </Trans>
+                        </p>
+                      </div>
+                    )}
                     <Label htmlFor='fee'>
                       <Trans>Network Fee</Trans>
                     </Label>
@@ -173,6 +279,7 @@ export function Offer() {
                     status === 'completed' ||
                     status === 'cancelled' ||
                     status === 'expired' ||
+                    fillError !== null ||
                     isOfferHandleBlocked(handleNfts)
                   }
                 >
@@ -192,7 +299,7 @@ export function Offer() {
         additionalData={{
           title: t`Take Offer`,
           content: response && summary && (
-            <TakeOfferConfirmation offer={summary} />
+            <TakeOfferConfirmation offer={takenSummary ?? summary} />
           ),
         }}
       />

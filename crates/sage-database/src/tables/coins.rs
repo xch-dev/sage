@@ -584,18 +584,26 @@ async fn insert_lineage_proof(
 
 /// Unspent coins that are subscribed to by coin ID. XCH coins at public key (0), arbor (3) and
 /// external (4) puzzles are left out, since sync subscribes to those puzzle hashes.
+///
+/// The current coins of partial offers are included even when their puzzle hasn't been
+/// verified, which keeps them out of `wallet_coins`, since their spends are how fills and
+/// claw backs are found.
 async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>) -> Result<Vec<Bytes32>> {
-    query!(
+    sqlx::query(
         "
         SELECT coin_hash FROM wallet_coins
         WHERE spent_height IS NULL
         AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
-        "
+        UNION
+        SELECT coins.hash AS coin_hash FROM partial_offers
+        INNER JOIN coins ON coins.hash = partial_offers.coin_hash
+        WHERE coins.spent_height IS NULL
+        ",
     )
     .fetch_all(conn)
     .await?
     .into_iter()
-    .map(|row| row.coin_hash.convert())
+    .map(|row| row.get::<Vec<u8>, _>("coin_hash").convert())
     .collect()
 }
 
