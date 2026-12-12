@@ -13,6 +13,7 @@ import {
   usePriceSettings,
 } from '@/hooks/usePriceSettings';
 import { t } from '@lingui/core/macro';
+import { PriceSourceSettings } from './PriceSourceSettings';
 import { SettingItem, SettingsSection } from './SettingsSection';
 
 export function GeneralSettings() {
@@ -45,7 +46,7 @@ export function GeneralSettings() {
       <SettingsSection title={t`Prices`}>
         <SettingItem
           label={t`Price Lookups`}
-          description={t`Look up token prices with CoinGecko and Dexie to show what your balances are worth`}
+          description={t`Look up token prices from the sources below to show what your balances are worth`}
           control={
             <Switch
               checked={pricesEnabled}
@@ -76,6 +77,8 @@ export function GeneralSettings() {
           }
         />
       </SettingsSection>
+
+      {pricesEnabled && <PriceSourceSettings />}
     </>
   );
 }

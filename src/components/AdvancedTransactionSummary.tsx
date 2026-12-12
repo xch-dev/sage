@@ -1,10 +1,16 @@
+import { useAssetLabel } from '@/hooks/useAssetLabel';
 import { fromMojos, toDecimal } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { BadgeMinus, BadgePlus, BoxIcon, ForwardIcon } from 'lucide-react';
-import { TransactionOutput, TransactionSummary, Unit } from '../bindings';
+import {
+  Asset,
+  TransactionOutput,
+  TransactionSummary,
+  Unit,
+} from '../bindings';
 import { formatNumber } from '../i18n';
 import { AddressLabels } from './AddressLabels';
 import { Badge } from './ui/badge';
@@ -45,10 +51,12 @@ export function AdvancedTransactionSummary({
   summary,
 }: AdvancedTransactionSummaryProps) {
   const walletState = useWalletState();
+  const label = useAssetLabel();
 
   const { spent, created } = calculateTransaction(
     walletState.sync.unit,
     summary,
+    label,
   );
 
   return (
@@ -152,11 +160,15 @@ export interface CalculatedTransaction {
 export function calculateTransaction(
   xch: Unit,
   summary: TransactionSummary,
+  // Shows an unnamed CAT with a token index's suggested label (useAssetLabel).
+  label?: (asset: Asset) => Asset,
 ): CalculatedTransaction {
   const spent: SpentCoin[] = [];
   const created: CreatedCoin[] = [];
 
-  const inputs = summary.inputs || [];
+  const inputs = (summary.inputs || []).map((input) =>
+    input.asset && label ? { ...input, asset: label(input.asset) } : input,
+  );
   const inputCoinIds = new Set(inputs.map((input) => input.coin_id));
   const outputCoinIds = new Set(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
