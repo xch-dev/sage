@@ -365,7 +365,9 @@ export const walletConnectCommands = {
   },
   chia_getOfferRecord: {
     paramsType: z.object({
-      id: z.string(),
+      id: z
+        .string()
+        .regex(/^[0-9a-fA-F]{64}$/, 'id must be a 32-byte hex offer id'),
       includeOfferData: z.boolean().optional(),
     }),
     returnType: offerRecord,

@@ -45,7 +45,7 @@ import {
   walletConnectCommands,
 } from '@/walletconnect/commands';
 import { WalletConnectError } from '@/walletconnect/errors';
-import { handleCommand } from '@/walletconnect/handler';
+import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
 import { approveChiaNamespace } from '@/walletconnect/namespaces';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -139,14 +139,12 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             : typeof error === 'object' && error !== null && 'reason' in error
               ? (error.reason as string)
               : 'Request failed';
-        // Declining a changed handle has already been shown to the user.
-        const declined =
-          typeof error === 'object' &&
-          error !== null &&
-          'kind' in error &&
-          error.kind === 'cancelled';
-
-        if (!declined) {
+        if (
+          shouldShowRequestError(
+            request.params.request.method as WalletConnectCommand,
+            error,
+          )
+        ) {
           addError({ kind: 'walletconnect', reason: errorMessage });
         }
         console.error('WalletConnect request failed:', error);
