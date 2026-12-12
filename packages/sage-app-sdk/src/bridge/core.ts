@@ -208,6 +208,11 @@ export function createBridgeRuntimeCore(
         try {
           await subscribed;
 
+          // Subscription may finish after this request has already timed out.
+          if (!pendingRequests.has(id)) {
+            return;
+          }
+
           const request: GenericBridgeRequest = {
             bridgeVersion: config.version,
             id,
