@@ -1,6 +1,7 @@
 import { commands, OfferAsset, OfferRecord } from '@/bindings';
 import { canDeleteOffer } from '@/lib/partialOffers';
 import { Params, Return } from '../commands';
+import { WalletConnectError } from '../errors';
 import { HandlerContext } from '../handler';
 
 export async function handleCreateOffer(
@@ -210,6 +211,25 @@ export async function handleGetAllOffers(
 export async function handleGetOfferRecord(
   params: Params<'chia_getOfferRecord'>,
 ): Promise<Return<'chia_getOfferRecord'>> {
-  const { offer } = await commands.getOffer({ offer_id: params.id });
-  return toOfferRecord(offer, params.includeOfferData ?? true);
+  try {
+    const { offer } = await commands.getOffer({ offer_id: params.id });
+    return toOfferRecord(offer, params.includeOfferData ?? true);
+  } catch (error) {
+    // The site may be checking offers it made earlier, so it gets a code it
+    // can rely on when the wallet no longer has one.
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'kind' in error &&
+      error.kind === 'not_found'
+    ) {
+      throw new WalletConnectError(
+        'reason' in error && typeof error.reason === 'string'
+          ? error.reason
+          : 'Offer not found',
+        'not_found',
+      );
+    }
+    throw error;
+  }
 }

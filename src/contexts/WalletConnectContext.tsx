@@ -239,12 +239,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             : typeof error === 'object' && error !== null && 'reason' in error
               ? (error.reason as string)
               : 'Request failed';
-        if (
-          shouldShowRequestError(
-            request.params.request.method as WalletConnectCommand,
-            error,
-          )
-        ) {
+        if (shouldShowRequestError(method, error)) {
           addError({ kind: 'walletconnect', reason: errorMessage });
         }
         console.error('WalletConnect request failed:', error);
