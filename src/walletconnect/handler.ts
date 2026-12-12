@@ -54,6 +54,29 @@ const SIGNING_COMMANDS = new Set<WalletConnectCommand>([
   'chia_bulkMintNfts',
 ]);
 
+// Lookups for which "not found" is an expected answer for the site, not a
+// failure worth interrupting the user over. The site still gets the error.
+const LOOKUP_COMMANDS = new Set<WalletConnectCommand>(['chia_getOfferRecord']);
+
+/**
+ * Whether a failed request should be shown to the user in Sage. A request the
+ * user declined has already been dealt with, and a lookup that found nothing
+ * was never seen by the user, so neither is shown.
+ */
+export function shouldShowRequestError(
+  command: WalletConnectCommand,
+  error: unknown,
+): boolean {
+  const kind =
+    typeof error === 'object' && error !== null && 'kind' in error
+      ? error.kind
+      : undefined;
+
+  if (kind === 'cancelled') return false;
+  if (kind === 'not_found' && LOOKUP_COMMANDS.has(command)) return false;
+  return true;
+}
+
 export const handleCommand = async (
   command: WalletConnectCommand,
   params: unknown,

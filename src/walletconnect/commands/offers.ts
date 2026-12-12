@@ -127,20 +127,20 @@ export async function handleCancelOffer(
 
 const OFFERS_PAGE_SIZE = 50;
 
-function offerAssetRecord(asset: OfferAsset) {
+function toOfferAsset({ asset, amount, royalty }: OfferAsset) {
   return {
-    assetId: asset.asset.asset_id,
-    kind: asset.asset.kind,
-    name: asset.asset.name,
-    ticker: asset.asset.ticker,
-    precision: asset.asset.precision,
-    amount: asset.amount.toString(),
-    royalty: asset.royalty.toString(),
-    revocationAddress: asset.asset.revocation_address,
+    assetId: asset.asset_id,
+    kind: asset.kind,
+    name: asset.name,
+    ticker: asset.ticker,
+    precision: asset.precision,
+    amount: amount.toString(),
+    royalty: royalty.toString(),
+    revocationAddress: asset.revocation_address,
   };
 }
 
-function offerRecord(
+function toOfferRecord(
   record: OfferRecord,
   includeOfferData: boolean,
 ): Return<'chia_getOfferRecord'> {
@@ -151,8 +151,8 @@ function offerRecord(
     expirationHeight: record.summary.expiration_height,
     expirationTimestamp: record.summary.expiration_timestamp,
     fee: record.summary.fee.toString(),
-    offered: record.summary.maker.map(offerAssetRecord),
-    requested: record.summary.taker.map(offerAssetRecord),
+    offered: record.summary.maker.map(toOfferAsset),
+    requested: record.summary.taker.map(toOfferAsset),
     ...(includeOfferData ? { offer: record.offer } : {}),
   };
 }
@@ -171,7 +171,9 @@ export async function handleGetAllOffers(
   const includeOfferData = params?.includeOfferData ?? true;
 
   return {
-    offers: data.offers.map((record) => offerRecord(record, includeOfferData)),
+    offers: data.offers.map((record) =>
+      toOfferRecord(record, includeOfferData),
+    ),
     total: data.total,
   };
 }
@@ -180,5 +182,5 @@ export async function handleGetOfferRecord(
   params: Params<'chia_getOfferRecord'>,
 ): Promise<Return<'chia_getOfferRecord'>> {
   const { offer } = await commands.getOffer({ offer_id: params.id });
-  return offerRecord(offer, params.includeOfferData ?? true);
+  return toOfferRecord(offer, params.includeOfferData ?? true);
 }

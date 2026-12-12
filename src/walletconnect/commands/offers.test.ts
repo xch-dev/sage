@@ -26,8 +26,8 @@ const {
   handleImportOffer,
   handleTakeOffer,
 } = await import('./offers');
-const { parseCommand } = await import('../commands');
-const { handleCommand } = await import('../handler');
+const { parseCommand, walletConnectCommands } = await import('../commands');
+const { handleCommand, shouldShowRequestError } = await import('../handler');
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
@@ -414,17 +414,14 @@ describe('chia_getAllOffers', () => {
     },
   );
 
-  it('works without asking, from a read-only wallet', async () => {
-    const promptIfEnabled = vi.fn();
+  it('does not ask the user', () => {
+    expect(walletConnectCommands.chia_getAllOffers.confirm).toBe(false);
+  });
 
+  it('works from a read-only wallet', async () => {
     await expect(
-      handleCommand(
-        'chia_getAllOffers',
-        {},
-        { promptIfEnabled, isReadOnly: true },
-      ),
+      handleCommand('chia_getAllOffers', {}, { ...context, isReadOnly: true }),
     ).resolves.toEqual({ offers: [expected], total: 7 });
-    expect(promptIfEnabled).not.toHaveBeenCalled();
   });
 });
 
@@ -446,11 +443,78 @@ describe('chia_getOfferRecord', () => {
     });
   });
 
+  it('leaves out the offer string when asked', async () => {
+    mocks.commands.getOffer.mockResolvedValue({ offer: record });
+
+    const result = await handleGetOfferRecord(
+      parseCommand('chia_getOfferRecord', {
+        id: 'aa'.repeat(32),
+        includeOfferData: false,
+      }),
+    );
+
+    expect(result).not.toHaveProperty('offer');
+  });
+
   it('fails for an offer the wallet does not have', async () => {
     mocks.commands.getOffer.mockRejectedValue({ kind: 'not_found' });
 
     await expect(
-      handleGetOfferRecord(parseCommand('chia_getOfferRecord', { id: 'bb' })),
+      handleGetOfferRecord(
+        parseCommand('chia_getOfferRecord', { id: 'bb'.repeat(32) }),
+      ),
     ).rejects.toEqual({ kind: 'not_found' });
+  });
+
+  it.each(['', 'bb', 'zz'.repeat(32), `0x${'aa'.repeat(32)}`])(
+    'rejects the id %j',
+    (id) => {
+      expect(() => parseCommand('chia_getOfferRecord', { id })).toThrow();
+    },
+  );
+
+  it('does not ask the user', () => {
+    expect(walletConnectCommands.chia_getOfferRecord.confirm).toBe(false);
+  });
+
+  it('works from a read-only wallet', async () => {
+    mocks.commands.getOffer.mockResolvedValue({ offer: record });
+
+    await expect(
+      handleCommand(
+        'chia_getOfferRecord',
+        { id: 'aa'.repeat(32) },
+        { ...context, isReadOnly: true },
+      ),
+    ).resolves.toEqual(expected);
+  });
+});
+
+describe('shouldShowRequestError', () => {
+  it('does not show a lookup that found no offer', () => {
+    expect(
+      shouldShowRequestError('chia_getOfferRecord', { kind: 'not_found' }),
+    ).toBe(false);
+  });
+
+  it('shows other failures of a lookup', () => {
+    expect(
+      shouldShowRequestError('chia_getOfferRecord', { kind: 'database' }),
+    ).toBe(true);
+    expect(
+      shouldShowRequestError('chia_getOfferRecord', new Error('failed')),
+    ).toBe(true);
+  });
+
+  it('shows a missing offer when the user asked to cancel it', () => {
+    expect(
+      shouldShowRequestError('chia_cancelOffer', { kind: 'not_found' }),
+    ).toBe(true);
+  });
+
+  it('does not show a request the user declined', () => {
+    expect(shouldShowRequestError('chia_send', { kind: 'cancelled' })).toBe(
+      false,
+    );
   });
 });
