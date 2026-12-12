@@ -233,7 +233,15 @@ impl OfferQueue {
 
         let mut tx = self.db.tx().await?;
 
+        // The offers are read again inside the transaction, since a spend of an offer's coin may
+        // have been recorded in the meantime.
         for row in pending {
+            if tx.partial_offer(row.offer_id).await?.map(|row| row.status)
+                != Some(OfferStatus::Pending)
+            {
+                continue;
+            }
+
             // The offer is made by a transaction that creates its coin. The wallet forgets the
             // coin if the transaction fails, and syncs it again if it's confirmed after all.
             let Some(heights) = tx.coin_heights(row.offer_id).await? else {
@@ -258,6 +266,12 @@ impl OfferQueue {
         // An expired offer can no longer be filled, but its funds stay in its coin until the
         // maker claws them back.
         for row in active {
+            if tx.partial_offer(row.offer_id).await?.map(|row| row.status)
+                != Some(OfferStatus::Active)
+            {
+                continue;
+            }
+
             if row
                 .info
                 .and_then(|info| info.expiration)

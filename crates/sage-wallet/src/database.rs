@@ -444,20 +444,20 @@ async fn insert_partial_offer_coin(
 
     tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
 
-    // The first coin of an offer the wallet already has turns up again after a resync, or once
-    // the transaction which creates it is confirmed after it was thought to have failed.
+    // The first coin of an offer the wallet already has turns up again after a resync, or when
+    // the transaction which creates it is seen after it was thought to have failed.
     if row.offer_id == coin_id
-        && coin_state.created_height.is_some()
         && coin_state.spent_height.is_none()
         && matches!(row.status, OfferStatus::Pending | OfferStatus::Cancelled)
     {
-        tx.set_partial_offer_coin(
-            row.offer_id,
-            Some(coin_id),
-            None,
-            open_partial_offer_status(row.info.as_ref(), unix_time()?),
-        )
-        .await?;
+        let status = if coin_state.created_height.is_some() {
+            open_partial_offer_status(row.info.as_ref(), unix_time()?)
+        } else {
+            OfferStatus::Pending
+        };
+
+        tx.set_partial_offer_coin(row.offer_id, Some(coin_id), None, status)
+            .await?;
     }
 
     Ok(true)

@@ -97,9 +97,11 @@ impl Sage {
         if req.delete_offers {
             query!("DELETE FROM offers").execute(&pool).await?;
 
-            // The funds of a partial offer are in a coin that only the offer says how to spend,
-            // so its coins are forgotten along with it. They're found again as the wallet
-            // syncs, which brings back the offers that still hold funds.
+            // The funds of a partial offer are in a coin that only the offer's terms say how to
+            // spend, and the chain doesn't have those. So an offer that still holds funds is
+            // kept, and only the ones that are over (2 and 3 are completed and cancelled) or
+            // whose terms aren't known are forgotten. The coins are synced again either way,
+            // which brings every offer up to date.
             query(
                 "
                 DELETE FROM coins WHERE hash IN (
@@ -107,7 +109,7 @@ impl Sage {
                     UNION SELECT coin_hash FROM partial_offers WHERE coin_hash IS NOT NULL
                     UNION SELECT coin_hash FROM partial_offer_fills
                 );
-                DELETE FROM partial_offers;
+                DELETE FROM partial_offers WHERE price_numerator IS NULL OR status IN (2, 3);
                 ",
             )
             .execute(&pool)

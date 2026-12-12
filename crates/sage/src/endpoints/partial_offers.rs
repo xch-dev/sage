@@ -138,10 +138,19 @@ impl Sage {
         let encoded_offer = wallet.save_partial_offer(partial_offer).await?;
 
         if let Err(error) = self.submit_unchecked(spend_bundle, &spends).await {
-            wallet
+            // The transaction may have been saved before the failure, in which case it can
+            // still create the coin, and the offer has to stay.
+            if wallet
                 .db
-                .delete_partial_offer(partial_offer.coin.coin_id())
-                .await?;
+                .partial_offer_coin(partial_offer.coin.coin_id())
+                .await?
+                .is_none()
+            {
+                wallet
+                    .db
+                    .delete_partial_offer(partial_offer.coin.coin_id())
+                    .await?;
+            }
 
             return Err(error);
         }
@@ -269,22 +278,24 @@ impl Sage {
         // The fills before the string was written aren't known, so the offer is summarized
         // from the coin in the string onwards.
         let remaining_offered_amount = current.map_or(0, |current| current.coin.amount);
-        let filled_offered_amount = if status == OfferStatus::Cancelled {
-            0
+        let (filled_offered_amount, filled_requested_amount) = if status == OfferStatus::Cancelled {
+            (0, 0)
         } else {
-            partial_offer
-                .coin
-                .amount
-                .saturating_sub(remaining_offered_amount)
+            (
+                partial_offer
+                    .coin
+                    .amount
+                    .saturating_sub(remaining_offered_amount),
+                partial_offer
+                    .max_requested_amount()
+                    .unwrap_or(0)
+                    .saturating_sub(
+                        current
+                            .and_then(|current| current.max_requested_amount())
+                            .unwrap_or(0),
+                    ),
+            )
         };
-        let filled_requested_amount = partial_offer
-            .max_requested_amount()
-            .unwrap_or(0)
-            .saturating_sub(
-                current
-                    .and_then(|current| current.max_requested_amount())
-                    .unwrap_or(0),
-            );
 
         let summary = self
             .partial_offer_summary(PartialOfferState {
@@ -295,11 +306,7 @@ impl Sage {
                 current: current.map(|current| (current.coin, current.lineage_proof)),
                 is_verified: true,
                 filled_offered_amount,
-                filled_requested_amount: if status == OfferStatus::Cancelled {
-                    0
-                } else {
-                    filled_requested_amount
-                },
+                filled_requested_amount,
                 fills: Vec::new(),
             })
             .await?;
