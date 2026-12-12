@@ -127,6 +127,45 @@ const pendingTransfer = z.object({
   updateSlotCoinId: z.string().nullable(),
 });
 
+// An asset on one side of an offer. XCH has a null assetId, a CAT its asset id
+// in hex, and an NFT, DID or option its bech32m id (nft1..., did:chia:1...,
+// option1...).
+const offerAssetRecord = z.object({
+  assetId: z.string().nullable(),
+  kind: z.enum(['token', 'nft', 'did', 'option']),
+  name: z.string().nullable(),
+  ticker: z.string().nullable(),
+  precision: z.number(),
+  amount: z.string(),
+  // The royalty the taker pays on top of the amount, for NFT trades.
+  royalty: z.string(),
+  // Set for a CAT with a revocation layer.
+  revocationAddress: z.string().nullable(),
+});
+
+const offerStatus = z.enum([
+  'pending',
+  'active',
+  'completed',
+  'cancelled',
+  'expired',
+]);
+
+// An offer in the wallet: one it made, or one the user imported. `offered` is
+// what the maker gives and `requested` what the maker receives.
+const offerRecord = z.object({
+  id: z.string(),
+  status: offerStatus,
+  creationTimestamp: z.number(),
+  expirationHeight: z.number().nullable(),
+  expirationTimestamp: z.number().nullable(),
+  fee: z.string(),
+  offered: z.array(offerAssetRecord),
+  requested: z.array(offerAssetRecord),
+  // The offer1... string, unless the site asked to leave it out.
+  offer: z.string().optional(),
+});
+
 enum MempoolInclusionStatus {
   SUCCESS = 1, // Transaction added to mempool
   PENDING = 2, // Transaction not yet added to mempool
@@ -301,6 +340,36 @@ export const walletConnectCommands = {
     }),
     returnType: z.object({}),
     confirm: true,
+  },
+  // The wallet's offers, newest first unless sorted otherwise. Read-only, so it
+  // doesn't ask the user, like the reference wallet's method of the same name.
+  chia_getAllOffers: {
+    paramsType: z
+      .object({
+        offset: z.number().int().min(0).optional(),
+        // Each record is read with its assets, so a call returns at most a page.
+        limit: z.number().int().min(1).max(100).optional(),
+        status: offerStatus.optional(),
+        sortMode: z.enum(['created', 'expiration']).optional(),
+        ascending: z.boolean().optional(),
+        // Leave out the offer1... strings, which can be large.
+        includeOfferData: z.boolean().optional(),
+      })
+      .optional(),
+    returnType: z.object({
+      offers: z.array(offerRecord),
+      // How many offers match the status filter, before paging.
+      total: z.number(),
+    }),
+    confirm: false,
+  },
+  chia_getOfferRecord: {
+    paramsType: z.object({
+      id: z.string(),
+      includeOfferData: z.boolean().optional(),
+    }),
+    returnType: offerRecord,
+    confirm: false,
   },
   chia_getNfts: {
     paramsType: z.object({
