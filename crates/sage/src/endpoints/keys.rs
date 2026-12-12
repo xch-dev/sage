@@ -96,6 +96,22 @@ impl Sage {
 
         if req.delete_offers {
             query!("DELETE FROM offers").execute(&pool).await?;
+
+            // The funds of a partial offer are in a coin that only the offer says how to spend,
+            // so its coins are forgotten along with it. They're found again as the wallet
+            // syncs, which brings back the offers that still hold funds.
+            query(
+                "
+                DELETE FROM coins WHERE hash IN (
+                    SELECT hash FROM partial_offers
+                    UNION SELECT coin_hash FROM partial_offers WHERE coin_hash IS NOT NULL
+                    UNION SELECT coin_hash FROM partial_offer_fills
+                );
+                DELETE FROM partial_offers;
+                ",
+            )
+            .execute(&pool)
+            .await?;
         }
 
         if req.delete_addresses {

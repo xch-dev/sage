@@ -2,6 +2,7 @@ mod contacts;
 mod fees;
 mod keys;
 mod locking;
+mod partial_offers;
 mod recipients;
 mod rpc_server;
 mod spend_lock;
@@ -512,6 +513,7 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
 
     let summary = app
         .take_offer(TakeOffer {
+            amount: None,
             offer,
             fee: Amount::u64(20),
             auto_submit: false,
@@ -713,6 +715,7 @@ async fn assert_only_second_offer_completed(
     app.wait_for_coins().await;
 
     app.take_offer(TakeOffer {
+        amount: None,
         offer: second.clone(),
         fee: Amount::u64(0),
         auto_submit: true,

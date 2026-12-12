@@ -1,6 +1,7 @@
-use crate::{Asset, Convert, Database, DatabaseTx, Result};
 use chia_wallet_sdk::prelude::*;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteExecutor};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteExecutor, SqlitePool};
+
+use crate::{Asset, Convert, Database, DatabaseTx, PartialOfferRow, Result, partial_offer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -47,8 +48,32 @@ pub enum OfferSortColumn {
     Expiration,
 }
 
+/// Whether an offer is a normal offer, or a CHIP-0052 partial offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferKind {
+    Normal,
+    Partial,
+}
+
+/// An offer of either kind, as listed on a page of offers.
+#[derive(Debug, Clone)]
+pub enum OfferListRow {
+    Normal(OfferRow),
+    Partial(PartialOfferRow),
+}
+
+impl OfferListRow {
+    pub fn offer_id(&self) -> Bytes32 {
+        match self {
+            Self::Normal(offer) => offer.offer_id,
+            Self::Partial(offer) => offer.offer_id,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OffersPageParams {
+    pub kind: Option<OfferKind>,
     pub status: Option<OfferStatus>,
     pub find_text: Option<String>,
     pub find_id: Option<Bytes32>,
@@ -76,7 +101,8 @@ impl Database {
         offers(&self.pool, status).await
     }
 
-    pub async fn offers_page(&self, params: OffersPageParams) -> Result<(Vec<OfferRow>, u32)> {
+    /// A page of the wallet's offers of both kinds, in one list.
+    pub async fn offers_page(&self, params: OffersPageParams) -> Result<(Vec<OfferListRow>, u32)> {
         offers_page(&self.pool, params).await
     }
 
@@ -393,7 +419,7 @@ fn escape_like(value: &str) -> String {
         .replace('_', "\\_")
 }
 
-fn offer_status(value: i64) -> Result<OfferStatus> {
+pub(crate) fn offer_status(value: i64) -> Result<OfferStatus> {
     Ok(match value {
         0 => OfferStatus::Pending,
         1 => OfferStatus::Active,
@@ -404,87 +430,181 @@ fn offer_status(value: i64) -> Result<OfferStatus> {
     })
 }
 
-async fn offers_page(
-    conn: impl SqliteExecutor<'_>,
-    params: OffersPageParams,
-) -> Result<(Vec<OfferRow>, u32)> {
-    let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT
-            hash AS offer_id, encoded_offer, fee, status, expiration_height,
-            expiration_timestamp, inserted_timestamp, COUNT(*) OVER() AS total_count
-        FROM offers
-        WHERE 1=1",
+/// Appends the search condition of an offers page to the normal offers branch.
+fn push_offer_search(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    find_text: Option<&str>,
+    find_id: Option<Bytes32>,
+    side: OfferSearchSide,
+) {
+    query.push(" AND (");
+
+    if let Some(find_id) = find_id {
+        query.push("offers.hash = ");
+        query.push_bind(find_id.to_vec());
+        query.push(" OR ");
+    }
+
+    // Driving from offer_assets lets exact matches use the unique hash indexes.
+    query.push(
+        "offers.id IN (
+            SELECT oa.offer_id FROM offer_assets oa
+            INNER JOIN assets a ON a.id = oa.asset_id
+            WHERE ",
     );
+
+    match side {
+        OfferSearchSide::Any => {}
+        OfferSearchSide::Offered => {
+            query.push("oa.is_requested = 0 AND ");
+        }
+        OfferSearchSide::Requested => {
+            query.push("oa.is_requested = 1 AND ");
+        }
+    }
+
+    query.push("(0");
+
+    if let Some(find_text) = find_text {
+        let pattern = format!("%{}%", escape_like(find_text));
+        query.push(" OR a.name LIKE ");
+        query.push_bind(pattern.clone());
+        query.push(" ESCAPE '\\' OR a.ticker LIKE ");
+        query.push_bind(pattern);
+        query.push(" ESCAPE '\\'");
+    }
+
+    if let Some(find_id) = find_id {
+        query.push(" OR a.hash = ");
+        query.push_bind(find_id.to_vec());
+    }
+
+    query.push(")))");
+}
+
+/// Appends the search condition of an offers page to the partial offers branch, which has one
+/// asset on each side, stored by its hash.
+fn push_partial_offer_search(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    find_text: Option<&str>,
+    find_id: Option<Bytes32>,
+    side: OfferSearchSide,
+) {
+    query.push(" AND (0");
+
+    if let Some(find_id) = find_id {
+        query.push(" OR partial_offers.hash = ");
+        query.push_bind(find_id.to_vec());
+        query.push(" OR partial_offers.coin_hash = ");
+        query.push_bind(find_id.to_vec());
+    }
+
+    let columns: &[&str] = match side {
+        OfferSearchSide::Any => &["offered_asset_hash", "requested_asset_hash"],
+        OfferSearchSide::Offered => &["offered_asset_hash"],
+        OfferSearchSide::Requested => &["requested_asset_hash"],
+    };
+
+    for column in columns {
+        if let Some(find_id) = find_id {
+            query.push(format!(" OR partial_offers.{column} = "));
+            query.push_bind(find_id.to_vec());
+        }
+
+        if let Some(find_text) = find_text {
+            let pattern = format!("%{}%", escape_like(find_text));
+            query.push(format!(
+                " OR EXISTS (
+                    SELECT 1 FROM assets a WHERE a.hash = partial_offers.{column}
+                    AND (a.name LIKE "
+            ));
+            query.push_bind(pattern.clone());
+            query.push(" ESCAPE '\\' OR a.ticker LIKE ");
+            query.push_bind(pattern);
+            query.push(" ESCAPE '\\'))");
+        }
+    }
+
+    query.push(")");
+}
+
+async fn offers_page(
+    pool: &SqlitePool,
+    params: OffersPageParams,
+) -> Result<(Vec<OfferListRow>, u32)> {
+    let find_text = params
+        .find_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let has_search = find_text.is_some() || params.find_id.is_some();
+
+    // Both kinds of offer are paged together, so the page is found from the columns they share,
+    // and each offer on it is then loaded from its own table.
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT kind, hash, COUNT(*) OVER() AS total_count FROM (
+            SELECT
+                0 AS kind, offers.id AS row_id, hash, expiration_timestamp, inserted_timestamp
+            FROM offers
+            WHERE 1=1",
+    );
+
+    if params.kind == Some(OfferKind::Partial) {
+        query.push(" AND 0");
+    }
 
     if let Some(status) = params.status {
         query.push(" AND status = ");
         query.push_bind(status as u8);
     }
 
-    let find_text = params
-        .find_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    if find_text.is_some() || params.find_id.is_some() {
-        query.push(" AND (");
-
-        if let Some(find_id) = params.find_id {
-            query.push("offers.hash = ");
-            query.push_bind(find_id.to_vec());
-            query.push(" OR ");
-        }
-
-        // Driving from offer_assets lets exact matches use the unique hash indexes.
-        query.push(
-            "offers.id IN (
-                SELECT oa.offer_id FROM offer_assets oa
-                INNER JOIN assets a ON a.id = oa.asset_id
-                WHERE ",
-        );
-
-        match params.side {
-            OfferSearchSide::Any => {}
-            OfferSearchSide::Offered => {
-                query.push("oa.is_requested = 0 AND ");
-            }
-            OfferSearchSide::Requested => {
-                query.push("oa.is_requested = 1 AND ");
-            }
-        }
-
-        query.push("(0");
-
-        if let Some(find_text) = find_text {
-            let pattern = format!("%{}%", escape_like(find_text));
-            query.push(" OR a.name LIKE ");
-            query.push_bind(pattern.clone());
-            query.push(" ESCAPE '\\' OR a.ticker LIKE ");
-            query.push_bind(pattern);
-            query.push(" ESCAPE '\\'");
-        }
-
-        if let Some(find_id) = params.find_id {
-            query.push(" OR a.hash = ");
-            query.push_bind(find_id.to_vec());
-        }
-
-        query.push(")))");
+    if has_search {
+        push_offer_search(&mut query, find_text, params.find_id, params.side);
     }
+
+    query.push(
+        " UNION ALL
+            SELECT
+                1 AS kind, partial_offers.id AS row_id, hash, expiration_timestamp,
+                COALESCE(
+                    (
+                        SELECT blocks.timestamp FROM coins
+                        INNER JOIN blocks ON blocks.height = coins.created_height
+                        WHERE coins.hash = partial_offers.hash
+                    ),
+                    inserted_timestamp
+                ) AS inserted_timestamp
+            FROM partial_offers
+            WHERE 1=1",
+    );
+
+    if params.kind == Some(OfferKind::Normal) {
+        query.push(" AND 0");
+    }
+
+    if let Some(status) = params.status {
+        query.push(" AND status = ");
+        query.push_bind(status as u8);
+    }
+
+    if has_search {
+        push_partial_offer_search(&mut query, find_text, params.find_id, params.side);
+    }
+
+    query.push(")");
 
     let direction = if params.ascending { "ASC" } else { "DESC" };
 
     match params.sort {
         OfferSortColumn::Created => {
             query.push(format!(
-                " ORDER BY inserted_timestamp {direction}, offers.id {direction}"
+                " ORDER BY inserted_timestamp {direction}, kind {direction}, row_id {direction}"
             ));
         }
         OfferSortColumn::Expiration => {
             query.push(format!(
                 " ORDER BY expiration_timestamp IS NULL, expiration_timestamp {direction},
-                  inserted_timestamp DESC, offers.id DESC"
+                  inserted_timestamp DESC, kind DESC, row_id DESC"
             ));
         }
     }
@@ -497,30 +617,26 @@ async fn offers_page(
         query.push_bind(params.offset);
     }
 
-    let rows = query.build().fetch_all(conn).await?;
+    let rows = query.build().fetch_all(pool).await?;
 
     let total = rows
         .first()
         .map_or(Ok(0), |row| row.get::<i64, _>("total_count").try_into())?;
 
-    let offers = rows
-        .into_iter()
-        .map(|row| {
-            Ok(OfferRow {
-                offer_id: row.get::<Vec<u8>, _>("offer_id").convert()?,
-                encoded_offer: row.get("encoded_offer"),
-                expiration_height: row
-                    .get::<Option<i64>, _>("expiration_height")
-                    .map(|h| h as u32),
-                expiration_timestamp: row
-                    .get::<Option<i64>, _>("expiration_timestamp")
-                    .map(|t| t as u64),
-                fee: row.get::<Vec<u8>, _>("fee").convert()?,
-                status: offer_status(row.get("status"))?,
-                inserted_timestamp: row.get::<i64, _>("inserted_timestamp") as u64,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut offers = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let offer_id: Bytes32 = row.get::<Vec<u8>, _>("hash").convert()?;
+
+        // An offer that was deleted since the page was found is left out.
+        if row.get::<i64, _>("kind") == 0 {
+            if let Some(offer) = offer(pool, offer_id).await? {
+                offers.push(OfferListRow::Normal(offer));
+            }
+        } else if let Some(offer) = partial_offer(pool, offer_id).await? {
+            offers.push(OfferListRow::Partial(offer));
+        }
+    }
 
     Ok((offers, total))
 }
@@ -551,6 +667,7 @@ async fn update_offer_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chia_wallet_sdk::driver::PartialOfferAsset;
     use sqlx::sqlite::SqlitePoolOptions;
 
     const SPACE: Bytes32 = Bytes32::new([0xa1; 32]);
@@ -630,7 +747,7 @@ mod tests {
 
     async fn ids(db: &Database, params: OffersPageParams) -> (Vec<u8>, u32) {
         let (rows, total) = db.offers_page(params).await.unwrap();
-        (rows.iter().map(|row| row.offer_id[0]).collect(), total)
+        (rows.iter().map(|row| row.offer_id()[0]).collect(), total)
     }
 
     fn text(value: &str) -> OffersPageParams {
@@ -668,6 +785,91 @@ mod tests {
         assert_eq!(ids(&db, text("mrmt")).await, (vec![4, 2, 1], 3));
         assert_eq!(ids(&db, text("  space  ")).await, (vec![4, 3, 1], 3));
         assert_eq!(ids(&db, text("   ")).await, (vec![4, 3, 2, 1], 4));
+    }
+
+    /// Saves a partial offer with unknown terms, as it's found on chain.
+    async fn insert_test_partial_offer(
+        db: &Database,
+        id: u8,
+        status: OfferStatus,
+        inserted: u64,
+        offered: Bytes32,
+        requested: Bytes32,
+    ) {
+        let asset = |asset_id| PartialOfferAsset::Cat {
+            asset_id,
+            hidden_puzzle_hash: None,
+        };
+
+        let mut tx = db.tx().await.unwrap();
+        tx.insert_partial_offer(&PartialOfferRow {
+            offer_id: Bytes32::new([id; 32]),
+            coin_id: None,
+            offered_asset: asset(offered),
+            requested_asset: asset(requested),
+            maker_puzzle_hash: Bytes32::default(),
+            initial_amount: 1000,
+            info: None,
+            status,
+            encoded_offer: None,
+            inserted_timestamp: inserted,
+        })
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pages_partial_offers_with_other_offers() {
+        let db = setup().await;
+
+        insert_test_partial_offer(&db, 5, OfferStatus::Active, 250, SPACE, PURE).await;
+        insert_test_partial_offer(&db, 6, OfferStatus::Completed, 50, MARMOT, SPACE).await;
+
+        assert_eq!(
+            ids(&db, OffersPageParams::default()).await,
+            (vec![4, 3, 5, 2, 1, 6], 6)
+        );
+
+        let page = OffersPageParams {
+            limit: Some(2),
+            offset: 2,
+            ..Default::default()
+        };
+        assert_eq!(ids(&db, page).await, (vec![5, 2], 6));
+
+        let partial = OffersPageParams {
+            kind: Some(OfferKind::Partial),
+            ..Default::default()
+        };
+        assert_eq!(ids(&db, partial).await, (vec![5, 6], 2));
+
+        let normal = OffersPageParams {
+            kind: Some(OfferKind::Normal),
+            ..Default::default()
+        };
+        assert_eq!(ids(&db, normal).await, (vec![4, 3, 2, 1], 4));
+
+        let active = OffersPageParams {
+            status: Some(OfferStatus::Active),
+            ..Default::default()
+        };
+        assert_eq!(ids(&db, active).await, (vec![3, 5, 1], 3));
+
+        // Partial offers are searched by their two assets, and by their id.
+        assert_eq!(ids(&db, text("pure")).await, (vec![3, 5, 2], 3));
+
+        let offered = OffersPageParams {
+            side: OfferSearchSide::Offered,
+            ..text("space")
+        };
+        assert_eq!(ids(&db, offered).await, (vec![5, 1], 2));
+
+        let by_id = OffersPageParams {
+            find_id: Some(Bytes32::new([6; 32])),
+            ..Default::default()
+        };
+        assert_eq!(ids(&db, by_id).await, (vec![6], 1));
     }
 
     #[tokio::test]

@@ -4,8 +4,9 @@ use chia_wallet_sdk::{
         bls::{master_to_wallet_hardened, master_to_wallet_unhardened, sign},
         puzzle_types::{DeriveSynthetic, Proof},
     },
-    driver::P2DelegatedConditionsLayer,
+    driver::{P2DelegatedConditionsLayer, P2OneOfManyLayer},
     prelude::*,
+    types::MerkleTree,
 };
 use sage_api::{
     Amount,
@@ -105,6 +106,14 @@ impl Sage {
                 P2Puzzle::Arbor(key) => {
                     P2DelegatedConditionsLayer::new(key).construct_puzzle(&mut ctx)?
                 }
+                P2Puzzle::PartialOffer(partial_offer) => P2OneOfManyLayer::new(
+                    MerkleTree::new(&[
+                        partial_offer.partial_puzzle_hash,
+                        partial_offer.maker_puzzle_hash,
+                    ])
+                    .root(),
+                )
+                .construct_puzzle(&mut ctx)?,
                 P2Puzzle::External => return Err(WalletError::WatchOnly.into()),
             };
 
