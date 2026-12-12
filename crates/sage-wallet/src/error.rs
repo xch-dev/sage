@@ -56,6 +56,12 @@ pub enum WalletError {
     #[error("Missing spend with id {0}")]
     MissingSpend(Bytes32),
 
+    #[error("Invalid partial offer: {0}")]
+    InvalidPartialOffer(&'static str),
+
+    #[error("The partial offer has been filled too many times to follow")]
+    TooManyPartialOfferFills,
+
     #[error("Missing child of id {0}")]
     MissingChild(Bytes32),
 
@@ -240,6 +246,8 @@ impl WalletError {
             | Self::Uri(..)
             | Self::Coinset(..)
             | Self::MissingSpend(..)
+            | Self::InvalidPartialOffer(..)
+            | Self::TooManyPartialOfferFills
             | Self::MissingChild(..)
             | Self::NoPeers
             | Self::SystemTime(..)

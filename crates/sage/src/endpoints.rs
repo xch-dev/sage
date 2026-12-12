@@ -4,6 +4,7 @@ mod contacts;
 mod data;
 mod keys;
 mod offers;
+mod partial_offers;
 mod settings;
 mod themes;
 mod transactions;

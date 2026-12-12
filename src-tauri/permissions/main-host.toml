@@ -92,6 +92,7 @@ commands.allow = [
     "get_transactions",
     "validate_address",
     "make_offer",
+    "make_partial_offer",
     "take_offer",
     "combine_offers",
     "view_offer",

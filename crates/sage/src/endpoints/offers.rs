@@ -10,13 +10,14 @@ use sage_api::{
     GetNftMetadataUpdaterResponse, GetOffer, GetOfferResponse, GetOffers, GetOffersForAsset,
     GetOffersForAssetResponse, GetOffersResponse, ImportOffer, ImportOfferResponse, MakeOffer,
     MakeOfferResponse, NftRoyalty, OfferAmount, OfferAsset, OfferFindSide, OfferHandleStatus,
-    OfferRecord, OfferRecordStatus, OfferSortMode, OfferSummary, OptionAssets, TakeOffer,
+    OfferKind, OfferRecord, OfferSortMode, OfferSummary, OptionAssets, TakeOffer,
     TakeOfferResponse, ViewOffer, ViewOfferResponse,
 };
 use sage_assets::fetch_uris_with_hash;
 use sage_database::{
-    AssetKind, NftOfferInfo, NftUpdaterKind, NftUpdaterKindExt, OfferRow, OfferSearchSide,
-    OfferSortColumn, OfferStatus, OfferedAsset, OffersPageParams, ParsedNftMetadata,
+    AssetKind, NftOfferInfo, NftUpdaterKind, NftUpdaterKindExt, OfferListRow, OfferRow,
+    OfferSearchSide, OfferSortColumn, OfferStatus, OfferedAsset, OffersPageParams,
+    ParsedNftMetadata,
 };
 use sage_wallet::{
     Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
@@ -26,10 +27,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Error, ExtractedNftData, Result, Sage, build_with_fee,
-    encode_nft_updater_kind, extract_nft_data, json_bundle, offer_expiration, parse_amount,
-    parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id, parse_offer_id,
-    parse_option_id, selectable_coin_ids,
+    ConfirmationInfo, Error, ExtractedNftData, Result, Sage, build_with_fee, decode_offer_status,
+    encode_nft_updater_kind, encode_offer_status, extract_nft_data, is_partial_offer, json_bundle,
+    offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash,
+    parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -341,6 +342,19 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
 
+        if is_partial_offer(&req.offer) {
+            let taken = self.take_partial_offer(&wallet, &req, &spends).await?;
+            return self
+                .finish_take_offer(&wallet, taken, req.auto_submit, &spends)
+                .await;
+        }
+
+        if req.amount.is_some() {
+            return Err(Error::InvalidAmount(
+                "only a partial offer can be taken in part".to_string(),
+            ));
+        }
+
         let offer = decode_offer(&req.offer)?;
         let fee = parse_amount(req.fee)?;
 
@@ -368,7 +382,19 @@ impl Sage {
             .take_offer(offer.clone(), fee)
             .await?);
 
-        let master_sk = self.master_secret_key(&wallet)?;
+        self.finish_take_offer(&wallet, taken, req.auto_submit, &spends)
+            .await
+    }
+
+    /// Signs the wallet's side of a taken offer and combines it with the offer.
+    async fn finish_take_offer(
+        &self,
+        wallet: &Wallet,
+        taken: TakenOffer,
+        auto_submit: bool,
+        spends: &SpendGuard<'_>,
+    ) -> Result<TakeOfferResponse> {
+        let master_sk = self.master_secret_key(wallet)?;
 
         let TakenOffer {
             offer,
@@ -389,8 +415,8 @@ impl Sage {
             serde_json::to_string(&json_bundle(&spend_bundle)).expect("msg")
         );
 
-        if req.auto_submit {
-            self.submit_unchecked(spend_bundle.clone(), &spends).await?;
+        if auto_submit {
+            self.submit_unchecked(spend_bundle.clone(), spends).await?;
         }
 
         let json_bundle = json_bundle(&spend_bundle);
@@ -453,6 +479,10 @@ impl Sage {
     }
 
     pub async fn view_offer(&self, req: ViewOffer) -> Result<ViewOfferResponse> {
+        if is_partial_offer(&req.offer) {
+            return self.view_partial_offer(&req.offer).await;
+        }
+
         let spend_bundle = decode_offer(&req.offer)?;
         let handle_nfts = self.check_offer_handle_nfts(&spend_bundle).await?;
         let (offer, status) = self.summarize_offer(spend_bundle).await?;
@@ -460,17 +490,15 @@ impl Sage {
         Ok(ViewOfferResponse {
             offer,
             handle_nfts,
-            status: match status {
-                OfferStatus::Pending => OfferRecordStatus::Pending,
-                OfferStatus::Active => OfferRecordStatus::Active,
-                OfferStatus::Completed => OfferRecordStatus::Completed,
-                OfferStatus::Cancelled => OfferRecordStatus::Cancelled,
-                OfferStatus::Expired => OfferRecordStatus::Expired,
-            },
+            status: encode_offer_status(status),
         })
     }
 
     pub async fn import_offer(&self, req: ImportOffer) -> Result<ImportOfferResponse> {
+        if is_partial_offer(&req.offer) {
+            return self.import_partial_offer(&req.offer).await;
+        }
+
         let offer_id = sort_offer(decode_offer(&req.offer)?).name();
 
         // Saving the offer locks its coins, which mustn't happen to a coin that another
@@ -781,6 +809,14 @@ impl Sage {
     }
 
     pub fn combine_offers(&self, req: CombineOffers) -> Result<CombineOffersResponse> {
+        // A partial offer is filled by an amount, so it can't be part of an offer that's taken
+        // all at once.
+        if req.offers.iter().any(|offer| is_partial_offer(offer)) {
+            return Err(Error::Wallet(WalletError::InvalidPartialOffer(
+                "partial offers can't be combined",
+            )));
+        }
+
         let offers = req
             .offers
             .iter()
@@ -806,13 +842,11 @@ impl Sage {
         let (offers, total) = wallet
             .db
             .offers_page(OffersPageParams {
-                status: req.status.map(|status| match status {
-                    OfferRecordStatus::Pending => OfferStatus::Pending,
-                    OfferRecordStatus::Active => OfferStatus::Active,
-                    OfferRecordStatus::Completed => OfferStatus::Completed,
-                    OfferRecordStatus::Cancelled => OfferStatus::Cancelled,
-                    OfferRecordStatus::Expired => OfferStatus::Expired,
+                kind: req.kind.map(|kind| match kind {
+                    OfferKind::Normal => sage_database::OfferKind::Normal,
+                    OfferKind::Partial => sage_database::OfferKind::Partial,
                 }),
+                status: req.status.map(decode_offer_status),
                 find_text,
                 find_id,
                 side: match req.find_side.unwrap_or_default() {
@@ -833,7 +867,10 @@ impl Sage {
         let mut records = Vec::new();
 
         for offer in offers {
-            records.push(self.offer_record(&wallet, offer).await?);
+            records.push(match offer {
+                OfferListRow::Normal(offer) => self.offer_record(&wallet, offer).await?,
+                OfferListRow::Partial(offer) => self.partial_offer_record(&wallet, offer).await?,
+            });
         }
 
         Ok(GetOffersResponse {
@@ -866,6 +903,15 @@ impl Sage {
         for offer in offers {
             records.push(self.offer_record(&wallet, offer).await?);
         }
+
+        for offer in wallet
+            .db
+            .partial_offers_for_asset(asset_id, Some(OfferStatus::Active))
+            .await?
+        {
+            records.push(self.partial_offer_record(&wallet, offer).await?);
+        }
+
         Ok(GetOffersForAssetResponse { offers: records })
     }
 
@@ -873,22 +919,37 @@ impl Sage {
         let wallet = self.wallet()?;
 
         let offer_id = parse_offer_id(req.offer_id)?;
-        let offer = wallet
-            .db
-            .offer(offer_id)
-            .await?
-            .ok_or_else(|| Error::MissingOffer(offer_id))?;
 
-        let offer = self.offer_record(&wallet, offer).await?;
+        let offer = if let Some(offer) = wallet.db.offer(offer_id).await? {
+            self.offer_record(&wallet, offer).await?
+        } else if let Some(offer) = wallet.db.partial_offer(offer_id).await? {
+            self.partial_offer_record(&wallet, offer).await?
+        } else {
+            return Err(Error::MissingOffer(offer_id));
+        };
 
         Ok(GetOfferResponse { offer })
     }
 
     pub async fn delete_offer(&self, req: DeleteOffer) -> Result<DeleteOfferResponse> {
         let wallet = self.wallet()?;
-        let offer_id = hex::decode(&req.offer_id)?;
+        let offer_id: Bytes32 = hex::decode(&req.offer_id)?.try_into()?;
 
-        wallet.db.delete_offer(offer_id.try_into()?).await?;
+        if let Some(row) = wallet.db.partial_offer(offer_id).await? {
+            // The funds of a partial offer are locked in its coin, and the offer is how the
+            // wallet knows to claw them back, so it's kept for as long as it holds any.
+            if !matches!(row.status, OfferStatus::Completed | OfferStatus::Cancelled) {
+                return Err(Error::Wallet(WalletError::InvalidPartialOffer(
+                    "the offer still holds funds, so it has to be cancelled first",
+                )));
+            }
+
+            wallet.db.delete_partial_offer(offer_id).await?;
+
+            return Ok(DeleteOfferResponse {});
+        }
+
+        wallet.db.delete_offer(offer_id).await?;
 
         Ok(DeleteOfferResponse {})
     }
@@ -971,13 +1032,8 @@ impl Sage {
         Ok(OfferRecord {
             offer_id: hex::encode(offer.offer_id),
             offer: offer.encoded_offer,
-            status: match offer.status {
-                OfferStatus::Pending => OfferRecordStatus::Pending,
-                OfferStatus::Active => OfferRecordStatus::Active,
-                OfferStatus::Completed => OfferRecordStatus::Completed,
-                OfferStatus::Cancelled => OfferRecordStatus::Cancelled,
-                OfferStatus::Expired => OfferRecordStatus::Expired,
-            },
+            kind: OfferKind::Normal,
+            status: encode_offer_status(offer.status),
             creation_timestamp: offer.inserted_timestamp,
             summary: OfferSummary {
                 maker,
@@ -985,6 +1041,7 @@ impl Sage {
                 fee: Amount::u64(offer.fee),
                 expiration_height: offer.expiration_height,
                 expiration_timestamp: offer.expiration_timestamp,
+                partial: None,
             },
         })
     }
@@ -995,18 +1052,17 @@ impl Sage {
         let offer_id = parse_offer_id(req.offer_id)?;
         let fee = parse_amount(req.fee)?;
 
-        let Some(row) = wallet.db.offer(offer_id).await? else {
-            return Err(Error::MissingOffer(offer_id));
-        };
+        let (offers, partial_offer_coin_ids) =
+            self.offers_to_cancel(&wallet, vec![offer_id]).await?;
 
-        if row.status == OfferStatus::Pending {
-            return Err(Error::OfferPending(offer_id));
-        }
-
-        let offer = decode_offer(&row.encoded_offer)?;
         let fee_coin_ids = selectable_coin_ids(&wallet, req.coin_ids, None).await?;
         let coin_spends = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
-            .cancel_offers(vec![offer.clone()], fee, fee_coin_ids.clone())
+            .cancel_offers(
+                offers.clone(),
+                partial_offer_coin_ids.clone(),
+                fee,
+                fee_coin_ids.clone()
+            )
             .await?);
 
         self.transact(coin_spends, req.auto_submit, &spends).await
@@ -1023,33 +1079,54 @@ impl Sage {
             .map(|offer_id| parse_offer_id(offer_id.clone()))
             .collect::<Result<Vec<_>>>()?;
 
-        let mut offers = Vec::with_capacity(offer_ids.len());
-
-        for offer_id in offer_ids {
-            let Some(row) = wallet.db.offer(offer_id).await? else {
-                return Err(Error::MissingOffer(offer_id));
-            };
-
-            if row.status == OfferStatus::Pending {
-                return Err(Error::OfferPending(offer_id));
-            }
-
-            offers.push(decode_offer(&row.encoded_offer)?);
-        }
+        let offer_count = offer_ids.len();
+        let (offers, partial_offer_coin_ids) = self.offers_to_cancel(&wallet, offer_ids).await?;
 
         // The fee is per offer (the UI labels it "Network Fee (per offer)"), but the batch is
         // one spend, so its fee coins are selected once and can never be picked twice.
-        let total_fee = u64::try_from(offers.len())
+        let total_fee = u64::try_from(offer_count)
             .ok()
             .and_then(|count| fee.checked_mul(count))
             .ok_or_else(|| Error::InvalidAmount("fee times offer count overflows".to_string()))?;
 
         let fee_coin_ids = selectable_coin_ids(&wallet, req.coin_ids, None).await?;
         let coin_spends = build_with_fee!(self, total_fee, req.fee_per_cost, |fee| wallet
-            .cancel_offers(offers.clone(), fee, fee_coin_ids.clone())
+            .cancel_offers(
+                offers.clone(),
+                partial_offer_coin_ids.clone(),
+                fee,
+                fee_coin_ids.clone()
+            )
             .await?);
 
         self.transact(coin_spends, req.auto_submit, &spends).await
+    }
+
+    /// Looks up the offers to cancel: the spend bundles of the normal offers, and the coins to
+    /// claw back for the partial offers.
+    async fn offers_to_cancel(
+        &self,
+        wallet: &Wallet,
+        offer_ids: Vec<Bytes32>,
+    ) -> Result<(Vec<SpendBundle>, Vec<Bytes32>)> {
+        let mut offers = Vec::new();
+        let mut partial_offer_coin_ids = Vec::new();
+
+        for offer_id in offer_ids {
+            if let Some(row) = wallet.db.offer(offer_id).await? {
+                if row.status == OfferStatus::Pending {
+                    return Err(Error::OfferPending(offer_id));
+                }
+
+                offers.push(decode_offer(&row.encoded_offer)?);
+            } else if let Some(row) = wallet.db.partial_offer(offer_id).await? {
+                partial_offer_coin_ids.push(Self::partial_offer_cancel_coin(&row)?);
+            } else {
+                return Err(Error::MissingOffer(offer_id));
+            }
+        }
+
+        Ok((offers, partial_offer_coin_ids))
     }
 }
 
