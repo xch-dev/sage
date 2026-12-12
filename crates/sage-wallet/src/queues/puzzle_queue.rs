@@ -90,7 +90,9 @@ impl PuzzleQueue {
 
                 // The spend of a partial offer's coin is either a fill or a claw back.
                 let partial_offer = if row.is_children_unsynced {
-                    self.db.partial_offer_for_coin(row.coin_state.coin).await?
+                    self.db
+                        .partial_offer_for_coin(row.coin_state.coin.coin_id())
+                        .await?
                 } else {
                     None
                 };

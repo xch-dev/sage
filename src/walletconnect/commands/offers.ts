@@ -1,4 +1,5 @@
 import { commands } from '@/bindings';
+import { canDeleteOffer } from '@/lib/partialOffers';
 import { Params } from '../commands';
 import { HandlerContext } from '../handler';
 
@@ -102,11 +103,7 @@ export async function handleCancelOffer(
     const { offer } = await commands.getOffer({ offer_id: params.id });
 
     // A partial offer's funds are on chain, so deleting it would hide them.
-    if (
-      offer.kind === 'partial' &&
-      offer.status !== 'completed' &&
-      offer.status !== 'cancelled'
-    ) {
+    if (!canDeleteOffer(offer)) {
       throw new Error(
         'A partial offer holds its funds on chain, so it can only be cancelled on chain',
       );

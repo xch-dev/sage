@@ -670,6 +670,8 @@ mod tests {
     use chia_wallet_sdk::driver::PartialOfferAsset;
     use sqlx::sqlite::SqlitePoolOptions;
 
+    use crate::PartialOfferFillRow;
+
     const SPACE: Bytes32 = Bytes32::new([0xa1; 32]);
     const MARMOT: Bytes32 = Bytes32::new([0xb2; 32]);
     const PURE: Bytes32 = Bytes32::new([0xc3; 32]);
@@ -870,6 +872,55 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ids(&db, by_id).await, (vec![6], 1));
+    }
+
+    /// Whoever fills an offer chooses where the payment goes and what its memos say, so a coin
+    /// isn't part of an offer just because one of the offer's fills created it.
+    #[tokio::test]
+    async fn finds_a_partial_offer_by_its_own_coins_only() {
+        let db = setup().await;
+        let id = |byte| Bytes32::new([byte; 32]);
+
+        insert_test_partial_offer(&db, 5, OfferStatus::Active, 250, SPACE, PURE).await;
+
+        let mut tx = db.tx().await.unwrap();
+        tx.insert_partial_offer_fill(
+            id(5),
+            PartialOfferFillRow {
+                coin_id: id(5),
+                requested_amount: 10,
+                offered_amount: 20,
+                height: 1,
+                timestamp: None,
+            },
+        )
+        .await
+        .unwrap();
+        tx.insert_partial_offer_fill(
+            id(5),
+            PartialOfferFillRow {
+                coin_id: id(7),
+                requested_amount: 10,
+                offered_amount: 20,
+                height: 2,
+                timestamp: None,
+            },
+        )
+        .await
+        .unwrap();
+        tx.set_partial_offer_coin(id(5), Some(id(8)), None, OfferStatus::Active)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        // The first coin, a coin that a fill spent, and the current coin.
+        for coin_id in [id(5), id(7), id(8)] {
+            let row = db.partial_offer_for_coin(coin_id).await.unwrap();
+            assert_eq!(row.map(|row| row.offer_id), Some(id(5)));
+        }
+
+        // Any other coin, such as the payment of a fill.
+        assert!(db.partial_offer_for_coin(id(9)).await.unwrap().is_none());
     }
 
     #[tokio::test]

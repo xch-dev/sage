@@ -937,8 +937,12 @@ impl Sage {
 
         if let Some(row) = wallet.db.partial_offer(offer_id).await? {
             // The funds of a partial offer are locked in its coin, and the offer is how the
-            // wallet knows to claw them back, so it's kept for as long as it holds any.
-            if !matches!(row.status, OfferStatus::Completed | OfferStatus::Cancelled) {
+            // wallet knows to claw them back, so it's kept for as long as it holds any. One
+            // whose terms aren't known can't be clawed back anyway, and anyone can make the
+            // wallet list those, so they can always be removed. A resync finds them again.
+            if row.info.is_some()
+                && !matches!(row.status, OfferStatus::Completed | OfferStatus::Cancelled)
+            {
                 return Err(Error::Wallet(WalletError::InvalidPartialOffer(
                     "the offer still holds funds, so it has to be cancelled first",
                 )));

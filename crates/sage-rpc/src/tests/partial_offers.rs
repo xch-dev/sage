@@ -7,7 +7,7 @@ use anyhow::Result;
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteOffer, GetCats, GetOffer, GetOffers, GetToken,
     ImportOffer, IssueCat, Login, MakePartialOffer, OfferAmount, OfferKind, OfferRecord,
-    OfferRecordStatus, Resync, TakeOffer, ViewOffer,
+    OfferRecordStatus, Resync, TakeOffer, ViewOffer, ViewOfferResponse,
 };
 
 use super::TestApp;
@@ -51,6 +51,42 @@ async fn wait_for_offer(
 
 fn is_active(record: &OfferRecord) -> bool {
     matches!(record.status, OfferRecordStatus::Active)
+}
+
+fn take(offer: &str, amount: Option<u64>, auto_submit: bool) -> TakeOffer {
+    TakeOffer {
+        offer: offer.to_string(),
+        amount: amount.map(Amount::u64),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit,
+    }
+}
+
+/// Waits for the offer string to be seen a certain way, as a wallet that didn't make it sees it.
+async fn wait_for_view(
+    app: &TestApp,
+    offer: &str,
+    matches: impl Fn(&ViewOfferResponse) -> bool,
+) -> Result<ViewOfferResponse> {
+    let view = || {
+        app.view_offer(ViewOffer {
+            offer: offer.to_string(),
+        })
+    };
+
+    let mut response = view().await?;
+
+    for _ in 0..100 {
+        if matches(&response) {
+            return Ok(response);
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        response = view().await?;
+    }
+
+    panic!("the offer was never seen that way: {response:?}");
 }
 
 async fn partial_offer_count(app: &TestApp, kind: Option<OfferKind>) -> Result<usize> {
@@ -234,16 +270,6 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
 
     assert_eq!(remaining, Amount::u64(400));
 
-    // Without an amount, the rest of the offer is taken, which is checked but not submitted.
-    app.take_offer(TakeOffer {
-        offer: encoded.clone(),
-        amount: None,
-        fee: Amount::u64(0),
-        fee_per_cost: None,
-        auto_submit: false,
-    })
-    .await?;
-
     // The maker sees the fill, and gets a new string for what's left.
     app.login(Login { fingerprint: alice }).await?;
 
@@ -298,6 +324,86 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
     })
     .await?;
     assert!(offer(&app, &offer_id).await.is_err());
+
+    // The taker sees that the offer was cancelled, and can't take what was clawed back.
+    app.login(Login { fingerprint: bob }).await?;
+
+    let view = wait_for_view(&app, &encoded, |view| {
+        matches!(view.status, OfferRecordStatus::Cancelled)
+    })
+    .await?;
+    let partial = view.offer.partial.expect("partial offer details");
+    assert_eq!(partial.coin_id, None);
+    assert_eq!(partial.remaining_offered_amount, Amount::u64(0));
+
+    let error = app
+        .take_offer(take(&encoded, None, false))
+        .await
+        .expect_err("a cancelled offer can't be taken");
+    assert!(error.to_string().contains("cancelled"), "{error}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_taken_whole() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (encoded, offer_id) = make(&mut app, &cat_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    // Someone else's partial offer can be viewed and taken, but not saved.
+    let error = app
+        .import_offer(ImportOffer {
+            offer: encoded.clone(),
+        })
+        .await
+        .expect_err("only the maker can import a partial offer");
+    assert!(error.to_string().contains("this wallet"), "{error}");
+    assert_eq!(partial_offer_count(&app, None).await?, 0);
+
+    // Without an amount, everything that's left is taken.
+    app.take_offer(take(&encoded, None, true)).await?;
+    app.wait_for_coins().await;
+
+    let view = wait_for_view(&app, &encoded, |view| {
+        matches!(view.status, OfferRecordStatus::Completed)
+    })
+    .await?;
+    let partial = view.offer.partial.expect("partial offer details");
+    assert_eq!(partial.coin_id, None);
+    assert_eq!(partial.remaining_offered_amount, Amount::u64(0));
+
+    let error = app
+        .take_offer(take(&encoded, None, false))
+        .await
+        .expect_err("a used up offer can't be taken");
+    assert!(error.to_string().contains("already been filled"), "{error}");
+
+    assert_eq!(cat_balance(&app, &cat_id).await?, Amount::u64(700));
+
+    // The maker was paid all that the offer requested.
+    app.login(Login { fingerprint: alice }).await?;
+
+    let record = wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Completed)
+    })
+    .await?;
+
+    let partial = record.summary.partial.expect("partial offer details");
+    assert_eq!(partial.remaining_offered_amount, Amount::u64(0));
+    assert_eq!(partial.filled_offered_amount, Amount::u64(600));
+    assert_eq!(partial.filled_requested_amount, Amount::u64(300));
+    assert_eq!(partial.fills.len(), 1);
+    assert_eq!(partial.fills[0].requested_amount, Amount::u64(300));
+    assert_eq!(partial.fills[0].offered_amount, Amount::u64(600));
 
     Ok(())
 }
@@ -357,6 +463,14 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     assert!(app.cancel_offer(cancel.clone()).await.is_err());
 
     // Importing the offer string fills them in.
+    let imported = app
+        .import_offer(ImportOffer {
+            offer: encoded.clone(),
+        })
+        .await?;
+    assert_eq!(imported.offer_id, offer_id);
+
+    // Importing it again changes nothing.
     let imported = app
         .import_offer(ImportOffer {
             offer: encoded.clone(),

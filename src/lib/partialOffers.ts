@@ -25,10 +25,12 @@ export function canCancelOffer(record: OfferRecord): boolean {
 
 /**
  * Whether the offer can be removed from the wallet. A partial offer is how the
- * wallet gets its funds back, so it stays for as long as it holds any.
+ * wallet gets its funds back, so it stays for as long as it holds any. One
+ * whose terms aren't known can't be cancelled anyway, so it can be removed.
  */
 export function canDeleteOffer(record: OfferRecord): boolean {
   if (!isPartialOffer(record)) return true;
+  if (record.summary.partial?.is_verified === false) return true;
 
   return record.status === 'completed' || record.status === 'cancelled';
 }
@@ -43,6 +45,11 @@ export function partialFillFraction(partial: PartialOfferSummary): number {
     1,
     BigNumber(partial.filled_offered_amount).dividedBy(total).toNumber(),
   );
+}
+
+/** How much of a partial offer has been taken, as a whole percentage. */
+export function partialFillPercent(partial: PartialOfferSummary): number {
+  return Math.floor(partialFillFraction(partial) * 100);
 }
 
 /**

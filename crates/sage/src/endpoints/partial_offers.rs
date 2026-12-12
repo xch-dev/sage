@@ -133,9 +133,18 @@ impl Sage {
         let spend_bundle = self.sign(made.coin_spends, false).await?;
         let transaction_id = spend_bundle.name();
 
-        self.submit_unchecked(spend_bundle, &spends).await?;
-
+        // The terms are saved first, since they exist nowhere else: an offer coin on chain whose
+        // terms were lost could never be clawed back.
         let encoded_offer = wallet.save_partial_offer(partial_offer).await?;
+
+        if let Err(error) = self.submit_unchecked(spend_bundle, &spends).await {
+            wallet
+                .db
+                .delete_partial_offer(partial_offer.coin.coin_id())
+                .await?;
+
+            return Err(error);
+        }
 
         Ok(MakePartialOfferResponse {
             offer: encoded_offer,
@@ -215,7 +224,10 @@ impl Sage {
         let info = partial_offer.info;
 
         // The wallet's own offers are tracked in more detail than a peer can give.
-        if let Some(row) = wallet.db.partial_offer_for_coin(partial_offer.coin).await?
+        if let Some(row) = wallet
+            .db
+            .partial_offer_for_coin(partial_offer.coin.coin_id())
+            .await?
             && row.info.is_none_or(|known| known == info)
             && row.maker_puzzle_hash == info.maker_puzzle_hash
         {
@@ -316,7 +328,11 @@ impl Sage {
             return Err(Error::Wallet(WalletError::CannotImportOffer));
         }
 
-        let Some(row) = wallet.db.partial_offer_for_coin(partial_offer.coin).await? else {
+        let Some(row) = wallet
+            .db
+            .partial_offer_for_coin(partial_offer.coin.coin_id())
+            .await?
+        else {
             return Err(invalid(
                 "the offer's coin hasn't been found on chain by this wallet yet",
             ));
