@@ -127,6 +127,83 @@ const pendingTransfer = z.object({
   updateSlotCoinId: z.string().nullable(),
 });
 
+// An asset on one side of an offer. XCH has a null assetId, a CAT its asset id
+// in hex, and an NFT, DID or option its bech32m id (nft1..., did:chia:1...,
+// option1...).
+const offerAssetRecord = z.object({
+  assetId: z.string().nullable(),
+  kind: z.enum(['token', 'nft', 'did', 'option']),
+  name: z.string().nullable(),
+  ticker: z.string().nullable(),
+  precision: z.number(),
+  amount: z.string(),
+  // The royalty the taker pays on top of the amount, for NFT trades.
+  royalty: z.string(),
+  // Set for a CAT with a revocation layer.
+  revocationAddress: z.string().nullable(),
+});
+
+const offerStatus = z.enum([
+  'pending',
+  'active',
+  'completed',
+  'cancelled',
+  'expired',
+]);
+
+const offerKind = z.enum(['normal', 'partial']);
+
+// The terms and progress of a CHIP-0052 partial offer. Amounts are in mojos.
+// An offer found on chain is unverified until it's imported or first filled,
+// and the amounts that depend on its terms are null until then.
+const partialOfferRecord = z.object({
+  // The coin that holds what's left, unless it was used up or clawed back.
+  coinId: z.string().nullable(),
+  isVerified: z.boolean(),
+  totalOfferedAmount: z.string(),
+  remainingOfferedAmount: z.string(),
+  filledOfferedAmount: z.string(),
+  filledRequestedAmount: z.string(),
+  remainingRequestedAmount: z.string().nullable(),
+  minRequestedAmount: z.string().nullable(),
+  requiredFee: z.string().nullable(),
+  // A fill that pays r of the requested asset takes
+  // floor(r * priceNumerator / priceDenominator) of the offered asset.
+  priceNumerator: z.string().nullable(),
+  priceDenominator: z.string().nullable(),
+  // Oldest first. Only tracked for the wallet's own offers.
+  fills: z.array(
+    z.object({
+      coinId: z.string(),
+      requestedAmount: z.string(),
+      offeredAmount: z.string(),
+      height: z.number(),
+      timestamp: z.number().nullable(),
+    }),
+  ),
+});
+
+// An offer in the wallet: one it made, or one the user imported. `offered` is
+// what the maker gives and `requested` what the maker receives; for a partial
+// offer, that's the whole offer as it was made.
+const offerRecord = z.object({
+  id: z.string(),
+  kind: offerKind,
+  status: offerStatus,
+  creationTimestamp: z.number(),
+  expirationHeight: z.number().nullable(),
+  expirationTimestamp: z.number().nullable(),
+  fee: z.string(),
+  offered: z.array(offerAssetRecord),
+  requested: z.array(offerAssetRecord),
+  // Set for a partial offer.
+  partial: partialOfferRecord.nullable(),
+  // The offer1... string, unless the site asked to leave it out. A partial
+  // offer's describes the coin that holds what's left, so it changes with
+  // every fill, and it's left out while the offer's terms aren't known.
+  offer: z.string().optional(),
+});
+
 enum MempoolInclusionStatus {
   SUCCESS = 1, // Transaction added to mempool
   PENDING = 2, // Transaction not yet added to mempool
@@ -233,6 +310,44 @@ export const walletConnectCommands = {
     paramsType: z.object({
       offer: z.string(),
       fee: safeAmount.optional(),
+      // How much of a partial offer's requested asset to pay, in mojos.
+      // Leave it out to take everything that's left. A normal offer is
+      // always taken whole, so this is an error for one.
+      amount: safeAmount.optional(),
+    }),
+    returnType: z.object({
+      id: z.string(),
+    }),
+    confirm: true,
+  },
+  // Makes a CHIP-0052 partial offer, which trades one fungible asset for
+  // another and can be taken a part at a time. Unlike `chia_createOffer`, this
+  // submits a transaction that locks the offered amount on chain, and `fee`
+  // pays for that transaction.
+  chia_createPartialOffer: {
+    paramsType: z.object({
+      offerAsset: assetAmount,
+      requestAsset: assetAmount,
+      // The least of the requested asset that each fill must pay, in mojos.
+      minRequestAmount: safeAmount.optional(),
+      // The network fee that each fill must pay, in mojos.
+      requiredFee: safeAmount.optional(),
+      // When the offer stops being fillable, in seconds since the Unix epoch.
+      expiresAt: z.number().int().positive().optional(),
+      fee: safeAmount.optional(),
+    }),
+    returnType: z.object({
+      id: z.string(),
+      offer: z.string(),
+      transactionId: z.string(),
+    }),
+    confirm: true,
+  },
+  // Saves an offer in the wallet. For a partial offer the wallet made, which
+  // it found on chain without its terms, this is what makes the terms known.
+  chia_importOffer: {
+    paramsType: z.object({
+      offer: z.string(),
     }),
     returnType: z.object({
       id: z.string(),
@@ -256,11 +371,46 @@ export const walletConnectCommands = {
       id: z.string(),
       fee: safeAmount.optional(),
       // Only removes the offer from the wallet, without spending its coins.
-      // Anyone who already has the offer file can still take it.
+      // Anyone who already has the offer file can still take it. A partial
+      // offer holds its funds on chain, so this is an error for one that's
+      // still open.
       offChain: z.boolean().optional(),
     }),
     returnType: z.object({}),
     confirm: true,
+  },
+  // The wallet's offers, newest first unless sorted otherwise. Read-only, so it
+  // doesn't ask the user, like the reference wallet's method of the same name.
+  chia_getAllOffers: {
+    paramsType: z
+      .object({
+        offset: z.number().int().min(0).optional(),
+        // Each record is read with its assets, so a call returns at most a page.
+        limit: z.number().int().min(1).max(100).optional(),
+        status: offerStatus.optional(),
+        kind: offerKind.optional(),
+        sortMode: z.enum(['created', 'expiration']).optional(),
+        ascending: z.boolean().optional(),
+        // Leave out the offer1... strings, which can be large.
+        includeOfferData: z.boolean().optional(),
+      })
+      .optional(),
+    returnType: z.object({
+      offers: z.array(offerRecord),
+      // How many offers match the status and kind filters, before paging.
+      total: z.number(),
+    }),
+    confirm: false,
+  },
+  chia_getOfferRecord: {
+    paramsType: z.object({
+      id: z
+        .string()
+        .regex(/^[0-9a-fA-F]{64}$/, 'id must be a 32-byte hex offer id'),
+      includeOfferData: z.boolean().optional(),
+    }),
+    returnType: offerRecord,
+    confirm: false,
   },
   chia_getNfts: {
     paramsType: z.object({

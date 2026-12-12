@@ -6,6 +6,10 @@ import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 import { AssetIcon } from './AssetIcon';
 import { MutableNftBadge } from './MutableNftBadge';
+import {
+  PartialOfferBadge,
+  PartialOfferProgress,
+} from './PartialOfferProgress';
 import { SelectionState } from './SelectableCard';
 import { Checkbox } from './ui/checkbox';
 
@@ -33,7 +37,12 @@ export function OfferSummaryCard({
       <div className='flex justify-between flex-1 min-w-0'>
         <div className='grid grid-cols-1 md:grid-cols-3 gap-4'>
           <div className='flex flex-col gap-1'>
-            <div>{offerStatusLabel(record.status)}</div>
+            <div className='flex flex-wrap items-center gap-2'>
+              {offerStatusLabel(record.status)}
+              {record.summary.partial && (
+                <PartialOfferBadge partial={record.summary.partial} />
+              )}
+            </div>
             <div className='text-muted-foreground text-sm'>
               {new Date(record.creation_timestamp * 1000).toLocaleString()}
             </div>
@@ -53,6 +62,13 @@ export function OfferSummaryCard({
               <div className='text-muted-foreground text-sm'>
                 <span>Block: {record.summary.expiration_height}</span>
               </div>
+            )}
+            {record.summary.partial && (
+              <PartialOfferProgress
+                partial={record.summary.partial}
+                asset={record.summary.maker[0]?.asset}
+                className='mt-1 max-w-[200px]'
+              />
             )}
           </div>
 

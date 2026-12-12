@@ -54,7 +54,12 @@ export function Offers() {
     selectionStateFor,
     selectAll,
     clear,
-  } = useMultiSelect([params.query, params.status, params.findSide]);
+  } = useMultiSelect([
+    params.query,
+    params.status,
+    params.kind,
+    params.findSide,
+  ]);
 
   const optionsRef = useRef<HTMLDivElement>(null);
   const [isOptionsVisible, setIsOptionsVisible] = useState(true);
@@ -73,7 +78,8 @@ export function Offers() {
     }
   }, [isPastEnd, setParams]);
 
-  const hasFilters = params.query !== null || params.status !== 'all';
+  const hasFilters =
+    params.query !== null || params.status !== 'all' || params.kind !== 'all';
   // Gated on `isCurrent` so these don't flash stale states: e.g. clicking
   // "Clear filters" on a no-match result shouldn't show "No offers yet"
   // using the previous (filtered, empty) response while the unfiltered one
@@ -321,6 +327,7 @@ export function Offers() {
                     setParams({
                       query: null,
                       status: 'all',
+                      kind: 'all',
                       findSide: 'any',
                       page: 1,
                     })

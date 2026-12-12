@@ -1,11 +1,16 @@
 import { Asset, OfferAsset, OfferRecord } from '@/bindings';
 import { formatCompactNumber, formatNumber, formatRelativeTime } from '@/i18n';
+import { partialFillFraction } from '@/lib/partialOffers';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 import { Blocks, Clock3, Hourglass } from 'lucide-react';
 import { AssetIcon } from './AssetIcon';
 import { OfferStatusBadge, offerStatusLabel } from './OfferStatusBadge';
+import {
+  PartialOfferBadge,
+  PartialOfferProgress,
+} from './PartialOfferProgress';
 import { SelectionState } from './SelectableCard';
 import { Checkbox } from './ui/checkbox';
 
@@ -42,11 +47,19 @@ export function OfferTileCard({
         <div className='ml-auto'>{content}</div>
       </div>
 
+      {record.summary.partial && (
+        <PartialOfferBadge partial={record.summary.partial} />
+      )}
+
       <div className='flex flex-1 flex-col justify-center gap-2'>
         <TileSide assets={maker} label={t`Offered`} />
         <div className='border-t border-border' aria-hidden='true' />
         <TileSide assets={taker} label={t`Requested`} />
       </div>
+
+      {record.summary.partial && (
+        <PartialOfferProgress partial={record.summary.partial} />
+      )}
 
       <div className='text-xs text-muted-foreground'>
         <TileTime record={record} now={now} />
@@ -206,7 +219,11 @@ export function offerSummaryLabel(record: OfferRecord, now?: number): string {
   const status = offerStatusLabel(record.status);
   const offeredAssets = describeAssets(record.summary.maker);
   const requestedAssets = describeAssets(record.summary.taker);
-  const summary = t`${status} offer: ${offeredAssets} for ${requestedAssets}`;
+  const partial = record.summary.partial;
+  const percent = partial ? Math.floor(partialFillFraction(partial) * 100) : 0;
+  const summary = partial
+    ? t`${status} partial offer, ${percent}% filled: ${offeredAssets} for ${requestedAssets}`
+    : t`${status} offer: ${offeredAssets} for ${requestedAssets}`;
 
   const expiration = record.summary.expiration_timestamp;
   if (!expiration || !isLive(record)) return summary;

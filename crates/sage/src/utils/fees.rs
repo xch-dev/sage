@@ -10,7 +10,7 @@ use chia_wallet_sdk::{
 };
 use sage_api::{FeeTier, FeeTierName};
 use sage_config::InheritedNetwork;
-use sage_wallet::{PreSplitOffer, TakenOffer, coinset_client};
+use sage_wallet::{MadePartialOffer, PreSplitOffer, TakenOffer, coinset_client};
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -82,6 +82,12 @@ impl PricedTransaction for TakenOffer {
             ]
             .concat(),
         )
+    }
+}
+
+impl PricedTransaction for MadePartialOffer {
+    fn priced_coin_spends(&self) -> Cow<'_, [CoinSpend]> {
+        Cow::Borrowed(&self.coin_spends)
     }
 }
 

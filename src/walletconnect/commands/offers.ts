@@ -1,5 +1,11 @@
-import { commands } from '@/bindings';
-import { Params } from '../commands';
+import {
+  commands,
+  OfferAsset,
+  OfferRecord,
+  PartialOfferSummary,
+} from '@/bindings';
+import { Params, Return } from '../commands';
+import { WalletConnectError } from '../errors';
 import { HandlerContext } from '../handler';
 
 export async function handleCreateOffer(
@@ -31,6 +37,46 @@ export async function handleCreateOffer(
   };
 }
 
+export async function handleCreatePartialOffer(
+  params: Params<'chia_createPartialOffer'>,
+  context: HandlerContext,
+) {
+  if (!(await context.promptIfEnabled())) {
+    throw new Error('Authentication failed');
+  }
+
+  const data = await commands.makePartialOffer({
+    offered_asset: {
+      asset_id:
+        params.offerAsset.assetId === '' ? null : params.offerAsset.assetId,
+      hidden_puzzle_hash: params.offerAsset.hiddenPuzzleHash,
+      amount: params.offerAsset.amount,
+    },
+    requested_asset: {
+      asset_id:
+        params.requestAsset.assetId === '' ? null : params.requestAsset.assetId,
+      hidden_puzzle_hash: params.requestAsset.hiddenPuzzleHash,
+      amount: params.requestAsset.amount,
+    },
+    min_requested_amount: params.minRequestAmount ?? null,
+    required_fee: params.requiredFee ?? null,
+    expires_at_second: params.expiresAt ?? null,
+    fee: params.fee ?? 0,
+  });
+
+  return {
+    offer: data.offer,
+    id: data.offer_id,
+    transactionId: data.transaction_id,
+  };
+}
+
+export async function handleImportOffer(params: Params<'chia_importOffer'>) {
+  const data = await commands.importOffer({ offer: params.offer });
+
+  return { id: data.offer_id };
+}
+
 export async function handleTakeOffer(
   params: Params<'chia_takeOffer'>,
   context: HandlerContext,
@@ -42,6 +88,7 @@ export async function handleTakeOffer(
   const data = await commands.takeOffer({
     offer: params.offer,
     fee: params.fee ?? 0,
+    amount: params.amount ?? null,
     auto_submit: true,
   });
 
@@ -58,7 +105,19 @@ export async function handleCancelOffer(
 
   if (params.offChain) {
     // Deleting a missing offer succeeds silently, so check that it exists first.
-    await commands.getOffer({ offer_id: params.id });
+    const { offer } = await commands.getOffer({ offer_id: params.id });
+
+    // A partial offer's funds are on chain, so deleting it would hide them.
+    if (
+      offer.kind === 'partial' &&
+      offer.status !== 'completed' &&
+      offer.status !== 'cancelled'
+    ) {
+      throw new Error(
+        'A partial offer holds its funds on chain, so it can only be cancelled on chain',
+      );
+    }
+
     await commands.deleteOffer({ offer_id: params.id });
     return {};
   }
@@ -70,4 +129,114 @@ export async function handleCancelOffer(
   });
 
   return {};
+}
+
+const OFFERS_PAGE_SIZE = 50;
+
+function toOfferAsset({ asset, amount, royalty }: OfferAsset) {
+  return {
+    assetId: asset.asset_id,
+    kind: asset.kind,
+    name: asset.name,
+    ticker: asset.ticker,
+    precision: asset.precision,
+    amount: amount.toString(),
+    royalty: royalty.toString(),
+    revocationAddress: asset.revocation_address,
+  };
+}
+
+function toPartialOffer(partial: PartialOfferSummary) {
+  const amount = (value: string | number | null) =>
+    value === null ? null : value.toString();
+
+  return {
+    coinId: partial.coin_id,
+    isVerified: partial.is_verified,
+    totalOfferedAmount: partial.total_offered_amount.toString(),
+    remainingOfferedAmount: partial.remaining_offered_amount.toString(),
+    filledOfferedAmount: partial.filled_offered_amount.toString(),
+    filledRequestedAmount: partial.filled_requested_amount.toString(),
+    remainingRequestedAmount: amount(partial.remaining_requested_amount),
+    minRequestedAmount: amount(partial.min_requested_amount),
+    requiredFee: amount(partial.required_fee),
+    priceNumerator: amount(partial.price_numerator),
+    priceDenominator: amount(partial.price_denominator),
+    fills: partial.fills.map((fill) => ({
+      coinId: fill.coin_id,
+      requestedAmount: fill.requested_amount.toString(),
+      offeredAmount: fill.offered_amount.toString(),
+      height: fill.height,
+      timestamp: fill.timestamp,
+    })),
+  };
+}
+
+function toOfferRecord(
+  record: OfferRecord,
+  includeOfferData: boolean,
+): Return<'chia_getOfferRecord'> {
+  return {
+    id: record.offer_id,
+    kind: record.kind ?? 'normal',
+    status: record.status,
+    creationTimestamp: record.creation_timestamp,
+    expirationHeight: record.summary.expiration_height,
+    expirationTimestamp: record.summary.expiration_timestamp,
+    fee: record.summary.fee.toString(),
+    offered: record.summary.maker.map(toOfferAsset),
+    requested: record.summary.taker.map(toOfferAsset),
+    partial: record.summary.partial
+      ? toPartialOffer(record.summary.partial)
+      : null,
+    ...(includeOfferData && record.offer ? { offer: record.offer } : {}),
+  };
+}
+
+export async function handleGetAllOffers(
+  params: Params<'chia_getAllOffers'>,
+): Promise<Return<'chia_getAllOffers'>> {
+  const data = await commands.getOffers({
+    offset: params?.offset ?? 0,
+    limit: params?.limit ?? OFFERS_PAGE_SIZE,
+    status: params?.status ?? null,
+    kind: params?.kind ?? null,
+    sort_mode: params?.sortMode ?? null,
+    ascending: params?.ascending ?? false,
+  });
+
+  const includeOfferData = params?.includeOfferData ?? true;
+
+  return {
+    offers: data.offers.map((record) =>
+      toOfferRecord(record, includeOfferData),
+    ),
+    total: data.total,
+  };
+}
+
+export async function handleGetOfferRecord(
+  params: Params<'chia_getOfferRecord'>,
+): Promise<Return<'chia_getOfferRecord'>> {
+  try {
+    const { offer } = await commands.getOffer({ offer_id: params.id });
+    return toOfferRecord(offer, params.includeOfferData ?? true);
+  } catch (error) {
+    // The site may be checking offers it made earlier, so it gets a code it
+    // can rely on when the wallet no longer has one.
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'kind' in error &&
+      error.kind === 'not_found'
+    ) {
+      throw new WalletConnectError(
+        'reason' in error && typeof error.reason === 'string'
+          ? error.reason
+          : 'Offer not found',
+        'not_found',
+      );
+    }
+    throw error;
+  }
 }

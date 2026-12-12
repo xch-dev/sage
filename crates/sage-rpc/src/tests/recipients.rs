@@ -476,6 +476,7 @@ async fn test_offer_with_pending_handle_transfer() -> Result<()> {
     };
 
     let take = || TakeOffer {
+        amount: None,
         offer: offer.clone(),
         fee: Amount::u64(0),
         auto_submit: false,
@@ -567,6 +568,7 @@ async fn test_offer_nft_named_like_a_handle_is_not_a_claim() -> Result<()> {
     assert!(handle_nfts.is_empty());
 
     app.take_offer(TakeOffer {
+        amount: None,
         offer,
         fee: Amount::u64(0),
         auto_submit: false,

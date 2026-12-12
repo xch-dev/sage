@@ -28,8 +28,13 @@ import {
 import {
   handleCancelOffer,
   handleCreateOffer,
+  handleCreatePartialOffer,
+  handleGetAllOffers,
+  handleGetOfferRecord,
+  handleImportOffer,
   handleTakeOffer,
 } from './commands/offers';
+import { WalletConnectError } from './errors';
 import { t } from '@lingui/core/macro';
 
 export interface HandlerContext {
@@ -42,12 +47,42 @@ const SIGNING_COMMANDS = new Set<WalletConnectCommand>([
   'chip0002_signCoinSpends',
   'chip0002_signMessage',
   'chia_createOffer',
+  'chia_createPartialOffer',
   'chia_takeOffer',
   'chia_cancelOffer',
   'chia_send',
   'chia_signMessageByAddress',
   'chia_bulkMintNfts',
 ]);
+
+// Lookups for which "not found" is an expected answer for the site, not a
+// failure worth interrupting the user over. The site still gets the error.
+const LOOKUP_COMMANDS = new Set<WalletConnectCommand>(['chia_getOfferRecord']);
+
+/**
+ * Whether a failed request should be shown to the user in Sage. A request the
+ * user declined has already been dealt with, and a lookup that found nothing
+ * was never seen by the user, so neither is shown.
+ */
+export function shouldShowRequestError(
+  command: WalletConnectCommand,
+  error: unknown,
+): boolean {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    error.kind === 'cancelled'
+  ) {
+    return false;
+  }
+
+  return !(
+    LOOKUP_COMMANDS.has(command) &&
+    error instanceof WalletConnectError &&
+    error.code === 'not_found'
+  );
+}
 
 export const handleCommand = async (
   command: WalletConnectCommand,
@@ -90,10 +125,21 @@ export const handleCommand = async (
       return await handleSendTransaction(parseCommand(command, params));
     case 'chia_createOffer':
       return await handleCreateOffer(parseCommand(command, params), context);
+    case 'chia_createPartialOffer':
+      return await handleCreatePartialOffer(
+        parseCommand(command, params),
+        context,
+      );
+    case 'chia_importOffer':
+      return await handleImportOffer(parseCommand(command, params));
     case 'chia_takeOffer':
       return await handleTakeOffer(parseCommand(command, params), context);
     case 'chia_cancelOffer':
       return await handleCancelOffer(parseCommand(command, params), context);
+    case 'chia_getAllOffers':
+      return await handleGetAllOffers(parseCommand(command, params));
+    case 'chia_getOfferRecord':
+      return await handleGetOfferRecord(parseCommand(command, params));
     case 'chia_getNfts':
       return await handleGetNfts(parseCommand(command, params));
     case 'chia_getWalletBalances':
