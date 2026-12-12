@@ -34,6 +34,7 @@ import {
   handleImportOffer,
   handleTakeOffer,
 } from './commands/offers';
+import { WalletConnectError } from './errors';
 import { t } from '@lingui/core/macro';
 
 export interface HandlerContext {
@@ -67,14 +68,20 @@ export function shouldShowRequestError(
   command: WalletConnectCommand,
   error: unknown,
 ): boolean {
-  const kind =
-    typeof error === 'object' && error !== null && 'kind' in error
-      ? error.kind
-      : undefined;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    error.kind === 'cancelled'
+  ) {
+    return false;
+  }
 
-  if (kind === 'cancelled') return false;
-  if (kind === 'not_found' && LOOKUP_COMMANDS.has(command)) return false;
-  return true;
+  return !(
+    LOOKUP_COMMANDS.has(command) &&
+    error instanceof WalletConnectError &&
+    error.code === 'not_found'
+  );
 }
 
 export const handleCommand = async (

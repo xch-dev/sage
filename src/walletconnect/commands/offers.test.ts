@@ -28,6 +28,7 @@ const {
 } = await import('./offers');
 const { parseCommand, walletConnectCommands } = await import('../commands');
 const { handleCommand, shouldShowRequestError } = await import('../handler');
+const { WalletConnectError } = await import('../errors');
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
@@ -456,14 +457,31 @@ describe('chia_getOfferRecord', () => {
     expect(result).not.toHaveProperty('offer');
   });
 
-  it('fails for an offer the wallet does not have', async () => {
-    mocks.commands.getOffer.mockRejectedValue({ kind: 'not_found' });
+  it('fails with a not_found code for an offer the wallet does not have', async () => {
+    mocks.commands.getOffer.mockRejectedValue({
+      kind: 'not_found',
+      reason: 'Missing offer',
+    });
+
+    const error = await handleGetOfferRecord(
+      parseCommand('chia_getOfferRecord', { id: 'bb'.repeat(32) }),
+    ).catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(WalletConnectError);
+    expect(error).toMatchObject({
+      code: 'not_found',
+      message: 'Missing offer',
+    });
+  });
+
+  it('passes other failures through', async () => {
+    mocks.commands.getOffer.mockRejectedValue({ kind: 'database' });
 
     await expect(
       handleGetOfferRecord(
         parseCommand('chia_getOfferRecord', { id: 'bb'.repeat(32) }),
       ),
-    ).rejects.toEqual({ kind: 'not_found' });
+    ).rejects.toEqual({ kind: 'database' });
   });
 
   it.each(['', 'bb', 'zz'.repeat(32), `0x${'aa'.repeat(32)}`])(
@@ -493,7 +511,10 @@ describe('chia_getOfferRecord', () => {
 describe('shouldShowRequestError', () => {
   it('does not show a lookup that found no offer', () => {
     expect(
-      shouldShowRequestError('chia_getOfferRecord', { kind: 'not_found' }),
+      shouldShowRequestError(
+        'chia_getOfferRecord',
+        new WalletConnectError('Missing offer', 'not_found'),
+      ),
     ).toBe(false);
   });
 
@@ -509,6 +530,12 @@ describe('shouldShowRequestError', () => {
   it('shows a missing offer when the user asked to cancel it', () => {
     expect(
       shouldShowRequestError('chia_cancelOffer', { kind: 'not_found' }),
+    ).toBe(true);
+    expect(
+      shouldShowRequestError(
+        'chia_cancelOffer',
+        new WalletConnectError('Missing offer', 'not_found'),
+      ),
     ).toBe(true);
   });
 
