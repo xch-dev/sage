@@ -84,6 +84,35 @@ describe('createBridgeRuntimeCore', () => {
     expect(host.invoke.mock.calls[1][0]).toBe('apps_invoke_bridge');
   });
 
+  it('does not send a request after it times out waiting for subscription', async () => {
+    let finishSubscribing: (value: null) => void = () => {};
+    host.invoke.mockImplementation(async (command: string) => {
+      if (command === 'apps_subscribe_bridge') {
+        return await new Promise<null>((resolve) => {
+          finishSubscribing = resolve;
+        });
+      }
+      return { kind: 'pending' };
+    });
+
+    const core = createBridgeRuntimeCore({
+      version: 'v1',
+      invokeCommand: 'apps_invoke_bridge',
+      subscribeCommand: 'apps_subscribe_bridge',
+      requestIdPrefix: 'sage',
+      timeoutMs: 1,
+      onEvent: vi.fn(),
+    });
+    if (!core) throw new Error('core was not created');
+
+    await expect(core.callHost('wallet.sendXch')).rejects.toThrow(
+      'timeout for wallet.sendXch',
+    );
+    finishSubscribing(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(host.invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('still sends requests if subscribing fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     host.invoke.mockImplementation(async (command: string) => {
