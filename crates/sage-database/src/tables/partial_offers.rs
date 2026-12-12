@@ -164,6 +164,13 @@ impl DatabaseTx<'_> {
         partial_offer(&mut *self.tx, offer_id).await
     }
 
+    pub async fn partial_offers(
+        &mut self,
+        status: Option<OfferStatus>,
+    ) -> Result<Vec<PartialOfferRow>> {
+        partial_offers(&mut *self.tx, status).await
+    }
+
     /// The partial offer that a coin belongs to, which is the one that the coin is the first or
     /// the current coin of, or one of whose fills spent the coin.
     ///

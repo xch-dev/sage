@@ -224,24 +224,18 @@ impl OfferQueue {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut new_statuses = Vec::new();
 
-        let pending = self.db.partial_offers(Some(OfferStatus::Pending)).await?;
-        let active = self.db.partial_offers(Some(OfferStatus::Active)).await?;
+        // The offers are read inside the transaction, so that a spend of an offer's coin can't
+        // be recorded in between and then overwritten.
+        let mut tx = self.db.tx().await?;
+
+        let pending = tx.partial_offers(Some(OfferStatus::Pending)).await?;
+        let active = tx.partial_offers(Some(OfferStatus::Active)).await?;
 
         if pending.is_empty() && active.is_empty() {
             return Ok(());
         }
 
-        let mut tx = self.db.tx().await?;
-
-        // The offers are read again inside the transaction, since a spend of an offer's coin may
-        // have been recorded in the meantime.
         for row in pending {
-            if tx.partial_offer(row.offer_id).await?.map(|row| row.status)
-                != Some(OfferStatus::Pending)
-            {
-                continue;
-            }
-
             // The offer is made by a transaction that creates its coin. The wallet forgets the
             // coin if the transaction fails, and syncs it again if it's confirmed after all.
             let Some(heights) = tx.coin_heights(row.offer_id).await? else {
@@ -266,12 +260,6 @@ impl OfferQueue {
         // An expired offer can no longer be filled, but its funds stay in its coin until the
         // maker claws them back.
         for row in active {
-            if tx.partial_offer(row.offer_id).await?.map(|row| row.status)
-                != Some(OfferStatus::Active)
-            {
-                continue;
-            }
-
             if row
                 .info
                 .and_then(|info| info.expiration)

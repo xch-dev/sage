@@ -444,8 +444,8 @@ async fn insert_partial_offer_coin(
 
     tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
 
-    // The first coin of an offer the wallet already has turns up again after a resync, or when
-    // the transaction which creates it is seen after it was thought to have failed.
+    // The first coin of an offer the wallet saved is seen for the first time, or after the
+    // transaction which creates it was thought to have failed.
     if row.offer_id == coin_id
         && coin_state.spent_height.is_none()
         && matches!(row.status, OfferStatus::Pending | OfferStatus::Cancelled)

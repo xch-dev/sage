@@ -481,44 +481,22 @@ async fn test_partial_offer_with_funds_survives_deleting_offers() -> Result<()> 
     // The terms of a partial offer aren't on chain, and without them its funds are stuck.
     app.resync(resync(alice, false, true)).await?;
 
-    // Its coin is forgotten along with the other offers, and synced again.
-    let record = wait_for_offer(&app, &offer_id, |record| {
-        is_active(record)
-            && record
-                .summary
-                .partial
-                .as_ref()
-                .is_some_and(|partial| partial.coin_id.is_some())
-    })
-    .await?;
+    let record = wait_for_offer(&app, &offer_id, is_active).await?;
     assert_eq!(record.offer, encoded);
 
     let partial = record.summary.partial.expect("partial offer details");
     assert!(partial.is_verified);
     assert_eq!(partial.coin_id.as_deref(), Some(offer_id.as_str()));
 
-    // It can still be cancelled once its coin is synced again, after which there's nothing
-    // left to keep.
-    let cancel = CancelOffer {
+    // It can still be cancelled, after which there's nothing left to keep.
+    app.cancel_offer(CancelOffer {
         offer_id: offer_id.clone(),
         fee: Amount::u64(0),
         fee_per_cost: None,
         auto_submit: true,
         coin_ids: None,
-    };
-
-    let mut cancelled = app.cancel_offer(cancel.clone()).await;
-
-    for _ in 0..100 {
-        if cancelled.is_ok() {
-            break;
-        }
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        cancelled = app.cancel_offer(cancel.clone()).await;
-    }
-
-    cancelled?;
+    })
+    .await?;
     app.wait_for_coins().await;
 
     wait_for_offer(&app, &offer_id, |record| {
@@ -527,7 +505,12 @@ async fn test_partial_offer_with_funds_survives_deleting_offers() -> Result<()> 
     .await?;
 
     app.resync(resync(alice, false, true)).await?;
-    assert!(offer(&app, &offer_id).await.is_err());
+
+    // It's forgotten, and isn't found again as the wallet syncs.
+    for _ in 0..10 {
+        assert!(offer(&app, &offer_id).await.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     Ok(())
 }
