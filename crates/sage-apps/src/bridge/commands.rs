@@ -52,11 +52,15 @@ pub async fn apps_invoke_system_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RustBridgeSuccessResponse;
 
     #[test]
     fn bridge_replies_use_direct_webview_callbacks() {
         let large_result = serde_json::json!({ "offer": "x".repeat(16_384) });
-        let result = RustBridgeInvokeResult::success("request", &large_result);
+        let result = RustBridgeInvokeResult::Success(RustBridgeSuccessResponse::new(
+            "request",
+            &large_result,
+        ));
         let InvokeResponseBody::Json(json) = BridgeInvokeReply(result).body().unwrap() else {
             panic!("expected a JSON response");
         };
@@ -67,7 +71,7 @@ mod tests {
         assert_eq!(decoded["kind"], "success");
         assert_eq!(decoded["resultJson"], large_result.to_string());
 
-        let small_result = RustBridgeInvokeResult::Pending {};
+        let small_result = RustBridgeInvokeResult::Pending;
         let InvokeResponseBody::Json(json) = BridgeInvokeReply(small_result).body().unwrap() else {
             panic!("expected a JSON response");
         };

@@ -144,9 +144,12 @@ function validateSourceManifest(manifest) {
     fail('Source manifest version must be a non-empty string');
   }
 
-  const minimum = manifest.sageVersion?.min?.match(
-    /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/,
-  );
+  const minVersion = manifest.sageVersion?.min;
+  const minimum =
+    typeof minVersion === 'string' &&
+    minVersion.match(
+      /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/,
+    );
   if (!minimum) {
     fail('Source manifest sageVersion.min must be a semantic version');
   }
