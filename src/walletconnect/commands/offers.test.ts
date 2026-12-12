@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     cancelOffer: vi.fn(),
     deleteOffer: vi.fn(),
     getOffer: vi.fn(),
+    getOffers: vi.fn(),
     importOffer: vi.fn(),
     makePartialOffer: vi.fn(),
     takeOffer: vi.fn(),
@@ -20,6 +21,8 @@ vi.mock('@/bindings', () => ({
 const {
   handleCancelOffer,
   handleCreatePartialOffer,
+  handleGetAllOffers,
+  handleGetOfferRecord,
   handleImportOffer,
   handleTakeOffer,
 } = await import('./offers');
@@ -264,5 +267,190 @@ describe('partial offers', () => {
     expect(mocks.commands.importOffer).toHaveBeenCalledWith({
       offer: 'partial1abc',
     });
+  });
+});
+
+const xch = {
+  asset_id: null,
+  name: 'Chia',
+  ticker: 'XCH',
+  precision: 12,
+  icon_url: null,
+  description: null,
+  is_sensitive_content: false,
+  is_visible: true,
+  revocation_address: null,
+  kind: 'token',
+};
+
+const nft = {
+  ...xch,
+  asset_id: 'nft1abc',
+  name: 'Some NFT',
+  ticker: null,
+  precision: 0,
+  kind: 'nft',
+};
+
+const record = {
+  offer_id: 'aa'.repeat(32),
+  offer: 'offer1xyz',
+  status: 'active',
+  creation_timestamp: 1700000000,
+  summary: {
+    fee: 1000,
+    maker: [
+      {
+        asset: nft,
+        amount: 1,
+        royalty: 0,
+        nft_royalty: null,
+        option_assets: null,
+        nft_metadata_updater_kind: 'default',
+      },
+    ],
+    taker: [
+      {
+        asset: xch,
+        amount: '5000000000000',
+        royalty: 150000000000,
+        nft_royalty: null,
+        option_assets: null,
+        nft_metadata_updater_kind: null,
+      },
+    ],
+    expiration_height: null,
+    expiration_timestamp: 1800000000,
+  },
+};
+
+const expected = {
+  id: 'aa'.repeat(32),
+  status: 'active',
+  creationTimestamp: 1700000000,
+  expirationHeight: null,
+  expirationTimestamp: 1800000000,
+  fee: '1000',
+  offered: [
+    {
+      assetId: 'nft1abc',
+      kind: 'nft',
+      name: 'Some NFT',
+      ticker: null,
+      precision: 0,
+      amount: '1',
+      royalty: '0',
+      revocationAddress: null,
+    },
+  ],
+  requested: [
+    {
+      assetId: null,
+      kind: 'token',
+      name: 'Chia',
+      ticker: 'XCH',
+      precision: 12,
+      amount: '5000000000000',
+      royalty: '150000000000',
+      revocationAddress: null,
+    },
+  ],
+  offer: 'offer1xyz',
+};
+
+describe('chia_getAllOffers', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.commands.getOffers.mockResolvedValue({ offers: [record], total: 7 });
+  });
+
+  it('lists a page of offers with their assets', async () => {
+    const result = await handleGetAllOffers(
+      parseCommand('chia_getAllOffers', undefined),
+    );
+
+    expect(mocks.commands.getOffers).toHaveBeenCalledWith({
+      offset: 0,
+      limit: 50,
+      status: null,
+      sort_mode: null,
+      ascending: false,
+    });
+    expect(result).toEqual({ offers: [expected], total: 7 });
+  });
+
+  it('passes paging, status and sorting through', async () => {
+    await handleGetAllOffers(
+      parseCommand('chia_getAllOffers', {
+        offset: 10,
+        limit: 20,
+        status: 'completed',
+        sortMode: 'expiration',
+        ascending: true,
+      }),
+    );
+
+    expect(mocks.commands.getOffers).toHaveBeenCalledWith({
+      offset: 10,
+      limit: 20,
+      status: 'completed',
+      sort_mode: 'expiration',
+      ascending: true,
+    });
+  });
+
+  it('leaves out the offer strings when asked', async () => {
+    const result = await handleGetAllOffers(
+      parseCommand('chia_getAllOffers', { includeOfferData: false }),
+    );
+
+    expect(result.offers[0]).not.toHaveProperty('offer');
+  });
+
+  it.each([{ limit: 0 }, { limit: 101 }, { offset: -1 }, { status: 'open' }])(
+    'rejects %j',
+    (params) => {
+      expect(() => parseCommand('chia_getAllOffers', params)).toThrow();
+    },
+  );
+
+  it('works without asking, from a read-only wallet', async () => {
+    const promptIfEnabled = vi.fn();
+
+    await expect(
+      handleCommand(
+        'chia_getAllOffers',
+        {},
+        { promptIfEnabled, isReadOnly: true },
+      ),
+    ).resolves.toEqual({ offers: [expected], total: 7 });
+    expect(promptIfEnabled).not.toHaveBeenCalled();
+  });
+});
+
+describe('chia_getOfferRecord', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('returns one offer by id', async () => {
+    mocks.commands.getOffer.mockResolvedValue({ offer: record });
+
+    await expect(
+      handleGetOfferRecord(
+        parseCommand('chia_getOfferRecord', { id: 'aa'.repeat(32) }),
+      ),
+    ).resolves.toEqual(expected);
+    expect(mocks.commands.getOffer).toHaveBeenCalledWith({
+      offer_id: 'aa'.repeat(32),
+    });
+  });
+
+  it('fails for an offer the wallet does not have', async () => {
+    mocks.commands.getOffer.mockRejectedValue({ kind: 'not_found' });
+
+    await expect(
+      handleGetOfferRecord(parseCommand('chia_getOfferRecord', { id: 'bb' })),
+    ).rejects.toEqual({ kind: 'not_found' });
   });
 });
