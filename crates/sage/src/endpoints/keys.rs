@@ -101,7 +101,8 @@ impl Sage {
             // spend, and the chain doesn't have those. So only the offers that are over are
             // forgotten (2 and 3 are completed and cancelled). One that still holds funds is
             // kept, even if its terms aren't known yet, since importing its offer string needs
-            // it. Their coins stay, so that they aren't found on chain again as new offers.
+            // it. The coins of the forgotten ones stay, so that they aren't found on chain again
+            // as new offers.
             query("DELETE FROM partial_offers WHERE status IN (2, 3)")
                 .execute(&pool)
                 .await?;

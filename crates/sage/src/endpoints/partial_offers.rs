@@ -365,9 +365,14 @@ impl Sage {
 
         // The string may describe an earlier coin of the offer than the one that holds its
         // funds now, which is the one that the terms have to produce.
-        let encoded_offer = if let Some(coin_id) = row.coin_id
-            && let Some((coin, lineage_proof)) = wallet.db.partial_offer_coin(coin_id).await?
-        {
+        let encoded_offer = if let Some(coin_id) = row.coin_id {
+            // The coin may still be on its way after a resync, and the string is written from it.
+            let Some((coin, lineage_proof)) = wallet.db.partial_offer_coin(coin_id).await? else {
+                return Err(invalid(
+                    "the offer's coin hasn't been found on chain by this wallet yet",
+                ));
+            };
+
             if coin.puzzle_hash != info.puzzle_hash() {
                 return Err(invalid("the offer doesn't match the one on chain"));
             }

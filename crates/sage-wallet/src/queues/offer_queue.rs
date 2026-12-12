@@ -5,7 +5,7 @@ use std::{
 };
 
 use chia_wallet_sdk::{driver::decode_offer, prelude::*};
-use sage_database::{Database, OfferStatus};
+use sage_database::{Database, OfferStatus, PartialOfferRow};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -224,16 +224,35 @@ impl OfferQueue {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut new_statuses = Vec::new();
 
-        // The offers are read inside the transaction, so that a spend of an offer's coin can't
-        // be recorded in between and then overwritten.
+        // Most of the time there's nothing to do, which is found out without taking the lock
+        // that a transaction holds on the database.
+        let is_expired = |row: &PartialOfferRow| {
+            row.info
+                .and_then(|info| info.expiration)
+                .is_some_and(|expiration| expiration <= timestamp)
+        };
+
+        if self
+            .db
+            .partial_offers(Some(OfferStatus::Pending))
+            .await?
+            .is_empty()
+            && !self
+                .db
+                .partial_offers(Some(OfferStatus::Active))
+                .await?
+                .iter()
+                .any(is_expired)
+        {
+            return Ok(());
+        }
+
+        // The offers are read again inside the transaction, so that a spend of an offer's coin
+        // can't be recorded in between and then overwritten.
         let mut tx = self.db.tx().await?;
 
         let pending = tx.partial_offers(Some(OfferStatus::Pending)).await?;
         let active = tx.partial_offers(Some(OfferStatus::Active)).await?;
-
-        if pending.is_empty() && active.is_empty() {
-            return Ok(());
-        }
 
         for row in pending {
             // The offer is made by a transaction that creates its coin. The wallet forgets the
@@ -260,11 +279,7 @@ impl OfferQueue {
         // An expired offer can no longer be filled, but its funds stay in its coin until the
         // maker claws them back.
         for row in active {
-            if row
-                .info
-                .and_then(|info| info.expiration)
-                .is_some_and(|expiration| expiration <= timestamp)
-            {
+            if is_expired(&row) {
                 tx.update_partial_offer_status(row.offer_id, OfferStatus::Expired)
                     .await?;
                 new_statuses.push((row.offer_id, OfferStatus::Expired));
