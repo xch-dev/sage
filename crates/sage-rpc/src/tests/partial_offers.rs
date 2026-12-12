@@ -274,15 +274,15 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
     app.login(Login { fingerprint: alice }).await?;
 
     let record = wait_for_offer(&app, &offer_id, |record| {
-        record
-            .summary
-            .partial
-            .as_ref()
-            .is_some_and(|partial| partial.fills.len() == 1)
+        record.offer != encoded
+            && record
+                .summary
+                .partial
+                .as_ref()
+                .is_some_and(|partial| partial.fills.len() == 1)
     })
     .await?;
     assert!(is_active(&record));
-    assert_ne!(record.offer, encoded);
 
     let partial = record.summary.partial.expect("partial offer details");
     assert_eq!(partial.remaining_offered_amount, Amount::u64(400));
@@ -478,25 +478,48 @@ async fn test_partial_offer_with_funds_survives_deleting_offers() -> Result<()> 
     let (encoded, offer_id) = make(&mut app, &cat_id).await?;
     wait_for_offer(&app, &offer_id, is_active).await?;
 
-    // The terms of a partial offer aren't on chain, and without them its funds are stuck.
-    app.resync(resync(alice, false, true)).await?;
+    // The terms of a partial offer aren't on chain, and without them its funds are stuck. So
+    // the offer is kept, even when the wallet's coins are forgotten along with its offers.
+    app.resync(resync(alice, true, true)).await?;
 
-    let record = wait_for_offer(&app, &offer_id, is_active).await?;
+    // The offer has no coin until it's found on chain again.
+    let record = wait_for_offer(&app, &offer_id, |record| {
+        is_active(record)
+            && record
+                .summary
+                .partial
+                .as_ref()
+                .is_some_and(|partial| partial.coin_id.is_some())
+    })
+    .await?;
     assert_eq!(record.offer, encoded);
 
     let partial = record.summary.partial.expect("partial offer details");
     assert!(partial.is_verified);
     assert_eq!(partial.coin_id.as_deref(), Some(offer_id.as_str()));
 
-    // It can still be cancelled, after which there's nothing left to keep.
-    app.cancel_offer(CancelOffer {
+    // Once its coin is synced again, it can still be cancelled, after which there's nothing
+    // left to keep.
+    let cancel = CancelOffer {
         offer_id: offer_id.clone(),
         fee: Amount::u64(0),
         fee_per_cost: None,
         auto_submit: true,
         coin_ids: None,
-    })
-    .await?;
+    };
+
+    let mut cancelled = app.cancel_offer(cancel.clone()).await;
+
+    for _ in 0..100 {
+        if cancelled.is_ok() {
+            break;
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancelled = app.cancel_offer(cancel.clone()).await;
+    }
+
+    cancelled?;
     app.wait_for_coins().await;
 
     wait_for_offer(&app, &offer_id, |record| {
@@ -534,6 +557,10 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     assert!(!partial.is_verified);
     assert_eq!(partial.total_offered_amount, Amount::u64(600));
     assert_eq!(partial.remaining_requested_amount, None);
+
+    // It holds funds, so it's kept when the wallet's offers are deleted.
+    app.resync(resync(alice, false, true)).await?;
+    assert_eq!(offer(&app, &offer_id).await?.kind, OfferKind::Partial);
 
     // Its funds can't be reclaimed until the terms are known.
     let cancel = CancelOffer {

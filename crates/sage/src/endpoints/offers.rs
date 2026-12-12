@@ -939,7 +939,7 @@ impl Sage {
             // The funds of a partial offer are locked in its coin, and the offer is how the
             // wallet knows to claw them back, so it's kept for as long as it holds any. One
             // whose terms aren't known can't be clawed back anyway, and anyone can make the
-            // wallet list those, so they can always be removed. A resync finds them again.
+            // wallet list those, so they can always be removed.
             if row.info.is_some()
                 && !matches!(row.status, OfferStatus::Completed | OfferStatus::Cancelled)
             {
