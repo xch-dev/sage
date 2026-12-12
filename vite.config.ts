@@ -66,7 +66,9 @@ function sandboxCsp(): string {
 export default defineConfig({
   plugins: [
     react({
-      plugins: [['@lingui/swc-plugin', {}]],
+      // Keep each message's source text in production too, so that a message the catalogs
+      // don't have yet falls back to English rather than its hashed id. See `src/i18n.ts`.
+      plugins: [['@lingui/swc-plugin', { descriptorFields: 'message' }]],
     }),
     lingui(),
     ...(sandboxBridge ? [sandboxPlugin()] : []),
