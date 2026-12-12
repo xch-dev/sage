@@ -329,14 +329,12 @@ impl Wallet {
             requested_asset: info.requested_asset,
             maker_puzzle_hash: info.maker_puzzle_hash,
             initial_amount: partial_offer.coin.amount,
-            info: None,
+            info: Some(info),
             status: OfferStatus::Pending,
-            encoded_offer: None,
+            encoded_offer: Some(encoded_offer.clone()),
             inserted_timestamp: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
         })
         .await?;
-        tx.set_partial_offer_info(offer_id, &info, Some(encoded_offer.clone()))
-            .await?;
         tx.insert_partial_offer_p2_puzzle(&info).await?;
 
         tx.commit().await?;
@@ -938,6 +936,109 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_own_cat_with_partial_offer_memos_stays_spendable() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+
+        let PartialOfferAsset::Cat { asset_id, .. } = issue(&mut bob, TestAsset::Cat).await? else {
+            unreachable!("a CAT was issued");
+        };
+
+        let info = PartialOfferInfo::from_amounts(
+            PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash: None,
+            },
+            PartialOfferAsset::Xch,
+            alice.hardened_puzzle_hash,
+            NonZeroU64::new(600).expect("nonzero"),
+            NonZeroU64::new(300).expect("nonzero"),
+        );
+
+        // A CAT sent to one of the wallet's addresses, with the memos of a partial offer made
+        // from another, is still just a CAT that the wallet can spend.
+        let mut ctx = SpendContext::new();
+        let memos = info.creation_memos(&mut ctx)?;
+        bob.wallet
+            .spend(
+                &mut ctx,
+                Vec::new(),
+                &[Action::send(
+                    Id::Existing(asset_id),
+                    alice.puzzle_hash,
+                    600,
+                    memos,
+                )],
+            )
+            .await?;
+        bob.transact(ctx.take()).await?;
+        bob.wait_for_coins().await;
+
+        alice.wait_for_puzzles().await;
+
+        assert!(alice.wallet.db.partial_offers(None).await?.is_empty());
+        assert_eq!(balance(&alice, info.offered_asset).await?, 600);
+        assert_eq!(selectable(&alice, info.offered_asset).await?, 600);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_partial_offer_whose_transaction_never_lands() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let made = alice
+            .wallet
+            .make_partial_offer(request(
+                PartialOfferAsset::Xch,
+                600,
+                PartialOfferAsset::Cat {
+                    asset_id: Bytes32::new([3; 32]),
+                    hidden_puzzle_hash: None,
+                },
+                300,
+            ))
+            .await?;
+        let partial_offer = made.partial_offer;
+        let offer_id = partial_offer.coin.coin_id();
+
+        // The offer was saved long ago, and the transaction that creates its coin isn't known.
+        let mut tx = alice.wallet.db.tx().await?;
+        tx.insert_partial_offer(&PartialOfferRow {
+            offer_id,
+            coin_id: Some(offer_id),
+            offered_asset: partial_offer.info.offered_asset,
+            requested_asset: partial_offer.info.requested_asset,
+            maker_puzzle_hash: partial_offer.info.maker_puzzle_hash,
+            initial_amount: partial_offer.coin.amount,
+            info: Some(partial_offer.info),
+            status: OfferStatus::Pending,
+            encoded_offer: None,
+            inserted_timestamp: 0,
+        })
+        .await?;
+        tx.insert_partial_offer_p2_puzzle(&partial_offer.info)
+            .await?;
+        tx.commit().await?;
+
+        assert_eq!(
+            next_status(&mut alice, offer_id).await,
+            OfferStatus::Cancelled
+        );
+        assert_eq!(row(&alice, offer_id).await?.coin_id, None);
+
+        // If the coin is created after all, the offer holds funds again.
+        alice.transact(made.coin_spends).await?;
+
+        assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
+        assert_eq!(row(&alice, offer_id).await?.coin_id, Some(offer_id));
+        assert_eq!(balance(&alice, PartialOfferAsset::Xch).await?, 1000);
+        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 400);
 
         Ok(())
     }

@@ -408,6 +408,130 @@ async fn test_partial_offer_taken_whole() -> Result<()> {
     Ok(())
 }
 
+fn resync(fingerprint: u32, delete_coins: bool, delete_offers: bool) -> Resync {
+    Resync {
+        fingerprint,
+        delete_coins,
+        delete_assets: false,
+        delete_files: false,
+        delete_offers,
+        delete_addresses: false,
+        delete_blocks: false,
+    }
+}
+
+/// Forgets the partial offer, as a wallet restored from its keys would have, which leaves it to
+/// be found on chain, where its terms aren't written.
+async fn forget_and_find(app: &TestApp, fingerprint: u32, offer_id: &str) -> Result<OfferRecord> {
+    let wallet = app.sage.read().await.wallet()?;
+    wallet
+        .db
+        .delete_partial_offer(hex::decode(offer_id)?.try_into()?)
+        .await?;
+
+    app.resync(resync(fingerprint, true, false)).await?;
+
+    for _ in 0..100 {
+        if let Ok(found) = offer(app, offer_id).await {
+            return Ok(found);
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    panic!("the offer should be found again");
+}
+
+#[tokio::test]
+async fn test_partial_offer_with_unknown_terms_can_be_deleted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (_encoded, offer_id) = make(&mut app, &cat_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    let record = forget_and_find(&app, alice, &offer_id).await?;
+    let partial = record.summary.partial.expect("partial offer details");
+    assert!(!partial.is_verified);
+
+    // The wallet can't claw the offer back without its terms, so nothing is lost by removing it.
+    app.delete_offer(DeleteOffer {
+        offer_id: offer_id.clone(),
+    })
+    .await?;
+    assert!(offer(&app, &offer_id).await.is_err());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_with_funds_survives_deleting_offers() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (encoded, offer_id) = make(&mut app, &cat_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    // The terms of a partial offer aren't on chain, and without them its funds are stuck.
+    app.resync(resync(alice, false, true)).await?;
+
+    // Its coin is forgotten along with the other offers, and synced again.
+    let record = wait_for_offer(&app, &offer_id, |record| {
+        is_active(record)
+            && record
+                .summary
+                .partial
+                .as_ref()
+                .is_some_and(|partial| partial.coin_id.is_some())
+    })
+    .await?;
+    assert_eq!(record.offer, encoded);
+
+    let partial = record.summary.partial.expect("partial offer details");
+    assert!(partial.is_verified);
+    assert_eq!(partial.coin_id.as_deref(), Some(offer_id.as_str()));
+
+    // It can still be cancelled once its coin is synced again, after which there's nothing
+    // left to keep.
+    let cancel = CancelOffer {
+        offer_id: offer_id.clone(),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+        coin_ids: None,
+    };
+
+    let mut cancelled = app.cancel_offer(cancel.clone()).await;
+
+    for _ in 0..100 {
+        if cancelled.is_ok() {
+            break;
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancelled = app.cancel_offer(cancel.clone()).await;
+    }
+
+    cancelled?;
+    app.wait_for_coins().await;
+
+    wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Cancelled)
+    })
+    .await?;
+
+    app.resync(resync(alice, false, true)).await?;
+    assert!(offer(&app, &offer_id).await.is_err());
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     let mut app = TestApp::new().await?;
@@ -419,31 +543,7 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     let (encoded, offer_id) = make(&mut app, &cat_id).await?;
     wait_for_offer(&app, &offer_id, is_active).await?;
 
-    // Forgetting the wallet's offers leaves the offer to be found on chain, where its terms
-    // aren't written.
-    app.resync(Resync {
-        fingerprint: alice,
-        delete_coins: false,
-        delete_assets: false,
-        delete_files: false,
-        delete_offers: true,
-        delete_addresses: false,
-        delete_blocks: false,
-    })
-    .await?;
-
-    let mut record = None;
-
-    for _ in 0..100 {
-        if let Ok(found) = offer(&app, &offer_id).await {
-            record = Some(found);
-            break;
-        }
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
-    let record = record.expect("the offer should be found again");
+    let record = forget_and_find(&app, alice, &offer_id).await?;
     assert_eq!(record.kind, OfferKind::Partial);
     assert_eq!(record.offer, "");
 
