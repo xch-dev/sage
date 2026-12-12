@@ -1,4 +1,9 @@
-import { commands, OfferAsset, OfferRecord } from '@/bindings';
+import {
+  commands,
+  OfferAsset,
+  OfferRecord,
+  PartialOfferSummary,
+} from '@/bindings';
 import { Params, Return } from '../commands';
 import { WalletConnectError } from '../errors';
 import { HandlerContext } from '../handler';
@@ -141,12 +146,39 @@ function toOfferAsset({ asset, amount, royalty }: OfferAsset) {
   };
 }
 
+function toPartialOffer(partial: PartialOfferSummary) {
+  const amount = (value: string | number | null) =>
+    value === null ? null : value.toString();
+
+  return {
+    coinId: partial.coin_id,
+    isVerified: partial.is_verified,
+    totalOfferedAmount: partial.total_offered_amount.toString(),
+    remainingOfferedAmount: partial.remaining_offered_amount.toString(),
+    filledOfferedAmount: partial.filled_offered_amount.toString(),
+    filledRequestedAmount: partial.filled_requested_amount.toString(),
+    remainingRequestedAmount: amount(partial.remaining_requested_amount),
+    minRequestedAmount: amount(partial.min_requested_amount),
+    requiredFee: amount(partial.required_fee),
+    priceNumerator: amount(partial.price_numerator),
+    priceDenominator: amount(partial.price_denominator),
+    fills: partial.fills.map((fill) => ({
+      coinId: fill.coin_id,
+      requestedAmount: fill.requested_amount.toString(),
+      offeredAmount: fill.offered_amount.toString(),
+      height: fill.height,
+      timestamp: fill.timestamp,
+    })),
+  };
+}
+
 function toOfferRecord(
   record: OfferRecord,
   includeOfferData: boolean,
 ): Return<'chia_getOfferRecord'> {
   return {
     id: record.offer_id,
+    kind: record.kind ?? 'normal',
     status: record.status,
     creationTimestamp: record.creation_timestamp,
     expirationHeight: record.summary.expiration_height,
@@ -154,7 +186,10 @@ function toOfferRecord(
     fee: record.summary.fee.toString(),
     offered: record.summary.maker.map(toOfferAsset),
     requested: record.summary.taker.map(toOfferAsset),
-    ...(includeOfferData ? { offer: record.offer } : {}),
+    partial: record.summary.partial
+      ? toPartialOffer(record.summary.partial)
+      : null,
+    ...(includeOfferData && record.offer ? { offer: record.offer } : {}),
   };
 }
 
@@ -165,6 +200,7 @@ export async function handleGetAllOffers(
     offset: params?.offset ?? 0,
     limit: params?.limit ?? OFFERS_PAGE_SIZE,
     status: params?.status ?? null,
+    kind: params?.kind ?? null,
     sort_mode: params?.sortMode ?? null,
     ascending: params?.ascending ?? false,
   });

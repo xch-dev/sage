@@ -296,6 +296,7 @@ const nft = {
 const record = {
   offer_id: 'aa'.repeat(32),
   offer: 'offer1xyz',
+  kind: 'normal',
   status: 'active',
   creation_timestamp: 1700000000,
   summary: {
@@ -327,6 +328,7 @@ const record = {
 
 const expected = {
   id: 'aa'.repeat(32),
+  kind: 'normal',
   status: 'active',
   creationTimestamp: 1700000000,
   expirationHeight: null,
@@ -356,7 +358,55 @@ const expected = {
       revocationAddress: null,
     },
   ],
+  partial: null,
   offer: 'offer1xyz',
+};
+
+const cat = {
+  ...xch,
+  asset_id: 'cc'.repeat(32),
+  name: 'Token',
+  ticker: 'TKN',
+  precision: 3,
+};
+
+const partialRecord = {
+  offer_id: 'dd'.repeat(32),
+  offer: 'offer1partial',
+  kind: 'partial',
+  status: 'active',
+  creation_timestamp: 1700000000,
+  summary: {
+    fee: 0,
+    maker: [
+      { ...record.summary.taker[0], asset: cat, amount: 1000, royalty: 0 },
+    ],
+    taker: [{ ...record.summary.taker[0], amount: 2000, royalty: 0 }],
+    expiration_height: null,
+    expiration_timestamp: null,
+    partial: {
+      coin_id: 'ee'.repeat(32),
+      is_verified: true,
+      total_offered_amount: 1000,
+      remaining_offered_amount: 600,
+      filled_offered_amount: 400,
+      filled_requested_amount: '800',
+      remaining_requested_amount: 1200,
+      min_requested_amount: 100,
+      required_fee: null,
+      price_numerator: 1,
+      price_denominator: 2,
+      fills: [
+        {
+          coin_id: 'ff'.repeat(32),
+          requested_amount: 800,
+          offered_amount: 400,
+          height: 123,
+          timestamp: 1700000100,
+        },
+      ],
+    },
+  },
 };
 
 describe('chia_getAllOffers', () => {
@@ -374,6 +424,7 @@ describe('chia_getAllOffers', () => {
       offset: 0,
       limit: 50,
       status: null,
+      kind: null,
       sort_mode: null,
       ascending: false,
     });
@@ -386,6 +437,7 @@ describe('chia_getAllOffers', () => {
         offset: 10,
         limit: 20,
         status: 'completed',
+        kind: 'partial',
         sortMode: 'expiration',
         ascending: true,
       }),
@@ -395,6 +447,7 @@ describe('chia_getAllOffers', () => {
       offset: 10,
       limit: 20,
       status: 'completed',
+      kind: 'partial',
       sort_mode: 'expiration',
       ascending: true,
     });
@@ -408,12 +461,69 @@ describe('chia_getAllOffers', () => {
     expect(result.offers[0]).not.toHaveProperty('offer');
   });
 
-  it.each([{ limit: 0 }, { limit: 101 }, { offset: -1 }, { status: 'open' }])(
-    'rejects %j',
-    (params) => {
-      expect(() => parseCommand('chia_getAllOffers', params)).toThrow();
-    },
-  );
+  it("includes a partial offer's terms and progress", async () => {
+    mocks.commands.getOffers.mockResolvedValue({
+      offers: [partialRecord],
+      total: 1,
+    });
+
+    const { offers } = await handleGetAllOffers(
+      parseCommand('chia_getAllOffers', {}),
+    );
+
+    expect(offers[0]).toMatchObject({
+      id: 'dd'.repeat(32),
+      kind: 'partial',
+      offered: [{ assetId: 'cc'.repeat(32), amount: '1000' }],
+      requested: [{ assetId: null, amount: '2000' }],
+      offer: 'offer1partial',
+    });
+    expect(offers[0].partial).toEqual({
+      coinId: 'ee'.repeat(32),
+      isVerified: true,
+      totalOfferedAmount: '1000',
+      remainingOfferedAmount: '600',
+      filledOfferedAmount: '400',
+      filledRequestedAmount: '800',
+      remainingRequestedAmount: '1200',
+      minRequestedAmount: '100',
+      requiredFee: null,
+      priceNumerator: '1',
+      priceDenominator: '2',
+      fills: [
+        {
+          coinId: 'ff'.repeat(32),
+          requestedAmount: '800',
+          offeredAmount: '400',
+          height: 123,
+          timestamp: 1700000100,
+        },
+      ],
+    });
+  });
+
+  it('leaves out the offer string of a partial offer whose terms are unknown', async () => {
+    mocks.commands.getOffers.mockResolvedValue({
+      offers: [{ ...partialRecord, offer: '' }],
+      total: 1,
+    });
+
+    const { offers } = await handleGetAllOffers(
+      parseCommand('chia_getAllOffers', {}),
+    );
+
+    expect(offers[0]).not.toHaveProperty('offer');
+  });
+
+  it.each([
+    { limit: 0 },
+    { limit: 101 },
+    { offset: -1 },
+    { status: 'open' },
+    { kind: 'whole' },
+  ])('rejects %j', (params) => {
+    expect(() => parseCommand('chia_getAllOffers', params)).toThrow();
+  });
 
   it('does not ask the user', () => {
     expect(walletConnectCommands.chia_getAllOffers.confirm).toBe(false);

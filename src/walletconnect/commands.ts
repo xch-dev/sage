@@ -151,10 +151,44 @@ const offerStatus = z.enum([
   'expired',
 ]);
 
+const offerKind = z.enum(['normal', 'partial']);
+
+// The terms and progress of a CHIP-0052 partial offer. Amounts are in mojos.
+// An offer found on chain is unverified until it's imported or first filled,
+// and the amounts that depend on its terms are null until then.
+const partialOfferRecord = z.object({
+  // The coin that holds what's left, unless it was used up or clawed back.
+  coinId: z.string().nullable(),
+  isVerified: z.boolean(),
+  totalOfferedAmount: z.string(),
+  remainingOfferedAmount: z.string(),
+  filledOfferedAmount: z.string(),
+  filledRequestedAmount: z.string(),
+  remainingRequestedAmount: z.string().nullable(),
+  minRequestedAmount: z.string().nullable(),
+  requiredFee: z.string().nullable(),
+  // A fill that pays r of the requested asset takes
+  // floor(r * priceNumerator / priceDenominator) of the offered asset.
+  priceNumerator: z.string().nullable(),
+  priceDenominator: z.string().nullable(),
+  // Oldest first. Only tracked for the wallet's own offers.
+  fills: z.array(
+    z.object({
+      coinId: z.string(),
+      requestedAmount: z.string(),
+      offeredAmount: z.string(),
+      height: z.number(),
+      timestamp: z.number().nullable(),
+    }),
+  ),
+});
+
 // An offer in the wallet: one it made, or one the user imported. `offered` is
-// what the maker gives and `requested` what the maker receives.
+// what the maker gives and `requested` what the maker receives; for a partial
+// offer, that's the whole offer as it was made.
 const offerRecord = z.object({
   id: z.string(),
+  kind: offerKind,
   status: offerStatus,
   creationTimestamp: z.number(),
   expirationHeight: z.number().nullable(),
@@ -162,7 +196,11 @@ const offerRecord = z.object({
   fee: z.string(),
   offered: z.array(offerAssetRecord),
   requested: z.array(offerAssetRecord),
-  // The offer1... string, unless the site asked to leave it out.
+  // Set for a partial offer.
+  partial: partialOfferRecord.nullable(),
+  // The offer1... string, unless the site asked to leave it out. A partial
+  // offer's describes the coin that holds what's left, so it changes with
+  // every fill, and it's left out while the offer's terms aren't known.
   offer: z.string().optional(),
 });
 
@@ -350,6 +388,7 @@ export const walletConnectCommands = {
         // Each record is read with its assets, so a call returns at most a page.
         limit: z.number().int().min(1).max(100).optional(),
         status: offerStatus.optional(),
+        kind: offerKind.optional(),
         sortMode: z.enum(['created', 'expiration']).optional(),
         ascending: z.boolean().optional(),
         // Leave out the offer1... strings, which can be large.
@@ -358,7 +397,7 @@ export const walletConnectCommands = {
       .optional(),
     returnType: z.object({
       offers: z.array(offerRecord),
-      // How many offers match the status filter, before paging.
+      // How many offers match the status and kind filters, before paging.
       total: z.number(),
     }),
     confirm: false,
