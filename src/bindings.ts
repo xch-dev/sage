@@ -473,10 +473,10 @@ async appsEnterWorkspace() : Promise<null> {
 async appsLeaveWorkspace() : Promise<null> {
     return await TAURI_INVOKE("apps_leave_workspace");
 },
-async appsInvokeBridge(request: RustBridgeRequest) : Promise<RustBridgeInvokeResult> {
+async appsInvokeBridge(request: RustBridgeRequest) : Promise<BridgeInvokeReply> {
     return await TAURI_INVOKE("apps_invoke_bridge", { request });
 },
-async appsInvokeSystemBridge(request: RustBridgeRequest) : Promise<RustBridgeInvokeResult> {
+async appsInvokeSystemBridge(request: RustBridgeRequest) : Promise<BridgeInvokeReply> {
     return await TAURI_INVOKE("apps_invoke_system_bridge", { request });
 },
 /**
@@ -810,6 +810,12 @@ summary: TransactionSummary;
  * Coin spends in the transaction
  */
 coin_spends: CoinSpendJson[] }
+/**
+ * Tauri 2.10.2 queues large JSON command results under a process-wide sequential ID when
+ * their first byte is `{` or `[`. A leading JSON whitespace byte keeps bridge results on
+ * Tauri's direct, webview-bound callback path on every platform.
+ */
+export type BridgeInvokeReply = RustBridgeInvokeResult
 /**
  * Mint multiple NFTs in one transaction
  */
