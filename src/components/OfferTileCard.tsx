@@ -1,6 +1,6 @@
 import { Asset, OfferAsset, OfferRecord } from '@/bindings';
 import { formatCompactNumber, formatNumber, formatRelativeTime } from '@/i18n';
-import { partialFillFraction } from '@/lib/partialOffers';
+import { partialFillPercent } from '@/lib/partialOffers';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
@@ -220,7 +220,7 @@ export function offerSummaryLabel(record: OfferRecord, now?: number): string {
   const offeredAssets = describeAssets(record.summary.maker);
   const requestedAssets = describeAssets(record.summary.taker);
   const partial = record.summary.partial;
-  const percent = partial ? Math.floor(partialFillFraction(partial) * 100) : 0;
+  const percent = partial ? partialFillPercent(partial) : 0;
   const summary = partial
     ? t`${status} partial offer, ${percent}% filled: ${offeredAssets} for ${requestedAssets}`
     : t`${status} offer: ${offeredAssets} for ${requestedAssets}`;

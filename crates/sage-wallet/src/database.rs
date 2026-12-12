@@ -361,13 +361,20 @@ async fn insert_partial_offer_coin(
 
     let asset_hash = cat.map_or(Bytes32::default(), |(cat, _)| cat.asset_id);
 
-    let row = tx.partial_offer_for_coin(coin).await?;
+    let row = tx.partial_offer_for_coin(coin_id).await?;
 
     let Some(row) = row else {
         if info.is_some() {
             warn!("Deleting partial offer coin {coin_id} because its offer isn't tracked");
             tx.delete_coin(coin_id).await?;
             return Ok(false);
+        }
+
+        // A coin that the wallet can already spend is its own, whatever its memos say. Starting
+        // an offer for it would only lock it up.
+        if tx.is_custody_p2_puzzle_hash(p2_puzzle_hash).await? {
+            tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
+            return Ok(true);
         }
 
         // The requested asset is only saved so that it can be displayed. A hidden puzzle hash
@@ -1119,7 +1126,7 @@ async fn write_transaction(
         // The spend of a partial offer coin is how the wallet learns that the offer was filled
         // or clawed back, so it's left to be synced once the transaction is confirmed.
         if tx
-            .partial_offer_for_coin(input.coin_spend.coin)
+            .partial_offer_for_coin(input.coin_spend.coin.coin_id())
             .await?
             .is_some()
         {

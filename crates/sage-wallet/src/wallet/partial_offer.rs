@@ -306,11 +306,12 @@ impl Wallet {
         })
     }
 
-    /// Saves the terms of a partial offer that this wallet made, after the transaction which
-    /// creates its coin was submitted, and returns its offer string.
+    /// Saves a partial offer that this wallet made, with the terms that only this wallet knows,
+    /// and returns its offer string.
     ///
-    /// Submitting the transaction saves the offer along with its coin, as it would be found
-    /// on chain, so the terms that only this wallet knows are all that's left to fill in.
+    /// This comes before the transaction which creates its coin is submitted, so that the terms
+    /// can't be lost once the coin exists. The coin is then matched to the offer as it's
+    /// inserted, the same way as when it's found on chain.
     pub async fn save_partial_offer(
         &self,
         partial_offer: PartialOffer,
@@ -318,11 +319,6 @@ impl Wallet {
         let info = partial_offer.info;
         let offer_id = partial_offer.coin.coin_id();
         let encoded_offer = encode_partial_offer_coin(partial_offer)?;
-
-        let asset_hash = match info.offered_asset {
-            PartialOfferAsset::Xch => Bytes32::default(),
-            PartialOfferAsset::Cat { asset_id, .. } => asset_id,
-        };
 
         let mut tx = self.db.tx().await?;
 
@@ -342,8 +338,6 @@ impl Wallet {
         tx.set_partial_offer_info(offer_id, &info, Some(encoded_offer.clone()))
             .await?;
         tx.insert_partial_offer_p2_puzzle(&info).await?;
-        tx.update_coin(offer_id, asset_hash, info.p2_puzzle_hash())
-            .await?;
 
         tx.commit().await?;
 
@@ -457,8 +451,11 @@ mod tests {
         wallet: &mut TestWallet,
         request: PartialOfferRequest,
     ) -> anyhow::Result<PartialOffer> {
-        let partial_offer = create(wallet, request).await?;
+        let made = wallet.wallet.make_partial_offer(request).await?;
+        let partial_offer = made.partial_offer;
+
         wallet.wallet.save_partial_offer(partial_offer).await?;
+        wallet.transact(made.coin_spends).await?;
 
         assert_eq!(
             next_status(wallet, partial_offer.coin.coin_id()).await,

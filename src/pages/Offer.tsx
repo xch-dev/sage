@@ -10,6 +10,7 @@ import { TakeOfferConfirmation } from '@/components/confirmations/TakeOfferConfi
 import Container from '@/components/Container';
 import Header from '@/components/Header';
 import { Loading } from '@/components/Loading';
+import { NumberFormat } from '@/components/NumberFormat';
 import { OfferCard } from '@/components/OfferCard';
 import {
   isOfferHandleBlocked,
@@ -26,11 +27,10 @@ import { feeParams } from '@/lib/fees';
 import { resolveOfferData } from '@/lib/offerData';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import { fromMojos, toMojos } from '@/lib/utils';
-import { NumberFormat } from '@/components/NumberFormat';
-import BigNumber from 'bignumber.js';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import BigNumber from 'bignumber.js';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useNetwork } from '@/hooks/useNetwork';

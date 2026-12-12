@@ -91,7 +91,11 @@ describe('chia_cancelOffer', () => {
 
   it('refuses to delete a partial offer that still holds funds', async () => {
     mocks.commands.getOffer.mockResolvedValue({
-      offer: { kind: 'partial', status: 'expired' },
+      offer: {
+        kind: 'partial',
+        status: 'expired',
+        summary: { partial: { is_verified: true } },
+      },
     });
 
     await expect(
@@ -105,7 +109,11 @@ describe('chia_cancelOffer', () => {
 
   it('deletes a partial offer that has ended', async () => {
     mocks.commands.getOffer.mockResolvedValue({
-      offer: { kind: 'partial', status: 'cancelled' },
+      offer: {
+        kind: 'partial',
+        status: 'cancelled',
+        summary: { partial: { is_verified: true } },
+      },
     });
 
     await handleCancelOffer(

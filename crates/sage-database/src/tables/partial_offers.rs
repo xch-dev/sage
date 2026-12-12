@@ -76,8 +76,11 @@ impl Database {
     }
 
     /// The partial offer that a coin belongs to. See [`DatabaseTx::partial_offer_for_coin`].
-    pub async fn partial_offer_for_coin(&self, coin: Coin) -> Result<Option<PartialOfferRow>> {
-        partial_offer_for_coin(&self.pool, coin).await
+    pub async fn partial_offer_for_coin(
+        &self,
+        coin_id: Bytes32,
+    ) -> Result<Option<PartialOfferRow>> {
+        partial_offer_for_coin(&self.pool, coin_id).await
     }
 
     pub async fn partial_offers(
@@ -108,14 +111,6 @@ impl Database {
             .await?;
 
         Ok(())
-    }
-
-    pub async fn update_partial_offer_status(
-        &self,
-        offer_id: Bytes32,
-        status: OfferStatus,
-    ) -> Result<()> {
-        update_partial_offer_status(&self.pool, offer_id, status).await
     }
 
     /// A partial offer coin and its lineage proof (if it's a CAT), whether or not the coin's
@@ -170,9 +165,16 @@ impl DatabaseTx<'_> {
     }
 
     /// The partial offer that a coin belongs to, which is the one that the coin is the first or
-    /// the current coin of, or whose fill of the coin's parent created it.
-    pub async fn partial_offer_for_coin(&mut self, coin: Coin) -> Result<Option<PartialOfferRow>> {
-        partial_offer_for_coin(&mut *self.tx, coin).await
+    /// the current coin of, or one of whose fills spent the coin.
+    ///
+    /// Being created by a fill isn't enough, since whoever fills an offer chooses where the
+    /// payment goes and what its memos say. The coin that a fill recreates becomes the offer's
+    /// current coin when the fill is recorded.
+    pub async fn partial_offer_for_coin(
+        &mut self,
+        coin_id: Bytes32,
+    ) -> Result<Option<PartialOfferRow>> {
+        partial_offer_for_coin(&mut *self.tx, coin_id).await
     }
 
     /// Saves a partial offer, unless one with the same id is already there.
@@ -399,10 +401,8 @@ pub(crate) async fn partial_offer(
 
 async fn partial_offer_for_coin(
     conn: impl SqliteExecutor<'_>,
-    coin: Coin,
+    coin_id: Bytes32,
 ) -> Result<Option<PartialOfferRow>> {
-    let coin_id = coin.coin_id();
-
     sqlx::query(&format!(
         "
         SELECT {PARTIAL_OFFER_COLUMNS} FROM partial_offers
@@ -414,7 +414,7 @@ async fn partial_offer_for_coin(
     ))
     .bind(coin_id.as_ref())
     .bind(coin_id.as_ref())
-    .bind(coin.parent_coin_info.as_ref())
+    .bind(coin_id.as_ref())
     .fetch_optional(conn)
     .await?
     .as_ref()

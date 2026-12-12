@@ -71,6 +71,9 @@ describe('partial offers', () => {
     expect(canDeleteOffer(record('active', partial()))).toBe(false);
     expect(canDeleteOffer(record('completed', partial()))).toBe(true);
     expect(canDeleteOffer(record('cancelled', partial()))).toBe(true);
+    expect(
+      canDeleteOffer(record('active', partial({ is_verified: false }))),
+    ).toBe(true);
   });
 
   it('measures how much was filled', () => {

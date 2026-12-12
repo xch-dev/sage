@@ -14,6 +14,10 @@ use tracing::warn;
 
 use crate::{OfferSettlement, PeerState, SyncEvent, WalletError};
 
+/// How long a partial offer can wait for the transaction that creates its coin to be submitted,
+/// before it's taken to have failed.
+const PENDING_PARTIAL_OFFER_GRACE_SECONDS: u64 = 60;
+
 #[derive(Debug)]
 pub struct OfferQueue {
     db: Database,
@@ -233,6 +237,11 @@ impl OfferQueue {
             // The offer is made by a transaction that creates its coin. The wallet forgets the
             // coin if the transaction fails, and syncs it again if it's confirmed after all.
             let Some(heights) = tx.coin_heights(row.offer_id).await? else {
+                // The offer is saved just before its transaction is submitted.
+                if row.inserted_timestamp + PENDING_PARTIAL_OFFER_GRACE_SECONDS > timestamp {
+                    continue;
+                }
+
                 tx.set_partial_offer_coin(row.offer_id, None, None, OfferStatus::Cancelled)
                     .await?;
                 new_statuses.push((row.offer_id, OfferStatus::Cancelled));

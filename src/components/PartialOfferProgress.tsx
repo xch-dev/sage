@@ -1,6 +1,6 @@
 import { Asset, PartialOfferSummary } from '@/bindings';
 import { NumberFormat } from '@/components/NumberFormat';
-import { partialFillFraction } from '@/lib/partialOffers';
+import { partialFillPercent } from '@/lib/partialOffers';
 import { cn, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -46,7 +46,7 @@ export function PartialOfferProgress({
   asset,
   className,
 }: PartialOfferProgressProps) {
-  const percent = Math.floor(partialFillFraction(partial) * 100);
+  const percent = partialFillPercent(partial);
   const label = t`${percent}% filled`;
 
   return (
