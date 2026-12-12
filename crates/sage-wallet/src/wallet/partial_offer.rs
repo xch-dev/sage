@@ -45,6 +45,7 @@ pub struct MadePartialOffer {
 
 /// How a spend of a partial offer coin changed the offer.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum PartialOfferSpend {
     /// Someone took part or all of what the coin held.
     Fill {
@@ -64,6 +65,7 @@ pub enum PartialOfferSpend {
 
 /// Where a shared partial offer stands on chain.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 pub enum ResolvedPartialOffer {
     /// The coin that the offer string describes isn't on chain (yet).
     Unconfirmed,
@@ -276,9 +278,7 @@ impl Wallet {
         let mut ctx = SpendContext::new();
 
         let memos = info.creation_memos(&mut ctx)?;
-        let id = request
-            .offered_asset_id
-            .map_or(Id::Xch, |asset_id| Id::Existing(asset_id));
+        let id = request.offered_asset_id.map_or(Id::Xch, Id::Existing);
 
         self.spend(
             &mut ctx,
@@ -471,7 +471,7 @@ mod tests {
     /// Fills the partial offer from its current coin, and returns the coin that's left.
     async fn fill(
         taker: &mut TestWallet,
-        partial_offer: PartialOffer,
+        partial_offer: &PartialOffer,
         requested_amount: u64,
     ) -> anyhow::Result<Option<PartialOffer>> {
         let TakenOffer {
@@ -480,7 +480,7 @@ mod tests {
         } = taker
             .wallet
             .take_partial_offer(
-                &PartialOfferBundle::from_coin(partial_offer),
+                &PartialOfferBundle::from_coin(*partial_offer),
                 requested_amount,
                 0,
             )
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(encoded_coin(&saved)?, partial_offer.coin);
 
         // A first fill of a third of the offer.
-        let partial_offer = fill(&mut bob, partial_offer, 100)
+        let partial_offer = fill(&mut bob, &partial_offer, 100)
             .await?
             .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(encoded_coin(&saved)?, partial_offer.coin);
 
         // A second fill.
-        let partial_offer = fill(&mut bob, partial_offer, 50)
+        let partial_offer = fill(&mut bob, &partial_offer, 50)
             .await?
             .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
@@ -597,7 +597,7 @@ mod tests {
 
         // The last fill takes everything that's left.
         assert_eq!(partial_offer.max_requested_amount(), Some(150));
-        assert!(fill(&mut bob, partial_offer, 150).await?.is_none());
+        assert!(fill(&mut bob, &partial_offer, 150).await?.is_none());
         assert_eq!(
             next_status(&mut alice, offer_id).await,
             OfferStatus::Completed
@@ -626,27 +626,27 @@ mod tests {
 
     #[test(tokio::test)]
     async fn test_partial_offer_xch_for_cat() -> anyhow::Result<()> {
-        fill_in_parts(TestAsset::Xch, TestAsset::Cat).await
+        Box::pin(fill_in_parts(TestAsset::Xch, TestAsset::Cat)).await
     }
 
     #[test(tokio::test)]
     async fn test_partial_offer_cat_for_xch() -> anyhow::Result<()> {
-        fill_in_parts(TestAsset::Cat, TestAsset::Xch).await
+        Box::pin(fill_in_parts(TestAsset::Cat, TestAsset::Xch)).await
     }
 
     #[test(tokio::test)]
     async fn test_partial_offer_cat_for_cat() -> anyhow::Result<()> {
-        fill_in_parts(TestAsset::Cat, TestAsset::Cat).await
+        Box::pin(fill_in_parts(TestAsset::Cat, TestAsset::Cat)).await
     }
 
     #[test(tokio::test)]
     async fn test_partial_offer_revocable_cat_for_xch() -> anyhow::Result<()> {
-        fill_in_parts(TestAsset::RevocableCat, TestAsset::Xch).await
+        Box::pin(fill_in_parts(TestAsset::RevocableCat, TestAsset::Xch)).await
     }
 
     #[test(tokio::test)]
     async fn test_partial_offer_xch_for_revocable_cat() -> anyhow::Result<()> {
-        fill_in_parts(TestAsset::Xch, TestAsset::RevocableCat).await
+        Box::pin(fill_in_parts(TestAsset::Xch, TestAsset::RevocableCat)).await
     }
 
     #[test(tokio::test)]
@@ -665,7 +665,7 @@ mod tests {
             let partial_offer = make(&mut alice, request(offered, 600, requested, 300)).await?;
             let offer_id = partial_offer.coin.coin_id();
 
-            let partial_offer = fill(&mut bob, partial_offer, 100)
+            let partial_offer = fill(&mut bob, &partial_offer, 100)
                 .await?
                 .expect("the offer should have funds left");
             assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
@@ -760,10 +760,10 @@ mod tests {
         .await?;
         let offer_id = partial_offer.coin.coin_id();
 
-        assert!(fill(&mut bob, partial_offer, 49).await.is_err());
+        assert!(fill(&mut bob, &partial_offer, 49).await.is_err());
 
         // The fee that the offer requires is paid by the taker, on top of what's taken.
-        fill(&mut bob, partial_offer, 50).await?;
+        fill(&mut bob, &partial_offer, 50).await?;
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
 
         // Issuing the CAT used up all of the XCH that the taker had.
@@ -802,7 +802,7 @@ mod tests {
             assert_eq!(balance(&alice, offered).await?, 400);
 
             // The first fill reveals the terms.
-            let partial_offer = fill(&mut bob, partial_offer, 100)
+            let partial_offer = fill(&mut bob, &partial_offer, 100)
                 .await?
                 .expect("the offer should have funds left");
             assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
@@ -851,12 +851,12 @@ mod tests {
         .await?;
         let offer_id = partial_offer.coin.coin_id();
 
-        let partial_offer = fill(&mut bob, partial_offer, 100)
+        let partial_offer = fill(&mut bob, &partial_offer, 100)
             .await?
             .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
 
-        let partial_offer = fill(&mut bob, partial_offer, 50)
+        let partial_offer = fill(&mut bob, &partial_offer, 50)
             .await?
             .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
@@ -865,9 +865,7 @@ mod tests {
         alice.resync().await?;
 
         loop {
-            if next_status(&mut alice, offer_id).await != OfferStatus::Active {
-                panic!("the offer should be active");
-            }
+            assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
 
             if row(&alice, offer_id).await?.coin_id == Some(partial_offer.coin.coin_id()) {
                 break;

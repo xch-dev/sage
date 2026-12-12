@@ -59,7 +59,7 @@ pub enum OfferKind {
 #[derive(Debug, Clone)]
 pub enum OfferListRow {
     Normal(OfferRow),
-    Partial(PartialOfferRow),
+    Partial(Box<PartialOfferRow>),
 }
 
 impl OfferListRow {
@@ -634,7 +634,7 @@ async fn offers_page(
                 offers.push(OfferListRow::Normal(offer));
             }
         } else if let Some(offer) = partial_offer(pool, offer_id).await? {
-            offers.push(OfferListRow::Partial(offer));
+            offers.push(OfferListRow::Partial(Box::new(offer)));
         }
     }
 

@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
     cancelOffer: vi.fn(),
     deleteOffer: vi.fn(),
     getOffer: vi.fn(),
+    importOffer: vi.fn(),
+    makePartialOffer: vi.fn(),
+    takeOffer: vi.fn(),
   },
 }));
 
@@ -14,7 +17,12 @@ vi.mock('@/bindings', () => ({
   events: { syncEvent: { listen: vi.fn() } },
 }));
 
-const { handleCancelOffer } = await import('./offers');
+const {
+  handleCancelOffer,
+  handleCreatePartialOffer,
+  handleImportOffer,
+  handleTakeOffer,
+} = await import('./offers');
 const { parseCommand } = await import('../commands');
 const { handleCommand } = await import('../handler');
 
@@ -28,6 +36,9 @@ const context = {
 describe('chia_cancelOffer', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.commands.getOffer.mockResolvedValue({
+      offer: { kind: 'normal', status: 'active' },
+    });
   });
 
   it('cancels on-chain by default', async () => {
@@ -78,6 +89,35 @@ describe('chia_cancelOffer', () => {
     expect(mocks.commands.deleteOffer).not.toHaveBeenCalled();
   });
 
+  it('refuses to delete a partial offer that still holds funds', async () => {
+    mocks.commands.getOffer.mockResolvedValue({
+      offer: { kind: 'partial', status: 'expired' },
+    });
+
+    await expect(
+      handleCancelOffer(
+        parseCommand('chia_cancelOffer', { id: 'abc', offChain: true }),
+        context,
+      ),
+    ).rejects.toThrow('on chain');
+    expect(mocks.commands.deleteOffer).not.toHaveBeenCalled();
+  });
+
+  it('deletes a partial offer that has ended', async () => {
+    mocks.commands.getOffer.mockResolvedValue({
+      offer: { kind: 'partial', status: 'cancelled' },
+    });
+
+    await handleCancelOffer(
+      parseCommand('chia_cancelOffer', { id: 'abc', offChain: true }),
+      context,
+    );
+
+    expect(mocks.commands.deleteOffer).toHaveBeenCalledWith({
+      offer_id: 'abc',
+    });
+  });
+
   it('does not delete the offer if authentication fails', async () => {
     await expect(
       handleCancelOffer(
@@ -118,5 +158,111 @@ describe('chia_cancelOffer', () => {
         { ...context, isReadOnly: true },
       ),
     ).rejects.toThrow('read-only');
+  });
+});
+
+describe('partial offers', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('makes a partial offer', async () => {
+    mocks.commands.makePartialOffer.mockResolvedValue({
+      offer: 'partial1abc',
+      offer_id: 'id',
+      transaction_id: 'tx',
+    });
+
+    await expect(
+      handleCreatePartialOffer(
+        parseCommand('chia_createPartialOffer', {
+          offerAsset: { assetId: '', amount: 1000 },
+          requestAsset: { assetId: 'aa', amount: 50 },
+          minRequestAmount: 5,
+          fee: 7,
+        }),
+        context,
+      ),
+    ).resolves.toEqual({
+      offer: 'partial1abc',
+      id: 'id',
+      transactionId: 'tx',
+    });
+
+    expect(mocks.commands.makePartialOffer).toHaveBeenCalledWith({
+      offered_asset: {
+        asset_id: null,
+        hidden_puzzle_hash: undefined,
+        amount: 1000,
+      },
+      requested_asset: {
+        asset_id: 'aa',
+        hidden_puzzle_hash: undefined,
+        amount: 50,
+      },
+      min_requested_amount: 5,
+      required_fee: null,
+      expires_at_second: null,
+      fee: 7,
+    });
+  });
+
+  it('does not make a partial offer from a read-only wallet', async () => {
+    await expect(
+      handleCommand(
+        'chia_createPartialOffer',
+        {
+          offerAsset: { assetId: '', amount: 1000 },
+          requestAsset: { assetId: 'aa', amount: 50 },
+        },
+        { ...context, isReadOnly: true },
+      ),
+    ).rejects.toThrow('read-only');
+    expect(mocks.commands.makePartialOffer).not.toHaveBeenCalled();
+  });
+
+  it('takes the amount that was asked for', async () => {
+    mocks.commands.takeOffer.mockResolvedValue({ transaction_id: 'tx' });
+
+    await handleTakeOffer(
+      parseCommand('chia_takeOffer', { offer: 'partial1abc', amount: 25 }),
+      context,
+    );
+
+    expect(mocks.commands.takeOffer).toHaveBeenCalledWith({
+      offer: 'partial1abc',
+      fee: 0,
+      amount: 25,
+      auto_submit: true,
+    });
+  });
+
+  it('takes the whole offer when no amount is given', async () => {
+    mocks.commands.takeOffer.mockResolvedValue({ transaction_id: 'tx' });
+
+    await handleTakeOffer(
+      parseCommand('chia_takeOffer', { offer: 'offer1abc', fee: 3 }),
+      context,
+    );
+
+    expect(mocks.commands.takeOffer).toHaveBeenCalledWith({
+      offer: 'offer1abc',
+      fee: 3,
+      amount: null,
+      auto_submit: true,
+    });
+  });
+
+  it('imports an offer', async () => {
+    mocks.commands.importOffer.mockResolvedValue({ offer_id: 'id' });
+
+    await expect(
+      handleImportOffer(
+        parseCommand('chia_importOffer', { offer: 'partial1abc' }),
+      ),
+    ).resolves.toEqual({ id: 'id' });
+    expect(mocks.commands.importOffer).toHaveBeenCalledWith({
+      offer: 'partial1abc',
+    });
   });
 });

@@ -869,7 +869,7 @@ impl Sage {
         for offer in offers {
             records.push(match offer {
                 OfferListRow::Normal(offer) => self.offer_record(&wallet, offer).await?,
-                OfferListRow::Partial(offer) => self.partial_offer_record(&wallet, offer).await?,
+                OfferListRow::Partial(offer) => self.partial_offer_record(&wallet, *offer).await?,
             });
         }
 
