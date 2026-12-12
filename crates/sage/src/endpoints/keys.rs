@@ -98,11 +98,11 @@ impl Sage {
             query!("DELETE FROM offers").execute(&pool).await?;
 
             // The funds of a partial offer are in a coin that only the offer's terms say how to
-            // spend, and the chain doesn't have those. So an offer that still holds funds is
-            // kept, and only the ones that are over (2 and 3 are completed and cancelled) or
-            // whose terms aren't known are forgotten. Their coins stay, so that they aren't
-            // found on chain again as new offers.
-            query("DELETE FROM partial_offers WHERE price_numerator IS NULL OR status IN (2, 3)")
+            // spend, and the chain doesn't have those. So only the offers that are over are
+            // forgotten (2 and 3 are completed and cancelled). One that still holds funds is
+            // kept, even if its terms aren't known yet, since importing its offer string needs
+            // it. Their coins stay, so that they aren't found on chain again as new offers.
+            query("DELETE FROM partial_offers WHERE status IN (2, 3)")
                 .execute(&pool)
                 .await?;
         }
