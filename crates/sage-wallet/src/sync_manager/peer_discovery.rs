@@ -52,6 +52,11 @@ impl ChiaProtocolMessage for RespondPeersIntroducer {
     }
 }
 
+/// Signals support for the second hard fork, as `HARD_FORK_2` in chia-blockchain's
+/// `Capability` enum. A full node that has upgraded for the fork closes the connection of a
+/// peer that doesn't advertise it, and older full nodes ignore it.
+const HARD_FORK_2_CAPABILITY: u16 = 6;
+
 /// Connects to a full node and performs the wallet protocol handshake. Unlike the SDK's
 /// `connect_peer`, this opts into the mempool updates from CHIP-26.
 ///
@@ -86,6 +91,7 @@ async fn handshake(
             (2, "1".to_string()),
             (3, "1".to_string()),
             (MEMPOOL_UPDATES_CAPABILITY, "1".to_string()),
+            (HARD_FORK_2_CAPABILITY, "1".to_string()),
         ],
     })
     .await?;
@@ -602,6 +608,15 @@ mod tests {
         disabled.push((MEMPOOL_UPDATES_CAPABILITY, "0".to_string()));
         let (_, sends_mempool_updates) = handshake_with(disabled).await?;
         assert!(!sends_mempool_updates);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn handshake_advertises_hard_fork_2() -> anyhow::Result<()> {
+        // A node upgraded for the second hard fork drops a wallet that doesn't advertise it.
+        let (sent, _) = handshake_with(vec![(1, "1".to_string())]).await?;
+        assert!(sent.contains(&(HARD_FORK_2_CAPABILITY, "1".to_string())));
 
         Ok(())
     }
