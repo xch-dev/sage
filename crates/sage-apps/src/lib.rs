@@ -19,7 +19,10 @@ pub use db::AppsDb;
 pub use host::AppsHostState;
 
 // Commands
-pub use bridge::{apps_invoke_bridge, apps_invoke_system_bridge};
+pub use bridge::{
+    apps_invoke_bridge, apps_invoke_system_bridge, apps_subscribe_bridge,
+    apps_subscribe_system_bridge,
+};
 pub use environment::apps_set_environment_theme;
 pub use lifecycle::{
     apps_apply_app_update, apps_check_app_update, apps_clear_runtime_browsing_data,

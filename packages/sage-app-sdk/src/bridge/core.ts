@@ -1,8 +1,9 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, transformCallback } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   RustBridgeErrorResponse,
   RustBridgeInvokeResult,
+  RustBridgeResponse,
   RustBridgeSuccessResponse,
 } from '../generated-types';
 import { debugComms } from '../debug';
@@ -33,19 +34,13 @@ export type GenericBridgeErrorResponse = {
   };
 };
 
-type ListenEvent<T = unknown> = {
-  payload: T;
-};
-
-type Unlisten = () => void;
-
-export type BridgeRuntimeWebviewHandle = {
-  label: string;
-  listen<T = unknown>(
-    event: string,
-    handler: (event: ListenEvent<T>) => void,
-  ): Promise<Unlisten>;
-};
+/**
+ * What Sage sends to the app through the callback the bridge subscribed with: the answer to a
+ * request that was pending, such as one waiting for the user's approval, or a runtime event.
+ */
+type BridgeMessage =
+  | { kind: 'response'; payload: RustBridgeResponse }
+  | { kind: 'event'; payload: unknown };
 
 type PendingBridgeRequest = {
   resolve: (value: unknown) => void;
@@ -57,22 +52,25 @@ type PendingBridgeRequest = {
 export type BridgeRuntimeCoreConfig = {
   version: string;
   invokeCommand: string;
+  /** The command that registers the callback Sage sends pending answers and events through. */
+  subscribeCommand: string;
   requestIdPrefix: string;
   timeoutMs?: number;
+  /** Called with each runtime event Sage sends. */
+  onEvent: (event: unknown) => void;
 };
 
 export type BridgeRuntimeCore = {
-  webview: BridgeRuntimeWebviewHandle;
-  pendingRequests: Map<string, PendingBridgeRequest>;
   callHost<T>(method: string, params?: unknown): Promise<T>;
   rejectAllPending(reason: string): void;
 };
 
-function tryGetCurrentWebview(): BridgeRuntimeWebviewHandle | null {
+function isInSageWebview(): boolean {
   try {
-    return getCurrentWebview() as BridgeRuntimeWebviewHandle;
+    getCurrentWebview();
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -116,14 +114,63 @@ export function toSdkBridgeErrorResponse(
 export function createBridgeRuntimeCore(
   config: BridgeRuntimeCoreConfig,
 ): BridgeRuntimeCore | null {
-  const maybeWebview = tryGetCurrentWebview();
-  if (!maybeWebview) {
+  if (!isInSageWebview()) {
     return null;
   }
 
-  const webview = maybeWebview;
   const pendingRequests = new Map<string, PendingBridgeRequest>();
   const timeoutMs = config.timeoutMs ?? DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS;
+
+  /** Settles the request a response answers, whether it came back from `invoke` or later. */
+  function settle(response: RustBridgeResponse) {
+    debugComms('response', response);
+
+    const pending = pendingRequests.get(response.id);
+    if (!pending) {
+      console.warn('[Sage SDK] Response for unknown request id:', response);
+      return;
+    }
+
+    pendingRequests.delete(response.id);
+    window.clearTimeout(pending.timeoutId);
+
+    if ('error' in response) {
+      pending.reject(
+        new Error(response.error?.message || 'Unknown Sage bridge error'),
+      );
+    } else {
+      pending.resolve(parseJsonOrNull(response.resultJson));
+    }
+  }
+
+  function handleMessage(message: BridgeMessage) {
+    if (message?.kind === 'response') {
+      if (message.payload?.bridgeVersion !== config.version) {
+        console.warn('[Sage SDK] Dropped malformed bridge response:', message);
+        return;
+      }
+
+      settle(message.payload);
+    } else if (message?.kind === 'event') {
+      try {
+        config.onEvent(message.payload);
+      } catch (error: unknown) {
+        console.error('Failed to dispatch Sage runtime event:', error);
+      }
+    } else {
+      console.warn('[Sage SDK] Dropped malformed bridge message:', message);
+    }
+  }
+
+  // Requests wait for this, so that an answer which arrives later has somewhere to go.
+  const subscribed = invoke<null>(config.subscribeCommand, {
+    callback: transformCallback<BridgeMessage>(handleMessage),
+  }).catch((error: unknown) => {
+    console.error(
+      `Failed to subscribe with ${config.subscribeCommand}:`,
+      error,
+    );
+  });
 
   function rejectAllPending(reason: string) {
     for (const [id, pending] of pendingRequests.entries()) {
@@ -159,6 +206,13 @@ export function createBridgeRuntimeCore(
 
       void (async () => {
         try {
+          await subscribed;
+
+          // Subscription may finish after this request has already timed out.
+          if (!pendingRequests.has(id)) {
+            return;
+          }
+
           const request: GenericBridgeRequest = {
             bridgeVersion: config.version,
             id,
@@ -182,19 +236,9 @@ export function createBridgeRuntimeCore(
           );
           debugComms('invoke-result', result);
 
-          if (result.kind === 'success' || result.kind === 'error') {
-            pendingRequests.delete(id);
-            window.clearTimeout(timeoutId);
-            if (result.kind === 'success') {
-              const response = toSdkBridgeSuccessResponse(
-                config.version,
-                result,
-              );
-              resolve(response.result as T);
-            } else {
-              const response = toSdkBridgeErrorResponse(config.version, result);
-              reject(new Error(response.error.message));
-            }
+          // A pending request is answered later, through the subscription.
+          if (result.kind !== 'pending') {
+            settle(result);
           }
         } catch (error: unknown) {
           debugComms('request-error', { id, method, error });
@@ -212,8 +256,6 @@ export function createBridgeRuntimeCore(
   }
 
   return {
-    webview,
-    pendingRequests,
     callHost,
     rejectAllPending,
   };
