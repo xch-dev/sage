@@ -10,6 +10,7 @@ import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
+import { hasUnknownTerms } from '@/lib/partialOffers';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
@@ -235,7 +236,11 @@ export function OfferCard({
             </p>
           </CardHeader>
           <CardContent className='flex flex-col gap-3'>
-            <Assets assets={offerSummary.taker} catPresence={catPresence} />
+            <Assets
+              assets={offerSummary.taker}
+              catPresence={catPresence}
+              unknownAmounts={hasUnknownTerms(offerSummary)}
+            />
             {content}
           </CardContent>
         </Card>

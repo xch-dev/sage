@@ -2,7 +2,9 @@ import { OfferAsset, OfferRecord } from '@/bindings';
 import { NumberFormat } from '@/components/NumberFormat';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
+import { hasUnknownTerms } from '@/lib/partialOffers';
 import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { AssetIcon } from './AssetIcon';
 import { MutableNftBadge } from './MutableNftBadge';
@@ -73,7 +75,11 @@ export function OfferSummaryCard({
           </div>
 
           <AssetPreview label='Offered' assets={record.summary.maker} />
-          <AssetPreview label='Requested' assets={record.summary.taker} />
+          <AssetPreview
+            label='Requested'
+            assets={record.summary.taker}
+            unknownAmounts={hasUnknownTerms(record.summary)}
+          />
         </div>
 
         {content}
@@ -85,9 +91,14 @@ export function OfferSummaryCard({
 interface AssetPreviewProps {
   label: string;
   assets: OfferAsset[];
+  unknownAmounts?: boolean;
 }
 
-function AssetPreview({ label, assets }: AssetPreviewProps) {
+function AssetPreview({
+  label,
+  assets,
+  unknownAmounts = false,
+}: AssetPreviewProps) {
   return (
     <div className='flex flex-col gap-1 w-[125px] lg:w-[200px] xl:w-[300px]'>
       <div>{label}</div>
@@ -95,15 +106,20 @@ function AssetPreview({ label, assets }: AssetPreviewProps) {
         <div className='flex items-center gap-2' key={asset.asset_id ?? 'xch'}>
           <AssetIcon asset={asset} size='md' />
           <div className='text-sm text-muted-foreground truncate'>
-            {asset.kind !== 'nft' && asset.kind !== 'option' && (
-              <NumberFormat
-                value={fromMojos(
-                  BigNumber(amount).plus(royalty),
-                  asset.precision,
-                )}
-                minimumFractionDigits={0}
-                maximumFractionDigits={asset.precision}
-              />
+            {unknownAmounts ? (
+              <Trans>Unknown amount of</Trans>
+            ) : (
+              asset.kind !== 'nft' &&
+              asset.kind !== 'option' && (
+                <NumberFormat
+                  value={fromMojos(
+                    BigNumber(amount).plus(royalty),
+                    asset.precision,
+                  )}
+                  minimumFractionDigits={0}
+                  maximumFractionDigits={asset.precision}
+                />
+              )
             )}{' '}
             {asset.name ?? asset.ticker ?? t`Unknown`}
           </div>

@@ -1,8 +1,9 @@
 import { Asset, OfferAsset, OfferRecord } from '@/bindings';
 import { formatCompactNumber, formatNumber, formatRelativeTime } from '@/i18n';
-import { partialFillPercent } from '@/lib/partialOffers';
+import { hasUnknownTerms, partialFillPercent } from '@/lib/partialOffers';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { Blocks, Clock3, Hourglass } from 'lucide-react';
 import { AssetIcon } from './AssetIcon';
@@ -54,7 +55,11 @@ export function OfferTileCard({
       <div className='flex flex-1 flex-col justify-center gap-2'>
         <TileSide assets={maker} label={t`Offered`} />
         <div className='border-t border-border' aria-hidden='true' />
-        <TileSide assets={taker} label={t`Requested`} />
+        <TileSide
+          assets={taker}
+          label={t`Requested`}
+          unknownAmounts={hasUnknownTerms(record.summary)}
+        />
       </div>
 
       {record.summary.partial && (
@@ -90,9 +95,10 @@ function assetName({ asset }: OfferAsset): string {
 interface TileSideProps {
   assets: OfferAsset[];
   label: string;
+  unknownAmounts?: boolean;
 }
 
-function TileSide({ assets, label }: TileSideProps) {
+function TileSide({ assets, label, unknownAmounts = false }: TileSideProps) {
   if (assets.length === 0) return null;
 
   const [first] = assets;
@@ -111,7 +117,13 @@ function TileSide({ assets, label }: TileSideProps) {
         )}
       </div>
       <div className='flex min-w-0 flex-col leading-tight'>
-        {hasAmount(first.asset) && <TileAmount item={first} />}
+        {unknownAmounts ? (
+          <span className='truncate text-sm font-medium text-muted-foreground'>
+            <Trans>Unknown amount</Trans>
+          </span>
+        ) : (
+          hasAmount(first.asset) && <TileAmount item={first} />
+        )}
         <span className='truncate text-xs text-muted-foreground'>
           {assetName(first)}
         </span>
@@ -201,16 +213,20 @@ function TileExpiry({ timestamp, height, now }: TileExpiryProps) {
   return null;
 }
 
-function describeAssets(assets: OfferAsset[]): string {
+function describeAssets(assets: OfferAsset[], unknownAmounts = false): string {
   return assets
-    .map((item) =>
-      hasAmount(item.asset)
+    .map((item) => {
+      const name = assetName(item);
+
+      if (unknownAmounts) return t`an unknown amount of ${name}`;
+
+      return hasAmount(item.asset)
         ? `${formatNumber({
             value: assetAmount(item),
             maximumFractionDigits: item.asset.precision,
-          })} ${assetName(item)}`
-        : assetName(item),
-    )
+          })} ${name}`
+        : name;
+    })
     .join(', ');
 }
 
@@ -218,12 +234,18 @@ function describeAssets(assets: OfferAsset[]): string {
 export function offerSummaryLabel(record: OfferRecord, now?: number): string {
   const status = offerStatusLabel(record.status);
   const offeredAssets = describeAssets(record.summary.maker);
-  const requestedAssets = describeAssets(record.summary.taker);
+  const unknownTerms = hasUnknownTerms(record.summary);
+  const requestedAssets = describeAssets(record.summary.taker, unknownTerms);
   const partial = record.summary.partial;
   const percent = partial ? partialFillPercent(partial) : 0;
-  const summary = partial
-    ? t`${status} partial offer, ${percent}% filled: ${offeredAssets} for ${requestedAssets}`
-    : t`${status} offer: ${offeredAssets} for ${requestedAssets}`;
+
+  let summary = t`${status} offer: ${offeredAssets} for ${requestedAssets}`;
+
+  if (unknownTerms) {
+    summary = t`${status} partial offer with unknown terms: ${offeredAssets} for ${requestedAssets}`;
+  } else if (partial) {
+    summary = t`${status} partial offer, ${percent}% filled: ${offeredAssets} for ${requestedAssets}`;
+  }
 
   const expiration = record.summary.expiration_timestamp;
   if (!expiration || !isLive(record)) return summary;

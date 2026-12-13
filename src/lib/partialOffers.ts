@@ -1,9 +1,18 @@
-import { OfferRecord, PartialOfferSummary } from '@/bindings';
+import { OfferRecord, OfferSummary, PartialOfferSummary } from '@/bindings';
 import { Assets } from '@/state';
 import BigNumber from 'bignumber.js';
 
 export function isPartialOffer(record: OfferRecord): boolean {
   return record.kind === 'partial';
+}
+
+/**
+ * Whether the offer is a partial offer that was found on chain, whose terms
+ * aren't known until it's imported or filled. What it requests, and how much
+ * of it has been taken, can't be shown as amounts until then.
+ */
+export function hasUnknownTerms(summary: OfferSummary): boolean {
+  return summary.partial?.is_verified === false;
 }
 
 /**

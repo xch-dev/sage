@@ -5,6 +5,7 @@ import {
   canBePartialOffer,
   canCancelOffer,
   canDeleteOffer,
+  hasUnknownTerms,
   partialFillFraction,
   partialOfferedAmount,
 } from './partialOffers';
@@ -99,5 +100,17 @@ describe('partial offers', () => {
     expect(
       canBePartialOffer(assets(null), { ...assets('aa'), nfts: ['nft1'] }),
     ).toBe(false);
+  });
+});
+
+describe('hasUnknownTerms', () => {
+  it('is only true for a partial offer that is not verified', () => {
+    expect(hasUnknownTerms(record('active', null).summary)).toBe(false);
+    expect(hasUnknownTerms(record('active', partial()).summary)).toBe(false);
+    expect(
+      hasUnknownTerms(
+        record('active', partial({ is_verified: false })).summary,
+      ),
+    ).toBe(true);
   });
 });

@@ -49,6 +49,15 @@ export function PartialOfferProgress({
   const percent = partialFillPercent(partial);
   const label = t`${percent}% filled`;
 
+  // Fills are only followed once the terms are known, so there's no progress to show yet.
+  if (!partial.is_verified) {
+    return (
+      <div className={cn('text-xs text-muted-foreground', className)}>
+        <Trans>Progress unknown</Trans>
+      </div>
+    );
+  }
+
   return (
     <div className={cn('flex flex-col gap-1', className)}>
       <div
