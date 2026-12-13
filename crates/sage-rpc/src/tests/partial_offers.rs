@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use sage_api::{
-    Amount, CancelOffer, CombineOffers, DeleteOffer, GetCats, GetOffer, GetOffers, GetToken,
-    ImportOffer, IssueCat, Login, MakePartialOffer, OfferAmount, OfferKind, OfferRecord,
-    OfferRecordStatus, Resync, TakeOffer, ViewOffer, ViewOfferResponse,
+    Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
+    GetOffer, GetOffers, GetToken, ImportOffer, IssueCat, Login, MakePartialOffer, OfferAmount,
+    OfferKind, OfferRecord, OfferRecordStatus, Resync, TakeOffer, ViewOffer, ViewOfferResponse,
 };
 
 use super::TestApp;
@@ -601,6 +601,127 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
         matches!(record.status, OfferRecordStatus::Cancelled)
     })
     .await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_view_adds_up_its_fills() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    // 3 mojos for 10 of the CAT, so that a fill pays for more than it's given: 5 of the CAT
+    // only release 1 mojo.
+    let response = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 3),
+            requested_asset: amount(Some(&cat_id), 10),
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    let (encoded, offer_id) = (response.offer, response.offer_id);
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    app.take_offer(take(&encoded, Some(5), true)).await?;
+    app.wait_for_coins().await;
+
+    // The taker sees what the fill paid, not what the difference in what's left suggests.
+    let view = wait_for_view(&app, &encoded, |view| {
+        view.offer
+            .partial
+            .as_ref()
+            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(2))
+    })
+    .await?;
+    let partial = view.offer.partial.expect("partial offer details");
+    assert_eq!(partial.filled_requested_amount, Amount::u64(5));
+    assert_eq!(partial.filled_offered_amount, Amount::u64(1));
+
+    // The fill still counts once the maker has taken the rest back.
+    app.login(Login { fingerprint: alice }).await?;
+    wait_for_offer(&app, &offer_id, |record| {
+        is_active(record)
+            && record
+                .summary
+                .partial
+                .as_ref()
+                .is_some_and(|partial| partial.fills.len() == 1)
+    })
+    .await?;
+
+    let cancel = CancelOffer {
+        offer_id: offer_id.clone(),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+        coin_ids: None,
+    };
+    app.cancel_offer(cancel).await?;
+    wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Cancelled)
+    })
+    .await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+
+    let view = wait_for_view(&app, &encoded, |view| {
+        matches!(view.status, OfferRecordStatus::Cancelled)
+    })
+    .await?;
+    let partial = view.offer.partial.expect("partial offer details");
+    assert_eq!(partial.filled_requested_amount, Amount::u64(5));
+    assert_eq!(partial.filled_offered_amount, Amount::u64(1));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_wallet_data_is_kept_while_a_partial_offer_holds_funds() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (_encoded, offer_id) = make(&mut app, &cat_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    // The terms that claw the offer back are only in the wallet's database, which the key
+    // can't restore. So neither the wallet nor its database can be deleted.
+    let network = app.sage.read().await.network_id();
+
+    let error = app
+        .delete_wallet(DeleteWallet {
+            fingerprint: alice,
+            delete_keys: false,
+        })
+        .await
+        .expect_err("the wallet has a partial offer that holds funds");
+    assert!(error.to_string().contains("still hold funds"), "{error}");
+
+    let error = app
+        .delete_database(DeleteDatabase {
+            fingerprint: alice,
+            network,
+            shared: false,
+        })
+        .await
+        .expect_err("the database has a partial offer that holds funds");
+    assert!(error.to_string().contains("still hold funds"), "{error}");
+
+    // Nothing was deleted by the attempts.
+    assert!(is_active(&offer(&app, &offer_id).await?));
 
     Ok(())
 }

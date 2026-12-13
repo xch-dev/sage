@@ -987,14 +987,16 @@ mod tests {
             fingerprint: 1,
             network: network.clone(),
             shared: false,
-        })?;
+        })
+        .await?;
         assert!(sage.shared_db_path(1)?.try_exists()?);
 
         sage.delete_database(DeleteDatabase {
             fingerprint: 1,
             network,
             shared: true,
-        })?;
+        })
+        .await?;
 
         let shared = sage.shared_db_path(1)?;
         for suffix in ["", "-wal", "-shm"] {

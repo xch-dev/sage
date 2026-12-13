@@ -32,7 +32,7 @@ use sage_api::{
 use sage_config::{Wallet, WalletKind as ConfigWalletKind};
 use sage_database::{Database, Derivation};
 use sage_wallet::{SyncCommand, WalletKind};
-use sqlx::query;
+use sqlx::{Connection, SqliteConnection, query, query_scalar, sqlite::SqliteConnectOptions};
 
 use crate::{Error, Result, Sage, assign_fingerprint, watch_p2_puzzles};
 
@@ -250,12 +250,16 @@ impl Sage {
         Ok(ImportWalletResponse { fingerprint })
     }
 
-    pub fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
+    pub async fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
+            let database = path.join(format!("{}.sqlite", req.network));
+
+            ensure_no_locked_partial_offers(&[database.clone()]).await?;
+
             // Delete the specific SQLite file for this network
-            remove_sqlite_database(&path.join(format!("{}.sqlite", req.network)))?;
+            remove_sqlite_database(&database)?;
         }
 
         if req.shared {
@@ -265,7 +269,23 @@ impl Sage {
         Ok(DeleteDatabaseResponse {})
     }
 
-    pub fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
+    pub async fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
+        // The wallet's databases are deleted even when its key is kept, and the key alone
+        // can't get back what a partial offer holds.
+        let path = self.path.join("wallets").join(req.fingerprint.to_string());
+
+        if path.try_exists()? {
+            let databases = fs::read_dir(&path)?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "sqlite")
+                })
+                .collect::<Vec<_>>();
+
+            ensure_no_locked_partial_offers(&databases).await?;
+        }
+
         // Only a BLS wallet's key belongs to it. A key without a wallet isn't removed here.
         let owns_key = self
             .wallet_entry(req.fingerprint)
@@ -867,6 +887,46 @@ fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
 
 /// Removes a database file, along with its write-ahead log and shared memory files, which would
 /// otherwise be left behind.
+/// Fails if any of the wallet databases has a partial offer that still holds funds, with terms
+/// that are saved nowhere else. Without the terms, the funds can't be clawed back, even by
+/// restoring the wallet from its mnemonic.
+///
+/// An offer whose terms aren't known doesn't count, since anyone can make a wallet find one.
+/// Neither does a database that can't be read, so that a broken one can still be deleted.
+async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
+    let mut count = 0;
+
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+
+        let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+            continue;
+        };
+
+        count += query_scalar::<_, i64>(
+            "
+            SELECT COUNT(*) FROM partial_offers
+            WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+            ",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap_or(0);
+
+        connection.close().await.ok();
+    }
+
+    if count > 0 {
+        return Err(Error::PartialOffersHoldFunds(count));
+    }
+
+    Ok(())
+}
+
 fn remove_sqlite_database(path: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
