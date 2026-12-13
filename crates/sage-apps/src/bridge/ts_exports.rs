@@ -30,22 +30,24 @@ use crate::{
     RequestPermissionGrantsParams, RequestPermissionGrantsResult, ResolveBridgeApprovalArgs,
     RuntimeAckResult, RuntimeManagerActiveTaskbarRuntimeChangedEvent,
     RuntimeManagerRuntimesChangedEvent, RuntimeTargetParams, RustBridgeApprovalResponse,
-    RustBridgeInvokeResult, SageAppCapabilityDefinitionView, SageAppWalletScope,
-    SageNetworkPermissionInfo, SandboxStateChangedEvent, SandboxStateView,
+    RustBridgeInvokeResult, RustBridgeResponse, SageAppCapabilityDefinitionView,
+    SageAppWalletScope, SageNetworkPermissionInfo, SandboxStateChangedEvent, SandboxStateView,
     SelectedWalletChangedEvent, SetBeforeStopListenerParams, SystemKillRuntimeResult,
-    SystemWalletView, WalletFilterUnlockedCoinsParams, WalletFilterUnlockedCoinsResult,
-    WalletGetAssetBalanceParams, WalletGetAssetBalanceResult, WalletGetAssetCoinsParams,
-    WalletGetAssetCoinsResult, WalletGetContactsResult, WalletGetPublicKeysParams,
-    WalletGetPublicKeysResult, WalletListWalletsResult, WalletLookupAddressContactsResult,
-    WalletSendTransactionParams, WalletSendTransactionResult, WalletSendXchApprovalResponse,
-    WalletSendXchParams, WalletSignCoinSpendsParams, WalletSignCoinSpendsResult,
-    WalletSignMessageParams, WalletSignMessageResult,
+    SystemWalletView, WalletCreateOfferParams, WalletCreateOfferResult,
+    WalletFilterUnlockedCoinsParams, WalletFilterUnlockedCoinsResult, WalletGetAssetBalanceParams,
+    WalletGetAssetBalanceResult, WalletGetAssetCoinsParams, WalletGetAssetCoinsResult,
+    WalletGetContactsResult, WalletGetPublicKeysParams, WalletGetPublicKeysResult,
+    WalletListWalletsResult, WalletLookupAddressContactsResult, WalletSendTransactionParams,
+    WalletSendTransactionResult, WalletSendXchApprovalResponse, WalletSendXchParams,
+    WalletSignCoinSpendsParams, WalletSignCoinSpendsResult, WalletSignMessageParams,
+    WalletSignMessageResult,
 };
 
 pub fn export_user_bridge_typescript() -> Result<String, String> {
     let mut types = TypeCollection::default();
 
     types.register::<RustBridgeInvokeResult>();
+    types.register::<RustBridgeResponse>();
 
     types.register::<BridgePingResult>();
     types.register::<BridgeSendResult>();
@@ -82,6 +84,8 @@ pub fn export_user_bridge_typescript() -> Result<String, String> {
     types.register::<WalletSignMessageResult>();
     types.register::<WalletSendTransactionParams>();
     types.register::<WalletSendTransactionResult>();
+    types.register::<WalletCreateOfferParams>();
+    types.register::<WalletCreateOfferResult>();
     types.register::<GetSyncStatus>();
     types.register::<GetSyncStatusResponse>();
     types.register::<GetVersion>();

@@ -230,17 +230,18 @@ impl ServerHandler for AgentMcpHandler {
             .with_instructions(INSTRUCTIONS)
     }
 
-    async fn list_tools(
+    fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        let agent = authenticated_agent(&ctx)?;
-        let tools = tools_for_agent(&agent)
-            .into_iter()
-            .map(to_mcp_tool)
-            .collect();
-        Ok(ListToolsResult::with_all_items(tools))
+    ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
+        std::future::ready(authenticated_agent(&ctx).map(|agent| {
+            let tools = tools_for_agent(&agent)
+                .into_iter()
+                .map(to_mcp_tool)
+                .collect();
+            ListToolsResult::with_all_items(tools)
+        }))
     }
 
     async fn call_tool(

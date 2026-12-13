@@ -15,7 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import crossSpawn from 'cross-spawn';
-import { runCommand, signalProcessTree } from './run-command.mjs';
+import { agentCommand, runCommand, signalProcessTree } from './run-command.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sandboxDir = join(repoRoot, '.sandbox');
@@ -220,8 +220,7 @@ async function stop(exitCode) {
 
   const allExited = Promise.all(children.map((child) => child.exited));
 
-  // On Windows only a kill reaches the whole tree. `pnpm` runs behind a `cmd.exe` wrapper there,
-  // so stopping just the wrapper would leave Vite running.
+  // On Windows only a kill reaches the whole process tree.
   for (const child of children) {
     if (!child.done)
       signalProcessTree(child, isWindows ? 'SIGKILL' : 'SIGTERM');
@@ -251,7 +250,13 @@ async function main() {
   rmSync(paths.backendReady, { force: true });
 
   log('Building the sandbox backend...');
-  await runCommand('cargo', ['build', '--package', 'sage-sandbox'], {
+  const buildArgs = ['build', '--package', 'sage-sandbox'];
+  // Match the sandbox tests' dev-dependency so Cargo can reuse Tokio and
+  // its dependents in either direction. Keep existing UI-only builds warm.
+  if (process.argv.slice(2).includes('--test-features')) {
+    buildArgs.push('--features', 'tokio/test-util');
+  }
+  await runCommand(...agentCommand('cargo', buildArgs), {
     cwd: repoRoot,
     stdio: 'inherit',
   });
@@ -285,11 +290,14 @@ async function main() {
 
   const bridgeUrl = `http://127.0.0.1:${ready.port}`;
 
+  // Skip a second pnpm startup and track the Vite process itself for cleanup.
+  const vitePackage = fileURLToPath(import.meta.resolve('vite/package.json'));
+  const viteCli = resolve(dirname(vitePackage), readJson(vitePackage).bin.vite);
   log('Starting the UI...');
   const vite = spawnLogged(
     'Vite dev server',
-    'pnpm',
-    ['exec', 'vite', '--port', String(ports.app)],
+    process.execPath,
+    [viteCli, '--port', String(ports.app)],
     paths.viteLog,
     { SAGE_SANDBOX_BRIDGE: bridgeUrl },
   );

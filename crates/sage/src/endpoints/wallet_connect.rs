@@ -4,22 +4,22 @@ use chia_wallet_sdk::{
         bls::{master_to_wallet_hardened, master_to_wallet_unhardened, sign},
         puzzle_types::{DeriveSynthetic, Proof},
     },
-    driver::P2DelegatedConditionsLayer,
+    driver::{P2DelegatedConditionsLayer, P2OneOfManyLayer},
     prelude::*,
+    types::MerkleTree,
 };
 use sage_api::{
     Amount,
     wallet_connect::{
-        self, AssetCoinType, FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetCoins,
-        GetAssetCoinsResponse, LineageProof, SendTransactionImmediately,
-        SendTransactionImmediatelyResponse, SignMessageByAddress, SignMessageByAddressResponse,
-        SignMessageWithPublicKey, SignMessageWithPublicKeyResponse, SpendableCoin,
+        self, AssetCoinType, FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetBalance,
+        GetAssetBalanceResponse, GetAssetCoins, GetAssetCoinsResponse, LineageProof,
+        SendTransactionImmediately, SendTransactionImmediatelyResponse, SignMessageByAddress,
+        SignMessageByAddressResponse, SignMessageWithPublicKey, SignMessageWithPublicKeyResponse,
+        SpendableCoin,
     },
 };
 use sage_database::{AssetFilter, CoinFilterMode, CoinSortMode, DeserializePrimitive, P2Puzzle};
-use sage_wallet::{
-    Status, SyncCommand, Transaction, WalletError, insert_transaction, submit_to_peers,
-};
+use sage_wallet::{Status, WalletError, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -55,21 +55,7 @@ impl Sage {
         let (rows, _count) = wallet
             .db
             .coin_records(
-                match (req.kind, req.asset_id) {
-                    (None, _) => AssetFilter::Id(Bytes32::default()),
-                    (Some(AssetCoinType::Cat), None) => return Err(Error::MissingAssetId),
-                    (Some(AssetCoinType::Cat), Some(asset_id)) => {
-                        AssetFilter::Id(parse_asset_id(asset_id)?)
-                    }
-                    (Some(AssetCoinType::Did), None) => AssetFilter::Dids,
-                    (Some(AssetCoinType::Did), Some(asset_id)) => {
-                        AssetFilter::Id(parse_did_id(asset_id)?)
-                    }
-                    (Some(AssetCoinType::Nft), None) => AssetFilter::Nfts,
-                    (Some(AssetCoinType::Nft), Some(asset_id)) => {
-                        AssetFilter::Id(parse_nft_id(asset_id)?)
-                    }
-                },
+                asset_filter(req.kind, req.asset_id)?,
                 req.limit.unwrap_or(10),
                 req.offset.unwrap_or(0),
                 CoinSortMode::CreatedHeight,
@@ -120,6 +106,14 @@ impl Sage {
                 P2Puzzle::Arbor(key) => {
                     P2DelegatedConditionsLayer::new(key).construct_puzzle(&mut ctx)?
                 }
+                P2Puzzle::PartialOffer(partial_offer) => P2OneOfManyLayer::new(
+                    MerkleTree::new(&[
+                        partial_offer.partial_puzzle_hash,
+                        partial_offer.maker_puzzle_hash,
+                    ])
+                    .root(),
+                )
+                .construct_puzzle(&mut ctx)?,
                 P2Puzzle::External => return Err(WalletError::WatchOnly.into()),
             };
 
@@ -177,6 +171,28 @@ impl Sage {
         }
 
         Ok(items)
+    }
+
+    pub async fn get_asset_balance(&self, req: GetAssetBalance) -> Result<GetAssetBalanceResponse> {
+        let wallet = self.wallet()?;
+
+        let balance = wallet
+            .db
+            .asset_balance(asset_filter(req.kind, req.asset_id)?)
+            .await?;
+
+        // A watch wallet can't sign for its coins, so none of them can be spent.
+        let (spendable, spendable_coin_count) = if self.is_watch_only() {
+            (0, 0)
+        } else {
+            (balance.selectable, balance.selectable_coin_count)
+        };
+
+        Ok(GetAssetBalanceResponse {
+            confirmed: Amount::u128(balance.owned),
+            spendable: Amount::u128(spendable),
+            spendable_coin_count,
+        })
     }
 
     pub async fn sign_message_with_public_key(
@@ -255,6 +271,7 @@ impl Sage {
         // TODO: Should this be the normal way of sending transactions?
 
         let wallet = self.wallet()?;
+        let spends = wallet.lock_spends().await;
         let spend_bundle = rust_bundle(req.spend_bundle)?;
         let peers = self.peer_state.lock().await.peers();
 
@@ -264,28 +281,7 @@ impl Sage {
 
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
-                let peer = self
-                    .peer_state
-                    .lock()
-                    .await
-                    .acquire_peer()
-                    .ok_or(Error::NoPeers)?;
-
-                let subscriptions = insert_transaction(
-                    &wallet.db,
-                    &peer,
-                    wallet.genesis_challenge,
-                    spend_bundle.name(),
-                    Transaction::from_coin_spends(spend_bundle.coin_spends)?,
-                    spend_bundle.aggregated_signature,
-                )
-                .await?;
-
-                self.command_sender
-                    .send(SyncCommand::SubscribeCoins {
-                        coin_ids: subscriptions,
-                    })
-                    .await?;
+                self.submit_unchecked(spend_bundle, &spends).await?;
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");
 
@@ -340,5 +336,18 @@ fn rust_coin(coin: wallet_connect::Coin) -> Result<Coin> {
             .amount
             .to_u64()
             .ok_or(Error::InvalidCoinAmount(coin.amount.to_string()))?,
+    })
+}
+
+/// The coins that a dapp's asset type and ID refer to. No type means XCH.
+fn asset_filter(kind: Option<AssetCoinType>, asset_id: Option<String>) -> Result<AssetFilter> {
+    Ok(match (kind, asset_id) {
+        (None, _) => AssetFilter::Id(Bytes32::default()),
+        (Some(AssetCoinType::Cat), None) => return Err(Error::MissingAssetId),
+        (Some(AssetCoinType::Cat), Some(asset_id)) => AssetFilter::Id(parse_asset_id(asset_id)?),
+        (Some(AssetCoinType::Did), None) => AssetFilter::Dids,
+        (Some(AssetCoinType::Did), Some(asset_id)) => AssetFilter::Id(parse_did_id(asset_id)?),
+        (Some(AssetCoinType::Nft), None) => AssetFilter::Nfts,
+        (Some(AssetCoinType::Nft), Some(asset_id)) => AssetFilter::Id(parse_nft_id(asset_id)?),
     })
 }

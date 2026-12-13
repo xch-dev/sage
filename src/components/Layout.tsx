@@ -34,7 +34,7 @@ function WalletTransitionWrapper({
     <div
       className={`transition-all duration-300 ${
         !shouldShow
-          ? 'opacity-0 blur-sm pointer-events-none'
+          ? 'opacity-0 blur-xs pointer-events-none'
           : 'opacity-100 blur-0'
       } flex flex-col h-screen overflow-hidden ${
         props.transparentBackground ? 'bg-transparent' : 'bg-background'
@@ -51,9 +51,7 @@ function WalletTransitionWrapper({
             <Banner
               message={t`Watch-only wallet — these addresses can't be spent from here`}
               aria-label={t`Watch-only wallet`}
-              icon={
-                <Eye className='h-3 w-3 flex-shrink-0' aria-hidden='true' />
-              }
+              icon={<Eye className='h-3 w-3 shrink-0' aria-hidden='true' />}
             />
           ) : (
             isReadOnly && (
@@ -61,10 +59,7 @@ function WalletTransitionWrapper({
                 message={t`Read-only wallet — transactions require private keys`}
                 aria-label={t`Read-only wallet`}
                 icon={
-                  <Snowflake
-                    className='h-3 w-3 flex-shrink-0'
-                    aria-hidden='true'
-                  />
+                  <Snowflake className='h-3 w-3 shrink-0' aria-hidden='true' />
                 }
               />
             )
@@ -113,7 +108,7 @@ export function FullLayout(props: LayoutProps) {
         >
           <div className='bg-background flex h-full max-h-screen flex-col gap-2'>
             <div
-              className={`flex h-14 items-center pt-2 px-5 ${isCollapsed ? 'flex-col gap-2 justify-center' : 'justify-between'}`}
+              className={`flex h-14 items-center pt-2 px-5 ${isCollapsed ? 'flex-col gap-2 justify-center' : 'justify-between gap-2'}`}
             >
               <WalletSwitcher isCollapsed={isCollapsed} wallet={wallet} />
               <Tooltip>
@@ -121,7 +116,7 @@ export function FullLayout(props: LayoutProps) {
                   <button
                     type='button'
                     onClick={() => setIsCollapsed(!isCollapsed)}
-                    className='text-muted-foreground hover:text-primary transition-colors'
+                    className='shrink-0 text-muted-foreground hover:text-primary transition-colors'
                     aria-label={
                       isCollapsed ? t`Expand sidebar` : t`Collapse sidebar`
                     }

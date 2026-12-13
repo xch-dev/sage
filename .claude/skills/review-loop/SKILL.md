@@ -55,7 +55,7 @@ The state file is the memory of the loop. Reviewers start with fresh context, an
 
 Work on a `rigidity/` branch (lowercase; never `Rigidity/`), unless you're continuing someone else's PR branch. For a bug fix, write the failing regression test first. The usual places:
 
-- **Endpoints**: request and response types in `crates/sage-api` (`requests/`, `records/`, `types/`), and the handler as a `Sage` method in `crates/sage/src/endpoints/<area>.rs`. List it in `crates/sage-api/endpoints.json`, which generates the RPC route, client, CLI and Tauri command (`impl_endpoints!`, `impl_endpoints_tauri!`), or in `endpoints-tauri.json` for a Tauri command left out of RPC, client and CLI. The few commands written by hand in `src-tauri/src/commands.rs` are in neither file. Tests go in `crates/sage-rpc/src/tests/` (the RPC against the peer simulator) or inline in `crates/sage/src`.
+- **Endpoints**: request and response types in `crates/sage-api` (`requests/`, `records/`, `types/`), and the handler as a `Sage` method in `crates/sage/src/endpoints/<area>.rs`. List it in `crates/sage-api/endpoints.json`, which generates the RPC route, client, CLI and Tauri command (`impl_endpoints!`, `impl_endpoints_tauri!`), or in `endpoints-tauri.json` for a Tauri command left out of RPC, client and CLI. The few commands written by hand in `src-tauri/src/commands.rs` are in neither file. Endpoints share `Sage` under a read lock and run concurrently; one that takes `&mut self` must also be listed in `endpoints-exclusive.json` (it won't compile otherwise). An endpoint that selects coins and records a transaction or offer takes `wallet.lock_spends()` before selecting anything. Tests go in `crates/sage-rpc/src/tests/` (the RPC against the peer simulator) or inline in `crates/sage/src`.
 - **Registering Tauri commands** (fails only at runtime if missed): add every new command to `src-tauri/src/lib.rs`, in `sage_commands!` for `commands::*` (shared with mobile) or in `specta_builder()`'s desktop-only list for `apps::*` Sage Apps host commands, and allow it in `src-tauri/permissions/main-host.toml` (or `bridge.toml` for app webviews). The `permissions_allow_every_command` test catches a registered command that isn't allowed, but not one that was never registered.
 - **Database**: queries in `crates/sage-database/src/tables/`. Schema changes go in a new file under `migrations/`; never edit an existing migration, since wallets in the field have already run it. Migration and backfill tests go in `crates/sage-database/src/tests.rs`. `cargo sqlx prepare` needs a `.env` in the worktree root with `DATABASE_URL=sqlite://./test.sqlite` and a fresh `sqlx db reset -y` (see the README); a new worktree has no `.env`.
 - **Wallet and sync**: `crates/sage-wallet` (`wallet/` for spends, `sync_manager/` and `queues/` for syncing). Tests use the peer simulator in `crates/sage-wallet/src/test.rs`; follow the neighbouring tests rather than building a new harness.
@@ -73,6 +73,14 @@ Before each review round, including the first, regenerate what the change affect
 Read each regenerated file: a change you didn't expect usually means a mistake.
 
 Commit before the first review round, so each round's fixes are a separate diff.
+
+### Feedback between edits
+
+Keep the same worktree through the review rounds. Follow the concurrent build instructions in `AGENTS.md` for verification and final checks. The implementer owns the checks in section 6. Run those on the final tree even if every quick check passed.
+
+- **Frontend**. For repeated edits, keep `pnpm test:watch src/lib/fees.test.ts` running with the relevant test paths in one terminal. It caps workers at two and keeps Vitest's module graph warm. Check that a **new** run after the last save lists the intended tests and finishes. On a missed change, new test path, dependency or config change, restart with the updated paths or run `pnpm exec vitest run <paths>` once. Reinstall after dependency changes. Stop the watcher before final checks.
+- **Rust**. Start with `python3 scripts/agent-run.py cargo test -p <crate> <test_name>`. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. When alternating with `cargo test -p sage-sandbox`, use `pnpm sandbox --test-features` from the first launch so both builds share Tokio dependencies. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
+- **UI**. Keep your own sandbox and preview open across frontend fixes. Read the URLs from `.sandbox/instance.json`, verify the current scenario and wait for the edited UI before taking a screenshot. Use Bob's bridge in `docs/sandbox.md` for setup. Restart for backend changes or a clean chain, and use a fresh browser context when browser state matters. Never take over another session's sandbox.
 
 ## 3. Review rounds
 
@@ -99,12 +107,22 @@ Reviewers are sometimes confidently wrong. Before acting on a finding, check it:
 
 Mark each finding in the review log as **confirmed**, **rejected** (with the evidence), or **deferred** (real but out of scope, with where it's recorded), and add rejected ones to the Brief's Previously rejected list and deferred ones to Out of scope (with where they're recorded), so later rounds don't raise them again. Fix every confirmed blocker and major finding, and minor ones when they're cheap. Each confirmed correctness finding gets a regression test. Nits are optional.
 
-Then run the quick checks for what you touched (`cargo test -p <crate>`, `pnpm exec vitest run <path>`), regenerate generated files as in section 2, update the Brief, and commit (section 7).
+Then run the quick checks for what you touched (section 2), regenerate generated files as in section 2, update the Brief, and commit (section 7).
 
 ## 5. When to stop
 
 - **Clean**: a round with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
-- **Out of rounds**: stop after round 3 even if findings remain, and list them in the report. If round 3's fixes were more than trivial, first run one more round with only the correctness reviewer, to check the fixes; fix what it confirms and report it, without another round. A change that still has major findings after three rounds usually has a design problem that another round won't fix, and the user should look.
+- **No progress**: the rounds are going in circles. Stop after fixing a round's findings if any of these holds:
+
+  - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed, and that round's fix was a real attempt at it (not one the round knowingly left partial). A different bug in the same area doesn't count;
+  - the fixes are trading bugs back and forth: for three rounds in a row, every confirmed major-or-above finding is a regression that the previous round's fixes caused (it broke something that worked before the fix), and the fixes keep circling the same tension (fixing A breaks B, fixing B breaks A). New code having bugs of its own is normal and doesn't count: a finding that a fix is incomplete, misses an edge case or lacks a test is progress, so fix it and keep going;
+  - from round 5 on, the count of confirmed major-or-above findings went up in each of the last three rounds (for example 1, 2, 3, 4). A count that holds steady or wobbles doesn't count: rounds that each find and fix different real issues are making progress.
+
+  Don't stop on a hunch that the loop is circling: check the signal against the review log, and when it's borderline, run another round. Say in the report which signal held and the findings that tripped it. A loop that circles usually has a design problem that another round won't fix, and the user should look.
+
+- **Out of rounds**: stop after round 10 (or the limit the user gave) even if findings remain, and list them in the report.
+
+Before stopping for no progress or out of rounds, if the last round's fixes were more than trivial, run one more round with only the correctness reviewer, to check the fixes; fix what it confirms and report it, without another round.
 
 Whatever the stop, still run the final checks and open or update the PR, so the user has the work in hand.
 
@@ -124,9 +142,9 @@ pnpm prettier:check
 If anything the Rust build reads changed: `Cargo.toml`, `Cargo.lock`, `migrations/`, `.sqlx/`, or any file under `crates/`, `src-tauri/` (other than `gen/`) or `tauri-plugin-sage/`, since JSON and TOML there are compiled in with `include_str!`. `SQLX_OFFLINE=true` stops a local `.env` database from standing in for `.sqlx/` in crates that recompile, but it doesn't rebuild crates already compiled online, so `cargo sqlx prepare --workspace --check` below is what proves `.sqlx/` is current:
 
 ```bash
-SQLX_OFFLINE=true cargo clippy --workspace --all-features --all-targets -- -D warnings
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo fmt --all -- --files-with-diff --check
-SQLX_OFFLINE=true cargo test --workspace --all-features
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo test --workspace --all-features
 cargo machete --skip-target-dir
 ```
 
@@ -164,7 +182,7 @@ pnpm test:unit
 
 - Round 1: <n> findings, <n> confirmed. Caught: <the substantive ones, one line each>
 - Round 2: ...
-- Stopped because: <clean / out of rounds>
+- Stopped because: <clean / no progress (which signal) / out of rounds>
 
 ### Rejected findings
 
@@ -173,7 +191,7 @@ pnpm test:unit
 ### Left for you
 
 - <each provisional decision: what you picked and why, the alternatives, and what switching would take>
-- <confirmed findings left unfixed, if the loop ran out of rounds>
+- <confirmed findings left unfixed, if the loop stopped for no progress or ran out of rounds>
 
 ### Checks
 

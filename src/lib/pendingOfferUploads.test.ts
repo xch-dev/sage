@@ -34,6 +34,7 @@ vi.mock('react-toastify', () => ({
 
 const {
   MAX_UPLOAD_FAILURES,
+  clearPendingOfferUploads,
   processPendingOfferUploads,
   queuePendingOfferUpload,
 } = await import('./pendingOfferUploads');
@@ -69,6 +70,35 @@ describe('pending offer uploads', () => {
     uploadToDexie.mockResolvedValue(undefined);
     uploadToMintGarden.mockResolvedValue(undefined);
     getWallet.mockResolvedValue({ wallet: { fingerprint: 1 } });
+  });
+
+  it('forgets only the deleted wallet’s queued offers', async () => {
+    queue('a');
+    queue('b', 2);
+    queue('c');
+    clearPendingOfferUploads(1);
+    expect(queuedIds()).toEqual(['b']);
+    await processPendingOfferUploads(1);
+    expect(getOffer).not.toHaveBeenCalled();
+  });
+
+  it('stops when the wallet is deleted during the status check', async () => {
+    queue('a');
+    queue('b');
+    getOffer.mockResolvedValue(offerWithStatus('active'));
+    const processing = processPendingOfferUploads(1);
+    clearPendingOfferUploads(1);
+    await processing;
+    expect(getOffer).toHaveBeenCalledOnce();
+    expect(uploadToDexie).not.toHaveBeenCalled();
+    expect(queuedIds()).toEqual([]);
+  });
+
+  it('forgets active offers intended only for retired marketplaces', async () => {
+    queue('a', 1, ['retired']);
+    getOffer.mockResolvedValue(offerWithStatus('active'));
+    await processPendingOfferUploads(1);
+    expect(queuedIds()).toEqual([]);
   });
 
   it('waits while the offer is pending, then uploads it once', async () => {

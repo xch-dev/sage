@@ -121,7 +121,7 @@ impl SageAgentExecutor {
 #[async_trait]
 impl AgentToolExecutor for SageAgentExecutor {
     async fn current_fingerprint(&self) -> Option<u32> {
-        self.app_state.lock().await.config.global.fingerprint
+        self.app_state.read().await.config.global.fingerprint
     }
 
     async fn call(
@@ -131,7 +131,7 @@ impl AgentToolExecutor for SageAgentExecutor {
         arguments: Value,
     ) -> std::result::Result<Value, ToolError> {
         // Held until the endpoint returns, so that the wallet can't change after the check.
-        let sage = self.app_state.lock().await;
+        let sage = self.app_state.read().await;
         match authorize(
             &agent.identity(),
             tool.capability,
@@ -259,7 +259,7 @@ fn validate_wallet_scope(
 }
 
 async fn wallet_fingerprints(app_state: &AppState) -> Vec<u32> {
-    let sage = app_state.lock().await;
+    let sage = app_state.read().await;
     sage.wallet_config
         .wallets
         .iter()
@@ -594,6 +594,7 @@ mod tests {
     use sage_mcp::find_agent_tool;
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
+    use tokio::sync::RwLock;
 
     use super::*;
 
@@ -676,13 +677,13 @@ mod tests {
         }
         sage.logout(Logout {}).await.unwrap();
 
-        let state = Arc::new(Mutex::new(sage));
+        let state = Arc::new(RwLock::new(sage));
         (state, fingerprints[0], fingerprints[1], dir)
     }
 
     async fn login(state: &AppState, fingerprint: u32) {
         state
-            .lock()
+            .write()
             .await
             .login(Login { fingerprint })
             .await
@@ -871,7 +872,7 @@ mod tests {
         login(&state, a).await;
         // Derives addresses locally, since there is no peer to sync from.
         state
-            .lock()
+            .write()
             .await
             .increase_derivation_index(IncreaseDerivationIndex {
                 index: 1,

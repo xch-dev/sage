@@ -1,8 +1,8 @@
 use std::{fs, time::Duration};
 
 use crate::{
-    app_state::{self, AppState, Initialized, RpcTask},
-    error::Result,
+    app_state::{self, AppState, Initialized, RpcServerState},
+    error::{Error, Result},
 };
 use reqwest::StatusCode;
 use sage_api::{wallet_connect::*, *};
@@ -10,7 +10,6 @@ use sage_api_macro::impl_endpoints_tauri;
 #[cfg(not(mobile))]
 use sage_apps::ensure_initial_sandbox_run;
 use sage_config::{NetworkConfig, Wallet, WalletDefaults};
-use sage_rpc::start_rpc;
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
 use tauri::{AppHandle, State, command};
@@ -23,7 +22,7 @@ pub async fn initialize(
     app_handle: AppHandle,
     state: State<'_, AppState>,
     initialized: State<'_, Initialized>,
-    rpc_task: State<'_, RpcTask>,
+    rpc_server: State<'_, RpcServerState>,
 ) -> Result<()> {
     let mut initialized = initialized.0.lock().await;
 
@@ -33,7 +32,7 @@ pub async fn initialize(
         return result.clone();
     }
 
-    let mut sage = state.lock().await;
+    let mut sage = state.write().await;
     let result = app_state::initialize(app_handle.clone(), &mut sage)
         .await
         .map_err(Into::into);
@@ -48,7 +47,7 @@ pub async fn initialize(
         loop {
             sleep(Duration::from_secs(3)).await;
 
-            let app_state = app_state.lock().await;
+            let app_state = app_state.read().await;
 
             if let Err(error) = app_state.save_peers().await {
                 error!("Error while saving peers: {error:?}");
@@ -58,12 +57,11 @@ pub async fn initialize(
         }
     });
 
-    let app_state = state.lock().await;
-
-    if app_state.config.rpc.enabled {
-        *rpc_task.0.lock().await = Some(tokio::spawn(start_rpc((*state).clone())));
+    if state.read().await.config.rpc.enabled {
+        // The app is usable without the RPC server, so a failure to start it is only logged, and
+        // the settings show it instead of the server as running.
+        let _ = rpc_server.0.lock().await.start((*state).clone()).await;
     }
-    drop(app_state);
 
     #[cfg(not(mobile))]
     crate::agents::start_agent_server_if_enabled(app_handle.clone()).await;
@@ -84,7 +82,7 @@ impl_endpoints_tauri! {
         #[command]
         #[specta]
         pub async fn endpoint(state: State<'_, AppState>, req: Endpoint) -> Result<EndpointResponse> {
-            Ok(state.lock().await.endpoint(req) maybe_await?)
+            Ok(state.read_or_write().await.endpoint(req) maybe_await?)
         }
     )
 }
@@ -92,58 +90,59 @@ impl_endpoints_tauri! {
 #[command]
 #[specta]
 pub async fn validate_address(state: State<'_, AppState>, address: String) -> Result<bool> {
-    Ok(state.lock().await.is_valid_address(&address))
+    Ok(state.read().await.is_valid_address(&address))
 }
 
 #[command]
 #[specta]
 pub async fn network_config(state: State<'_, AppState>) -> Result<NetworkConfig> {
-    Ok(state.lock().await.config.network.clone())
+    Ok(state.read().await.config.network.clone())
 }
 
 #[command]
 #[specta]
 pub async fn wallet_config(state: State<'_, AppState>, fingerprint: u32) -> Result<Option<Wallet>> {
-    Ok(state.lock().await.wallet_entry(fingerprint).cloned())
+    Ok(state.read().await.wallet_entry(fingerprint).cloned())
 }
 
 #[command]
 #[specta]
 pub async fn default_wallet_config(state: State<'_, AppState>) -> Result<WalletDefaults> {
-    Ok(state.lock().await.wallet_config.defaults)
+    Ok(state.read().await.wallet_config.defaults)
 }
 
 #[command]
 #[specta]
-pub async fn is_rpc_running(rpc_task: State<'_, RpcTask>) -> Result<bool> {
-    Ok(rpc_task.0.lock().await.is_some())
+pub async fn get_rpc_status(rpc_server: State<'_, RpcServerState>) -> Result<RpcStatus> {
+    Ok(rpc_server.0.lock().await.status().await)
 }
 
 #[command]
 #[specta]
 pub async fn start_rpc_server(
     state: State<'_, AppState>,
-    rpc_task: State<'_, RpcTask>,
+    rpc_server: State<'_, RpcServerState>,
 ) -> Result<()> {
-    let mut rpc_task = rpc_task.0.lock().await;
-    *rpc_task = Some(tokio::spawn(start_rpc((*state).clone())));
-    Ok(())
+    rpc_server
+        .0
+        .lock()
+        .await
+        .start((*state).clone())
+        .await
+        .map_err(|error| Error::internal(format!("{error:#}")))
 }
 
 #[command]
 #[specta]
-pub async fn stop_rpc_server(rpc_task: State<'_, RpcTask>) -> Result<()> {
-    let mut rpc_task = rpc_task.0.lock().await;
-    if let Some(handle) = rpc_task.take() {
-        handle.abort();
-    }
+pub async fn stop_rpc_server(rpc_server: State<'_, RpcServerState>) -> Result<()> {
+    rpc_server.0.lock().await.stop().await;
     Ok(())
 }
 
 #[command]
 #[specta]
 pub async fn get_rpc_run_on_startup(state: State<'_, AppState>) -> Result<bool> {
-    Ok(state.lock().await.config.rpc.enabled)
+    Ok(state.read().await.config.rpc.enabled)
 }
 
 #[command]
@@ -152,34 +151,35 @@ pub async fn set_rpc_run_on_startup(
     state: State<'_, AppState>,
     run_on_startup: bool,
 ) -> Result<()> {
-    state.lock().await.config.rpc.enabled = run_on_startup;
-    state.lock().await.save_config()?;
+    let mut sage = state.write().await;
+    sage.config.rpc.enabled = run_on_startup;
+    sage.save_config()?;
     Ok(())
 }
 
 #[command]
 #[specta]
 pub async fn get_rpc_port(state: State<'_, AppState>) -> Result<u16> {
-    Ok(state.lock().await.config.rpc.port)
+    Ok(state.read().await.config.rpc.port)
 }
 
 #[command]
 #[specta]
 pub async fn set_rpc_port(state: State<'_, AppState>, port: u16) -> Result<()> {
-    state.lock().await.set_rpc_port(port)?;
+    state.write().await.set_rpc_port(port)?;
     Ok(())
 }
 
 #[command]
 #[specta]
 pub async fn get_log_level(state: State<'_, AppState>) -> Result<String> {
-    Ok(state.lock().await.config.global.log_level.clone())
+    Ok(state.read().await.config.global.log_level.clone())
 }
 
 #[command]
 #[specta]
 pub async fn set_log_level(state: State<'_, AppState>, level: String) -> Result<()> {
-    state.lock().await.set_log_level(&level)?;
+    state.write().await.set_log_level(&level)?;
     Ok(())
 }
 
@@ -187,7 +187,7 @@ pub async fn set_log_level(state: State<'_, AppState>, level: String) -> Result<
 #[specta]
 pub async fn switch_wallet(app_handle: AppHandle, state: State<'_, AppState>) -> Result<()> {
     {
-        state.lock().await.switch_wallet().await?;
+        state.write().await.switch_wallet().await?;
     }
 
     #[cfg(not(mobile))]
@@ -208,7 +208,7 @@ pub async fn switch_wallet(app_handle: AppHandle, state: State<'_, AppState>) ->
 #[command]
 #[specta]
 pub async fn move_key(state: State<'_, AppState>, fingerprint: u32, index: u32) -> Result<()> {
-    Ok(state.lock().await.move_key(fingerprint, index)?)
+    Ok(state.write().await.move_key(fingerprint, index)?)
 }
 
 #[command]
@@ -256,7 +256,7 @@ pub struct LogFile {
 #[command]
 #[specta]
 pub async fn get_logs(state: State<'_, AppState>) -> Result<Vec<LogFile>> {
-    let state = state.lock().await;
+    let state = state.read().await;
     let files = fs::read_dir(state.path.join("log"))?;
 
     let mut log_files = Vec::new();

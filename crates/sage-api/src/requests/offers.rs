@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Amount, HandleConfirmation, OfferHandleNft, OfferRecord, OfferRecordStatus, OfferSummary,
-    SpendBundleJson, TransactionSummary,
+    Amount, HandleConfirmation, OfferHandleNft, OfferKind, OfferRecord, OfferRecordStatus,
+    OfferSummary, SpendBundleJson, TransactionSummary,
 };
 
 use super::TransactionResponse;
@@ -12,7 +12,7 @@ use super::TransactionResponse;
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Create a new offer for peer-to-peer trading of assets."
+        description = "Create and sign an offer of assets from the active wallet in exchange for requested assets, optionally with an expiration. Unless auto_import is false, the offer is saved and its coins are locked while it's active. With pre_split_fee, a transaction splitting the coins is submitted right away if they need splitting, and the offer is always saved, staying pending until that transaction confirms."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +54,13 @@ pub struct MakeOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub pre_split_fee: Option<Amount>,
+    /// Fee rate for the transaction that splits the coins, in mojos per cost. When set, its fee
+    /// is raised until it covers that transaction's cost at this rate, and `pre_split_fee` is
+    /// the least it pays. The offer's own fee is always `fee`, since an offer's cost isn't
+    /// known until it's taken.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub pre_split_fee_per_cost: Option<f64>,
 }
 
 /// Asset amount in an offer
@@ -90,12 +97,69 @@ pub struct MakeOfferResponse {
     pub pre_split_transaction_id: Option<String>,
 }
 
+/// Create a new partial offer
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Offers",
+        description = "Create a CHIP-0052 partial offer of XCH or a CAT for XCH or a CAT, which can be filled in parts at a fixed price. The offered amount is locked in a coin on chain by a transaction that's submitted right away, and the offer is pending until it's confirmed. The offer is saved, and tracked as it's filled. Only the maker can get the funds back, by cancelling the offer."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct MakePartialOffer {
+    /// The asset and amount to lock in the offer
+    pub offered_asset: OfferAmount,
+    /// The asset to be paid in, and the amount that fills the whole offer, which sets the price
+    pub requested_asset: OfferAmount,
+    /// The least of the requested asset that each fill must pay (1 mojo when omitted)
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub min_requested_amount: Option<Amount>,
+    /// The blockchain fee that each fill must pay
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub required_fee: Option<Amount>,
+    /// Optional timestamp after which the offer can't be filled. The funds stay locked until
+    /// the offer is cancelled.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub expires_at_second: Option<u64>,
+    /// Fee of the transaction that creates the offer
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, and `fee` is the least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Optional specific coin IDs to use for the offer instead of auto-selecting
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub coin_ids: Option<Vec<String>>,
+}
+
+/// Response with created partial offer
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Offers"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct MakePartialOfferResponse {
+    /// Offer string (bech32 encoded, starting with `partial1`). It shouldn't be shared before
+    /// the transaction is confirmed.
+    pub offer: String,
+    /// Offer ID, which is the ID of the first offer coin
+    pub offer_id: String,
+    /// The ID of the transaction that creates the offer coin
+    pub transaction_id: String,
+}
+
 /// Accept an offer
 #[cfg_attr(
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Accept and complete an offer created by another party."
+        description = "Take an offer, signing the wallet's side and combining it with the offer. Returns the signed spend bundle, which is submitted if auto_submit is set, or can be passed to submit_transaction. Offers of a handle NFT with a pending transfer, or one that can't be checked, are refused. A partial offer is filled with `amount` of the asset it requests, or all that's left of it."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,8 +168,19 @@ pub struct MakeOfferResponse {
 pub struct TakeOffer {
     /// Offer string to accept
     pub offer: String,
-    /// Transaction fee
+    /// For a partial offer, the amount of the requested asset to pay. Fills all that's left
+    /// of the offer when omitted. Not allowed for other offers.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub amount: Option<Amount>,
+    /// Transaction fee. The fee that a partial offer requires of each fill is paid on top.
     pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
     /// Whether to automatically submit the transaction
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
@@ -131,7 +206,7 @@ pub struct TakeOfferResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Combine multiple offers into a single compound offer."
+        description = "Combine several offers into one offer, which is taken all at once."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,7 +232,7 @@ pub struct CombineOffersResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "View the details of an offer without accepting it."
+        description = "Summarize an offer and its status without importing or taking it, and check any XCHandles handle NFTs it offers."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,7 +265,7 @@ pub struct ViewOfferResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Import an offer file from an external source."
+        description = "Save an offer made by this wallet to its offer list, so its status is tracked and its coins are locked. Offers made by other wallets can't be imported. Returns its offer ID."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,7 +291,7 @@ pub struct ImportOfferResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "List all offers created by or available to this wallet."
+        description = "List the offers made by this wallet, with filtering, searching, sorting and pagination."
     )
 )]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -232,6 +307,9 @@ pub struct GetOffers {
     /// Only return offers with this status
     #[serde(default)]
     pub status: Option<OfferRecordStatus>,
+    /// Only return offers of this kind
+    #[serde(default)]
+    pub kind: Option<OfferKind>,
     /// Search by asset name, ticker, asset/offer id, or NFT/DID/option address
     #[serde(default)]
     pub find_value: Option<String>,
@@ -286,7 +364,7 @@ pub struct GetOffersResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Get all offers that involve a specific asset."
+        description = "List the active offers saved in the wallet that include an asset, given a CAT asset ID or an NFT or option ID."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,7 +390,7 @@ pub struct GetOffersForAssetResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Get detailed information about a specific offer by ID."
+        description = "Get an offer saved in the wallet by its offer ID."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -338,7 +416,7 @@ pub struct GetOfferResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Delete an offer from the wallet (doesn't cancel on-chain)."
+        description = "Remove an offer from the wallet, which unlocks its coins. The offer isn't cancelled, so anyone with a copy can still take it."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,7 +439,7 @@ pub struct DeleteOfferResponse {}
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Cancel an offer by spending the offered coins on-chain.",
+        description = "Cancel an offer on chain by spending its coins back to the wallet, so it can no longer be taken.",
         response_type = "TransactionResponse"
     )
 )]
@@ -373,6 +451,12 @@ pub struct CancelOffer {
     pub offer_id: String,
     /// Transaction fee
     pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
     /// Whether to automatically submit the transaction
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
@@ -390,7 +474,7 @@ pub type CancelOfferResponse = TransactionResponse;
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Cancel multiple offers in a single transaction.",
+        description = "Cancel several offers on chain in one transaction. The fee is paid once per offer.",
         response_type = "TransactionResponse"
     )
 )]
@@ -402,6 +486,12 @@ pub struct CancelOffers {
     pub offer_ids: Vec<String>,
     /// Transaction fee
     pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
     /// Whether to automatically submit the transaction
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]

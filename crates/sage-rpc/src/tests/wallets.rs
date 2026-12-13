@@ -2,7 +2,7 @@ use anyhow::Result;
 use bip39::Mnemonic;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
-    DeleteWallet, GetKey, GetKeys, GetWallet, GetWallets, ImportWallet, Login,
+    DeleteWallet, GetKey, GetKeys, GetSyncStatus, GetWallet, GetWallets, ImportWallet, Login,
     SetTransactionExpiration, WalletKind,
 };
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ async fn imports_a_key_that_is_not_a_wallet_yet() -> Result<()> {
     let master_pk = SecretKey::from_seed(&mnemonic.to_seed("")).public_key();
 
     // The keychain can hold keys without wallets, such as a public key added on its own.
-    let fingerprint = app.sage.lock().await.keychain.add_public_key(&master_pk)?;
+    let fingerprint = app.sage.write().await.keychain.add_public_key(&master_pk)?;
 
     let import = |save_secrets| ImportWallet {
         name: "Imported".to_string(),
@@ -95,6 +95,87 @@ async fn imports_a_key_that_is_not_a_wallet_yet() -> Result<()> {
         .expect_err("the wallet already exists");
     assert!(error.to_string().contains("already exists"), "{error}");
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_the_open_wallet_closes_it_and_removes_only_its_directory() -> Result<()> {
+    check_open_wallet_deletion(false).await
+}
+
+#[tokio::test]
+async fn deleting_the_loaded_wallet_after_a_failed_switch_closes_it() -> Result<()> {
+    check_open_wallet_deletion(true).await
+}
+
+async fn check_open_wallet_deletion(failed_switch: bool) -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let fingerprint = app.setup_bls(0).await?;
+    let other_fingerprint = app
+        .import_wallet(ImportWallet {
+            name: "Closed".to_string(),
+            key: Mnemonic::from_entropy(&[17; 16])?.to_string(),
+            derivation_index: 1,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: false,
+            emoji: None,
+        })
+        .await?
+        .fingerprint;
+    assert_eq!(app.sage.read().await.wallet()?.fingerprint, fingerprint);
+    let wallets = app._dir.path().join("wallets");
+    let dir = wallets.join(fingerprint.to_string());
+    assert!(dir.is_dir());
+    let secondary = dir.join("other-network.sqlite");
+    std::fs::write(
+        &secondary,
+        b"invalid sqlite header, cannot verify offer terms",
+    )?;
+    let error = app
+        .delete_wallet(DeleteWallet {
+            fingerprint,
+            delete_keys: true,
+        })
+        .await
+        .expect_err("all networks must be checked before deletion");
+    assert!(error.to_string().contains("couldn't be checked"), "{error}");
+    assert_eq!(app.sage.read().await.wallet()?.fingerprint, fingerprint);
+    assert!(secondary.is_file());
+    std::fs::write(secondary, [])?;
+    let other = wallets.join(other_fingerprint.to_string());
+    if failed_switch {
+        // Login saves the new selection before opening its database.
+        let mut sage = app.sage.write().await;
+        sage.config.global.fingerprint = Some(other_fingerprint);
+        sage.save_config()?;
+    }
+
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: true,
+    })
+    .await?;
+
+    let sage = app.sage.read().await;
+    assert!(sage.wallet.is_none());
+    assert!(sage.config.global.fingerprint.is_none());
+    assert!(!sage.keychain.contains(fingerprint));
+    assert!(!dir.exists());
+    assert!(other.is_dir());
+    assert!(sage.keychain.contains(other_fingerprint));
+    assert!(sage.wallet_entry(other_fingerprint).is_some());
+    drop(sage);
+
+    // Like the creation form, the second wallet derived one address at import.
+    // Its receive address must be available without waiting for sync.
+    app.login(Login {
+        fingerprint: other_fingerprint,
+    })
+    .await?;
+    let status = app.get_sync_status(GetSyncStatus {}).await?;
+    assert!(status.receive_address.starts_with("txch1"));
     Ok(())
 }
 
@@ -179,7 +260,7 @@ async fn reimporting_restores_a_wallet_whose_key_is_missing() -> Result<()> {
     let fingerprint = app.import_wallet(import("Original")).await?.fingerprint;
 
     // Without its key, such as after restoring an older keychain, the wallet is hidden.
-    app.sage.lock().await.keychain.remove(fingerprint);
+    app.sage.write().await.keychain.remove(fingerprint);
     assert!(app.get_wallets(GetWallets {}).await?.wallets.is_empty());
 
     assert_eq!(
@@ -206,7 +287,7 @@ async fn logging_into_a_key_that_is_not_a_wallet_fails() -> Result<()> {
     let app = TestApp::new().await?;
 
     let master_pk = SecretKey::from_seed(&[8; 32]).public_key();
-    let fingerprint = app.sage.lock().await.keychain.add_public_key(&master_pk)?;
+    let fingerprint = app.sage.write().await.keychain.add_public_key(&master_pk)?;
 
     let error = app
         .login(Login { fingerprint })
@@ -215,7 +296,7 @@ async fn logging_into_a_key_that_is_not_a_wallet_fails() -> Result<()> {
     assert!(error.to_string().contains("Unknown fingerprint"), "{error}");
 
     // Nothing is saved, so the next start doesn't try to open it.
-    assert_eq!(app.sage.lock().await.config.global.fingerprint, None);
+    assert_eq!(app.sage.read().await.config.global.fingerprint, None);
 
     // Neither is a wallet whose key is missing.
     let wallet = app
@@ -232,10 +313,9 @@ async fn logging_into_a_key_that_is_not_a_wallet_fails() -> Result<()> {
         .await?
         .fingerprint;
     {
-        let mut sage = app.sage.lock().await;
+        let mut sage = app.sage.write().await;
         sage.keychain.remove(wallet);
-        // Importing it selected it, so that's undone to see whether logging in saves it.
-        sage.config.global.fingerprint = None;
+        assert!(sage.config.global.fingerprint.is_none());
     }
 
     let error = app
@@ -245,7 +325,7 @@ async fn logging_into_a_key_that_is_not_a_wallet_fails() -> Result<()> {
         .await
         .expect_err("a wallet without its key can't be logged into");
     assert!(error.to_string().contains("Unknown fingerprint"), "{error}");
-    assert_eq!(app.sage.lock().await.config.global.fingerprint, None);
+    assert_eq!(app.sage.read().await.config.global.fingerprint, None);
 
     Ok(())
 }
@@ -258,7 +338,7 @@ async fn sets_the_transaction_expiration() -> Result<()> {
 
     // Transactions expire after an hour unless told otherwise.
     {
-        let sage = app.sage.lock().await;
+        let sage = app.sage.read().await;
         assert_eq!(sage.wallet_config.defaults.transaction_expiration, 3600);
         assert_eq!(sage.wallet()?.transaction_expiration(), 3600);
     }
@@ -268,7 +348,7 @@ async fn sets_the_transaction_expiration() -> Result<()> {
 
     // The setting is saved, and the wallet that's logged in uses it straight away.
     {
-        let sage = app.sage.lock().await;
+        let sage = app.sage.read().await;
         assert_eq!(sage.wallet_config.defaults.transaction_expiration, 0);
         assert_eq!(sage.wallet()?.transaction_expiration(), 0);
 
@@ -293,7 +373,7 @@ async fn sets_the_transaction_expiration() -> Result<()> {
     app.set_transaction_expiration(SetTransactionExpiration { seconds: 300 })
         .await?;
     assert_eq!(
-        app.sage.lock().await.wallet()?.transaction_expiration(),
+        app.sage.read().await.wallet()?.transaction_expiration(),
         300
     );
 
@@ -302,7 +382,7 @@ async fn sets_the_transaction_expiration() -> Result<()> {
 
     // A wallet that logs in later uses it too.
     app.setup_bls(0).await?;
-    assert_eq!(app.sage.lock().await.wallet()?.transaction_expiration(), 0);
+    assert_eq!(app.sage.read().await.wallet()?.transaction_expiration(), 0);
 
     Ok(())
 }

@@ -108,7 +108,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'wallet',
       group: 'wallet',
       label: t`Wallet`,
-      description: t`Name, emoji, network override and change address`,
+      description: t`Name, emoji, network, change address and wallet deletion`,
       icon: WalletIcon,
       render: (fingerprint) =>
         fingerprint !== null && <WalletSettings fingerprint={fingerprint} />,
@@ -128,7 +128,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'about',
       group: 'about',
       label: t`About`,
-      description: t`Version, log level and logs`,
+      description: t`Version, updates, log level and logs`,
       icon: InfoIcon,
       render: () => <AboutSettings />,
     },

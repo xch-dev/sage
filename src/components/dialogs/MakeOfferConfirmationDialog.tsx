@@ -12,6 +12,14 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { useFeeRates } from '@/hooks/useFeeRates';
+import {
+  autoFeeAtRate,
+  autoFeeRateFor,
+  autoFeeTier,
+  formatRate,
+  isAutoFee,
+} from '@/lib/fees';
 import { marketplaces } from '@/lib/marketplaces';
 import { isMutableNft, mutableNftLabel } from '@/lib/nftUpdater';
 import { emptyNftRecord, getAssetDisplayName } from '@/lib/utils';
@@ -27,7 +35,11 @@ import { ScrollArea } from '../ui/scroll-area';
 interface MakeOfferConfirmationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
+  /**
+   * Called with the split fee to pay. An automatic one is at the rate shown, rather than
+   * whatever the tier's rate is by the time the offer is made.
+   */
+  onConfirm: (preSplitFee: string | null) => void;
   offerState: OfferState;
   splitNftOffers: boolean;
   fee: string;
@@ -419,6 +431,19 @@ export function MakeOfferConfirmationDialog({
   setEnabledMarketplaces,
 }: MakeOfferConfirmationDialogProps) {
   const [xchToken, setXchToken] = useState<TokenRecord | null>(null);
+  const feeRates = useFeeRates();
+  // An automatic split fee is calculated when the offer is made, at this rate.
+  const splitFeeRate = isAutoFee(preSplitFee)
+    ? autoFeeRateFor(preSplitFee, feeRates)
+    : null;
+  // A tier's rate is shown as it's paid; one that was entered is shown as it was entered.
+  const splitFeeTier = isAutoFee(preSplitFee) ? autoFeeTier(preSplitFee) : null;
+  const shownSplitFeeRate =
+    splitFeeRate === null
+      ? null
+      : splitFeeTier !== null
+        ? formatRate(splitFeeRate)
+        : String(splitFeeRate);
 
   useEffect(() => {
     const fetchXchToken = async () => {
@@ -437,7 +462,11 @@ export function MakeOfferConfirmationDialog({
   }, [open]);
 
   const handleConfirm = () => {
-    onConfirm();
+    onConfirm(
+      splitFeeTier !== null && shownSplitFeeRate !== null
+        ? autoFeeAtRate(shownSplitFeeRate)
+        : preSplitFee,
+    );
     onOpenChange(false);
   };
 
@@ -524,7 +553,7 @@ export function MakeOfferConfirmationDialog({
                 ) {
                   return (
                     <div className='flex items-center gap-2 p-3 mb-2 rounded border border-yellow-400 bg-yellow-50 text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-200'>
-                      <AlertTriangle className='h-5 w-5 text-yellow-500 flex-shrink-0' />
+                      <AlertTriangle className='h-5 w-5 text-yellow-500 shrink-0' />
                       <span className='font-semibold'>
                         <Trans>
                           Warning: This is a one-sided offer. You are not
@@ -605,6 +634,30 @@ export function MakeOfferConfirmationDialog({
             </div>
           )}
 
+          {offerState.partial && (
+            <div>
+              <h3 className='text-md font-semibold mb-1'>
+                <Trans>Partial Fills</Trans>
+              </h3>
+              <p className='text-xs text-muted-foreground'>
+                <Trans>
+                  The offered amount is locked on chain now, with a transaction
+                  that pays the network fee. Anyone with the offer can take a
+                  part of it at the same price until nothing is left. Cancelling
+                  it returns what&apos;s left to your wallet.
+                </Trans>
+              </p>
+              <p className='mt-1 text-xs text-muted-foreground'>
+                <Trans>
+                  Keep a copy of the offer once it&apos;s made. Until its first
+                  fill, your recovery phrase alone can&apos;t get the locked
+                  amount back: a restored wallet finds the offer on chain, but
+                  needs the offer to be imported before it can cancel it.
+                </Trans>
+              </p>
+            </div>
+          )}
+
           {preSplitFee !== null && (
             <div>
               <h3 className='text-md font-semibold mb-1'>
@@ -612,14 +665,28 @@ export function MakeOfferConfirmationDialog({
               </h3>
               <p className='text-sm'>
                 <Trans>Split Fee:</Trans>{' '}
-                <NumberFormat
-                  value={preSplitFee || '0'}
-                  minimumFractionDigits={2}
-                  maximumFractionDigits={xchToken?.precision ?? 12}
-                />{' '}
-                {xchToken
-                  ? getAssetDisplayName(xchToken.name, xchToken.ticker, 'token')
-                  : 'XCH'}
+                {isAutoFee(preSplitFee) ? (
+                  shownSplitFeeRate !== null ? (
+                    <Trans>Automatic, {shownSplitFeeRate} mojos per cost</Trans>
+                  ) : (
+                    <Trans>Automatic</Trans>
+                  )
+                ) : (
+                  <>
+                    <NumberFormat
+                      value={preSplitFee || '0'}
+                      minimumFractionDigits={2}
+                      maximumFractionDigits={xchToken?.precision ?? 12}
+                    />{' '}
+                    {xchToken
+                      ? getAssetDisplayName(
+                          xchToken.name,
+                          xchToken.ticker,
+                          'token',
+                        )
+                      : 'XCH'}
+                  </>
+                )}
               </p>
               <p className='text-xs text-muted-foreground'>
                 <Trans>

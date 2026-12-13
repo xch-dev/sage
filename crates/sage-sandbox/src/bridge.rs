@@ -8,7 +8,7 @@ use std::{collections::HashMap, convert::Infallible, path::Path as FsPath, sync:
 
 use axum::{
     Json, Router,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{FromRef, Path, State, rejection::JsonRejection},
     http::StatusCode,
     response::{
         IntoResponse, Response,
@@ -20,31 +20,45 @@ use chia_wallet_sdk::test::PeerSimulator;
 use futures_util::{Stream, stream};
 use sage::Sage;
 use sage_api::SyncEvent as ApiEvent;
+use sage_rpc::RpcServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::broadcast::{self, error::RecvError},
+    sync::{
+        Mutex, RwLock,
+        broadcast::{self, error::RecvError},
+    },
 };
 
-use crate::{BridgeError, SandboxWallet, WalletInfo, call_endpoint, start_wallets};
+use crate::{
+    BridgeError, FeeEstimatesState, SandboxWallet, WalletInfo, call_endpoint, fee_estimates,
+    get_fee_estimate, set_fee_estimates, start_wallets,
+};
 
 #[derive(Debug, Clone)]
 struct BridgeState {
     wallets: Arc<HashMap<String, SandboxWallet>>,
     /// The wallets' details in startup order, for `GET /`.
     infos: Arc<Vec<WalletInfo>>,
+    fee_estimates: FeeEstimatesState,
 }
 
-/// Starts the wallets, pointed at the XCHandles stand-in that `listener` will serve, and returns
-/// the bridge to serve on it along with the wallets' details.
+impl FromRef<BridgeState> for FeeEstimatesState {
+    fn from_ref(state: &BridgeState) -> Self {
+        state.fee_estimates.clone()
+    }
+}
+
+/// Starts the wallets, pointed at the stand-ins for the XCHandles and Coinset APIs that `listener`
+/// will serve, and returns the bridge to serve on it along with the wallets' details.
 pub async fn start_bridge(
     data_dir: &FsPath,
     sim: &PeerSimulator,
     listener: &TcpListener,
 ) -> anyhow::Result<(Router, Vec<WalletInfo>)> {
-    let xchandles_url = format!("http://{}/xchandles", listener.local_addr()?);
-    let wallets = start_wallets(data_dir, sim, &xchandles_url).await?;
+    let bridge_url = format!("http://{}", listener.local_addr()?);
+    let wallets = start_wallets(data_dir, sim, &bridge_url).await?;
     let infos = wallets.iter().map(|wallet| wallet.info.clone()).collect();
 
     Ok((bridge_router(wallets), infos))
@@ -62,9 +76,12 @@ fn bridge_router(wallets: Vec<SandboxWallet>) -> Router {
         .route("/:wallet/invoke/:command", post(invoke))
         .route("/:wallet/events", get(events))
         .route("/xchandles/*path", any(xchandles))
+        .route("/coinset/get_fee_estimate", post(get_fee_estimate))
+        .route("/fee-estimates", get(fee_estimates).post(set_fee_estimates))
         .with_state(BridgeState {
             wallets: Arc::new(wallets),
             infos: Arc::new(infos),
+            fee_estimates: FeeEstimatesState::default(),
         })
 }
 
@@ -91,9 +108,17 @@ async fn invoke(
     // Run the command on its own task, so that it finishes even if the page goes away mid-request,
     // as a Tauri command would.
     let sage = wallet.sage.clone();
+    let rpc = wallet.rpc.clone();
     let result = tokio::spawn(async move {
-        let mut sage = sage.lock().await;
-        invoke_command(&mut sage, &command, args).await
+        // The RPC server reads `Sage` when it starts, so these run without holding it.
+        if let Some(result) = invoke_rpc_command(&sage, &rpc, &command).await {
+            return result;
+        }
+
+        // The commands run one at a time here, for simplicity, rather than concurrently like
+        // the read-only ones do in the app.
+        let mut sage = sage.write().await;
+        Box::pin(invoke_command(&mut sage, &command, args)).await
     })
     .await;
 
@@ -104,6 +129,30 @@ async fn invoke(
             "The command panicked: {error}"
         ))),
     }
+}
+
+/// Handles the RPC server's commands as `src-tauri/src/commands.rs` does, running the real server.
+/// Returns `None` for any other command.
+async fn invoke_rpc_command(
+    sage: &Arc<RwLock<Sage>>,
+    rpc: &Mutex<RpcServer>,
+    command: &str,
+) -> Option<Result<Value, BridgeError>> {
+    Some(match command {
+        "get_rpc_status" => BridgeError::to_value(rpc.lock().await.status().await),
+        "start_rpc_server" => rpc
+            .lock()
+            .await
+            .start(sage.clone())
+            .await
+            .map(|()| Value::Null)
+            .map_err(|error| BridgeError::internal(format!("{error:#}"))),
+        "stop_rpc_server" => {
+            rpc.lock().await.stop().await;
+            Ok(Value::Null)
+        }
+        _ => return None,
+    })
 }
 
 /// Handles the commands that `src-tauri/src/commands.rs` implements by hand, then falls back to
@@ -131,9 +180,8 @@ async fn invoke_command(sage: &mut Sage, command: &str, args: Value) -> Result<V
             sage.move_key(fingerprint, index)?;
             Ok(Value::Null)
         }
-        // The RPC server would listen on the real RPC port, which could clash with a running Sage.
-        "is_rpc_running" | "get_rpc_run_on_startup" => Ok(Value::Bool(false)),
-        // The port is saved, but the sandbox never starts the RPC server.
+        // The sandbox never starts the RPC server on its own.
+        "get_rpc_run_on_startup" => Ok(Value::Bool(false)),
         "get_rpc_port" => BridgeError::to_value(sage.config.rpc.port),
         "set_rpc_port" => {
             let PortArgs { port } = parse_args(args)?;
@@ -154,11 +202,13 @@ async fn invoke_command(sage: &mut Sage, command: &str, args: Value) -> Result<V
                 _ => Value::Null,
             };
 
-            call_endpoint(sage, command, req).await.unwrap_or_else(|| {
-                Err(BridgeError::api(format!(
-                    "`{command}` isn't available in the sandbox"
-                )))
-            })
+            Box::pin(call_endpoint(sage, command, req))
+                .await
+                .unwrap_or_else(|| {
+                    Err(BridgeError::api(format!(
+                        "`{command}` isn't available in the sandbox"
+                    )))
+                })
         }
     }
 }
@@ -235,7 +285,7 @@ async fn xchandles() -> Response {
         .into_response()
 }
 
-fn bad_request(error: BridgeError) -> Response {
+pub(crate) fn bad_request(error: BridgeError) -> Response {
     (StatusCode::BAD_REQUEST, Json(error)).into_response()
 }
 

@@ -1,6 +1,8 @@
 import { commands, MakeOfferResponse, OfferAmount } from '@/bindings';
 import { useBiometric } from '@/hooks/useBiometric';
 import { futureExpirationTimestamp } from '@/lib/expiration';
+import { feeParams } from '@/lib/fees';
+import { canBePartialOffer } from '@/lib/partialOffers';
 import { toMojos } from '@/lib/utils';
 import { OfferState, useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
@@ -81,10 +83,6 @@ export function useOfferProcessor({
       (offerState.fee || '0').toString(),
       walletState.sync.unit.precision,
     );
-    const pre_split_fee =
-      preSplitFee === null
-        ? null
-        : toMojos(preSplitFee || '0', walletState.sync.unit.precision);
 
     const createdOffer = (data: MakeOfferResponse): CreatedOffer => ({
       offer: data.offer,
@@ -93,7 +91,46 @@ export function useOfferProcessor({
     });
 
     try {
+      // The coin splitting transaction is complete on its own, so its fee can be calculated
+      // from its cost, unlike the offer's.
+      const preSplit =
+        preSplitFee === null
+          ? null
+          : await feeParams(preSplitFee, walletState.sync.unit.precision);
+      const pre_split_fee = preSplit?.fee ?? null;
+      const pre_split_fee_per_cost = preSplit?.fee_per_cost ?? null;
+
       if (
+        offerState.partial &&
+        canBePartialOffer(offerState.offered, offerState.requested)
+      ) {
+        onProgress?.(0);
+
+        const [requested] = offerState.requested.tokens;
+        const requestedPrecision = requested.asset_id ? 3 : 12;
+        const minAmount = offerState.partialMinAmount?.trim();
+        const requiredFee = offerState.partialRequiredFee?.trim();
+
+        const data = await commands.makePartialOffer({
+          offered_asset: offeredTokens[0],
+          requested_asset: requestedTokens[0],
+          min_requested_amount: minAmount
+            ? toMojos(minAmount, requestedPrecision)
+            : null,
+          required_fee: requiredFee
+            ? toMojos(requiredFee, walletState.sync.unit.precision)
+            : null,
+          expires_at_second: expiresAtSecond,
+          fee,
+        });
+
+        // The offer can't be filled until the transaction that locks its funds is confirmed.
+        if (!isCancelled.current) {
+          setCreatedOffers([
+            { offer: data.offer, offerId: data.offer_id, isPending: true },
+          ]);
+        }
+      } else if (
         splitNftOffers &&
         offerState.offered.nfts.filter((n) => n).length > 1
       ) {
@@ -134,6 +171,7 @@ export function useOfferProcessor({
             fee,
             expires_at_second: expiresAtSecond,
             pre_split_fee,
+            pre_split_fee_per_cost,
           });
           if (!isCancelled.current) {
             newOffers.push(createdOffer(data));
@@ -175,6 +213,7 @@ export function useOfferProcessor({
           fee,
           expires_at_second: expiresAtSecond,
           pre_split_fee,
+          pre_split_fee_per_cost,
         });
         if (!isCancelled.current) {
           setCreatedOffers([createdOffer(data)]);
