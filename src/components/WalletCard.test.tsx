@@ -50,7 +50,9 @@ const key: KeyInfo = {
   has_secrets: true,
 };
 
-async function openDelete(state: 'loaded' | 'loading' | 'watch' = 'loaded') {
+async function openDelete(
+  state: 'loaded' | 'loading' | 'watch' | 'missing' = 'loaded',
+) {
   const info: WalletInfo = {
     name: 'Disposable',
     fingerprint: 1,
@@ -72,7 +74,7 @@ async function openDelete(state: 'loaded' | 'loading' | 'watch' = 'loaded') {
     </MemoryRouter>
   );
   const { rerender } = render(
-    card(state === 'loading' ? undefined : state === 'watch' ? null : key),
+    card(state === 'loading' ? undefined : state === 'loaded' ? key : null),
   );
   fireEvent.keyDown(
     screen.getByRole('button', { name: 'Wallet options for Disposable' }),
@@ -118,16 +120,21 @@ it('offers no key removal for a watch wallet', async () => {
   expect(confirm.hasAttribute('disabled')).toBe(false);
 });
 
-it('waits for the key removal choice before enabling deletion', async () => {
-  const { confirm, loadKey } = await openDelete('loading');
-  expect(confirm.hasAttribute('disabled')).toBe(true);
-  fireEvent.click(confirm);
-  expect(promptIfEnabled).not.toHaveBeenCalled();
-  expect(deleteWallet).not.toHaveBeenCalled();
-  loadKey();
-  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
-  expect(confirm.hasAttribute('disabled')).toBe(false);
-});
+it.each(['loading', 'missing'] as const)(
+  'blocks deletion when the key is %s',
+  async (state) => {
+    const { confirm, loadKey } = await openDelete(state);
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(confirm);
+    expect(promptIfEnabled).not.toHaveBeenCalled();
+    expect(deleteWallet).not.toHaveBeenCalled();
+    loadKey();
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    expect(confirm.hasAttribute('disabled')).toBe(false);
+  },
+);
 
 it('keeps the wallet and local data when authentication is declined', async () => {
   localStorage.setItem('xchandles-owned-refresh-1-txch', '123');

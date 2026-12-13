@@ -783,6 +783,7 @@ impl Sage {
         fingerprint: u32,
         remove_key: bool,
         original: &WalletConfig,
+        directory: &Path,
     ) -> Result<()> {
         self.ensure_writable()?;
         // Stage writes first so a full disk doesn't cost the user their database or key.
@@ -798,12 +799,19 @@ impl Sage {
             None
         };
 
-        let path = self.path.join("wallets").join(fingerprint.to_string());
-        if path.try_exists()? {
-            fs::remove_dir_all(path)?;
-        }
-
-        commit_wallet_files(&wallets, original, save_wallets, save_keys)
+        let restore_wallets = prepare_write(&wallets, toml::to_string_pretty(original)?)?;
+        commit_wallet_files(
+            save_wallets,
+            restore_wallets,
+            save_keys,
+            || self.save_keychain(),
+            || {
+                if directory.try_exists()? {
+                    fs::remove_dir_all(directory)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     pub fn save_keychain(&self) -> Result<()> {
@@ -814,19 +822,29 @@ impl Sage {
     }
 }
 
-// Replace the keychain last. If that fails, keep the wallet listed so the
-// deletion can be retried after restarting Sage.
+// A successful staging write doesn't guarantee the destination can be replaced.
+// Keep the databases intact until both replacements succeed. The live keychain
+// still contains the original key until cleanup succeeds, so it can be restored
+// without leaving another copy of the key on disk during a successful deletion.
 fn commit_wallet_files(
-    wallets: &Path,
-    original: &WalletConfig,
     save_wallets: impl FnOnce() -> Result<()>,
+    restore_wallets: impl FnOnce() -> Result<()>,
     save_keys: Option<impl FnOnce() -> Result<()>>,
+    restore_keys: impl FnOnce() -> Result<()>,
+    remove_databases: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     save_wallets()?;
+    let changed_keys = save_keys.is_some();
     if let Some(save_keys) = save_keys
         && let Err(error) = save_keys()
     {
-        write_atomic(wallets, toml::to_string_pretty(original)?)?;
+        restore_wallets()?;
+        return Err(error);
+    }
+    if let Err(error) = remove_databases() {
+        let restored = if changed_keys { restore_keys() } else { Ok(()) };
+        restore_wallets()?;
+        restored?;
         return Err(error);
     }
     Ok(())
@@ -1130,8 +1148,43 @@ mod tests {
             assert!(wallet_order(&load(dir.path())?).is_empty());
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
         };
-        assert!(commit_wallet_files(&wallets, &original, save_wallets, Some(fail)).is_err());
+        let restore = prepare_write(&wallets, toml::to_string_pretty(&original)?)?;
+        assert!(
+            commit_wallet_files(
+                save_wallets,
+                restore,
+                Some(fail),
+                || panic!("the original keychain is still in place"),
+                || panic!("must not delete databases after a key replacement failure"),
+            )
+            .is_err()
+        );
         assert_eq!(wallet_order(&load(dir.path())?), [1_000_000]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_database_removal_restores_the_key_and_wallet_on_disk() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        let fingerprint = add_key(&mut sage, 1)?;
+        sage.wallet_config.wallets.push(WalletEntry {
+            fingerprint,
+            ..Default::default()
+        });
+        sage.save_config()?;
+        sage.save_keychain()?;
+        let original = sage.wallet_config.clone();
+        sage.wallet_config.wallets.clear();
+        let blocked = dir.path().join("not-a-directory");
+        fs::write(&blocked, [])?;
+        assert!(
+            sage.persist_wallet_deletion(fingerprint, true, &original, &blocked)
+                .is_err()
+        );
+        let reopened = load(dir.path())?;
+        assert!(reopened.keychain.contains(fingerprint));
+        assert!(reopened.wallet_entry(fingerprint).is_some());
         Ok(())
     }
 

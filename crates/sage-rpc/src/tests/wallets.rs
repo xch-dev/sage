@@ -128,7 +128,19 @@ async fn check_open_wallet_deletion(failed_switch: bool) -> Result<()> {
     let wallets = app._dir.path().join("wallets");
     let dir = wallets.join(fingerprint.to_string());
     assert!(dir.is_dir());
-    std::fs::write(dir.join("other-network.sqlite"), [])?;
+    let secondary = dir.join("other-network.sqlite");
+    std::fs::write(&secondary, b"invalid sqlite header, cannot verify offer terms")?;
+    let error = app
+        .delete_wallet(DeleteWallet {
+            fingerprint,
+            delete_keys: true,
+        })
+        .await
+        .expect_err("all networks must be checked before deletion");
+    assert!(error.to_string().contains("couldn't be checked"), "{error}");
+    assert_eq!(app.sage.read().await.wallet()?.fingerprint, fingerprint);
+    assert!(secondary.is_file());
+    std::fs::write(secondary, [])?;
     let other = wallets.join(other_fingerprint.to_string());
     if failed_switch {
         // Login saves the new selection before opening its database.

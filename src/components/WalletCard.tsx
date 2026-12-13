@@ -499,7 +499,7 @@ export function WalletCard({
             <Button
               variant='destructive'
               onClick={deleteSelf}
-              disabled={deleting || (!watched && keyInfo === undefined)}
+              disabled={deleting || (!watched && !keyInfo)}
             >
               <Trans>Delete Wallet</Trans>
             </Button>

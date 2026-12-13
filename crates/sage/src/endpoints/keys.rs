@@ -316,7 +316,9 @@ impl Sage {
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
         let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
-        if let Err(error) = self.persist_wallet_deletion(req.fingerprint, remove_key, &original) {
+        if let Err(error) =
+            self.persist_wallet_deletion(req.fingerprint, remove_key, &original, &path)
+        {
             self.wallet_config = original;
             return Err(error);
         }
