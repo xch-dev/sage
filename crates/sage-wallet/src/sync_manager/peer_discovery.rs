@@ -52,6 +52,11 @@ impl ChiaProtocolMessage for RespondPeersIntroducer {
     }
 }
 
+/// Signals support for the second hard fork, as `HARD_FORK_2` in chia-blockchain's
+/// `Capability` enum. A full node that has upgraded for the fork closes the connection of a
+/// peer that doesn't advertise it, and older full nodes ignore it.
+const HARD_FORK_2_CAPABILITY: u16 = 6;
+
 /// Connects to a full node and performs the wallet protocol handshake. Unlike the SDK's
 /// `connect_peer`, this opts into the mempool updates from CHIP-26.
 ///
@@ -86,6 +91,7 @@ async fn handshake(
             (2, "1".to_string()),
             (3, "1".to_string()),
             (MEMPOOL_UPDATES_CAPABILITY, "1".to_string()),
+            (HARD_FORK_2_CAPABILITY, "1".to_string()),
         ],
     })
     .await?;
@@ -474,20 +480,21 @@ impl SyncManager {
             }
         }
 
-        for (existing_peer, height) in state.peers_with_heights() {
-            if message.height < height.saturating_sub(MAX_PEER_LAG) {
-                debug!(
-                    "Peer {} is behind by more than {MAX_PEER_LAG} blocks, disconnecting",
-                    peer.socket_addr()
-                );
-                return false;
-            } else if message.height > height.saturating_add(MAX_PEER_LAG) {
-                state.ban(
-                    existing_peer.socket_addr().ip(),
-                    Duration::from_mins(15),
-                    "peer is behind",
-                );
-            }
+        // Peers' claimed peaks aren't verified, so the new peer is only compared with the peak
+        // most peers agree on, and can't get existing peers dropped by claiming a high one.
+        if state.is_behind(message.height) {
+            debug!(
+                "Peer {} is behind by more than {MAX_PEER_LAG} blocks, disconnecting",
+                peer.socket_addr()
+            );
+            return false;
+        }
+
+        // Peers that are behind are disconnected rather than banned, so they can reconnect
+        // once they catch up.
+        for ip in state.peers_behind(message.height) {
+            debug!("Peer {ip} is behind by more than {MAX_PEER_LAG} blocks, disconnecting");
+            state.remove_peer(ip);
         }
 
         state.add_peer(PeerInfo {
@@ -601,6 +608,15 @@ mod tests {
         disabled.push((MEMPOOL_UPDATES_CAPABILITY, "0".to_string()));
         let (_, sends_mempool_updates) = handshake_with(disabled).await?;
         assert!(!sends_mempool_updates);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn handshake_advertises_hard_fork_2() -> anyhow::Result<()> {
+        // A node upgraded for the second hard fork drops a wallet that doesn't advertise it.
+        let (sent, _) = handshake_with(vec![(1, "1".to_string())]).await?;
+        assert!(sent.contains(&(HARD_FORK_2_CAPABILITY, "1".to_string())));
 
         Ok(())
     }

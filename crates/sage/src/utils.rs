@@ -9,6 +9,7 @@ mod offer_summary;
 mod parse;
 mod recipients;
 mod spends;
+mod time;
 
 pub use coin_selection::*;
 pub use confirmation::*;
@@ -18,3 +19,4 @@ pub use fingerprints::*;
 pub use offer_status::*;
 pub use parse::*;
 pub use recipients::*;
+pub use time::*;

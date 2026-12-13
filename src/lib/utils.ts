@@ -63,6 +63,9 @@ export function emptyNftRecord(nftId: string): NftRecord {
     edition_total: null,
     created_timestamp: null,
     special_use_type: null,
+    display_name: null,
+    transaction_id: null,
+    offer_id: null,
   };
 }
 export function getAssetDisplayName(
@@ -89,6 +92,10 @@ export function formatTimestamp(
 ): string {
   if (!timestamp) return '';
   const date = new Date(timestamp * 1000); // Convert from Unix timestamp to JavaScript timestamp
+
+  // A timestamp can be further away than a date can represent, such as the
+  // expiration of an offer that someone else made.
+  if (Number.isNaN(date.getTime())) return t`Date out of range`;
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: dateStyle as 'full' | 'long' | 'medium' | 'short',
     timeStyle: timeStyle as 'full' | 'long' | 'medium' | 'short',
@@ -207,6 +214,11 @@ export function isValidAssetId(assetId: string): boolean {
 
 function normalizeHex(hex: string): string {
   return hex.replace(/\s+/g, '').replace(/^0x/i, '');
+}
+
+/** An asset ID as the wallet stores it: lower case, without 0x. */
+export function normalizeAssetId(assetId: string): string {
+  return normalizeHex(assetId).toLowerCase();
 }
 
 export function withHexPrefix(hex: string): string {

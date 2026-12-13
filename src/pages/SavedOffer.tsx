@@ -1,8 +1,14 @@
 import { commands, events, OfferRecord } from '@/bindings';
 import Container from '@/components/Container';
+import { CancelOffersFlow } from '@/components/dialogs/CancelOffersFlow';
 import Header from '@/components/Header';
 import { OfferCard } from '@/components/OfferCard';
+import { partialCancelText } from '@/components/PartialOfferProgress';
+import { ReadOnlyButton } from '@/components/ReadOnlyButton';
+import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
+import { canCancelOffer, isPartialOffer } from '@/lib/partialOffers';
+import { Trans } from '@lingui/react/macro';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 
@@ -10,7 +16,13 @@ export function SavedOffer() {
   const { offer_id: offerId } = useParams();
   const { addError } = useErrors();
 
+  const { isTransactionDisabled } = useWallet();
+
   const [record, setRecord] = useState<OfferRecord | null>(null);
+  const [isCancelOpen, setIsCancelOpen] = useState(false);
+
+  // An expired partial offer can't be taken, but still holds what wasn't.
+  const isReclaim = record?.status === 'expired';
 
   useEffect(() => {
     if (!offerId) return;
@@ -49,6 +61,30 @@ export function SavedOffer() {
             summary={record.summary}
             creationTimestamp={record.creation_timestamp}
           />
+        )}
+
+        {record && isPartialOffer(record) && (
+          <div className='mt-4'>
+            <ReadOnlyButton
+              variant='outline'
+              disabled={!canCancelOffer(record) || isTransactionDisabled}
+              onClick={() => setIsCancelOpen(true)}
+            >
+              {isReclaim ? (
+                <Trans>Reclaim Funds</Trans>
+              ) : (
+                <Trans>Cancel Offer</Trans>
+              )}
+            </ReadOnlyButton>
+
+            <CancelOffersFlow
+              open={isCancelOpen}
+              onOpenChange={setIsCancelOpen}
+              offers={[record]}
+              onConfirm={() => undefined}
+              {...partialCancelText(isReclaim)}
+            />
+          </div>
         )}
       </Container>
     </>

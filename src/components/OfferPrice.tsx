@@ -60,7 +60,8 @@ export function SwapPriceLabel({
 }
 
 export interface OfferPriceProps extends Omit<SwapPriceLabelProps, 'swap'> {
-  summary: Pick<OfferSummary, 'maker' | 'taker'>;
+  summary: Pick<OfferSummary, 'maker' | 'taker'> &
+    Partial<Pick<OfferSummary, 'partial'>>;
 }
 
 /** The price of an offer, if it trades one token for another. */

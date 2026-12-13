@@ -2,7 +2,7 @@
   "manifestVersion": 0,
   "name": "Sage Origin Cleanup",
   "sageVersion": {
-    "min": "0.0.0"
+    "min": "0.14.0"
   },
   "version": "1.0.0",
   "permissions": {

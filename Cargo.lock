@@ -6859,7 +6859,7 @@ dependencies = [
 
 [[package]]
 name = "sage"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "base64 0.22.1",
  "bech32 0.9.1",
@@ -6894,7 +6894,7 @@ dependencies = [
 
 [[package]]
 name = "sage-api"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "sage-api-macro",
  "sage-config",
@@ -6906,7 +6906,7 @@ dependencies = [
 
 [[package]]
 name = "sage-api-macro"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "convert_case 0.8.0",
  "indexmap 2.12.1",
@@ -6930,6 +6930,7 @@ dependencies = [
  "reqwest 0.12.24",
  "sage",
  "sage-api",
+ "sage-assets",
  "sage-wallet",
  "semver",
  "serde",
@@ -6953,7 +6954,7 @@ dependencies = [
 
 [[package]]
 name = "sage-assets"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "base64 0.22.1",
  "chia-wallet-sdk",
@@ -6969,12 +6970,13 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "url",
  "webp",
 ]
 
 [[package]]
 name = "sage-cli"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6993,7 +6995,7 @@ dependencies = [
 
 [[package]]
 name = "sage-client"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "reqwest 0.12.24",
  "sage-api",
@@ -7007,7 +7009,7 @@ dependencies = [
 
 [[package]]
 name = "sage-config"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "chia-wallet-sdk",
  "dirs 5.0.1",
@@ -7024,7 +7026,7 @@ dependencies = [
 
 [[package]]
 name = "sage-database"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "chia-wallet-sdk",
@@ -7039,7 +7041,7 @@ dependencies = [
 
 [[package]]
 name = "sage-keychain"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -7055,7 +7057,7 @@ dependencies = [
 
 [[package]]
 name = "sage-rpc"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7066,11 +7068,13 @@ dependencies = [
  "indexmap 2.12.1",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
+ "reqwest 0.12.24",
  "rustls",
  "rustls-pemfile",
  "sage",
  "sage-api",
  "sage-api-macro",
+ "sage-client",
  "sage-database",
  "sage-wallet",
  "serde",
@@ -7085,7 +7089,7 @@ dependencies = [
 
 [[package]]
 name = "sage-sandbox"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7097,6 +7101,7 @@ dependencies = [
  "sage",
  "sage-api",
  "sage-api-macro",
+ "sage-rpc",
  "sage-wallet",
  "serde",
  "serde_json",
@@ -7108,7 +7113,7 @@ dependencies = [
 
 [[package]]
 name = "sage-tauri"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -7149,7 +7154,7 @@ dependencies = [
 
 [[package]]
 name = "sage-wallet"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "chia-sha2 0.54.0",

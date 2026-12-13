@@ -643,6 +643,30 @@ export function MakeOfferConfirmationDialog({
             </div>
           )}
 
+          {offerState.partial && (
+            <div>
+              <h3 className='text-md font-semibold mb-1'>
+                <Trans>Partial Fills</Trans>
+              </h3>
+              <p className='text-xs text-muted-foreground'>
+                <Trans>
+                  The offered amount is locked on chain now, with a transaction
+                  that pays the network fee. Anyone with the offer can take a
+                  part of it at the same price until nothing is left. Cancelling
+                  it returns what&apos;s left to your wallet.
+                </Trans>
+              </p>
+              <p className='mt-1 text-xs text-muted-foreground'>
+                <Trans>
+                  Keep a copy of the offer once it&apos;s made. Until its first
+                  fill, your recovery phrase alone can&apos;t get the locked
+                  amount back: a restored wallet finds the offer on chain, but
+                  needs the offer to be imported before it can cancel it.
+                </Trans>
+              </p>
+            </div>
+          )}
+
           {preSplitFee !== null && (
             <div>
               <h3 className='text-md font-semibold mb-1'>

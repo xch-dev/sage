@@ -54,9 +54,12 @@ function summaryUnit({ asset }: OfferAsset, unknown: string) {
 
 /** The swap in an offer that trades exactly one token for one other. */
 export function summarySwap(
-  summary: Pick<OfferSummary, 'maker' | 'taker'>,
+  summary: Pick<OfferSummary, 'maker' | 'taker'> &
+    Partial<Pick<OfferSummary, 'partial'>>,
   unknown = '?',
 ): SwapPrice | null {
+  // A partial offer whose terms can't be verified has no price to trust.
+  if (summary.partial?.is_verified === false) return null;
   if (summary.maker.length !== 1 || summary.taker.length !== 1) return null;
   const [maker] = summary.maker;
   const [taker] = summary.taker;

@@ -65,6 +65,47 @@ pub struct GetAssetCoins {
 
 pub type GetAssetCoinsResponse = Vec<SpendableCoin>;
 
+/// Get the balance of an asset
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "WalletConnect",
+        description = "Get the wallet's balance of an asset, or of every asset of a type. A watch wallet has nothing spendable, since it can't sign for its coins."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GetAssetBalance {
+    /// Type of asset coin
+    #[serde(default, rename = "type")]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub kind: Option<AssetCoinType>,
+    /// Asset ID to filter by
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub asset_id: Option<String>,
+}
+
+/// Response with the balance of an asset
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "WalletConnect"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GetAssetBalanceResponse {
+    /// Total of the coins the wallet owns, including those locked in offers and those a pending
+    /// transaction is creating, such as unconfirmed change
+    pub confirmed: Amount,
+    /// Total of the coins that can be selected for a new transaction or offer: confirmed coins
+    /// that aren't locked in an offer or being spent by a pending transaction. Always zero for a
+    /// watch wallet, which can't sign for its coins
+    pub spendable: Amount,
+    /// Number of the coins counted in `spendable`
+    pub spendable_coin_count: u32,
+}
+
 /// Type of asset coin
 #[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "WalletConnect"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

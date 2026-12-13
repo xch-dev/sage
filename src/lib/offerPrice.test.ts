@@ -1,4 +1,4 @@
-import { Asset, OfferAsset } from '@/bindings';
+import { Asset, OfferAsset, PartialOfferSummary } from '@/bindings';
 import { OfferState } from '@/state';
 import { describe, expect, it } from 'vitest';
 import {
@@ -89,6 +89,17 @@ describe('summarySwap', () => {
       }),
     ).toBeNull();
     expect(summarySwap({ maker: [side(usdc, 1)], taker: [] })).toBeNull();
+  });
+
+  it('has no price for a partial offer whose terms are unverified', () => {
+    const summary = {
+      maker: [side(usdc, 28_000)],
+      taker: [side(xch, 33_600_000_000_000)],
+    };
+    const partial = (is_verified: boolean) =>
+      ({ is_verified }) as unknown as PartialOfferSummary;
+    expect(summarySwap({ ...summary, partial: partial(false) })).toBeNull();
+    expect(summarySwap({ ...summary, partial: partial(true) })).not.toBeNull();
   });
 });
 

@@ -5,7 +5,9 @@ use chia_wallet_sdk::{
 };
 use sqlx::{SqliteExecutor, query};
 
-use crate::{Convert, Database, DatabaseError, DatabaseTx, Result};
+use crate::{
+    Convert, Database, DatabaseError, DatabaseTx, PartialOfferP2, Result, partial_offer_p2,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum P2PuzzleKind {
@@ -15,6 +17,8 @@ pub enum P2PuzzleKind {
     Arbor,
     /// A puzzle hash that's watched, whose puzzle reveal is unknown.
     External,
+    /// The 1-of-2 puzzle of a partial offer coin.
+    PartialOffer,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +29,8 @@ pub enum P2Puzzle {
     Arbor(PublicKey),
     /// A watched puzzle hash. Its coins can't be spent, since the puzzle reveal is unknown.
     External,
+    /// A partial offer coin, which the maker can claw back.
+    PartialOffer(PartialOfferP2),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -118,6 +124,9 @@ impl Database {
                 Ok(P2Puzzle::Arbor(key))
             }
             P2PuzzleKind::External => Ok(P2Puzzle::External),
+            P2PuzzleKind::PartialOffer => Ok(P2Puzzle::PartialOffer(
+                partial_offer_p2(&self.pool, puzzle_hash).await?,
+            )),
         }
     }
 
@@ -613,6 +622,7 @@ async fn p2_puzzle_kind(
         2 => P2PuzzleKind::Option,
         3 => P2PuzzleKind::Arbor,
         4 => P2PuzzleKind::External,
+        5 => P2PuzzleKind::PartialOffer,
         _ => return Err(DatabaseError::InvalidEnumVariant),
     })
 }

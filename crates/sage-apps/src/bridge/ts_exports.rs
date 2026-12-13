@@ -30,8 +30,8 @@ use crate::{
     RequestPermissionGrantsParams, RequestPermissionGrantsResult, ResolveBridgeApprovalArgs,
     RuntimeAckResult, RuntimeManagerActiveTaskbarRuntimeChangedEvent,
     RuntimeManagerRuntimesChangedEvent, RuntimeTargetParams, RustBridgeApprovalResponse,
-    RustBridgeInvokeResult, SageAppCapabilityDefinitionView, SageAppWalletScope,
-    SageNetworkPermissionInfo, SandboxStateChangedEvent, SandboxStateView,
+    RustBridgeInvokeResult, RustBridgeResponse, SageAppCapabilityDefinitionView,
+    SageAppWalletScope, SageNetworkPermissionInfo, SandboxStateChangedEvent, SandboxStateView,
     SelectedWalletChangedEvent, SetBeforeStopListenerParams, SystemKillRuntimeResult,
     SystemWalletView, WalletCreateOfferParams, WalletCreateOfferResult,
     WalletFilterUnlockedCoinsParams, WalletFilterUnlockedCoinsResult, WalletGetAssetBalanceParams,
@@ -47,6 +47,7 @@ pub fn export_user_bridge_typescript() -> Result<String, String> {
     let mut types = TypeCollection::default();
 
     types.register::<RustBridgeInvokeResult>();
+    types.register::<RustBridgeResponse>();
 
     types.register::<BridgePingResult>();
     types.register::<BridgeSendResult>();
