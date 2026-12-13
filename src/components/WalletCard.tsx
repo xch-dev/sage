@@ -45,7 +45,7 @@ import {
   TrashIcon,
   WalletIcon,
 } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { Spoiler } from 'spoiled';
@@ -80,6 +80,7 @@ export function WalletCard({
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [deleteKeys, setDeleteKeys] = useState(true);
   const deleteKeysId = useId();
+  const cancelDelete = useRef<HTMLButtonElement>(null);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
   const [secrets, setSecrets] = useState<SecretKeyInfo | null>(null);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
@@ -432,7 +433,12 @@ export function WalletCard({
         open={isDeleteOpen}
         onOpenChange={(open) => !open && !deleting && setIsDeleteOpen(false)}
       >
-        <DialogContent>
+        <DialogContent
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelDelete.current?.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               <Trans>Delete Wallet</Trans>
@@ -480,7 +486,7 @@ export function WalletCard({
           <DialogFooter>
             <Button
               variant='outline'
-              autoFocus
+              ref={cancelDelete}
               disabled={deleting}
               onClick={() => setIsDeleteOpen(false)}
             >

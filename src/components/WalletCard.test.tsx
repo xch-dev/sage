@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { KeyInfo, WalletInfo } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
@@ -42,31 +43,36 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function openDelete() {
-  const info = {
+const key: KeyInfo = {
+  fingerprint: 1,
+  kind: 'bls',
+  public_key: '',
+  has_secrets: true,
+};
+
+async function openDelete(state: 'loaded' | 'loading' | 'watch' = 'loaded') {
+  const info: WalletInfo = {
     name: 'Disposable',
     fingerprint: 1,
-    kind: 'bls' as const,
+    kind: state === 'watch' ? { watch: { addresses: ['dummy'] } } : 'bls',
     network_id: 'testnet11',
     emoji: null,
   };
   const setWallets = vi.fn();
-  render(
+  const card = (keyInfo: KeyInfo | null | undefined) => (
     <MemoryRouter>
       <I18nProvider i18n={i18n}>
         <WalletCard
           info={info}
-          keyInfo={{
-            fingerprint: 1,
-            kind: 'bls',
-            public_key: '',
-            has_secrets: true,
-          }}
+          keyInfo={keyInfo}
           wallets={[info]}
           setWallets={setWallets}
         />
       </I18nProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
+  );
+  const { rerender } = render(
+    card(state === 'loading' ? undefined : state === 'watch' ? null : key),
   );
   fireEvent.keyDown(
     screen.getByRole('button', { name: 'Wallet options for Disposable' }),
@@ -76,9 +82,52 @@ async function openDelete() {
     await screen.findByRole('menuitem', { name: 'Delete Wallet' }),
   );
   const confirm = await screen.findByRole('button', { name: 'Delete Wallet' });
-  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
-  return { confirm, setWallets };
+  return { confirm, setWallets, loadKey: () => rerender(card(key)) };
 }
+
+it('identifies the wallet and explains deletion before the user confirms', async () => {
+  await openDelete();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.textContent).toContain('Disposable (1)');
+  expect(dialog.textContent).toContain('all networks');
+  expect(dialog.textContent).toContain('Shared contacts and backups remain');
+  expect(dialog.textContent).toContain(
+    'does not change blockchain records or unlock funds',
+  );
+  expect(dialog.textContent).toContain(
+    'Back up your mnemonic phrase or private key first',
+  );
+  expect(dialog.textContent).toContain('permanently lose access');
+  expect(document.activeElement).toBe(
+    screen.getByRole('button', { name: 'Cancel' }),
+  );
+  fireEvent.click(screen.getByRole('switch'));
+  expect(dialog.textContent).toContain(
+    'Its keys will stay on this device. Manage them in Settings under Security.',
+  );
+});
+
+it('offers no key removal for a watch wallet', async () => {
+  const { confirm } = await openDelete('watch');
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.textContent).toContain(
+    'You can watch these addresses again later',
+  );
+  expect(dialog.textContent).not.toContain('mnemonic');
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(confirm.hasAttribute('disabled')).toBe(false);
+});
+
+it('waits for the key removal choice before enabling deletion', async () => {
+  const { confirm, loadKey } = await openDelete('loading');
+  expect(confirm.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(confirm);
+  expect(promptIfEnabled).not.toHaveBeenCalled();
+  expect(deleteWallet).not.toHaveBeenCalled();
+  loadKey();
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  expect(confirm.hasAttribute('disabled')).toBe(false);
+});
 
 it('keeps the wallet and local data when authentication is declined', async () => {
   localStorage.setItem('xchandles-owned-refresh-1-txch', '123');

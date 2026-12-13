@@ -56,8 +56,12 @@ impl Sage {
             self.config.global.fingerprint = previous;
             return Err(error);
         }
-        self.switch_wallet().await?;
-        Ok(LogoutResponse {})
+        // Logout is already persisted and the local wallet is closed before
+        // we notify sync. A stopped receiver cannot keep the wallet open.
+        match self.switch_wallet().await {
+            Ok(()) | Err(Error::Send(_)) => Ok(LogoutResponse {}),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn resync(&mut self, req: Resync) -> Result<ResyncResponse> {

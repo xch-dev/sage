@@ -363,8 +363,6 @@ impl Sage {
     }
 
     pub async fn switch_wallet(&mut self) -> Result<()> {
-        self.switch_network().await?;
-
         self.pending_handle_sends
             .lock()
             .expect("pending handle sends lock poisoned")
@@ -372,6 +370,7 @@ impl Sage {
 
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
+            self.switch_network().await?;
 
             self.command_sender
                 .send(SyncCommand::SwitchWallet {
@@ -383,6 +382,7 @@ impl Sage {
             return Ok(());
         };
 
+        self.switch_network().await?;
         let kind = self.wallet_kind(fingerprint)?;
 
         let pool = self.connect_to_database(fingerprint).await?;
@@ -583,10 +583,7 @@ impl Sage {
         // custom network can differ from its ID. Every wallet on a network must share one
         // database, so this always uses the network's ID.
         let network_id = match self
-            .wallet_config
-            .wallets
-            .iter()
-            .find(|wallet| wallet.fingerprint == fingerprint)
+            .wallet_entry(fingerprint)
             .and_then(|wallet| wallet.network.as_deref())
         {
             Some(name) => self
@@ -1135,6 +1132,31 @@ mod tests {
         };
         assert!(commit_wallet_files(&wallets, &original, save_wallets, Some(fail)).is_err());
         assert_eq!(wallet_order(&load(dir.path())?), [1_000_000]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logout_finishes_locally_when_sync_has_stopped() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        let fingerprint = add_key(&mut sage, 1)?;
+        sage.wallet_config.wallets.push(WalletEntry {
+            fingerprint,
+            ..Default::default()
+        });
+        sage.save_keychain()?;
+        let (sender, receiver) = mpsc::channel(2);
+        sage.command_sender = sender;
+        sage.login(sage_api::Login { fingerprint }).await?;
+        assert!(sage.wallet.is_some());
+        drop(receiver);
+
+        sage.logout(sage_api::Logout {}).await?;
+        assert!(sage.wallet.is_none());
+        assert!(sage.config.global.fingerprint.is_none());
+        let reopened = load(dir.path())?;
+        assert!(reopened.config.global.fingerprint.is_none());
+        assert!(reopened.keychain.contains(fingerprint));
         Ok(())
     }
 
