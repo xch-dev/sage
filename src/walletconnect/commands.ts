@@ -25,6 +25,22 @@ const assetAmount = z.object({
   amount: safeAmount,
 });
 
+// The latest expiry an offer can have: the last second of the year 9999.
+const MAX_EXPIRES_AT = 253_402_300_799;
+
+// When an offer stops being takeable, in seconds since the Unix epoch. It
+// must be in the future, since an offer that has already expired is of no
+// use to anyone.
+const expiresAt = z
+  .number()
+  .int()
+  .refine((value) => value > Date.now() / 1000, {
+    message: 'expiresAt is in the past',
+  })
+  .refine((value) => value <= MAX_EXPIRES_AT, {
+    message: 'expiresAt is after the year 9999',
+  });
+
 const nft = z.object({
   launcherId: z.string(),
   collectionId: z.string().nullable(),
@@ -336,8 +352,8 @@ export const walletConnectCommands = {
       minRequestAmount: safeAmount.optional(),
       // The network fee that each fill must pay, in mojos.
       requiredFee: safeAmount.optional(),
-      // When the offer stops being fillable, in seconds since the Unix epoch.
-      expiresAt: z.number().int().positive().optional(),
+      // When the offer stops being fillable.
+      expiresAt: expiresAt.optional(),
       fee: safeAmount.optional(),
     }),
     returnType: z.object({
@@ -363,6 +379,9 @@ export const walletConnectCommands = {
       offerAssets: z.array(assetAmount),
       requestAssets: z.array(assetAmount),
       fee: safeAmount.optional(),
+      // When the offer stops being takeable. Leave it out for an offer that
+      // never expires.
+      expiresAt: expiresAt.optional(),
     }),
     returnType: z.object({
       id: z.string(),

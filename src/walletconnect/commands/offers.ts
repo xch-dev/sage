@@ -29,7 +29,7 @@ export async function handleCreateOffer(
       hidden_puzzle_hash: asset.hiddenPuzzleHash,
       amount: asset.amount,
     })),
-    expires_at_second: null,
+    expires_at_second: params.expiresAt ?? null,
   });
 
   return {

@@ -1215,6 +1215,16 @@ function CreateOfferDialog({
           ))}
         </ul>
       </div>
+      {params.expiresAt !== undefined && (
+        <div>
+          <div className='font-medium mb-2'>
+            <Trans>Expires</Trans>
+          </div>
+          <div className='text-sm'>
+            {formatTimestamp(params.expiresAt, 'short', 'short')}
+          </div>
+        </div>
+      )}
       <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
     </div>
   );

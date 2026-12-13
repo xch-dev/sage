@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     getOffers: vi.fn(),
     getToken: vi.fn(),
     importOffer: vi.fn(),
+    makeOffer: vi.fn(),
     makePartialOffer: vi.fn(),
     takeOffer: vi.fn(),
     viewOffer: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('@/bindings', () => ({
 
 const {
   handleCancelOffer,
+  handleCreateOffer,
   handleCreatePartialOffer,
   handleGetAllOffers,
   handleGetOfferRecord,
@@ -174,6 +176,82 @@ describe('chia_cancelOffer', () => {
         { ...context, isReadOnly: true },
       ),
     ).rejects.toThrow('read-only');
+  });
+});
+
+describe('chia_createOffer', () => {
+  const inAnHour = Math.floor(Date.now() / 1000) + 60 * 60;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.commands.makeOffer.mockResolvedValue({
+      offer: 'offer1abc',
+      offer_id: 'id',
+    });
+  });
+
+  it('makes an offer that never expires by default', async () => {
+    await expect(
+      handleCreateOffer(
+        parseCommand('chia_createOffer', {
+          offerAssets: [{ assetId: '', amount: 1000 }],
+          requestAssets: [{ assetId: 'aa', amount: 50 }],
+        }),
+        context,
+      ),
+    ).resolves.toEqual({ offer: 'offer1abc', id: 'id' });
+
+    expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
+      expect.objectContaining({ expires_at_second: null }),
+    );
+  });
+
+  it('passes the expiry through', async () => {
+    await handleCreateOffer(
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 1000 }],
+        requestAssets: [{ assetId: 'aa', amount: 50 }],
+        fee: 3,
+        expiresAt: inAnHour,
+      }),
+      context,
+    );
+
+    expect(mocks.commands.makeOffer).toHaveBeenCalledWith({
+      fee: 3,
+      offered_assets: [
+        { asset_id: null, hidden_puzzle_hash: undefined, amount: 1000 },
+      ],
+      requested_assets: [
+        { asset_id: 'aa', hidden_puzzle_hash: undefined, amount: 50 },
+      ],
+      expires_at_second: inAnHour,
+    });
+  });
+
+  it.each([
+    ['in the past', Math.floor(Date.now() / 1000) - 1],
+    ['zero', 0],
+    ['not a whole second', inAnHour + 0.5],
+    ['after the year 9999', 253_402_300_800],
+  ])('rejects an expiry that is %s', (_, expiresAt) => {
+    expect(() =>
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 1000 }],
+        requestAssets: [{ assetId: 'aa', amount: 50 }],
+        expiresAt,
+      }),
+    ).toThrow();
+  });
+
+  it('rejects a partial offer expiry in the past', () => {
+    expect(() =>
+      parseCommand('chia_createPartialOffer', {
+        offerAsset: { assetId: '', amount: 1000 },
+        requestAsset: { assetId: 'aa', amount: 50 },
+        expiresAt: Math.floor(Date.now() / 1000) - 1,
+      }),
+    ).toThrow();
   });
 });
 
