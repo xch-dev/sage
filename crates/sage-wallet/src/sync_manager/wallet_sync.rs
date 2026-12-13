@@ -21,130 +21,123 @@ use super::{PeerState, SyncEvent};
 /// trips spent on peaks that aren't on the chain, such as ones a peer on a fork claimed.
 pub(super) const MAX_PEAK_FALLBACKS: usize = 3;
 
-/// Capture payout IDs before a puzzle subscription can erase the fill history,
-/// but wait for the peer to accept the checkpoint before applying the replay.
-pub(super) struct OfferReplay {
+/// Recreated coins have no maker hint, and spent IDs are unsubscribed. Check the
+/// first affected spend of each offer from genesis, since a delta can omit a coin
+/// restored to unspent. Only the live coins need to remain subscribed.
+pub(super) async fn replay_partial_offers(
+    wallet: &Wallet,
+    peer: &WalletPeer,
     fork: Option<u32>,
-    payouts: Vec<Bytes32>,
-}
+    checkpoint: Option<Bytes32>,
+    events: &mpsc::Sender<SyncEvent>,
+) -> Result<(), WalletError> {
+    let ids = wallet.db.partial_offer_replay_coins(fork).await?;
+    let Some(&first) = ids.first() else {
+        return Ok(());
+    };
 
-impl OfferReplay {
-    pub(super) async fn prepare(wallet: &Wallet, fork: Option<u32>) -> Result<Self, WalletError> {
-        let payouts = if wallet.db.partial_offer_replay_coins(fork).await?.is_empty() {
-            Vec::new()
-        } else {
-            wallet.db.partial_offer_payouts(fork).await?
-        };
-        Ok(Self { fork, payouts })
+    // On reconnect validate the starting peak before changing anything. Do
+    // this before syncing maker puzzles, which can erase the payout history
+    // even if the sync is interrupted before the remaining pages arrive.
+    if let Some(hash) = checkpoint {
+        peer.subscribe_coins(vec![first], fork, hash).await?;
     }
 
-    /// A recreated coin isn't hinted to the maker. Once spent, its ID is unsubscribed,
-    /// so even a rollback to unspent may produce no `CoinStateUpdate`. Query from genesis
-    /// (a delta can omit a restored coin created before the fork) and leave only live
-    /// coins subscribed. A replacement at the same height must be parsed again too.
-    pub(super) async fn apply(
-        self,
-        wallet: &Wallet,
-        peer: &WalletPeer,
-        events: &mpsc::Sender<SyncEvent>,
-    ) -> Result<(), WalletError> {
-        let Self { fork, payouts } = self;
-        for batch in payouts.chunks(1000) {
-            let mut missing: HashSet<_> = batch.iter().copied().collect();
-            for state in peer
-                .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
+    let payouts = wallet.db.partial_offer_payouts(fork).await?;
+    for batch in payouts.chunks(1000) {
+        let mut missing: HashSet<_> = batch.iter().copied().collect();
+        for state in peer
+            .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
+            .await?
+        {
+            missing.remove(&state.coin.coin_id());
+        }
+        // A truncated batch isn't evidence that the omitted coins disappeared.
+        for id in missing.clone() {
+            if peer
+                .fetch_optional_coin(id, wallet.genesis_challenge)
                 .await?
+                .is_some()
             {
-                missing.remove(&state.coin.coin_id());
-            }
-            // A truncated batch isn't evidence that the omitted coins disappeared.
-            for id in missing.clone() {
-                if peer
-                    .fetch_optional_coin(id, wallet.genesis_challenge)
-                    .await?
-                    .is_some()
-                {
-                    missing.remove(&id);
-                }
-            }
-            if !missing.is_empty() {
-                let mut tx = wallet.db.tx().await?;
-                for id in missing {
-                    tx.delete_coin(id).await?;
-                }
-                tx.commit().await?;
+                missing.remove(&id);
             }
         }
-
-        let ids = wallet.db.partial_offer_replay_coins(fork).await?;
-        for batch in ids.chunks(1000) {
-            let states = peer
-                .subscribe_coins(batch.to_vec(), None, wallet.genesis_challenge)
-                .await?;
-            let mut remove: HashSet<_> = batch.iter().copied().collect();
-            let mut updates = Vec::new();
+        if !missing.is_empty() {
             let mut tx = wallet.db.tx().await?;
-            // The first spend above a known fork must have an input on the
-            // common chain. Don't checkpoint an incomplete reply for that input.
-            if let Some(fork) = fork {
-                let received: HashSet<_> = states.iter().map(|s| s.coin.coin_id()).collect();
-                for id in remove.difference(&received) {
-                    if tx
-                        .coin_heights(*id)
-                        .await?
-                        .and_then(|h| h.created_height)
-                        .is_some_and(|height| height <= fork)
-                    {
-                        return Err(WalletError::MissingCoin(*id));
-                    }
-                }
-            }
-            wallet
-                .offer_replay_generation
-                .fetch_add(1, Ordering::Relaxed);
-            for state in states {
-                let id = state.coin.coin_id();
-                if !remove.contains(&id) || tx.partial_offer_for_coin(id).await?.is_none() {
-                    continue;
-                }
-                if let Some(height) = state.created_height {
-                    tx.insert_height(height).await?;
-                }
-                if let Some(height) = state.spent_height {
-                    tx.insert_height(height).await?;
-                } else {
-                    remove.remove(&id);
-                }
-                tx.insert_coin(state).await?;
-                // Forget the old branch even for identical spend heights. The puzzle queue
-                // follows the winning spend and subscribes to each recreated child.
-                if let Some(update) = rewind_partial_offer(
-                    &mut tx,
-                    CoinState::new(state.coin, None, state.created_height),
-                )
-                .await?
-                {
-                    if state.spent_height.is_none() {
-                        updates.push(update);
-                    }
-                } else {
-                    tx.set_children_unsynced(id).await?;
-                }
+            for id in missing {
+                tx.delete_coin(id).await?;
             }
             tx.commit().await?;
-            if !remove.is_empty() {
-                peer.unsubscribe_coins(remove.into_iter().collect()).await?;
-            }
-            events.send(SyncEvent::CoinsUpdated).await.ok();
-            for (offer_id, status) in updates {
-                events
-                    .send(SyncEvent::OfferUpdated { offer_id, status })
-                    .await
-                    .ok();
+        }
+    }
+
+    for batch in ids.chunks(1000) {
+        let states = peer
+            .subscribe_coins(batch.to_vec(), None, wallet.genesis_challenge)
+            .await?;
+        let mut remove: HashSet<_> = batch.iter().copied().collect();
+        let mut updates = Vec::new();
+        let mut tx = wallet.db.tx().await?;
+        // The first spend above a known fork must have an input on the
+        // common chain. Don't checkpoint an incomplete reply for that input.
+        if let Some(fork) = fork {
+            let received: HashSet<_> = states.iter().map(|s| s.coin.coin_id()).collect();
+            for id in remove.difference(&received) {
+                if tx
+                    .coin_heights(*id)
+                    .await?
+                    .and_then(|h| h.created_height)
+                    .is_some_and(|height| height <= fork)
+                {
+                    return Err(WalletError::MissingCoin(*id));
+                }
             }
         }
-        Ok(())
+        wallet
+            .offer_replay_generation
+            .fetch_add(1, Ordering::Relaxed);
+        for state in states {
+            let id = state.coin.coin_id();
+            if !remove.contains(&id) || tx.partial_offer_for_coin(id).await?.is_none() {
+                continue;
+            }
+            if let Some(height) = state.created_height {
+                tx.insert_height(height).await?;
+            }
+            if let Some(height) = state.spent_height {
+                tx.insert_height(height).await?;
+            } else {
+                remove.remove(&id);
+            }
+            tx.insert_coin(state).await?;
+            // Forget the old branch even for identical spend heights. The puzzle queue
+            // follows the winning spend and subscribes to each recreated child.
+            if let Some(update) = rewind_partial_offer(
+                &mut tx,
+                CoinState::new(state.coin, None, state.created_height),
+            )
+            .await?
+            {
+                if state.spent_height.is_none() {
+                    updates.push(update);
+                }
+            } else {
+                tx.set_children_unsynced(id).await?;
+            }
+        }
+        tx.commit().await?;
+        if !remove.is_empty() {
+            peer.unsubscribe_coins(remove.into_iter().collect()).await?;
+        }
+        events.send(SyncEvent::CoinsUpdated).await.ok();
+        for (offer_id, status) in updates {
+            events
+                .send(SyncEvent::OfferUpdated { offer_id, status })
+                .await
+                .ok();
+        }
     }
+    Ok(())
 }
 
 pub async fn sync_wallet(
@@ -193,7 +186,6 @@ pub async fn sync_wallet(
     let mut rejected_peaks = Vec::new();
 
     loop {
-        let replay = OfferReplay::prepare(&wallet, start.map(|(height, _)| height)).await?;
         let result = sync_from_peak(
             &wallet,
             &peer,
@@ -221,7 +213,6 @@ pub async fn sync_wallet(
             }
             (result, _) => {
                 result?;
-                replay.apply(&wallet, &peer, &sync_sender).await?;
                 break;
             }
         }
@@ -309,6 +300,15 @@ async fn sync_from_peak(
         || (None, wallet.genesis_challenge),
         |(height, header_hash)| (Some(height), header_hash),
     );
+
+    replay_partial_offers(
+        wallet,
+        peer,
+        start_height,
+        start.map(|(_, hash)| hash),
+        sync_sender,
+    )
+    .await?;
 
     sync_coin_ids(
         wallet,
@@ -464,9 +464,17 @@ pub async fn incremental_sync(
     let mut offer_updates = Vec::new();
 
     for &coin_state in &coin_states {
-        if coin_state.created_height.is_none() && payouts.contains(&coin_state.coin.coin_id()) {
-            tx.delete_coin(coin_state.coin.coin_id()).await?;
-            continue;
+        if coin_state.created_height.is_none() {
+            let id = coin_state.coin.coin_id();
+            // A late or repeated removal must never recreate an orphan as an
+            // owned output. Locally pending transactions already have a row.
+            if tx.coin_heights(id).await?.is_none() {
+                continue;
+            }
+            if payouts.contains(&id) {
+                tx.delete_coin(id).await?;
+                continue;
+            }
         }
         if let Some(height) = coin_state.created_height {
             tx.insert_height(height).await?;

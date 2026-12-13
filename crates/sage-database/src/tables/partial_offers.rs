@@ -195,7 +195,7 @@ impl DatabaseTx<'_> {
             UPDATE partial_offers AS p
             SET (claw_back_coin_hash, claw_back_height) = (
                 SELECT c.coin_hash, c.spent_height FROM wallet_coins c
-                WHERE c.p2_puzzle_kind = 5 AND c.spent_height IS NOT NULL
+                WHERE c.p2_puzzle_kind = 5 AND c.created_height IS NOT NULL
                 AND c.puzzle_hash = (SELECT puzzle_hash FROM coins WHERE hash = p.hash)
                 AND CASE WHEN EXISTS (
                     SELECT 1 FROM partial_offer_fills WHERE partial_offer_id = p.id
@@ -208,6 +208,19 @@ impl DatabaseTx<'_> {
             ",
         )
         .bind(OfferStatus::Cancelled as u8)
+        .execute(&mut *self.tx)
+        .await?;
+
+        // The legacy wallet may already have seen the coin become unspent
+        // without knowing that this should also undo its cancellation.
+        sqlx::query(
+            "UPDATE partial_offers SET coin_hash = claw_back_coin_hash,
+                claw_back_coin_hash = NULL, status = CASE
+                    WHEN expiration_timestamp <= unixepoch() THEN ? ELSE ? END
+             WHERE claw_back_coin_hash IS NOT NULL AND claw_back_height IS NULL",
+        )
+        .bind(OfferStatus::Expired as u8)
+        .bind(OfferStatus::Active as u8)
         .execute(&mut *self.tx)
         .await?;
 

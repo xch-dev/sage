@@ -1609,6 +1609,14 @@ mod tests {
         }
         assert_eq!(balance(&alice, offered).await?, 700);
         let height = coin_state(&alice, second.coin).await?.spent_height;
+        let old_payout = alice
+            .wallet
+            .db
+            .selectable_xch_coins()
+            .await?
+            .into_iter()
+            .find(|coin| coin.amount == 50)
+            .expect("second fill payout");
         // Replace the second fill at exactly the same height. The new taker spends
         // independent funds and the simulator delivers its ordinary filtered updates.
         *alice.sim.lock().await = snapshot.clone();
@@ -1624,6 +1632,10 @@ mod tests {
         let fills = alice.wallet.db.partial_offer_fills(id).await?;
         assert_eq!(fills.len(), 2);
         assert_eq!(fills[1].requested_amount, 75);
+        // A late or duplicate removal after the peak must not recreate the old payout.
+        let removal = CoinState::new(old_payout, None, None);
+        sync_coin_states(&alice, vec![removal, removal]).await?;
+        assert_eq!(balance(&alice, PartialOfferAsset::Xch).await?, 175);
 
         // The original coin is hinted. A full reconnect must remove both orphaned
         // payouts even if syncing its puzzle would already rewind the fill history.
@@ -1642,6 +1654,18 @@ mod tests {
         assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 0);
         assert_eq!(balance(&alice, offered).await?, 1000);
         assert_eq!(row(&alice, id).await?.coin_id, Some(id));
+        // A legacy wallet could receive the original coin's unspent state
+        // without clearing Cancelled, even with no fill history left.
+        sqlx::query("UPDATE partial_offers SET status = ?, coin_hash = NULL")
+            .bind(OfferStatus::Cancelled as u8)
+            .execute(&alice.pool)
+            .await?;
+        sqlx::query("UPDATE rust_migrations SET version = 2")
+            .execute(&alice.pool)
+            .await?;
+        alice.wallet.db.run_rust_migrations("TXCH".into()).await?;
+        assert_eq!(row(&alice, id).await?.coin_id, Some(id));
+        assert_eq!(row(&alice, id).await?.status, OfferStatus::Active);
         Ok(())
     }
 

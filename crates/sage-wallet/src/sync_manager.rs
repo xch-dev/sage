@@ -646,10 +646,14 @@ impl SyncManager {
                             .peer(ip)
                             .map(|info| info.peer.clone());
                         if let Some(peer) = peer {
-                            OfferReplay::prepare(wallet, Some(fork))
-                                .await?
-                                .apply(wallet, &peer, &self.event_sender)
-                                .await?;
+                            replay_partial_offers(
+                                wallet,
+                                &peer,
+                                Some(fork),
+                                None,
+                                &self.event_sender,
+                            )
+                            .await;
                         }
                     }
                 }

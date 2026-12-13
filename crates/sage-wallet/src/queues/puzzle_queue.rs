@@ -82,6 +82,7 @@ impl PuzzleQueue {
 
         let mut futures = FuturesUnordered::new();
         let mut remaining = coin_states.into_iter();
+        let mut sync_slots = self.batch_size_per_peer;
 
         for peer in peers {
             for _ in 0..self.batch_size_per_peer {
@@ -116,6 +117,12 @@ impl PuzzleQueue {
                 } else {
                     peer.clone()
                 };
+                if Some(peer.socket_addr()) == sync_peer.as_ref().map(WalletPeer::socket_addr) {
+                    if sync_slots == 0 {
+                        continue;
+                    }
+                    sync_slots -= 1;
+                }
                 futures.push(async move {
                     let result = fetch_puzzles(
                         &peer,
