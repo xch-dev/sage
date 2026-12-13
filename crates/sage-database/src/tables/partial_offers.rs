@@ -71,6 +71,53 @@ const PARTIAL_OFFER_COLUMNS: &str = "
 ";
 
 impl Database {
+    /// First spend per offer above the common peak. Replaying its children in order also
+    /// covers multiple fills in one block, and avoids subscribing to the entire history.
+    pub async fn partial_offer_replay_coins(&self, fork: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query(
+            "
+            SELECT COALESCE(
+                (SELECT coin_hash FROM partial_offer_fills
+                 WHERE partial_offer_id = p.id AND height > ?1 ORDER BY id LIMIT 1),
+                CASE WHEN claw_back_height > ?1 THEN claw_back_coin_hash END,
+                (SELECT hash FROM coins WHERE hash = p.coin_hash AND spent_height > ?1)
+            ) AS replay_coin
+            FROM partial_offers p WHERE replay_coin IS NOT NULL
+            ",
+        )
+        .bind(fork.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("replay_coin").convert())
+        .collect()
+    }
+
+    /// A reverted claw back can leave its change in `owned_coins`. Fill payments come
+    /// from settlement payments, so match them by maker, amount, asset and block.
+    pub async fn partial_offer_payouts(&self, fork: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query(
+            "
+            SELECT c.hash FROM coins c JOIN partial_offers p
+              ON c.parent_coin_hash = p.claw_back_coin_hash
+            WHERE p.claw_back_height > ?1
+            UNION
+            SELECT c.coin_hash FROM wallet_coins c
+            JOIN partial_offers p ON p.maker_puzzle_hash = c.p2_puzzle_hash
+              AND p.requested_asset_hash = c.asset_hash
+            JOIN partial_offer_fills f ON f.partial_offer_id = p.id
+              AND f.requested_amount = c.amount AND f.height = c.created_height
+            WHERE f.height > ?1
+            ",
+        )
+        .bind(fork.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("hash").convert())
+        .collect()
+    }
+
     pub async fn partial_offer(&self, offer_id: Bytes32) -> Result<Option<PartialOfferRow>> {
         partial_offer(&self.pool, offer_id).await
     }
@@ -124,6 +171,48 @@ impl Database {
 }
 
 impl DatabaseTx<'_> {
+    /// Before migration 12 a cancellation cleared the current ID without recording
+    /// the claw back. Recover the verified coin following the last fill, or the
+    /// original coin for an offer cancelled before its first fill.
+    pub(crate) async fn backfill_partial_offer_spends(&mut self) -> Result<()> {
+        sqlx::query(
+            "
+            UPDATE partial_offers AS p
+            SET (claw_back_coin_hash, claw_back_height) = (
+                SELECT c.coin_hash, c.spent_height FROM wallet_coins c
+                WHERE c.p2_puzzle_kind = 5 AND c.spent_height IS NOT NULL
+                AND c.puzzle_hash = (SELECT puzzle_hash FROM coins WHERE hash = p.hash)
+                AND CASE WHEN EXISTS (
+                    SELECT 1 FROM partial_offer_fills WHERE partial_offer_id = p.id
+                ) THEN c.parent_coin_hash = (
+                    SELECT coin_hash FROM partial_offer_fills
+                    WHERE partial_offer_id = p.id ORDER BY id DESC LIMIT 1
+                ) ELSE c.coin_hash = p.hash END
+            )
+            WHERE status = ? AND coin_hash IS NULL AND claw_back_coin_hash IS NULL
+            ",
+        )
+        .bind(OfferStatus::Cancelled as u8)
+        .execute(&mut *self.tx)
+        .await?;
+
+        // An old client could advance its checkpoint past a missed rollback. Start
+        // before its earliest offer spend once, leaving unrelated wallets alone.
+        sqlx::query(
+            "
+            UPDATE blocks SET is_peak = FALSE WHERE is_peak AND height >= (
+                SELECT MIN(height) FROM (
+                    SELECT height FROM partial_offer_fills
+                    UNION ALL SELECT claw_back_height FROM partial_offers
+                )
+            )
+            ",
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
     pub async fn partial_offer(&mut self, offer_id: Bytes32) -> Result<Option<PartialOfferRow>> {
         partial_offer(&mut *self.tx, offer_id).await
     }

@@ -69,6 +69,9 @@ pub struct Wallet {
     /// How many seconds a transaction can be confirmed for after it's created, or 0 for no
     /// limit. It's atomic so that changing the setting doesn't need the wallet to be reloaded.
     transaction_expiration: AtomicU64,
+    /// Invalidates puzzle lookups started on the old branch, including replacements
+    /// where even the spend height is unchanged.
+    pub(crate) offer_replay_generation: AtomicU64,
     /// Held from when coins are selected for a transaction or offer until it's recorded, so
     /// that coin selection never picks a coin another request is about to spend or lock.
     spend_lock: Mutex<()>,
@@ -93,6 +96,7 @@ impl Wallet {
             agg_sig_constants,
             change_p2_puzzle_hash,
             transaction_expiration: AtomicU64::new(0),
+            offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
         }
     }

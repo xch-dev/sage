@@ -1,8 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use chia_wallet_sdk::prelude::*;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use sage_database::{Database, OfferStatus, PartialOfferRow, UnsyncedCoin};
+use sage_database::{OfferStatus, PartialOfferRow, UnsyncedCoin};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -10,15 +13,14 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
-    ChildKind, PartialOfferSpend, PeerState, PuzzleContext, SyncCommand, SyncEvent, WalletError,
-    WalletPeer, apply_partial_offer_spend, insert_puzzle, parse_partial_offer_spend,
+    ChildKind, PartialOfferSpend, PeerState, PuzzleContext, SyncCommand, SyncEvent, Wallet,
+    WalletError, WalletPeer, apply_partial_offer_spend, insert_puzzle, parse_partial_offer_spend,
     validate_wallet_coin,
 };
 
 #[derive(Debug)]
 pub struct PuzzleQueue {
-    db: Database,
-    genesis_challenge: Bytes32,
+    wallet: Arc<Wallet>,
     batch_size_per_peer: usize,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
@@ -27,16 +29,14 @@ pub struct PuzzleQueue {
 
 impl PuzzleQueue {
     pub fn new(
-        db: Database,
-        genesis_challenge: Bytes32,
+        wallet: Arc<Wallet>,
         batch_size_per_peer: usize,
         state: Arc<Mutex<PeerState>>,
         sync_sender: mpsc::Sender<SyncEvent>,
         command_sender: mpsc::Sender<SyncCommand>,
     ) -> Self {
         Self {
-            db,
-            genesis_challenge,
+            wallet,
             batch_size_per_peer,
             state,
             sync_sender,
@@ -60,7 +60,8 @@ impl PuzzleQueue {
 
         let limit = peers.len() * self.batch_size_per_peer;
 
-        let coin_states = self.db.unsynced_coins(limit).await?;
+        let generation = self.wallet.offer_replay_generation.load(Ordering::Relaxed);
+        let coin_states = self.wallet.db.unsynced_coins(limit).await?;
 
         if coin_states.is_empty() {
             return Ok(());
@@ -82,15 +83,17 @@ impl PuzzleQueue {
                 };
 
                 let peer = peer.clone();
-                let genesis_challenge = self.genesis_challenge;
+                let genesis_challenge = self.wallet.genesis_challenge;
                 let is_custody_p2_puzzle_hash = self
+                    .wallet
                     .db
                     .is_custody_p2_puzzle_hash(row.coin_state.coin.puzzle_hash)
                     .await?;
 
                 // The spend of a partial offer's coin is either a fill or a claw back.
                 let partial_offer = if row.is_children_unsynced {
-                    self.db
+                    self.wallet
+                        .db
                         .partial_offer_for_coin(row.coin_state.coin.coin_id())
                         .await?
                 } else {
@@ -122,7 +125,13 @@ impl PuzzleQueue {
                     partial_offer_spend,
                     are_children_deferred,
                 }) => {
-                    let mut tx = self.db.tx().await?;
+                    let mut tx = self.wallet.db.tx().await?;
+
+                    // The write lock orders this check against the replay transaction.
+                    // Leave stale lookups for the next batch, even for a same-height fork.
+                    if generation != self.wallet.offer_replay_generation.load(Ordering::Relaxed) {
+                        continue;
+                    }
 
                     // This comes before the coins are inserted, since the coin that a fill
                     // recreates is only accepted once the fill is recorded.
@@ -236,7 +245,10 @@ impl PuzzleQueue {
                             .await?;
 
                         if is_inserted {
-                            if kind.subscribe() {
+                            if kind.subscribe()
+                                && (item.coin_state.spent_height.is_none()
+                                    || !matches!(kind, ChildKind::PartialOffer { .. }))
+                            {
                                 subscriptions.push(coin_id);
                             }
 

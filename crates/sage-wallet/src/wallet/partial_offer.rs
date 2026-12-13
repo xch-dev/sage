@@ -463,11 +463,15 @@ impl Wallet {
 mod tests {
     use std::{cell::Cell, time::Duration};
 
+    use chia_traits::Streamable;
+    use chia_wallet_sdk::chia::protocol::{Message, NewPeakWallet, ProtocolMessageTypes};
     use sage_database::OfferStatus;
     use test_log::test;
     use tokio::{sync::mpsc, time::sleep};
 
-    use crate::{SyncEvent, TakenOffer, TestWallet, incremental_sync, rewind_partial_offer};
+    use crate::{
+        SyncCommand, SyncEvent, TakenOffer, TestWallet, incremental_sync, rewind_partial_offer,
+    };
 
     use super::*;
 
@@ -1480,6 +1484,130 @@ mod tests {
             heights.spent_height,
             heights.created_height,
         ))
+    }
+
+    // The simulator supports chain snapshots but has no fork announcement. Send only the
+    // peak. Coin states and spends must come from the connected peer through normal sync.
+    async fn announce_fork(wallet: &TestWallet, fork: u32) -> anyhow::Result<()> {
+        let sim = wallet.sim.lock().await;
+        let peak = NewPeakWallet::new(sim.header_hash(), sim.height(), 0, fork);
+        wallet
+            .sender
+            .send(SyncCommand::HandleMessage {
+                ip: wallet.peer.socket_addr().ip(),
+                message: Message {
+                    msg_type: ProtocolMessageTypes::NewPeakWallet,
+                    id: None,
+                    data: peak.to_bytes()?.into(),
+                },
+            })
+            .await?;
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_recreated_coin_fork() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+        let offered = issue(&mut alice, TestAsset::Cat).await?;
+        let first = make(
+            &mut alice,
+            request(offered, 600, PartialOfferAsset::Xch, 300),
+        )
+        .await?;
+        let id = first.coin.coin_id();
+        let second = fill(&mut bob, &first, 100).await?.unwrap();
+        let child_id = second.coin.coin_id();
+        assert_eq!(next_status(&mut alice, id).await, OfferStatus::Active);
+        let snapshot = alice.sim.lock().await.clone();
+        assert!(
+            !snapshot
+                .hinted_coins(first.info.maker_puzzle_hash)
+                .contains(&child_id)
+        );
+
+        for reconnect in [false, true] {
+            let spends = alice
+                .wallet
+                .cancel_offers(vec![], vec![child_id], 0, vec![])
+                .await?;
+            alice.transact(spends).await?;
+            alice.consume_until(|event| matches!(event, SyncEvent::OfferUpdated { offer_id, status: OfferStatus::Cancelled } if offer_id == id)).await;
+            assert!(
+                !alice
+                    .wallet
+                    .db
+                    .subscription_coin_ids()
+                    .await?
+                    .contains(&child_id)
+            );
+            *alice.sim.lock().await = snapshot.clone();
+            if reconnect {
+                // A pre-0012 wallet can also have advanced its sync checkpoint past
+                // a cancellation without saving the ID that the claw back spent.
+                sqlx::query(
+                    "UPDATE partial_offers SET claw_back_coin_hash = NULL, claw_back_height = NULL",
+                )
+                .execute(&alice.pool)
+                .await?;
+                sqlx::query("UPDATE rust_migrations SET version = 2")
+                    .execute(&alice.pool)
+                    .await?;
+                alice.wallet.db.run_rust_migrations("TXCH".into()).await?;
+                assert_eq!(
+                    alice
+                        .wallet
+                        .db
+                        .partial_offer_replay_coins(Some(snapshot.height() - 1))
+                        .await?,
+                    vec![child_id]
+                );
+                alice
+                    .sender
+                    .send(SyncCommand::SwitchWallet {
+                        wallet: Some(alice.wallet.clone()),
+                        delta_sync: true,
+                    })
+                    .await?;
+                alice
+                    .consume_until(|event| matches!(event, SyncEvent::Subscribed))
+                    .await;
+            } else {
+                announce_fork(&alice, snapshot.height() - 1).await?;
+            }
+            while row(&alice, id).await?.coin_id != Some(child_id) {
+                assert_eq!(next_status(&mut alice, id).await, OfferStatus::Active);
+            }
+            let saved = row(&alice, id).await?;
+            assert_eq!(saved.status, OfferStatus::Active);
+            assert_eq!(encoded_coin(&saved)?, second.coin);
+            assert_eq!(balance(&alice, offered).await?, 800);
+            assert_eq!(selectable(&alice, offered).await?, 400);
+            assert_eq!(alice.wallet.db.partial_offer_fills(id).await?.len(), 1);
+        }
+        // A later fill must still arrive by subscription after the restoration.
+        let third = fill(&mut bob, &second, 50).await?.unwrap();
+        while row(&alice, id).await?.coin_id != Some(third.coin.coin_id()) {
+            assert_eq!(next_status(&mut alice, id).await, OfferStatus::Active);
+        }
+        assert_eq!(balance(&alice, offered).await?, 700);
+        let height = coin_state(&alice, second.coin).await?.spent_height;
+        // Replace the second fill at exactly the same height. The new taker spends
+        // independent funds and the simulator delivers its ordinary filtered updates.
+        *alice.sim.lock().await = snapshot.clone();
+        let mut carol = bob.next(1000).await?;
+        let replacement = fill(&mut carol, &second, 75).await?.unwrap();
+        announce_fork(&alice, snapshot.height() - 1).await?;
+        while row(&alice, id).await?.coin_id != Some(replacement.coin.coin_id()) {
+            assert_eq!(next_status(&mut alice, id).await, OfferStatus::Active);
+        }
+        assert_eq!(coin_state(&alice, second.coin).await?.spent_height, height);
+        assert_eq!(balance(&alice, offered).await?, 650);
+        assert_eq!(balance(&alice, PartialOfferAsset::Xch).await?, 175);
+        let fills = alice.wallet.db.partial_offer_fills(id).await?;
+        assert_eq!(fills.len(), 2);
+        assert_eq!(fills[1].requested_amount, 75);
+        Ok(())
     }
 
     #[test(tokio::test)]

@@ -622,6 +622,28 @@ impl SyncManager {
                     previous_peak
                 };
 
+                if self.sync_peer_ip() == Some(ip)
+                    && let Some(wallet) = self.wallet.as_ref()
+                    && previous_peak
+                        .is_some_and(|height| message.fork_point_with_previous_peak < height)
+                {
+                    let peer = self
+                        .state
+                        .lock()
+                        .await
+                        .peer(ip)
+                        .map(|info| info.peer.clone());
+                    if let Some(peer) = peer {
+                        replay_partial_offers(
+                            wallet,
+                            &peer,
+                            Some(message.fork_point_with_previous_peak),
+                            &self.event_sender,
+                        )
+                        .await?;
+                    }
+                }
+
                 // When the chain is extended, the fork point is the previous peak. A fork point
                 // below it means blocks were rolled back, so handle mappings verified against
                 // them must be verified again. The peer can only have rolled back blocks up to
@@ -834,8 +856,7 @@ impl SyncManager {
             if self.puzzle_lookup_task.is_none() {
                 let task = tokio::spawn(
                     PuzzleQueue::new(
-                        wallet.db.clone(),
-                        wallet.genesis_challenge,
+                        wallet.clone(),
                         self.options.puzzle_batch_size_per_peer,
                         self.state.clone(),
                         self.event_sender.clone(),
