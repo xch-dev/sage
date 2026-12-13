@@ -446,19 +446,6 @@ pub async fn incremental_sync(
     sync_sender: &mpsc::Sender<SyncEvent>,
     command_sender: &mpsc::Sender<SyncCommand>,
 ) -> Result<(), WalletError> {
-    // Full nodes may deliver payout removals before announcing the fork.
-    // A heightless owned coin would still count in the balance. Identify these
-    // outputs before rewinding any offer in the same batch erases its history.
-    let payouts: HashSet<_> = if coin_states.iter().any(|s| s.created_height.is_none()) {
-        wallet
-            .db
-            .partial_offer_payouts(None)
-            .await?
-            .into_iter()
-            .collect()
-    } else {
-        HashSet::new()
-    };
     let mut tx = wallet.db.tx().await?;
     let mut confirmed_transactions = HashSet::new();
     let mut offer_updates = Vec::new();
@@ -471,8 +458,7 @@ pub async fn incremental_sync(
             if tx.coin_heights(id).await?.is_none() {
                 continue;
             }
-            if payouts.contains(&id) {
-                tx.delete_coin(id).await?;
+            if tx.remove_orphaned_offer_payout(id).await? {
                 continue;
             }
         }

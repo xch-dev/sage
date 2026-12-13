@@ -186,6 +186,30 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
+    /// The node explicitly removed this output. Its fill history may already
+    /// be gone if the parent was rolled back in an earlier batch.
+    pub async fn remove_orphaned_offer_payout(&mut self, coin_id: Bytes32) -> Result<bool> {
+        let result = sqlx::query(
+            "
+            DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input)
+            AND (
+                (parent_coin_hash IN (SELECT coin_hash FROM wallet_coins WHERE p2_puzzle_kind = 5) AND p2_puzzle_id NOT IN (SELECT id FROM p2_puzzles WHERE kind = 5))
+                OR EXISTS (
+                    SELECT 1 FROM partial_offers p
+                    JOIN p2_puzzles ON p2_puzzles.hash = p.maker_puzzle_hash
+                    JOIN assets ON assets.hash = p.requested_asset_hash
+                    WHERE coins.p2_puzzle_id = p2_puzzles.id AND coins.asset_id = assets.id
+                )
+            )
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(result.rows_affected() != 0)
+    }
+
     /// Before migration 12 a cancellation cleared the current ID without recording
     /// the claw back. Recover the verified coin following the last fill, or the
     /// original coin for an offer cancelled before its first fill.
@@ -208,6 +232,18 @@ impl DatabaseTx<'_> {
             ",
         )
         .bind(OfferStatus::Cancelled as u8)
+        .execute(&mut *self.tx)
+        .await?;
+
+        // Confirmed or orphaned change cannot coexist with its restored
+        // unspent parent. Keep outputs of locally pending cancellations.
+        sqlx::query(
+            "DELETE FROM coins WHERE parent_coin_hash IN (
+                SELECT claw_back_coin_hash FROM partial_offers WHERE claw_back_height IS NULL
+            ) AND NOT EXISTS (
+                SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input
+            )",
+        )
         .execute(&mut *self.tx)
         .await?;
 

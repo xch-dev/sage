@@ -1703,6 +1703,19 @@ mod tests {
         )
         .await?;
 
+        // The payment removals can arrive separately after both fills are gone.
+        let payouts = alice.wallet.db.selectable_xch_coins().await?;
+        assert_eq!(payouts.len(), 2);
+        sync_coin_states(
+            &alice,
+            payouts
+                .into_iter()
+                .map(|coin| CoinState::new(coin, None, None))
+                .collect(),
+        )
+        .await?;
+        assert_eq!(alice.wallet.db.xch_balance().await?, 0);
+
         // Both fills are gone, and so are the coins that they recreated, which would
         // otherwise be counted along with the coin they came from.
         assert!(

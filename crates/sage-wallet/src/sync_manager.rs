@@ -653,7 +653,7 @@ impl SyncManager {
                                 None,
                                 &self.event_sender,
                             )
-                            .await;
+                            .await?;
                         }
                     }
                 }
