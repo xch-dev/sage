@@ -168,7 +168,11 @@ export async function processPendingOfferUploads(
       update({ ...upload, marketplaceIds });
     }
 
-    if (errors.length === 0 || !stillQueued(upload.offerId)) continue;
+    if (!stillQueued(upload.offerId)) continue;
+    if (errors.length === 0) {
+      remove(upload.offerId);
+      continue;
+    }
 
     const failures = (upload.failures ?? 0) + 1;
 

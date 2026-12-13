@@ -123,6 +123,7 @@ it('requests key removal by default and keeps the card on backend failure', asyn
 
 it('submits once and warns if the wallet is deleted but queued offers cannot be read', async () => {
   localStorage.setItem('pendingOfferUploads', 'invalid');
+  localStorage.setItem('xchandles-owned-refresh-1-txch', '123');
   promptIfEnabled.mockResolvedValue(true);
   let finish!: () => void;
   deleteWallet.mockReturnValue(
@@ -137,6 +138,7 @@ it('submits once and warns if the wallet is deleted but queued offers cannot be 
   finish();
   await waitFor(() => expect(setWallets).toHaveBeenCalledWith([]));
   expect(deleteWallet).toHaveBeenCalledOnce();
+  expect(localStorage.getItem('xchandles-owned-refresh-1-txch')).toBeNull();
   expect(toast.warning).toHaveBeenCalledOnce();
   expect(toast.success).not.toHaveBeenCalled();
   expect(localStorage.getItem('pendingOfferUploads')).toBe('invalid');

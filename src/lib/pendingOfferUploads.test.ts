@@ -94,6 +94,13 @@ describe('pending offer uploads', () => {
     expect(queuedIds()).toEqual([]);
   });
 
+  it('forgets active offers intended only for retired marketplaces', async () => {
+    queue('a', 1, ['retired']);
+    getOffer.mockResolvedValue(offerWithStatus('active'));
+    await processPendingOfferUploads(1);
+    expect(queuedIds()).toEqual([]);
+  });
+
   it('waits while the offer is pending, then uploads it once', async () => {
     queue('a');
 

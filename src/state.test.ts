@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./bindings', () => ({
-  commands: {},
+  commands: { logout: vi.fn() },
   events: { syncEvent: { listen: vi.fn(() => Promise.resolve(vi.fn())) } },
 }));
 
-import { OfferState, splitOfferNfts, useOfferState } from './state';
+import { commands } from './bindings';
+import {
+  initializeWalletState,
+  logoutAndUpdateState,
+  OfferState,
+  splitOfferNfts,
+  useOfferState,
+} from './state';
 
 const offer: OfferState = {
   fee: '0',
@@ -33,4 +40,14 @@ describe('splitOfferNfts', () => {
     splitOfferNfts();
     expect(useOfferState.getState()).toBeNull();
   });
+});
+
+it('keeps the current wallet available for retry on logout failure', async () => {
+  const setWallet = vi.fn();
+  initializeWalletState(setWallet);
+  vi.mocked(commands.logout).mockRejectedValueOnce(new Error('failed'));
+  await expect(logoutAndUpdateState()).rejects.toThrow('failed');
+  expect(setWallet).not.toHaveBeenCalled();
+  await logoutAndUpdateState();
+  expect(setWallet).toHaveBeenCalledWith(null);
 });

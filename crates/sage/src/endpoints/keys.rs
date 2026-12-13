@@ -51,8 +51,11 @@ impl Sage {
     }
 
     pub async fn logout(&mut self, _req: Logout) -> Result<LogoutResponse> {
-        self.config.global.fingerprint = None;
-        self.save_config()?;
+        let previous = self.config.global.fingerprint.take();
+        if let Err(error) = self.save_config() {
+            self.config.global.fingerprint = previous;
+            return Err(error);
+        }
         self.switch_wallet().await?;
         Ok(LogoutResponse {})
     }
@@ -430,7 +433,10 @@ impl Sage {
     /// Describes a wallet. Returns `None` for a BLS wallet whose key is missing from the
     /// keychain.
     fn wallet_info(&self, wallet: &Wallet) -> Result<Option<WalletInfo>> {
-        let network_id = wallet.network.clone().unwrap_or_else(|| self.network_id());
+        let network_id = wallet
+            .network
+            .clone()
+            .unwrap_or_else(|| self.default_network().network_id());
 
         let kind = match &wallet.kind {
             ConfigWalletKind::Bls => {

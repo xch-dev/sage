@@ -162,11 +162,11 @@ export function initializeWalletState(
 }
 
 export async function logoutAndUpdateState(): Promise<void> {
+  await commands.logout({});
   clearState();
   if (setWalletState) {
     setWalletState(null);
   }
-  await commands.logout({});
 }
 
 export function defaultState(): WalletState {

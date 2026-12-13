@@ -104,10 +104,18 @@ export function WalletCard({
       setWallets(
         wallets.filter((wallet) => wallet.fingerprint !== info.fingerprint),
       );
-      try {
-        clearPendingOfferUploads(info.fingerprint);
-        clearOwnedHandleRefreshTimes(info.fingerprint);
-      } catch {
+      let cleanupFailed = false;
+      for (const clear of [
+        clearPendingOfferUploads,
+        clearOwnedHandleRefreshTimes,
+      ]) {
+        try {
+          clear(info.fingerprint);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
+      if (cleanupFailed) {
         toast.warning(
           t`Wallet deleted, but some local offer or handle data could not be cleared.`,
         );
