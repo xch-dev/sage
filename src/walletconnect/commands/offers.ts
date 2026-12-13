@@ -162,7 +162,11 @@ export async function handleCancelOffer(
 
 const OFFERS_PAGE_SIZE = 50;
 
-function toOfferAsset({ asset, amount, royalty }: OfferAsset) {
+function toOfferAsset({ asset, amount, royalty, nft_royalty }: OfferAsset) {
+  // For an NFT, the backend stores its royalty rate where other assets have a
+  // payment, so the rate is passed on separately.
+  const isNft = asset.kind === 'nft';
+
   return {
     assetId: asset.asset_id,
     kind: asset.kind,
@@ -170,7 +174,10 @@ function toOfferAsset({ asset, amount, royalty }: OfferAsset) {
     ticker: asset.ticker,
     precision: asset.precision,
     amount: amount.toString(),
-    royalty: royalty.toString(),
+    royalty: isNft ? '0' : royalty.toString(),
+    royaltyBasisPoints: isNft
+      ? (nft_royalty?.royalty_basis_points ?? Number(royalty))
+      : null,
     revocationAddress: asset.revocation_address,
   };
 }
@@ -234,7 +241,8 @@ export async function handleGetAllOffers(
     ascending: params?.ascending ?? false,
   });
 
-  const includeOfferData = params?.includeOfferData ?? true;
+  // The user approved sharing the signed offers before this ran.
+  const includeOfferData = params?.includeOfferData ?? false;
 
   return {
     offers: data.offers.map((record) =>
@@ -249,7 +257,7 @@ export async function handleGetOfferRecord(
 ): Promise<Return<'chia_getOfferRecord'>> {
   try {
     const { offer } = await commands.getOffer({ offer_id: params.id });
-    return toOfferRecord(offer, params.includeOfferData ?? true);
+    return toOfferRecord(offer, params.includeOfferData ?? false);
   } catch (error) {
     // The site may be checking offers it made earlier, so it gets a code it
     // can rely on when the wallet no longer has one.

@@ -43,6 +43,7 @@ import {
 import { useWalletState } from '@/state';
 import {
   Params,
+  requiresApproval,
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
@@ -277,7 +278,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         console.error('WalletConnect response failed:', error);
 
         // Requests answered without a prompt weren't seen by the user.
-        if (walletConnectCommands[method].confirm) {
+        if (requiresApproval(method, request.params.request.params)) {
           addError({
             kind: 'walletconnect',
             reason: t`The request was completed, but the site could not be told, for example because it disconnected.`,
@@ -366,8 +367,9 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           throw new Error(`Unsupported method: ${method}`);
         }
 
+        let parsedParams: unknown;
         try {
-          walletConnectCommands[method].paramsType.parse(
+          parsedParams = walletConnectCommands[method].paramsType.parse(
             request.params.request.params,
           );
         } catch (error) {
@@ -384,7 +386,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        if (walletConnectCommands[method].confirm) {
+        if (requiresApproval(method, parsedParams)) {
           if (!canQueueRequest(pendingRef.current, request.topic)) {
             await respondWithError(request, TOO_MANY_PENDING_REQUESTS_ERROR);
             return;
@@ -1394,6 +1396,75 @@ function GetContactsDialog({ params }: CommandDialogProps<'chia_getContacts'>) {
   );
 }
 
+function ShareOfferDataWarning() {
+  return (
+    <div className='rounded-lg bg-amber-50 dark:bg-amber-950 p-4 border border-amber-200 dark:border-amber-800'>
+      <div className='flex items-start gap-3'>
+        <AlertTriangleIcon className='h-5 w-5 text-amber-500 mt-0.5' />
+        <p className='text-sm text-amber-700 dark:text-amber-300'>
+          <Trans>
+            Anyone with a signed offer can take it, and the site could pass it
+            on. Only approve if you trust this site with offers you meant for
+            someone else.
+          </Trans>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ShareOffersDialog({
+  params,
+}: CommandDialogProps<'chia_getAllOffers'>) {
+  const limit = params?.limit ?? 50;
+  const first = (params?.offset ?? 0) + 1;
+  const statuses = {
+    pending: t`Pending`,
+    active: t`Active`,
+    completed: t`Completed`,
+    cancelled: t`Cancelled`,
+    expired: t`Expired`,
+  };
+  const kinds = { normal: t`Normal`, partial: t`Partial` };
+
+  return (
+    <div className='space-y-4 p-4'>
+      <ShareOfferDataWarning />
+      <p className='text-sm text-muted-foreground'>
+        <Trans>
+          The site wants the signed offers of up to {limit} of your offers,
+          starting from offer {first}.
+        </Trans>
+      </p>
+      {(params?.status || params?.kind) && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>Only offers that are:</Trans>{' '}
+          {[
+            params.status && statuses[params.status],
+            params.kind && kinds[params.kind],
+          ]
+            .filter(Boolean)
+            .join(', ')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ShareOfferDialog({
+  params,
+}: CommandDialogProps<'chia_getOfferRecord'>) {
+  return (
+    <div className='space-y-4 p-4'>
+      <ShareOfferDataWarning />
+      <p className='text-sm text-muted-foreground'>
+        <Trans>The site wants the signed offer with this ID:</Trans>
+      </p>
+      <p className='font-mono text-xs break-all'>{params.id}</p>
+    </div>
+  );
+}
+
 function AddContactDialog({ params }: CommandDialogProps<'chia_addContact'>) {
   return (
     <div className='space-y-4 p-4'>
@@ -1469,6 +1540,8 @@ const COMMAND_COMPONENTS: {
   chia_signMessageByAddress: SignMessageByAddressDialog,
   chia_updateCat: UpdateCatDialog,
   chia_getContacts: GetContactsDialog,
+  chia_getAllOffers: ShareOffersDialog,
+  chia_getOfferRecord: ShareOfferDialog,
   chia_addContact: AddContactDialog,
 };
 
@@ -1525,6 +1598,14 @@ const COMMAND_METADATA: Partial<
   chia_updateCat: {
     title: 'Update Token',
     description: 'A site suggests how this token is shown in your wallet',
+  },
+  chia_getAllOffers: {
+    title: 'Share Offers',
+    description: 'A site wants a copy of your signed offers',
+  },
+  chia_getOfferRecord: {
+    title: 'Share Offer',
+    description: 'A site wants a copy of your signed offer',
   },
   chia_getContacts: {
     title: 'Share Address Book',
@@ -1744,7 +1825,7 @@ function RequestDialog({
     }
   }, [request, approve, feeOverride, hasFee, paramOverrides]);
 
-  if (!commandInfo.confirm) {
+  if (!requiresApproval(method, parsedParams)) {
     return null;
   }
 

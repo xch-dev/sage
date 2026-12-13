@@ -1003,7 +1003,10 @@ impl Sage {
 
             let option_assets = if asset.kind == AssetKind::Option {
                 let Some(row) = wallet.db.option_assets(asset.hash).await? else {
-                    return Err(Error::MissingOption(asset.hash));
+                    return Err(Error::MissingOfferOption {
+                        offer_id: offer.offer_id,
+                        option_id: asset.hash,
+                    });
                 };
 
                 Some(OptionAssets {

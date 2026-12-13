@@ -28,7 +28,8 @@ const {
   handleImportOffer,
   handleTakeOffer,
 } = await import('./offers');
-const { parseCommand, walletConnectCommands } = await import('../commands');
+const { parseCommand, requiresApproval, walletConnectCommands } =
+  await import('../commands');
 const { handleCommand, shouldShowRequestError } = await import('../handler');
 const { WalletConnectError } = await import('../errors');
 const { onOffersChanged } = await import('@/lib/offerChanges');
@@ -376,8 +377,12 @@ const record = {
       {
         asset: nft,
         amount: 1,
-        royalty: 0,
-        nft_royalty: null,
+        // The backend stores an NFT's royalty rate here, in basis points.
+        royalty: 500,
+        nft_royalty: {
+          royalty_address: 'xch1royalty',
+          royalty_basis_points: 500,
+        },
         option_assets: null,
         nft_metadata_updater_kind: 'default',
       },
@@ -414,6 +419,7 @@ const expected = {
       precision: 0,
       amount: '1',
       royalty: '0',
+      royaltyBasisPoints: 500,
       revocationAddress: null,
     },
   ],
@@ -426,12 +432,13 @@ const expected = {
       precision: 12,
       amount: '5000000000000',
       royalty: '150000000000',
+      royaltyBasisPoints: null,
       revocationAddress: null,
     },
   ],
   partial: null,
-  offer: 'offer1xyz',
 };
+const expectedWithOffer = { ...expected, offer: 'offer1xyz' };
 
 const cat = {
   ...xch,
@@ -524,12 +531,22 @@ describe('chia_getAllOffers', () => {
     });
   });
 
-  it('leaves out the offer strings when asked', async () => {
+  it('leaves out the offer strings unless asked', async () => {
+    for (const params of [undefined, { includeOfferData: false }]) {
+      const result = await handleGetAllOffers(
+        parseCommand('chia_getAllOffers', params),
+      );
+
+      expect(result.offers[0]).not.toHaveProperty('offer');
+    }
+  });
+
+  it('includes the offer strings when asked', async () => {
     const result = await handleGetAllOffers(
-      parseCommand('chia_getAllOffers', { includeOfferData: false }),
+      parseCommand('chia_getAllOffers', { includeOfferData: true }),
     );
 
-    expect(result.offers[0]).not.toHaveProperty('offer');
+    expect(result.offers).toEqual([expectedWithOffer]);
   });
 
   it("includes a partial offer's terms and progress", async () => {
@@ -539,7 +556,7 @@ describe('chia_getAllOffers', () => {
     });
 
     const { offers } = await handleGetAllOffers(
-      parseCommand('chia_getAllOffers', {}),
+      parseCommand('chia_getAllOffers', { includeOfferData: true }),
     );
 
     expect(offers[0]).toMatchObject({
@@ -580,7 +597,7 @@ describe('chia_getAllOffers', () => {
     });
 
     const { offers } = await handleGetAllOffers(
-      parseCommand('chia_getAllOffers', {}),
+      parseCommand('chia_getAllOffers', { includeOfferData: true }),
     );
 
     expect(offers[0]).not.toHaveProperty('offer');
@@ -636,6 +653,19 @@ describe('chia_getOfferRecord', () => {
     );
 
     expect(result).not.toHaveProperty('offer');
+  });
+
+  it('includes the offer string when asked', async () => {
+    mocks.commands.getOffer.mockResolvedValue({ offer: record });
+
+    await expect(
+      handleGetOfferRecord(
+        parseCommand('chia_getOfferRecord', {
+          id: 'aa'.repeat(32),
+          includeOfferData: true,
+        }),
+      ),
+    ).resolves.toEqual(expectedWithOffer);
   });
 
   it('fails with a not_found code for an offer the wallet does not have', async () => {
@@ -756,5 +786,26 @@ describe('offer changes', () => {
     expect(listener).toHaveBeenCalledTimes(1);
 
     stop();
+  });
+});
+
+describe('requiresApproval', () => {
+  it('asks before sharing signed offers, and only then', () => {
+    for (const command of [
+      'chia_getAllOffers',
+      'chia_getOfferRecord',
+    ] as const) {
+      expect(requiresApproval(command, { includeOfferData: true })).toBe(true);
+      expect(requiresApproval(command, { includeOfferData: false })).toBe(
+        false,
+      );
+      expect(requiresApproval(command, {})).toBe(false);
+      expect(requiresApproval(command, undefined)).toBe(false);
+    }
+  });
+
+  it('always asks for commands that need approval', () => {
+    expect(requiresApproval('chia_createOffer', {})).toBe(true);
+    expect(requiresApproval('chia_getAddress', {})).toBe(false);
   });
 });

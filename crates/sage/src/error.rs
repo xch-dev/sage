@@ -241,6 +241,14 @@ pub enum Error {
     #[error("Missing offer: {0}")]
     MissingOffer(Bytes32),
 
+    /// A saved offer whose option details aren't stored. The offer itself exists, so this
+    /// isn't reported as not found.
+    #[error("Missing option {option_id} of saved offer {offer_id}")]
+    MissingOfferOption {
+        offer_id: Bytes32,
+        option_id: Bytes32,
+    },
+
     #[error(
         "Offer {0} can't be cancelled on-chain until the transaction splitting its coins is confirmed"
     )]
@@ -398,6 +406,7 @@ impl Error {
             | Self::NotInitialized
             | Self::InvalidConfig { .. }
             | Self::FingerprintCollision(..)
+            | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
             Self::UnknownFingerprint

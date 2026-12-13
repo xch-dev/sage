@@ -137,8 +137,11 @@ const offerAssetRecord = z.object({
   ticker: z.string().nullable(),
   precision: z.number(),
   amount: z.string(),
-  // The royalty the taker pays on top of the amount, for NFT trades.
+  // The royalty paid on top of this amount to the creators of the NFTs it is
+  // traded for. Always 0 for an NFT itself.
   royalty: z.string(),
+  // An NFT's royalty rate, in basis points (500 is 5%). Null for other assets.
+  royaltyBasisPoints: z.number().nullable(),
   // Set for a CAT with a revocation layer.
   revocationAddress: z.string().nullable(),
 });
@@ -198,9 +201,10 @@ const offerRecord = z.object({
   requested: z.array(offerAssetRecord),
   // Set for a partial offer.
   partial: partialOfferRecord.nullable(),
-  // The offer1... string, unless the site asked to leave it out. A partial
-  // offer's describes the coin that holds what's left, so it changes with
-  // every fill, and it's left out while the offer's terms aren't known.
+  // The signed offer string, only when the site asked for it with
+  // includeOfferData and the user approved sharing it. A partial offer's
+  // describes the coin that holds what's left, so it changes with every fill,
+  // and it's left out while the offer's terms aren't known.
   offer: z.string().optional(),
 });
 
@@ -616,3 +620,29 @@ export const parseCommand = <C extends WalletConnectCommand>(
   const commandInfo = walletConnectCommands[command];
   return commandInfo.paramsType.parse(params) as Params<C>;
 };
+
+// Lookups that only need approval when the site asks for the signed offers.
+const OFFER_DATA_COMMANDS = new Set<WalletConnectCommand>([
+  'chia_getAllOffers',
+  'chia_getOfferRecord',
+]);
+
+/**
+ * Whether the user has to approve a request before it runs. A signed offer can
+ * be taken by anyone who has it, so a site gets one only with the user's
+ * approval, while the rest of an offer's details are shared without asking.
+ */
+export function requiresApproval(
+  command: WalletConnectCommand,
+  params: unknown,
+): boolean {
+  if (walletConnectCommands[command].confirm) return true;
+
+  return (
+    OFFER_DATA_COMMANDS.has(command) &&
+    typeof params === 'object' &&
+    params !== null &&
+    'includeOfferData' in params &&
+    params.includeOfferData === true
+  );
+}
