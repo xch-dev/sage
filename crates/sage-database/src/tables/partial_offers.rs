@@ -194,7 +194,8 @@ impl DatabaseTx<'_> {
             DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input)
             AND (
-                (parent_coin_hash IN (SELECT coin_hash FROM wallet_coins WHERE p2_puzzle_kind = 5) AND p2_puzzle_id NOT IN (SELECT id FROM p2_puzzles WHERE kind = 5))
+                (parent_coin_hash IN (SELECT coin_hash FROM wallet_coins WHERE p2_puzzle_kind = 5)
+                 AND p2_puzzle_id NOT IN (SELECT id FROM p2_puzzles WHERE kind = 5))
                 OR EXISTS (
                     SELECT 1 FROM partial_offers p
                     JOIN p2_puzzles ON p2_puzzles.hash = p.maker_puzzle_hash
@@ -208,6 +209,24 @@ impl DatabaseTx<'_> {
         .execute(&mut *self.tx)
         .await?;
         Ok(result.rows_affected() != 0)
+    }
+
+    /// A restored ancestor invalidates every later claw back. Remove its change
+    /// while the parent ID is still known, except for locally pending outputs.
+    /// During migration only the legacy rows missing a spend height are restored.
+    async fn remove_reverted_claw_back_change(&mut self, offer: Option<i64>) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM coins WHERE parent_coin_hash IN (
+                SELECT claw_back_coin_hash FROM partial_offers
+                WHERE id = ?1 OR (?1 IS NULL AND claw_back_height IS NULL)
+            ) AND NOT EXISTS (
+                SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input
+            )",
+        )
+        .bind(offer)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
     }
 
     /// Before migration 12 a cancellation cleared the current ID without recording
@@ -235,17 +254,7 @@ impl DatabaseTx<'_> {
         .execute(&mut *self.tx)
         .await?;
 
-        // Confirmed or orphaned change cannot coexist with its restored
-        // unspent parent. Keep outputs of locally pending cancellations.
-        sqlx::query(
-            "DELETE FROM coins WHERE parent_coin_hash IN (
-                SELECT claw_back_coin_hash FROM partial_offers WHERE claw_back_height IS NULL
-            ) AND NOT EXISTS (
-                SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input
-            )",
-        )
-        .execute(&mut *self.tx)
-        .await?;
+        self.remove_reverted_claw_back_change(None).await?;
 
         // The legacy wallet may already have seen the coin become unspent
         // without knowing that this should also undo its cancellation.
@@ -415,6 +424,17 @@ impl DatabaseTx<'_> {
 
         if spent_height == Some(height) {
             return Ok(None);
+        }
+
+        // Replay also rewinds spent coins to reparse same-height replacements.
+        // Only a genuinely unspent ancestor rules out the entire old subtree.
+        if self
+            .coin_heights(coin_id)
+            .await?
+            .is_some_and(|h| h.spent_height.is_none())
+        {
+            self.remove_reverted_claw_back_change(Some(partial_offer_id))
+                .await?;
         }
 
         self.rewind_partial_offer_to(partial_offer_id, fill_id, coin_id)

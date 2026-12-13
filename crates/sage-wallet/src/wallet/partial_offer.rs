@@ -1688,12 +1688,23 @@ mod tests {
             .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
 
-        fill(&mut bob, &second, 50)
+        let third = fill(&mut bob, &second, 50)
             .await?
             .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
 
         assert_eq!(balance(&alice, offered).await?, 700);
+
+        let spends = alice
+            .wallet
+            .cancel_offers(vec![], vec![third.coin.coin_id()], 0, vec![])
+            .await?;
+        alice.transact(spends).await?;
+        assert_eq!(
+            next_status(&mut alice, offer_id).await,
+            OfferStatus::Cancelled
+        );
+        let change = alice.sim.lock().await.children(third.coin.coin_id())[0].coin;
 
         // The peer reports the first coin as unspent again.
         let state = coin_state(&alice, first.coin).await?;
@@ -1702,6 +1713,11 @@ mod tests {
             vec![CoinState::new(first.coin, None, state.created_height)],
         )
         .await?;
+
+        // The cancelled coin has already been forgotten when its change
+        // removal arrives. The balance must exclude that change either way.
+        assert_eq!(balance(&alice, offered).await?, 1000);
+        sync_coin_states(&alice, vec![CoinState::new(change, None, None)]).await?;
 
         // The payment removals can arrive separately after both fills are gone.
         let payouts = alice.wallet.db.selectable_xch_coins().await?;
