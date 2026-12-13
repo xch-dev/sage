@@ -384,7 +384,8 @@ export const walletConnectCommands = {
     confirm: true,
   },
   // The wallet's offers, newest first unless sorted otherwise. Read-only, so it
-  // doesn't ask the user, like the reference wallet's method of the same name.
+  // doesn't ask the user, like the reference wallet's method of the same name,
+  // unless the site asks for the signed offers (see requiresApproval).
   chia_getAllOffers: {
     paramsType: z
       .object({
@@ -395,7 +396,8 @@ export const walletConnectCommands = {
         kind: offerKind.optional(),
         sortMode: z.enum(['created', 'expiration']).optional(),
         ascending: z.boolean().optional(),
-        // Leave out the offer1... strings, which can be large.
+        // Include the signed offer strings. The user is asked first, since
+        // anyone with one can take the offer.
         includeOfferData: z.boolean().optional(),
       })
       .optional(),
@@ -411,6 +413,7 @@ export const walletConnectCommands = {
       id: z
         .string()
         .regex(/^[0-9a-fA-F]{64}$/, 'id must be a 32-byte hex offer id'),
+      // As for chia_getAllOffers.
       includeOfferData: z.boolean().optional(),
     }),
     returnType: offerRecord,
