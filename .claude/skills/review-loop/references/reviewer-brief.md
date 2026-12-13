@@ -18,7 +18,7 @@ Your focus this round: <Correctness | Tests | Simplification and reuse>. Other r
 <the checklist for that focus, from below, or all three for a single reviewer>
 
 Rules:
-- Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run tests to check a claim (`cargo test -p <crate> <name>`, `pnpm exec vitest run <path>`). Don't launch the Sage app.
+- Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run tests to check a claim (`cargo test -p <crate> <name>`, `pnpm exec vitest run <path>`). Check that the filter ran the intended tests. Leave routine full validation to the implementer. Expand your checks when a claim needs broader evidence. Don't launch the Sage app.
 - Judge the change against the goal above. Points under "Settled" were decided by the user or the issue; don't re-raise them. Points under "Previously rejected" were rejected by the implementer; raise one again only if you have evidence the rejection is wrong, and say what it is. Decisions marked "provisional, for the user" will be put to the user at the end; raise one only with an argument the entry doesn't already give, and it will be passed on to them.
 - Prefer a few findings you're confident in over many guesses. If you aren't sure, say so in the finding.
 - If there's nothing worth reporting in your focus, say "No findings" and stop.

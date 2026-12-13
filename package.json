@@ -26,6 +26,7 @@
     "check:flatpak-package": "node scripts/check-flatpak-package.mjs",
     "lint": "oxlint",
     "test:unit": "vitest run src",
+    "test:watch": "vitest watch --dir src --maxWorkers=2",
     "preview": "vite preview",
     "prettier": "prettier --write .",
     "prettier:check": "prettier --check .",
