@@ -84,10 +84,12 @@ describe('pending offer uploads', () => {
 
   it('stops when the wallet is deleted during the status check', async () => {
     queue('a');
+    queue('b');
     getOffer.mockResolvedValue(offerWithStatus('active'));
     const processing = processPendingOfferUploads(1);
     clearPendingOfferUploads(1);
     await processing;
+    expect(getOffer).toHaveBeenCalledOnce();
     expect(uploadToDexie).not.toHaveBeenCalled();
     expect(queuedIds()).toEqual([]);
   });

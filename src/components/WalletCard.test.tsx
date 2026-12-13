@@ -9,6 +9,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { toast } from 'react-toastify';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WalletCard } from './WalletCard';
@@ -17,6 +18,9 @@ const { deleteWallet, promptIfEnabled, addError } = vi.hoisted(() => ({
   deleteWallet: vi.fn(),
   promptIfEnabled: vi.fn(),
   addError: vi.fn(),
+}));
+vi.mock('react-toastify', () => ({
+  toast: { success: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('@/bindings', () => ({ commands: { deleteWallet } }));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({ addError }) }));
@@ -115,4 +119,25 @@ it('requests key removal by default and keeps the card on backend failure', asyn
     delete_keys: true,
   });
   expect(setWallets).not.toHaveBeenCalled();
+});
+
+it('submits once and warns if the wallet is deleted but queued offers cannot be read', async () => {
+  localStorage.setItem('pendingOfferUploads', 'invalid');
+  promptIfEnabled.mockResolvedValue(true);
+  let finish!: () => void;
+  deleteWallet.mockReturnValue(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const { confirm, setWallets } = await openDelete();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(deleteWallet).toHaveBeenCalledOnce());
+  fireEvent.click(confirm);
+  finish();
+  await waitFor(() => expect(setWallets).toHaveBeenCalledWith([]));
+  expect(deleteWallet).toHaveBeenCalledOnce();
+  expect(toast.warning).toHaveBeenCalledOnce();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(localStorage.getItem('pendingOfferUploads')).toBe('invalid');
 });

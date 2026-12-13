@@ -187,7 +187,9 @@ impl Sage {
             });
         }
 
-        self.config.global.fingerprint = Some(fingerprint);
+        if req.login {
+            self.config.global.fingerprint = Some(fingerprint);
+        }
 
         self.save_keychain()?;
         self.save_config()?;
@@ -287,34 +289,32 @@ impl Sage {
             ensure_no_locked_partial_offers(&databases).await?;
         }
 
-        // RPC callers can delete the open wallet. Release it and stop syncing it
-        // before removing its key and databases, just as the UI does.
-        if self.config.global.fingerprint == Some(req.fingerprint) {
+        // A failed switch can leave the loaded wallet different from the selection.
+        if self.config.global.fingerprint == Some(req.fingerprint)
+            || self
+                .wallet
+                .as_ref()
+                .is_some_and(|wallet| wallet.fingerprint == req.fingerprint)
+        {
             self.logout(Logout {}).await?;
         }
 
-        // Only a BLS wallet's key belongs to it. A key without a wallet isn't removed here.
         let owns_key = self
             .wallet_entry(req.fingerprint)
             .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls));
-
+        let original = self.wallet_config.clone();
         self.wallet_config
             .wallets
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
-        // Keys are kept if another wallet still uses them, or if the caller asked to keep them.
-        if req.delete_keys && owns_key && !self.is_key_used(req.fingerprint) {
+        let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
+        if let Err(error) = self.persist_wallet_deletion(req.fingerprint, remove_key, &original) {
+            self.wallet_config = original;
+            return Err(error);
+        }
+        if remove_key {
             self.keychain.remove(req.fingerprint);
         }
-
-        self.save_keychain()?;
-        self.save_config()?;
-
-        let path = self.path.join("wallets").join(req.fingerprint.to_string());
-        if path.try_exists()? {
-            fs::remove_dir_all(path)?;
-        }
-
         Ok(DeleteWalletResponse {})
     }
 

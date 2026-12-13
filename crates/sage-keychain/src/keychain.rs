@@ -39,6 +39,13 @@ impl Keychain {
         Ok(bincode::serialize(&self.keys)?)
     }
 
+    /// Prepare a replacement keychain without removing the live key until persistence succeeds.
+    pub fn to_bytes_without(&self, fingerprint: u32) -> Result<Vec<u8>, KeychainError> {
+        let mut keys = self.keys.iter().collect::<HashMap<_, _>>();
+        keys.remove(&fingerprint);
+        Ok(bincode::serialize(&keys)?)
+    }
+
     pub fn contains(&self, fingerprint: u32) -> bool {
         self.keys.contains_key(&fingerprint)
     }

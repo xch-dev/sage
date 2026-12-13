@@ -2,7 +2,7 @@ use anyhow::Result;
 use bip39::Mnemonic;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
-    DeleteWallet, GetKey, GetKeys, GetWallet, GetWallets, ImportWallet, Login,
+    DeleteWallet, GetKey, GetKeys, GetSyncStatus, GetWallet, GetWallets, ImportWallet, Login,
     SetTransactionExpiration, WalletKind,
 };
 use serde_json::{Value, json};
@@ -102,12 +102,25 @@ async fn imports_a_key_that_is_not_a_wallet_yet() -> Result<()> {
 async fn deleting_the_open_wallet_closes_it_and_removes_only_its_directory() -> Result<()> {
     let mut app = TestApp::new().await?;
     let fingerprint = app.setup_bls(0).await?;
+    let other_fingerprint = app
+        .import_wallet(ImportWallet {
+            name: "Closed".to_string(),
+            key: Mnemonic::from_entropy(&[17; 16])?.to_string(),
+            derivation_index: 1,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: false,
+            emoji: None,
+        })
+        .await?
+        .fingerprint;
+    assert_eq!(app.sage.read().await.wallet()?.fingerprint, fingerprint);
     let wallets = app._dir.path().join("wallets");
     let dir = wallets.join(fingerprint.to_string());
     assert!(dir.is_dir());
     std::fs::write(dir.join("other-network.sqlite"), [])?;
-    let other = wallets.join(fingerprint.wrapping_add(1).to_string());
-    std::fs::create_dir(&other)?;
+    let other = wallets.join(other_fingerprint.to_string());
 
     app.delete_wallet(DeleteWallet {
         fingerprint,
@@ -121,6 +134,18 @@ async fn deleting_the_open_wallet_closes_it_and_removes_only_its_directory() -> 
     assert!(!sage.keychain.contains(fingerprint));
     assert!(!dir.exists());
     assert!(other.is_dir());
+    assert!(sage.keychain.contains(other_fingerprint));
+    assert!(sage.wallet_entry(other_fingerprint).is_some());
+    drop(sage);
+
+    // Like the creation form, the second wallet derived one address at import.
+    // Its receive address must be available without waiting for sync.
+    app.login(Login {
+        fingerprint: other_fingerprint,
+    })
+    .await?;
+    let status = app.get_sync_status(GetSyncStatus {}).await?;
+    assert!(status.receive_address.starts_with("txch1"));
     Ok(())
 }
 
@@ -260,8 +285,7 @@ async fn logging_into_a_key_that_is_not_a_wallet_fails() -> Result<()> {
     {
         let mut sage = app.sage.write().await;
         sage.keychain.remove(wallet);
-        // Importing it selected it, so that's undone to see whether logging in saves it.
-        sage.config.global.fingerprint = None;
+        assert!(sage.config.global.fingerprint.is_none());
     }
 
     let error = app

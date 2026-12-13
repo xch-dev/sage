@@ -30,10 +30,20 @@ export const MAX_UPLOAD_FAILURES = 5;
 /** How long to wait after the first failed upload, doubled after each one. */
 const RETRY_DELAY_MS = 30_000;
 
+function readQueue(): PendingOfferUpload[] {
+  const value = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => !Number.isInteger(item?.fingerprint))
+  ) {
+    throw new Error('Invalid pending offer queue');
+  }
+  return value;
+}
+
 function load(): PendingOfferUpload[] {
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
-    return Array.isArray(value) ? value : [];
+    return readQueue();
   } catch {
     return [];
   }
@@ -45,7 +55,7 @@ function save(uploads: PendingOfferUpload[]) {
 
 /** Forget queued offers when their wallet is deleted, even if it is imported again. */
 export function clearPendingOfferUploads(fingerprint: number) {
-  const uploads = load();
+  const uploads = readQueue();
   const remaining = uploads.filter(
     (upload) => upload.fingerprint !== fingerprint,
   );
@@ -98,10 +108,16 @@ export async function processPendingOfferUploads(
   now = Date.now(),
 ) {
   const uploads = load().filter((upload) => upload.fingerprint === fingerprint);
+  // A deletion can finish during any status check or marketplace request.
+  const stillQueued = (offerId: string) =>
+    load().some(
+      (item) => item.fingerprint === fingerprint && item.offerId === offerId,
+    );
 
   for (const upload of uploads) {
     if (upload.retryAt !== undefined && upload.retryAt > now) continue;
 
+    if (!stillQueued(upload.offerId)) continue;
     let status;
 
     try {
@@ -131,15 +147,7 @@ export async function processPendingOfferUploads(
     for (const marketplace of marketplaces) {
       if (!marketplaceIds.includes(marketplace.id)) continue;
 
-      // The wallet may have been deleted while checking status or uploading
-      // to the previous marketplace.
-      if (
-        !load().some(
-          (item) =>
-            item.fingerprint === fingerprint && item.offerId === upload.offerId,
-        )
-      )
-        break;
+      if (!stillQueued(upload.offerId)) break;
 
       const marketplaceName = marketplace.name;
 
@@ -160,10 +168,7 @@ export async function processPendingOfferUploads(
       update({ ...upload, marketplaceIds });
     }
 
-    if (errors.length === 0) {
-      remove(upload.offerId);
-      continue;
-    }
+    if (errors.length === 0 || !stillQueued(upload.offerId)) continue;
 
     const failures = (upload.failures ?? 0) + 1;
 

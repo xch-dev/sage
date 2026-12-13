@@ -433,7 +433,8 @@ export function WalletCard({
               <Trans>
                 Permanently delete {name} ({fingerprint}) and its local wallet
                 databases for all networks from this device? This cannot be
-                undone. Blockchain records and funds are unchanged.
+                undone. Shared contacts and backups remain. Deletion does not
+                change blockchain records or unlock funds.
               </Trans>{' '}
               {watched ? (
                 <Trans>You can watch these addresses again later.</Trans>
