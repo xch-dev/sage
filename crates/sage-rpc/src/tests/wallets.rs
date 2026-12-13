@@ -129,7 +129,10 @@ async fn check_open_wallet_deletion(failed_switch: bool) -> Result<()> {
     let dir = wallets.join(fingerprint.to_string());
     assert!(dir.is_dir());
     let secondary = dir.join("other-network.sqlite");
-    std::fs::write(&secondary, b"invalid sqlite header, cannot verify offer terms")?;
+    std::fs::write(
+        &secondary,
+        b"invalid sqlite header, cannot verify offer terms",
+    )?;
     let error = app
         .delete_wallet(DeleteWallet {
             fingerprint,

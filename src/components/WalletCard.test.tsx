@@ -161,6 +161,8 @@ it('respects key retention and clears only the deleted wallet’s refresh times'
   });
   expect(localStorage.getItem('xchandles-owned-refresh-1-txch')).toBeNull();
   expect(localStorage.getItem('xchandles-owned-refresh-10-txch')).toBe('456');
+  expect(toast.success).toHaveBeenCalledWith('Wallet deleted from this device');
+  expect(toast.warning).not.toHaveBeenCalled();
 });
 
 it('requests key removal by default and keeps the card on backend failure', async () => {
