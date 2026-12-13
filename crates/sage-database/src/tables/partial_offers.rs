@@ -119,43 +119,7 @@ impl Database {
         &self,
         coin_id: Bytes32,
     ) -> Result<Option<(Coin, Option<LineageProof>)>> {
-        let Some(row) = sqlx::query(
-            "
-            SELECT
-                coins.parent_coin_hash, coins.puzzle_hash, coins.amount,
-                parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount
-            FROM coins
-            LEFT JOIN lineage_proofs ON lineage_proofs.coin_id = coins.id
-            WHERE coins.hash = ?
-            ",
-        )
-        .bind(coin_id.as_ref())
-        .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Ok(None);
-        };
-
-        let coin = Coin::new(
-            row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
-            row.get::<Vec<u8>, _>("puzzle_hash").convert()?,
-            row.get::<Vec<u8>, _>("amount").convert()?,
-        );
-
-        let lineage_proof = row
-            .get::<Option<Vec<u8>>, _>("parent_parent_coin_hash")
-            .map(|parent_parent_coin_hash| {
-                Result::Ok(LineageProof {
-                    parent_parent_coin_info: parent_parent_coin_hash.convert()?,
-                    parent_inner_puzzle_hash: row
-                        .get::<Vec<u8>, _>("parent_inner_puzzle_hash")
-                        .convert()?,
-                    parent_amount: row.get::<Vec<u8>, _>("parent_amount").convert()?,
-                })
-            })
-            .transpose()?;
-
-        Ok(Some((coin, lineage_proof)))
+        partial_offer_coin(&self.pool, coin_id).await
     }
 }
 
@@ -233,7 +197,68 @@ impl DatabaseTx<'_> {
         update_partial_offer_status(&mut *self.tx, offer_id, status).await
     }
 
-    /// Records a fill of a partial offer, unless the fill of that coin is already recorded.
+    pub async fn partial_offer_coin(
+        &mut self,
+        coin_id: Bytes32,
+    ) -> Result<Option<(Coin, Option<LineageProof>)>> {
+        partial_offer_coin(&mut *self.tx, coin_id).await
+    }
+
+    /// Forgets the fill that a coin's spend was recorded as, and every fill after it, when the
+    /// coin is no longer spent at the height of that fill (after a reorg). The offer goes back
+    /// to the coin, and is returned so that its status can be set.
+    ///
+    /// The coin is looked at again if it's spent, so that the spend which replaced the fill
+    /// is recorded instead.
+    pub async fn rewind_partial_offer_fills(
+        &mut self,
+        coin_id: Bytes32,
+        spent_height: Option<u32>,
+    ) -> Result<Option<Bytes32>> {
+        let Some(row) = sqlx::query(
+            "
+            SELECT partial_offer_fills.id, partial_offer_id, partial_offers.hash
+            FROM partial_offer_fills
+            INNER JOIN partial_offers ON partial_offers.id = partial_offer_id
+            WHERE partial_offer_fills.coin_hash = ? AND height IS NOT ?
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .bind(spent_height)
+        .fetch_optional(&mut *self.tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+
+        sqlx::query("DELETE FROM partial_offer_fills WHERE partial_offer_id = ? AND id >= ?")
+            .bind(row.get::<i64, _>("partial_offer_id"))
+            .bind(row.get::<i64, _>("id"))
+            .execute(&mut *self.tx)
+            .await?;
+
+        sqlx::query("UPDATE partial_offers SET coin_hash = ?, encoded_offer = NULL WHERE id = ?")
+            .bind(coin_id.as_ref())
+            .bind(row.get::<i64, _>("partial_offer_id"))
+            .execute(&mut *self.tx)
+            .await?;
+
+        self.set_children_unsynced(coin_id).await?;
+
+        Ok(Some(row.get::<Vec<u8>, _>("hash").convert()?))
+    }
+
+    /// Has the coins that a coin's spend created looked up again.
+    pub async fn set_children_unsynced(&mut self, coin_id: Bytes32) -> Result<()> {
+        sqlx::query("UPDATE coins SET is_children_synced = FALSE WHERE hash = ?")
+            .bind(coin_id.as_ref())
+            .execute(&mut *self.tx)
+            .await?;
+
+        Ok(())
+    }
+
+    /// Records a fill of a partial offer, or replaces the one recorded for that coin.
     pub async fn insert_partial_offer_fill(
         &mut self,
         offer_id: Bytes32,
@@ -241,10 +266,14 @@ impl DatabaseTx<'_> {
     ) -> Result<()> {
         sqlx::query(
             "
-            INSERT OR IGNORE INTO partial_offer_fills (
+            INSERT INTO partial_offer_fills (
                 partial_offer_id, coin_hash, requested_amount, offered_amount, height
             )
             VALUES ((SELECT id FROM partial_offers WHERE hash = ?), ?, ?, ?, ?)
+            ON CONFLICT(coin_hash) DO UPDATE SET
+                requested_amount = excluded.requested_amount,
+                offered_amount = excluded.offered_amount,
+                height = excluded.height
             ",
         )
         .bind(offer_id.as_ref())
@@ -609,4 +638,47 @@ async fn update_partial_offer_status(
         .await?;
 
     Ok(())
+}
+
+async fn partial_offer_coin(
+    conn: impl SqliteExecutor<'_>,
+    coin_id: Bytes32,
+) -> Result<Option<(Coin, Option<LineageProof>)>> {
+    let Some(row) = sqlx::query(
+        "
+        SELECT
+            coins.parent_coin_hash, coins.puzzle_hash, coins.amount,
+            parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount
+        FROM coins
+        LEFT JOIN lineage_proofs ON lineage_proofs.coin_id = coins.id
+        WHERE coins.hash = ?
+        ",
+    )
+    .bind(coin_id.as_ref())
+    .fetch_optional(conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let coin = Coin::new(
+        row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
+        row.get::<Vec<u8>, _>("puzzle_hash").convert()?,
+        row.get::<Vec<u8>, _>("amount").convert()?,
+    );
+
+    let lineage_proof = row
+        .get::<Option<Vec<u8>>, _>("parent_parent_coin_hash")
+        .map(|parent_parent_coin_hash| {
+            Result::Ok(LineageProof {
+                parent_parent_coin_info: parent_parent_coin_hash.convert()?,
+                parent_inner_puzzle_hash: row
+                    .get::<Vec<u8>, _>("parent_inner_puzzle_hash")
+                    .convert()?,
+                parent_amount: row.get::<Vec<u8>, _>("parent_amount").convert()?,
+            })
+        })
+        .transpose()?;
+
+    Ok(Some((coin, lineage_proof)))
 }

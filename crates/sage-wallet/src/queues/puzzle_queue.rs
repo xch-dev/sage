@@ -369,7 +369,7 @@ async fn fetch_puzzles(
         let mut children = ChildKind::parse_children(coin, &puzzle_reveal, &solution)?;
 
         if let Some(row) = partial_offer {
-            let spend = parse_partial_offer_spend(coin, &puzzle_reveal, &solution, &row);
+            let spend = parse_partial_offer_spend(coin, &puzzle_reveal, &solution, &row)?;
 
             // The coin that a fill recreates isn't hinted to the maker, so it's only found here.
             if let PartialOfferSpend::Fill {
@@ -401,6 +401,12 @@ async fn fetch_puzzles(
                 genesis_challenge,
             )
             .await?;
+
+        // The coin that a fill recreates holds the rest of the offer's funds, and nothing else
+        // leads the wallet to it. So the fill isn't recorded until the coin can be saved with it.
+        if let Some((_, spend)) = &partial_offer_spend {
+            spend.require_recreated_coin(&coin_states)?;
+        }
 
         for (child_coin, kind) in children {
             let Some(&coin_state) = coin_states

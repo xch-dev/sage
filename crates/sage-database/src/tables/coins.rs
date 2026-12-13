@@ -306,6 +306,19 @@ impl DatabaseTx<'_> {
         coin_heights(&mut *self.tx, coin_id).await
     }
 
+    /// Whether the coin is known to be spent on chain, with the coins that its spend created
+    /// looked up since.
+    pub async fn is_coin_spent_with_children_synced(&mut self, coin_id: Bytes32) -> Result<bool> {
+        let is_synced: Option<bool> = sqlx::query_scalar(
+            "SELECT spent_height IS NOT NULL AND is_children_synced FROM coins WHERE hash = ?",
+        )
+        .bind(coin_id.as_ref())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+
+        Ok(is_synced.unwrap_or(false))
+    }
+
     pub async fn update_coin(
         &mut self,
         coin_id: Bytes32,

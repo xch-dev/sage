@@ -12,11 +12,7 @@ use tokio::{
 };
 use tracing::warn;
 
-use crate::{OfferSettlement, PeerState, SyncEvent, WalletError};
-
-/// How long a partial offer can wait for the transaction that creates its coin to be submitted,
-/// before it's taken to have failed.
-const PENDING_PARTIAL_OFFER_GRACE_SECONDS: u64 = 60;
+use crate::{OfferSettlement, PeerState, SyncEvent, WalletError, decode_partial_offer_coin};
 
 #[derive(Debug)]
 pub struct OfferQueue {
@@ -258,14 +254,26 @@ impl OfferQueue {
             // The offer is made by a transaction that creates its coin. The wallet forgets the
             // coin if the transaction fails, and syncs it again if it's confirmed after all.
             let Some(heights) = tx.coin_heights(row.offer_id).await? else {
-                // The offer is saved just before its transaction is submitted.
-                if row.inserted_timestamp + PENDING_PARTIAL_OFFER_GRACE_SECONDS > timestamp {
-                    continue;
+                // A transaction that the wallet gave up on can still be confirmed later, and
+                // then the saved terms are the only way to get the funds back. So the offer is
+                // only over once the coin it would be made from was spent some other way.
+                let parent_coin_id = row
+                    .encoded_offer
+                    .as_deref()
+                    .and_then(|offer| decode_partial_offer_coin(offer).ok())
+                    .filter(|partial_offer| partial_offer.coin.coin_id() == row.offer_id)
+                    .map(|partial_offer| partial_offer.coin.parent_coin_info);
+
+                if let Some(parent_coin_id) = parent_coin_id
+                    && tx
+                        .is_coin_spent_with_children_synced(parent_coin_id)
+                        .await?
+                {
+                    tx.set_partial_offer_coin(row.offer_id, None, None, OfferStatus::Cancelled)
+                        .await?;
+                    new_statuses.push((row.offer_id, OfferStatus::Cancelled));
                 }
 
-                tx.set_partial_offer_coin(row.offer_id, None, None, OfferStatus::Cancelled)
-                    .await?;
-                new_statuses.push((row.offer_id, OfferStatus::Cancelled));
                 continue;
             };
 

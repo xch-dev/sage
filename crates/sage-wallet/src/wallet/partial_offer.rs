@@ -4,8 +4,10 @@ use std::{
 };
 
 use chia_wallet_sdk::{
+    clvm_utils::tree_hash_from_bytes,
     driver::{
-        PartialOffer, PartialOfferAsset, PartialOfferBundle, PartialOfferInfo, encode_partial_offer,
+        PartialOffer, PartialOfferAsset, PartialOfferBundle, PartialOfferInfo,
+        decode_partial_offer, encode_partial_offer,
     },
     prelude::*,
 };
@@ -63,6 +65,37 @@ pub enum PartialOfferSpend {
     ClawBack,
 }
 
+impl PartialOfferSpend {
+    /// Checks that a peer's answer has the coin which a fill recreated. That coin holds the
+    /// rest of the offer's funds and nothing else leads the wallet to it, so a fill isn't
+    /// recorded without it.
+    pub fn require_recreated_coin(&self, coin_states: &[CoinState]) -> Result<(), WalletError> {
+        if let Self::Fill {
+            child: Some(child), ..
+        } = self
+            && !coin_states
+                .iter()
+                .any(|coin_state| coin_state.coin == child.coin)
+        {
+            return Err(WalletError::MissingChild(child.coin.coin_id()));
+        }
+
+        Ok(())
+    }
+}
+
+/// Where a shared partial offer stands on chain, and what was taken from it since the coin in
+/// its offer string.
+#[derive(Debug, Clone, Copy)]
+pub struct PartialOfferResolution {
+    pub offer: ResolvedPartialOffer,
+    /// The amount of the offered asset that the fills released.
+    pub filled_offered_amount: u64,
+    /// The amount of the requested asset that the fills paid, which can't be worked out from
+    /// what's left, since each fill rounds what it releases down.
+    pub filled_requested_amount: u64,
+}
+
 /// Where a shared partial offer stands on chain.
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::large_enum_variant)]
@@ -84,20 +117,36 @@ pub fn encode_partial_offer_coin(partial_offer: PartialOffer) -> Result<String, 
     Ok(encode_partial_offer(&spend_bundle)?)
 }
 
+/// Reads the coin and terms of a partial offer from its `partial1...` string.
+pub fn decode_partial_offer_coin(encoded_offer: &str) -> Result<PartialOffer, WalletError> {
+    let spend_bundle = decode_partial_offer(encoded_offer)?;
+    let mut allocator = Allocator::new();
+    let bundle = PartialOfferBundle::from_spend_bundle(&mut allocator, &spend_bundle)?;
+    Ok(*bundle.partial_offer())
+}
+
 /// Parses the spend of a coin of a partial offer that the wallet tracks.
 ///
 /// Only a fill of an offer with the tracked maker and assets (and terms, if they're known)
 /// counts as one, so that a coin which merely claimed to be this offer can't record fills.
+/// Any other spend of the coin is a claw back.
+///
+/// A spend that can't be read is an error, not a claw back, so that it's tried again instead
+/// of ending the offer. That includes a puzzle which isn't the spent coin's, since a peer can
+/// answer with anything.
 pub fn parse_partial_offer_spend(
     coin: Coin,
     puzzle_reveal: &Program,
     solution: &Program,
     row: &PartialOfferRow,
-) -> PartialOfferSpend {
-    parse_fill(coin, puzzle_reveal, solution, row)
-        .ok()
-        .flatten()
-        .unwrap_or(PartialOfferSpend::ClawBack)
+) -> Result<PartialOfferSpend, WalletError> {
+    if tree_hash_from_bytes(puzzle_reveal).ok() != Some(coin.puzzle_hash.into()) {
+        return Err(WalletError::InvalidPartialOffer(
+            "the puzzle isn't the one that the offer's coin was spent with",
+        ));
+    }
+
+    Ok(parse_fill(coin, puzzle_reveal, solution, row)?.unwrap_or(PartialOfferSpend::ClawBack))
 }
 
 fn parse_fill(
@@ -151,21 +200,43 @@ pub async fn resolve_partial_offer(
     peer: &WalletPeer,
     genesis_challenge: Bytes32,
     mut partial_offer: PartialOffer,
-) -> Result<ResolvedPartialOffer, WalletError> {
+) -> Result<PartialOfferResolution, WalletError> {
+    let mut filled_offered_amount = 0;
+    let mut filled_requested_amount = 0;
+
+    let resolution =
+        |offer, filled_offered_amount, filled_requested_amount| PartialOfferResolution {
+            offer,
+            filled_offered_amount,
+            filled_requested_amount,
+        };
+
     for _ in 0..MAX_PARTIAL_OFFER_FILLS {
         let coin_id = partial_offer.coin.coin_id();
 
         let Some(coin_state) = peer.fetch_optional_coin(coin_id, genesis_challenge).await? else {
-            return Ok(ResolvedPartialOffer::Unconfirmed);
+            return Ok(resolution(
+                ResolvedPartialOffer::Unconfirmed,
+                filled_offered_amount,
+                filled_requested_amount,
+            ));
         };
 
         // A peer answers for the coin id it was asked about, but the coin itself is checked too.
         if coin_state.coin != partial_offer.coin || coin_state.created_height.is_none() {
-            return Ok(ResolvedPartialOffer::Unconfirmed);
+            return Ok(resolution(
+                ResolvedPartialOffer::Unconfirmed,
+                filled_offered_amount,
+                filled_requested_amount,
+            ));
         }
 
         let Some(spent_height) = coin_state.spent_height else {
-            return Ok(ResolvedPartialOffer::Active(partial_offer));
+            return Ok(resolution(
+                ResolvedPartialOffer::Active(partial_offer),
+                filled_offered_amount,
+                filled_requested_amount,
+            ));
         };
 
         let (puzzle_reveal, solution) = peer.fetch_puzzle_solution(coin_id, spent_height).await?;
@@ -182,15 +253,30 @@ pub async fn resolve_partial_offer(
             solution,
             Some(partial_offer.info.requested_asset),
         ) else {
-            return Ok(ResolvedPartialOffer::Cancelled);
+            return Ok(resolution(
+                ResolvedPartialOffer::Cancelled,
+                filled_offered_amount,
+                filled_requested_amount,
+            ));
         };
 
         if parsed.info != partial_offer.info {
-            return Ok(ResolvedPartialOffer::Cancelled);
+            return Ok(resolution(
+                ResolvedPartialOffer::Cancelled,
+                filled_offered_amount,
+                filled_requested_amount,
+            ));
         }
 
+        filled_offered_amount += parsed.offered_amount(requested_amount)?;
+        filled_requested_amount += requested_amount;
+
         let Some(child) = parsed.child(requested_amount) else {
-            return Ok(ResolvedPartialOffer::Completed);
+            return Ok(resolution(
+                ResolvedPartialOffer::Completed,
+                filled_offered_amount,
+                filled_requested_amount,
+            ));
         };
 
         partial_offer = child;
@@ -201,7 +287,7 @@ pub async fn resolve_partial_offer(
 
 impl Wallet {
     /// Builds the transaction that locks the offered asset in a new partial offer coin, with
-    /// the wallet's change address as the maker.
+    /// an address of this wallet as the maker.
     pub async fn make_partial_offer(
         &self,
         request: PartialOfferRequest,
@@ -234,7 +320,7 @@ impl Wallet {
             ));
         }
 
-        let maker_puzzle_hash = self.change_p2_puzzle_hash().await?;
+        let maker_puzzle_hash = self.partial_offer_maker_puzzle_hash().await?;
 
         let mut info = PartialOfferInfo::from_amounts(
             offered_asset,
@@ -306,6 +392,23 @@ impl Wallet {
         })
     }
 
+    /// The address that a new partial offer pays, and that can claw it back. It's the change
+    /// address, unless that was set to one this wallet has no key for, since then the wallet
+    /// couldn't get the funds back.
+    async fn partial_offer_maker_puzzle_hash(&self) -> Result<Bytes32, WalletError> {
+        let change_p2_puzzle_hash = self.change_p2_puzzle_hash().await?;
+
+        if self
+            .db
+            .is_custody_p2_puzzle_hash(change_p2_puzzle_hash)
+            .await?
+        {
+            return Ok(change_p2_puzzle_hash);
+        }
+
+        Ok(self.p2_puzzle_hashes(1, false, true).await?[0])
+    }
+
     /// Saves a partial offer that this wallet made, with the terms that only this wallet knows,
     /// and returns its offer string.
     ///
@@ -345,13 +448,13 @@ impl Wallet {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::{cell::Cell, time::Duration};
 
-    use chia_wallet_sdk::driver::decode_partial_offer;
     use sage_database::OfferStatus;
     use test_log::test;
+    use tokio::time::sleep;
 
-    use crate::{SyncEvent, TakenOffer, TestWallet};
+    use crate::{SyncEvent, TakenOffer, TestWallet, rewind_partial_offer};
 
     use super::*;
 
@@ -989,7 +1092,7 @@ mod tests {
     }
 
     #[test(tokio::test)]
-    async fn test_partial_offer_whose_transaction_never_lands() -> anyhow::Result<()> {
+    async fn test_partial_offer_whose_transaction_lands_late() -> anyhow::Result<()> {
         let mut alice = TestWallet::new(1000).await?;
 
         let made = alice
@@ -1007,24 +1110,66 @@ mod tests {
         let partial_offer = made.partial_offer;
         let offer_id = partial_offer.coin.coin_id();
 
-        // The offer was saved long ago, and the transaction that creates its coin isn't known.
-        let mut tx = alice.wallet.db.tx().await?;
-        tx.insert_partial_offer(&PartialOfferRow {
-            offer_id,
-            coin_id: Some(offer_id),
-            offered_asset: partial_offer.info.offered_asset,
-            requested_asset: partial_offer.info.requested_asset,
-            maker_puzzle_hash: partial_offer.info.maker_puzzle_hash,
-            initial_amount: partial_offer.coin.amount,
-            info: Some(partial_offer.info),
-            status: OfferStatus::Pending,
-            encoded_offer: None,
-            inserted_timestamp: 0,
-        })
-        .await?;
-        tx.insert_partial_offer_p2_puzzle(&partial_offer.info)
+        // The offer is saved, but the transaction that creates its coin isn't known to the
+        // wallet, as if it had been dropped. The offer keeps its terms for as long as the
+        // transaction could still be confirmed.
+        alice.wallet.save_partial_offer(partial_offer).await?;
+        sleep(Duration::from_secs(3)).await;
+
+        let saved = row(&alice, offer_id).await?;
+        assert_eq!(saved.status, OfferStatus::Pending);
+        assert_eq!(saved.info, Some(partial_offer.info));
+
+        // Once the coin is created after all, the offer holds funds that can be clawed back.
+        alice.transact(made.coin_spends).await?;
+
+        assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
+        assert_eq!(row(&alice, offer_id).await?.coin_id, Some(offer_id));
+        assert_eq!(balance(&alice, PartialOfferAsset::Xch).await?, 1000);
+        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 400);
+
+        let coin_spends = alice
+            .wallet
+            .cancel_offers(Vec::new(), vec![offer_id], 0, Vec::new())
             .await?;
-        tx.commit().await?;
+        alice.transact(coin_spends).await?;
+
+        assert_eq!(
+            next_status(&mut alice, offer_id).await,
+            OfferStatus::Cancelled
+        );
+        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 1000);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_partial_offer_whose_transaction_can_no_longer_land() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let made = alice
+            .wallet
+            .make_partial_offer(request(
+                PartialOfferAsset::Xch,
+                600,
+                PartialOfferAsset::Cat {
+                    asset_id: Bytes32::new([3; 32]),
+                    hidden_puzzle_hash: None,
+                },
+                300,
+            ))
+            .await?;
+        let partial_offer = made.partial_offer;
+        let offer_id = partial_offer.coin.coin_id();
+
+        alice.wallet.save_partial_offer(partial_offer).await?;
+
+        // The coin that the offer would have been made from is spent some other way.
+        let coin_spends = alice
+            .wallet
+            .send_xch(vec![(Bytes32::new([9; 32]), 1000)], 0, Vec::new(), None)
+            .await?;
+        alice.transact(coin_spends).await?;
 
         assert_eq!(
             next_status(&mut alice, offer_id).await,
@@ -1032,13 +1177,258 @@ mod tests {
         );
         assert_eq!(row(&alice, offer_id).await?.coin_id, None);
 
-        // If the coin is created after all, the offer holds funds again.
-        alice.transact(made.coin_spends).await?;
+        Ok(())
+    }
 
+    #[test(tokio::test)]
+    async fn test_partial_offer_memos_do_not_decide_revocability() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+
+        let asset_id = Bytes32::new([3; 32]);
+
+        // An offer coin that the wallet didn't make claims to request a CAT that the wallet
+        // has never seen, as a revocable one.
+        let info = PartialOfferInfo::from_amounts(
+            PartialOfferAsset::Xch,
+            PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash: Some(Bytes32::new([8; 32])),
+            },
+            alice.puzzle_hash,
+            NonZeroU64::new(600).expect("nonzero"),
+            NonZeroU64::new(300).expect("nonzero"),
+        );
+
+        let mut ctx = SpendContext::new();
+        let memos = info.creation_memos(&mut ctx)?;
+        bob.wallet
+            .spend(
+                &mut ctx,
+                Vec::new(),
+                &[Action::send(Id::Xch, info.p2_puzzle_hash(), 600, memos)],
+            )
+            .await?;
+        bob.transact(ctx.take()).await?;
+        bob.wait_for_coins().await;
+
+        alice.wait_for_puzzles().await;
+
+        let offers = alice.wallet.db.partial_offers(None).await?;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].requested_asset, info.requested_asset);
+
+        // The claim stays with the offer. The offers that the wallet makes for the CAT later
+        // look this up when no hidden puzzle hash is given.
+        assert_eq!(
+            alice
+                .wallet
+                .fetch_offer_cat_hidden_puzzle_hash(asset_id)
+                .await?,
+            None
+        );
+        assert!(alice.wallet.db.asset(asset_id).await?.is_none());
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_partial_offer_maker_is_never_an_external_change_address() -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+
+        // The same wallet, with its change address set to one it has no key for.
+        let external = Bytes32::new([9; 32]);
+        let wallet = Wallet::new(
+            alice.wallet.db.clone(),
+            alice.wallet.shared_db.clone(),
+            alice.wallet.fingerprint,
+            alice.wallet.kind,
+            alice.wallet.genesis_challenge,
+            alice.wallet.agg_sig_constants.clone(),
+            Some(external),
+        );
+        assert_eq!(wallet.change_p2_puzzle_hash().await?, external);
+
+        let maker_puzzle_hash = wallet.partial_offer_maker_puzzle_hash().await?;
+        assert_ne!(maker_puzzle_hash, external);
+        assert!(
+            alice
+                .wallet
+                .db
+                .is_custody_p2_puzzle_hash(maker_puzzle_hash)
+                .await?
+        );
+
+        // The wallet's own change address is used as it is.
+        assert_eq!(
+            alice.wallet.partial_offer_maker_puzzle_hash().await?,
+            alice.wallet.change_p2_puzzle_hash().await?
+        );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_unreadable_spend_is_not_a_claw_back() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let partial_offer = make(
+            &mut alice,
+            request(
+                PartialOfferAsset::Xch,
+                600,
+                PartialOfferAsset::Cat {
+                    asset_id: Bytes32::new([3; 32]),
+                    hidden_puzzle_hash: None,
+                },
+                300,
+            ),
+        )
+        .await?;
+        let saved = row(&alice, partial_offer.coin.coin_id()).await?;
+
+        // A peer can answer with a puzzle that isn't the coin's, or with bytes that aren't a
+        // program at all. Neither says that the maker took the funds back.
+        let other_puzzle = Program::from(vec![1]);
+        let solution = Program::from(vec![0x80]);
+
+        assert!(
+            parse_partial_offer_spend(partial_offer.coin, &other_puzzle, &solution, &saved)
+                .is_err()
+        );
+        assert!(
+            parse_partial_offer_spend(
+                partial_offer.coin,
+                &Program::from(vec![0xff]),
+                &solution,
+                &saved
+            )
+            .is_err()
+        );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_partial_offer_fills_are_rebuilt_after_a_reorg() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+
+        let offered = issue(&mut alice, TestAsset::Cat).await?;
+
+        let first = make(
+            &mut alice,
+            request(offered, 600, PartialOfferAsset::Xch, 300),
+        )
+        .await?;
+        let offer_id = first.coin.coin_id();
+
+        let second = fill(&mut bob, &first, 100)
+            .await?
+            .expect("the offer should have funds left");
         assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
-        assert_eq!(row(&alice, offer_id).await?.coin_id, Some(offer_id));
-        assert_eq!(balance(&alice, PartialOfferAsset::Xch).await?, 1000);
-        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 400);
+
+        let third = fill(&mut bob, &second, 50)
+            .await?
+            .expect("the offer should have funds left");
+        assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
+
+        assert_eq!(
+            alice.wallet.db.partial_offer_fills(offer_id).await?.len(),
+            2
+        );
+
+        // A reorg leaves the offer's first coin unspent, which undoes both fills. The terms
+        // are kept, and the offer string describes the first coin again.
+        let mut tx = alice.wallet.db.tx().await?;
+
+        let update =
+            rewind_partial_offer(&mut tx, CoinState::new(first.coin, None, Some(1))).await?;
+        assert_eq!(update, Some((offer_id, OfferStatus::Active)));
+
+        let rewound = tx.partial_offer(offer_id).await?.expect("offer");
+        assert_eq!(rewound.coin_id, Some(offer_id));
+        assert_eq!(rewound.info, Some(first.info));
+        assert_eq!(encoded_coin(&rewound)?, first.coin);
+
+        tx.commit().await?;
+
+        // The wallet still knows the coin as spent here, as it is once the fills are back on
+        // chain, so they're read from the chain again, in order.
+        loop {
+            next_status(&mut alice, offer_id).await;
+
+            if row(&alice, offer_id).await?.coin_id == Some(third.coin.coin_id()) {
+                break;
+            }
+        }
+
+        let fills = alice.wallet.db.partial_offer_fills(offer_id).await?;
+        assert_eq!(
+            fills
+                .iter()
+                .map(|fill| (fill.coin_id, fill.requested_amount, fill.offered_amount))
+                .collect::<Vec<_>>(),
+            [
+                (first.coin.coin_id(), 100, 200),
+                (second.coin.coin_id(), 50, 100)
+            ]
+        );
+        assert_eq!(encoded_coin(&row(&alice, offer_id).await?)?, third.coin);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_fill_waits_for_the_coin_it_recreated() -> anyhow::Result<()> {
+        let info = PartialOfferInfo::from_amounts(
+            PartialOfferAsset::Xch,
+            PartialOfferAsset::Cat {
+                asset_id: Bytes32::new([3; 32]),
+                hidden_puzzle_hash: None,
+            },
+            Bytes32::new([1; 32]),
+            NonZeroU64::new(600).expect("nonzero"),
+            NonZeroU64::new(300).expect("nonzero"),
+        );
+        let partial_offer = PartialOffer::new(
+            Coin::new(Bytes32::new([2; 32]), info.puzzle_hash(), 600),
+            None,
+            info,
+        );
+        let child = partial_offer.child(100).expect("funds are left");
+
+        let spend = PartialOfferSpend::Fill {
+            info,
+            requested_amount: 100,
+            offered_amount: partial_offer.offered_amount(100)?,
+            child: Some(child),
+            encoded_child: None,
+        };
+
+        // A peer's answer that leaves the recreated coin out is tried again, and one that
+        // has it is accepted.
+        let other = CoinState::new(
+            Coin::new(Bytes32::new([4; 32]), Bytes32::default(), 1),
+            None,
+            Some(1),
+        );
+        assert!(matches!(
+            spend.require_recreated_coin(&[other]),
+            Err(WalletError::MissingChild(coin_id)) if coin_id == child.coin.coin_id()
+        ));
+        assert!(
+            spend
+                .require_recreated_coin(&[other, CoinState::new(child.coin, None, Some(1))])
+                .is_ok()
+        );
+
+        // A claw back and a fill that used the offer up recreate nothing.
+        assert!(
+            PartialOfferSpend::ClawBack
+                .require_recreated_coin(&[])
+                .is_ok()
+        );
 
         Ok(())
     }

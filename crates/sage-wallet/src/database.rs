@@ -5,7 +5,7 @@ use std::{
 
 use chia_wallet_sdk::{
     chia::puzzle_types::LineageProof,
-    driver::{PartialOfferAsset, PartialOfferInfo},
+    driver::{PartialOffer, PartialOfferAsset, PartialOfferInfo},
     prelude::*,
 };
 use sage_assets::base64_data_uri;
@@ -17,7 +17,7 @@ use tracing::{error, warn};
 
 use crate::{
     ChildKind, OptionContext, PartialOfferSpend, PuzzleContext, Transaction, WalletError,
-    WalletPeer, compute_nft_info,
+    WalletPeer, compute_nft_info, encode_partial_offer_coin,
 };
 
 /// Whether any of the custody p2 puzzle hashes of a coin of this kind belong to the wallet.
@@ -377,28 +377,9 @@ async fn insert_partial_offer_coin(
             return Ok(true);
         }
 
-        // The requested asset is only saved so that it can be displayed. A hidden puzzle hash
-        // from the memos is never trusted over one from the asset's own coins.
-        if let PartialOfferAsset::Cat {
-            asset_id,
-            hidden_puzzle_hash,
-        } = requested_asset
-        {
-            tx.insert_asset(Asset {
-                hash: asset_id,
-                name: None,
-                ticker: None,
-                precision: 3,
-                icon_url: None,
-                description: None,
-                is_sensitive_content: false,
-                is_visible: true,
-                hidden_puzzle_hash,
-                kind: AssetKind::Token,
-            })
-            .await?;
-        }
-
+        // The requested asset comes from memos that anyone can write, so it stays with the
+        // offer. Saving it as an asset would let the memos decide whether this wallet treats
+        // the CAT as revocable in the offers it makes later.
         tx.insert_partial_offer(&PartialOfferRow {
             offer_id: coin_id,
             coin_id: Some(coin_id),
@@ -463,6 +444,52 @@ async fn insert_partial_offer_coin(
     Ok(true)
 }
 
+/// Takes a partial offer back to one of its coins, when a coin state shows that the fill
+/// which spent the coin is no longer on chain (after a reorg). The fills from that one on are
+/// forgotten, and recorded again from the chain if the coin is still spent. The maker's terms
+/// are kept.
+///
+/// Returns the offer and its new status, if the coin state undid a fill.
+pub async fn rewind_partial_offer(
+    tx: &mut DatabaseTx<'_>,
+    coin_state: CoinState,
+) -> Result<Option<(Bytes32, OfferStatus)>, WalletError> {
+    let coin_id = coin_state.coin.coin_id();
+
+    let Some(offer_id) = tx
+        .rewind_partial_offer_fills(coin_id, coin_state.spent_height)
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    let Some(row) = tx.partial_offer(offer_id).await? else {
+        return Ok(None);
+    };
+
+    let encoded_offer = match (row.info, tx.partial_offer_coin(coin_id).await?) {
+        (Some(info), Some((coin, lineage_proof))) if info.puzzle_hash() == coin.puzzle_hash => {
+            Some(encode_partial_offer_coin(PartialOffer::new(
+                coin,
+                lineage_proof,
+                info,
+            ))?)
+        }
+        _ => None,
+    };
+
+    let status = if coin_state.created_height.is_some() {
+        open_partial_offer_status(row.info.as_ref(), unix_time()?)
+    } else {
+        OfferStatus::Pending
+    };
+
+    tx.set_partial_offer_coin(offer_id, Some(coin_id), encoded_offer, status)
+        .await?;
+
+    Ok(Some((offer_id, status)))
+}
+
 /// Records what the spend of a partial offer's coin did to the offer, and returns its new
 /// status.
 pub async fn apply_partial_offer_spend(
@@ -481,6 +508,8 @@ pub async fn apply_partial_offer_spend(
         encoded_child,
     } = spend
     else {
+        // A claw back can replace a fill of the same coin after a reorg.
+        tx.rewind_partial_offer_fills(coin_id, None).await?;
         tx.set_partial_offer_coin(row.offer_id, None, None, OfferStatus::Cancelled)
             .await?;
 
@@ -514,7 +543,11 @@ pub async fn apply_partial_offer_spend(
     )
     .await?;
 
-    let status = if child.is_some() {
+    let status = if let Some(child) = child {
+        // If the recreated coin is already known as spent, its spend is read again, so that
+        // the fills after this one are recorded in order once this one was (again).
+        tx.set_children_unsynced(child.coin.coin_id()).await?;
+
         open_partial_offer_status(Some(&info), unix_time()?)
     } else {
         OfferStatus::Completed

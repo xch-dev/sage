@@ -8,7 +8,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::{SyncCommand, Wallet, WalletError, WalletKind, WalletPeer};
+use crate::{SyncCommand, Wallet, WalletError, WalletKind, WalletPeer, rewind_partial_offer};
 
 use super::{PeerState, SyncEvent};
 
@@ -316,6 +316,7 @@ pub async fn incremental_sync(
 ) -> Result<(), WalletError> {
     let mut tx = wallet.db.tx().await?;
     let mut confirmed_transactions = HashSet::new();
+    let mut offer_updates = Vec::new();
 
     for &coin_state in &coin_states {
         if let Some(height) = coin_state.created_height {
@@ -327,6 +328,10 @@ pub async fn incremental_sync(
         }
 
         tx.insert_coin(coin_state).await?;
+
+        if let Some(update) = rewind_partial_offer(&mut tx, coin_state).await? {
+            offer_updates.push(update);
+        }
 
         if tx
             .is_custody_p2_puzzle_hash(coin_state.coin.puzzle_hash)
@@ -378,6 +383,13 @@ pub async fn incremental_sync(
 
     if !coin_states.is_empty() {
         sync_sender.send(SyncEvent::CoinsUpdated).await.ok();
+    }
+
+    for (offer_id, status) in offer_updates {
+        sync_sender
+            .send(SyncEvent::OfferUpdated { offer_id, status })
+            .await
+            .ok();
     }
 
     if !new_derivations.is_empty() {

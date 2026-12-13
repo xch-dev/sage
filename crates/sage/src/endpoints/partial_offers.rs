@@ -13,8 +13,8 @@ use sage_api::{
 };
 use sage_database::{OfferStatus, PartialOfferFillRow, PartialOfferRow};
 use sage_wallet::{
-    PartialOfferRequest, ResolvedPartialOffer, SpendGuard, TakenOffer, Wallet, WalletError,
-    encode_partial_offer_coin, resolve_partial_offer,
+    PartialOfferRequest, PartialOfferResolution, ResolvedPartialOffer, SpendGuard, TakenOffer,
+    Wallet, WalletError, encode_partial_offer_coin, resolve_partial_offer,
 };
 
 use crate::{
@@ -182,6 +182,7 @@ impl Sage {
             *bundle.partial_offer(),
         )
         .await?
+        .offer
         {
             ResolvedPartialOffer::Active(partial_offer) => {
                 PartialOfferBundle::from_coin(partial_offer)
@@ -255,10 +256,14 @@ impl Sage {
             resolve_partial_offer(&peer, self.network().genesis_challenge, partial_offer).await?
         } else {
             // Without a peer, the offer is shown as its string describes it.
-            ResolvedPartialOffer::Active(partial_offer)
+            PartialOfferResolution {
+                offer: ResolvedPartialOffer::Active(partial_offer),
+                filled_offered_amount: 0,
+                filled_requested_amount: 0,
+            }
         };
 
-        let (status, current) = match resolved {
+        let (status, current) = match resolved.offer {
             ResolvedPartialOffer::Unconfirmed => (OfferStatus::Pending, Some(partial_offer)),
             ResolvedPartialOffer::Active(current) => (OfferStatus::Active, Some(current)),
             ResolvedPartialOffer::Completed => (OfferStatus::Completed, None),
@@ -277,26 +282,6 @@ impl Sage {
 
         // The fills before the string was written aren't known, so the offer is summarized
         // from the coin in the string onwards.
-        let remaining_offered_amount = current.map_or(0, |current| current.coin.amount);
-        let (filled_offered_amount, filled_requested_amount) = if status == OfferStatus::Cancelled {
-            (0, 0)
-        } else {
-            (
-                partial_offer
-                    .coin
-                    .amount
-                    .saturating_sub(remaining_offered_amount),
-                partial_offer
-                    .max_requested_amount()
-                    .unwrap_or(0)
-                    .saturating_sub(
-                        current
-                            .and_then(|current| current.max_requested_amount())
-                            .unwrap_or(0),
-                    ),
-            )
-        };
-
         let summary = self
             .partial_offer_summary(PartialOfferState {
                 offered_asset: info.offered_asset,
@@ -305,8 +290,8 @@ impl Sage {
                 total_offered_amount: partial_offer.coin.amount,
                 current: current.map(|current| (current.coin, current.lineage_proof)),
                 is_verified: true,
-                filled_offered_amount,
-                filled_requested_amount,
+                filled_offered_amount: resolved.filled_offered_amount,
+                filled_requested_amount: resolved.filled_requested_amount,
                 fills: Vec::new(),
             })
             .await?;
@@ -485,8 +470,21 @@ impl Sage {
                     .await?,
             ],
             taker: vec![
-                self.partial_offer_asset(state.requested_asset, total_requested_amount)
-                    .await?,
+                self.partial_offer_asset(
+                    // Until the terms are known, the requested asset is only what the coin's
+                    // memos claim, which mustn't be cached as the CAT's hidden puzzle hash.
+                    match state.requested_asset {
+                        PartialOfferAsset::Cat { asset_id, .. } if !state.is_verified => {
+                            PartialOfferAsset::Cat {
+                                asset_id,
+                                hidden_puzzle_hash: None,
+                            }
+                        }
+                        asset => asset,
+                    },
+                    total_requested_amount,
+                )
+                .await?,
             ],
             expiration_height: None,
             expiration_timestamp: info.and_then(|info| info.expiration),
