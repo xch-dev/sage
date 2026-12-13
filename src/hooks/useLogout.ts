@@ -1,4 +1,5 @@
 import { useErrors } from '@/hooks/useErrors';
+import { toCustomError } from '@/lib/errors';
 import { logoutAndUpdateState } from '@/state';
 import { useNavigate } from 'react-router-dom';
 
@@ -9,5 +10,5 @@ export function useLogout() {
   return () =>
     logoutAndUpdateState()
       .then(() => navigate('/'))
-      .catch(addError);
+      .catch((error) => addError(toCustomError(error)));
 }

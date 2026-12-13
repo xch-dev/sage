@@ -100,6 +100,15 @@ async fn imports_a_key_that_is_not_a_wallet_yet() -> Result<()> {
 
 #[tokio::test]
 async fn deleting_the_open_wallet_closes_it_and_removes_only_its_directory() -> Result<()> {
+    check_open_wallet_deletion(false).await
+}
+
+#[tokio::test]
+async fn deleting_the_loaded_wallet_after_a_failed_switch_closes_it() -> Result<()> {
+    check_open_wallet_deletion(true).await
+}
+
+async fn check_open_wallet_deletion(failed_switch: bool) -> Result<()> {
     let mut app = TestApp::new().await?;
     let fingerprint = app.setup_bls(0).await?;
     let other_fingerprint = app
@@ -121,6 +130,12 @@ async fn deleting_the_open_wallet_closes_it_and_removes_only_its_directory() -> 
     assert!(dir.is_dir());
     std::fs::write(dir.join("other-network.sqlite"), [])?;
     let other = wallets.join(other_fingerprint.to_string());
+    if failed_switch {
+        // Login saves the new selection before opening its database.
+        let mut sage = app.sage.write().await;
+        sage.config.global.fingerprint = Some(other_fingerprint);
+        sage.save_config()?;
+    }
 
     app.delete_wallet(DeleteWallet {
         fingerprint,

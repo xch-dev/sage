@@ -113,7 +113,7 @@ it('derives the initial receive address and only opens a successfully created wa
 
 it('explains how to delete a wallet and returns to the list only after logout succeeds', async () => {
   logoutAndUpdateState
-    .mockRejectedValueOnce({ kind: 'internal', reason: 'Failed' })
+    .mockRejectedValueOnce(new Error('Save failed'))
     .mockResolvedValue({});
   renderPage('/settings/wallet');
   await screen.findByDisplayValue('Disposable');
@@ -122,6 +122,10 @@ it('explains how to delete a wallet and returns to the list only after logout su
   const logout = screen.getByRole('button', { name: 'Logout' });
   fireEvent.click(logout);
   await waitFor(() => expect(addError).toHaveBeenCalledOnce());
+  expect(addError).toHaveBeenCalledWith({
+    kind: 'internal',
+    reason: 'Save failed',
+  });
   fireEvent.click(logout);
   await screen.findByText('Wallet list');
   expect(deleteWallet).not.toHaveBeenCalled();

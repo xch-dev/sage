@@ -24,7 +24,11 @@ import { Switch } from '@/components/ui/switch';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { clearOwnedHandleRefreshTimes } from '@/lib/addressHandles';
-import { DatabaseMigration, databaseMigration } from '@/lib/errors';
+import {
+  DatabaseMigration,
+  databaseMigration,
+  toCustomError,
+} from '@/lib/errors';
 import { clearPendingOfferUploads } from '@/lib/pendingOfferUploads';
 import { watchedAddresses } from '@/lib/walletKind';
 import { useSortable } from '@dnd-kit/sortable';
@@ -124,7 +128,7 @@ export function WalletCard({
       }
       toast.success(t`Wallet deleted from this device`);
     } catch (error) {
-      addError(error as CustomError);
+      addError(toCustomError(error));
     } finally {
       setDeleting(false);
       setIsDeleteOpen(false);
@@ -436,14 +440,14 @@ export function WalletCard({
         <DialogContent
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            cancelDelete.current?.focus();
+            cancelDelete.current?.focus({ preventScroll: true });
           }}
         >
           <DialogHeader>
             <DialogTitle>
               <Trans>Delete Wallet</Trans>
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className='wrap-anywhere'>
               <Trans>
                 Permanently delete {name} ({fingerprint}) and its local wallet
                 databases for all networks from this device? This cannot be

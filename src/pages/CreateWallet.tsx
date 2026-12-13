@@ -33,6 +33,7 @@ import { Switch } from '@/components/ui/switch';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { copySensitiveText } from '@/lib/clipboard';
+import { toCustomError } from '@/lib/errors';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -66,7 +67,7 @@ export default function CreateWallet() {
         setWallet(data.wallet);
         navigate('/wallet');
       })
-      .catch(addError);
+      .catch((error) => addError(toCustomError(error)));
   };
 
   return (
