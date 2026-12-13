@@ -82,7 +82,9 @@ export default function ConfirmationDialog({
 
   const isColdWalletUnsignedMode = isReadOnly && allowUnsigned;
 
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<'signing' | 'submitting' | null>(null);
+  // Once dispatched, the wallet can no longer cancel the transaction.
+  const submitting = pending === 'submitting';
   const [signature, setSignature] = useState<string | null>(null);
   const [jsonCopied, setJsonCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<string>('summary');
@@ -102,7 +104,7 @@ export default function ConfirmationDialog({
   }, [response, isColdWalletUnsignedMode]);
 
   const reset = () => {
-    setPending(false);
+    setPending(null);
     setSignature(null);
     close();
   };
@@ -149,8 +151,11 @@ export default function ConfirmationDialog({
   const sentAssets = groupSentAssets(created);
 
   return (
-    <Dialog open={!!response} onOpenChange={reset}>
-      <DialogContent className='max-w-none w-full h-full md:max-w-[500px] md:h-[80vh] flex flex-col p-2.5 md:p-6 border-0 md:border rounded-none! md:rounded-lg'>
+    <Dialog open={!!response} onOpenChange={submitting ? undefined : reset}>
+      <DialogContent
+        closeDisabled={submitting}
+        className='max-w-none w-full h-full md:max-w-[500px] md:h-[80vh] flex flex-col p-2.5 md:p-6 border-0 md:border rounded-none! md:rounded-lg'
+      >
         <DialogHeader className='shrink-0 mt-12 sm:mt-0'>
           <DialogTitle className='text-xl font-semibold'>
             <Trans>Confirm Transaction</Trans>
@@ -576,7 +581,7 @@ export default function ConfirmationDialog({
                           .catch(addError);
                       }
                     }}
-                    disabled={!!signature || isReadOnly}
+                    disabled={!!pending || !!signature || isReadOnly}
                   >
                     {signature ? (
                       <>
@@ -650,7 +655,7 @@ export default function ConfirmationDialog({
         </div>
 
         <DialogFooter className='pt-4 shrink-0 border-t mt-auto mb-6 sm:mb-0 mr-4 sm:mr-0'>
-          <Button variant='ghost' onClick={reset}>
+          <Button variant='ghost' disabled={submitting} onClick={reset}>
             <Trans>Cancel</Trans>
           </Button>
           {isColdWalletUnsignedMode ? (
@@ -676,10 +681,10 @@ export default function ConfirmationDialog({
             </Tooltip>
           ) : (
             <LoadingButton
-              loading={pending}
+              loading={pending !== null}
               loadingText={t`Submitting`}
               onClick={() => {
-                setPending(true);
+                setPending('signing');
 
                 (async () => {
                   let finalSignature: string | null = signature;
@@ -703,6 +708,7 @@ export default function ConfirmationDialog({
                     finalSignature = data.spend_bundle.aggregated_signature;
                   }
 
+                  setPending('submitting');
                   const data = await commands
                     .submitTransaction({
                       spend_bundle: {
@@ -725,7 +731,7 @@ export default function ConfirmationDialog({
 
                   onConfirm?.();
                   reset();
-                })().finally(() => setPending(false));
+                })().finally(() => setPending(null));
               }}
             >
               <Trans>Submit</Trans>

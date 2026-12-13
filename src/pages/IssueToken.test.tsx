@@ -352,3 +352,44 @@ it('requires approval and submits once on a successful retry', async () => {
     spend_bundle: { coin_spends: [], aggregated_signature: 'approved' },
   });
 });
+
+it('ignores biometric approval after the user cancels', async () => {
+  const approval = deferred();
+  mocks.promptIfEnabled.mockReturnValueOnce(approval.promise);
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByText('Submit'));
+  expect(mocks.promptIfEnabled).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Cancel'));
+  await act(async () => approval.resolve(true));
+  expect(mocks.signCoinSpends).not.toHaveBeenCalled();
+  expect(mocks.submitTransaction).not.toHaveBeenCalled();
+});
+
+it('blocks dismissal and repeat taps once submission has been dispatched', async () => {
+  const broadcast = deferred();
+  mocks.signCoinSpends.mockResolvedValue({
+    spend_bundle: { aggregated_signature: 'approved' },
+  });
+  mocks.submitTransaction.mockReturnValueOnce(broadcast.promise);
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  const submit = await screen.findByText('Submit');
+  fireEvent.click(submit);
+  await waitFor(() => expect(mocks.submitTransaction).toHaveBeenCalledTimes(1));
+  fireEvent.click(submit);
+  expect(
+    screen.getByRole('button', { name: 'Cancel' }).matches(':disabled'),
+  ).toBe(true);
+  expect(
+    screen.getByRole('button', { name: 'Close' }).matches(':disabled'),
+  ).toBe(true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  screen.getByRole('dialog');
+  expect(button.matches(':disabled')).toBe(true);
+  expect(mocks.submitTransaction).toHaveBeenCalledTimes(1);
+  await act(async () => broadcast.resolve({}));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
