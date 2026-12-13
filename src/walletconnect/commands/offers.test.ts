@@ -31,6 +31,7 @@ const {
 const { parseCommand, walletConnectCommands } = await import('../commands');
 const { handleCommand, shouldShowRequestError } = await import('../handler');
 const { WalletConnectError } = await import('../errors');
+const { onOffersChanged } = await import('@/lib/offerChanges');
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
@@ -723,5 +724,37 @@ describe('shouldShowRequestError', () => {
     expect(shouldShowRequestError('chia_send', { kind: 'cancelled' })).toBe(
       false,
     );
+  });
+});
+
+describe('offer changes', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('tells the Offers page when a request changes an offer', async () => {
+    const listener = vi.fn();
+    const stop = onOffersChanged(listener);
+
+    await handleCommand(
+      'chia_cancelOffer',
+      { id: 'abc', offChain: true },
+      context,
+    ).catch(() => undefined);
+    expect(listener).not.toHaveBeenCalled();
+
+    mocks.commands.getOffer.mockResolvedValue({ offer: record });
+    await handleCommand(
+      'chia_cancelOffer',
+      { id: 'abc', offChain: true },
+      context,
+    );
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    mocks.commands.getOffers.mockResolvedValue({ offers: [], total: 0 });
+    await handleCommand('chia_getAllOffers', {}, context);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    stop();
   });
 });

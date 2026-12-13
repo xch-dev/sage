@@ -20,6 +20,7 @@ vi.mock('@/hooks/useErrors', () => ({
 }));
 
 const { useOfferData } = await import('./useOfferData');
+const { notifyOffersChanged } = await import('@/lib/offerChanges');
 
 const base: OfferQueryParams = {
   page: 1,
@@ -55,6 +56,23 @@ beforeEach(() => {
 });
 
 describe('useOfferData', () => {
+  it('reloads when an offer is saved elsewhere, such as over WalletConnect', async () => {
+    getOffers.mockResolvedValue({ offers: [], total: 0 });
+    const { result, unmount } = renderHook(() => useOfferData(base));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+
+    getOffers.mockResolvedValue({ offers: [offer('a')], total: 1 });
+    act(() => notifyOffersChanged());
+
+    await waitFor(() => expect(result.current.offers).toEqual([offer('a')]));
+
+    // Stops listening once the page is gone.
+    unmount();
+    const calls = getOffers.mock.calls.length;
+    notifyOffersChanged();
+    expect(getOffers).toHaveBeenCalledTimes(calls);
+  });
+
   it('sends paging, filter, and sort fields', async () => {
     getOffers.mockResolvedValue({ offers: [], total: 0 });
     renderHook(() =>

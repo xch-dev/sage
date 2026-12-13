@@ -35,6 +35,7 @@ import {
   handleTakeOffer,
 } from './commands/offers';
 import { WalletConnectError } from './errors';
+import { notifyOffersChanged } from '@/lib/offerChanges';
 import { t } from '@lingui/core/macro';
 
 export interface HandlerContext {
@@ -53,6 +54,15 @@ const SIGNING_COMMANDS = new Set<WalletConnectCommand>([
   'chia_send',
   'chia_signMessageByAddress',
   'chia_bulkMintNfts',
+]);
+
+// Requests that can save, change or remove an offer in the wallet.
+const OFFER_COMMANDS = new Set<WalletConnectCommand>([
+  'chia_createOffer',
+  'chia_createPartialOffer',
+  'chia_importOffer',
+  'chia_takeOffer',
+  'chia_cancelOffer',
 ]);
 
 // Lookups for which "not found" is an expected answer for the site, not a
@@ -84,7 +94,7 @@ export function shouldShowRequestError(
   );
 }
 
-export const handleCommand = async (
+const runCommand = async (
   command: WalletConnectCommand,
   params: unknown,
   context: HandlerContext,
@@ -170,4 +180,18 @@ export const handleCommand = async (
     default:
       throw new Error(`Unknown command: ${command}`);
   }
+};
+
+export const handleCommand = async (
+  command: WalletConnectCommand,
+  params: unknown,
+  context: HandlerContext,
+) => {
+  const result = await runCommand(command, params, context);
+
+  // So the Offers page shows the change right away, as it does for offers
+  // made in Sage itself.
+  if (OFFER_COMMANDS.has(command)) notifyOffersChanged();
+
+  return result;
 };
