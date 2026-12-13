@@ -220,8 +220,7 @@ async function stop(exitCode) {
 
   const allExited = Promise.all(children.map((child) => child.exited));
 
-  // On Windows only a kill reaches the whole tree. `pnpm` runs behind a `cmd.exe` wrapper there,
-  // so stopping just the wrapper would leave Vite running.
+  // On Windows only a kill reaches the whole process tree.
   for (const child of children) {
     if (!child.done)
       signalProcessTree(child, isWindows ? 'SIGKILL' : 'SIGTERM');
@@ -278,11 +277,14 @@ async function main() {
 
   const bridgeUrl = `http://127.0.0.1:${ready.port}`;
 
+  // Skip a second pnpm startup and track the Vite process itself for cleanup.
+  const vitePackage = fileURLToPath(import.meta.resolve('vite/package.json'));
+  const viteCli = resolve(dirname(vitePackage), readJson(vitePackage).bin.vite);
   log('Starting the UI...');
   const vite = spawnLogged(
     'Vite dev server',
-    'pnpm',
-    ['exec', 'vite', '--port', String(ports.app)],
+    process.execPath,
+    [viteCli, '--port', String(ports.app)],
     paths.viteLog,
     { SAGE_SANDBOX_BRIDGE: bridgeUrl },
   );
