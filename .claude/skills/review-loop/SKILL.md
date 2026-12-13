@@ -74,6 +74,14 @@ Read each regenerated file: a change you didn't expect usually means a mistake.
 
 Commit before the first review round, so each round's fixes are a separate diff.
 
+### Feedback between edits
+
+Keep the same worktree through the review rounds. The implementer owns the checks in section 6. Run those on the final tree even if every quick check passed.
+
+- **Frontend**. For repeated edits, keep `pnpm test:watch src/lib/fees.test.ts` running with the relevant test paths in one terminal. It caps workers at two and keeps Vitest's module graph warm. Check that a **new** run after the last save lists the intended tests and finishes. On a missed change, new test path, dependency or config change, restart with the updated paths or run `pnpm exec vitest run <paths>` once. Reinstall after dependency changes. Stop the watcher before final checks.
+- **Rust**. Start with `cargo test -p <crate> <test_name>`. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
+- **UI**. Keep your own sandbox and preview open across frontend fixes. Read the URLs from `.sandbox/instance.json`, verify the current scenario and wait for the edited UI before taking a screenshot. Use Bob's bridge in `docs/sandbox.md` for setup. Restart for backend changes or a clean chain, and use a fresh browser context when browser state matters. Never take over another session's sandbox.
+
 ## 3. Review rounds
 
 Each round, launch three reviewers **in parallel** with the Agent tool (`general-purpose`, `run_in_background: false`), one per focus:
@@ -99,7 +107,7 @@ Reviewers are sometimes confidently wrong. Before acting on a finding, check it:
 
 Mark each finding in the review log as **confirmed**, **rejected** (with the evidence), or **deferred** (real but out of scope, with where it's recorded), and add rejected ones to the Brief's Previously rejected list and deferred ones to Out of scope (with where they're recorded), so later rounds don't raise them again. Fix every confirmed blocker and major finding, and minor ones when they're cheap. Each confirmed correctness finding gets a regression test. Nits are optional.
 
-Then run the quick checks for what you touched (`cargo test -p <crate>`, `pnpm exec vitest run <path>`), regenerate generated files as in section 2, update the Brief, and commit (section 7).
+Then run the quick checks for what you touched (section 2), regenerate generated files as in section 2, update the Brief, and commit (section 7).
 
 ## 5. When to stop
 
