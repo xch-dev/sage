@@ -285,13 +285,14 @@ impl Sage {
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
-            let databases = fs::read_dir(&path)?
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| {
-                    path.extension()
-                        .is_some_and(|extension| extension == "sqlite")
-                })
-                .collect::<Vec<_>>();
+            // A skipped entry could contain the only copy of an offer's terms.
+            let mut databases = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let file = entry?.path();
+                if file.extension().is_some_and(|ext| ext == "sqlite") {
+                    databases.push(file);
+                }
+            }
 
             ensure_no_locked_partial_offers(&databases).await?;
         }

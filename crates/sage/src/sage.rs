@@ -1198,7 +1198,12 @@ mod tests {
             let path = dir.path().join("wallets").join(fingerprint.to_string());
             fs::create_dir_all(&path)?;
             let database = path.join("testnet11.sqlite");
-            fs::write(&database, b"original")?;
+            let pool = sage.connect_to_pool(database.clone()).await?;
+            sqlx::query("CREATE TABLE marker (id INTEGER)")
+                .execute(&pool)
+                .await?;
+            pool.close().await;
+            let contents = fs::read(&database)?;
             let target = match blocked {
                 "database" => path,
                 file => dir.path().join(file),
@@ -1221,7 +1226,7 @@ mod tests {
                 fs::remove_dir(&target)?;
             }
             fs::rename(original, target)?;
-            assert_eq!(fs::read(database)?, b"original");
+            assert_eq!(fs::read(database)?, contents);
 
             assert!(sage.keychain.contains(fingerprint));
             assert!(sage.wallet_entry(fingerprint).is_some());

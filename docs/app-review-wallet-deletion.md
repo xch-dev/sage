@@ -8,7 +8,9 @@ Sage is a self-custody wallet. Create Wallet generates a recovery phrase locally
 
 With a wallet open, select **Settings → Wallet** under the wallet name. The **Delete Wallet** section has a **Logout** button. Logout alone just closes the wallet. On the Wallets screen, tap the three dots on the intended wallet card and select **Delete Wallet**. Check the name and fingerprint. Leave **Also remove its keys from the keychain** on for full local removal. Confirm **Delete Wallet** and authenticate if prompted. Sage shows **Wallet deleted from this device** and removes the card. With the last wallet removed, the welcome screen returns. **Settings → Security** shows the remaining keys.
 
-This removes the wallet entry and its local databases across networks. The default also removes its own key from Sage's local keychain. A user can explicitly keep the key. Watch wallets have no signing key. Other wallets, shared contacts, app preferences, external backups and public blockchain history remain. Deleting a wallet does not transfer or unlock funds. Losing the only copy of a key can permanently prevent access.
+Sage blocks deletion if a partial offer still holds funds that require its saved terms, even when keeping the key. If a wallet database cannot be checked, deletion also stops.
+
+Successful deletion removes the wallet entry and its local databases across networks. The default also removes its own key from Sage's local keychain. A user can explicitly keep the key. Watch wallets have no signing key. Other wallets, shared contacts, app preferences, external backups and public blockchain history remain. Deleting a wallet does not transfer or unlock funds. Losing the only copy of a key can permanently prevent access.
 
 ## Physical recording for the release owner
 
