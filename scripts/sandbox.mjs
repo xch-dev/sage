@@ -250,7 +250,13 @@ async function main() {
   rmSync(paths.backendReady, { force: true });
 
   log('Building the sandbox backend...');
-  await runCommand('cargo', ['build', '--package', 'sage-sandbox'], {
+  const buildArgs = ['build', '--package', 'sage-sandbox'];
+  // Match the sandbox tests' dev-dependency so Cargo can reuse Tokio and
+  // its dependents in either direction. Keep existing UI-only builds warm.
+  if (process.argv.slice(2).includes('--test-features')) {
+    buildArgs.push('--features', 'tokio/test-util');
+  }
+  await runCommand('cargo', buildArgs, {
     cwd: repoRoot,
     stdio: 'inherit',
   });
