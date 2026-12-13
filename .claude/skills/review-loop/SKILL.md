@@ -76,10 +76,10 @@ Commit before the first review round, so each round's fixes are a separate diff.
 
 ### Feedback between edits
 
-Keep the same worktree through the review rounds. The implementer owns the checks in section 6. Run those on the final tree even if every quick check passed.
+Keep the same worktree through the review rounds. Follow the concurrent build instructions in `AGENTS.md` for verification and final checks. The implementer owns the checks in section 6. Run those on the final tree even if every quick check passed.
 
 - **Frontend**. For repeated edits, keep `pnpm test:watch src/lib/fees.test.ts` running with the relevant test paths in one terminal. It caps workers at two and keeps Vitest's module graph warm. Check that a **new** run after the last save lists the intended tests and finishes. On a missed change, new test path, dependency or config change, restart with the updated paths or run `pnpm exec vitest run <paths>` once. Reinstall after dependency changes. Stop the watcher before final checks.
-- **Rust**. Start with `cargo test -p <crate> <test_name>`. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
+- **Rust**. Start with `python3 scripts/agent-run.py cargo test -p <crate> <test_name>`. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. When alternating with `cargo test -p sage-sandbox`, use `pnpm sandbox --test-features` from the first launch so both builds share Tokio dependencies. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
 - **UI**. Keep your own sandbox and preview open across frontend fixes. Read the URLs from `.sandbox/instance.json`, verify the current scenario and wait for the edited UI before taking a screenshot. Use Bob's bridge in `docs/sandbox.md` for setup. Restart for backend changes or a clean chain, and use a fresh browser context when browser state matters. Never take over another session's sandbox.
 
 ## 3. Review rounds
@@ -142,9 +142,9 @@ pnpm prettier:check
 If anything the Rust build reads changed: `Cargo.toml`, `Cargo.lock`, `migrations/`, `.sqlx/`, or any file under `crates/`, `src-tauri/` (other than `gen/`) or `tauri-plugin-sage/`, since JSON and TOML there are compiled in with `include_str!`. `SQLX_OFFLINE=true` stops a local `.env` database from standing in for `.sqlx/` in crates that recompile, but it doesn't rebuild crates already compiled online, so `cargo sqlx prepare --workspace --check` below is what proves `.sqlx/` is current:
 
 ```bash
-SQLX_OFFLINE=true cargo clippy --workspace --all-features --all-targets -- -D warnings
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo fmt --all -- --files-with-diff --check
-SQLX_OFFLINE=true cargo test --workspace --all-features
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo test --workspace --all-features
 cargo machete --skip-target-dir
 ```
 

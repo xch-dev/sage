@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import process from 'node:process';
 import crossSpawn from 'cross-spawn';
 
@@ -65,4 +66,18 @@ export function signalProcessTree(child, signal) {
       console.error(`failed to send ${signal} to process ${child.pid}:`, error);
     }
   }
+}
+
+// Only wrap finite commands. A watcher or running sandbox must never own a slot.
+export function agentCommand(command, args, env = process.env) {
+  const agent =
+    env.SAGE_AGENT_BUILD ??
+    (env.CODEX_THREAD_ID || env.CLAUDECODE || env.NIMIS_THREAD_ID);
+  if (!agent || agent === '0' || env.CI || process.platform === 'win32') {
+    return [command, args];
+  }
+  return [
+    'python3',
+    [resolve(import.meta.dirname, 'agent-run.py'), command, ...args],
+  ];
 }
