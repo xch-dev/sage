@@ -35,6 +35,7 @@ import { useScannerOrClipboard } from '@/hooks/useScannerOrClipboard';
 import {
   clearState,
   fetchState,
+  logoutAndUpdateState,
   updateSyncStatus,
   useWalletState,
 } from '@/state';
@@ -44,6 +45,7 @@ import { Trans } from '@lingui/react/macro';
 import { LoaderCircleIcon } from 'lucide-react';
 import prettyBytes from 'pretty-bytes';
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import {
@@ -58,6 +60,7 @@ import { SettingItem, SettingsSection } from './SettingsSection';
 
 export function WalletSettings({ fingerprint }: { fingerprint: number }) {
   const { addError } = useErrors();
+  const navigate = useNavigate();
   // The logged-in wallet, which the sidebar shows the name and emoji of.
   const { wallet: activeWallet, setWallet: setActiveWallet } = useWallet();
 
@@ -285,6 +288,22 @@ export function WalletSettings({ fingerprint }: { fingerprint: number }) {
           </div>
         </SettingItem>
       )}
+      <SettingItem
+        label={t`Delete Wallet`}
+        description={t`Log out, open the three-dot menu on your wallet card and choose Delete Wallet. You will be asked to confirm.`}
+        control={
+          <Button
+            variant='outline'
+            onClick={() =>
+              logoutAndUpdateState()
+                .then(() => navigate('/'))
+                .catch(addError)
+            }
+          >
+            <Trans>Logout</Trans>
+          </Button>
+        }
+      />
     </SettingsSection>
   );
 }

@@ -99,6 +99,32 @@ async fn imports_a_key_that_is_not_a_wallet_yet() -> Result<()> {
 }
 
 #[tokio::test]
+async fn deleting_the_open_wallet_closes_it_and_removes_only_its_directory() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let fingerprint = app.setup_bls(0).await?;
+    let wallets = app._dir.path().join("wallets");
+    let dir = wallets.join(fingerprint.to_string());
+    assert!(dir.is_dir());
+    std::fs::write(dir.join("other-network.sqlite"), [])?;
+    let other = wallets.join(fingerprint.wrapping_add(1).to_string());
+    std::fs::create_dir(&other)?;
+
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: true,
+    })
+    .await?;
+
+    let sage = app.sage.read().await;
+    assert!(sage.wallet.is_none());
+    assert!(sage.config.global.fingerprint.is_none());
+    assert!(!sage.keychain.contains(fingerprint));
+    assert!(!dir.exists());
+    assert!(other.is_dir());
+    Ok(())
+}
+
+#[tokio::test]
 async fn deleting_a_wallet_can_keep_its_key() -> Result<()> {
     let app = TestApp::new().await?;
 

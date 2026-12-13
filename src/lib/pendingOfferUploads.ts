@@ -43,6 +43,15 @@ function save(uploads: PendingOfferUpload[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(uploads));
 }
 
+/** Forget queued offers when their wallet is deleted, even if it is imported again. */
+export function clearPendingOfferUploads(fingerprint: number) {
+  const uploads = load();
+  const remaining = uploads.filter(
+    (upload) => upload.fingerprint !== fingerprint,
+  );
+  if (remaining.length !== uploads.length) save(remaining);
+}
+
 function remove(offerId: string) {
   save(load().filter((upload) => upload.offerId !== offerId));
 }
@@ -121,6 +130,16 @@ export async function processPendingOfferUploads(
 
     for (const marketplace of marketplaces) {
       if (!marketplaceIds.includes(marketplace.id)) continue;
+
+      // The wallet may have been deleted while checking status or uploading
+      // to the previous marketplace.
+      if (
+        !load().some(
+          (item) =>
+            item.fingerprint === fingerprint && item.offerId === upload.offerId,
+        )
+      )
+        break;
 
       const marketplaceName = marketplace.name;
 

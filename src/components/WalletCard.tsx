@@ -23,7 +23,9 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
+import { clearOwnedHandleRefreshTimes } from '@/lib/addressHandles';
 import { DatabaseMigration, databaseMigration } from '@/lib/errors';
+import { clearPendingOfferUploads } from '@/lib/pendingOfferUploads';
 import { watchedAddresses } from '@/lib/walletKind';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -88,22 +90,36 @@ export function WalletCard({
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const { currentTheme } = useTheme();
 
-  const deleteSelf = async () => {
-    if (await promptIfEnabled()) {
-      await commands
-        .deleteWallet({
-          fingerprint: info.fingerprint,
-          delete_keys: deleteKeys,
-        })
-        .then(() =>
-          setWallets(
-            wallets.filter((wallet) => wallet.fingerprint !== info.fingerprint),
-          ),
-        )
-        .catch(addError);
-    }
+  const [deleting, setDeleting] = useState(false);
 
-    setIsDeleteOpen(false);
+  const deleteSelf = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      if (!(await promptIfEnabled())) return;
+      await commands.deleteWallet({
+        fingerprint: info.fingerprint,
+        delete_keys: deleteKeys,
+      });
+      setWallets(
+        wallets.filter((wallet) => wallet.fingerprint !== info.fingerprint),
+      );
+      try {
+        clearPendingOfferUploads(info.fingerprint);
+        clearOwnedHandleRefreshTimes(info.fingerprint);
+      } catch {
+        toast.warning(
+          t`Wallet deleted, but some local offer or handle data could not be cleared.`,
+        );
+        return;
+      }
+      toast.success(t`Wallet deleted from this device`);
+    } catch (error) {
+      addError(error as CustomError);
+    } finally {
+      setDeleting(false);
+      setIsDeleteOpen(false);
+    }
   };
 
   const renameSelf = () => {
@@ -213,6 +229,7 @@ export function WalletCard({
     style = {};
   }
 
+  const { name, fingerprint } = info;
   const networkId = info.network_id;
   const watched = watchedAddresses(info);
 
@@ -260,7 +277,12 @@ export function WalletCard({
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild className='-mr-2.5'>
-              <Button variant='ghost' size='icon'>
+              <Button
+                variant='ghost'
+                size='icon'
+                aria-label={t`Wallet options for ${name}`}
+                onClick={(event) => event.stopPropagation()}
+              >
                 <MoreVerticalIcon className='h-5 w-5' />
               </Button>
             </DropdownMenuTrigger>
@@ -350,7 +372,7 @@ export function WalletCard({
                 >
                   <TrashIcon className='mr-2 h-4 w-4' />
                   <span>
-                    <Trans>Delete</Trans>
+                    <Trans>Delete Wallet</Trans>
                   </span>
                 </DropdownMenuItem>
               </DropdownMenuGroup>
@@ -400,25 +422,25 @@ export function WalletCard({
 
       <Dialog
         open={isDeleteOpen}
-        onOpenChange={(open) => !open && setIsDeleteOpen(false)}
+        onOpenChange={(open) => !open && !deleting && setIsDeleteOpen(false)}
       >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              <Trans>Permanently Delete</Trans>
+              <Trans>Delete Wallet</Trans>
             </DialogTitle>
             <DialogDescription>
+              <Trans>
+                Permanently delete {name} ({fingerprint}) and its local wallet
+                databases for all networks from this device? This cannot be
+                undone. Blockchain records and funds are unchanged.
+              </Trans>{' '}
               {watched ? (
-                <Trans>
-                  Are you sure you want to delete this wallet? Its addresses and
-                  their funds aren&apos;t affected, and you can watch them again
-                  later.
-                </Trans>
+                <Trans>You can watch these addresses again later.</Trans>
               ) : (
                 <Trans>
-                  Are you sure you want to delete this wallet? This cannot be
-                  undone, and all funds will be lost unless you have saved your
-                  mnemonic phrase.
+                  Back up your mnemonic phrase or private key first. Without a
+                  backup, you may permanently lose access to your funds.
                 </Trans>
               )}
             </DialogDescription>
@@ -429,6 +451,7 @@ export function WalletCard({
                 <Switch
                   id={deleteKeysId}
                   checked={deleteKeys}
+                  disabled={deleting}
                   onCheckedChange={setDeleteKeys}
                 />
                 <Label htmlFor={deleteKeysId}>
@@ -438,19 +461,28 @@ export function WalletCard({
               {!deleteKeys && (
                 <p className='text-sm text-muted-foreground'>
                   <Trans>
-                    Its keys will stay in the keychain, under Advanced in
-                    Settings.
+                    Its keys will stay on this device. Manage them in Settings
+                    under Security.
                   </Trans>
                 </p>
               )}
             </div>
           )}
           <DialogFooter>
-            <Button variant='outline' onClick={() => setIsDeleteOpen(false)}>
+            <Button
+              variant='outline'
+              autoFocus
+              disabled={deleting}
+              onClick={() => setIsDeleteOpen(false)}
+            >
               <Trans>Cancel</Trans>
             </Button>
-            <Button variant='destructive' onClick={deleteSelf} autoFocus>
-              <Trans>Delete</Trans>
+            <Button
+              variant='destructive'
+              onClick={deleteSelf}
+              disabled={deleting || (!watched && keyInfo === undefined)}
+            >
+              <Trans>Delete Wallet</Trans>
             </Button>
           </DialogFooter>
         </DialogContent>

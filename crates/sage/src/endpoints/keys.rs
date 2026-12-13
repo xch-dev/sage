@@ -287,6 +287,12 @@ impl Sage {
             ensure_no_locked_partial_offers(&databases).await?;
         }
 
+        // RPC callers can delete the open wallet. Release it and stop syncing it
+        // before removing its key and databases, just as the UI does.
+        if self.config.global.fingerprint == Some(req.fingerprint) {
+            self.logout(Logout {}).await?;
+        }
+
         // Only a BLS wallet's key belongs to it. A key without a wallet isn't removed here.
         let owns_key = self
             .wallet_entry(req.fingerprint)
@@ -299,10 +305,6 @@ impl Sage {
         // Keys are kept if another wallet still uses them, or if the caller asked to keep them.
         if req.delete_keys && owns_key && !self.is_key_used(req.fingerprint) {
             self.keychain.remove(req.fingerprint);
-        }
-
-        if self.config.global.fingerprint == Some(req.fingerprint) {
-            self.config.global.fingerprint = None;
         }
 
         self.save_keychain()?;
