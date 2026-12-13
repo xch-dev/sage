@@ -622,28 +622,6 @@ impl SyncManager {
                     previous_peak
                 };
 
-                if self.sync_peer_ip() == Some(ip)
-                    && let Some(wallet) = self.wallet.as_ref()
-                    && previous_peak
-                        .is_some_and(|height| message.fork_point_with_previous_peak < height)
-                {
-                    let peer = self
-                        .state
-                        .lock()
-                        .await
-                        .peer(ip)
-                        .map(|info| info.peer.clone());
-                    if let Some(peer) = peer {
-                        replay_partial_offers(
-                            wallet,
-                            &peer,
-                            Some(message.fork_point_with_previous_peak),
-                            &self.event_sender,
-                        )
-                        .await?;
-                    }
-                }
-
                 // When the chain is extended, the fork point is the previous peak. A fork point
                 // below it means blocks were rolled back, so handle mappings verified against
                 // them must be verified again. The peer can only have rolled back blocks up to
@@ -651,15 +629,29 @@ impl SyncManager {
                 if let Some(wallet) = self.wallet.as_ref()
                     && let Some(previous_peak) = previous_peak
                     && message.fork_point_with_previous_peak < previous_peak
-                    && let Err(error) = wallet
-                        .shared_db
-                        .invalidate_xchandles_between(
-                            message.fork_point_with_previous_peak,
-                            previous_peak,
-                        )
-                        .await
                 {
-                    warn!("Failed to invalidate handle mappings after a reorg: {error}");
+                    let fork = message.fork_point_with_previous_peak;
+                    if let Err(error) = wallet
+                        .shared_db
+                        .invalidate_xchandles_between(fork, previous_peak)
+                        .await
+                    {
+                        warn!("Failed to invalidate handle mappings after a reorg: {error}");
+                    }
+                    if self.sync_peer_ip() == Some(ip) {
+                        let peer = self
+                            .state
+                            .lock()
+                            .await
+                            .peer(ip)
+                            .map(|info| info.peer.clone());
+                        if let Some(peer) = peer {
+                            OfferReplay::prepare(wallet, Some(fork))
+                                .await?
+                                .apply(wallet, &peer, &self.event_sender)
+                                .await?;
+                        }
+                    }
                 }
             }
             ProtocolMessageTypes::CoinStateUpdate => {
@@ -800,7 +792,7 @@ impl SyncManager {
     }
 
     async fn update_tasks(&mut self) {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
 
         match &mut self.initial_wallet_sync {
             sync @ InitialWalletSync::Idle => {
@@ -851,6 +843,8 @@ impl SyncManager {
             }
             _ => {}
         }
+
+        state.sync_peer = self.sync_peer_ip();
 
         if let Some(wallet) = self.wallet.clone() {
             if self.puzzle_lookup_task.is_none() {

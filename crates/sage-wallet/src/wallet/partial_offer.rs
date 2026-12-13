@@ -1516,6 +1516,7 @@ mod tests {
         )
         .await?;
         let id = first.coin.coin_id();
+        let before_fill = alice.sim.lock().await.clone();
         let second = fill(&mut bob, &first, 100).await?.unwrap();
         let child_id = second.coin.coin_id();
         assert_eq!(next_status(&mut alice, id).await, OfferStatus::Active);
@@ -1553,7 +1554,23 @@ mod tests {
                 sqlx::query("UPDATE rust_migrations SET version = 2")
                     .execute(&alice.pool)
                     .await?;
-                alice.wallet.db.run_rust_migrations("TXCH".into()).await?;
+                let db = &alice.wallet.db;
+                let fill_height = db.partial_offer_fills(id).await?[0].height;
+                for h in [fill_height - 1, fill_height, fill_height + 1] {
+                    db.insert_block(h, snapshot.header_hash_of(h).unwrap(), None, true)
+                        .await?;
+                }
+                db.run_rust_migrations("TXCH".into()).await?;
+                assert_eq!(db.latest_peak().await?.unwrap().0, fill_height - 1);
+                db.insert_block(
+                    fill_height,
+                    snapshot.header_hash_of(fill_height).unwrap(),
+                    None,
+                    true,
+                )
+                .await?;
+                db.run_rust_migrations("TXCH".into()).await?;
+                assert_eq!(db.latest_peak().await?.unwrap().0, fill_height);
                 assert_eq!(
                     alice
                         .wallet
@@ -1607,6 +1624,24 @@ mod tests {
         let fills = alice.wallet.db.partial_offer_fills(id).await?;
         assert_eq!(fills.len(), 2);
         assert_eq!(fills[1].requested_amount, 75);
+
+        // The original coin is hinted. A full reconnect must remove both orphaned
+        // payouts even if syncing its puzzle would already rewind the fill history.
+        *alice.sim.lock().await = before_fill;
+        alice
+            .sender
+            .send(SyncCommand::SwitchWallet {
+                wallet: Some(alice.wallet.clone()),
+                delta_sync: false,
+            })
+            .await?;
+        alice
+            .consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+        assert_eq!(balance(&alice, PartialOfferAsset::Xch).await?, 0);
+        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 0);
+        assert_eq!(balance(&alice, offered).await?, 1000);
+        assert_eq!(row(&alice, id).await?.coin_id, Some(id));
         Ok(())
     }
 

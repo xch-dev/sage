@@ -52,7 +52,15 @@ impl PuzzleQueue {
     }
 
     async fn process_batch(&mut self) -> Result<(), WalletError> {
-        let peers = self.state.lock().await.peers();
+        let generation = self.wallet.offer_replay_generation.load(Ordering::Relaxed);
+        let (peers, sync_peer) = {
+            let state = self.state.lock().await;
+            let sync_peer = state
+                .sync_peer
+                .and_then(|ip| state.peer(ip))
+                .map(|info| info.peer.clone());
+            (state.peers(), sync_peer)
+        };
 
         if peers.is_empty() {
             return Ok(());
@@ -60,7 +68,6 @@ impl PuzzleQueue {
 
         let limit = peers.len() * self.batch_size_per_peer;
 
-        let generation = self.wallet.offer_replay_generation.load(Ordering::Relaxed);
         let coin_states = self.wallet.db.unsynced_coins(limit).await?;
 
         if coin_states.is_empty() {
@@ -82,7 +89,6 @@ impl PuzzleQueue {
                     break;
                 };
 
-                let peer = peer.clone();
                 let genesis_challenge = self.wallet.genesis_challenge;
                 let is_custody_p2_puzzle_hash = self
                     .wallet
@@ -100,6 +106,16 @@ impl PuzzleQueue {
                     None
                 };
 
+                // Another connected peer may still have the orphaned spend at
+                // exactly this height, even if it agrees about the coin state.
+                let peer = if partial_offer.is_some() {
+                    let Some(peer) = sync_peer.clone() else {
+                        continue;
+                    };
+                    peer
+                } else {
+                    peer.clone()
+                };
                 futures.push(async move {
                     let result = fetch_puzzles(
                         &peer,

@@ -108,6 +108,16 @@ impl Database {
             JOIN partial_offer_fills f ON f.partial_offer_id = p.id
               AND f.requested_amount = c.amount AND f.height = c.created_height
             WHERE f.height > ?1
+            UNION
+            SELECT c.hash FROM coins c
+            JOIN coins spent ON spent.spent_height = c.created_height
+            JOIN partial_offers p ON p.coin_hash = spent.hash
+            WHERE spent.spent_height > ?1 AND (
+                c.parent_coin_hash = spent.hash OR (
+                    c.p2_puzzle_id = (SELECT id FROM p2_puzzles WHERE hash = p.maker_puzzle_hash)
+                    AND c.asset_id = (SELECT id FROM assets WHERE hash = p.requested_asset_hash)
+                )
+            )
             ",
         )
         .bind(fork.map_or(-1, i64::from))
@@ -152,12 +162,9 @@ impl Database {
     }
 
     pub async fn delete_partial_offer(&self, offer_id: Bytes32) -> Result<()> {
-        sqlx::query("DELETE FROM partial_offers WHERE hash = ?")
-            .bind(offer_id.as_ref())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
+        let mut tx = self.tx().await?;
+        tx.delete_partial_offer(offer_id).await?;
+        tx.commit().await
     }
 
     /// A partial offer coin and its lineage proof (if it's a CAT), whether or not the coin's
@@ -171,6 +178,14 @@ impl Database {
 }
 
 impl DatabaseTx<'_> {
+    pub async fn delete_partial_offer(&mut self, offer_id: Bytes32) -> Result<()> {
+        sqlx::query("DELETE FROM partial_offers WHERE hash = ?")
+            .bind(offer_id.as_ref())
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
     /// Before migration 12 a cancellation cleared the current ID without recording
     /// the claw back. Recover the verified coin following the last fill, or the
     /// original coin for an offer cancelled before its first fill.
