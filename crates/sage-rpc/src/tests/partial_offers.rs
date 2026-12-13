@@ -1,14 +1,19 @@
 //! Partial offers are made, listed, filled, imported and cancelled through the same endpoints
 //! as other offers.
 
-use std::time::Duration;
+use std::{fs, time::Duration};
 
 use anyhow::Result;
+use chia_wallet_sdk::prelude::*;
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
-    GetOffer, GetOffers, GetToken, ImportOffer, IssueCat, Login, MakePartialOffer, OfferAmount,
-    OfferKind, OfferRecord, OfferRecordStatus, Resync, TakeOffer, ViewOffer, ViewOfferResponse,
+    GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
+    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync, TakeOffer,
+    ViewOffer, ViewOfferResponse,
 };
+
+use sage_wallet::incremental_sync;
+use tokio::sync::mpsc;
 
 use super::TestApp;
 
@@ -722,6 +727,228 @@ async fn test_wallet_data_is_kept_while_a_partial_offer_holds_funds() -> Result<
 
     // Nothing was deleted by the attempts.
     assert!(is_active(&offer(&app, &offer_id).await?));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_reversed_claw_back_blocks_deleting_the_wallet_data() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (_encoded, offer_id) = make(&mut app, &cat_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    app.cancel_offer(CancelOffer {
+        offer_id: offer_id.clone(),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+        coin_ids: None,
+    })
+    .await?;
+    wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Cancelled)
+    })
+    .await?;
+
+    // A reorg undoes the claw back: the peer reports the offer's coin as unspent again.
+    let wallet = app.sage.read().await.wallet()?;
+    let (coin, _) = wallet
+        .db
+        .partial_offer_coin(hex::decode(&offer_id)?.try_into()?)
+        .await?
+        .expect("the offer's coin is still known");
+
+    let (sync_sender, _events) = mpsc::channel(32);
+    let (command_sender, _commands) = mpsc::channel(32);
+    incremental_sync(
+        &wallet,
+        vec![CoinState::new(coin, None, Some(1))],
+        false,
+        &sync_sender,
+        &command_sender,
+    )
+    .await?;
+
+    // The offer holds its funds again, so its terms can't be deleted with the database.
+    let record = offer(&app, &offer_id).await?;
+    assert!(is_active(&record));
+    assert!(
+        record
+            .summary
+            .partial
+            .expect("partial offer details")
+            .is_verified
+    );
+
+    let network = app.sage.read().await.network_id();
+    let error = app
+        .delete_database(DeleteDatabase {
+            fingerprint: alice,
+            network,
+            shared: false,
+        })
+        .await
+        .expect_err("the database has a partial offer that holds funds");
+    assert!(error.to_string().contains("still hold funds"), "{error}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_unreadable_wallet_database_is_not_deleted() -> Result<()> {
+    let app = TestApp::new().await?;
+
+    // A database that can't be read might hold the only copy of an offer's terms.
+    let (path, network) = {
+        let sage = app.sage.read().await;
+        (sage.path.join("wallets").join("4242"), sage.network_id())
+    };
+    let database = path.join(format!("{network}.sqlite"));
+
+    fs::create_dir_all(&path)?;
+    fs::write(
+        &database,
+        b"this is not a database, but it is long enough to be read",
+    )?;
+
+    let error = app
+        .delete_database(DeleteDatabase {
+            fingerprint: 4242,
+            network: network.clone(),
+            shared: false,
+        })
+        .await
+        .expect_err("the database can't be checked");
+    assert!(error.to_string().contains("couldn't be checked"), "{error}");
+    assert!(database.try_exists()?);
+
+    let error = app
+        .delete_wallet(DeleteWallet {
+            fingerprint: 4242,
+            delete_keys: false,
+        })
+        .await
+        .expect_err("the database can't be checked");
+    assert!(error.to_string().contains("couldn't be checked"), "{error}");
+    assert!(database.try_exists()?);
+
+    // A database from before partial offers has none, so it can be deleted.
+    fs::write(&database, b"")?;
+
+    app.delete_database(DeleteDatabase {
+        fingerprint: 4242,
+        network,
+        shared: false,
+    })
+    .await?;
+    assert!(!database.try_exists()?);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_rejects_the_reserved_asset_id() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    // An asset id of all zeroes is how the wallet stores XCH. As a CAT, the wallet would lose
+    // track of the offer's coin, so nothing is signed or submitted for it.
+    let zero = "00".repeat(32);
+
+    for (offered, requested) in [
+        (amount(None, 600), amount(Some(&zero), 300)),
+        (amount(Some(&zero), 600), amount(Some(&cat_id), 300)),
+    ] {
+        let error = app
+            .make_partial_offer(MakePartialOffer {
+                offered_asset: offered,
+                requested_asset: requested,
+                min_requested_amount: None,
+                required_fee: None,
+                expires_at_second: None,
+                fee: Amount::u64(0),
+                fee_per_cost: None,
+                coin_ids: None,
+            })
+            .await
+            .expect_err("the reserved asset id can't be a CAT");
+        assert!(error.to_string().contains("all zeroes"), "{error}");
+    }
+
+    assert_eq!(partial_offer_count(&app, None).await?, 0);
+    assert!(
+        app.get_pending_transactions(GetPendingTransactions {})
+            .await?
+            .transactions
+            .is_empty()
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_for_another_variant_of_a_held_cat_is_not_taken() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    // The offer requests the revocable variant of a CAT that the taker holds as a CAT which
+    // isn't revocable.
+    let hidden_puzzle_hash = "07".repeat(32);
+
+    let response = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 600),
+            requested_asset: OfferAmount {
+                asset_id: Some(cat_id.clone()),
+                hidden_puzzle_hash: Some(hidden_puzzle_hash),
+                amount: Amount::u64(300),
+            },
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    wait_for_offer(&app, &response.offer_id, is_active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    // The preview shows the offer's terms, not what the wallet has saved for the CAT.
+    let view = wait_for_view(&app, &response.offer, |view| {
+        matches!(view.status, OfferRecordStatus::Active)
+    })
+    .await?;
+    assert!(view.offer.taker[0].asset.revocation_address.is_some());
+
+    let error = app
+        .take_offer(take(&response.offer, Some(300), false))
+        .await
+        .expect_err("the wallet holds the CAT with other revocation terms");
+    assert!(error.to_string().contains("revocation terms"), "{error}");
+
+    // The wallet's own CAT is still not revocable.
+    let token = app
+        .get_token(GetToken {
+            asset_id: Some(cat_id),
+        })
+        .await?
+        .token
+        .expect("the token should exist");
+    assert_eq!(token.revocation_address, None);
 
     Ok(())
 }

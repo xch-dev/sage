@@ -130,6 +130,12 @@ pub enum Error {
     )]
     PartialOffersHoldFunds(i64),
 
+    #[error(
+        "The wallet's database couldn't be checked for partial offers that hold funds, so it \
+         wasn't deleted: {0}"
+    )]
+    PartialOfferCheck(sqlx::Error),
+
     #[error("A different key with fingerprint {0} is already in the keychain")]
     KeyConflict(u32),
 
@@ -412,6 +418,7 @@ impl Error {
             | Self::WalletExists(..)
             | Self::KeyInUse(..)
             | Self::PartialOffersHoldFunds(..)
+            | Self::PartialOfferCheck(..)
             | Self::KeyConflict(..)
             | Self::KeyExists(..)
             | Self::NoWatchAddresses

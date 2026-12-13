@@ -457,7 +457,7 @@ pub async fn rewind_partial_offer(
     let coin_id = coin_state.coin.coin_id();
 
     let Some(offer_id) = tx
-        .rewind_partial_offer_fills(coin_id, coin_state.spent_height)
+        .rewind_partial_offer(coin_id, coin_state.spent_height)
         .await?
     else {
         return Ok(None);
@@ -508,10 +508,14 @@ pub async fn apply_partial_offer_spend(
         encoded_child,
     } = spend
     else {
-        // A claw back can replace a fill of the same coin after a reorg.
-        tx.rewind_partial_offer_fills(coin_id, None).await?;
-        tx.set_partial_offer_coin(row.offer_id, None, None, OfferStatus::Cancelled)
-            .await?;
+        // The coin and height are kept, so that the offer holds its funds again if a reorg
+        // undoes the claw back.
+        tx.set_partial_offer_claw_back(
+            row.offer_id,
+            coin_id,
+            coin_state.spent_height.unwrap_or_default(),
+        )
+        .await?;
 
         return Ok(OfferStatus::Cancelled);
     };

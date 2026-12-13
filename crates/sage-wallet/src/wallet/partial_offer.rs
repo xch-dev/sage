@@ -301,6 +301,19 @@ impl Wallet {
             ));
         };
 
+        // The wallet reads an asset id of all zeroes as XCH, so it would lose track of an
+        // offer coin that was made with it as a CAT.
+        if request.offered_asset_id == Some(Bytes32::default())
+            || matches!(
+                request.requested_asset,
+                PartialOfferAsset::Cat { asset_id, .. } if asset_id == Bytes32::default()
+            )
+        {
+            return Err(WalletError::InvalidPartialOffer(
+                "an asset id of all zeroes can't be a CAT",
+            ));
+        }
+
         let offered_asset = if let Some(asset_id) = request.offered_asset_id {
             let Some(asset) = self.db.asset(asset_id).await? else {
                 return Err(WalletError::MissingAsset(asset_id));
@@ -452,9 +465,9 @@ mod tests {
 
     use sage_database::OfferStatus;
     use test_log::test;
-    use tokio::time::sleep;
+    use tokio::{sync::mpsc, time::sleep};
 
-    use crate::{SyncEvent, TakenOffer, TestWallet, rewind_partial_offer};
+    use crate::{SyncEvent, TakenOffer, TestWallet, incremental_sync, rewind_partial_offer};
 
     use super::*;
 
@@ -1429,6 +1442,269 @@ mod tests {
                 .require_recreated_coin(&[])
                 .is_ok()
         );
+
+        Ok(())
+    }
+
+    /// Gives the wallet coin states the way a peer does, such as after a reorg.
+    async fn sync_coin_states(
+        wallet: &TestWallet,
+        coin_states: Vec<CoinState>,
+    ) -> anyhow::Result<()> {
+        let (sync_sender, _events) = mpsc::channel(32);
+        let (command_sender, _commands) = mpsc::channel(32);
+
+        incremental_sync(
+            &wallet.wallet,
+            coin_states,
+            false,
+            &sync_sender,
+            &command_sender,
+        )
+        .await?;
+
+        Ok(())
+    }
+
+    /// The coin as the wallet has it, with the heights it was created and spent at.
+    async fn coin_state(wallet: &TestWallet, coin: Coin) -> anyhow::Result<CoinState> {
+        let mut tx = wallet.wallet.db.tx().await?;
+        let heights = tx
+            .coin_heights(coin.coin_id())
+            .await?
+            .expect("the coin should be known");
+        tx.commit().await?;
+
+        Ok(CoinState::new(
+            coin,
+            heights.spent_height,
+            heights.created_height,
+        ))
+    }
+
+    #[test(tokio::test)]
+    async fn test_reorg_that_undoes_fills_restores_the_offer_coin() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+
+        let offered = issue(&mut alice, TestAsset::Cat).await?;
+
+        let first = make(
+            &mut alice,
+            request(offered, 600, PartialOfferAsset::Xch, 300),
+        )
+        .await?;
+        let offer_id = first.coin.coin_id();
+
+        let second = fill(&mut bob, &first, 100)
+            .await?
+            .expect("the offer should have funds left");
+        assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
+
+        fill(&mut bob, &second, 50)
+            .await?
+            .expect("the offer should have funds left");
+        assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
+
+        assert_eq!(balance(&alice, offered).await?, 700);
+
+        // The peer reports the first coin as unspent again.
+        let state = coin_state(&alice, first.coin).await?;
+        sync_coin_states(
+            &alice,
+            vec![CoinState::new(first.coin, None, state.created_height)],
+        )
+        .await?;
+
+        // Both fills are gone, and so are the coins that they recreated, which would
+        // otherwise be counted along with the coin they came from.
+        assert!(
+            alice
+                .wallet
+                .db
+                .partial_offer_fills(offer_id)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(balance(&alice, offered).await?, 1000);
+        assert_eq!(selectable(&alice, offered).await?, 400);
+
+        let saved = row(&alice, offer_id).await?;
+        assert_eq!(saved.status, OfferStatus::Active);
+        assert_eq!(saved.coin_id, Some(offer_id));
+        assert_eq!(saved.info, Some(first.info));
+        assert_eq!(encoded_coin(&saved)?, first.coin);
+
+        // The whole amount can be clawed back from the first coin.
+        let coin_spends = alice
+            .wallet
+            .cancel_offers(Vec::new(), vec![offer_id], 0, Vec::new())
+            .await?;
+        assert!(
+            coin_spends
+                .iter()
+                .any(|coin_spend| coin_spend.coin == first.coin)
+        );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_reorg_that_replaces_a_fill_at_the_same_height() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(1000).await?;
+
+        let offered = issue(&mut alice, TestAsset::Cat).await?;
+
+        let first = make(
+            &mut alice,
+            request(offered, 600, PartialOfferAsset::Xch, 300),
+        )
+        .await?;
+        let offer_id = first.coin.coin_id();
+
+        let second = fill(&mut bob, &first, 100)
+            .await?
+            .expect("the offer should have funds left");
+        assert_eq!(next_status(&mut alice, offer_id).await, OfferStatus::Active);
+
+        // What the wallet recorded is a fill that a reorg replaced with the one that's on
+        // chain now, in a block at the same height.
+        sqlx::query("UPDATE partial_offer_fills SET requested_amount = ?, offered_amount = ?")
+            .bind(40u64.to_be_bytes().to_vec())
+            .bind(80u64.to_be_bytes().to_vec())
+            .execute(&alice.pool)
+            .await?;
+
+        // The peer reports the coin again, spent at the same height as before.
+        let state = coin_state(&alice, first.coin).await?;
+        assert!(state.spent_height.is_some());
+        sync_coin_states(&alice, vec![state]).await?;
+
+        // So the spend is read again, and the fill is the one on chain.
+        loop {
+            next_status(&mut alice, offer_id).await;
+
+            let fills = alice.wallet.db.partial_offer_fills(offer_id).await?;
+
+            if fills
+                .iter()
+                .map(|fill| (fill.coin_id, fill.requested_amount, fill.offered_amount))
+                .eq([(first.coin.coin_id(), 100, 200)])
+            {
+                break;
+            }
+        }
+
+        let saved = row(&alice, offer_id).await?;
+        assert_eq!(saved.status, OfferStatus::Active);
+        assert_eq!(saved.coin_id, Some(second.coin.coin_id()));
+        assert_eq!(encoded_coin(&saved)?, second.coin);
+        assert_eq!(balance(&alice, offered).await?, 800);
+
+        let coin_spends = alice
+            .wallet
+            .cancel_offers(Vec::new(), vec![second.coin.coin_id()], 0, Vec::new())
+            .await?;
+        assert!(
+            coin_spends
+                .iter()
+                .any(|coin_spend| coin_spend.coin == second.coin)
+        );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_reorg_that_undoes_a_claw_back_restores_the_offer() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let partial_offer = make(
+            &mut alice,
+            request(
+                PartialOfferAsset::Xch,
+                600,
+                PartialOfferAsset::Cat {
+                    asset_id: Bytes32::new([3; 32]),
+                    hidden_puzzle_hash: None,
+                },
+                300,
+            ),
+        )
+        .await?;
+        let offer_id = partial_offer.coin.coin_id();
+
+        let coin_spends = alice
+            .wallet
+            .cancel_offers(Vec::new(), vec![offer_id], 0, Vec::new())
+            .await?;
+        alice.transact(coin_spends).await?;
+
+        assert_eq!(
+            next_status(&mut alice, offer_id).await,
+            OfferStatus::Cancelled
+        );
+        assert_eq!(row(&alice, offer_id).await?.coin_id, None);
+
+        // The peer reports the offer's coin as unspent again, so the offer holds its funds,
+        // and the terms are needed to get them back.
+        let state = coin_state(&alice, partial_offer.coin).await?;
+        sync_coin_states(
+            &alice,
+            vec![CoinState::new(
+                partial_offer.coin,
+                None,
+                state.created_height,
+            )],
+        )
+        .await?;
+
+        let saved = row(&alice, offer_id).await?;
+        assert_eq!(saved.status, OfferStatus::Active);
+        assert_eq!(saved.coin_id, Some(offer_id));
+        assert_eq!(saved.info, Some(partial_offer.info));
+        assert_eq!(encoded_coin(&saved)?, partial_offer.coin);
+
+        let coin_spends = alice
+            .wallet
+            .cancel_offers(Vec::new(), vec![offer_id], 0, Vec::new())
+            .await?;
+        assert!(
+            coin_spends
+                .iter()
+                .any(|coin_spend| coin_spend.coin == partial_offer.coin)
+        );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_partial_offer_rejects_the_reserved_asset_id() -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+
+        // An asset id of all zeroes is how the wallet stores XCH, so it can't be a CAT on
+        // either side of an offer.
+        let zero = PartialOfferAsset::Cat {
+            asset_id: Bytes32::default(),
+            hidden_puzzle_hash: None,
+        };
+        let cat = PartialOfferAsset::Cat {
+            asset_id: Bytes32::new([3; 32]),
+            hidden_puzzle_hash: None,
+        };
+
+        for (offered, requested) in [(PartialOfferAsset::Xch, zero), (zero, cat)] {
+            let mut request = request(PartialOfferAsset::Xch, 600, requested, 300);
+            request.offered_asset_id = match offered {
+                PartialOfferAsset::Xch => None,
+                PartialOfferAsset::Cat { asset_id, .. } => Some(asset_id),
+            };
+
+            assert!(matches!(
+                alice.wallet.make_partial_offer(request).await,
+                Err(WalletError::InvalidPartialOffer(..))
+            ));
+        }
 
         Ok(())
     }

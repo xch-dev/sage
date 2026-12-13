@@ -53,6 +53,16 @@ fn decode_bundle(offer: &str) -> Result<PartialOfferBundle> {
         return Err(invalid("the terms don't match the offer coin"));
     }
 
+    for asset in [
+        partial_offer.info.offered_asset,
+        partial_offer.info.requested_asset,
+    ] {
+        if matches!(asset, PartialOfferAsset::Cat { asset_id, .. } if asset_id == Bytes32::default())
+        {
+            return Err(invalid("an asset id of all zeroes can't be a CAT"));
+        }
+    }
+
     Ok(bundle)
 }
 
@@ -211,6 +221,26 @@ impl Sage {
             .is_some_and(|expiration| expiration <= unix_time())
         {
             return Err(invalid("the offer has expired"));
+        }
+
+        // A CAT is either revocable, with one hidden puzzle hash, or it isn't. If the wallet
+        // holds the CAT as something else than the offer has it, the wallet wouldn't keep
+        // what it received, and what's shown for the CAT wouldn't be what's traded.
+        for asset in [
+            partial_offer.info.offered_asset,
+            partial_offer.info.requested_asset,
+        ] {
+            if let PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash,
+            } = asset
+                && let Some(existing) = wallet.db.existing_hidden_puzzle_hash(asset_id).await?
+                && existing != hidden_puzzle_hash
+            {
+                return Err(invalid(
+                    "the offer's CAT has other revocation terms than the same CAT in this wallet",
+                ));
+            }
         }
 
         let amount = if let Some(amount) = req.amount.clone() {
@@ -466,7 +496,8 @@ impl Sage {
         Ok(OfferSummary {
             fee: Amount::u64(0),
             maker: vec![
-                self.partial_offer_asset(state.offered_asset, state.total_offered_amount)
+                // The offered asset is read from the coin itself.
+                self.partial_offer_asset(state.offered_asset, state.total_offered_amount, true)
                     .await?,
             ],
             taker: vec![
@@ -483,6 +514,7 @@ impl Sage {
                         asset => asset,
                     },
                     total_requested_amount,
+                    state.is_verified,
                 )
                 .await?,
             ],
@@ -523,10 +555,13 @@ impl Sage {
         })
     }
 
+    /// Describes an asset of a partial offer. Unless the offer's terms are verified, the asset
+    /// is only what the coin's memos claim.
     async fn partial_offer_asset(
         &self,
         asset: PartialOfferAsset,
         amount: u64,
+        is_verified: bool,
     ) -> Result<OfferAsset> {
         let asset = match asset {
             PartialOfferAsset::Xch => {
@@ -541,7 +576,17 @@ impl Sage {
             PartialOfferAsset::Cat {
                 asset_id,
                 hidden_puzzle_hash,
-            } => self.cache_cat(asset_id, hidden_puzzle_hash).await?,
+            } => {
+                let mut asset = self.cache_cat(asset_id, hidden_puzzle_hash).await?;
+
+                // What the wallet has saved for the CAT can differ from the offer, which is
+                // what decides whether the CAT that's traded is revocable.
+                if is_verified {
+                    asset.hidden_puzzle_hash = hidden_puzzle_hash;
+                }
+
+                asset
+            }
         };
 
         Ok(OfferAsset {

@@ -893,7 +893,8 @@ fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
 /// restoring the wallet from its mnemonic.
 ///
 /// An offer whose terms aren't known doesn't count, since anyone can make a wallet find one.
-/// Neither does a database that can't be read, so that a broken one can still be deleted.
+/// A database from before partial offers has none. But one that can't be read might have
+/// some, so that fails too rather than letting the only copy of the terms be deleted.
 async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
     let mut count = 0;
 
@@ -904,21 +905,14 @@ async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
 
         let options = SqliteConnectOptions::new().filename(path).read_only(true);
 
-        let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
-            continue;
-        };
+        let mut connection = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(Error::PartialOfferCheck)?;
 
-        count += query_scalar::<_, i64>(
-            "
-            SELECT COUNT(*) FROM partial_offers
-            WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
-            ",
-        )
-        .fetch_one(&mut connection)
-        .await
-        .unwrap_or(0);
-
+        let result = count_locked_partial_offers(&mut connection).await;
         connection.close().await.ok();
+
+        count += result.map_err(Error::PartialOfferCheck)?;
     }
 
     if count > 0 {
@@ -926,6 +920,29 @@ async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn count_locked_partial_offers(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<i64, sqlx::Error> {
+    let has_partial_offers: i64 = query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_offers'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+
+    if has_partial_offers == 0 {
+        return Ok(0);
+    }
+
+    query_scalar(
+        "
+        SELECT COUNT(*) FROM partial_offers
+        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .fetch_one(connection)
+    .await
 }
 
 fn remove_sqlite_database(path: &Path) -> Result<()> {

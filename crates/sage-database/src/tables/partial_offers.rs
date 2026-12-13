@@ -204,48 +204,121 @@ impl DatabaseTx<'_> {
         partial_offer_coin(&mut *self.tx, coin_id).await
     }
 
-    /// Forgets the fill that a coin's spend was recorded as, and every fill after it, when the
-    /// coin is no longer spent at the height of that fill (after a reorg). The offer goes back
-    /// to the coin, and is returned so that its status can be set.
+    /// Takes a partial offer back to one of its coins, when the coin is no longer spent the way
+    /// that was recorded (after a reorg). The coin's spend is recorded as a fill or as a claw
+    /// back, with the height it happened at.
     ///
-    /// The coin is looked at again if it's spent, so that the spend which replaced the fill
-    /// is recorded instead.
-    pub async fn rewind_partial_offer_fills(
+    /// If the coin isn't spent at that height anymore, the fill and every fill after it are
+    /// forgotten, or the claw back is, and the offer's coin is this one again. The coins that
+    /// the forgotten fills recreated are deleted, since they aren't on chain anymore. The
+    /// offer is returned, so that its status can be set.
+    ///
+    /// Either way, the coin is looked at again if it's spent, since a spend at the same height
+    /// can also have been replaced by another one.
+    pub async fn rewind_partial_offer(
         &mut self,
         coin_id: Bytes32,
         spent_height: Option<u32>,
     ) -> Result<Option<Bytes32>> {
-        let Some(row) = sqlx::query(
+        let fill = sqlx::query(
             "
-            SELECT partial_offer_fills.id, partial_offer_id, partial_offers.hash
+            SELECT partial_offer_fills.id, partial_offer_id, height, partial_offers.hash
             FROM partial_offer_fills
             INNER JOIN partial_offers ON partial_offers.id = partial_offer_id
-            WHERE partial_offer_fills.coin_hash = ? AND height IS NOT ?
+            WHERE partial_offer_fills.coin_hash = ?
             ",
         )
         .bind(coin_id.as_ref())
-        .bind(spent_height)
         .fetch_optional(&mut *self.tx)
-        .await?
-        else {
-            return Ok(None);
-        };
+        .await?;
 
-        sqlx::query("DELETE FROM partial_offer_fills WHERE partial_offer_id = ? AND id >= ?")
-            .bind(row.get::<i64, _>("partial_offer_id"))
-            .bind(row.get::<i64, _>("id"))
-            .execute(&mut *self.tx)
-            .await?;
-
-        sqlx::query("UPDATE partial_offers SET coin_hash = ?, encoded_offer = NULL WHERE id = ?")
+        let (partial_offer_id, fill_id, height, offer_id) = if let Some(row) = fill {
+            (
+                row.get::<i64, _>("partial_offer_id"),
+                Some(row.get::<i64, _>("id")),
+                row.get::<u32, _>("height"),
+                row.get::<Vec<u8>, _>("hash").convert()?,
+            )
+        } else {
+            let Some(row) = sqlx::query(
+                "SELECT id, claw_back_height, hash FROM partial_offers WHERE claw_back_coin_hash = ?",
+            )
             .bind(coin_id.as_ref())
-            .bind(row.get::<i64, _>("partial_offer_id"))
-            .execute(&mut *self.tx)
-            .await?;
+            .fetch_optional(&mut *self.tx)
+            .await?
+            else {
+                return Ok(None);
+            };
+
+            (
+                row.get::<i64, _>("id"),
+                None,
+                row.get::<u32, _>("claw_back_height"),
+                row.get::<Vec<u8>, _>("hash").convert()?,
+            )
+        };
 
         self.set_children_unsynced(coin_id).await?;
 
-        Ok(Some(row.get::<Vec<u8>, _>("hash").convert()?))
+        if spent_height == Some(height) {
+            return Ok(None);
+        }
+
+        self.rewind_partial_offer_to(partial_offer_id, fill_id, coin_id)
+            .await?;
+
+        Ok(Some(offer_id))
+    }
+
+    /// Makes `coin_id` the offer's coin again, and forgets what was recorded from its spend
+    /// on: the fills from `fill_id` if its spend was a fill, the claw back, and the coins which
+    /// only existed because of them.
+    async fn rewind_partial_offer_to(
+        &mut self,
+        partial_offer_id: i64,
+        fill_id: Option<i64>,
+        coin_id: Bytes32,
+    ) -> Result<()> {
+        // Each later fill spent a coin that an earlier one recreated, and the offer's current
+        // coin, or the one that was clawed back, is what the last of them recreated.
+        sqlx::query(
+            "
+            DELETE FROM coins WHERE hash != ?1 AND hash IN (
+                SELECT coin_hash FROM partial_offer_fills
+                WHERE partial_offer_id = ?2 AND id >= ?3
+                UNION ALL
+                SELECT coin_hash FROM partial_offers WHERE id = ?2
+                UNION ALL
+                SELECT claw_back_coin_hash FROM partial_offers WHERE id = ?2
+            )
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .bind(partial_offer_id)
+        .bind(fill_id.unwrap_or(i64::MAX))
+        .execute(&mut *self.tx)
+        .await?;
+
+        sqlx::query("DELETE FROM partial_offer_fills WHERE partial_offer_id = ? AND id >= ?")
+            .bind(partial_offer_id)
+            .bind(fill_id.unwrap_or(i64::MAX))
+            .execute(&mut *self.tx)
+            .await?;
+
+        sqlx::query(
+            "
+            UPDATE partial_offers
+            SET coin_hash = ?, encoded_offer = NULL,
+                claw_back_coin_hash = NULL, claw_back_height = NULL
+            WHERE id = ?
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .bind(partial_offer_id)
+        .execute(&mut *self.tx)
+        .await?;
+
+        Ok(())
     }
 
     /// Has the coins that a coin's spend created looked up again.
@@ -258,22 +331,87 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
-    /// Records a fill of a partial offer, or replaces the one recorded for that coin.
+    /// Records that a partial offer was clawed back by the spend of a coin, which ends it.
+    /// A fill that was recorded for the coin before is replaced, along with what followed it.
+    pub async fn set_partial_offer_claw_back(
+        &mut self,
+        offer_id: Bytes32,
+        coin_id: Bytes32,
+        height: u32,
+    ) -> Result<()> {
+        self.forget_replaced_fill(coin_id, None).await?;
+
+        sqlx::query(
+            "
+            UPDATE partial_offers
+            SET coin_hash = NULL, status = ?, claw_back_coin_hash = ?, claw_back_height = ?
+            WHERE hash = ?
+            ",
+        )
+        .bind(OfferStatus::Cancelled as u8)
+        .bind(coin_id.as_ref())
+        .bind(height)
+        .bind(offer_id.as_ref())
+        .execute(&mut *self.tx)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Forgets the fill recorded for a coin, and what followed it, unless it's the same as
+    /// `fill`. A reorg can replace the spend of a coin with another one.
+    async fn forget_replaced_fill(
+        &mut self,
+        coin_id: Bytes32,
+        fill: Option<&PartialOfferFillRow>,
+    ) -> Result<()> {
+        let Some(row) = sqlx::query(
+            "
+            SELECT id, partial_offer_id, requested_amount, offered_amount, height
+            FROM partial_offer_fills WHERE coin_hash = ?
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .fetch_optional(&mut *self.tx)
+        .await?
+        else {
+            return Ok(());
+        };
+
+        let requested_amount: u64 = row.get::<Vec<u8>, _>("requested_amount").convert()?;
+        let offered_amount: u64 = row.get::<Vec<u8>, _>("offered_amount").convert()?;
+
+        if let Some(fill) = fill
+            && requested_amount == fill.requested_amount
+            && offered_amount == fill.offered_amount
+            && row.get::<u32, _>("height") == fill.height
+        {
+            return Ok(());
+        }
+
+        self.rewind_partial_offer_to(
+            row.get::<i64, _>("partial_offer_id"),
+            Some(row.get::<i64, _>("id")),
+            coin_id,
+        )
+        .await
+    }
+
+    /// Records a fill of a partial offer. If another fill was recorded for that coin, it's
+    /// replaced, along with what followed it.
     pub async fn insert_partial_offer_fill(
         &mut self,
         offer_id: Bytes32,
         fill: PartialOfferFillRow,
     ) -> Result<()> {
+        self.forget_replaced_fill(fill.coin_id, Some(&fill)).await?;
+
         sqlx::query(
             "
-            INSERT INTO partial_offer_fills (
+            INSERT OR IGNORE INTO partial_offer_fills (
                 partial_offer_id, coin_hash, requested_amount, offered_amount, height
             )
             VALUES ((SELECT id FROM partial_offers WHERE hash = ?), ?, ?, ?, ?)
-            ON CONFLICT(coin_hash) DO UPDATE SET
-                requested_amount = excluded.requested_amount,
-                offered_amount = excluded.offered_amount,
-                height = excluded.height
             ",
         )
         .bind(offer_id.as_ref())
@@ -442,14 +580,12 @@ async fn partial_offer_for_coin(
     sqlx::query(&format!(
         "
         SELECT {PARTIAL_OFFER_COLUMNS} FROM partial_offers
-        WHERE hash = ? OR coin_hash = ? OR id IN (
-            SELECT partial_offer_id FROM partial_offer_fills WHERE coin_hash = ?
+        WHERE hash = ?1 OR coin_hash = ?1 OR claw_back_coin_hash = ?1 OR id IN (
+            SELECT partial_offer_id FROM partial_offer_fills WHERE coin_hash = ?1
         )
         LIMIT 1
         "
     ))
-    .bind(coin_id.as_ref())
-    .bind(coin_id.as_ref())
     .bind(coin_id.as_ref())
     .fetch_optional(conn)
     .await?
