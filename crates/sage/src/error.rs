@@ -125,6 +125,17 @@ pub enum Error {
     #[error("Key {0} is used by a wallet, so it can only be removed by deleting the wallet")]
     KeyInUse(u32),
 
+    #[error(
+        "{0} partial offers of this wallet still hold funds, and deleting its data would delete          the terms that are needed to get them back. Cancel those offers first."
+    )]
+    PartialOffersHoldFunds(i64),
+
+    #[error(
+        "The wallet's database couldn't be checked for partial offers that hold funds, so it \
+         wasn't deleted: {0}"
+    )]
+    PartialOfferCheck(sqlx::Error),
+
     #[error("A different key with fingerprint {0} is already in the keychain")]
     KeyConflict(u32),
 
@@ -406,6 +417,8 @@ impl Error {
             | Self::InvalidKey
             | Self::WalletExists(..)
             | Self::KeyInUse(..)
+            | Self::PartialOffersHoldFunds(..)
+            | Self::PartialOfferCheck(..)
             | Self::KeyConflict(..)
             | Self::KeyExists(..)
             | Self::NoWatchAddresses

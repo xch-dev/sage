@@ -28,6 +28,8 @@ import {
 import {
   handleCancelOffer,
   handleCreateOffer,
+  handleCreatePartialOffer,
+  handleImportOffer,
   handleTakeOffer,
 } from './commands/offers';
 import { t } from '@lingui/core/macro';
@@ -42,6 +44,7 @@ const SIGNING_COMMANDS = new Set<WalletConnectCommand>([
   'chip0002_signCoinSpends',
   'chip0002_signMessage',
   'chia_createOffer',
+  'chia_createPartialOffer',
   'chia_takeOffer',
   'chia_cancelOffer',
   'chia_send',
@@ -90,6 +93,13 @@ export const handleCommand = async (
       return await handleSendTransaction(parseCommand(command, params));
     case 'chia_createOffer':
       return await handleCreateOffer(parseCommand(command, params), context);
+    case 'chia_createPartialOffer':
+      return await handleCreatePartialOffer(
+        parseCommand(command, params),
+        context,
+      );
+    case 'chia_importOffer':
+      return await handleImportOffer(parseCommand(command, params));
     case 'chia_takeOffer':
       return await handleTakeOffer(parseCommand(command, params), context);
     case 'chia_cancelOffer':

@@ -297,6 +297,16 @@ export function OfferCreationProgressDialog({
   );
 
   const getPendingMessage = () => {
+    if (offerState.partial) {
+      return (
+        <Trans>
+          Your partial offer has been created, and its funds are being locked on
+          chain. It can be filled once that transaction is confirmed, and
+          shouldn&apos;t be shared until then.
+        </Trans>
+      );
+    }
+
     if (createdOffers.length > 1) {
       return uploadedToMarketplaces ? (
         <Trans>

@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    slice,
     str::FromStr,
 };
 
@@ -32,7 +33,7 @@ use sage_api::{
 use sage_config::{Wallet, WalletKind as ConfigWalletKind};
 use sage_database::{Database, Derivation};
 use sage_wallet::{SyncCommand, WalletKind};
-use sqlx::query;
+use sqlx::{Connection, SqliteConnection, query, query_scalar, sqlite::SqliteConnectOptions};
 
 use crate::{Error, Result, Sage, assign_fingerprint, watch_p2_puzzles};
 
@@ -96,6 +97,16 @@ impl Sage {
 
         if req.delete_offers {
             query!("DELETE FROM offers").execute(&pool).await?;
+
+            // The funds of a partial offer are in a coin that only the offer's terms say how to
+            // spend, and the chain doesn't have those. So only the offers that are over are
+            // forgotten (2 and 3 are completed and cancelled). One that still holds funds is
+            // kept, even if its terms aren't known yet, since importing its offer string needs
+            // it. The coins of the forgotten ones stay, so that they aren't found on chain again
+            // as new offers.
+            query("DELETE FROM partial_offers WHERE status IN (2, 3)")
+                .execute(&pool)
+                .await?;
         }
 
         if req.delete_addresses {
@@ -240,12 +251,16 @@ impl Sage {
         Ok(ImportWalletResponse { fingerprint })
     }
 
-    pub fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
+    pub async fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
+            let database = path.join(format!("{}.sqlite", req.network));
+
+            ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
+
             // Delete the specific SQLite file for this network
-            remove_sqlite_database(&path.join(format!("{}.sqlite", req.network)))?;
+            remove_sqlite_database(&database)?;
         }
 
         if req.shared {
@@ -255,7 +270,23 @@ impl Sage {
         Ok(DeleteDatabaseResponse {})
     }
 
-    pub fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
+    pub async fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
+        // The wallet's databases are deleted even when its key is kept, and the key alone
+        // can't get back what a partial offer holds.
+        let path = self.path.join("wallets").join(req.fingerprint.to_string());
+
+        if path.try_exists()? {
+            let databases = fs::read_dir(&path)?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "sqlite")
+                })
+                .collect::<Vec<_>>();
+
+            ensure_no_locked_partial_offers(&databases).await?;
+        }
+
         // Only a BLS wallet's key belongs to it. A key without a wallet isn't removed here.
         let owns_key = self
             .wallet_entry(req.fingerprint)
@@ -857,6 +888,63 @@ fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
 
 /// Removes a database file, along with its write-ahead log and shared memory files, which would
 /// otherwise be left behind.
+/// Fails if any of the wallet databases has a partial offer that still holds funds, with terms
+/// that are saved nowhere else. Without the terms, the funds can't be clawed back, even by
+/// restoring the wallet from its mnemonic.
+///
+/// An offer whose terms aren't known doesn't count, since anyone can make a wallet find one.
+/// A database from before partial offers has none. But one that can't be read might have
+/// some, so that fails too rather than letting the only copy of the terms be deleted.
+async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
+    let mut count = 0;
+
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+
+        let mut connection = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(Error::PartialOfferCheck)?;
+
+        let result = count_locked_partial_offers(&mut connection).await;
+        connection.close().await.ok();
+
+        count += result.map_err(Error::PartialOfferCheck)?;
+    }
+
+    if count > 0 {
+        return Err(Error::PartialOffersHoldFunds(count));
+    }
+
+    Ok(())
+}
+
+async fn count_locked_partial_offers(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<i64, sqlx::Error> {
+    let has_partial_offers: i64 = query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_offers'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+
+    if has_partial_offers == 0 {
+        return Ok(0);
+    }
+
+    query_scalar(
+        "
+        SELECT COUNT(*) FROM partial_offers
+        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .fetch_one(connection)
+    .await
+}
+
 fn remove_sqlite_database(path: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();

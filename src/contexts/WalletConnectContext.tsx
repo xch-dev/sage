@@ -11,6 +11,7 @@ import { HandleResolution } from '@/components/HandleResolution';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
+import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -29,12 +30,15 @@ import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
 import { useErrors } from '@/hooks/useErrors';
 import { xchandlesEnabled } from '@/lib/features';
+import { partialOfferedAmount } from '@/lib/partialOffers';
 import {
   decodeHexMessage,
+  formatTimestamp,
   fromMojos,
   toMojos,
   isHex,
   normalizeAssetId,
+  puzzleHash,
 } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import {
@@ -63,6 +67,7 @@ import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
 import { platform } from '@tauri-apps/plugin-os';
 import SignClient from '@walletconnect/sign-client';
 import { SessionTypes, SignClientTypes } from '@walletconnect/types';
+import BigNumber from 'bignumber.js';
 import { AlertTriangleIcon } from 'lucide-react';
 import {
   createContext,
@@ -645,6 +650,13 @@ interface RequestDialogProps {
 interface CommandDialogProps<T extends WalletConnectCommand> {
   params: Partial<Params<T>>;
   onFeeChange?: (feeMojos: string | null) => void;
+  /**
+   * Replaces params of the request with what the dialog shows, so that what's
+   * approved is what was displayed rather than what's worked out afterwards.
+   */
+  onParamsChange?: (overrides: Record<string, unknown>) => void;
+  /** Whether the dialog has shown enough for the request to be approved. */
+  onReadyChange?: (isReady: boolean) => void;
 }
 
 function EditableFee({
@@ -855,27 +867,103 @@ function SignMessageByAddressDialog({
   );
 }
 
+/** What a fill of a partial offer pays and receives. */
+function PartialFillAmount({
+  offer,
+  amount,
+}: {
+  offer: OfferSummary;
+  amount: string | number | undefined;
+}) {
+  const partial = offer.partial;
+  const requested = offer.taker[0]?.asset;
+  const offered = offer.maker[0]?.asset;
+
+  if (!partial || !requested || !offered) return null;
+
+  const pays = amount ?? partial.remaining_requested_amount;
+  const receives =
+    pays === null ? null : partialOfferedAmount(partial, BigNumber(pays));
+
+  if (pays === null || receives === null) return null;
+
+  const paysText = `${formatNumber({
+    value: fromMojos(pays, requested.precision),
+    minimumFractionDigits: 0,
+    maximumFractionDigits: requested.precision,
+  })} ${requested.ticker ?? requested.name ?? ''}`;
+  const receivesText = `${formatNumber({
+    value: fromMojos(receives, offered.precision),
+    minimumFractionDigits: 0,
+    maximumFractionDigits: offered.precision,
+  })} ${offered.ticker ?? offered.name ?? ''}`;
+
+  return (
+    <div className='mx-4 mt-4 rounded-md border p-3 text-sm'>
+      {amount === undefined ? (
+        <Trans>
+          This takes everything that&apos;s left of the partial offer: you pay{' '}
+          {paysText} and receive {receivesText}.
+        </Trans>
+      ) : (
+        <Trans>
+          This takes a part of the partial offer: you pay {paysText} and receive{' '}
+          {receivesText}.
+        </Trans>
+      )}
+    </div>
+  );
+}
+
 function TakeOfferDialog({
   params,
   onFeeChange,
+  onParamsChange,
+  onReadyChange,
 }: CommandDialogProps<'chia_takeOffer'>) {
   const [offer, setOffer] = useState<OfferSummary | null>(null);
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
+  const [fee, setFee] = useState<string | null>(null);
   const { addError } = useErrors();
 
   useEffect(() => {
+    // The offer can't be approved until it has been shown.
+    onReadyChange?.(false);
+
     commands
       .viewOffer({ offer: params.offer ?? '' })
       .then((data) => {
         setOffer(data.offer);
         setHandleNfts(data.handle_nfts ?? []);
+
+        // Without an amount, a partial offer is taken for what's left of it.
+        // That's fixed to what's shown here, so that a fill by someone else
+        // in the meantime fails the request instead of changing the trade.
+        const remaining = data.offer.partial?.remaining_requested_amount;
+
+        if (data.offer.partial && params.amount === undefined) {
+          if (remaining === null || remaining === undefined) return;
+          onParamsChange?.({ amount: remaining });
+        }
+
+        onReadyChange?.(true);
       })
       .catch(addError);
-  }, [params, addError]);
+  }, [params, addError, onParamsChange, onReadyChange]);
 
   return (
     <div className='space-y-4'>
       <OfferHandleNftWarning handleNfts={handleNfts} className='mx-4' />
+      {offer?.partial && (
+        <PartialFillAmount offer={offer} amount={params.amount} />
+      )}
+      {offer?.partial && (
+        <PartialOfferFeeNote
+          partial={offer.partial}
+          feeMojos={fee ?? params.fee ?? 0}
+          className='mx-4'
+        />
+      )}
       {offer ? (
         <OfferCard summary={offer} />
       ) : (
@@ -884,8 +972,183 @@ function TakeOfferDialog({
         </div>
       )}
       <div className='px-4 pb-4'>
-        <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
+        <EditableFee
+          suggestedFeeMojos={params.fee}
+          onFeeChange={(feeMojos) => {
+            setFee(feeMojos);
+            onFeeChange?.(feeMojos);
+          }}
+        />
       </div>
+    </div>
+  );
+}
+
+function CreatePartialOfferDialog({
+  params,
+  onFeeChange,
+  onParamsChange,
+  onReadyChange,
+}: CommandDialogProps<'chia_createPartialOffer'>) {
+  const walletState = useWalletState();
+  const xchPrecision = walletState.sync.unit.precision;
+  const { offerAsset, requestAsset } = params;
+  const { addError } = useErrors();
+
+  // When the site doesn't say whether the requested CAT is revocable, the
+  // wallet uses what it knows about the CAT. That's looked up before the
+  // request can be approved, and then made part of the request, so that the
+  // terms which are shown are the ones that are signed.
+  const requestedAssetId = requestAsset?.assetId;
+  const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
+  const [revocationAddress, setRevocationAddress] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
+
+    onReadyChange?.(false);
+
+    commands
+      .getToken({ asset_id: requestedAssetId })
+      .then(({ token }) => {
+        const address = token?.revocation_address ?? null;
+
+        setRevocationAddress(address);
+
+        if (address) {
+          onParamsChange?.({
+            requestAsset: {
+              ...requestAsset,
+              hiddenPuzzleHash: puzzleHash(address),
+            },
+          });
+        }
+
+        onReadyChange?.(true);
+      })
+      .catch(addError);
+  }, [
+    requestAsset,
+    requestedAssetId,
+    givenHiddenPuzzleHash,
+    onParamsChange,
+    onReadyChange,
+    addError,
+  ]);
+
+  const formatAsset = (asset: { assetId: string; amount: string | number }) => {
+    const precision = asset.assetId === '' ? xchPrecision : 3;
+    const amount = formatNumber({
+      value: fromMojos(asset.amount, precision),
+      minimumFractionDigits: 0,
+      maximumFractionDigits: precision,
+    });
+
+    return `${amount} ${asset.assetId || walletState.sync.unit.ticker}`;
+  };
+
+  if (!offerAsset || !requestAsset)
+    return <DefaultCommandDialog params={params} />;
+
+  return (
+    <div className='space-y-4 p-4'>
+      <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+        <Trans>
+          The offered amount is locked on chain as soon as you approve this.
+          Anyone with the offer can then take a part of it at the same price,
+          until nothing is left or you cancel it.
+        </Trans>
+      </div>
+      {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
+        <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+          <Trans>
+            The requested asset is revocable, so its issuer can take it back at
+            any time.
+          </Trans>
+          {revocationAddress && (
+            <div className='mt-1 break-all font-mono text-xs'>
+              {revocationAddress}
+            </div>
+          )}
+        </div>
+      )}
+      <div>
+        <div className='font-medium mb-1'>
+          <Trans>Offering</Trans>
+        </div>
+        <div className='text-sm break-all'>{formatAsset(offerAsset)}</div>
+      </div>
+      <div>
+        <div className='font-medium mb-1'>
+          <Trans>Requesting</Trans>
+        </div>
+        <div className='text-sm break-all'>{formatAsset(requestAsset)}</div>
+      </div>
+      {params.minRequestAmount !== undefined && (
+        <div>
+          <div className='font-medium mb-1'>
+            <Trans>Smallest Fill</Trans>
+          </div>
+          <div className='text-sm break-all'>
+            {formatAsset({
+              assetId: requestAsset.assetId,
+              amount: params.minRequestAmount,
+            })}
+          </div>
+        </div>
+      )}
+      {params.requiredFee !== undefined && (
+        <div>
+          <div className='font-medium mb-1'>
+            <Trans>Required Fee Per Fill</Trans>
+          </div>
+          <div className='text-sm'>
+            {formatAsset({ assetId: '', amount: params.requiredFee })}
+          </div>
+        </div>
+      )}
+      {params.expiresAt !== undefined && (
+        <div>
+          <div className='font-medium mb-1'>
+            <Trans>Expires</Trans>
+          </div>
+          <div className='text-sm'>
+            {formatTimestamp(params.expiresAt, 'short', 'short')}
+          </div>
+        </div>
+      )}
+      <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
+    </div>
+  );
+}
+
+function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
+  const [offer, setOffer] = useState<OfferSummary | null>(null);
+  const { addError } = useErrors();
+
+  useEffect(() => {
+    commands
+      .viewOffer({ offer: params.offer ?? '' })
+      .then((data) => setOffer(data.offer))
+      .catch(addError);
+  }, [params, addError]);
+
+  return (
+    <div className='space-y-4'>
+      <div className='px-4 pt-4 text-sm text-muted-foreground'>
+        <Trans>
+          This saves the offer in your wallet. Nothing is signed or spent.
+        </Trans>
+      </div>
+      {offer ? (
+        <OfferCard summary={offer} />
+      ) : (
+        <div className='p-4 text-center'>
+          <Trans>Loading offer details...</Trans>
+        </div>
+      )}
     </div>
   );
 }
@@ -1206,6 +1469,8 @@ const COMMAND_COMPONENTS: {
   chip0002_signMessage: SignMessageDialog,
   chia_takeOffer: TakeOfferDialog,
   chia_createOffer: CreateOfferDialog,
+  chia_createPartialOffer: CreatePartialOfferDialog,
+  chia_importOffer: ImportOfferDialog,
   chia_cancelOffer: CancelOfferDialog,
   chia_send: SendDialog,
   chia_signMessageByAddress: SignMessageByAddressDialog,
@@ -1217,6 +1482,7 @@ const COMMAND_COMPONENTS: {
 const COMMANDS_WITH_FEE = new Set<string>([
   'chia_send',
   'chia_createOffer',
+  'chia_createPartialOffer',
   'chia_cancelOffer',
   'chia_takeOffer',
   // 'chia_bulkMintNfts',  // not implemented yet, but will require fee override support when it is
@@ -1246,6 +1512,14 @@ const COMMAND_METADATA: Partial<
   chia_createOffer: {
     title: 'Create Offer',
     description: 'Review and create the offer',
+  },
+  chia_createPartialOffer: {
+    title: 'Create Partial Offer',
+    description: 'Review the offer, which locks the offered amount on chain',
+  },
+  chia_importOffer: {
+    title: 'Import Offer',
+    description: 'A site wants to save this offer in your wallet',
   },
   chia_cancelOffer: {
     title: 'Cancel Offer',
@@ -1417,6 +1691,11 @@ function RequestDialog({
 }: RequestDialogProps) {
   const [isApproving, setIsApproving] = useState(false);
   const [feeOverride, setFeeOverride] = useState<string | null>(null);
+  const [paramOverrides, setParamOverrides] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
+  const [isReady, setIsReady] = useState(true);
   const { currentTheme } = useTheme();
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
@@ -1449,7 +1728,9 @@ function RequestDialog({
   };
 
   const approveWithFee = useCallback(async () => {
-    if (feeOverride !== null && hasFee) {
+    const hasFeeOverride = feeOverride !== null && hasFee;
+
+    if (hasFeeOverride || paramOverrides !== null) {
       const modifiedRequest = {
         ...request,
         params: {
@@ -1458,7 +1739,8 @@ function RequestDialog({
             ...request.params.request,
             params: {
               ...request.params.request.params,
-              fee: feeOverride,
+              ...paramOverrides,
+              ...(hasFeeOverride ? { fee: feeOverride } : {}),
             },
           },
         },
@@ -1467,7 +1749,7 @@ function RequestDialog({
     } else {
       await approve(request);
     }
-  }, [request, approve, feeOverride, hasFee]);
+  }, [request, approve, feeOverride, hasFee, paramOverrides]);
 
   if (!commandInfo.confirm) {
     return null;
@@ -1508,6 +1790,8 @@ function RequestDialog({
             <CommandComponent
               params={parsedParams ?? {}}
               onFeeChange={hasFee ? setFeeOverride : undefined}
+              onParamsChange={setParamOverrides}
+              onReadyChange={setIsReady}
             />
           )}
         </div>
@@ -1521,6 +1805,7 @@ function RequestDialog({
           <LoadingButton
             loading={isApproving}
             loadingText={t`Approving`}
+            disabled={!isReady}
             onClick={async () => {
               setIsApproving(true);
               try {

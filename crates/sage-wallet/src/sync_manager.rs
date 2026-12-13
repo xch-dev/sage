@@ -29,7 +29,6 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 use tracing::{debug, info, warn};
-use wallet_sync::{add_new_subscriptions, incremental_sync, sync_wallet};
 
 use crate::{
     BlockTimeQueue, CatQueue, NftUriQueue, OfferQueue, PuzzleQueue, TransactionQueue, Wallet,
@@ -51,6 +50,7 @@ pub use options::*;
 pub use peer_state::*;
 pub use sync_command::*;
 pub use sync_event::*;
+pub use wallet_sync::*;
 
 pub struct SyncManager {
     options: SyncOptions,
