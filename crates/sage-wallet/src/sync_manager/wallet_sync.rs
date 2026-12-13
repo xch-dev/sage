@@ -1,4 +1,8 @@
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use chia_wallet_sdk::{chia::protocol::CoinStateFilters, prelude::*};
 use sage_database::DatabaseTx;
@@ -16,6 +20,125 @@ use super::{PeerState, SyncEvent};
 /// reorged out. A reorg rarely goes deeper than the last peak, so this only bounds the round
 /// trips spent on peaks that aren't on the chain, such as ones a peer on a fork claimed.
 pub(super) const MAX_PEAK_FALLBACKS: usize = 3;
+
+/// Recreated coins have no maker hint, and spent IDs are unsubscribed. Check the
+/// first affected spend of each offer from genesis, since a delta can omit a coin
+/// restored to unspent. Only the live coins need to remain subscribed.
+pub(super) async fn replay_partial_offers(
+    wallet: &Wallet,
+    peer: &WalletPeer,
+    fork: Option<u32>,
+    checkpoint: Option<Bytes32>,
+    events: &mpsc::Sender<SyncEvent>,
+) -> Result<(), WalletError> {
+    let ids = wallet.db.partial_offer_replay_coins(fork).await?;
+    let Some(&first) = ids.first() else {
+        return Ok(());
+    };
+
+    // On reconnect validate the starting peak before changing anything. Do
+    // this before syncing maker puzzles, which can erase the payout history
+    // even if the sync is interrupted before the remaining pages arrive.
+    if let Some(hash) = checkpoint {
+        peer.subscribe_coins(vec![first], fork, hash).await?;
+    }
+
+    let payouts = wallet.db.partial_offer_payouts(fork).await?;
+    for batch in payouts.chunks(1000) {
+        let mut missing: HashSet<_> = batch.iter().copied().collect();
+        for state in peer
+            .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
+            .await?
+        {
+            missing.remove(&state.coin.coin_id());
+        }
+        // A truncated batch isn't evidence that the omitted coins disappeared.
+        for id in missing.clone() {
+            if peer
+                .fetch_optional_coin(id, wallet.genesis_challenge)
+                .await?
+                .is_some()
+            {
+                missing.remove(&id);
+            }
+        }
+        if !missing.is_empty() {
+            let mut tx = wallet.db.tx().await?;
+            for id in missing {
+                tx.delete_coin(id).await?;
+            }
+            tx.commit().await?;
+        }
+    }
+
+    for batch in ids.chunks(1000) {
+        let states = peer
+            .subscribe_coins(batch.to_vec(), None, wallet.genesis_challenge)
+            .await?;
+        let mut remove: HashSet<_> = batch.iter().copied().collect();
+        let mut updates = Vec::new();
+        let mut tx = wallet.db.tx().await?;
+        // The first spend above a known fork must have an input on the
+        // common chain. Don't checkpoint an incomplete reply for that input.
+        if let Some(fork) = fork {
+            let received: HashSet<_> = states.iter().map(|s| s.coin.coin_id()).collect();
+            for id in remove.difference(&received) {
+                if tx
+                    .coin_heights(*id)
+                    .await?
+                    .and_then(|h| h.created_height)
+                    .is_some_and(|height| height <= fork)
+                {
+                    return Err(WalletError::MissingCoin(*id));
+                }
+            }
+        }
+        wallet
+            .offer_replay_generation
+            .fetch_add(1, Ordering::Relaxed);
+        for state in states {
+            let id = state.coin.coin_id();
+            if !remove.contains(&id) || tx.partial_offer_for_coin(id).await?.is_none() {
+                continue;
+            }
+            if let Some(height) = state.created_height {
+                tx.insert_height(height).await?;
+            }
+            if let Some(height) = state.spent_height {
+                tx.insert_height(height).await?;
+            } else {
+                remove.remove(&id);
+            }
+            tx.insert_coin(state).await?;
+            // Forget the old branch even for identical spend heights. The puzzle queue
+            // follows the winning spend and subscribes to each recreated child.
+            if let Some(update) = rewind_partial_offer(
+                &mut tx,
+                CoinState::new(state.coin, None, state.created_height),
+            )
+            .await?
+            {
+                if state.spent_height.is_none() {
+                    updates.push(update);
+                }
+            } else {
+                tx.set_children_unsynced(id).await?;
+            }
+        }
+        tx.commit().await?;
+        if !remove.is_empty() {
+            peer.unsubscribe_coins(remove.into_iter().collect()).await?;
+        }
+        events.send(SyncEvent::CoinsUpdated).await.ok();
+        for (offer_id, status) in updates {
+            events
+                .send(SyncEvent::OfferUpdated { offer_id, status })
+                .await
+                .ok();
+        }
+    }
+    Ok(())
+}
 
 pub async fn sync_wallet(
     wallet: Arc<Wallet>,
@@ -178,6 +301,15 @@ async fn sync_from_peak(
         |(height, header_hash)| (Some(height), header_hash),
     );
 
+    replay_partial_offers(
+        wallet,
+        peer,
+        start_height,
+        start.map(|(_, hash)| hash),
+        sync_sender,
+    )
+    .await?;
+
     sync_coin_ids(
         wallet,
         peer,
@@ -319,6 +451,17 @@ pub async fn incremental_sync(
     let mut offer_updates = Vec::new();
 
     for &coin_state in &coin_states {
+        if coin_state.created_height.is_none() {
+            let id = coin_state.coin.coin_id();
+            // A late or repeated removal must never recreate an orphan as an
+            // owned output. Locally pending transactions already have a row.
+            if tx.coin_heights(id).await?.is_none() {
+                continue;
+            }
+            if tx.remove_orphaned_offer_payout(id).await? {
+                continue;
+            }
+        }
         if let Some(height) = coin_state.created_height {
             tx.insert_height(height).await?;
         }

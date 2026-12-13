@@ -39,12 +39,15 @@ impl Drop for PeerInfo {
 
 #[derive(Debug, Default)]
 pub struct PeerState {
+    /// Only this peer can supply the spends for the branch being synced.
+    pub(crate) sync_peer: Option<IpAddr>,
     peers: HashMap<IpAddr, PeerInfo>,
     banned_peers: HashMap<IpAddr, u64>,
 }
 
 impl PeerState {
     pub fn reset(&mut self) {
+        self.sync_peer = None;
         self.peers.clear();
         self.banned_peers.clear();
     }

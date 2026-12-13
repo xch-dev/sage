@@ -71,6 +71,63 @@ const PARTIAL_OFFER_COLUMNS: &str = "
 ";
 
 impl Database {
+    /// First spend per offer above the common peak. Replaying its children in order also
+    /// covers multiple fills in one block, and avoids subscribing to the entire history.
+    pub async fn partial_offer_replay_coins(&self, fork: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query(
+            "
+            SELECT COALESCE(
+                (SELECT coin_hash FROM partial_offer_fills
+                 WHERE partial_offer_id = p.id AND height > ?1 ORDER BY id LIMIT 1),
+                CASE WHEN claw_back_height > ?1 THEN claw_back_coin_hash END,
+                (SELECT hash FROM coins WHERE hash = p.coin_hash AND spent_height > ?1)
+            ) AS replay_coin
+            FROM partial_offers p WHERE replay_coin IS NOT NULL
+            ",
+        )
+        .bind(fork.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("replay_coin").convert())
+        .collect()
+    }
+
+    /// A reverted claw back can leave its change in `owned_coins`. Fill payments come
+    /// from settlement payments, so match them by maker, amount, asset and block.
+    pub async fn partial_offer_payouts(&self, fork: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query(
+            "
+            SELECT c.hash FROM coins c JOIN partial_offers p
+              ON c.parent_coin_hash = p.claw_back_coin_hash
+            WHERE p.claw_back_height > ?1
+            UNION
+            SELECT c.coin_hash FROM wallet_coins c
+            JOIN partial_offers p ON p.maker_puzzle_hash = c.p2_puzzle_hash
+              AND p.requested_asset_hash = c.asset_hash
+            JOIN partial_offer_fills f ON f.partial_offer_id = p.id
+              AND f.requested_amount = c.amount AND f.height = c.created_height
+            WHERE f.height > ?1
+            UNION
+            SELECT c.hash FROM coins c
+            JOIN coins spent ON spent.spent_height = c.created_height
+            JOIN partial_offers p ON p.coin_hash = spent.hash
+            WHERE spent.spent_height > ?1 AND (
+                c.parent_coin_hash = spent.hash OR (
+                    c.p2_puzzle_id = (SELECT id FROM p2_puzzles WHERE hash = p.maker_puzzle_hash)
+                    AND c.asset_id = (SELECT id FROM assets WHERE hash = p.requested_asset_hash)
+                )
+            )
+            ",
+        )
+        .bind(fork.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("hash").convert())
+        .collect()
+    }
+
     pub async fn partial_offer(&self, offer_id: Bytes32) -> Result<Option<PartialOfferRow>> {
         partial_offer(&self.pool, offer_id).await
     }
@@ -105,12 +162,9 @@ impl Database {
     }
 
     pub async fn delete_partial_offer(&self, offer_id: Bytes32) -> Result<()> {
-        sqlx::query("DELETE FROM partial_offers WHERE hash = ?")
-            .bind(offer_id.as_ref())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
+        let mut tx = self.tx().await?;
+        tx.delete_partial_offer(offer_id).await?;
+        tx.commit().await
     }
 
     /// A partial offer coin and its lineage proof (if it's a CAT), whether or not the coin's
@@ -124,6 +178,114 @@ impl Database {
 }
 
 impl DatabaseTx<'_> {
+    pub async fn delete_partial_offer(&mut self, offer_id: Bytes32) -> Result<()> {
+        sqlx::query("DELETE FROM partial_offers WHERE hash = ?")
+            .bind(offer_id.as_ref())
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// The node explicitly removed this output. Its fill history may already
+    /// be gone if the parent was rolled back in an earlier batch.
+    pub async fn remove_orphaned_offer_payout(&mut self, coin_id: Bytes32) -> Result<bool> {
+        let result = sqlx::query(
+            "
+            DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input)
+            AND (
+                (parent_coin_hash IN (SELECT coin_hash FROM wallet_coins WHERE p2_puzzle_kind = 5)
+                 AND p2_puzzle_id NOT IN (SELECT id FROM p2_puzzles WHERE kind = 5))
+                OR EXISTS (
+                    SELECT 1 FROM partial_offers p
+                    JOIN p2_puzzles ON p2_puzzles.hash = p.maker_puzzle_hash
+                    JOIN assets ON assets.hash = p.requested_asset_hash
+                    WHERE coins.p2_puzzle_id = p2_puzzles.id AND coins.asset_id = assets.id
+                )
+            )
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(result.rows_affected() != 0)
+    }
+
+    /// A restored ancestor invalidates every later claw back. Remove its change
+    /// while the parent ID is still known, except for locally pending outputs.
+    /// During migration only the legacy rows missing a spend height are restored.
+    async fn remove_reverted_claw_back_change(&mut self, offer: Option<i64>) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM coins WHERE parent_coin_hash IN (
+                SELECT claw_back_coin_hash FROM partial_offers
+                WHERE id = ?1 OR (?1 IS NULL AND claw_back_height IS NULL)
+            ) AND NOT EXISTS (
+                SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND NOT is_input
+            )",
+        )
+        .bind(offer)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Before migration 12 a cancellation cleared the current ID without recording
+    /// the claw back. Recover the verified coin following the last fill, or the
+    /// original coin for an offer cancelled before its first fill.
+    pub(crate) async fn backfill_partial_offer_spends(&mut self) -> Result<()> {
+        sqlx::query(
+            "
+            UPDATE partial_offers AS p
+            SET (claw_back_coin_hash, claw_back_height) = (
+                SELECT c.coin_hash, c.spent_height FROM wallet_coins c
+                WHERE c.p2_puzzle_kind = 5 AND c.created_height IS NOT NULL
+                AND c.puzzle_hash = (SELECT puzzle_hash FROM coins WHERE hash = p.hash)
+                AND CASE WHEN EXISTS (
+                    SELECT 1 FROM partial_offer_fills WHERE partial_offer_id = p.id
+                ) THEN c.parent_coin_hash = (
+                    SELECT coin_hash FROM partial_offer_fills
+                    WHERE partial_offer_id = p.id ORDER BY id DESC LIMIT 1
+                ) ELSE c.coin_hash = p.hash END
+            )
+            WHERE status = ? AND coin_hash IS NULL AND claw_back_coin_hash IS NULL
+            ",
+        )
+        .bind(OfferStatus::Cancelled as u8)
+        .execute(&mut *self.tx)
+        .await?;
+
+        self.remove_reverted_claw_back_change(None).await?;
+
+        // The legacy wallet may already have seen the coin become unspent
+        // without knowing that this should also undo its cancellation.
+        sqlx::query(
+            "UPDATE partial_offers SET coin_hash = claw_back_coin_hash,
+                claw_back_coin_hash = NULL, status = CASE
+                    WHEN expiration_timestamp <= unixepoch() THEN ? ELSE ? END
+             WHERE claw_back_coin_hash IS NOT NULL AND claw_back_height IS NULL",
+        )
+        .bind(OfferStatus::Expired as u8)
+        .bind(OfferStatus::Active as u8)
+        .execute(&mut *self.tx)
+        .await?;
+
+        // An old client could advance its checkpoint past a missed rollback. Start
+        // before its earliest offer spend once, leaving unrelated wallets alone.
+        sqlx::query(
+            "
+            UPDATE blocks SET is_peak = FALSE WHERE is_peak AND height >= (
+                SELECT MIN(height) FROM (
+                    SELECT height FROM partial_offer_fills
+                    UNION ALL SELECT claw_back_height FROM partial_offers
+                )
+            )
+            ",
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
     pub async fn partial_offer(&mut self, offer_id: Bytes32) -> Result<Option<PartialOfferRow>> {
         partial_offer(&mut *self.tx, offer_id).await
     }
@@ -262,6 +424,17 @@ impl DatabaseTx<'_> {
 
         if spent_height == Some(height) {
             return Ok(None);
+        }
+
+        // Replay also rewinds spent coins to reparse same-height replacements.
+        // Only a genuinely unspent ancestor rules out the entire old subtree.
+        if self
+            .coin_heights(coin_id)
+            .await?
+            .is_some_and(|h| h.spent_height.is_none())
+        {
+            self.remove_reverted_claw_back_change(Some(partial_offer_id))
+                .await?;
         }
 
         self.rewind_partial_offer_to(partial_offer_id, fill_id, coin_id)

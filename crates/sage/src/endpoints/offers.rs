@@ -938,7 +938,9 @@ impl Sage {
         let wallet = self.wallet()?;
         let offer_id: Bytes32 = hex::decode(&req.offer_id)?.try_into()?;
 
-        if let Some(row) = wallet.db.partial_offer(offer_id).await? {
+        // A fork can restore funds between checking the status and deleting the terms.
+        let mut tx = wallet.db.tx().await?;
+        if let Some(row) = tx.partial_offer(offer_id).await? {
             // The funds of a partial offer are locked in its coin, and the offer is how the
             // wallet knows to claw them back, so it's kept for as long as it holds any. One
             // whose terms aren't known can't be clawed back anyway, and anyone can make the
@@ -951,11 +953,13 @@ impl Sage {
                 )));
             }
 
-            wallet.db.delete_partial_offer(offer_id).await?;
+            tx.delete_partial_offer(offer_id).await?;
+            tx.commit().await?;
 
             return Ok(DeleteOfferResponse {});
         }
 
+        tx.rollback().await?;
         wallet.db.delete_offer(offer_id).await?;
 
         Ok(DeleteOfferResponse {})

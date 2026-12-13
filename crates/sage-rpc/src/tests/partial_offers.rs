@@ -309,7 +309,13 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
 
     assert_eq!(balance?, Amount::u64(100));
 
-    // Cancelling claws back what's left.
+    // Keep the first fill on both branches, with the cancellation above the
+    // maker's last sync checkpoint.
+    let fork = {
+        let mut sim = app.sim.lock().await;
+        sim.create_block();
+        sim.clone()
+    };
     app.cancel_offer(CancelOffer {
         offer_id: offer_id.clone(),
         fee: Amount::u64(0),
@@ -319,6 +325,45 @@ async fn test_partial_offer_lifecycle() -> Result<()> {
     })
     .await?;
 
+    wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Cancelled)
+    })
+    .await?;
+
+    // Restore the fork while the maker is offline. A normal login must recover
+    // the recreated XCH coin even without a notification for its ID.
+    app.login(Login { fingerprint: bob }).await?;
+    *app.sim.lock().await = fork;
+    app.login(Login { fingerprint: alice }).await?;
+    let restored = wait_for_offer(&app, &offer_id, is_active).await?;
+    assert_eq!(restored.offer, record.offer);
+    assert!(
+        app.delete_offer(DeleteOffer {
+            offer_id: offer_id.clone()
+        })
+        .await
+        .is_err()
+    );
+    let network = app.sage.read().await.network_id();
+    let err = app
+        .delete_database(DeleteDatabase {
+            fingerprint: alice,
+            network,
+            shared: false,
+        })
+        .await
+        .expect_err("restored funds must block deletion");
+    assert!(err.to_string().contains("still hold funds"), "{err}");
+
+    // The restored coin is reclaimable and the offer can be deleted afterwards.
+    app.cancel_offer(CancelOffer {
+        offer_id: offer_id.clone(),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+        coin_ids: None,
+    })
+    .await?;
     wait_for_offer(&app, &offer_id, |record| {
         matches!(record.status, OfferRecordStatus::Cancelled)
     })

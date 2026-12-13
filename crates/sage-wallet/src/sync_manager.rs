@@ -629,15 +629,33 @@ impl SyncManager {
                 if let Some(wallet) = self.wallet.as_ref()
                     && let Some(previous_peak) = previous_peak
                     && message.fork_point_with_previous_peak < previous_peak
-                    && let Err(error) = wallet
-                        .shared_db
-                        .invalidate_xchandles_between(
-                            message.fork_point_with_previous_peak,
-                            previous_peak,
-                        )
-                        .await
                 {
-                    warn!("Failed to invalidate handle mappings after a reorg: {error}");
+                    let fork = message.fork_point_with_previous_peak;
+                    if let Err(error) = wallet
+                        .shared_db
+                        .invalidate_xchandles_between(fork, previous_peak)
+                        .await
+                    {
+                        warn!("Failed to invalidate handle mappings after a reorg: {error}");
+                    }
+                    if self.sync_peer_ip() == Some(ip) {
+                        let peer = self
+                            .state
+                            .lock()
+                            .await
+                            .peer(ip)
+                            .map(|info| info.peer.clone());
+                        if let Some(peer) = peer {
+                            replay_partial_offers(
+                                wallet,
+                                &peer,
+                                Some(fork),
+                                None,
+                                &self.event_sender,
+                            )
+                            .await?;
+                        }
+                    }
                 }
             }
             ProtocolMessageTypes::CoinStateUpdate => {
@@ -778,7 +796,7 @@ impl SyncManager {
     }
 
     async fn update_tasks(&mut self) {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
 
         match &mut self.initial_wallet_sync {
             sync @ InitialWalletSync::Idle => {
@@ -830,12 +848,13 @@ impl SyncManager {
             _ => {}
         }
 
+        state.sync_peer = self.sync_peer_ip();
+
         if let Some(wallet) = self.wallet.clone() {
             if self.puzzle_lookup_task.is_none() {
                 let task = tokio::spawn(
                     PuzzleQueue::new(
-                        wallet.db.clone(),
-                        wallet.genesis_challenge,
+                        wallet.clone(),
                         self.options.puzzle_batch_size_per_peer,
                         self.state.clone(),
                         self.event_sender.clone(),
