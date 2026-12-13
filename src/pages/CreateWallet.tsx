@@ -33,6 +33,7 @@ import { Switch } from '@/components/ui/switch';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { copySensitiveText } from '@/lib/clipboard';
+import { toCustomError } from '@/lib/errors';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -55,16 +56,18 @@ export default function CreateWallet() {
       .importWallet({
         name: values.walletName,
         key: values.mnemonic,
+        // The initial sync status needs a receive address before background sync starts.
+        derivation_index: 1,
         save_secrets: values.saveMnemonic,
         emoji: values.emoji || null,
       })
-      .catch(addError)
       .then(async () => {
         await fetchState();
         const data = await commands.getWallet({});
         setWallet(data.wallet);
         navigate('/wallet');
-      });
+      })
+      .catch((error) => addError(toCustomError(error)));
   };
 
   return (

@@ -378,6 +378,26 @@ pub async fn unresponsive_peer() -> anyhow::Result<WalletPeer> {
     Ok(WalletPeer::new(peer))
 }
 
+/// Connects to a local websocket server that closes each connection as soon as it's accepted,
+/// so every request to the peer fails.
+pub async fn closed_peer() -> anyhow::Result<WalletPeer> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            if let Ok(mut ws) = accept_async(stream).await {
+                ws.close(None).await.ok();
+            }
+        }
+    });
+
+    let (ws, _) = connect_async(format!("ws://{addr}")).await?;
+    let (peer, _receiver) = Peer::from_websocket(ws, PeerOptions::default())?;
+
+    Ok(WalletPeer::new(peer))
+}
+
 /// A [`MempoolSource`] that serves the spend bundles added to it, like Coinset's mempool.
 #[derive(Debug, Default)]
 pub struct FakeMempool {

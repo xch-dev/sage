@@ -10,6 +10,7 @@ import { cn, formatTimestamp, fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
+import { hasUnknownTerms } from '@/lib/partialOffers';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
@@ -26,6 +27,8 @@ import {
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 import { LabeledItem } from './LabeledItem';
+import { PartialOfferDetails } from './PartialOfferDetails';
+import { PartialOfferBadge } from './PartialOfferProgress';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 
 // Interface to track CAT presence in wallet
@@ -146,21 +149,26 @@ export function OfferCard({
           </CardTitle>
         </CardHeader>
         <CardContent className={contentClass}>
-          {status && (
+          {(status || offerSummary.partial) && (
             <div className='flex items-center gap-4 mb-4'>
-              <div
-                className={`px-3 py-1 rounded-full text-sm font-medium ${
-                  status === 'active' || status === 'pending'
-                    ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300'
-                    : status === 'completed'
-                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300'
-                      : status === 'cancelled'
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300'
-                        : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300'
-                }`}
-              >
-                {offerStatusLabel(status)}
-              </div>
+              {status && (
+                <div
+                  className={`px-3 py-1 rounded-full text-sm font-medium ${
+                    status === 'active' || status === 'pending'
+                      ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300'
+                      : status === 'completed'
+                        ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300'
+                        : status === 'cancelled'
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300'
+                          : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300'
+                  }`}
+                >
+                  {offerStatusLabel(status)}
+                </div>
+              )}
+              {offerSummary.partial && (
+                <PartialOfferBadge partial={offerSummary.partial} />
+              )}
             </div>
           )}
 
@@ -202,22 +210,32 @@ export function OfferCard({
               </div>
             )}
 
-            <LabeledItem label={t`Maker Fee`} content={null}>
-              <div className='text-sm'>
-                <NumberFormat
-                  value={fromMojos(
-                    offerSummary.fee,
-                    walletState.sync.unit.precision,
-                  )}
-                  minimumFractionDigits={0}
-                  maximumFractionDigits={walletState.sync.unit.precision}
-                />{' '}
-                {walletState.sync.unit.ticker}
-              </div>
-            </LabeledItem>
+            {/* A partial offer's fees are paid by whoever fills it. */}
+            {!offerSummary.partial && (
+              <LabeledItem label={t`Maker Fee`} content={null}>
+                <div className='text-sm'>
+                  <NumberFormat
+                    value={fromMojos(
+                      offerSummary.fee,
+                      walletState.sync.unit.precision,
+                    )}
+                    minimumFractionDigits={0}
+                    maximumFractionDigits={walletState.sync.unit.precision}
+                  />{' '}
+                  {walletState.sync.unit.ticker}
+                </div>
+              </LabeledItem>
+            )}
           </div>
         </CardContent>
       </Card>
+
+      {offerSummary.partial && (
+        <PartialOfferDetails
+          summary={offerSummary}
+          partial={offerSummary.partial}
+        />
+      )}
 
       <MutableNftWarning
         labels={[
@@ -247,7 +265,11 @@ export function OfferCard({
             )}
           </CardHeader>
           <CardContent className={cn('flex flex-col gap-3', contentClass)}>
-            <Assets assets={offerSummary.taker} catPresence={catPresence} />
+            <Assets
+              assets={offerSummary.taker}
+              catPresence={catPresence}
+              unknownAmounts={hasUnknownTerms(offerSummary)}
+            />
             {content}
           </CardContent>
         </Card>
@@ -270,7 +292,7 @@ export function OfferCard({
         </Card>
       </div>
 
-      {offerId && (
+      {offerId && !offerSummary.partial && (
         <Card>
           <CardHeader className={headerClass}>
             <CardTitle className={titleClass}>

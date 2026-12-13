@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        SELECT height, header_hash\n        FROM blocks\n        WHERE header_hash IS NOT NULL AND is_peak = TRUE\n        ORDER BY height DESC\n        LIMIT 1\n        ",
+  "query": "\n        SELECT height, header_hash\n        FROM blocks\n        WHERE header_hash IS NOT NULL AND is_peak = TRUE AND height < ?\n        ORDER BY height DESC\n        LIMIT 1\n        ",
   "describe": {
     "columns": [
       {
@@ -15,12 +15,12 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
       true
     ]
   },
-  "hash": "d95629546bac213f319bd7e980e5a56a48319b94d7a9e42ede505d43131254cc"
+  "hash": "fe9f24c803a6664547fd69e9f27264c95614b8402aa179247ca33253ed78b5f6"
 }

@@ -8,7 +8,7 @@ impl Wallet {
         spend_bundle: SpendBundle,
         fee: u64,
     ) -> Result<Vec<CoinSpend>, WalletError> {
-        self.cancel_offers(vec![spend_bundle], fee, Vec::new())
+        self.cancel_offers(vec![spend_bundle], Vec::new(), fee, Vec::new())
             .await
     }
 
@@ -19,9 +19,13 @@ impl Wallet {
     /// its own, such as a CAT or NFT offer) is selected once, so two offers can never pick the
     /// same fee coin and produce a bundle that spends it twice. `fee_coin_ids` are spent first
     /// for the fee; coin selection only adds what they do not cover.
+    ///
+    /// A partial offer is cancelled by clawing back the coin that holds what's left of it,
+    /// which is passed in `partial_offer_coin_ids`.
     pub async fn cancel_offers(
         &self,
         spend_bundles: Vec<SpendBundle>,
+        partial_offer_coin_ids: Vec<Bytes32>,
         fee: u64,
         fee_coin_ids: Vec<Bytes32>,
     ) -> Result<Vec<CoinSpend>, WalletError> {
@@ -55,7 +59,7 @@ impl Wallet {
             }
         }
 
-        for coin_id in fee_coin_ids {
+        for coin_id in partial_offer_coin_ids.into_iter().chain(fee_coin_ids) {
             if !selected_coin_ids.contains(&coin_id) {
                 selected_coin_ids.push(coin_id);
             }

@@ -1,10 +1,16 @@
-import { OfferFindSide, OfferRecordStatus, OfferSortMode } from '@/bindings';
+import {
+  OfferFindSide,
+  OfferKind,
+  OfferRecordStatus,
+  OfferSortMode,
+} from '@/bindings';
 import { CardSize } from '@/hooks/useNftParams';
 import { useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLocalStorage } from 'usehooks-ts';
 
 export const OFFER_STATUS_STORAGE_KEY = 'sage-offer-filter';
+export const OFFER_KIND_STORAGE_KEY = 'sage-offer-kind';
 export const OFFER_SIDE_STORAGE_KEY = 'sage-offer-find-side';
 export const OFFER_SORT_STORAGE_KEY = 'sage-offer-sort';
 export const OFFER_ASCENDING_STORAGE_KEY = 'sage-offer-ascending';
@@ -12,12 +18,14 @@ export const OFFER_PAGE_SIZE_STORAGE_KEY = 'sage-offer-page-size';
 export const OFFER_CARD_SIZE_STORAGE_KEY = 'sage-offer-card-size';
 
 export type OfferStatusFilter = OfferRecordStatus | 'all';
+export type OfferKindFilter = OfferKind | 'all';
 
 export interface OfferParams {
   page: number;
   pageSize: number;
   query: string | null;
   status: OfferStatusFilter;
+  kind: OfferKindFilter;
   findSide: OfferFindSide;
   sort: OfferSortMode;
   ascending: boolean;
@@ -33,6 +41,10 @@ export function useOfferParams(): [OfferParams, SetOfferParams] {
   const [searchParams, setSearchParams] = useSearchParams();
   const [status, setStatus] = useLocalStorage<OfferStatusFilter>(
     OFFER_STATUS_STORAGE_KEY,
+    'all',
+  );
+  const [kind, setKind] = useLocalStorage<OfferKindFilter>(
+    OFFER_KIND_STORAGE_KEY,
     'all',
   );
   const [findSide, setFindSide] = useLocalStorage<OfferFindSide>(
@@ -70,16 +82,27 @@ export function useOfferParams(): [OfferParams, SetOfferParams] {
       pageSize,
       query,
       status,
+      kind,
       findSide,
       sort,
       ascending,
       cardSize,
     };
-  }, [searchParams, pageSize, status, findSide, sort, ascending, cardSize]);
+  }, [
+    searchParams,
+    pageSize,
+    status,
+    kind,
+    findSide,
+    sort,
+    ascending,
+    cardSize,
+  ]);
 
   const setParams = useCallback(
     (newParams: Partial<OfferParams>) => {
       if (newParams.status !== undefined) setStatus(newParams.status);
+      if (newParams.kind !== undefined) setKind(newParams.kind);
       if (newParams.findSide !== undefined) setFindSide(newParams.findSide);
       if (newParams.sort !== undefined) setSort(newParams.sort);
       if (newParams.ascending !== undefined) setAscending(newParams.ascending);
@@ -114,6 +137,7 @@ export function useOfferParams(): [OfferParams, SetOfferParams] {
     [
       setSearchParams,
       setStatus,
+      setKind,
       setFindSide,
       setSort,
       setAscending,
