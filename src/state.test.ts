@@ -45,9 +45,12 @@ describe('splitOfferNfts', () => {
 it('keeps the current wallet available for retry on logout failure', async () => {
   const setWallet = vi.fn();
   initializeWalletState(setWallet);
+  useOfferState.setState(offer);
   vi.mocked(commands.logout).mockRejectedValueOnce(new Error('failed'));
   await expect(logoutAndUpdateState()).rejects.toThrow('failed');
   expect(setWallet).not.toHaveBeenCalled();
+  expect(useOfferState.getState()).toEqual(offer);
   await logoutAndUpdateState();
   expect(setWallet).toHaveBeenCalledWith(null);
+  expect(useOfferState.getState()).toBeNull();
 });

@@ -52,7 +52,7 @@ impl Sage {
 
     pub async fn logout(&mut self, _req: Logout) -> Result<LogoutResponse> {
         let previous = self.config.global.fingerprint.take();
-        if let Err(error) = self.save_config() {
+        if let Err(error) = self.save_app_config() {
             self.config.global.fingerprint = previous;
             return Err(error);
         }
@@ -447,7 +447,12 @@ impl Sage {
                 ApiWalletKind::Bls
             }
             ConfigWalletKind::Watch { p2_puzzle_hashes } => {
-                let prefix = self.network_prefix(&network_id);
+                let prefix = wallet
+                    .network
+                    .as_deref()
+                    .and_then(|name| self.network_list.by_name(name))
+                    .unwrap_or_else(|| self.default_network())
+                    .prefix();
 
                 ApiWalletKind::Watch {
                     addresses: p2_puzzle_hashes
@@ -467,14 +472,6 @@ impl Sage {
             network_id,
             emoji: wallet.emoji.clone(),
         }))
-    }
-
-    /// The address prefix of a network, falling back to the active network's.
-    fn network_prefix(&self, network_id: &str) -> String {
-        self.network_list
-            .by_name(network_id)
-            .unwrap_or_else(|| self.network())
-            .prefix()
     }
 
     pub async fn import_watch_wallet(

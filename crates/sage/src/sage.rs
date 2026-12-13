@@ -764,11 +764,16 @@ impl Sage {
         }
     }
 
-    pub fn save_config(&self) -> Result<()> {
+    pub(crate) fn save_app_config(&self) -> Result<()> {
         self.ensure_writable()?;
+        write_atomic(
+            &self.path.join("config.toml"),
+            toml::to_string_pretty(&self.config)?,
+        )
+    }
 
-        let config = toml::to_string_pretty(&self.config)?;
-        write_atomic(&self.path.join("config.toml"), config)?;
+    pub fn save_config(&self) -> Result<()> {
+        self.save_app_config()?;
         let wallet_config = toml::to_string_pretty(&self.wallet_config)?;
         write_atomic(&self.path.join("wallets.toml"), wallet_config)?;
         let network_list = toml::to_string_pretty(&self.network_list)?;
@@ -999,8 +1004,20 @@ mod tests {
             });
         }
 
-        let default_id = sage.network_id();
-        sage.config.global.fingerprint = Some(2);
+        // A closed watch wallet should use the custom default even when the
+        // selected wallet overrides it with a different address prefix.
+        sage.wallet_config.wallets[0].kind = ConfigWalletKind::Watch {
+            p2_puzzle_hashes: vec![Bytes32::default()],
+        };
+        sage.config.network.default_network = "custom".to_string();
+        sage.config.global.fingerprint = Some(3);
+        let wallets = sage.get_wallets(sage_api::GetWallets {})?.wallets;
+        assert_eq!(wallets[0].network_id, "custom-id");
+        let sage_api::WalletKind::Watch { addresses } = &wallets[0].kind else {
+            panic!("expected a watch wallet");
+        };
+        assert!(addresses[0].starts_with("txch1"));
+        let default_id = "custom-id";
         assert!(
             sage.wallet_db_path(1)?
                 .ends_with(format!("{default_id}.sqlite"))
@@ -1128,9 +1145,19 @@ mod tests {
         sage.config.global.fingerprint = Some(1);
         let config = dir.path().join("config.toml");
         fs::remove_file(&config)?;
-        fs::create_dir(config)?;
+        fs::create_dir(&config)?;
         assert!(sage.logout(sage_api::Logout {}).await.is_err());
         assert_eq!(sage.config.global.fingerprint, Some(1));
+
+        fs::remove_dir(config)?;
+        // A failure writing unrelated network settings shouldn't block logout.
+        let networks = dir.path().join("networks.toml");
+        fs::remove_file(&networks)?;
+        fs::create_dir(networks)?;
+        let (sender, _receiver) = mpsc::channel(2);
+        sage.command_sender = sender;
+        sage.logout(sage_api::Logout {}).await?;
+        assert!(sage.config.global.fingerprint.is_none());
         Ok(())
     }
 
