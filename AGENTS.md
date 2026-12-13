@@ -25,7 +25,7 @@ Cargo build takes a slot. All required checks still apply.
 With `CODEX_THREAD_ID`, `CLAUDECODE` or `NIMIS_THREAD_ID` set, the sandbox build,
 `pnpm test:unit`, `pnpm generate:bindings` and `pnpm generate:app-docs` enter the
 queue automatically. Each command defaults to two Cargo jobs, Rust test threads,
-Rayon threads and Vitest workers. Explicit worker flags and environment variables
+Rayon threads, system app builds and Vitest workers. Explicit worker flags and environment variables
 take precedence. For other agents set `SAGE_AGENT_BUILD=1`. Set `SAGE_AGENT_BUILD=0`
 to opt out. CI and Windows skip automatic limits. Separate clones have separate
 queues. The OS releases slots on exit. Never remove the coordination file.

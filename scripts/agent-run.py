@@ -31,7 +31,12 @@ command = sys.argv[1:]
 if os.name != "posix" or os.getenv("CI") or os.getenv("SAGE_AGENT_BUILD") == "0":
     os.execvp(command[0], command)
 
-for name in ("CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "RAYON_NUM_THREADS"):
+for name in (
+    "CARGO_BUILD_JOBS",
+    "RUST_TEST_THREADS",
+    "RAYON_NUM_THREADS",
+    "SYSTEM_APPS_CONCURRENCY",
+):
     os.environ.setdefault(name, "2")
 
 if command[0] == "vitest" and not os.getenv("VITEST_MAX_WORKERS"):

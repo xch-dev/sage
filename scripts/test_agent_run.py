@@ -87,7 +87,8 @@ os._exit(17)
         self.assertEqual(run(), "run src")
         self.assertEqual(run(CLAUDECODE="1", CI="1"), "run src")
         self.assertEqual(run(CLAUDECODE="1", SAGE_AGENT_BUILD="0"), "run src")
-        self.assertEqual(run(CODEX_THREAD_ID="id"), "run src --maxWorkers=2")
+        for key in ("CODEX_THREAD_ID", "CLAUDECODE", "SAGE_AGENT_BUILD"):
+            self.assertEqual(run(**{key: "1"}), "run src --maxWorkers=2")
         self.assertEqual(run(CLAUDECODE="1", VITEST_MAX_WORKERS="1"), "run src")
         for flags in (["--maxWorkers", "1"], ["--max-workers=1"]):
             self.assertEqual(run(*flags, CLAUDECODE="1"), "run src " + " ".join(flags))
