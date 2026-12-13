@@ -1251,12 +1251,16 @@ mod tests {
             let path = dir.path().join("wallets").join(fingerprint.to_string());
             fs::create_dir_all(&path)?;
             let database = path.join("testnet11.sqlite");
-            let pool = sage.connect_to_pool(database.clone()).await?;
-            sqlx::query("CREATE TABLE marker (id INTEGER)")
+            let pool = SqlitePool::connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .create_if_missing(true),
+            )
+            .await?;
+            sqlx::query("CREATE TABLE marker AS SELECT 42 AS id")
                 .execute(&pool)
                 .await?;
             pool.close().await;
-            let contents = fs::read(&database)?;
             let target = match blocked {
                 "database" => path,
                 file => dir.path().join(file),
@@ -1279,7 +1283,18 @@ mod tests {
                 fs::remove_dir(&target)?;
             }
             fs::rename(original, target)?;
-            assert_eq!(fs::read(database)?, contents);
+            // Opening SQLite can checkpoint its WAL without losing any records.
+            let pool = SqlitePool::connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .read_only(true),
+            )
+            .await?;
+            let marker: i64 = sqlx::query_scalar("SELECT id FROM marker")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(marker, 42);
+            pool.close().await;
 
             assert!(sage.keychain.contains(fingerprint));
             assert!(sage.wallet_entry(fingerprint).is_some());
