@@ -183,9 +183,7 @@ export default function IssueToken() {
                         <Trans>Network Fee</Trans>
                       </FormLabel>
                       <FormControl>
-                        <div className='relative'>
-                          <FeeAmountInput {...field} className='pr-12' />
-                        </div>
+                        <FeeAmountInput {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -272,28 +270,26 @@ export default function IssueToken() {
         </Form>
       </Container>
 
-      <ConfirmationDialog
-        response={prepared?.response ?? null}
-        close={() => setPrepared(null)}
-        onConfirm={() => navigate('/wallet')}
-        showRecipientDetails={false}
-        additionalData={
-          prepared
-            ? {
-                title: t`Token Details`,
-                content: (
-                  <TokenConfirmation
-                    type='issue'
-                    name={prepared.values.name}
-                    ticker={prepared.values.ticker}
-                    amount={prepared.values.amount}
-                    revocable={prepared.values.revocable}
-                  />
-                ),
-              }
-            : undefined
-        }
-      />
+      {prepared && (
+        <ConfirmationDialog
+          response={prepared.response}
+          close={() => setPrepared(null)}
+          onConfirm={() => navigate('/wallet')}
+          showRecipientDetails={false}
+          additionalData={{
+            title: t`Token Details`,
+            content: (
+              <TokenConfirmation
+                type='issue'
+                name={prepared.values.name}
+                ticker={prepared.values.ticker}
+                amount={prepared.values.amount}
+                revocable={prepared.values.revocable}
+              />
+            ),
+          }}
+        />
+      )}
     </>
   );
 }

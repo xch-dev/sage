@@ -10,7 +10,6 @@ import {
   fireEvent,
   waitFor,
 } from '@testing-library/react';
-import { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearFeeRates } from '@/lib/fees';
@@ -20,6 +19,9 @@ import IssueToken from './IssueToken';
 
 const mocks = vi.hoisted(() => ({
   issueCat: vi.fn(),
+  signCoinSpends: vi.fn(),
+  submitTransaction: vi.fn(),
+  promptIfEnabled: vi.fn(),
   getFeeRate: vi.fn(),
   isTransactionDisabled: false,
   selectable_balance: '1000000000000' as string | number,
@@ -50,24 +52,9 @@ vi.mock('@/state', () => ({
 }));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => mocks }));
 vi.mock('@/components/Header', () => ({ default: () => null }));
-vi.mock('@/components/ConfirmationDialog', () => ({
-  default: ({
-    response,
-    additionalData,
-    close,
-  }: {
-    response: unknown;
-    additionalData?: { title: string; content: ReactNode };
-    close: () => void;
-  }) =>
-    response ? (
-      <div role='dialog'>
-        {additionalData?.title}
-        {additionalData?.content}
-        <button onClick={close}>Cancel</button>
-      </div>
-    ) : null,
-}));
+vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
+vi.mock('@/hooks/useBiometric', () => ({ useBiometric: () => mocks }));
+const transaction = { summary: { fee: 0, inputs: [] }, coin_spends: [] };
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -82,7 +69,8 @@ beforeEach(() => {
   mocks.isTransactionDisabled = false;
   mocks.selectable_balance = '1000000000000';
   mocks.getFeeRate.mockResolvedValue({ tiers: [], fee_per_cost: 5 });
-  mocks.issueCat.mockResolvedValue({});
+  mocks.issueCat.mockResolvedValue(transaction);
+  mocks.promptIfEnabled.mockResolvedValue(true);
 });
 afterEach(() => {
   cleanup();
@@ -103,9 +91,11 @@ function deferred() {
 function mount() {
   render(
     <I18nProvider i18n={i18n}>
-      <MemoryRouter>
-        <IssueToken />
-      </MemoryRouter>
+      <TooltipProvider>
+        <MemoryRouter>
+          <IssueToken />
+        </MemoryRouter>
+      </TooltipProvider>
     </I18nProvider>,
   );
   return screen.getByRole('button', { name: 'Issue Token' });
@@ -162,7 +152,7 @@ it('keeps the form busy through fee lookup and preparation, then opens confirmat
     target: { value: 'Changed' },
   });
   expect(mocks.issueCat).toHaveBeenCalledTimes(1);
-  tx.resolve({});
+  tx.resolve(transaction);
   await screen.findByText('Token Details');
   screen.getByText('Test');
   screen.getByText('1.234 TST');
@@ -281,7 +271,84 @@ it('shows the exact submitted details and refreshes them after cancellation', as
   fireEvent.click(screen.getByRole('switch'));
   fireEvent.click(button);
   await screen.findByText('9007199254740991.123 TST');
+  expect(mocks.issueCat).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({
+      name: 'Next',
+      amount: '9007199254740991123',
+      revocable: true,
+    }),
+  );
   screen.getByText('Next');
   screen.getByText('Yes');
   expect(screen.queryByText('Test')).toBeNull();
+});
+
+it('associates the custom fee input with its label', () => {
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Enter a custom fee' }));
+  expect(screen.getByLabelText('Network Fee')).toBe(
+    screen.getByLabelText('Network fee amount'),
+  );
+});
+
+it('does not reuse a late signature after cancelling and preparing a new token', async () => {
+  const signature = deferred();
+  mocks.signCoinSpends.mockReturnValueOnce(signature.promise);
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  await screen.findByText('Token Details');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'JSON' }), { button: 0 });
+  fireEvent.click(await screen.findByText('Sign Transaction'));
+  await waitFor(() => expect(mocks.signCoinSpends).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText('Cancel'));
+  fill('2');
+  fireEvent.click(button);
+  await screen.findByRole('dialog');
+  await act(async () =>
+    signature.resolve({ spend_bundle: { aggregated_signature: 'old' } }),
+  );
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'JSON' }), { button: 0 });
+  expect(screen.queryByText('Signed')).toBeNull();
+  screen.getByText('Sign Transaction');
+  expect(mocks.submitTransaction).not.toHaveBeenCalled();
+});
+
+it('does not submit after cancellation during signing', async () => {
+  const signature = deferred();
+  mocks.signCoinSpends.mockReturnValueOnce(signature.promise);
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByText('Submit'));
+  await waitFor(() => expect(mocks.signCoinSpends).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText('Cancel'));
+  await act(async () =>
+    signature.resolve({ spend_bundle: { aggregated_signature: 'old' } }),
+  );
+  expect(mocks.submitTransaction).not.toHaveBeenCalled();
+});
+
+it('requires approval and submits once on a successful retry', async () => {
+  mocks.promptIfEnabled.mockResolvedValueOnce(false);
+  mocks.signCoinSpends.mockResolvedValue({
+    spend_bundle: { aggregated_signature: 'approved' },
+  });
+  mocks.submitTransaction.mockResolvedValue({});
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  const submit = await screen.findByText('Submit');
+  await act(async () => {
+    fireEvent.click(submit);
+  });
+  expect(mocks.signCoinSpends).not.toHaveBeenCalled();
+  expect(mocks.submitTransaction).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  await waitFor(() => expect(mocks.submitTransaction).toHaveBeenCalledTimes(1));
+  expect(mocks.promptIfEnabled).toHaveBeenCalledTimes(2);
+  expect(mocks.submitTransaction).toHaveBeenCalledWith({
+    spend_bundle: { coin_spends: [], aggregated_signature: 'approved' },
+  });
 });

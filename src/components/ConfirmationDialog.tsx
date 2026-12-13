@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
+import { useIsMounted } from 'usehooks-ts';
 import { commands, TakeOfferResponse, TransactionResponse } from '../bindings';
 import { formatNumber } from '../i18n';
 import { AddressLabels } from './AddressLabels';
@@ -71,6 +72,7 @@ export default function ConfirmationDialog({
   additionalData,
   showRecipientDetails = true,
 }: ConfirmationDialogProps) {
+  const isMounted = useIsMounted();
   const walletState = useWalletState();
   const ticker = walletState.sync.unit.ticker;
 
@@ -554,7 +556,7 @@ export default function ConfirmationDialog({
                   <ReadOnlyButton
                     size='sm'
                     onClick={async () => {
-                      if (await promptIfEnabled()) {
+                      if ((await promptIfEnabled()) && isMounted()) {
                         commands
                           .signCoinSpends({
                             coin_spends:
@@ -565,6 +567,7 @@ export default function ConfirmationDialog({
                                   : response.spend_bundle.coin_spends,
                           })
                           .then((data) => {
+                            if (!isMounted()) return;
                             setSignature(
                               data.spend_bundle.aggregated_signature,
                             );
@@ -686,7 +689,7 @@ export default function ConfirmationDialog({
                     response !== null &&
                     'coin_spends' in response
                   ) {
-                    if (!(await promptIfEnabled())) return;
+                    if (!(await promptIfEnabled()) || !isMounted()) return;
 
                     const data = await commands
                       .signCoinSpends({
@@ -694,6 +697,7 @@ export default function ConfirmationDialog({
                       })
                       .catch(addError);
 
+                    if (!isMounted()) return;
                     if (!data) return reset();
 
                     finalSignature = data.spend_bundle.aggregated_signature;
@@ -713,9 +717,12 @@ export default function ConfirmationDialog({
                     })
                     .catch(addError);
 
+                  // Once sent, report success even if the user left the dialog.
+                  if (data)
+                    toast.success(t`Transaction submitted successfully`);
+                  if (!isMounted()) return;
                   if (!data) return reset();
 
-                  toast.success(t`Transaction submitted successfully`);
                   onConfirm?.();
                   reset();
                 })().finally(() => setPending(false));
