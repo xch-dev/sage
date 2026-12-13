@@ -15,7 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import crossSpawn from 'cross-spawn';
-import { runCommand, signalProcessTree } from './run-command.mjs';
+import { agentCommand, runCommand, signalProcessTree } from './run-command.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sandboxDir = join(repoRoot, '.sandbox');
@@ -256,7 +256,7 @@ async function main() {
   if (process.argv.slice(2).includes('--test-features')) {
     buildArgs.push('--features', 'tokio/test-util');
   }
-  await runCommand('cargo', buildArgs, {
+  await runCommand(...agentCommand('cargo', buildArgs), {
     cwd: repoRoot,
     stdio: 'inherit',
   });
