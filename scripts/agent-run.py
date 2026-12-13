@@ -35,8 +35,10 @@ for name in ("CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "RAYON_NUM_THREADS"):
     os.environ.setdefault(name, "2")
 
 if command[0] == "vitest" and not os.getenv("VITEST_MAX_WORKERS"):
-    if not any(arg.split("=")[0] == "--maxWorkers" for arg in command):
-        command.append("--maxWorkers=2")
+    end = command.index("--") if "--" in command else len(command)
+    flags = {arg.partition("=")[0] for arg in command[:end]}
+    if not flags.intersection({"--maxWorkers", "--max-workers"}):
+        command.insert(end, "--maxWorkers=2")
 
 # Nested scripts share their caller's slot. Otherwise two simultaneous
 # builds could both block waiting for a second slot.
