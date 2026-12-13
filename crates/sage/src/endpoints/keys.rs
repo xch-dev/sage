@@ -51,10 +51,17 @@ impl Sage {
     }
 
     pub async fn logout(&mut self, _req: Logout) -> Result<LogoutResponse> {
-        self.config.global.fingerprint = None;
-        self.save_config()?;
-        self.switch_wallet().await?;
-        Ok(LogoutResponse {})
+        let previous = self.config.global.fingerprint.take();
+        if let Err(error) = self.save_app_config() {
+            self.config.global.fingerprint = previous;
+            return Err(error);
+        }
+        // Logout is already persisted and the local wallet is closed before
+        // we notify sync. A stopped receiver cannot keep the wallet open.
+        match self.switch_wallet().await {
+            Ok(()) | Err(Error::Send(_)) => Ok(LogoutResponse {}),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn resync(&mut self, req: Resync) -> Result<ResyncResponse> {
@@ -187,7 +194,9 @@ impl Sage {
             });
         }
 
-        self.config.global.fingerprint = Some(fingerprint);
+        if req.login {
+            self.config.global.fingerprint = Some(fingerprint);
+        }
 
         self.save_keychain()?;
         self.save_config()?;
@@ -276,43 +285,46 @@ impl Sage {
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
-            let databases = fs::read_dir(&path)?
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| {
-                    path.extension()
-                        .is_some_and(|extension| extension == "sqlite")
-                })
-                .collect::<Vec<_>>();
+            // A skipped entry could contain the only copy of an offer's terms.
+            let mut databases = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let file = entry?.path();
+                if file.extension().is_some_and(|ext| ext == "sqlite") {
+                    databases.push(file);
+                }
+            }
 
             ensure_no_locked_partial_offers(&databases).await?;
         }
 
-        // Only a BLS wallet's key belongs to it. A key without a wallet isn't removed here.
+        // A failed switch can leave the loaded wallet different from the selection.
+        if self.config.global.fingerprint == Some(req.fingerprint)
+            || self
+                .wallet
+                .as_ref()
+                .is_some_and(|wallet| wallet.fingerprint == req.fingerprint)
+        {
+            self.logout(Logout {}).await?;
+        }
+
         let owns_key = self
             .wallet_entry(req.fingerprint)
             .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls));
-
+        let original = self.wallet_config.clone();
         self.wallet_config
             .wallets
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
-        // Keys are kept if another wallet still uses them, or if the caller asked to keep them.
-        if req.delete_keys && owns_key && !self.is_key_used(req.fingerprint) {
+        let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
+        if let Err(error) =
+            self.persist_wallet_deletion(req.fingerprint, remove_key, &original, &path)
+        {
+            self.wallet_config = original;
+            return Err(error);
+        }
+        if remove_key {
             self.keychain.remove(req.fingerprint);
         }
-
-        if self.config.global.fingerprint == Some(req.fingerprint) {
-            self.config.global.fingerprint = None;
-        }
-
-        self.save_keychain()?;
-        self.save_config()?;
-
-        let path = self.path.join("wallets").join(req.fingerprint.to_string());
-        if path.try_exists()? {
-            fs::remove_dir_all(path)?;
-        }
-
         Ok(DeleteWalletResponse {})
     }
 
@@ -428,7 +440,10 @@ impl Sage {
     /// Describes a wallet. Returns `None` for a BLS wallet whose key is missing from the
     /// keychain.
     fn wallet_info(&self, wallet: &Wallet) -> Result<Option<WalletInfo>> {
-        let network_id = wallet.network.clone().unwrap_or_else(|| self.network_id());
+        let network_id = wallet
+            .network
+            .clone()
+            .unwrap_or_else(|| self.default_network().network_id());
 
         let kind = match &wallet.kind {
             ConfigWalletKind::Bls => {
@@ -439,7 +454,12 @@ impl Sage {
                 ApiWalletKind::Bls
             }
             ConfigWalletKind::Watch { p2_puzzle_hashes } => {
-                let prefix = self.network_prefix(&network_id);
+                let prefix = wallet
+                    .network
+                    .as_deref()
+                    .and_then(|name| self.network_list.by_name(name))
+                    .unwrap_or_else(|| self.default_network())
+                    .prefix();
 
                 ApiWalletKind::Watch {
                     addresses: p2_puzzle_hashes
@@ -459,14 +479,6 @@ impl Sage {
             network_id,
             emoji: wallet.emoji.clone(),
         }))
-    }
-
-    /// The address prefix of a network, falling back to the active network's.
-    fn network_prefix(&self, network_id: &str) -> String {
-        self.network_list
-            .by_name(network_id)
-            .unwrap_or_else(|| self.network())
-            .prefix()
     }
 
     pub async fn import_watch_wallet(

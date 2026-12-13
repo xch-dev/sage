@@ -751,14 +751,20 @@ async fn test_wallet_data_is_kept_while_a_partial_offer_holds_funds() -> Result<
     // can't restore. So neither the wallet nor its database can be deleted.
     let network = app.sage.read().await.network_id();
 
-    let error = app
-        .delete_wallet(DeleteWallet {
-            fingerprint: alice,
-            delete_keys: false,
-        })
-        .await
-        .expect_err("the wallet has a partial offer that holds funds");
-    assert!(error.to_string().contains("still hold funds"), "{error}");
+    for delete_keys in [false, true] {
+        let error = app
+            .delete_wallet(DeleteWallet {
+                fingerprint: alice,
+                delete_keys,
+            })
+            .await
+            .expect_err("the wallet has a partial offer that holds funds");
+        assert!(error.to_string().contains("still hold funds"), "{error}");
+        let sage = app.sage.read().await;
+        assert_eq!(sage.wallet()?.fingerprint, alice);
+        assert!(sage.keychain.contains(alice));
+        assert!(sage.wallet_db_path(alice)?.is_file());
+    }
 
     let error = app
         .delete_database(DeleteDatabase {

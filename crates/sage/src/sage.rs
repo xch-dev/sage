@@ -363,8 +363,6 @@ impl Sage {
     }
 
     pub async fn switch_wallet(&mut self) -> Result<()> {
-        self.switch_network().await?;
-
         self.pending_handle_sends
             .lock()
             .expect("pending handle sends lock poisoned")
@@ -372,6 +370,7 @@ impl Sage {
 
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
+            self.switch_network().await?;
 
             self.command_sender
                 .send(SyncCommand::SwitchWallet {
@@ -383,6 +382,7 @@ impl Sage {
             return Ok(());
         };
 
+        self.switch_network().await?;
         let kind = self.wallet_kind(fingerprint)?;
 
         let pool = self.connect_to_database(fingerprint).await?;
@@ -583,17 +583,14 @@ impl Sage {
         // custom network can differ from its ID. Every wallet on a network must share one
         // database, so this always uses the network's ID.
         let network_id = match self
-            .wallet_config
-            .wallets
-            .iter()
-            .find(|wallet| wallet.fingerprint == fingerprint)
+            .wallet_entry(fingerprint)
             .and_then(|wallet| wallet.network.as_deref())
         {
             Some(name) => self
                 .network_list
                 .by_name(name)
                 .map_or_else(|| name.to_string(), Network::network_id),
-            None => self.network_id(),
+            None => self.default_network().network_id(),
         };
 
         Ok(path.join(format!("{network_id}.sqlite")))
@@ -608,17 +605,9 @@ impl Sage {
 
     /// The network a wallet uses, which may differ from the default network.
     fn wallet_network_id(&self, fingerprint: u32) -> String {
-        self.wallet_config
-            .wallets
-            .iter()
-            .find_map(|wallet| {
-                if wallet.fingerprint == fingerprint {
-                    wallet.network.clone()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| self.network_id())
+        self.wallet_entry(fingerprint)
+            .and_then(|wallet| wallet.network.clone())
+            .unwrap_or_else(|| self.default_network().network_id())
     }
 
     pub fn wallet_config(&self) -> Option<&sage_config::Wallet> {
@@ -638,6 +627,10 @@ impl Sage {
                 .expect("network not found");
         }
 
+        self.default_network()
+    }
+
+    pub(crate) fn default_network(&self) -> &Network {
         self.network_list
             .by_name(&self.config.network.default_network)
             .expect("network not found")
@@ -768,16 +761,57 @@ impl Sage {
         }
     }
 
-    pub fn save_config(&self) -> Result<()> {
+    pub(crate) fn save_app_config(&self) -> Result<()> {
         self.ensure_writable()?;
+        write_atomic(
+            &self.path.join("config.toml"),
+            toml::to_string_pretty(&self.config)?,
+        )
+    }
 
-        let config = toml::to_string_pretty(&self.config)?;
-        write_atomic(&self.path.join("config.toml"), config)?;
+    pub fn save_config(&self) -> Result<()> {
+        self.save_app_config()?;
         let wallet_config = toml::to_string_pretty(&self.wallet_config)?;
         write_atomic(&self.path.join("wallets.toml"), wallet_config)?;
         let network_list = toml::to_string_pretty(&self.network_list)?;
         write_atomic(&self.path.join("networks.toml"), network_list)?;
         Ok(())
+    }
+
+    pub(crate) fn persist_wallet_deletion(
+        &self,
+        fingerprint: u32,
+        remove_key: bool,
+        original: &WalletConfig,
+        directory: &Path,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        // Stage writes first so a full disk doesn't cost the user their database or key.
+        let wallets = self.path.join("wallets.toml");
+        let keys = self.path.join("keys.bin");
+        let save_wallets = prepare_write(&wallets, toml::to_string_pretty(&self.wallet_config)?)?;
+        let save_keys = if remove_key {
+            Some(prepare_write(
+                &keys,
+                self.keychain.to_bytes_without(fingerprint)?,
+            )?)
+        } else {
+            None
+        };
+
+        let restore_wallets = prepare_write(&wallets, toml::to_string_pretty(original)?)?;
+        commit_wallet_files(
+            save_wallets,
+            restore_wallets,
+            save_keys,
+            || self.save_keychain(),
+            || {
+                if directory.try_exists()? {
+                    fs::remove_dir_all(directory)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     pub fn save_keychain(&self) -> Result<()> {
@@ -786,6 +820,34 @@ impl Sage {
         write_atomic(&self.path.join("keys.bin"), self.keychain.to_bytes()?)?;
         Ok(())
     }
+}
+
+// A successful staging write doesn't guarantee the destination can be replaced.
+// Keep the databases intact until both replacements succeed. The live keychain
+// still contains the original key until cleanup succeeds, so it can be restored
+// without leaving another copy of the key on disk during a successful deletion.
+fn commit_wallet_files(
+    save_wallets: impl FnOnce() -> Result<()>,
+    restore_wallets: impl FnOnce() -> Result<()>,
+    save_keys: Option<impl FnOnce() -> Result<()>>,
+    restore_keys: impl FnOnce() -> Result<()>,
+    remove_databases: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    save_wallets()?;
+    let changed_keys = save_keys.is_some();
+    if let Some(save_keys) = save_keys
+        && let Err(error) = save_keys()
+    {
+        restore_wallets()?;
+        return Err(error);
+    }
+    if let Err(error) = remove_databases() {
+        let restored = if changed_keys { restore_keys() } else { Ok(()) };
+        restore_wallets()?;
+        restored?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Refreshes the query planner's table statistics.
@@ -807,20 +869,32 @@ fn parse_config_file<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T> 
 /// Writes to a temporary file in the same directory, then renames it over the destination, so
 /// that a crash or power loss can't leave the file truncated or empty.
 pub(crate) fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    prepare_write(path, contents)?()
+}
+
+fn prepare_write(
+    path: &Path,
+    contents: impl AsRef<[u8]>,
+) -> Result<impl FnOnce() -> Result<()> + '_> {
+    if path.is_dir() {
+        return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory).into());
+    }
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(contents.as_ref())?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
+    Ok(move || {
+        file.persist(path).map_err(|error| error.error)?;
 
-    // Sync the directory too, so that the rename itself survives a power loss. The file has
-    // already been replaced at this point, so a filesystem that doesn't support this is fine.
-    #[cfg(unix)]
-    if let Err(error) = fs::File::open(dir).and_then(|dir| dir.sync_all()) {
-        warn!("Failed to sync directory {}: {error}", dir.display());
-    }
+        // Sync the directory too, so that the rename itself survives a power loss. The file has
+        // already been replaced at this point, so a filesystem that doesn't support this is fine.
+        #[cfg(unix)]
+        if let Err(error) = fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+            warn!("Failed to sync directory {}: {error}", dir.display());
+        }
 
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Makes the database watch exactly these p2 puzzle hashes, and returns the ones it didn't watch
@@ -854,7 +928,7 @@ pub(crate) async fn watch_p2_puzzles(
 
 #[cfg(test)]
 mod tests {
-    use sage_api::DeleteDatabase;
+    use sage_api::{DeleteDatabase, DeleteWallet};
     use tempfile::TempDir;
 
     use super::*;
@@ -945,10 +1019,28 @@ mod tests {
             });
         }
 
+        // A closed watch wallet should use the custom default even when the
+        // selected wallet overrides it with a different address prefix.
+        sage.wallet_config.wallets[0].kind = ConfigWalletKind::Watch {
+            p2_puzzle_hashes: vec![Bytes32::default()],
+        };
+        sage.config.network.default_network = "custom".to_string();
+        sage.config.global.fingerprint = Some(3);
+        let wallets = sage.get_wallets(sage_api::GetWallets {})?.wallets;
+        assert_eq!(wallets[0].network_id, "custom-id");
+        let sage_api::WalletKind::Watch { addresses } = &wallets[0].kind else {
+            panic!("expected a watch wallet");
+        };
+        assert!(addresses[0].starts_with("txch1"));
+        let default_id = "custom-id";
+        assert!(
+            sage.wallet_db_path(1)?
+                .ends_with(format!("{default_id}.sqlite"))
+        );
         let shared = dir.path().join("shared");
         assert_eq!(
             sage.shared_db_path(1)?,
-            shared.join(format!("{}.sqlite", sage.network_id()))
+            shared.join(format!("{default_id}.sqlite"))
         );
         assert_eq!(sage.shared_db_path(2)?, shared.join("custom-id.sqlite"));
         assert_eq!(sage.shared_db_path(3)?, shared.join("mainnet.sqlite"));
@@ -1011,6 +1103,210 @@ mod tests {
     fn add_key(sage: &mut Sage, seed: u8) -> Result<u32> {
         let master_pk = SecretKey::from_seed(&[seed; 32]).public_key();
         Ok(sage.keychain.add_public_key(&master_pk)?)
+    }
+
+    #[tokio::test]
+    async fn wallet_deletion_preserves_unrelated_secrets_on_disk() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        let mut fingerprints = Vec::new();
+        for seed in [1, 2] {
+            let fingerprint = sage
+                .keychain
+                .add_secret_key(&SecretKey::from_seed(&[seed; 32]), b"")?;
+            fingerprints.push(fingerprint);
+            sage.wallet_config.wallets.push(WalletEntry {
+                fingerprint,
+                ..Default::default()
+            });
+        }
+        sage.save_config()?;
+        sage.save_keychain()?;
+        sage.delete_wallet(DeleteWallet {
+            fingerprint: fingerprints[0],
+            delete_keys: true,
+        })
+        .await?;
+        let reopened = load(dir.path())?;
+        assert!(!reopened.keychain.contains(fingerprints[0]));
+        let (_, secret) = reopened.keychain.extract_secrets(fingerprints[1], b"")?;
+        assert!(secret.is_some_and(|key| key == SecretKey::from_seed(&[2; 32])));
+        assert_eq!(wallet_order(&reopened), [fingerprints[1]]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_key_replacement_restores_the_saved_wallet_list() -> Result<()> {
+        let dir = TempDir::new()?;
+        save_named_wallet(dir.path())?;
+        let mut sage = load(dir.path())?;
+        let original = sage.wallet_config.clone();
+        sage.wallet_config.wallets.clear();
+        let wallets = dir.path().join("wallets.toml");
+        let save_wallets = prepare_write(&wallets, toml::to_string_pretty(&sage.wallet_config)?)?;
+        let fail = || {
+            assert!(wallet_order(&load(dir.path())?).is_empty());
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+        };
+        let restore = prepare_write(&wallets, toml::to_string_pretty(&original)?)?;
+        assert!(
+            commit_wallet_files(
+                save_wallets,
+                restore,
+                Some(fail),
+                || panic!("the original keychain is still in place"),
+                || panic!("must not delete databases after a key replacement failure"),
+            )
+            .is_err()
+        );
+        assert_eq!(wallet_order(&load(dir.path())?), [1_000_000]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_database_removal_restores_the_key_and_wallet_on_disk() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        let fingerprint = add_key(&mut sage, 1)?;
+        sage.wallet_config.wallets.push(WalletEntry {
+            fingerprint,
+            ..Default::default()
+        });
+        sage.save_config()?;
+        sage.save_keychain()?;
+        let original = sage.wallet_config.clone();
+        sage.wallet_config.wallets.clear();
+        let blocked = dir.path().join("not-a-directory");
+        fs::write(&blocked, [])?;
+        assert!(
+            sage.persist_wallet_deletion(fingerprint, true, &original, &blocked)
+                .is_err()
+        );
+        let reopened = load(dir.path())?;
+        assert!(reopened.keychain.contains(fingerprint));
+        assert!(reopened.wallet_entry(fingerprint).is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logout_finishes_locally_when_sync_has_stopped() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        let fingerprint = add_key(&mut sage, 1)?;
+        sage.wallet_config.wallets.push(WalletEntry {
+            fingerprint,
+            ..Default::default()
+        });
+        sage.save_keychain()?;
+        let (sender, receiver) = mpsc::channel(2);
+        sage.command_sender = sender;
+        sage.login(sage_api::Login { fingerprint }).await?;
+        assert!(sage.wallet.is_some());
+        drop(receiver);
+
+        sage.logout(sage_api::Logout {}).await?;
+        assert!(sage.wallet.is_none());
+        assert!(sage.config.global.fingerprint.is_none());
+        let reopened = load(dir.path())?;
+        assert!(reopened.config.global.fingerprint.is_none());
+        assert!(reopened.keychain.contains(fingerprint));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_logout_keeps_the_selection_for_retry() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        sage.config.global.fingerprint = Some(1);
+        let config = dir.path().join("config.toml");
+        fs::remove_file(&config)?;
+        fs::create_dir(&config)?;
+        assert!(sage.logout(sage_api::Logout {}).await.is_err());
+        assert_eq!(sage.config.global.fingerprint, Some(1));
+
+        fs::remove_dir(config)?;
+        // A failure writing unrelated network settings shouldn't block logout.
+        let networks = dir.path().join("networks.toml");
+        fs::remove_file(&networks)?;
+        fs::create_dir(networks)?;
+        let (sender, _receiver) = mpsc::channel(2);
+        sage.command_sender = sender;
+        sage.logout(sage_api::Logout {}).await?;
+        assert!(sage.config.global.fingerprint.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_wallet_deletion_keeps_the_wallet_and_key_for_retry() -> Result<()> {
+        for blocked in ["wallets.toml", "keys.bin", "database"] {
+            let dir = TempDir::new()?;
+            let mut sage = load(dir.path())?;
+            let fingerprint = add_key(&mut sage, 1)?;
+            sage.wallet_config.wallets.push(WalletEntry {
+                fingerprint,
+                ..Default::default()
+            });
+            sage.save_config()?;
+            sage.save_keychain()?;
+            let path = dir.path().join("wallets").join(fingerprint.to_string());
+            fs::create_dir_all(&path)?;
+            let database = path.join("testnet11.sqlite");
+            let pool = SqlitePool::connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .create_if_missing(true),
+            )
+            .await?;
+            sqlx::query("CREATE TABLE marker AS SELECT 42 AS id")
+                .execute(&pool)
+                .await?;
+            pool.close().await;
+            let target = match blocked {
+                "database" => path,
+                file => dir.path().join(file),
+            };
+            let original = dir.path().join("original");
+            fs::rename(&target, &original)?;
+            if blocked == "database" {
+                fs::write(&target, [])?;
+            } else {
+                fs::create_dir(&target)?;
+            }
+            let request = DeleteWallet {
+                fingerprint,
+                delete_keys: true,
+            };
+            assert!(sage.delete_wallet(request).await.is_err());
+            if blocked == "database" {
+                fs::remove_file(&target)?;
+            } else {
+                fs::remove_dir(&target)?;
+            }
+            fs::rename(original, target)?;
+            // Opening SQLite can checkpoint its WAL without losing any records.
+            let pool = SqlitePool::connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .read_only(true),
+            )
+            .await?;
+            let marker: i64 = sqlx::query_scalar("SELECT id FROM marker")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(marker, 42);
+            pool.close().await;
+
+            assert!(sage.keychain.contains(fingerprint));
+            assert!(sage.wallet_entry(fingerprint).is_some());
+            let mut reopened = load(dir.path())?;
+            assert!(reopened.keychain.contains(fingerprint));
+            assert!(reopened.wallet_entry(fingerprint).is_some());
+            reopened.delete_wallet(request).await?;
+            let deleted = load(dir.path())?;
+            assert!(!deleted.keychain.contains(fingerprint));
+            assert!(deleted.wallet_entry(fingerprint).is_none());
+        }
+        Ok(())
     }
 
     fn save_named_wallet(path: &Path) -> Result<()> {
