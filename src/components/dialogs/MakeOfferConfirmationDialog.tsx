@@ -647,6 +647,14 @@ export function MakeOfferConfirmationDialog({
                   it returns what&apos;s left to your wallet.
                 </Trans>
               </p>
+              <p className='mt-1 text-xs text-muted-foreground'>
+                <Trans>
+                  Keep a copy of the offer once it&apos;s made. Until its first
+                  fill, your recovery phrase alone can&apos;t get the locked
+                  amount back: a restored wallet finds the offer on chain, but
+                  needs the offer to be imported before it can cancel it.
+                </Trans>
+              </p>
             </div>
           )}
 

@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    slice,
     str::FromStr,
 };
 
@@ -256,7 +257,7 @@ impl Sage {
         if path.try_exists()? {
             let database = path.join(format!("{}.sqlite", req.network));
 
-            ensure_no_locked_partial_offers(&[database.clone()]).await?;
+            ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
 
             // Delete the specific SQLite file for this network
             remove_sqlite_database(&database)?;

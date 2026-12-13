@@ -58,11 +58,7 @@ export function Assets({
               </Badge>
 
               <div className='font-medium'>
-                {unknownAmounts ? (
-                  <span className='text-muted-foreground'>
-                    <Trans>Unknown amount of</Trans>
-                  </span>
-                ) : (
+                {!unknownAmounts &&
                   asset.kind !== 'nft' &&
                   asset.kind !== 'option' && (
                     <NumberFormat
@@ -73,11 +69,16 @@ export function Assets({
                       minimumFractionDigits={0}
                       maximumFractionDigits={asset.precision}
                     />
-                  )
-                )}{' '}
+                  )}{' '}
                 <span className='text-sm font-medium wrap-break-word'>
                   {asset.name ?? asset.ticker ?? t`Unknown`}
                 </span>
+                {unknownAmounts && (
+                  <span className='text-sm text-muted-foreground'>
+                    {' · '}
+                    <Trans>Unknown amount</Trans>
+                  </span>
+                )}
               </div>
 
               <MutableNftBadge kind={nft_metadata_updater_kind} />

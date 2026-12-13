@@ -40,6 +40,25 @@ export async function handleCreatePartialOffer(
     throw new Error('Authentication failed');
   }
 
+  // Without a hidden puzzle hash, the wallet decides whether the requested CAT
+  // is revocable from what it knows about the CAT. The approval dialog shows
+  // that and adds it to the request, so a CAT that is revocable here wasn't
+  // shown as one.
+  if (
+    params.requestAsset.assetId !== '' &&
+    !params.requestAsset.hiddenPuzzleHash
+  ) {
+    const { token } = await commands.getToken({
+      asset_id: params.requestAsset.assetId,
+    });
+
+    if (token?.revocation_address) {
+      throw new Error(
+        'The requested asset is revocable, which changed while the request was being reviewed',
+      );
+    }
+  }
+
   const data = await commands.makePartialOffer({
     offered_asset: {
       asset_id:
@@ -78,6 +97,19 @@ export async function handleTakeOffer(
 ) {
   if (!(await context.promptIfEnabled())) {
     throw new Error('Authentication failed');
+  }
+
+  // A partial offer is only taken for the amount that was approved. The
+  // approval dialog fills in what's left when the site gives no amount, so
+  // that it isn't worked out again from what's left by now.
+  if (params.amount === undefined) {
+    const { offer } = await commands.viewOffer({ offer: params.offer });
+
+    if (offer.partial) {
+      throw new Error(
+        'The amount to take of the partial offer has to be approved first',
+      );
+    }
   }
 
   const data = await commands.takeOffer({

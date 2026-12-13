@@ -106,9 +106,7 @@ function AssetPreview({
         <div className='flex items-center gap-2' key={asset.asset_id ?? 'xch'}>
           <AssetIcon asset={asset} size='md' />
           <div className='text-sm text-muted-foreground truncate'>
-            {unknownAmounts ? (
-              <Trans>Unknown amount of</Trans>
-            ) : (
+            {!unknownAmounts &&
               asset.kind !== 'nft' &&
               asset.kind !== 'option' && (
                 <NumberFormat
@@ -119,9 +117,14 @@ function AssetPreview({
                   minimumFractionDigits={0}
                   maximumFractionDigits={asset.precision}
                 />
-              )
-            )}{' '}
+              )}{' '}
             {asset.name ?? asset.ticker ?? t`Unknown`}
+            {unknownAmounts && (
+              <>
+                {' · '}
+                <Trans>Unknown amount</Trans>
+              </>
+            )}
           </div>
           <MutableNftBadge
             kind={nft_metadata_updater_kind}

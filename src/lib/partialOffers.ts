@@ -39,7 +39,7 @@ export function canCancelOffer(record: OfferRecord): boolean {
  */
 export function canDeleteOffer(record: OfferRecord): boolean {
   if (!isPartialOffer(record)) return true;
-  if (record.summary.partial?.is_verified === false) return true;
+  if (hasUnknownTerms(record.summary)) return true;
 
   return record.status === 'completed' || record.status === 'cancelled';
 }

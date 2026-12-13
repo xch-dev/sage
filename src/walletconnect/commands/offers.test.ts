@@ -6,9 +6,11 @@ const mocks = vi.hoisted(() => ({
     cancelOffer: vi.fn(),
     deleteOffer: vi.fn(),
     getOffer: vi.fn(),
+    getToken: vi.fn(),
     importOffer: vi.fn(),
     makePartialOffer: vi.fn(),
     takeOffer: vi.fn(),
+    viewOffer: vi.fn(),
   },
 }));
 
@@ -175,6 +177,7 @@ describe('partial offers', () => {
   });
 
   it('makes a partial offer', async () => {
+    mocks.commands.getToken.mockResolvedValue({ token: null });
     mocks.commands.makePartialOffer.mockResolvedValue({
       offer: 'partial1abc',
       offer_id: 'id',
@@ -215,6 +218,50 @@ describe('partial offers', () => {
     });
   });
 
+  it('does not request a revocable asset that was not shown as one', async () => {
+    mocks.commands.getToken.mockResolvedValue({
+      token: { revocation_address: 'xch1revoker' },
+    });
+
+    await expect(
+      handleCreatePartialOffer(
+        parseCommand('chia_createPartialOffer', {
+          offerAsset: { assetId: '', amount: 1000 },
+          requestAsset: { assetId: 'aa', amount: 50 },
+        }),
+        context,
+      ),
+    ).rejects.toThrow('revocable');
+    expect(mocks.commands.makePartialOffer).not.toHaveBeenCalled();
+  });
+
+  it('requests a revocable asset with the hash that was approved', async () => {
+    mocks.commands.makePartialOffer.mockResolvedValue({
+      offer: 'partial1abc',
+      offer_id: 'id',
+      transaction_id: 'tx',
+    });
+
+    await handleCreatePartialOffer(
+      parseCommand('chia_createPartialOffer', {
+        offerAsset: { assetId: '', amount: 1000 },
+        requestAsset: { assetId: 'aa', hiddenPuzzleHash: 'bb', amount: 50 },
+      }),
+      context,
+    );
+
+    expect(mocks.commands.getToken).not.toHaveBeenCalled();
+    expect(mocks.commands.makePartialOffer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requested_asset: {
+          asset_id: 'aa',
+          hidden_puzzle_hash: 'bb',
+          amount: 50,
+        },
+      }),
+    );
+  });
+
   it('does not make a partial offer from a read-only wallet', async () => {
     await expect(
       handleCommand(
@@ -245,7 +292,22 @@ describe('partial offers', () => {
     });
   });
 
+  it('does not take a partial offer for an amount that was not approved', async () => {
+    mocks.commands.viewOffer.mockResolvedValue({
+      offer: { partial: { remaining_requested_amount: 40 } },
+    });
+
+    await expect(
+      handleTakeOffer(
+        parseCommand('chia_takeOffer', { offer: 'partial1abc' }),
+        context,
+      ),
+    ).rejects.toThrow('has to be approved');
+    expect(mocks.commands.takeOffer).not.toHaveBeenCalled();
+  });
+
   it('takes the whole offer when no amount is given', async () => {
+    mocks.commands.viewOffer.mockResolvedValue({ offer: { partial: null } });
     mocks.commands.takeOffer.mockResolvedValue({ transaction_id: 'tx' });
 
     await handleTakeOffer(

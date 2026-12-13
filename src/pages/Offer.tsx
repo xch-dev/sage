@@ -12,6 +12,7 @@ import Header from '@/components/Header';
 import { Loading } from '@/components/Loading';
 import { NumberFormat } from '@/components/NumberFormat';
 import { OfferCard } from '@/components/OfferCard';
+import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import {
   isOfferHandleBlocked,
   OfferHandleNftWarning,
@@ -23,7 +24,7 @@ import { FeeAmountInput, TokenAmountInput } from '@/components/ui/masked-input';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
-import { feeParams } from '@/lib/fees';
+import { feeParams, isAutoFee } from '@/lib/fees';
 import { resolveOfferData } from '@/lib/offerData';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import { fromMojos, toMojos } from '@/lib/utils';
@@ -261,6 +262,19 @@ export function Offer() {
                         }
                       }}
                     />
+                    {partial && (
+                      <PartialOfferFeeNote
+                        partial={partial}
+                        feeMojos={
+                          isAutoFee(fee)
+                            ? null
+                            : toMojos(
+                                fee || '0',
+                                walletState.sync.unit.precision,
+                              )
+                        }
+                      />
+                    )}
                   </div>
                 }
               />

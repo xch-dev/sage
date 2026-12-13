@@ -11,6 +11,7 @@ import { HandleResolution } from '@/components/HandleResolution';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
+import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -37,6 +38,7 @@ import {
   toMojos,
   isHex,
   normalizeAssetId,
+  puzzleHash,
 } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import {
@@ -648,6 +650,13 @@ interface RequestDialogProps {
 interface CommandDialogProps<T extends WalletConnectCommand> {
   params: Partial<Params<T>>;
   onFeeChange?: (feeMojos: string | null) => void;
+  /**
+   * Replaces params of the request with what the dialog shows, so that what's
+   * approved is what was displayed rather than what's worked out afterwards.
+   */
+  onParamsChange?: (overrides: Record<string, unknown>) => void;
+  /** Whether the dialog has shown enough for the request to be approved. */
+  onReadyChange?: (isReady: boolean) => void;
 }
 
 function EditableFee({
@@ -909,26 +918,51 @@ function PartialFillAmount({
 function TakeOfferDialog({
   params,
   onFeeChange,
+  onParamsChange,
+  onReadyChange,
 }: CommandDialogProps<'chia_takeOffer'>) {
   const [offer, setOffer] = useState<OfferSummary | null>(null);
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
+  const [fee, setFee] = useState<string | null>(null);
   const { addError } = useErrors();
 
   useEffect(() => {
+    // The offer can't be approved until it has been shown.
+    onReadyChange?.(false);
+
     commands
       .viewOffer({ offer: params.offer ?? '' })
       .then((data) => {
         setOffer(data.offer);
         setHandleNfts(data.handle_nfts ?? []);
+
+        // Without an amount, a partial offer is taken for what's left of it.
+        // That's fixed to what's shown here, so that a fill by someone else
+        // in the meantime fails the request instead of changing the trade.
+        const remaining = data.offer.partial?.remaining_requested_amount;
+
+        if (data.offer.partial && params.amount === undefined) {
+          if (remaining === null || remaining === undefined) return;
+          onParamsChange?.({ amount: remaining });
+        }
+
+        onReadyChange?.(true);
       })
       .catch(addError);
-  }, [params, addError]);
+  }, [params, addError, onParamsChange, onReadyChange]);
 
   return (
     <div className='space-y-4'>
       <OfferHandleNftWarning handleNfts={handleNfts} className='mx-4' />
       {offer?.partial && (
         <PartialFillAmount offer={offer} amount={params.amount} />
+      )}
+      {offer?.partial && (
+        <PartialOfferFeeNote
+          partial={offer.partial}
+          feeMojos={fee ?? params.fee ?? 0}
+          className='mx-4'
+        />
       )}
       {offer ? (
         <OfferCard summary={offer} />
@@ -938,7 +972,13 @@ function TakeOfferDialog({
         </div>
       )}
       <div className='px-4 pb-4'>
-        <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
+        <EditableFee
+          suggestedFeeMojos={params.fee}
+          onFeeChange={(feeMojos) => {
+            setFee(feeMojos);
+            onFeeChange?.(feeMojos);
+          }}
+        />
       </div>
     </div>
   );
@@ -947,10 +987,56 @@ function TakeOfferDialog({
 function CreatePartialOfferDialog({
   params,
   onFeeChange,
+  onParamsChange,
+  onReadyChange,
 }: CommandDialogProps<'chia_createPartialOffer'>) {
   const walletState = useWalletState();
   const xchPrecision = walletState.sync.unit.precision;
   const { offerAsset, requestAsset } = params;
+  const { addError } = useErrors();
+
+  // When the site doesn't say whether the requested CAT is revocable, the
+  // wallet uses what it knows about the CAT. That's looked up before the
+  // request can be approved, and then made part of the request, so that the
+  // terms which are shown are the ones that are signed.
+  const requestedAssetId = requestAsset?.assetId;
+  const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
+  const [revocationAddress, setRevocationAddress] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
+
+    onReadyChange?.(false);
+
+    commands
+      .getToken({ asset_id: requestedAssetId })
+      .then(({ token }) => {
+        const address = token?.revocation_address ?? null;
+
+        setRevocationAddress(address);
+
+        if (address) {
+          onParamsChange?.({
+            requestAsset: {
+              ...requestAsset,
+              hiddenPuzzleHash: puzzleHash(address),
+            },
+          });
+        }
+
+        onReadyChange?.(true);
+      })
+      .catch(addError);
+  }, [
+    requestAsset,
+    requestedAssetId,
+    givenHiddenPuzzleHash,
+    onParamsChange,
+    onReadyChange,
+    addError,
+  ]);
 
   const formatAsset = (asset: { assetId: string; amount: string | number }) => {
     const precision = asset.assetId === '' ? xchPrecision : 3;
@@ -975,12 +1061,17 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </div>
-      {requestAsset.hiddenPuzzleHash && (
+      {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
         <div className='text-sm text-yellow-600 dark:text-yellow-400'>
           <Trans>
             The requested asset is revocable, so its issuer can take it back at
             any time.
           </Trans>
+          {revocationAddress && (
+            <div className='mt-1 break-all font-mono text-xs'>
+              {revocationAddress}
+            </div>
+          )}
         </div>
       )}
       <div>
@@ -1600,6 +1691,11 @@ function RequestDialog({
 }: RequestDialogProps) {
   const [isApproving, setIsApproving] = useState(false);
   const [feeOverride, setFeeOverride] = useState<string | null>(null);
+  const [paramOverrides, setParamOverrides] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
+  const [isReady, setIsReady] = useState(true);
   const { currentTheme } = useTheme();
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
@@ -1632,7 +1728,9 @@ function RequestDialog({
   };
 
   const approveWithFee = useCallback(async () => {
-    if (feeOverride !== null && hasFee) {
+    const hasFeeOverride = feeOverride !== null && hasFee;
+
+    if (hasFeeOverride || paramOverrides !== null) {
       const modifiedRequest = {
         ...request,
         params: {
@@ -1641,7 +1739,8 @@ function RequestDialog({
             ...request.params.request,
             params: {
               ...request.params.request.params,
-              fee: feeOverride,
+              ...paramOverrides,
+              ...(hasFeeOverride ? { fee: feeOverride } : {}),
             },
           },
         },
@@ -1650,7 +1749,7 @@ function RequestDialog({
     } else {
       await approve(request);
     }
-  }, [request, approve, feeOverride, hasFee]);
+  }, [request, approve, feeOverride, hasFee, paramOverrides]);
 
   if (!commandInfo.confirm) {
     return null;
@@ -1691,6 +1790,8 @@ function RequestDialog({
             <CommandComponent
               params={parsedParams ?? {}}
               onFeeChange={hasFee ? setFeeOverride : undefined}
+              onParamsChange={setParamOverrides}
+              onReadyChange={setIsReady}
             />
           )}
         </div>
@@ -1704,6 +1805,7 @@ function RequestDialog({
           <LoadingButton
             loading={isApproving}
             loadingText={t`Approving`}
+            disabled={!isReady}
             onClick={async () => {
               setIsApproving(true);
               try {

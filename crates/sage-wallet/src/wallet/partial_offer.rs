@@ -1244,7 +1244,7 @@ mod tests {
             alice.wallet.fingerprint,
             alice.wallet.kind,
             alice.wallet.genesis_challenge,
-            alice.wallet.agg_sig_constants.clone(),
+            alice.wallet.agg_sig_constants,
             Some(external),
         );
         assert_eq!(wallet.change_p2_puzzle_hash().await?, external);

@@ -92,6 +92,10 @@ export function formatTimestamp(
 ): string {
   if (!timestamp) return '';
   const date = new Date(timestamp * 1000); // Convert from Unix timestamp to JavaScript timestamp
+
+  // A timestamp can be further away than a date can represent, such as the
+  // expiration of an offer that someone else made.
+  if (Number.isNaN(date.getTime())) return t`Date out of range`;
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: dateStyle as 'full' | 'long' | 'medium' | 'short',
     timeStyle: timeStyle as 'full' | 'long' | 'medium' | 'short',
