@@ -1232,6 +1232,10 @@ msgstr ""
 msgid "Copy offer"
 msgstr ""
 
+#: src/pages/IssueToken.tsx:95
+msgid "Could not prepare the transaction. Check your connection and try again."
+msgstr "Die Transaktion konnte nicht vorbereitet werden. Prüfe deine Verbindung und versuche es erneut."
+
 #: src/pages/Login.tsx:124
 msgid "Create"
 msgstr "Erstellen"
@@ -2317,6 +2321,10 @@ msgstr ""
 msgid "Issue Token"
 msgstr "Token ausgeben"
 
+#: src/pages/IssueToken.tsx:245
+msgid "Issuing a token requires spendable {ticker} for the supply and network fee. Receive funds and wait for sync to finish."
+msgstr "Um einen Token auszugeben, brauchst du verfügbare {ticker} für die Tokenmenge und die Netzwerkgebühr. Empfange Guthaben und warte, bis die Synchronisierung abgeschlossen ist."
+
 #: src/components/Pagination.tsx:125
 msgid "Items per page"
 msgstr ""
@@ -3065,6 +3073,11 @@ msgstr ""
 msgid "Only issue a revocable CAT if you understand the risks. Sage cannot revoke it; revocation currently requires external tools."
 msgstr ""
 
+#: src/pages/IssueToken.tsx:238
+#: src/pages/TokenList.tsx:192
+msgid "Open a wallet with signing keys to issue a token."
+msgstr "Öffne eine Wallet mit Signaturschlüsseln, um einen Token auszugeben."
+
 #: src/components/OptionColumns.tsx:183
 #: src/components/TokenColumns.tsx:169
 #: src/components/TokenGridView.tsx:44
@@ -3398,6 +3411,10 @@ msgstr ""
 #~ msgid "Prevents the peer from being banned."
 #~ msgstr "Verhindert, dass der Peer verboten wird."
 
+#: src/pages/IssueToken.tsx:261
+msgid "Preparing transaction…"
+msgstr "Transaktion wird vorbereitet…"
+
 #: src/pages/Themes.tsx:143
 msgid "Preview of the current theme's color palette and styling."
 msgstr ""
@@ -3590,6 +3607,10 @@ msgstr "Profil umbenennen"
 #: src/components/WalletCard.tsx:410
 msgid "Rename Wallet"
 msgstr "Wallet umbenennen"
+
+#: src/pages/IssueToken.tsx:93
+msgid "Reopen your wallet and try again."
+msgstr "Öffne deine Wallet erneut und versuche es noch einmal."
 
 #: src/components/OfferCard.tsx:210
 #: src/pages/MakeOffer.tsx:157

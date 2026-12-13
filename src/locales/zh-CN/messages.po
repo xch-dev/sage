@@ -1232,6 +1232,10 @@ msgstr ""
 msgid "Copy offer"
 msgstr ""
 
+#: src/pages/IssueToken.tsx:95
+msgid "Could not prepare the transaction. Check your connection and try again."
+msgstr "无法准备交易。请检查网络连接后重试。"
+
 #: src/pages/Login.tsx:124
 msgid "Create"
 msgstr "创建"
@@ -2317,6 +2321,10 @@ msgstr ""
 msgid "Issue Token"
 msgstr "发行代币"
 
+#: src/pages/IssueToken.tsx:245
+msgid "Issuing a token requires spendable {ticker} for the supply and network fee. Receive funds and wait for sync to finish."
+msgstr "发行代币需要可用的 {ticker} 来支付发行量和网络手续费。请先接收资金并等待同步完成。"
+
 #: src/components/Pagination.tsx:125
 msgid "Items per page"
 msgstr ""
@@ -3065,6 +3073,11 @@ msgstr ""
 msgid "Only issue a revocable CAT if you understand the risks. Sage cannot revoke it; revocation currently requires external tools."
 msgstr ""
 
+#: src/pages/IssueToken.tsx:238
+#: src/pages/TokenList.tsx:192
+msgid "Open a wallet with signing keys to issue a token."
+msgstr "请打开带有签名密钥的钱包以发行代币。"
+
 #: src/components/OptionColumns.tsx:183
 #: src/components/TokenColumns.tsx:169
 #: src/components/TokenGridView.tsx:44
@@ -3398,6 +3411,10 @@ msgstr ""
 #~ msgid "Prevents the peer from being banned."
 #~ msgstr "防止该节点被封禁."
 
+#: src/pages/IssueToken.tsx:261
+msgid "Preparing transaction…"
+msgstr "正在准备交易…"
+
 #: src/pages/Themes.tsx:143
 msgid "Preview of the current theme's color palette and styling."
 msgstr ""
@@ -3590,6 +3607,10 @@ msgstr "重命名个人资料"
 #: src/components/WalletCard.tsx:410
 msgid "Rename Wallet"
 msgstr "重命名钱包"
+
+#: src/pages/IssueToken.tsx:93
+msgid "Reopen your wallet and try again."
+msgstr "请重新打开钱包后重试。"
 
 #: src/components/OfferCard.tsx:210
 #: src/pages/MakeOffer.tsx:157

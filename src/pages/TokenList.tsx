@@ -13,6 +13,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { usePrices } from '@/hooks/usePrices';
 import { TokenSortMode, useTokenParams } from '@/hooks/useTokenParams';
@@ -29,6 +30,7 @@ import { commands, events, TokenRecord } from '../bindings';
 import { useWalletState } from '../state';
 
 export function TokenList() {
+  const { isTransactionDisabled } = useWallet();
   const navigate = useNavigate();
   const walletState = useWalletState();
   const { getBalanceInFiat, getPriceInFiat, fiatCurrency } = usePrices();
@@ -180,11 +182,16 @@ export function TokenList() {
         <ReadOnlyButton
           onClick={() => navigate('/wallet/issue-token')}
           aria-label={t`Issue new token`}
-          className='mb-4'
+          className='mb-4 min-h-11'
         >
           <Coins className='h-4 w-4 mr-2' aria-hidden='true' />
           <Trans>Issue Token</Trans>
         </ReadOnlyButton>
+        {isTransactionDisabled && (
+          <p role='status' className='mb-4 text-sm text-muted-foreground'>
+            <Trans>Open a wallet with signing keys to issue a token.</Trans>
+          </p>
+        )}
 
         <TokenOptions
           query={params.search}
