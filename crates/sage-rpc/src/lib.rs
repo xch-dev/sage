@@ -1,11 +1,12 @@
 mod cert_verifier;
 mod openapi;
 mod rustls_config;
+mod server;
 
 #[cfg(test)]
 mod tests;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
 use axum::{
@@ -16,17 +17,15 @@ use axum::{
     routing::post,
 };
 
-use axum_server::tls_rustls::RustlsConfig;
-use rustls_config::load_rustls_config;
 use sage::Sage;
 use sage_api::{ErrorKind, RecipientError, RecipientErrorKind};
 use sage_api_macro::impl_endpoints;
 use serde::Serialize;
 use tokio::sync::RwLock;
-use tracing::info;
 
 // Re-export for CLI usage
 pub use openapi::generate_openapi as generate_openapi_spec;
+pub use server::*;
 
 #[derive(Debug, Clone)]
 struct AppState {
@@ -101,34 +100,9 @@ fn recipient_error_response(reason: String, recipients: &[RecipientError]) -> Re
     (status, Json(body)).into_response()
 }
 
+/// Runs the RPC server until it fails. This is what `sage-cli rpc start` runs.
 pub async fn start_rpc(sage: Arc<RwLock<Sage>>) -> Result<()> {
-    let app = sage.read().await;
-
-    let addr: SocketAddr = ([127, 0, 0, 1], app.config.rpc.port).into();
-    info!("RPC server is listening at {addr}");
-
-    let config = load_rustls_config(
-        app.path
-            .join("ssl")
-            .join("wallet.crt")
-            .to_str()
-            .expect("could not convert path to string"),
-        app.path
-            .join("ssl")
-            .join("wallet.key")
-            .to_str()
-            .expect("could not convert path to string"),
-    )?;
-
-    drop(app);
-
-    let router = make_router(sage);
-
-    axum_server::bind_rustls(addr, RustlsConfig::from_config(Arc::new(config)))
-        .serve(router.into_make_service())
-        .await?;
-
-    Ok(())
+    bind_rpc(sage).await?.serve().await
 }
 
 pub fn make_router(sage: Arc<RwLock<Sage>>) -> Router {

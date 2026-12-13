@@ -74,6 +74,14 @@ Read each regenerated file: a change you didn't expect usually means a mistake.
 
 Commit before the first review round, so each round's fixes are a separate diff.
 
+### Feedback between edits
+
+Keep the same worktree through the review rounds. Follow the concurrent build instructions in `AGENTS.md` for verification and final checks. The implementer owns the checks in section 6. Run those on the final tree even if every quick check passed.
+
+- **Frontend**. For repeated edits, keep `pnpm test:watch src/lib/fees.test.ts` running with the relevant test paths in one terminal. It caps workers at two and keeps Vitest's module graph warm. Check that a **new** run after the last save lists the intended tests and finishes. On a missed change, new test path, dependency or config change, restart with the updated paths or run `pnpm exec vitest run <paths>` once. Reinstall after dependency changes. Stop the watcher before final checks.
+- **Rust**. Start with `python3 scripts/agent-run.py cargo test -p <crate> <test_name>`. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. When alternating with `cargo test -p sage-sandbox`, use `pnpm sandbox --test-features` from the first launch so both builds share Tokio dependencies. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
+- **UI**. Keep your own sandbox and preview open across frontend fixes. Read the URLs from `.sandbox/instance.json`, verify the current scenario and wait for the edited UI before taking a screenshot. Use Bob's bridge in `docs/sandbox.md` for setup. Restart for backend changes or a clean chain, and use a fresh browser context when browser state matters. Never take over another session's sandbox.
+
 ## 3. Review rounds
 
 Each round, launch three reviewers **in parallel** with the Agent tool (`general-purpose`, `run_in_background: false`), one per focus:
@@ -99,18 +107,18 @@ Reviewers are sometimes confidently wrong. Before acting on a finding, check it:
 
 Mark each finding in the review log as **confirmed**, **rejected** (with the evidence), or **deferred** (real but out of scope, with where it's recorded), and add rejected ones to the Brief's Previously rejected list and deferred ones to Out of scope (with where they're recorded), so later rounds don't raise them again. Fix every confirmed blocker and major finding, and minor ones when they're cheap. Each confirmed correctness finding gets a regression test. Nits are optional.
 
-Then run the quick checks for what you touched (`cargo test -p <crate>`, `pnpm exec vitest run <path>`), regenerate generated files as in section 2, update the Brief, and commit (section 7).
+Then run the quick checks for what you touched (section 2), regenerate generated files as in section 2, update the Brief, and commit (section 7).
 
 ## 5. When to stop
 
 - **Clean**: a round with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
 - **No progress**: the rounds are going in circles. Stop after fixing a round's findings if any of these holds:
 
-  - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed. A different bug in the same area doesn't count;
-  - for two rounds in a row, every confirmed major-or-above finding is in code that the previous round's fixes wrote;
-  - from round 4 on, the count of confirmed major-or-above findings went up in each of the last two rounds (for example 1, 2, 3). A count that holds steady doesn't count: rounds that each find and fix different real issues are making progress.
+  - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed, and that round's fix was a real attempt at it (not one the round knowingly left partial). A different bug in the same area doesn't count;
+  - the fixes are trading bugs back and forth: for three rounds in a row, every confirmed major-or-above finding is a regression that the previous round's fixes caused (it broke something that worked before the fix), and the fixes keep circling the same tension (fixing A breaks B, fixing B breaks A). New code having bugs of its own is normal and doesn't count: a finding that a fix is incomplete, misses an edge case or lacks a test is progress, so fix it and keep going;
+  - from round 5 on, the count of confirmed major-or-above findings went up in each of the last three rounds (for example 1, 2, 3, 4). A count that holds steady or wobbles doesn't count: rounds that each find and fix different real issues are making progress.
 
-  Say in the report which signal held. A loop that circles usually has a design problem that another round won't fix, and the user should look.
+  Don't stop on a hunch that the loop is circling: check the signal against the review log, and when it's borderline, run another round. Say in the report which signal held and the findings that tripped it. A loop that circles usually has a design problem that another round won't fix, and the user should look.
 
 - **Out of rounds**: stop after round 10 (or the limit the user gave) even if findings remain, and list them in the report.
 
@@ -134,9 +142,9 @@ pnpm prettier:check
 If anything the Rust build reads changed: `Cargo.toml`, `Cargo.lock`, `migrations/`, `.sqlx/`, or any file under `crates/`, `src-tauri/` (other than `gen/`) or `tauri-plugin-sage/`, since JSON and TOML there are compiled in with `include_str!`. `SQLX_OFFLINE=true` stops a local `.env` database from standing in for `.sqlx/` in crates that recompile, but it doesn't rebuild crates already compiled online, so `cargo sqlx prepare --workspace --check` below is what proves `.sqlx/` is current:
 
 ```bash
-SQLX_OFFLINE=true cargo clippy --workspace --all-features --all-targets -- -D warnings
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo fmt --all -- --files-with-diff --check
-SQLX_OFFLINE=true cargo test --workspace --all-features
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo test --workspace --all-features
 cargo machete --skip-target-dir
 ```
 

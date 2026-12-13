@@ -146,8 +146,8 @@ describe('OffersMultiSelectActions bulk cancel', () => {
     fetchOfferRecords.mockImplementation(async (ids: string[]) => {
       expect(ids).toEqual(['a', 'gone', 'done']);
       return [
-        { offer_id: 'a', status: 'active' },
-        { offer_id: 'done', status: 'completed' },
+        { offer_id: 'a', status: 'active', summary: {} },
+        { offer_id: 'done', status: 'completed', summary: {} },
       ];
     });
 
@@ -164,7 +164,7 @@ describe('OffersMultiSelectActions bulk cancel', () => {
 
   it('shows a non-blocking notice and does not open the flow when nothing is active', async () => {
     fetchOfferRecords.mockResolvedValue([
-      { offer_id: 'done', status: 'completed' },
+      { offer_id: 'done', status: 'completed', summary: {} },
     ]);
 
     renderComponent(['done']);
@@ -175,6 +175,35 @@ describe('OffersMultiSelectActions bulk cancel', () => {
 
     expect(toastInfo).toHaveBeenCalledTimes(1);
     expect(lastCancelFlowProps?.open).toBe(false);
+  });
+
+  it('cancels expired partial offers, which still hold funds, once their terms are known', async () => {
+    const partial = { is_verified: true, coin_id: 'coin' };
+    fetchOfferRecords.mockResolvedValue([
+      { offer_id: 'expired', status: 'expired', summary: {} },
+      {
+        offer_id: 'partial',
+        kind: 'partial',
+        status: 'expired',
+        summary: { partial },
+      },
+      {
+        offer_id: 'unverified',
+        kind: 'partial',
+        status: 'active',
+        summary: { partial: { ...partial, is_verified: false } },
+      },
+    ]);
+
+    renderComponent(['expired', 'partial', 'unverified']);
+
+    await act(async () => {
+      fireEvent.click(cancelMenuItem());
+    });
+
+    expect(lastCancelFlowProps?.offers.map((o) => o.offer_id)).toEqual([
+      'partial',
+    ]);
   });
 
   it('is enabled for any non-empty selection, not just ones known to be active', () => {

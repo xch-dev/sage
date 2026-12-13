@@ -23,7 +23,7 @@ function createFixture(sourceOverrides = {}) {
     JSON.stringify({
       name: 'Test App',
       version: '1.0.0',
-      sageVersion: { min: '0.13.1' },
+      sageVersion: { min: '0.14.0' },
       ...sourceOverrides,
     }),
   );
@@ -65,6 +65,35 @@ function finalizeResult(fixture) {
     { encoding: 'utf8' },
   );
 }
+
+test('requires sageVersion.min to be a semantic version string', (t) => {
+  for (const sageVersion of [undefined, {}, { min: 14 }, { min: 'latest' }]) {
+    const fixture = createFixture({ sageVersion });
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(fixture.dist, 'index.html'), '<!doctype html>');
+
+    const result = finalizeResult(fixture);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /sageVersion.min must be a semantic version/);
+  }
+});
+
+test('requires Sage 0.14.0 for apps built with this SDK', (t) => {
+  for (const version of ['0.13.9', '0.14.0-rc.1']) {
+    const fixture = createFixture({ sageVersion: { min: version } });
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(fixture.dist, 'index.html'), '<!doctype html>');
+
+    const result = finalizeResult(fixture);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /sageVersion.min of 0.14.0 or newer/);
+  }
+
+  const fixture = createFixture({ sageVersion: { min: '0.15.0' } });
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(fixture.dist, 'index.html'), '<!doctype html>');
+  assert.equal(finalize(fixture).sageVersion.min, '0.15.0');
+});
 
 test('does not exclude files by default', (t) => {
   const fixture = createFixture();

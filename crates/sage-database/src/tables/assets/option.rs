@@ -94,7 +94,8 @@ impl Database {
                 asset_description, asset_is_visible, asset_is_sensitive_content,
                 asset_hidden_puzzle_hash, wallet_coins.created_height, wallet_coins.spent_height,
                 wallet_coins.parent_coin_hash, wallet_coins.puzzle_hash, wallet_coins.amount, wallet_coins.p2_puzzle_hash,
-                offer_hash AS 'offer_hash?', created_timestamp, spent_timestamp,
+                offer_hash AS 'offer_hash?', mempool_item_hash AS 'mempool_item_hash?',
+                created_timestamp, spent_timestamp,
                 clawback_expiration_seconds AS 'clawback_timestamp?', clawback_version AS 'clawback_version?',
                 p2_options.expiration_seconds AS option_expiration_seconds,
                 EXISTS (
@@ -130,9 +131,11 @@ impl Database {
         .fetch_optional(&self.pool)
         .await?
         .map(|row| {
+            let asset_hash: Bytes32 = row.asset_hash.convert()?;
+
             Ok(OptionRow {
                 asset: Asset {
-                    hash: row.asset_hash.convert()?,
+                    hash: asset_hash,
                     name: row.asset_name,
                     ticker: row.asset_ticker,
                     precision: row.asset_precision.convert()?,
@@ -179,8 +182,9 @@ impl Database {
                         row.amount.convert()?,
                     ),
                     p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
+                    asset_hash,
                     kind: CoinKind::Option,
-                    mempool_item_hash: None,
+                    mempool_item_hash: row.mempool_item_hash.convert()?,
                     offer_hash: row.offer_hash.convert()?,
                     clawback_timestamp: row.clawback_timestamp.convert()?,
                     clawback_version: row.clawback_version.convert()?,
@@ -593,6 +597,7 @@ async fn owned_options(
                         row.get::<Vec<u8>, _>("amount").convert()?,
                     ),
                     p2_puzzle_hash: row.get::<Vec<u8>, _>("p2_puzzle_hash").convert()?,
+                    asset_hash: row.get::<Vec<u8>, _>("asset_hash").convert()?,
                     kind: CoinKind::Option,
                     mempool_item_hash: row
                         .get::<Option<Vec<u8>>, _>("mempool_item_hash")

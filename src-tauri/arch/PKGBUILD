@@ -1,5 +1,5 @@
 pkgname=sage-wallet
-pkgver=0.13.1
+pkgver=0.14.0
 pkgrel=1
 pkgdesc='A light wallet for the Chia blockchain'
 arch=('x86_64')

@@ -32,10 +32,11 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
+import { copySensitiveText } from '@/lib/clipboard';
+import { toCustomError } from '@/lib/errors';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { CopyIcon, RefreshCwIcon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
@@ -55,16 +56,18 @@ export default function CreateWallet() {
       .importWallet({
         name: values.walletName,
         key: values.mnemonic,
+        // The initial sync status needs a receive address before background sync starts.
+        derivation_index: 1,
         save_secrets: values.saveMnemonic,
         emoji: values.emoji || null,
       })
-      .catch(addError)
       .then(async () => {
         await fetchState();
         const data = await commands.getWallet({});
         setWallet(data.wallet);
         navigate('/wallet');
-      });
+      })
+      .catch((error) => addError(toCustomError(error)));
   };
 
   return (
@@ -121,8 +124,8 @@ function CreateForm(props: {
   const mnemonic = form.watch('mnemonic');
   const copyMnemonic = useCallback(() => {
     if (!mnemonic) return;
-    writeText(mnemonic);
-  }, [mnemonic]);
+    copySensitiveText(mnemonic).catch(addError);
+  }, [mnemonic, addError]);
 
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
 

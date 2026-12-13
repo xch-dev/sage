@@ -20,12 +20,14 @@ vi.mock('@/hooks/useErrors', () => ({
 }));
 
 const { useOfferData } = await import('./useOfferData');
+const { notifyOffersChanged } = await import('@/lib/offerChanges');
 
 const base: OfferQueryParams = {
   page: 1,
   pageSize: 2,
   query: null,
   status: 'all',
+  kind: 'all',
   findSide: 'any',
   sort: 'created',
   ascending: false,
@@ -54,6 +56,23 @@ beforeEach(() => {
 });
 
 describe('useOfferData', () => {
+  it('reloads when an offer is saved elsewhere, such as over WalletConnect', async () => {
+    getOffers.mockResolvedValue({ offers: [], total: 0 });
+    const { result, unmount } = renderHook(() => useOfferData(base));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+
+    getOffers.mockResolvedValue({ offers: [offer('a')], total: 1 });
+    act(() => notifyOffersChanged());
+
+    await waitFor(() => expect(result.current.offers).toEqual([offer('a')]));
+
+    // Stops listening once the page is gone.
+    unmount();
+    const calls = getOffers.mock.calls.length;
+    notifyOffersChanged();
+    expect(getOffers).toHaveBeenCalledTimes(calls);
+  });
+
   it('sends paging, filter, and sort fields', async () => {
     getOffers.mockResolvedValue({ offers: [], total: 0 });
     renderHook(() =>
@@ -61,6 +80,7 @@ describe('useOfferData', () => {
         ...base,
         page: 3,
         status: 'active',
+        kind: 'partial',
         query: 'sbx',
         findSide: 'offered',
       }),
@@ -70,6 +90,7 @@ describe('useOfferData', () => {
       offset: 4,
       limit: 2,
       status: 'active',
+      kind: 'partial',
       find_value: 'sbx',
       find_side: 'offered',
       sort_mode: 'created',

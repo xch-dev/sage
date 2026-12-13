@@ -1,5 +1,6 @@
 import { commands, events, OfferRecord } from '@/bindings';
 import { useErrors } from '@/hooks/useErrors';
+import { onOffersChanged } from '@/lib/offerChanges';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { OfferQueryParams } from './useOfferParams';
 
@@ -8,6 +9,7 @@ export function useOfferData({
   pageSize,
   query,
   status,
+  kind,
   findSide,
   sort,
   ascending,
@@ -31,6 +33,7 @@ export function useOfferData({
     pageSize,
     query,
     status,
+    kind,
     findSide,
     sort,
     ascending,
@@ -45,6 +48,7 @@ export function useOfferData({
         offset: (page - 1) * pageSize,
         limit: pageSize,
         status: status === 'all' ? null : status,
+        kind: kind === 'all' ? null : kind,
         find_value: query,
         find_side: findSide,
         sort_mode: sort,
@@ -71,6 +75,7 @@ export function useOfferData({
     page,
     pageSize,
     status,
+    kind,
     query,
     findSide,
     sort,
@@ -88,8 +93,15 @@ export function useOfferData({
       }
     });
 
+    // Offers saved or removed outside this page, such as by a WalletConnect
+    // request, change no coins, so no sync event reports them.
+    const stopOffersChanged = onOffersChanged(() => {
+      refresh();
+    });
+
     return () => {
       unlisten.then((u) => u());
+      stopOffersChanged();
     };
   }, [refresh]);
 

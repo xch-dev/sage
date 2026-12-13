@@ -4,9 +4,10 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useUpdates } from '@/contexts/UpdateContext';
+import { useLogout } from '@/hooks/useLogout';
 import { usePeers } from '@/hooks/usePeers';
 import { offersEnabled, optionsEnabled } from '@/lib/features';
-import { logoutAndUpdateState, useWalletState } from '@/state';
+import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
@@ -25,7 +26,6 @@ import {
   SquareUserRound,
   WalletIcon,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { NavLink } from './NavLink';
 import { Separator } from './ui/separator';
 
@@ -120,7 +120,7 @@ export function TopNav({ isCollapsed }: NavProps) {
 }
 
 export function BottomNav({ isCollapsed }: NavProps) {
-  const navigate = useNavigate();
+  const logout = useLogout();
   const { update, openRelease } = useUpdates();
   const updateVersion = update?.version ?? '';
 
@@ -143,12 +143,6 @@ export function BottomNav({ isCollapsed }: NavProps) {
     peers?.reduce((max, peer) => {
       return Math.max(max, peer.peak_height);
     }, 0) || 0;
-
-  const logout = () => {
-    logoutAndUpdateState().then(() => {
-      navigate('/');
-    });
-  };
 
   const className = isCollapsed ? 'h-5 w-5' : 'h-4 w-4';
 

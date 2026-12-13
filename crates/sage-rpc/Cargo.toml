@@ -1,6 +1,6 @@
 [package]
 name = "sage-rpc"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "An RPC server for Sage wallet."
@@ -30,6 +30,8 @@ serde_json = { workspace = true }
 indexmap = { workspace = true }
 
 [dev-dependencies]
+sage-client = { workspace = true }
+reqwest = { workspace = true }
 tempfile = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 rand = { workspace = true }

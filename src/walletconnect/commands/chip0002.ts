@@ -1,5 +1,4 @@
 import { commands } from '@/bindings';
-import { BigNumber } from 'bignumber.js';
 import { Params } from '../commands';
 import { HandlerContext } from '../handler';
 
@@ -47,28 +46,12 @@ export async function handleGetAssetCoins(
 export async function handleGetAssetBalance(
   params: Params<'chip0002_getAssetBalance'>,
 ) {
-  const data = await commands.getAssetCoins({
-    ...params,
-    includedLocked: true,
-  });
-
-  let confirmed = BigNumber(0);
-  let spendable = BigNumber(0);
-  let spendableCoinCount = 0;
-
-  for (const record of data) {
-    confirmed = confirmed.plus(record.coin.amount);
-
-    if (!record.locked) {
-      spendable = spendable.plus(record.coin.amount);
-      spendableCoinCount += 1;
-    }
-  }
+  const data = await commands.getAssetBalance(params);
 
   return {
-    confirmed: confirmed.toString(),
-    spendable: spendable.toString(),
-    spendableCoinCount,
+    confirmed: data.confirmed.toString(),
+    spendable: data.spendable.toString(),
+    spendableCoinCount: data.spendableCoinCount,
   };
 }
 
