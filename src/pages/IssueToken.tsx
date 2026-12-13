@@ -26,12 +26,14 @@ import { TriangleAlertIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
+import { useIsMounted } from 'usehooks-ts';
 import * as z from 'zod';
 import { commands, TransactionResponse } from '../bindings';
 import Container from '../components/Container';
 import { useWalletState } from '../state';
 
 export default function IssueToken() {
+  const isMounted = useIsMounted();
   const navigate = useNavigate();
   const { unit, selectable_balance } = useWalletState().sync;
   const { ticker, precision } = unit;
@@ -73,6 +75,7 @@ export default function IssueToken() {
 
     try {
       const fees = await feeParams(values.fee, precision);
+      if (!isMounted()) return;
       const transaction = await commands.issueCat({
         name: values.name,
         ticker: values.ticker,

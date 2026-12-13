@@ -3,15 +3,19 @@
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
+  act,
   cleanup,
   render,
   screen,
   fireEvent,
   waitFor,
 } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { ReactNode } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearFeeRates } from '@/lib/fees';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { TokenList } from './TokenList';
 import IssueToken from './IssueToken';
 
 const mocks = vi.hoisted(() => ({
@@ -20,7 +24,22 @@ const mocks = vi.hoisted(() => ({
   isTransactionDisabled: false,
   selectable_balance: '1000000000000' as string | number,
 }));
-vi.mock('@/bindings', () => ({ commands: mocks }));
+vi.mock('@/bindings', () => ({
+  commands: {
+    ...mocks,
+    getToken: async () => ({ token: null }),
+    getCats: async () => ({ cats: [] }),
+  },
+  events: { syncEvent: { listen: async () => vi.fn() } },
+}));
+vi.mock('@/hooks/usePrices', () => ({ usePrices: () => ({}) }));
+vi.mock('@/hooks/useErrors', () => ({
+  useErrors: () => ({ addError: vi.fn }),
+}));
+vi.mock('@/components/TokenOptions', () => ({ TokenOptions: () => null }));
+vi.mock('@/components/TokenGridView', () => ({ TokenGridView: () => null }));
+vi.mock('@/components/TokenListView', () => ({ TokenListView: () => null }));
+vi.mock('@/components/ReceiveAddress', () => ({ ReceiveAddress: () => null }));
 vi.mock('@/state', () => ({
   useWalletState: () => ({
     sync: {
@@ -35,13 +54,19 @@ vi.mock('@/components/ConfirmationDialog', () => ({
   default: ({
     response,
     additionalData,
+    close,
   }: {
     response: unknown;
-    additionalData?: { title: string };
-  }) => (response ? additionalData?.title : null),
-}));
-vi.mock('@/components/confirmations/TokenConfirmation', () => ({
-  TokenConfirmation: () => null,
+    additionalData?: { title: string; content: ReactNode };
+    close: () => void;
+  }) =>
+    response ? (
+      <div role='dialog'>
+        {additionalData?.title}
+        {additionalData?.content}
+        <button onClick={close}>Cancel</button>
+      </div>
+    ) : null,
 }));
 
 beforeEach(() => {
@@ -132,9 +157,15 @@ it('keeps the form busy through fee lookup and preparation, then opens confirmat
     }),
   );
   fireEvent.click(button);
+  // A late input event must not change the details of the pending request.
+  fireEvent.change(screen.getByLabelText('Name'), {
+    target: { value: 'Changed' },
+  });
   expect(mocks.issueCat).toHaveBeenCalledTimes(1);
   tx.resolve({});
   await screen.findByText('Token Details');
+  screen.getByText('Test');
+  screen.getByText('1.234 TST');
 });
 
 it.each([0, '0'])(
@@ -195,4 +226,62 @@ it('keeps the entered values when fee lookup fails and retries the estimate', as
   fireEvent.click(button);
   await screen.findByText('Token Details');
   expect(screen.queryByText('Fee estimate unavailable')).toBeNull();
+});
+
+it.each([true, false])(
+  'explains or opens issuance from Assets (disabled %s)',
+  async (disabled) => {
+    mocks.isTransactionDisabled = disabled;
+    render(
+      <I18nProvider i18n={i18n}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={['/wallet']}>
+            <Routes>
+              <Route path='/wallet' element={<TokenList />} />
+              <Route path='/wallet/issue-token' element={<IssueToken />} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </I18nProvider>,
+    );
+    const entry = screen.getByRole('button', { name: 'Issue new token' });
+    expect(entry.matches(':disabled')).toBe(disabled);
+    expect(Boolean(screen.queryByText(/signing keys/))).toBe(disabled);
+    await act(async () => {
+      fireEvent.click(entry);
+    });
+    expect(Boolean(screen.queryByLabelText('Name'))).toBe(!disabled);
+  },
+);
+
+it('abandons preparation if the page closes during fee lookup', async () => {
+  const rates = deferred();
+  mocks.getFeeRate.mockReturnValue(rates.promise);
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  await screen.findByText('Preparing transaction…');
+  cleanup();
+  await act(async () => rates.resolve({ tiers: [], fee_per_cost: 5 }));
+  expect(mocks.issueCat).not.toHaveBeenCalled();
+});
+
+it('shows the exact submitted details and refreshes them after cancellation', async () => {
+  const button = mount();
+  fill('0.001');
+  fireEvent.click(button);
+  await screen.findByText('0.001 TST');
+  screen.getByText('Test');
+  screen.getByText('No');
+  fireEvent.click(screen.getByText('Cancel'));
+  fill('9007199254740991.123');
+  fireEvent.change(screen.getByLabelText('Name'), {
+    target: { value: 'Next' },
+  });
+  fireEvent.click(screen.getByRole('switch'));
+  fireEvent.click(button);
+  await screen.findByText('9007199254740991.123 TST');
+  screen.getByText('Next');
+  screen.getByText('Yes');
+  expect(screen.queryByText('Test')).toBeNull();
 });
