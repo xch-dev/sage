@@ -23,14 +23,14 @@ use sage_wallet::{
     Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
     aggregate_offers, offer_royalty_amounts, sort_offer,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::{
     ConfirmationInfo, Error, ExtractedNftData, Result, Sage, build_with_fee, decode_offer_status,
     encode_nft_updater_kind, encode_offer_status, extract_nft_data, is_partial_offer, json_bundle,
     offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash,
-    parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids,
+    parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -112,6 +112,12 @@ impl Sage {
             ..
         } = req;
         let pre_split_fee = req.pre_split_fee.clone();
+
+        // An offer that has already expired can't be taken, so it isn't worth signing. This is
+        // checked here rather than only by callers, since time passes while the user approves.
+        if expires_at_second.is_some_and(|expires_at| expires_at <= unix_time()) {
+            return Err(Error::OfferExpirationInPast);
+        }
 
         let (offered, requested, info) = self.make_offer_assets(&wallet, req).await?;
 
@@ -770,10 +776,7 @@ impl Sage {
         let wallet = self.wallet()?;
         let offer_id = prepared.row.offer_id;
 
-        let inserted_timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time is before the UNIX epoch")
-            .as_secs();
+        let inserted_timestamp = unix_time();
 
         let mut tx = wallet.db.tx().await?;
 
@@ -1003,7 +1006,10 @@ impl Sage {
 
             let option_assets = if asset.kind == AssetKind::Option {
                 let Some(row) = wallet.db.option_assets(asset.hash).await? else {
-                    return Err(Error::MissingOption(asset.hash));
+                    return Err(Error::MissingOfferOption {
+                        offer_id: offer.offer_id,
+                        option_id: asset.hash,
+                    });
                 };
 
                 Some(OptionAssets {

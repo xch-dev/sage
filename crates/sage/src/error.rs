@@ -175,6 +175,9 @@ pub enum Error {
     #[error("The offer's NFT royalties are not the ones that were approved")]
     OfferRoyaltiesChanged,
 
+    #[error("The offer's expiration is in the past")]
+    OfferExpirationInPast,
+
     #[error("Invalid hash: {0}")]
     InvalidHash(String),
 
@@ -240,6 +243,14 @@ pub enum Error {
 
     #[error("Missing offer: {0}")]
     MissingOffer(Bytes32),
+
+    /// A saved offer whose option details aren't stored. The offer itself exists, so this
+    /// isn't reported as not found.
+    #[error("Missing option {option_id} of saved offer {offer_id}")]
+    MissingOfferOption {
+        offer_id: Bytes32,
+        option_id: Bytes32,
+    },
 
     #[error(
         "Offer {0} can't be cancelled on-chain until the transaction splitting its coins is confirmed"
@@ -398,6 +409,7 @@ impl Error {
             | Self::NotInitialized
             | Self::InvalidConfig { .. }
             | Self::FingerprintCollision(..)
+            | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
             Self::UnknownFingerprint
@@ -431,6 +443,7 @@ impl Error {
             | Self::InvalidAmount(..)
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
+            | Self::OfferExpirationInPast
             | Self::Address(..)
             | Self::InvalidDidId(..)
             | Self::InvalidNftId(..)

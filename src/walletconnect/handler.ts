@@ -29,9 +29,13 @@ import {
   handleCancelOffer,
   handleCreateOffer,
   handleCreatePartialOffer,
+  handleGetAllOffers,
+  handleGetOfferRecord,
   handleImportOffer,
   handleTakeOffer,
 } from './commands/offers';
+import { WalletConnectError } from './errors';
+import { notifyOffersChanged } from '@/lib/offerChanges';
 import { t } from '@lingui/core/macro';
 
 export interface HandlerContext {
@@ -52,7 +56,45 @@ const SIGNING_COMMANDS = new Set<WalletConnectCommand>([
   'chia_bulkMintNfts',
 ]);
 
-export const handleCommand = async (
+// Requests that can save, change or remove an offer in the wallet.
+const OFFER_COMMANDS = new Set<WalletConnectCommand>([
+  'chia_createOffer',
+  'chia_createPartialOffer',
+  'chia_importOffer',
+  'chia_takeOffer',
+  'chia_cancelOffer',
+]);
+
+// Lookups for which "not found" is an expected answer for the site, not a
+// failure worth interrupting the user over. The site still gets the error.
+const LOOKUP_COMMANDS = new Set<WalletConnectCommand>(['chia_getOfferRecord']);
+
+/**
+ * Whether a failed request should be shown to the user in Sage. A request the
+ * user declined has already been dealt with, and a lookup that found nothing
+ * was never seen by the user, so neither is shown.
+ */
+export function shouldShowRequestError(
+  command: WalletConnectCommand,
+  error: unknown,
+): boolean {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    error.kind === 'cancelled'
+  ) {
+    return false;
+  }
+
+  return !(
+    LOOKUP_COMMANDS.has(command) &&
+    error instanceof WalletConnectError &&
+    error.code === 'not_found'
+  );
+}
+
+const runCommand = async (
   command: WalletConnectCommand,
   params: unknown,
   context: HandlerContext,
@@ -104,6 +146,10 @@ export const handleCommand = async (
       return await handleTakeOffer(parseCommand(command, params), context);
     case 'chia_cancelOffer':
       return await handleCancelOffer(parseCommand(command, params), context);
+    case 'chia_getAllOffers':
+      return await handleGetAllOffers(parseCommand(command, params));
+    case 'chia_getOfferRecord':
+      return await handleGetOfferRecord(parseCommand(command, params));
     case 'chia_getNfts':
       return await handleGetNfts(parseCommand(command, params));
     case 'chia_getWalletBalances':
@@ -134,4 +180,18 @@ export const handleCommand = async (
     default:
       throw new Error(`Unknown command: ${command}`);
   }
+};
+
+export const handleCommand = async (
+  command: WalletConnectCommand,
+  params: unknown,
+  context: HandlerContext,
+) => {
+  const result = await runCommand(command, params, context);
+
+  // So the Offers page shows the change right away, as it does for offers
+  // made in Sage itself.
+  if (OFFER_COMMANDS.has(command)) notifyOffersChanged();
+
+  return result;
 };

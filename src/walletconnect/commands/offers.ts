@@ -1,6 +1,13 @@
-import { commands } from '@/bindings';
+import {
+  commands,
+  OfferAsset,
+  OfferRecord,
+  PartialOfferSummary,
+} from '@/bindings';
 import { canDeleteOffer } from '@/lib/partialOffers';
-import { Params } from '../commands';
+import { Params, Return } from '../commands';
+import { WalletConnectError } from '../errors';
+import { assertNotExpired } from '../expiry';
 import { HandlerContext } from '../handler';
 
 export async function handleCreateOffer(
@@ -10,6 +17,9 @@ export async function handleCreateOffer(
   if (!(await context.promptIfEnabled())) {
     throw new Error('Authentication failed');
   }
+
+  // Signing in can take long enough for the offer to expire.
+  assertNotExpired(params.expiresAt);
 
   const data = await commands.makeOffer({
     fee: params.fee ?? 0,
@@ -23,7 +33,7 @@ export async function handleCreateOffer(
       hidden_puzzle_hash: asset.hiddenPuzzleHash,
       amount: asset.amount,
     })),
-    expires_at_second: null,
+    expires_at_second: params.expiresAt ?? null,
   });
 
   return {
@@ -39,6 +49,9 @@ export async function handleCreatePartialOffer(
   if (!(await context.promptIfEnabled())) {
     throw new Error('Authentication failed');
   }
+
+  // Signing in can take long enough for the offer to expire.
+  assertNotExpired(params.expiresAt);
 
   // Without a hidden puzzle hash, the wallet decides whether the requested CAT
   // is revocable from what it knows about the CAT. The approval dialog shows
@@ -152,4 +165,122 @@ export async function handleCancelOffer(
   });
 
   return {};
+}
+
+const OFFERS_PAGE_SIZE = 50;
+
+function toOfferAsset({ asset, amount, royalty, nft_royalty }: OfferAsset) {
+  // For an NFT, the backend stores its royalty rate where other assets have a
+  // payment, so the rate is passed on separately.
+  const isNft = asset.kind === 'nft';
+
+  return {
+    assetId: asset.asset_id,
+    kind: asset.kind,
+    name: asset.name,
+    ticker: asset.ticker,
+    precision: asset.precision,
+    amount: amount.toString(),
+    royalty: isNft ? '0' : royalty.toString(),
+    royaltyBasisPoints: isNft
+      ? (nft_royalty?.royalty_basis_points ?? Number(royalty))
+      : null,
+    revocationAddress: asset.revocation_address,
+  };
+}
+
+function toPartialOffer(partial: PartialOfferSummary) {
+  const amount = (value: string | number | null) =>
+    value === null ? null : value.toString();
+
+  return {
+    coinId: partial.coin_id,
+    isVerified: partial.is_verified,
+    totalOfferedAmount: partial.total_offered_amount.toString(),
+    remainingOfferedAmount: partial.remaining_offered_amount.toString(),
+    filledOfferedAmount: partial.filled_offered_amount.toString(),
+    filledRequestedAmount: partial.filled_requested_amount.toString(),
+    remainingRequestedAmount: amount(partial.remaining_requested_amount),
+    minRequestedAmount: amount(partial.min_requested_amount),
+    requiredFee: amount(partial.required_fee),
+    priceNumerator: amount(partial.price_numerator),
+    priceDenominator: amount(partial.price_denominator),
+    fills: partial.fills.map((fill) => ({
+      coinId: fill.coin_id,
+      requestedAmount: fill.requested_amount.toString(),
+      offeredAmount: fill.offered_amount.toString(),
+      height: fill.height,
+      timestamp: fill.timestamp,
+    })),
+  };
+}
+
+function toOfferRecord(
+  record: OfferRecord,
+  includeOfferData: boolean,
+): Return<'chia_getOfferRecord'> {
+  return {
+    id: record.offer_id,
+    kind: record.kind ?? 'normal',
+    status: record.status,
+    creationTimestamp: record.creation_timestamp,
+    expirationHeight: record.summary.expiration_height,
+    expirationTimestamp: record.summary.expiration_timestamp,
+    fee: record.summary.fee.toString(),
+    offered: record.summary.maker.map(toOfferAsset),
+    requested: record.summary.taker.map(toOfferAsset),
+    partial: record.summary.partial
+      ? toPartialOffer(record.summary.partial)
+      : null,
+    ...(includeOfferData && record.offer ? { offer: record.offer } : {}),
+  };
+}
+
+export async function handleGetAllOffers(
+  params: Params<'chia_getAllOffers'>,
+): Promise<Return<'chia_getAllOffers'>> {
+  const data = await commands.getOffers({
+    offset: params?.offset ?? 0,
+    limit: params?.limit ?? OFFERS_PAGE_SIZE,
+    status: params?.status ?? null,
+    kind: params?.kind ?? null,
+    sort_mode: params?.sortMode ?? null,
+    ascending: params?.ascending ?? false,
+  });
+
+  // The user approved sharing the signed offers before this ran.
+  const includeOfferData = params?.includeOfferData ?? false;
+
+  return {
+    offers: data.offers.map((record) =>
+      toOfferRecord(record, includeOfferData),
+    ),
+    total: data.total,
+  };
+}
+
+export async function handleGetOfferRecord(
+  params: Params<'chia_getOfferRecord'>,
+): Promise<Return<'chia_getOfferRecord'>> {
+  try {
+    const { offer } = await commands.getOffer({ offer_id: params.id });
+    return toOfferRecord(offer, params.includeOfferData ?? false);
+  } catch (error) {
+    // The site may be checking offers it made earlier, so it gets a code it
+    // can rely on when the wallet no longer has one.
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'kind' in error &&
+      error.kind === 'not_found'
+    ) {
+      throw new WalletConnectError(
+        'reason' in error && typeof error.reason === 'string'
+          ? error.reason
+          : 'Offer not found',
+        'not_found',
+      );
+    }
+    throw error;
+  }
 }

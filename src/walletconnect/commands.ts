@@ -25,6 +25,24 @@ const assetAmount = z.object({
   amount: safeAmount,
 });
 
+// The latest expiry an offer can have: the last second of the year 9999.
+const MAX_EXPIRES_AT = 253_402_300_799;
+
+// When an offer stops being takeable, in seconds since the Unix epoch. This
+// doesn't depend on the clock, since a request can expire while it waits to be
+// approved: the handlers check that it hasn't expired once it's approved.
+const expiresAt = z
+  .number()
+  .int()
+  .positive()
+  .max(MAX_EXPIRES_AT, { error: 'expiresAt is after the year 9999' });
+
+// #1045 proposed `expiresAtSecond`. A site that sends it would otherwise get
+// an offer that never expires, since unknown keys are dropped.
+const misspelledExpiresAt = z
+  .never({ error: 'Use expiresAt, not expiresAtSecond' })
+  .optional();
+
 const nft = z.object({
   launcherId: z.string(),
   collectionId: z.string().nullable(),
@@ -125,6 +143,87 @@ const pendingTransfer = z.object({
   executorCoinId: z.string(),
   updateConfirmationHeight: z.number(),
   updateSlotCoinId: z.string().nullable(),
+});
+
+// An asset on one side of an offer. XCH has a null assetId, a CAT its asset id
+// in hex, and an NFT, DID or option its bech32m id (nft1..., did:chia:1...,
+// option1...).
+const offerAssetRecord = z.object({
+  assetId: z.string().nullable(),
+  kind: z.enum(['token', 'nft', 'did', 'option']),
+  name: z.string().nullable(),
+  ticker: z.string().nullable(),
+  precision: z.number(),
+  amount: z.string(),
+  // The royalty paid on top of this amount to the creators of the NFTs it is
+  // traded for. Always 0 for an NFT itself.
+  royalty: z.string(),
+  // An NFT's royalty rate, in basis points (500 is 5%). Null for other assets.
+  royaltyBasisPoints: z.number().nullable(),
+  // Set for a CAT with a revocation layer.
+  revocationAddress: z.string().nullable(),
+});
+
+const offerStatus = z.enum([
+  'pending',
+  'active',
+  'completed',
+  'cancelled',
+  'expired',
+]);
+
+const offerKind = z.enum(['normal', 'partial']);
+
+// The terms and progress of a CHIP-0052 partial offer. Amounts are in mojos.
+// An offer found on chain is unverified until it's imported or first filled,
+// and the amounts that depend on its terms are null until then.
+const partialOfferRecord = z.object({
+  // The coin that holds what's left, unless it was used up or clawed back.
+  coinId: z.string().nullable(),
+  isVerified: z.boolean(),
+  totalOfferedAmount: z.string(),
+  remainingOfferedAmount: z.string(),
+  filledOfferedAmount: z.string(),
+  filledRequestedAmount: z.string(),
+  remainingRequestedAmount: z.string().nullable(),
+  minRequestedAmount: z.string().nullable(),
+  requiredFee: z.string().nullable(),
+  // A fill that pays r of the requested asset takes
+  // floor(r * priceNumerator / priceDenominator) of the offered asset.
+  priceNumerator: z.string().nullable(),
+  priceDenominator: z.string().nullable(),
+  // Oldest first. Only tracked for the wallet's own offers.
+  fills: z.array(
+    z.object({
+      coinId: z.string(),
+      requestedAmount: z.string(),
+      offeredAmount: z.string(),
+      height: z.number(),
+      timestamp: z.number().nullable(),
+    }),
+  ),
+});
+
+// An offer in the wallet: one it made, or one the user imported. `offered` is
+// what the maker gives and `requested` what the maker receives; for a partial
+// offer, that's the whole offer as it was made.
+const offerRecord = z.object({
+  id: z.string(),
+  kind: offerKind,
+  status: offerStatus,
+  creationTimestamp: z.number(),
+  expirationHeight: z.number().nullable(),
+  expirationTimestamp: z.number().nullable(),
+  fee: z.string(),
+  offered: z.array(offerAssetRecord),
+  requested: z.array(offerAssetRecord),
+  // Set for a partial offer.
+  partial: partialOfferRecord.nullable(),
+  // The signed offer string, only when the site asked for it with
+  // includeOfferData and the user approved sharing it. A partial offer's
+  // describes the coin that holds what's left, so it changes with every fill,
+  // and it's left out while the offer's terms aren't known.
+  offer: z.string().optional(),
 });
 
 enum MempoolInclusionStatus {
@@ -255,8 +354,9 @@ export const walletConnectCommands = {
       minRequestAmount: safeAmount.optional(),
       // The network fee that each fill must pay, in mojos.
       requiredFee: safeAmount.optional(),
-      // When the offer stops being fillable, in seconds since the Unix epoch.
-      expiresAt: z.number().int().positive().optional(),
+      // When the offer stops being fillable.
+      expiresAt: expiresAt.optional(),
+      expiresAtSecond: misspelledExpiresAt,
       fee: safeAmount.optional(),
     }),
     returnType: z.object({
@@ -282,6 +382,10 @@ export const walletConnectCommands = {
       offerAssets: z.array(assetAmount),
       requestAssets: z.array(assetAmount),
       fee: safeAmount.optional(),
+      // When the offer stops being takeable. Leave it out for an offer that
+      // never expires.
+      expiresAt: expiresAt.optional(),
+      expiresAtSecond: misspelledExpiresAt,
     }),
     returnType: z.object({
       id: z.string(),
@@ -301,6 +405,42 @@ export const walletConnectCommands = {
     }),
     returnType: z.object({}),
     confirm: true,
+  },
+  // The wallet's offers, newest first unless sorted otherwise. Read-only, so it
+  // doesn't ask the user, like the reference wallet's method of the same name,
+  // unless the site asks for the signed offers (see requiresApproval).
+  chia_getAllOffers: {
+    paramsType: z
+      .object({
+        offset: z.number().int().min(0).optional(),
+        // Each record is read with its assets, so a call returns at most a page.
+        limit: z.number().int().min(1).max(100).optional(),
+        status: offerStatus.optional(),
+        kind: offerKind.optional(),
+        sortMode: z.enum(['created', 'expiration']).optional(),
+        ascending: z.boolean().optional(),
+        // Include the signed offer strings. The user is asked first, since
+        // anyone with one can take the offer.
+        includeOfferData: z.boolean().optional(),
+      })
+      .optional(),
+    returnType: z.object({
+      offers: z.array(offerRecord),
+      // How many offers match the status and kind filters, before paging.
+      total: z.number(),
+    }),
+    confirm: false,
+  },
+  chia_getOfferRecord: {
+    paramsType: z.object({
+      id: z
+        .string()
+        .regex(/^[0-9a-fA-F]{64}$/, 'id must be a 32-byte hex offer id'),
+      // As for chia_getAllOffers.
+      includeOfferData: z.boolean().optional(),
+    }),
+    returnType: offerRecord,
+    confirm: false,
   },
   chia_getNfts: {
     paramsType: z.object({
@@ -506,3 +646,29 @@ export const parseCommand = <C extends WalletConnectCommand>(
   const commandInfo = walletConnectCommands[command];
   return commandInfo.paramsType.parse(params) as Params<C>;
 };
+
+// Lookups that only need approval when the site asks for the signed offers.
+const OFFER_DATA_COMMANDS = new Set<WalletConnectCommand>([
+  'chia_getAllOffers',
+  'chia_getOfferRecord',
+]);
+
+/**
+ * Whether the user has to approve a request before it runs. A signed offer can
+ * be taken by anyone who has it, so a site gets one only with the user's
+ * approval, while the rest of an offer's details are shared without asking.
+ */
+export function requiresApproval(
+  command: WalletConnectCommand,
+  params: unknown,
+): boolean {
+  if (walletConnectCommands[command].confirm) return true;
+
+  return (
+    OFFER_DATA_COMMANDS.has(command) &&
+    typeof params === 'object' &&
+    params !== null &&
+    'includeOfferData' in params &&
+    params.includeOfferData === true
+  );
+}

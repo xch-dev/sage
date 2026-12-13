@@ -1,5 +1,6 @@
 import { commands, events, OfferRecord } from '@/bindings';
 import { useErrors } from '@/hooks/useErrors';
+import { onOffersChanged } from '@/lib/offerChanges';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { OfferQueryParams } from './useOfferParams';
 
@@ -92,8 +93,15 @@ export function useOfferData({
       }
     });
 
+    // Offers saved or removed outside this page, such as by a WalletConnect
+    // request, change no coins, so no sync event reports them.
+    const stopOffersChanged = onOffersChanged(() => {
+      refresh();
+    });
+
     return () => {
       unlisten.then((u) => u());
+      stopOffersChanged();
     };
   }, [refresh]);
 
