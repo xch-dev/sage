@@ -1,5 +1,5 @@
 import { i18n } from '@lingui/core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   commands: {
@@ -230,7 +230,6 @@ describe('chia_createOffer', () => {
   });
 
   it.each([
-    ['in the past', Math.floor(Date.now() / 1000) - 1],
     ['zero', 0],
     ['not a whole second', inAnHour + 0.5],
     ['after the year 9999', 253_402_300_800],
@@ -244,14 +243,80 @@ describe('chia_createOffer', () => {
     ).toThrow();
   });
 
-  it('rejects a partial offer expiry in the past', () => {
-    expect(() =>
-      parseCommand('chia_createPartialOffer', {
-        offerAsset: { assetId: '', amount: 1000 },
-        requestAsset: { assetId: 'aa', amount: 50 },
-        expiresAt: Math.floor(Date.now() / 1000) - 1,
-      }),
-    ).toThrow();
+  it.each(['chia_createOffer', 'chia_createPartialOffer'] as const)(
+    '%s rejects the expiresAtSecond spelling',
+    (method) => {
+      const params =
+        method === 'chia_createOffer'
+          ? { offerAssets: [], requestAssets: [] }
+          : {
+              offerAsset: { assetId: '', amount: 1000 },
+              requestAsset: { assetId: 'aa', amount: 50 },
+            };
+
+      expect(() =>
+        parseCommand(method, { ...params, expiresAtSecond: inAnHour }),
+      ).toThrow('Use expiresAt, not expiresAtSecond');
+    },
+  );
+
+  it('accepts a past expiry when parsing, since it is checked on approval', () => {
+    expect(
+      parseCommand('chia_createOffer', {
+        offerAssets: [],
+        requestAssets: [],
+        expiresAt: 1,
+      }).expiresAt,
+    ).toBe(1);
+  });
+
+  describe('when the offer expires before it is made', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_900_000_000_000);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // The user takes two minutes to sign in, by which time the offer has
+    // expired.
+    const slowContext = {
+      isReadOnly: false,
+      promptIfEnabled: () => {
+        vi.advanceTimersByTime(2 * 60 * 1000);
+        return Promise.resolve(true);
+      },
+    };
+
+    it('does not make a normal offer', async () => {
+      await expect(
+        handleCreateOffer(
+          parseCommand('chia_createOffer', {
+            offerAssets: [{ assetId: '', amount: 1000 }],
+            requestAssets: [{ assetId: 'aa', amount: 50 }],
+            expiresAt: 1_900_000_060,
+          }),
+          slowContext,
+        ),
+      ).rejects.toMatchObject({ code: 'expired' });
+      expect(mocks.commands.makeOffer).not.toHaveBeenCalled();
+    });
+
+    it('does not make a partial offer', async () => {
+      await expect(
+        handleCreatePartialOffer(
+          parseCommand('chia_createPartialOffer', {
+            offerAsset: { assetId: '', amount: 1000 },
+            requestAsset: { assetId: 'aa', amount: 50 },
+            expiresAt: 1_900_000_060,
+          }),
+          slowContext,
+        ),
+      ).rejects.toMatchObject({ code: 'expired' });
+      expect(mocks.commands.makePartialOffer).not.toHaveBeenCalled();
+    });
   });
 });
 

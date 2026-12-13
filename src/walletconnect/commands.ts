@@ -28,18 +28,20 @@ const assetAmount = z.object({
 // The latest expiry an offer can have: the last second of the year 9999.
 const MAX_EXPIRES_AT = 253_402_300_799;
 
-// When an offer stops being takeable, in seconds since the Unix epoch. It
-// must be in the future, since an offer that has already expired is of no
-// use to anyone.
+// When an offer stops being takeable, in seconds since the Unix epoch. This
+// doesn't depend on the clock, since a request can expire while it waits to be
+// approved: the handlers check that it hasn't expired once it's approved.
 const expiresAt = z
   .number()
   .int()
-  .refine((value) => value > Date.now() / 1000, {
-    message: 'expiresAt is in the past',
-  })
-  .refine((value) => value <= MAX_EXPIRES_AT, {
-    message: 'expiresAt is after the year 9999',
-  });
+  .positive()
+  .max(MAX_EXPIRES_AT, { error: 'expiresAt is after the year 9999' });
+
+// #1045 proposed `expiresAtSecond`. A site that sends it would otherwise get
+// an offer that never expires, since unknown keys are dropped.
+const misspelledExpiresAt = z
+  .never({ error: 'Use expiresAt, not expiresAtSecond' })
+  .optional();
 
 const nft = z.object({
   launcherId: z.string(),
@@ -354,6 +356,7 @@ export const walletConnectCommands = {
       requiredFee: safeAmount.optional(),
       // When the offer stops being fillable.
       expiresAt: expiresAt.optional(),
+      expiresAtSecond: misspelledExpiresAt,
       fee: safeAmount.optional(),
     }),
     returnType: z.object({
@@ -382,6 +385,7 @@ export const walletConnectCommands = {
       // When the offer stops being takeable. Leave it out for an offer that
       // never expires.
       expiresAt: expiresAt.optional(),
+      expiresAtSecond: misspelledExpiresAt,
     }),
     returnType: z.object({
       id: z.string(),

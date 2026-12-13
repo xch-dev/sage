@@ -9,6 +9,7 @@ import {
 import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
 import { HandleResolution } from '@/components/HandleResolution';
 import { OfferCard } from '@/components/OfferCard';
+import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
@@ -33,7 +34,6 @@ import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import {
   decodeHexMessage,
-  formatTimestamp,
   fromMojos,
   toMojos,
   isHex,
@@ -47,8 +47,10 @@ import {
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
-import { WalletConnectError } from '@/walletconnect/errors';
+import { requestError } from '@/walletconnect/errors';
+import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
+import { useRejectExpiredRequests } from '@/walletconnect/useRejectExpiredRequests';
 import {
   approveChiaNamespace,
   ChiaNamespaceApproval,
@@ -234,36 +236,13 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           isReadOnly,
         });
       } catch (error) {
-        const errorMessage =
-          error instanceof Error
-            ? error.message
-            : typeof error === 'object' && error !== null && 'reason' in error
-              ? (error.reason as string)
-              : 'Request failed';
+        const response = requestError(error);
         if (shouldShowRequestError(method, error)) {
-          addError({ kind: 'walletconnect', reason: errorMessage });
+          addError({ kind: 'walletconnect', reason: response.message });
         }
         console.error('WalletConnect request failed:', error);
 
-        // Recipients which couldn't be used, such as a handle which changed
-        // hands, are passed on as JSON so the dApp can tell which one failed.
-        const recipients =
-          typeof error === 'object' &&
-          error !== null &&
-          'recipients' in error &&
-          Array.isArray(error.recipients)
-            ? error.recipients
-            : null;
-
-        await respondWithError(request, {
-          code: 4001,
-          message: errorMessage,
-          ...(error instanceof WalletConnectError
-            ? { data: JSON.stringify({ code: error.code }) }
-            : recipients
-              ? { data: JSON.stringify({ recipients }) }
-              : {}),
-        });
+        await respondWithError(request, response);
         return;
       }
 
@@ -381,6 +360,10 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
           );
         }
 
+        if (isExpiredRequest(method, request.params.request.params)) {
+          throw expiredOfferError();
+        }
+
         if (!(await isForActiveWallet(request))) {
           await respondWithError(request, WRONG_WALLET_ERROR);
           return;
@@ -404,10 +387,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         console.error('WalletConnect session request failed:', error);
 
-        await respondWithError(request, {
-          code: 4001,
-          message: error instanceof Error ? error.message : 'Request failed',
-        }).catch((error) =>
+        await respondWithError(request, requestError(error)).catch((error) =>
           console.error('WalletConnect response failed:', error),
         );
       }
@@ -450,6 +430,13 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     updatePendingProposal,
     addError,
   ]);
+
+  useRejectExpiredRequests(
+    pendingRequests,
+    updatePending,
+    signClient,
+    answeringRef,
+  );
 
   const pair = async (uri: string) => {
     if (!signClient) {
@@ -1104,16 +1091,7 @@ function CreatePartialOfferDialog({
           </div>
         </div>
       )}
-      {params.expiresAt !== undefined && (
-        <div>
-          <div className='font-medium mb-1'>
-            <Trans>Expires</Trans>
-          </div>
-          <div className='text-sm'>
-            {formatTimestamp(params.expiresAt, 'short', 'short')}
-          </div>
-        </div>
-      )}
+      <OfferExpiry expiresAt={params.expiresAt} />
       <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
     </div>
   );
@@ -1215,16 +1193,7 @@ function CreateOfferDialog({
           ))}
         </ul>
       </div>
-      {params.expiresAt !== undefined && (
-        <div>
-          <div className='font-medium mb-2'>
-            <Trans>Expires</Trans>
-          </div>
-          <div className='text-sm'>
-            {formatTimestamp(params.expiresAt, 'short', 'short')}
-          </div>
-        </div>
-      )}
+      <OfferExpiry expiresAt={params.expiresAt} />
       <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
     </div>
   );

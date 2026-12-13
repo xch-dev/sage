@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use chia_wallet_sdk::{
     chia::puzzle_types::LineageProof,
     driver::{
@@ -19,18 +17,11 @@ use sage_wallet::{
 
 use crate::{
     Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount, parse_asset_id,
-    parse_hash, selectable_coin_ids,
+    parse_hash, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
     Error::Wallet(WalletError::InvalidPartialOffer(reason))
-}
-
-fn unix_time() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time is before the UNIX epoch")
-        .as_secs()
 }
 
 fn asset_hash(asset: PartialOfferAsset) -> Bytes32 {

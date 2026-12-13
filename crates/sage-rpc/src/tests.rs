@@ -530,6 +530,58 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+
+    let offer_amount = |amount: u64| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+
+    let request = |expires_at_second| MakeOffer {
+        confirmed_handles: Vec::new(),
+        requested_assets: vec![offer_amount(100)],
+        offered_assets: vec![offer_amount(300)],
+        fee: Amount::u64(0),
+        receive_address: None,
+        expires_at_second,
+        auto_import: true,
+        coin_ids: None,
+        pre_split_fee: None,
+        pre_split_fee_per_cost: None,
+    };
+
+    for expires_at_second in [0, now - 1, now] {
+        let refused = app
+            .sage
+            .read()
+            .await
+            .make_offer(request(Some(expires_at_second)))
+            .await;
+        assert!(
+            matches!(refused, Err(sage::Error::OfferExpirationInPast)),
+            "an offer expiring at {expires_at_second} must be refused"
+        );
+    }
+    let saved = app.sage.read().await.wallet()?.db.offers(None).await?;
+    assert!(saved.is_empty(), "a refused offer must not be saved");
+
+    app.make_offer(request(Some(now + 60 * 60))).await?;
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<()> {
     let mut app = TestApp::new().await?;
 

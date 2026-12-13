@@ -7,6 +7,7 @@ import {
 import { canDeleteOffer } from '@/lib/partialOffers';
 import { Params, Return } from '../commands';
 import { WalletConnectError } from '../errors';
+import { assertNotExpired } from '../expiry';
 import { HandlerContext } from '../handler';
 
 export async function handleCreateOffer(
@@ -16,6 +17,9 @@ export async function handleCreateOffer(
   if (!(await context.promptIfEnabled())) {
     throw new Error('Authentication failed');
   }
+
+  // Signing in can take long enough for the offer to expire.
+  assertNotExpired(params.expiresAt);
 
   const data = await commands.makeOffer({
     fee: params.fee ?? 0,
@@ -45,6 +49,9 @@ export async function handleCreatePartialOffer(
   if (!(await context.promptIfEnabled())) {
     throw new Error('Authentication failed');
   }
+
+  // Signing in can take long enough for the offer to expire.
+  assertNotExpired(params.expiresAt);
 
   // Without a hidden puzzle hash, the wallet decides whether the requested CAT
   // is revocable from what it knows about the CAT. The approval dialog shows

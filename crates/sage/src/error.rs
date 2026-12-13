@@ -175,6 +175,9 @@ pub enum Error {
     #[error("The offer's NFT royalties are not the ones that were approved")]
     OfferRoyaltiesChanged,
 
+    #[error("The offer's expiration is in the past")]
+    OfferExpirationInPast,
+
     #[error("Invalid hash: {0}")]
     InvalidHash(String),
 
@@ -440,6 +443,7 @@ impl Error {
             | Self::InvalidAmount(..)
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
+            | Self::OfferExpirationInPast
             | Self::Address(..)
             | Self::InvalidDidId(..)
             | Self::InvalidNftId(..)
