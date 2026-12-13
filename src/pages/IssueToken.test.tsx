@@ -23,6 +23,9 @@ const mocks = vi.hoisted(() => ({
   submitTransaction: vi.fn(),
   promptIfEnabled: vi.fn(),
   getFeeRate: vi.fn(),
+  addError: vi.fn(),
+  isReadOnly: false,
+  allowUnsigned: false,
   isTransactionDisabled: false,
   selectable_balance: '1000000000000' as string | number,
 }));
@@ -36,7 +39,7 @@ vi.mock('@/bindings', () => ({
 }));
 vi.mock('@/hooks/usePrices', () => ({ usePrices: () => ({}) }));
 vi.mock('@/hooks/useErrors', () => ({
-  useErrors: () => ({ addError: vi.fn }),
+  useErrors: () => ({ addError: mocks.addError }),
 }));
 vi.mock('@/components/TokenOptions', () => ({ TokenOptions: () => null }));
 vi.mock('@/components/TokenGridView', () => ({ TokenGridView: () => null }));
@@ -66,6 +69,8 @@ beforeEach(() => {
     },
   );
   i18n.loadAndActivate({ locale: 'en', messages: {} });
+  mocks.isReadOnly = false;
+  mocks.allowUnsigned = false;
   mocks.isTransactionDisabled = false;
   mocks.selectable_balance = '1000000000000';
   mocks.getFeeRate.mockResolvedValue({ tiers: [], fee_per_cost: 5 });
@@ -93,7 +98,10 @@ function mount() {
     <I18nProvider i18n={i18n}>
       <TooltipProvider>
         <MemoryRouter>
-          <IssueToken />
+          <Routes>
+            <Route path='/' element={<IssueToken />} />
+            <Route path='/wallet' element={<div>Assets</div>} />
+          </Routes>
         </MemoryRouter>
       </TooltipProvider>
     </I18nProvider>,
@@ -392,4 +400,38 @@ it('blocks dismissal and repeat taps once submission has been dispatched', async
   expect(mocks.submitTransaction).toHaveBeenCalledTimes(1);
   await act(async () => broadcast.resolve({}));
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('reports a rejected submission and allows another preparation', async () => {
+  const error = { kind: 'wallet', reason: 'Submission rejected' };
+  mocks.signCoinSpends.mockResolvedValue({
+    spend_bundle: { aggregated_signature: 'approved' },
+  });
+  mocks.submitTransaction.mockRejectedValueOnce(error);
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByText('Submit'));
+  await waitFor(() => expect(mocks.addError).toHaveBeenCalledWith(error));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('Assets')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Issue Token' }));
+  await screen.findByText('Token Details');
+  expect(mocks.issueCat).toHaveBeenCalledTimes(2);
+});
+
+it('lets an opted-in cold wallet export without signing or submitting', async () => {
+  mocks.isReadOnly = true;
+  mocks.allowUnsigned = true;
+  const button = mount();
+  fill();
+  fireEvent.click(button);
+  await screen.findByText('Copy JSON');
+  for (const name of ['Sign Transaction', 'Submit']) {
+    const action = screen.getByRole('button', { name });
+    expect(action.matches(':disabled')).toBe(true);
+    fireEvent.click(action);
+  }
+  expect(mocks.signCoinSpends).not.toHaveBeenCalled();
+  expect(mocks.submitTransaction).not.toHaveBeenCalled();
 });
