@@ -1,9 +1,9 @@
 [[permission]]
 identifier = "allow-apps-invoke-bridge"
-description = "Allows embedded user app webviews to invoke the Sage bridge entrypoint."
-commands.allow = ["apps_invoke_bridge"]
+description = "Allows embedded user app webviews to invoke the Sage bridge entrypoint and receive its answers."
+commands.allow = ["apps_invoke_bridge", "apps_subscribe_bridge"]
 
 [[permission]]
 identifier = "allow-apps-invoke-system-bridge"
-description = "Allows embedded system app webviews to invoke the system Sage bridge entrypoint."
-commands.allow = ["apps_invoke_system_bridge"]
+description = "Allows embedded system app webviews to invoke the system Sage bridge entrypoint and receive its answers."
+commands.allow = ["apps_invoke_system_bridge", "apps_subscribe_system_bridge"]

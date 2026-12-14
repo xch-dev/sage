@@ -1,4 +1,9 @@
-use std::{fs, str::FromStr};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    slice,
+    str::FromStr,
+};
 
 use bip39::Mnemonic;
 use chia_wallet_sdk::{
@@ -28,7 +33,7 @@ use sage_api::{
 use sage_config::{Wallet, WalletKind as ConfigWalletKind};
 use sage_database::{Database, Derivation};
 use sage_wallet::{SyncCommand, WalletKind};
-use sqlx::query;
+use sqlx::{Connection, SqliteConnection, query, query_scalar, sqlite::SqliteConnectOptions};
 
 use crate::{Error, Result, Sage, assign_fingerprint, watch_p2_puzzles};
 
@@ -46,10 +51,17 @@ impl Sage {
     }
 
     pub async fn logout(&mut self, _req: Logout) -> Result<LogoutResponse> {
-        self.config.global.fingerprint = None;
-        self.save_config()?;
-        self.switch_wallet().await?;
-        Ok(LogoutResponse {})
+        let previous = self.config.global.fingerprint.take();
+        if let Err(error) = self.save_app_config() {
+            self.config.global.fingerprint = previous;
+            return Err(error);
+        }
+        // Logout is already persisted and the local wallet is closed before
+        // we notify sync. A stopped receiver cannot keep the wallet open.
+        match self.switch_wallet().await {
+            Ok(()) | Err(Error::Send(_)) => Ok(LogoutResponse {}),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn resync(&mut self, req: Resync) -> Result<ResyncResponse> {
@@ -92,6 +104,16 @@ impl Sage {
 
         if req.delete_offers {
             query!("DELETE FROM offers").execute(&pool).await?;
+
+            // The funds of a partial offer are in a coin that only the offer's terms say how to
+            // spend, and the chain doesn't have those. So only the offers that are over are
+            // forgotten (2 and 3 are completed and cancelled). One that still holds funds is
+            // kept, even if its terms aren't known yet, since importing its offer string needs
+            // it. The coins of the forgotten ones stay, so that they aren't found on chain again
+            // as new offers.
+            query("DELETE FROM partial_offers WHERE status IN (2, 3)")
+                .execute(&pool)
+                .await?;
         }
 
         if req.delete_addresses {
@@ -172,7 +194,9 @@ impl Sage {
             });
         }
 
-        self.config.global.fingerprint = Some(fingerprint);
+        if req.login {
+            self.config.global.fingerprint = Some(fingerprint);
+        }
 
         self.save_keychain()?;
         self.save_config()?;
@@ -236,47 +260,71 @@ impl Sage {
         Ok(ImportWalletResponse { fingerprint })
     }
 
-    pub fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
+    pub async fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
+            let database = path.join(format!("{}.sqlite", req.network));
+
+            ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
+
             // Delete the specific SQLite file for this network
-            let db_file = path.join(format!("{}.sqlite", req.network));
-            if db_file.try_exists()? {
-                fs::remove_file(&db_file)?;
-            }
+            remove_sqlite_database(&database)?;
+        }
+
+        if req.shared {
+            remove_sqlite_database(&self.shared_db_path(req.fingerprint)?)?;
         }
 
         Ok(DeleteDatabaseResponse {})
     }
 
-    pub fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
-        // Only a BLS wallet's key belongs to it. A key without a wallet isn't removed here.
+    pub async fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
+        // The wallet's databases are deleted even when its key is kept, and the key alone
+        // can't get back what a partial offer holds.
+        let path = self.path.join("wallets").join(req.fingerprint.to_string());
+
+        if path.try_exists()? {
+            // A skipped entry could contain the only copy of an offer's terms.
+            let mut databases = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let file = entry?.path();
+                if file.extension().is_some_and(|ext| ext == "sqlite") {
+                    databases.push(file);
+                }
+            }
+
+            ensure_no_locked_partial_offers(&databases).await?;
+        }
+
+        // A failed switch can leave the loaded wallet different from the selection.
+        if self.config.global.fingerprint == Some(req.fingerprint)
+            || self
+                .wallet
+                .as_ref()
+                .is_some_and(|wallet| wallet.fingerprint == req.fingerprint)
+        {
+            self.logout(Logout {}).await?;
+        }
+
         let owns_key = self
             .wallet_entry(req.fingerprint)
             .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls));
-
+        let original = self.wallet_config.clone();
         self.wallet_config
             .wallets
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
-        // Keys are kept if another wallet still uses them, or if the caller asked to keep them.
-        if req.delete_keys && owns_key && !self.is_key_used(req.fingerprint) {
+        let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
+        if let Err(error) =
+            self.persist_wallet_deletion(req.fingerprint, remove_key, &original, &path)
+        {
+            self.wallet_config = original;
+            return Err(error);
+        }
+        if remove_key {
             self.keychain.remove(req.fingerprint);
         }
-
-        if self.config.global.fingerprint == Some(req.fingerprint) {
-            self.config.global.fingerprint = None;
-        }
-
-        self.save_keychain()?;
-        self.save_config()?;
-
-        let path = self.path.join("wallets").join(req.fingerprint.to_string());
-        if path.try_exists()? {
-            fs::remove_dir_all(path)?;
-        }
-
         Ok(DeleteWalletResponse {})
     }
 
@@ -392,7 +440,10 @@ impl Sage {
     /// Describes a wallet. Returns `None` for a BLS wallet whose key is missing from the
     /// keychain.
     fn wallet_info(&self, wallet: &Wallet) -> Result<Option<WalletInfo>> {
-        let network_id = wallet.network.clone().unwrap_or_else(|| self.network_id());
+        let network_id = wallet
+            .network
+            .clone()
+            .unwrap_or_else(|| self.default_network().network_id());
 
         let kind = match &wallet.kind {
             ConfigWalletKind::Bls => {
@@ -403,7 +454,12 @@ impl Sage {
                 ApiWalletKind::Bls
             }
             ConfigWalletKind::Watch { p2_puzzle_hashes } => {
-                let prefix = self.network_prefix(&network_id);
+                let prefix = wallet
+                    .network
+                    .as_deref()
+                    .and_then(|name| self.network_list.by_name(name))
+                    .unwrap_or_else(|| self.default_network())
+                    .prefix();
 
                 ApiWalletKind::Watch {
                     addresses: p2_puzzle_hashes
@@ -423,14 +479,6 @@ impl Sage {
             network_id,
             emoji: wallet.emoji.clone(),
         }))
-    }
-
-    /// The address prefix of a network, falling back to the active network's.
-    fn network_prefix(&self, network_id: &str) -> String {
-        self.network_list
-            .by_name(network_id)
-            .unwrap_or_else(|| self.network())
-            .prefix()
     }
 
     pub async fn import_watch_wallet(
@@ -848,4 +896,77 @@ fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
     }
 
     Ok(p2_puzzle_hashes)
+}
+
+/// Removes a database file, along with its write-ahead log and shared memory files, which would
+/// otherwise be left behind.
+/// Fails if any of the wallet databases has a partial offer that still holds funds, with terms
+/// that are saved nowhere else. Without the terms, the funds can't be clawed back, even by
+/// restoring the wallet from its mnemonic.
+///
+/// An offer whose terms aren't known doesn't count, since anyone can make a wallet find one.
+/// A database from before partial offers has none. But one that can't be read might have
+/// some, so that fails too rather than letting the only copy of the terms be deleted.
+async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
+    let mut count = 0;
+
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+
+        let mut connection = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(Error::PartialOfferCheck)?;
+
+        let result = count_locked_partial_offers(&mut connection).await;
+        connection.close().await.ok();
+
+        count += result.map_err(Error::PartialOfferCheck)?;
+    }
+
+    if count > 0 {
+        return Err(Error::PartialOffersHoldFunds(count));
+    }
+
+    Ok(())
+}
+
+async fn count_locked_partial_offers(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<i64, sqlx::Error> {
+    let has_partial_offers: i64 = query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_offers'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+
+    if has_partial_offers == 0 {
+        return Ok(0);
+    }
+
+    query_scalar(
+        "
+        SELECT COUNT(*) FROM partial_offers
+        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .fetch_one(connection)
+    .await
+}
+
+fn remove_sqlite_database(path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = PathBuf::from(file);
+
+        if file.try_exists()? {
+            fs::remove_file(&file)?;
+        }
+    }
+
+    Ok(())
 }

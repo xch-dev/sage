@@ -23,6 +23,13 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
+import { clearOwnedHandleRefreshTimes } from '@/lib/addressHandles';
+import {
+  DatabaseMigration,
+  databaseMigration,
+  toCustomError,
+} from '@/lib/errors';
+import { clearPendingOfferUploads } from '@/lib/pendingOfferUploads';
 import { watchedAddresses } from '@/lib/walletKind';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -42,7 +49,7 @@ import {
   TrashIcon,
   WalletIcon,
 } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { Spoiler } from 'spoiled';
@@ -77,31 +84,55 @@ export function WalletCard({
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [deleteKeys, setDeleteKeys] = useState(true);
   const deleteKeysId = useId();
+  const cancelDelete = useRef<HTMLButtonElement>(null);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
   const [secrets, setSecrets] = useState<SecretKeyInfo | null>(null);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [isResyncOpen, setIsResyncOpen] = useState(false);
   const [isMigrationDialogOpen, setIsMigrationDialogOpen] = useState(false);
+  const [migration, setMigration] = useState<DatabaseMigration>('wallet');
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const { currentTheme } = useTheme();
 
-  const deleteSelf = async () => {
-    if (await promptIfEnabled()) {
-      await commands
-        .deleteWallet({
-          fingerprint: info.fingerprint,
-          delete_keys: deleteKeys,
-        })
-        .then(() =>
-          setWallets(
-            wallets.filter((wallet) => wallet.fingerprint !== info.fingerprint),
-          ),
-        )
-        .catch(addError);
-    }
+  const [deleting, setDeleting] = useState(false);
 
-    setIsDeleteOpen(false);
+  const deleteSelf = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      if (!(await promptIfEnabled())) return;
+      await commands.deleteWallet({
+        fingerprint: info.fingerprint,
+        delete_keys: deleteKeys,
+      });
+      setWallets(
+        wallets.filter((wallet) => wallet.fingerprint !== info.fingerprint),
+      );
+      let cleanupFailed = false;
+      for (const clear of [
+        clearPendingOfferUploads,
+        clearOwnedHandleRefreshTimes,
+      ]) {
+        try {
+          clear(info.fingerprint);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
+      if (cleanupFailed) {
+        toast.warning(
+          t`Wallet deleted, but some local offer or handle data could not be cleared.`,
+        );
+        return;
+      }
+      toast.success(t`Wallet deleted from this device`);
+    } catch (error) {
+      addError(toCustomError(error));
+    } finally {
+      setDeleting(false);
+      setIsDeleteOpen(false);
+    }
   };
 
   const renameSelf = () => {
@@ -161,7 +192,9 @@ export function WalletCard({
     }
   };
 
-  const loginSelf = async () => {
+  // After a database is reset, logging in is retried once. If it still can't
+  // be migrated, resetting again wouldn't help, so the error is shown instead.
+  const loginSelf = async (afterReset = false) => {
     try {
       await loginAndUpdateState(info.fingerprint);
 
@@ -169,12 +202,10 @@ export function WalletCard({
       setWallet(data.wallet);
       navigate('/wallet');
     } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'kind' in error &&
-        error.kind === 'database_migration'
-      ) {
+      const failedMigration = databaseMigration(error);
+
+      if (failedMigration && !afterReset) {
+        setMigration(failedMigration);
         setIsMigrationDialogOpen(true);
       } else {
         addError(error as CustomError);
@@ -211,6 +242,7 @@ export function WalletCard({
     style = {};
   }
 
+  const { name, fingerprint } = info;
   const networkId = info.network_id;
   const watched = watchedAddresses(info);
 
@@ -221,7 +253,7 @@ export function WalletCard({
         {...values.listeners}
         {...values.attributes}
         style={style}
-        onClick={loginSelf}
+        onClick={() => loginSelf()}
         className='cursor-pointer'
       >
         <CardHeader className='flex flex-row items-center justify-between p-5 pt-4 pb-2'>
@@ -258,7 +290,12 @@ export function WalletCard({
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild className='-mr-2.5'>
-              <Button variant='ghost' size='icon'>
+              <Button
+                variant='ghost'
+                size='icon'
+                aria-label={t`Wallet options for ${name}`}
+                onClick={(event) => event.stopPropagation()}
+              >
                 <MoreVerticalIcon className='h-5 w-5' />
               </Button>
             </DropdownMenuTrigger>
@@ -348,7 +385,7 @@ export function WalletCard({
                 >
                   <TrashIcon className='mr-2 h-4 w-4' />
                   <span>
-                    <Trans>Delete</Trans>
+                    <Trans>Delete Wallet</Trans>
                   </span>
                 </DropdownMenuItem>
               </DropdownMenuGroup>
@@ -398,25 +435,31 @@ export function WalletCard({
 
       <Dialog
         open={isDeleteOpen}
-        onOpenChange={(open) => !open && setIsDeleteOpen(false)}
+        onOpenChange={(open) => !open && !deleting && setIsDeleteOpen(false)}
       >
-        <DialogContent>
+        <DialogContent
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelDelete.current?.focus({ preventScroll: true });
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
-              <Trans>Permanently Delete</Trans>
+              <Trans>Delete Wallet</Trans>
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className='wrap-anywhere'>
+              <Trans>
+                Permanently delete {name} ({fingerprint}) and its local wallet
+                databases for all networks from this device? This cannot be
+                undone. Shared contacts and backups remain. Deletion does not
+                change blockchain records or unlock funds.
+              </Trans>{' '}
               {watched ? (
-                <Trans>
-                  Are you sure you want to delete this wallet? Its addresses and
-                  their funds aren&apos;t affected, and you can watch them again
-                  later.
-                </Trans>
+                <Trans>You can watch these addresses again later.</Trans>
               ) : (
                 <Trans>
-                  Are you sure you want to delete this wallet? This cannot be
-                  undone, and all funds will be lost unless you have saved your
-                  mnemonic phrase.
+                  Back up your mnemonic phrase or private key first. Without a
+                  backup, you may permanently lose access to your funds.
                 </Trans>
               )}
             </DialogDescription>
@@ -427,6 +470,7 @@ export function WalletCard({
                 <Switch
                   id={deleteKeysId}
                   checked={deleteKeys}
+                  disabled={deleting}
                   onCheckedChange={setDeleteKeys}
                 />
                 <Label htmlFor={deleteKeysId}>
@@ -436,19 +480,28 @@ export function WalletCard({
               {!deleteKeys && (
                 <p className='text-sm text-muted-foreground'>
                   <Trans>
-                    Its keys will stay in the keychain, under Advanced in
-                    Settings.
+                    Its keys will stay on this device. Manage them in Settings
+                    under Security.
                   </Trans>
                 </p>
               )}
             </div>
           )}
           <DialogFooter>
-            <Button variant='outline' onClick={() => setIsDeleteOpen(false)}>
+            <Button
+              variant='outline'
+              ref={cancelDelete}
+              disabled={deleting}
+              onClick={() => setIsDeleteOpen(false)}
+            >
               <Trans>Cancel</Trans>
             </Button>
-            <Button variant='destructive' onClick={deleteSelf} autoFocus>
-              <Trans>Delete</Trans>
+            <Button
+              variant='destructive'
+              onClick={deleteSelf}
+              disabled={deleting || (!watched && !keyInfo)}
+            >
+              <Trans>Delete Wallet</Trans>
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -565,7 +618,7 @@ export function WalletCard({
                     <h3 className='font-semibold'>
                       <Trans>Mnemonic</Trans>
                     </h3>
-                    <p className='break-words text-sm text-muted-foreground'>
+                    <p className='wrap-break-word text-sm text-muted-foreground'>
                       <Spoiler theme={currentTheme?.mostLike ?? 'light'}>
                         {secrets.mnemonic}
                       </Spoiler>
@@ -585,6 +638,7 @@ export function WalletCard({
 
       <MigrationDialog
         open={isMigrationDialogOpen}
+        shared={migration === 'shared'}
         onOpenChange={(open) => !open && setIsMigrationDialogOpen(false)}
         onCancel={async () => {
           setIsMigrationDialogOpen(false);
@@ -600,8 +654,9 @@ export function WalletCard({
           await commands.deleteDatabase({
             fingerprint: info.fingerprint,
             network: info.network_id,
+            shared: migration === 'shared',
           });
-          await loginSelf();
+          await loginSelf(true);
         }}
       />
     </>

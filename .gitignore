@@ -36,3 +36,6 @@ tauri-plugin-sage/android/.gradle/
 
 # Local, machine-specific Claude Code settings
 .claude/settings.local.json
+
+# Sandbox (pnpm sandbox)
+/.sandbox

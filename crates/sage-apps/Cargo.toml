@@ -9,6 +9,7 @@ workspace = true
 [dependencies]
 sage = { workspace = true }
 sage-api = { workspace = true, features = ["tauri"] }
+sage-assets = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 specta = { workspace = true, features = ["derive", "function", "url"] }
@@ -22,6 +23,7 @@ reqwest = { workspace = true, features = ["json", "rustls-tls"] }
 anyhow = { workspace = true }
 semver = { workspace = true }
 hex = { workspace = true }
+unicode-normalization = { workspace = true }
 sqlx = { workspace = true, features = ["sqlite", "runtime-tokio"] }
 sha2 = "0.10.9"
 uuid = { workspace = true, features = ["v4", "serde"] }

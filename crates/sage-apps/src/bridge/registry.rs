@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BridgeRegistryKind {
     User,
     System,
@@ -61,6 +61,7 @@ fn build_user_methods() -> HashMap<&'static str, Box<dyn BridgeMethod>> {
     insert_method(&mut methods, WalletSignCoinSpends);
     insert_method(&mut methods, WalletSignMessage);
     insert_method(&mut methods, WalletSendTransaction);
+    insert_method(&mut methods, WalletCreateOffer);
 
     // Wallet XCH
     insert_method(&mut methods, WalletSendXch);

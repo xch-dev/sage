@@ -3,12 +3,14 @@ import { Assets } from '@/components/Assets';
 import { MarketplaceCard } from '@/components/MarketplaceCard';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
+import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
+import { hasUnknownTerms } from '@/lib/partialOffers';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
@@ -25,6 +27,8 @@ import {
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 import { LabeledItem } from './LabeledItem';
+import { PartialOfferDetails } from './PartialOfferDetails';
+import { PartialOfferBadge } from './PartialOfferProgress';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 
 // Interface to track CAT presence in wallet
@@ -90,7 +94,7 @@ export function OfferCard({
   if (!offerSummary) return null;
 
   return (
-    <div className='flex flex-col gap-4 max-w-screen-lg pr-1'>
+    <div className='flex flex-col gap-4 max-w-(--breakpoint-lg) pr-1'>
       <Card>
         <CardHeader className='pb-2'>
           <CardTitle className='flex items-center justify-between'>
@@ -138,14 +142,11 @@ export function OfferCard({
                         : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300'
                 }`}
               >
-                {status === 'active' || status === 'pending'
-                  ? t`Pending`
-                  : status === 'completed'
-                    ? t`Taken`
-                    : status === 'cancelled'
-                      ? t`Cancelled`
-                      : t`Expired`}
+                {offerStatusLabel(status)}
               </div>
+            )}
+            {offerSummary.partial && (
+              <PartialOfferBadge partial={offerSummary.partial} />
             )}
           </div>
 
@@ -187,22 +188,32 @@ export function OfferCard({
               </div>
             )}
 
-            <LabeledItem label={t`Maker Fee`} content={null}>
-              <div className='text-sm'>
-                <NumberFormat
-                  value={fromMojos(
-                    offerSummary.fee,
-                    walletState.sync.unit.precision,
-                  )}
-                  minimumFractionDigits={0}
-                  maximumFractionDigits={walletState.sync.unit.precision}
-                />{' '}
-                {walletState.sync.unit.ticker}
-              </div>
-            </LabeledItem>
+            {/* A partial offer's fees are paid by whoever fills it. */}
+            {!offerSummary.partial && (
+              <LabeledItem label={t`Maker Fee`} content={null}>
+                <div className='text-sm'>
+                  <NumberFormat
+                    value={fromMojos(
+                      offerSummary.fee,
+                      walletState.sync.unit.precision,
+                    )}
+                    minimumFractionDigits={0}
+                    maximumFractionDigits={walletState.sync.unit.precision}
+                  />{' '}
+                  {walletState.sync.unit.ticker}
+                </div>
+              </LabeledItem>
+            )}
           </div>
         </CardContent>
       </Card>
+
+      {offerSummary.partial && (
+        <PartialOfferDetails
+          summary={offerSummary}
+          partial={offerSummary.partial}
+        />
+      )}
 
       <MutableNftWarning
         labels={[
@@ -225,7 +236,11 @@ export function OfferCard({
             </p>
           </CardHeader>
           <CardContent className='flex flex-col gap-3'>
-            <Assets assets={offerSummary.taker} catPresence={catPresence} />
+            <Assets
+              assets={offerSummary.taker}
+              catPresence={catPresence}
+              unknownAmounts={hasUnknownTerms(offerSummary)}
+            />
             {content}
           </CardContent>
         </Card>
@@ -246,7 +261,7 @@ export function OfferCard({
         </Card>
       </div>
 
-      {offerId && (
+      {offerId && !offerSummary.partial && (
         <Card>
           <CardHeader className='pb-2'>
             <CardTitle className='text-lg font-medium flex items-center'>
@@ -258,18 +273,29 @@ export function OfferCard({
             </p>
           </CardHeader>
           <CardContent className='flex flex-col gap-3'>
-            <div className='flex flex-col md:flex-row items-start gap-8'>
-              {marketplaces.map((marketplace) => (
-                <MarketplaceCard
-                  key={marketplace.id}
-                  offer={offer || ''}
-                  offerId={offerId}
-                  offerSummary={offerSummary}
-                  isTestnet={isTestnet}
-                  marketplace={marketplace}
-                />
-              ))}
-            </div>
+            {status === 'pending' ? (
+              <p className='text-sm text-muted-foreground'>
+                <Trans>
+                  The coins for this offer are still being split, so
+                  marketplaces won&apos;t accept it yet. If you chose to upload
+                  it when you made it, that will happen once the split is
+                  confirmed.
+                </Trans>
+              </p>
+            ) : (
+              <div className='flex flex-col md:flex-row items-start gap-8'>
+                {marketplaces.map((marketplace) => (
+                  <MarketplaceCard
+                    key={marketplace.id}
+                    offer={offer || ''}
+                    offerId={offerId}
+                    offerSummary={offerSummary}
+                    isTestnet={isTestnet}
+                    marketplace={marketplace}
+                  />
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}

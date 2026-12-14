@@ -39,10 +39,7 @@ interface InstallAppDeepLink {
 export type DeepLink = TakeOfferDeepLink | SendDeepLink | InstallAppDeepLink;
 
 type DeepLinkError =
-  | 'invalid_scheme'
-  | 'missing_action'
-  | 'unsupported_action'
-  | 'invalid_params';
+  'invalid_scheme' | 'missing_action' | 'unsupported_action' | 'invalid_params';
 
 type ParseResult =
   | { ok: true; link: DeepLink }

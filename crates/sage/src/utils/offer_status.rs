@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use chia_wallet_sdk::{driver::SingletonLayer, prelude::*};
 use indexmap::IndexMap;
+use sage_api::OfferRecordStatus;
+use sage_database::OfferStatus;
 
 use crate::Result;
 
@@ -9,19 +11,40 @@ use crate::Result;
 pub struct OfferExpiration {
     pub expiration_height: Option<u32>,
     pub expiration_timestamp: Option<u64>,
-    pub coins: IndexMap<Bytes32, StatusCoinType>,
+    /// The coins which cancel the offer if they're spent separately, and whether each is a
+    /// singleton which the offer's spend can be fast forwarded to instead.
+    pub cancellable_coins: IndexMap<Bytes32, bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StatusCoinType {
-    Settle,
-    Cancel { fast_forwardable: bool },
+/// Whether an offer string is a CHIP-0052 partial offer rather than a normal offer.
+pub fn is_partial_offer(offer: &str) -> bool {
+    offer.trim_start().starts_with("partial1")
+}
+
+pub fn encode_offer_status(status: OfferStatus) -> OfferRecordStatus {
+    match status {
+        OfferStatus::Pending => OfferRecordStatus::Pending,
+        OfferStatus::Active => OfferRecordStatus::Active,
+        OfferStatus::Completed => OfferRecordStatus::Completed,
+        OfferStatus::Cancelled => OfferRecordStatus::Cancelled,
+        OfferStatus::Expired => OfferRecordStatus::Expired,
+    }
+}
+
+pub fn decode_offer_status(status: OfferRecordStatus) -> OfferStatus {
+    match status {
+        OfferRecordStatus::Pending => OfferStatus::Pending,
+        OfferRecordStatus::Active => OfferStatus::Active,
+        OfferRecordStatus::Completed => OfferStatus::Completed,
+        OfferRecordStatus::Cancelled => OfferStatus::Cancelled,
+        OfferRecordStatus::Expired => OfferStatus::Expired,
+    }
 }
 
 pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<OfferExpiration> {
     let mut expiration_height = None::<u32>;
     let mut expiration_timestamp = None::<u64>;
-    let mut coins = IndexMap::new();
+    let mut cancellable_coins = IndexMap::new();
 
     let mut non_fast_forwardable = HashSet::new();
 
@@ -118,31 +141,19 @@ pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<Offe
             fast_forwardable = false;
         }
 
-        coins.insert(
-            coin_spend.coin.coin_id(),
-            StatusCoinType::Cancel { fast_forwardable },
-        );
+        cancellable_coins.insert(coin_spend.coin.coin_id(), fast_forwardable);
     }
 
-    for coin in offer.offered_coins().flatten() {
-        coins.insert(coin.coin_id(), StatusCoinType::Settle);
-    }
-
-    for (coin_id, coin_type) in &mut coins {
-        match coin_type {
-            StatusCoinType::Cancel { fast_forwardable } => {
-                if non_fast_forwardable.contains(coin_id) {
-                    *fast_forwardable = false;
-                }
-            }
-            StatusCoinType::Settle => {}
+    for (coin_id, fast_forwardable) in &mut cancellable_coins {
+        if non_fast_forwardable.contains(coin_id) {
+            *fast_forwardable = false;
         }
     }
 
     Ok(OfferExpiration {
         expiration_height,
         expiration_timestamp,
-        coins,
+        cancellable_coins,
     })
 }
 

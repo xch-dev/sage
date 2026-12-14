@@ -4,8 +4,11 @@ mod contacts;
 mod data;
 mod keys;
 mod offers;
+mod partial_offers;
 mod settings;
 mod themes;
 mod transactions;
 mod wallet_connect;
 mod xchandles;
+
+pub use offers::MakeOfferRoyalties;

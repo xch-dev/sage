@@ -52,8 +52,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.13.1
-        CFBundleVersion: "0.13.1"
+        CFBundleShortVersionString: 0.14.0
+        CFBundleVersion: "0.14.0"
     entitlements:
       path: sage-tauri_iOS/sage-tauri_iOS.entitlements
     scheme:

@@ -90,7 +90,7 @@ describe('parseDeepLinkUrl', () => {
     });
 
     it('rejects an offer whose checksum does not match', () => {
-      const last = OFFER.at(-1) === 'q' ? 'p' : 'q';
+      const last = OFFER.slice(-1) === 'q' ? 'p' : 'q';
       const corrupt = OFFER.slice(0, -1) + last;
       expect(parseDeepLinkUrl(`sage:take_offer?offer=${corrupt}`).ok).toBe(
         false,
