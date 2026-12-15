@@ -42,6 +42,7 @@ async fn holdings(app: &TestApp) -> Result<Holdings> {
 
     let mut nfts: Vec<_> = app
         .get_nfts(GetNfts {
+            nft_id: None,
             collection_id: None,
             minter_did_id: None,
             owner_did_id: None,
@@ -219,6 +220,7 @@ async fn alice_with_nft_apart(app: &mut TestApp) -> Result<(u32, Holdings, Strin
 
     let nfts = app
         .get_nfts(GetNfts {
+            nft_id: None,
             collection_id: None,
             minter_did_id: None,
             owner_did_id: None,

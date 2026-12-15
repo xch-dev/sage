@@ -359,6 +359,30 @@ describe('AssetSelector pickers', () => {
     );
   });
 
+  it('only offers currently owned NFTs when searching by ID', async () => {
+    const nftId = bech32m.encode(
+      'nft',
+      bech32m.toWords(new Uint8Array(32).fill(7)),
+    );
+    renderOffering(empty);
+    fireEvent.click(screen.getByRole('button', { name: 'NFT' }));
+    await screen.findByRole('option', { name: /First NFT/ });
+    vi.mocked(commands.getNfts).mockResolvedValueOnce({ nfts: [], total: 0 });
+    fireEvent.change(
+      screen.getByPlaceholderText('Search by name or paste an NFT ID'),
+      { target: { value: nftId } },
+    );
+    await screen.findByText("This NFT isn't in your wallet.");
+    expect(commands.getNfts).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nft_id: nftId,
+        name: null,
+        include_hidden: false,
+      }),
+    );
+    expect(screen.queryByRole('option')).toBeNull();
+  });
+
   it('searches NFTs by name', async () => {
     renderOffering(empty);
 
