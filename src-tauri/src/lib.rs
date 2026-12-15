@@ -335,8 +335,8 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
 
-            // Register the deep link scheme at runtime where nothing installed it: debug
-            // builds, and AppImages run without an AppImage launcher. Installed release builds
+            // Register the deep link scheme at runtime where nothing may have installed it:
+            // debug builds, and AppImages, which can run without a launcher. Installed builds
             // rely on the installer's registration, since registering here would override it
             // (and the user's choice) on every launch. Registration is per user, so no
             // elevation is needed.
@@ -349,8 +349,8 @@ pub fn run() {
                 #[cfg(windows)]
                 let should_register = true;
 
-                // Always re-register: on Linux `is_registered` only matches the handler's
-                // file name, so it can't tell one build from another
+                // Don't skip this when `is_registered` is true: on Linux it only matches the
+                // handler's file name, so it can't tell one build from another
                 if should_register && let Err(e) = app.deep_link().register_all() {
                     eprintln!("Failed to register deep link: {e}");
                 }

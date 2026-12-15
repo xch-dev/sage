@@ -238,7 +238,7 @@ Registry entries are created at:
 
 #### Development Testing
 
-Debug builds register the URL scheme for the current user at startup (`register_all()` in `src-tauri/src/lib.rs`), so links open the most recently launched debug build. No elevated permissions are needed. Release builds rely on the installer's registration.
+Debug builds register the URL scheme for the current user at startup (`register_all()` in `src-tauri/src/lib.rs`), so links open the most recently launched debug build. No elevated permissions are needed. Release builds rely on the installer's registration, so after testing a debug build, delete `HKEY_CURRENT_USER\Software\Classes\sage` (or reinstall) to hand links back to the installed app.
 
 ---
 
@@ -444,9 +444,9 @@ The following capabilities are required:
 
 ### Deep link not working on Linux
 
-- Ensure you're using an AppImage launcher or installed the `.deb` package
+- Ensure you installed the `.deb` or `.rpm` package, or have launched the AppImage at least once
 - Verify the MIME type is registered: `xdg-mime query default x-scheme-handler/sage`
-- Check that the `.desktop` file exists in `~/.local/share/applications/`
+- Check that the `.desktop` file it names exists: under `/usr/share/applications/` for a package, or `~/.local/share/applications/` for an AppImage or debug build
 
 ### Deep link not working on iOS
 
