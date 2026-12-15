@@ -7,6 +7,7 @@ import {
   priceFromAmounts,
   quoteFor,
   requestedAmountAtPrice,
+  stateSwapTokens,
   summarySwap,
 } from './offerPrice';
 
@@ -174,8 +175,47 @@ describe('applyOfferPrice', () => {
     expect(next.price).toEqual(current.price);
   });
 
+  it('keeps the entered amounts while there is no price', () => {
+    const current = state('', '33.6', { value: '', quoteIsRequested: true });
+    expect(applyOfferPrice(current)).toBe(current);
+    const cleared = state('28', '33.6', { value: '0', quoteIsRequested: true });
+    expect(applyOfferPrice(cleared)).toBe(cleared);
+  });
+
+  it('follows the price once an amount to price is entered', () => {
+    const next = applyOfferPrice(
+      state('28', '5', { value: '1.2', quoteIsRequested: true }),
+    );
+    expect(next.requested.tokens[0].amount).toBe('33.6');
+  });
+
   it('leaves offers that are not made by price alone', () => {
     const current = state('28', '5', null);
     expect(applyOfferPrice(current)).toBe(current);
+  });
+});
+
+describe('stateSwapTokens', () => {
+  it('ignores NFT and option rows that have not been filled in', () => {
+    const current = state('28', '33.6', null);
+    expect(
+      stateSwapTokens({
+        ...current,
+        requested: { ...current.requested, nfts: [''], options: [''] },
+      }),
+    ).not.toBeNull();
+  });
+
+  it('is not a swap when both sides are the same token', () => {
+    const current = state('28', '33.6', null);
+    expect(
+      stateSwapTokens({
+        ...current,
+        requested: {
+          ...current.requested,
+          tokens: [{ asset_id: USDC, amount: '1' }],
+        },
+      }),
+    ).toBeNull();
   });
 });

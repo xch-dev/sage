@@ -67,7 +67,9 @@ export function useOfferPriceControl(
           )
         : null,
     priceAmount:
-      price && BigNumber(requestedAmount || 0).gt(0)
+      price &&
+      BigNumber(price.value || NaN).gt(0) &&
+      BigNumber(requestedAmount || 0).gt(0)
         ? `${formatNumber({
             value: requestedAmount,
             minimumFractionDigits: 0,

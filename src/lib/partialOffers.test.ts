@@ -101,6 +101,16 @@ describe('partial offers', () => {
       canBePartialOffer(assets(null), { ...assets('aa'), nfts: ['nft1'] }),
     ).toBe(false);
   });
+
+  it("doesn't count NFT and option rows that haven't been filled in", () => {
+    expect(
+      canBePartialOffer(assets(null), {
+        ...assets('aa'),
+        nfts: [''],
+        options: [''],
+      }),
+    ).toBe(true);
+  });
 });
 
 describe('hasUnknownTerms', () => {

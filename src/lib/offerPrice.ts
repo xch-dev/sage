@@ -1,7 +1,8 @@
 import { OfferAsset, OfferSummary } from '@/bindings';
 import { formatNumber } from '@/i18n';
+import { offerSwapTokens } from '@/lib/partialOffers';
 import { fromMojos } from '@/lib/utils';
-import { Assets, OfferState } from '@/state';
+import { OfferState } from '@/state';
 import BigNumber from 'bignumber.js';
 
 /** One side of a token swap, in whole units. */
@@ -89,17 +90,7 @@ export function summarySwap(
 export function stateSwapTokens(
   state: Pick<OfferState, 'offered' | 'requested'>,
 ) {
-  const onlyToken = (assets: Assets) =>
-    assets.tokens.length === 1 &&
-    assets.nfts.length === 0 &&
-    assets.options.length === 0
-      ? assets.tokens[0]
-      : null;
-
-  const offered = onlyToken(state.offered);
-  const requested = onlyToken(state.requested);
-  if (!offered || !requested) return null;
-  return { offered, requested };
+  return offerSwapTokens(state.offered, state.requested);
 }
 
 /** Decimal places for the amount input of a token, matching the offer form. */
@@ -164,7 +155,8 @@ export function invertedPrice(price: string | null | undefined): string {
 /**
  * Sets the requested amount of a swap from its price, when the offer is being
  * made by price. Anything else is returned as it is, as are amounts that
- * already give the price, so turning the price round doesn't change them.
+ * already give the price, so turning the price round doesn't change them, and
+ * amounts while there's no price above zero.
  */
 export function applyOfferPrice(state: OfferState): OfferState {
   const { price } = state;
@@ -173,7 +165,9 @@ export function applyOfferPrice(state: OfferState): OfferState {
   if (state.requested.tokens.length === 0) return { ...state, price: null };
 
   const swap = stateSwapTokens(state);
-  if (!swap) return state;
+  // Without a price there's nothing for the amount to follow, so switching to
+  // a price, or clearing it, keeps the amount that was entered.
+  if (!swap || !positive(price.value)) return state;
 
   const current = priceFromAmounts(
     swap.offered.amount.toString(),
