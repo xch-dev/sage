@@ -527,7 +527,6 @@ export function MakeOfferConfirmationDialog({
                 <Trans>Price:</Trans>
                 {/* Shown the way round the maker entered it, if they did. */}
                 <SwapPriceLabel
-                  key={String(offerState.price?.quoteIsRequested)}
                   swap={swap}
                   quoteIsRequested={offerState.price?.quoteIsRequested}
                   flippable
