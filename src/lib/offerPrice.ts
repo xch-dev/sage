@@ -1,7 +1,7 @@
 import { OfferAsset, OfferSummary } from '@/bindings';
 import { formatNumber } from '@/i18n';
 import { offerSwapTokens } from '@/lib/partialOffers';
-import { fromMojos } from '@/lib/utils';
+import { formatAddress, fromMojos } from '@/lib/utils';
 import { OfferState } from '@/state';
 import BigNumber from 'bignumber.js';
 
@@ -50,7 +50,11 @@ function summaryAmount({ amount, royalty, asset }: OfferAsset) {
 }
 
 function summaryUnit({ asset }: OfferAsset, unknown: string) {
-  return asset.ticker ?? asset.name ?? unknown;
+  return (
+    asset.ticker ??
+    asset.name ??
+    (asset.asset_id ? formatAddress(asset.asset_id, 4) : unknown)
+  );
 }
 
 /** The swap in an offer that trades exactly one token for one other. */

@@ -104,6 +104,19 @@ describe('summarySwap', () => {
   });
 });
 
+describe('summarySwap units', () => {
+  it('names a token without a ticker or name by its shortened asset ID', () => {
+    const nameless = asset({ ticker: null, name: null });
+    const xch = asset({ asset_id: null, ticker: 'XCH', precision: 12 });
+    const swap = summarySwap({
+      maker: [side(nameless, 28_000)],
+      taker: [side(xch, 33_600_000_000_000)],
+    });
+    expect(swap?.offered.unit).toBe('aaaa...aaaa');
+    expect(swap?.requested.unit).toBe('XCH');
+  });
+});
+
 describe('requestedAmountAtPrice', () => {
   it('multiplies by a price in requested units', () => {
     expect(requestedAmountAtPrice('28', '1.2', true, 12)).toBe('33.6');

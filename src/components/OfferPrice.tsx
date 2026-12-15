@@ -15,6 +15,8 @@ export interface SwapPriceLabelProps {
   swap: SwapPrice;
   /** Adds a button that shows the price the other way round. */
   flippable?: boolean;
+  /** Which way round to show the price first, rather than the default. */
+  quoteIsRequested?: boolean;
   className?: string;
 }
 
@@ -22,10 +24,12 @@ export interface SwapPriceLabelProps {
 export function SwapPriceLabel({
   swap,
   flippable = false,
+  quoteIsRequested: initialQuoteIsRequested,
   className,
 }: SwapPriceLabelProps) {
-  const [quoteIsRequested, setQuoteIsRequested] = useState(() =>
-    defaultQuoteIsRequested(swap.offered.assetId),
+  const [quoteIsRequested, setQuoteIsRequested] = useState(
+    () =>
+      initialQuoteIsRequested ?? defaultQuoteIsRequested(swap.offered.assetId),
   );
   const text = formatQuote(quoteFor(swap, quoteIsRequested));
 

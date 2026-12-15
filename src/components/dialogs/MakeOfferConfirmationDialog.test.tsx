@@ -15,6 +15,7 @@ vi.mock('@/bindings', () => ({
   commands: {
     getToken: vi.fn().mockResolvedValue({ token: null }),
   },
+  events: { syncEvent: { listen: vi.fn(() => Promise.resolve(vi.fn())) } },
 }));
 vi.mock('theme-o-rama', () => ({
   useTheme: () => ({ currentTheme: null }),
@@ -124,5 +125,52 @@ describe('MakeOfferConfirmationDialog split fee', () => {
 
     confirm();
     expect(onConfirm).toHaveBeenCalledWith('0.0001');
+  });
+});
+
+describe('MakeOfferConfirmationDialog price', () => {
+  const USDC = 'a'.repeat(64);
+  const swapState = (quoteIsRequested?: boolean): OfferState => ({
+    ...offerState,
+    offered: {
+      tokens: [{ asset_id: USDC, amount: '28' }],
+      nfts: [],
+      options: [],
+    },
+    requested: {
+      tokens: [{ asset_id: null, amount: '33.6' }],
+      nfts: [],
+      options: [],
+    },
+    price:
+      quoteIsRequested === undefined
+        ? null
+        : { value: '1.2', quoteIsRequested },
+  });
+
+  function renderSwap(state: OfferState) {
+    render(
+      <I18nProvider i18n={i18n}>
+        <MakeOfferConfirmationDialog
+          open
+          onOpenChange={vi.fn()}
+          onConfirm={vi.fn()}
+          offerState={state}
+          splitNftOffers={false}
+          fee='0'
+          preSplitFee={null}
+        />
+      </I18nProvider>,
+    );
+  }
+
+  it('shows the price the way round the maker entered it', () => {
+    renderSwap(swapState(false));
+    expect(screen.getByText('0.833333 aaaa...aaaa/XCH')).toBeTruthy();
+  });
+
+  it('shows XCH as the quote when the price was entered as amounts', () => {
+    renderSwap(swapState());
+    expect(screen.getByText('1.2 XCH/aaaa...aaaa')).toBeTruthy();
   });
 });

@@ -525,7 +525,13 @@ export function MakeOfferConfirmationDialog({
             {swap && (
               <p className='text-sm flex items-center gap-1'>
                 <Trans>Price:</Trans>
-                <SwapPriceLabel swap={swap} flippable />
+                {/* Shown the way round the maker entered it, if they did. */}
+                <SwapPriceLabel
+                  key={String(offerState.price?.quoteIsRequested)}
+                  swap={swap}
+                  quoteIsRequested={offerState.price?.quoteIsRequested}
+                  flippable
+                />
               </p>
             )}
           </div>

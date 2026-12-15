@@ -1,7 +1,7 @@
 import { commands } from '@/bindings';
 import { stateSwapTokens, SwapPrice } from '@/lib/offerPrice';
-import { OfferState } from '@/state';
-import { t } from '@lingui/core/macro';
+import { formatAddress } from '@/lib/utils';
+import { OfferState, useWalletState } from '@/state';
 import BigNumber from 'bignumber.js';
 import { useEffect, useState } from 'react';
 
@@ -52,8 +52,15 @@ export function useStateSwap(
     };
   }, [isSwap, offeredAssetId, requestedAssetId]);
 
-  const offeredUnit = units[unitKey(offeredAssetId)] ?? t`Unknown`;
-  const requestedUnit = units[unitKey(requestedAssetId)] ?? t`Unknown`;
+  // A token without a ticker or name, or one the wallet hasn't seen yet, goes
+  // by its shortened asset ID, as the offer rows show it.
+  const xchUnit = useWalletState().sync.unit.ticker;
+  const fallbackUnit = (assetId: string | null) =>
+    assetId === null ? xchUnit : formatAddress(assetId, 4);
+  const offeredUnit =
+    units[unitKey(offeredAssetId)] ?? fallbackUnit(offeredAssetId);
+  const requestedUnit =
+    units[unitKey(requestedAssetId)] ?? fallbackUnit(requestedAssetId);
 
   const offered = BigNumber(tokens?.offered.amount.toString() || 0);
   const requested = BigNumber(tokens?.requested.amount.toString() || 0);
