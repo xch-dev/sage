@@ -60,9 +60,7 @@ describe('useStateSwap', () => {
     );
 
     // XCH isn't on either side, so nothing is named; both use the asset ID.
-    await waitFor(() =>
-      expect(result.current.offeredUnit).toBe('cd34...cd34'),
-    );
+    await waitFor(() => expect(result.current.offeredUnit).toBe('cd34...cd34'));
     expect(result.current.requestedUnit).toBe('ef56...ef56');
   });
 
