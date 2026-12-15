@@ -12,6 +12,9 @@ use crate::{Error, Result, parse_coin_ids};
 /// transaction spends: XCH, or a coin of `cat` when the transaction moves that CAT. Anything
 /// else is refused rather than spent, so a caller can choose which coins pay, but cannot pull
 /// a coin backing an open offer, an NFT or a DID into a send or a fee.
+///
+/// The coin of an expired partial offer is selectable, once the grace period after its
+/// expiration has passed, so it's allowed. Choosing it is a request to reclaim it.
 pub async fn selectable_coin_ids(
     wallet: &Wallet,
     coin_ids: Option<Vec<String>>,

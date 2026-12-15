@@ -144,12 +144,21 @@ impl Sage {
                 });
             }
 
+            // Spending the coin that holds a partial offer's funds claws them back, which ends
+            // the offer, so the confirmation has to say so.
+            let reclaimed_offer_id = wallet
+                .db
+                .partial_offer_holding_coin(coin.coin_id())
+                .await?
+                .map(hex::encode);
+
             inputs.push(TransactionInput {
                 coin_id: hex::encode(coin.coin_id()),
                 amount: Amount::u64(coin.amount),
                 address,
                 asset: asset.map(|asset| self.encode_asset(asset)).transpose()?,
                 outputs,
+                reclaimed_offer_id,
             });
         }
 

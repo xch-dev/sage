@@ -67,6 +67,11 @@ pub struct TransactionInput {
     pub address: String,
     pub asset: Option<Asset>,
     pub outputs: Vec<TransactionOutput>,
+    /// The id of the wallet's partial offer whose funds this input holds. Spending it reclaims
+    /// them, which ends the offer.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub reclaimed_offer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

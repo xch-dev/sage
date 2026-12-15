@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::nft::NftMetadata,
@@ -104,11 +104,21 @@ impl Sage {
         let fee = parse_amount(req.fee)?;
         let max_amount = req.max_coin_amount.map(parse_amount).transpose()?;
 
+        // Tidying up coins shouldn't end any expired partial offers by reclaiming their coins.
+        let reclaimable_coin_ids = wallet
+            .db
+            .reclaimable_xch_coins()
+            .await?
+            .iter()
+            .map(Coin::coin_id)
+            .collect::<HashSet<_>>();
+
         let coins = wallet
             .db
             .selectable_xch_coins()
             .await?
             .into_iter()
+            .filter(|coin| !reclaimable_coin_ids.contains(&coin.coin_id()))
             .filter(|coin| {
                 let Some(max_amount) = max_amount else {
                     return true;
@@ -155,11 +165,21 @@ impl Sage {
         let asset_id = parse_asset_id(req.asset_id)?;
         let max_amount = req.max_coin_amount.map(parse_amount).transpose()?;
 
+        // Tidying up coins shouldn't end any expired partial offers by reclaiming their coins.
+        let reclaimable_coin_ids = wallet
+            .db
+            .reclaimable_cat_coins(asset_id)
+            .await?
+            .iter()
+            .map(|cat| cat.coin.coin_id())
+            .collect::<HashSet<_>>();
+
         let cats = wallet
             .db
             .selectable_cat_coins(asset_id)
             .await?
             .into_iter()
+            .filter(|cat| !reclaimable_coin_ids.contains(&cat.coin.coin_id()))
             .filter(|cat| {
                 let Some(max_amount) = max_amount else {
                     return true;

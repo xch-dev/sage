@@ -9,11 +9,15 @@ use std::{
 use anyhow::Result;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
-    Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
-    GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
-    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync,
-    SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
+    Amount, AutoCombineXch, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet,
+    GetAreCoinsSpendable, GetCats, GetCoinsByIds, GetOffer, GetOffers, GetPendingTransactions,
+    GetSpendableCoinCount, GetSyncStatus, GetToken, ImportOffer, IssueCat, Login, MakePartialOffer,
+    OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync, SendXch, SubmitTransaction,
+    TakeOffer, ViewOffer, ViewOfferResponse,
+    wallet_connect::{FilterUnlockedCoins, GetAssetBalance, GetAssetCoins},
 };
+use sage_database::PARTIAL_OFFER_RECLAIM_GRACE_SECONDS;
+use sqlx::SqlitePool;
 
 use sage_wallet::incremental_sync;
 use tokio::sync::mpsc;
@@ -1079,6 +1083,208 @@ async fn test_expired_partial_offer_is_not_filled_or_submitted() -> Result<()> {
         .await?
         .transactions;
     assert!(pending.is_empty(), "nothing must be queued: {pending:?}");
+
+    Ok(())
+}
+
+/// Moves a partial offer's expiration back past the grace period, as if that much time had
+/// passed, since the endpoint doesn't make offers that have already expired.
+async fn pass_grace_period(app: &TestApp, fingerprint: u32, offer_id: &str) -> Result<()> {
+    let path = app.sage.read().await.wallet_db_path(fingerprint)?;
+    let pool = SqlitePool::connect(&format!("sqlite://{}", path.display())).await?;
+
+    sqlx::query(
+        "UPDATE partial_offers SET expiration_timestamp = unixepoch() - ? - 60 WHERE hash = ?",
+    )
+    .bind(i64::try_from(PARTIAL_OFFER_RECLAIM_GRACE_SECONDS)?)
+    .bind(hex::decode(offer_id.trim_start_matches("0x"))?)
+    .execute(&pool)
+    .await?;
+
+    pool.close().await;
+
+    Ok(())
+}
+
+fn same_id(a: &str, b: &str) -> bool {
+    a.trim_start_matches("0x") == b.trim_start_matches("0x")
+}
+
+#[tokio::test]
+async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 2;
+
+    let offer_id = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 600),
+            requested_asset: amount(Some(&cat_id), 300),
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: Some(expires_at),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?
+        .offer_id;
+
+    wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Expired)
+    })
+    .await?;
+
+    // Inside the grace period, the coin is still locked.
+    let token = app.get_token(GetToken { asset_id: None }).await?.token;
+    assert_eq!(
+        token.expect("XCH should exist").selectable_balance,
+        Amount::u64(9_400)
+    );
+
+    pass_grace_period(&app, alice, &offer_id).await?;
+
+    // The coin counts in the spendable balance of the wallet's own transactions.
+    let token = app.get_token(GetToken { asset_id: None }).await?.token;
+    assert_eq!(
+        token.expect("XCH should exist").selectable_balance,
+        Amount::u64(10_000)
+    );
+    assert_eq!(
+        app.get_sync_status(GetSyncStatus {})
+            .await?
+            .selectable_balance,
+        Amount::u64(10_000)
+    );
+    assert!(
+        app.get_are_coins_spendable(GetAreCoinsSpendable {
+            coin_ids: vec![offer_id.clone()],
+        })
+        .await?
+        .spendable
+    );
+
+    // It still links to its offer, which has expired.
+    let coins = app
+        .get_coins_by_ids(GetCoinsByIds {
+            coin_ids: vec![offer_id.clone()],
+        })
+        .await?
+        .coins;
+    assert_eq!(coins.len(), 1);
+    assert!(coins[0].offer_expired);
+    assert!(same_id(
+        coins[0]
+            .offer_id
+            .as_deref()
+            .expect("the coin is in an offer"),
+        &offer_id
+    ));
+
+    // A dApp can't spend it through the maker's leaf, so for the CHIP-0002 coin methods it's
+    // still locked.
+    {
+        let sage = app.sage.read().await;
+
+        let balance = sage
+            .get_asset_balance(GetAssetBalance {
+                kind: None,
+                asset_id: None,
+            })
+            .await?;
+        assert_eq!(balance.confirmed, Amount::u64(10_000));
+        assert_eq!(balance.spendable, Amount::u64(9_400));
+        assert_eq!(balance.spendable_coin_count, 1);
+
+        let unlocked = sage
+            .get_asset_coins(GetAssetCoins {
+                kind: None,
+                asset_id: None,
+                included_locked: None,
+                offset: None,
+                limit: None,
+            })
+            .await?;
+        assert_eq!(unlocked.len(), 1);
+        assert!(!same_id(&unlocked[0].coin_name, &offer_id));
+
+        let all = sage
+            .get_asset_coins(GetAssetCoins {
+                kind: None,
+                asset_id: None,
+                included_locked: Some(true),
+                offset: None,
+                limit: None,
+            })
+            .await?;
+        let locked = all
+            .iter()
+            .find(|coin| same_id(&coin.coin_name, &offer_id))
+            .expect("the offer's coin should be listed");
+        assert!(locked.locked);
+
+        let filtered = sage
+            .filter_unlocked_coins(FilterUnlockedCoins {
+                coin_ids: vec![offer_id.clone(), unlocked[0].coin_name.clone()],
+            })
+            .await?;
+        assert_eq!(filtered.coin_ids, vec![unlocked[0].coin_name.clone()]);
+    }
+
+    // Tidying up coins leaves the offer alone.
+    assert_eq!(
+        app.get_spendable_coin_count(GetSpendableCoinCount { asset_id: None })
+            .await?
+            .count,
+        1
+    );
+
+    let combined = app
+        .auto_combine_xch(AutoCombineXch {
+            max_coins: 10,
+            max_coin_amount: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            auto_submit: false,
+        })
+        .await?;
+    assert!(
+        !combined
+            .coin_ids
+            .iter()
+            .any(|coin_id| same_id(coin_id, &offer_id))
+    );
+
+    // A send that needs the coin reclaims it, and says so.
+    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
+
+    let response = app
+        .send_xch(SendXch {
+            address,
+            amount: Amount::u64(9_500),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            deduct_fee: false,
+            memos: Vec::new(),
+            clawback: None,
+            auto_submit: false,
+            coin_ids: None,
+            confirmed_handles: Vec::new(),
+        })
+        .await?;
+
+    let reclaimed = response
+        .summary
+        .inputs
+        .iter()
+        .filter_map(|input| input.reclaimed_offer_id.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(reclaimed.len(), 1);
+    assert!(same_id(reclaimed[0], &offer_id));
 
     Ok(())
 }

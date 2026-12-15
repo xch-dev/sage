@@ -159,7 +159,20 @@ impl Wallet {
         let mut selectable_coins = self.db.selectable_xch_coins().await?;
         selectable_coins.retain(|coin| !selected_coin_ids.contains(&coin.coin_id()));
 
-        select_coins_of(CoinSelectionAsset::Xch, selectable_coins, amount)
+        let reclaimable_coin_ids = self
+            .db
+            .reclaimable_xch_coins()
+            .await?
+            .iter()
+            .map(Coin::coin_id)
+            .collect();
+
+        select_coins_preferring_ordinary(
+            CoinSelectionAsset::Xch,
+            selectable_coins,
+            &reclaimable_coin_ids,
+            amount,
+        )
     }
 
     async fn select_cat_coins(
@@ -171,6 +184,14 @@ impl Wallet {
         let mut cat_coins = self.db.selectable_cat_coins(asset_id).await?;
         cat_coins.retain(|cat| !selected_coin_ids.contains(&cat.coin.coin_id()));
 
+        let reclaimable_coin_ids = self
+            .db
+            .reclaimable_cat_coins(asset_id)
+            .await?
+            .iter()
+            .map(|cat| cat.coin.coin_id())
+            .collect();
+
         let mut cats = HashMap::new();
         let mut selectable_coins = Vec::new();
 
@@ -179,12 +200,15 @@ impl Wallet {
             selectable_coins.push(cat.coin);
         }
 
-        Ok(
-            select_coins_of(CoinSelectionAsset::Cat(asset_id), selectable_coins, amount)?
-                .into_iter()
-                .map(|coin| cats[&coin])
-                .collect(),
-        )
+        Ok(select_coins_preferring_ordinary(
+            CoinSelectionAsset::Cat(asset_id),
+            selectable_coins,
+            &reclaimable_coin_ids,
+            amount,
+        )?
+        .into_iter()
+        .map(|coin| cats[&coin])
+        .collect())
     }
 
     pub async fn spend(
@@ -598,6 +622,38 @@ impl Wallet {
 
         Ok(spends.spend(ctx, coin_spends)?)
     }
+}
+
+/// Selects coins of `asset` covering `amount`, using the coins of expired partial offers only
+/// if the others can't.
+///
+/// Spending one of those coins reclaims it, which ends its offer and costs more than an
+/// ordinary spend. So the ordinary coins are tried first. If they fail for any reason, such as
+/// needing too many coins, every coin is tried, and that error is the one returned, so that
+/// it says how much was available in all.
+fn select_coins_preferring_ordinary(
+    asset: CoinSelectionAsset,
+    selectable_coins: Vec<Coin>,
+    reclaimable_coin_ids: &HashSet<Bytes32>,
+    amount: u64,
+) -> Result<Vec<Coin>, WalletError> {
+    if reclaimable_coin_ids.is_empty() {
+        return select_coins_of(asset, selectable_coins, amount);
+    }
+
+    let ordinary_coins = selectable_coins
+        .iter()
+        .copied()
+        .filter(|coin| !reclaimable_coin_ids.contains(&coin.coin_id()))
+        .collect::<Vec<_>>();
+
+    if ordinary_coins.len() < selectable_coins.len()
+        && let Ok(coins) = select_coins_of(asset, ordinary_coins, amount)
+    {
+        return Ok(coins);
+    }
+
+    select_coins_of(asset, selectable_coins, amount)
 }
 
 /// Selects coins of `asset` covering `amount`, saying what was short if they can't.

@@ -70,6 +70,8 @@ impl Database {
                     kind: CoinKind::Did,
                     mempool_item_hash: None,
                     offer_hash: row.offer_hash.convert()?,
+                    // Only XCH and CAT coins can be in a partial offer.
+                    offer_expired: false,
                     clawback_timestamp: row.clawback_timestamp.convert()?,
                     clawback_version: row.clawback_version.convert()?,
                     clawback_is_sender: false,

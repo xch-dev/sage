@@ -99,8 +99,9 @@ pub struct GetAssetBalanceResponse {
     /// transaction is creating, such as unconfirmed change
     pub confirmed: Amount,
     /// Total of the coins that can be selected for a new transaction or offer: confirmed coins
-    /// that aren't locked in an offer or being spent by a pending transaction. Always zero for a
-    /// watch wallet, which can't sign for its coins
+    /// that aren't locked in an offer or being spent by a pending transaction. The coins of
+    /// expired partial offers aren't counted, since only the wallet can spend them, to reclaim
+    /// them. Always zero for a watch wallet, which can't sign for its coins
     pub spendable: Amount,
     /// Number of the coins counted in `spendable`
     pub spendable_coin_count: u32,

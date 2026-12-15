@@ -121,8 +121,9 @@ pub struct MakePartialOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub required_fee: Option<Amount>,
-    /// Optional timestamp after which the offer can't be filled. The funds stay locked until
-    /// the offer is cancelled.
+    /// Optional timestamp after which the offer can't be filled. Ten minutes after that, what's
+    /// left becomes spendable, and any transaction that spends it reclaims it. It can also be
+    /// reclaimed at any time by cancelling the offer.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub expires_at_second: Option<u64>,

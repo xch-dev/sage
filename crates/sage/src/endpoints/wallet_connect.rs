@@ -35,10 +35,12 @@ impl Sage {
         let wallet = self.wallet()?;
         let mut coin_ids = Vec::new();
 
+        // The coin of an expired partial offer can only be spent through the maker's leaf of
+        // its puzzle, which a dApp can't be expected to do, so it stays locked here.
         for coin_id in req.coin_ids {
             let parsed_coin_id = parse_coin_id(coin_id.clone())?;
 
-            if wallet.db.are_coins_spendable(&[parsed_coin_id]).await? {
+            if wallet.db.are_coins_unlocked(&[parsed_coin_id]).await? {
                 coin_ids.push(coin_id);
             }
         }
@@ -63,7 +65,9 @@ impl Sage {
                 if include_locked {
                     CoinFilterMode::Owned
                 } else {
-                    CoinFilterMode::Selectable
+                    // The coins of expired partial offers are left out, as they are by
+                    // filter_unlocked_coins.
+                    CoinFilterMode::Unlocked
                 },
             )
             .await?;
@@ -181,11 +185,18 @@ impl Sage {
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
 
-        // A watch wallet can't sign for its coins, so none of them can be spent.
+        // A watch wallet can't sign for its coins, so none of them can be spent. The coins of
+        // expired partial offers are selectable, but stay locked for a dApp, as they do in
+        // get_asset_coins and filter_unlocked_coins.
         let (spendable, spendable_coin_count) = if self.is_watch_only() {
             (0, 0)
         } else {
-            (balance.selectable, balance.selectable_coin_count)
+            (
+                balance.selectable.saturating_sub(balance.reclaimable),
+                balance
+                    .selectable_coin_count
+                    .saturating_sub(balance.reclaimable_coin_count),
+            )
         };
 
         Ok(GetAssetBalanceResponse {

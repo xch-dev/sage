@@ -10,6 +10,15 @@ use sqlx::{AssertSqlSafe, Row, SqliteExecutor, sqlite::SqliteRow};
 
 use crate::{Convert, Database, DatabaseError, DatabaseTx, OfferStatus, Result, offer_status};
 
+/// How many seconds after a partial offer expires its coin becomes selectable, so that spending
+/// it reclaims what's left. The chain checks the expiration against the timestamp of the
+/// previous transaction block, which trails the wall clock, so a fill can still be valid for a
+/// while after the offer looks expired here.
+///
+/// The coin views compare with this value as a literal, which must be the same. See
+/// `migrations/0013_expired_partial_offer_coins.sql`.
+pub const PARTIAL_OFFER_RECLAIM_GRACE_SECONDS: u64 = 600;
+
 /// A CHIP-0052 partial offer that the wallet made, or found on chain with the wallet as its maker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartialOfferRow {
@@ -145,6 +154,19 @@ impl Database {
         status: Option<OfferStatus>,
     ) -> Result<Vec<PartialOfferRow>> {
         partial_offers(&self.pool, status).await
+    }
+
+    /// The id of the partial offer whose funds are currently in the coin, if any. Unlike
+    /// [`Database::partial_offer_for_coin`], this ignores the offer's earlier coins.
+    pub async fn partial_offer_holding_coin(&self, coin_id: Bytes32) -> Result<Option<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT hash FROM partial_offers WHERE coin_hash = ? LIMIT 1",
+        )
+        .bind(coin_id.as_ref())
+        .fetch_optional(&self.pool)
+        .await?
+        .map(Convert::convert)
+        .transpose()
     }
 
     /// The partial offers which offer or request an asset.

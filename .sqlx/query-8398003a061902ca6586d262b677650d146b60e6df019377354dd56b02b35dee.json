@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) AS count FROM selectable_coins WHERE asset_hash = ?",
+  "query": "\n        SELECT COUNT(*) AS count FROM selectable_coins\n        WHERE asset_hash = ? AND expired_partial_offer_hash IS NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -16,5 +16,5 @@
       false
     ]
   },
-  "hash": "9420892e33dedae25072fe284eb469e14ab37adfb836483468f8a8db54b7fdcf"
+  "hash": "8398003a061902ca6586d262b677650d146b60e6df019377354dd56b02b35dee"
 }

@@ -399,9 +399,12 @@ const SpentCell = ({ row }: { row: DataTableRow<CoinRecord> }) =>
       : row.original.transaction_id
         ? t`Pending...`
         : row.original.offer_id
-          ? offersEnabled
-            ? t`Locked in offer`
-            : t`Locked`
+          ? row.original.offer_expired
+            ? // The offer has expired, so the coin can be spent, which reclaims it.
+              t`In expired offer`
+            : offersEnabled
+              ? t`Locked in offer`
+              : t`Locked`
           : '';
 
 // Wrapper components to eliminate remaining inline arrow functions

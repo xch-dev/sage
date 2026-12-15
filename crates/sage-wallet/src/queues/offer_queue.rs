@@ -5,7 +5,7 @@ use std::{
 };
 
 use chia_wallet_sdk::{driver::decode_offer, prelude::*};
-use sage_database::{Database, OfferStatus, PartialOfferRow};
+use sage_database::{Database, OfferStatus, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS, PartialOfferRow};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -20,6 +20,8 @@ pub struct OfferQueue {
     genesis_challenge: Bytes32,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
+    /// The expired partial offers whose coins could be reclaimed when last checked.
+    reclaimable_offer_ids: HashSet<Bytes32>,
 }
 
 impl OfferQueue {
@@ -34,6 +36,7 @@ impl OfferQueue {
             genesis_challenge,
             state,
             sync_sender,
+            reclaimable_offer_ids: HashSet::new(),
         }
     }
 
@@ -220,6 +223,8 @@ impl OfferQueue {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut new_statuses = Vec::new();
 
+        self.notify_reclaimable_offers(timestamp).await?;
+
         // Most of the time there's nothing to do, which is found out without taking the lock
         // that a transaction holds on the database.
         let is_expired = |row: &PartialOfferRow| {
@@ -284,8 +289,9 @@ impl OfferQueue {
             }
         }
 
-        // An expired offer can no longer be filled, but its funds stay in its coin until the
-        // maker claws them back.
+        // An expired offer can no longer be filled. Its funds stay in its coin until the maker
+        // claws them back, which any transaction that selects the coin does once the grace
+        // period after the expiration has passed.
         for row in active {
             if is_expired(&row) {
                 tx.update_partial_offer_status(row.offer_id, OfferStatus::Expired)
@@ -301,6 +307,42 @@ impl OfferQueue {
                 .send(SyncEvent::OfferUpdated { offer_id, status })
                 .await
                 .ok();
+        }
+
+        Ok(())
+    }
+
+    /// Tells the frontend to refresh its balances and coins once the coin of an expired partial
+    /// offer becomes selectable. That happens when the grace period after the offer's expiration
+    /// ends, which the coin views find out by comparing with the time, so no sync event would
+    /// report it otherwise.
+    async fn notify_reclaimable_offers(&mut self, timestamp: u64) -> Result<(), WalletError> {
+        let reclaimable_offer_ids = self
+            .db
+            .partial_offers(Some(OfferStatus::Expired))
+            .await?
+            .into_iter()
+            .filter(|row| {
+                row.coin_id.is_some()
+                    && row
+                        .info
+                        .and_then(|info| info.expiration)
+                        .is_some_and(|expiration| {
+                            timestamp.saturating_sub(PARTIAL_OFFER_RECLAIM_GRACE_SECONDS)
+                                >= expiration
+                        })
+            })
+            .map(|row| row.offer_id)
+            .collect::<HashSet<_>>();
+
+        let has_new = reclaimable_offer_ids
+            .iter()
+            .any(|offer_id| !self.reclaimable_offer_ids.contains(offer_id));
+
+        self.reclaimable_offer_ids = reclaimable_offer_ids;
+
+        if has_new {
+            self.sync_sender.send(SyncEvent::CoinsUpdated).await.ok();
         }
 
         Ok(())

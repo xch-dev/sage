@@ -17,8 +17,9 @@ export function hasUnknownTerms(summary: OfferSummary): boolean {
 
 /**
  * Whether the offer can be cancelled on chain. A partial offer keeps its funds
- * after it expires, so it can still be cancelled then, but only once its terms
- * are known.
+ * after it expires, until a transaction spends them, which reclaims them. So it
+ * can still be cancelled then, to reclaim them right away, but only once its
+ * terms are known.
  */
 export function canCancelOffer(record: OfferRecord): boolean {
   const partial = record.summary.partial;

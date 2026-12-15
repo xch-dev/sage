@@ -21,7 +21,8 @@ export function SavedOffer() {
   const [record, setRecord] = useState<OfferRecord | null>(null);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
 
-  // An expired partial offer can't be taken, but still holds what wasn't.
+  // An expired partial offer can't be taken. What wasn't taken becomes spendable
+  // after a grace period, and can be reclaimed on its own at any time.
   const isReclaim = record?.status === 'expired';
 
   useEffect(() => {

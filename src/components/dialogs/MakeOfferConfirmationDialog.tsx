@@ -647,6 +647,13 @@ export function MakeOfferConfirmationDialog({
                   it returns what&apos;s left to your wallet.
                 </Trans>
               </p>
+              {offerState.expiration !== null && (
+                <p className='mt-1 text-xs text-muted-foreground'>
+                  <Trans>
+                    After it expires, what&apos;s left becomes spendable again.
+                  </Trans>
+                </p>
+              )}
               <p className='mt-1 text-xs text-muted-foreground'>
                 <Trans>
                   Keep a copy of the offer once it&apos;s made. Until its first

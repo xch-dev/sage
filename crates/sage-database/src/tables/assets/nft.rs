@@ -155,6 +155,8 @@ impl Database {
                     kind: CoinKind::Nft,
                     mempool_item_hash: row.mempool_item_hash.convert()?,
                     offer_hash: row.offer_hash.convert()?,
+                    // Only XCH and CAT coins can be in a partial offer.
+                    offer_expired: false,
                     clawback_timestamp: row.clawback_timestamp.convert()?,
                     clawback_version: row.clawback_version.convert()?,
                     clawback_is_sender: false,
@@ -316,6 +318,8 @@ impl Database {
                             .get::<Option<Vec<u8>>, _>("mempool_item_hash")
                             .convert()?,
                         offer_hash: row.get::<Option<Vec<u8>>, _>("offer_hash").convert()?,
+                        // Only XCH and CAT coins can be in a partial offer.
+                        offer_expired: false,
                         clawback_timestamp: row
                             .get::<Option<i64>, _>("clawback_timestamp")
                             .convert()?,
