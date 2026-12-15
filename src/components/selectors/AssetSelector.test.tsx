@@ -372,7 +372,7 @@ describe('AssetSelector pickers', () => {
       screen.getByPlaceholderText('Search by name or paste an NFT ID'),
       { target: { value: nftId } },
     );
-    await screen.findByText("This NFT isn't in your wallet.");
+    await screen.findByText('No visible NFT matches this ID.');
     expect(commands.getNfts).toHaveBeenLastCalledWith(
       expect.objectContaining({
         nft_id: nftId,

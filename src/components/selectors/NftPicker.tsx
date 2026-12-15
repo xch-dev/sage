@@ -53,7 +53,7 @@ export function NftPicker({ selected, onToggle, children }: NftPickerProps) {
       getId={(nft) => nft.launcher_id}
       searchPlaceholder={t`Search by name or paste an NFT ID`}
       isId={(query) => isValidAddress(query, 'nft')}
-      idNotFoundMessage={<Trans>This NFT isn&apos;t in your wallet.</Trans>}
+      idNotFoundMessage={<Trans>No visible NFT matches this ID.</Trans>}
       emptyMessage={<Trans>No NFTs found.</Trans>}
       countLabel={(count) =>
         plural(count, { one: '# NFT added', other: '# NFTs added' })
