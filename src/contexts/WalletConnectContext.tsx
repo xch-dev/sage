@@ -631,7 +631,8 @@ interface RequestDialogProps {
 
 interface CommandDialogProps<T extends WalletConnectCommand> {
   params: Partial<Params<T>>;
-  onFeeChange?: (feeMojos: string | null) => void;
+  /** The fee that will be used, as edited in the dialog's footer. */
+  feeMojos?: string | number | null;
   /**
    * Replaces params of the request with what the dialog shows, so that what's
    * approved is what was displayed rather than what's worked out afterwards.
@@ -679,14 +680,14 @@ function EditableFee({
 
   if (!isEditing) {
     return (
-      <div>
+      <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
         <div className='font-medium'>
           <Trans>Fee</Trans>{' '}
           <span className='text-xs text-muted-foreground'>
             (<Trans>suggested by dApp</Trans>)
           </span>
         </div>
-        <div className='flex items-center gap-2 mt-1'>
+        <div className='flex items-center gap-2'>
           <div className='text-sm text-muted-foreground'>
             {formatNumber({
               value: fromMojos(suggestedFeeMojos || 0, precision),
@@ -881,7 +882,7 @@ function PartialFillAmount({
   })} ${offered.ticker ?? offered.name ?? ''}`;
 
   return (
-    <div className='mx-4 mt-4 rounded-md border p-3 text-sm'>
+    <div className='rounded-md border p-3 text-sm'>
       {amount === undefined ? (
         <Trans>
           This takes everything that&apos;s left of the partial offer: you pay{' '}
@@ -899,13 +900,12 @@ function PartialFillAmount({
 
 function TakeOfferDialog({
   params,
-  onFeeChange,
+  feeMojos,
   onParamsChange,
   onReadyChange,
 }: CommandDialogProps<'chia_takeOffer'>) {
   const [offer, setOffer] = useState<OfferSummary | null>(null);
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
-  const [fee, setFee] = useState<string | null>(null);
   const { addError } = useErrors();
 
   useEffect(() => {
@@ -934,41 +934,30 @@ function TakeOfferDialog({
   }, [params, addError, onParamsChange, onReadyChange]);
 
   return (
-    <div className='space-y-4'>
-      <OfferHandleNftWarning handleNfts={handleNfts} className='mx-4' />
+    <div className='space-y-3'>
+      <OfferHandleNftWarning handleNfts={handleNfts} />
       {offer?.partial && (
         <PartialFillAmount offer={offer} amount={params.amount} />
       )}
       {offer?.partial && (
         <PartialOfferFeeNote
           partial={offer.partial}
-          feeMojos={fee ?? params.fee ?? 0}
-          className='mx-4'
+          feeMojos={feeMojos ?? params.fee ?? 0}
         />
       )}
       {offer ? (
-        <OfferCard summary={offer} />
+        <OfferCard summary={offer} compact />
       ) : (
         <div className='p-4 text-center'>
           <Trans>Loading offer details...</Trans>
         </div>
       )}
-      <div className='px-4 pb-4'>
-        <EditableFee
-          suggestedFeeMojos={params.fee}
-          onFeeChange={(feeMojos) => {
-            setFee(feeMojos);
-            onFeeChange?.(feeMojos);
-          }}
-        />
-      </div>
     </div>
   );
 }
 
 function CreatePartialOfferDialog({
   params,
-  onFeeChange,
   onParamsChange,
   onReadyChange,
 }: CommandDialogProps<'chia_createPartialOffer'>) {
@@ -1092,7 +1081,6 @@ function CreatePartialOfferDialog({
         </div>
       )}
       <OfferExpiry expiresAt={params.expiresAt} />
-      <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
     </div>
   );
 }
@@ -1109,14 +1097,14 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
   }, [params, addError]);
 
   return (
-    <div className='space-y-4'>
-      <div className='px-4 pt-4 text-sm text-muted-foreground'>
+    <div className='space-y-3'>
+      <div className='text-sm text-muted-foreground'>
         <Trans>
           This saves the offer in your wallet. Nothing is signed or spent.
         </Trans>
       </div>
       {offer ? (
-        <OfferCard summary={offer} />
+        <OfferCard summary={offer} compact />
       ) : (
         <div className='p-4 text-center'>
           <Trans>Loading offer details...</Trans>
@@ -1126,10 +1114,7 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
   );
 }
 
-function CreateOfferDialog({
-  params,
-  onFeeChange,
-}: CommandDialogProps<'chia_createOffer'>) {
+function CreateOfferDialog({ params }: CommandDialogProps<'chia_createOffer'>) {
   const walletState = useWalletState();
   // Check if any requested assets are revocable
   const hasRevocableAssets = params.requestAssets?.some(
@@ -1194,15 +1179,11 @@ function CreateOfferDialog({
         </ul>
       </div>
       <OfferExpiry expiresAt={params.expiresAt} />
-      <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
     </div>
   );
 }
 
-function CancelOfferDialog({
-  params,
-  onFeeChange,
-}: CommandDialogProps<'chia_cancelOffer'>) {
+function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
   const [record, setRecord] = useState<OfferRecord | null>(null);
   const { addError } = useErrors();
 
@@ -1218,7 +1199,7 @@ function CancelOfferDialog({
       <div className='font-medium'>Offer ID</div>
       <div className='text-sm text-muted-foreground'>{params.id}</div>
 
-      {params.offChain ? (
+      {params.offChain && (
         <div className='text-sm text-yellow-600 dark:text-yellow-400'>
           <Trans>
             This only deletes the offer from your wallet. It stays valid, so
@@ -1226,8 +1207,6 @@ function CancelOfferDialog({
             able to cancel it on-chain unless you import it again.
           </Trans>
         </div>
-      ) : (
-        <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
       )}
 
       {record && (
@@ -1239,7 +1218,7 @@ function CancelOfferDialog({
   );
 }
 
-function SendDialog({ params, onFeeChange }: CommandDialogProps<'chia_send'>) {
+function SendDialog({ params }: CommandDialogProps<'chia_send'>) {
   const walletState = useWalletState();
 
   return (
@@ -1267,7 +1246,6 @@ function SendDialog({ params, onFeeChange }: CommandDialogProps<'chia_send'>) {
           {params.assetId ? 'CAT' : walletState.sync.unit.ticker}
         </div>
       </div>
-      <EditableFee suggestedFeeMojos={params.fee} onFeeChange={onFeeChange} />
       {params.assetId && (
         <div>
           <div className='font-medium'>Asset Id</div>
@@ -1827,10 +1805,13 @@ function RequestDialog({
 
   return (
     <Dialog open={true} onOpenChange={(open) => !open && reject(request)}>
-      <DialogContent className='max-w-2xl' style={style}>
+      <DialogContent
+        className='md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
+        style={style}
+      >
         <DialogHeader>
           {peerMetadata && (
-            <div className='text-sm text-muted-foreground mb-4'>
+            <div className='text-sm text-muted-foreground mb-2'>
               From {peerMetadata.name}
             </div>
           )}
@@ -1838,16 +1819,27 @@ function RequestDialog({
           <DialogDescription>{metadata.description}</DialogDescription>
         </DialogHeader>
 
-        <div className='max-h-[60vh] overflow-y-auto mb-2'>
+        <div className='min-h-0 flex-1 overflow-y-auto'>
           {CommandComponent && (
             <CommandComponent
               params={parsedParams ?? {}}
-              onFeeChange={hasFee ? setFeeOverride : undefined}
+              feeMojos={hasFee ? feeOverride : undefined}
               onParamsChange={setParamOverrides}
               onReadyChange={setIsReady}
             />
           )}
         </div>
+
+        {hasFee && (
+          <div className='border-t pt-3'>
+            <EditableFee
+              suggestedFeeMojos={
+                (parsedParams as { fee?: string | number }).fee
+              }
+              onFeeChange={setFeeOverride}
+            />
+          </div>
+        )}
 
         <DialogFooter>
           <DialogClose asChild>

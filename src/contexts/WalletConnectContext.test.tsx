@@ -58,6 +58,7 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
+  offer: { maker: [], taker: [], partial: null } as unknown,
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -77,7 +78,14 @@ vi.mock('@/bindings', () => ({
       };
     },
     getNetwork: async () => ({ kind: host.network }),
+    viewOffer: async () => ({ offer: host.offer, handle_nfts: [] }),
+    getOffer: async () => ({ offer: null }),
   },
+}));
+
+// The offer summary's own rendering isn't what these tests are about.
+vi.mock('@/components/OfferCard', () => ({
+  OfferCard: () => <div>Offer details</div>,
 }));
 
 vi.mock('@/walletconnect/handler', () => ({
@@ -198,6 +206,7 @@ beforeEach(() => {
   host.fingerprint = 1;
   host.network = 'testnet';
   host.walletError = null;
+  host.offer = { maker: [], taker: [], partial: null };
 });
 
 afterEach(() => {
@@ -540,5 +549,140 @@ describe('WalletConnectProvider proposals', () => {
         reason: { code: 4001, message: 'relay down' },
       }),
     );
+  });
+});
+
+describe('WalletConnectProvider fees', () => {
+  // A fee typed into the dialog's footer, in XCH, and the same fee in mojos.
+  const EDITED_FEE = '0.5';
+  const EDITED_FEE_MOJOS = '500000000000';
+
+  async function editFee(value: string) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value } });
+    await waitFor(() => expect(input).toHaveProperty('value', value));
+  }
+
+  async function approve() {
+    const button = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    fireEvent.click(button);
+    await waitFor(() => expect(host.handleCommand).toHaveBeenCalledTimes(1));
+  }
+
+  function approvedParams() {
+    return host.handleCommand.mock.calls[0][1] as Record<string, unknown>;
+  }
+
+  it('sends with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1000, fee: 10, address: 'txch1abc' }),
+    );
+
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({
+      amount: 1000,
+      fee: EDITED_FEE_MOJOS,
+      address: 'txch1abc',
+    });
+  });
+
+  it("sends with the dApp's fee when the edit is reset", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1000, fee: 10, address: 'txch1abc' }),
+    );
+
+    await editFee(EDITED_FEE);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    await approve();
+
+    expect(approvedParams()).toEqual({
+      amount: 1000,
+      fee: 10,
+      address: 'txch1abc',
+    });
+  });
+
+  it('takes an offer with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_takeOffer', { offer: 'offer1abc', fee: 10 }),
+    );
+
+    await screen.findByText('Offer details');
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({
+      offer: 'offer1abc',
+      fee: EDITED_FEE_MOJOS,
+    });
+  });
+
+  it('shows and takes a partial offer with the fee edited in the dialog', async () => {
+    host.offer = {
+      maker: [],
+      taker: [],
+      partial: {
+        required_fee: 100_000_000_000,
+        remaining_requested_amount: 5000,
+      },
+    };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_takeOffer', { offer: 'offer1abc', fee: 10 }),
+    );
+
+    await screen.findByText('Offer details');
+    await editFee(EDITED_FEE);
+
+    // The required fee of 0.1 XCH is added to the fee edited in the footer.
+    expect(
+      await screen.findByText(/In total, you pay 0\.6 XCH in fees/),
+    ).toBeTruthy();
+
+    await approve();
+
+    // The amount that's left is pinned when the offer is shown.
+    expect(approvedParams()).toEqual({
+      offer: 'offer1abc',
+      fee: EDITED_FEE_MOJOS,
+      amount: 5000,
+    });
+  });
+
+  it('cancels an offer on chain with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_cancelOffer', { id: 'abc', fee: 10 }),
+    );
+
+    expect(await screen.findByText(/suggested by dApp/)).toBeTruthy();
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({ id: 'abc', fee: EDITED_FEE_MOJOS });
+  });
+
+  it('shows no fee for deleting an offer locally', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_cancelOffer', { id: 'abc', offChain: true }),
+    );
+
+    await screen.findByRole('button', { name: 'Approve' });
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByText(/suggested by dApp/)).toBeNull();
   });
 });
