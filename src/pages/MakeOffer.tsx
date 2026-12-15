@@ -23,7 +23,7 @@ import { expirationError, futureExpirationTimestamp } from '@/lib/expiration';
 import { applyOfferPrice, stateSwapTokens } from '@/lib/offerPrice';
 import BigNumber from 'bignumber.js';
 import { canBePartialOffer } from '@/lib/partialOffers';
-import { OfferState, useWalletState } from '@/state';
+import { OfferState, useOfferState, useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { HandCoins, Handshake } from 'lucide-react';
@@ -33,8 +33,16 @@ import { useNavigate } from 'react-router-dom';
 export function MakeOffer() {
   const [state, setStoredState] = useOfferStateWithDefault();
   // A swap made by price keeps its requested amount in step with the price.
-  const setState = (newState: Partial<OfferState> | null) =>
-    setStoredState(newState && applyOfferPrice({ ...state, ...newState }));
+  // Each change applies to the latest state, so two in one event both count.
+  const setState = (newState: Partial<OfferState> | null) => {
+    if (!newState) {
+      setStoredState(null);
+      return;
+    }
+    useOfferState.setState((current) =>
+      applyOfferPrice({ ...(current ?? state), ...newState }),
+    );
+  };
   const isPriced = !!state.price && stateSwapTokens(state) !== null;
   const priceControl = useOfferPriceControl(state, setState);
   const { expiry } = useDefaultOfferExpiry();
