@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use chia_wallet_sdk::prelude::*;
 use itertools::Itertools;
@@ -11,10 +9,10 @@ use sage_wallet::{
     FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, OfferSettlement, WalletError, fetch_coins_from_peers,
 };
 
-use crate::ConfirmationInfo;
-use crate::encode_nft_updater_kind;
-use crate::utils::offer_status::offer_expiration;
-use crate::{Error, Result, Sage};
+use crate::{
+    ConfirmationInfo, Deadline, Error, Result, Sage, encode_nft_updater_kind, offer_expiration,
+    unix_time,
+};
 
 impl Sage {
     pub(crate) async fn summarize_offer(
@@ -240,16 +238,6 @@ impl Sage {
 
         let mut offer_status = OfferStatus::Active;
 
-        if status.expiration_timestamp.is_some_and(|ts| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                >= ts
-        }) {
-            offer_status = OfferStatus::Expired;
-        }
-
         // Don't hold the peer lock across network requests, which would stall syncing.
         let (peak, peers) = {
             let peer_state = self.peer_state.lock().await;
@@ -261,10 +249,8 @@ impl Sage {
             (peer_state.peak(), peers)
         };
 
-        if let Some(expiration_height) = summary.expiration_height
-            && let Some((height, _)) = peak
-            && height >= expiration_height
-        {
+        // This is the same check that's made before the offer is taken.
+        if Deadline::from(&status).has_passed(unix_time(), peak.map(|(height, _)| height)) {
             offer_status = OfferStatus::Expired;
         }
 

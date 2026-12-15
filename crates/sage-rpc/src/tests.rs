@@ -49,8 +49,8 @@ use sage_api::{
     GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
     Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
     NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
-    ResolveHandle, SendXch, SignCoinSpends, TakeOffer, UpdateCat, UpdateNftAction, ViewCoinSpends,
-    ViewOffer, wallet_connect::FilterUnlockedCoins,
+    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat,
+    UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -577,6 +577,120 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
     assert!(saved.is_empty(), "a refused offer must not be saved");
 
     app.make_offer(request(Some(now + 60 * 60))).await?;
+
+    Ok(())
+}
+
+/// Waits until this computer's clock reaches a Unix time.
+async fn wait_until(timestamp: u64) -> Result<()> {
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        < timestamp
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1000).await?;
+    let bob = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let offer_amount = |amount: u64| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+
+    // Long enough to take the offer before it expires, and short enough to wait for.
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 5;
+
+    let offer = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![offer_amount(100)],
+            offered_assets: vec![offer_amount(300)],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: Some(expires_at),
+            auto_import: false,
+            coin_ids: None,
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+        })
+        .await?
+        .offer;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    let take = |auto_submit| TakeOffer {
+        offer: offer.clone(),
+        amount: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit,
+    };
+
+    // Taken while it's valid, and left waiting to be submitted.
+    let taken = app.take_offer(take(false)).await?;
+
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?;
+    assert_eq!(view.offer.expiration_timestamp, Some(expires_at));
+    assert!(matches!(view.status, OfferRecordStatus::Active));
+
+    wait_until(expires_at).await?;
+
+    // From its deadline on, the offer is shown as expired, and isn't signed or submitted.
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?;
+    assert!(matches!(view.status, OfferRecordStatus::Expired));
+
+    for auto_submit in [false, true] {
+        let refused = Box::pin(app.sage.read().await.take_offer(take(auto_submit))).await;
+        assert!(
+            matches!(refused, Err(sage::Error::OfferExpired)),
+            "an expired offer must not be taken: {refused:?}"
+        );
+    }
+
+    // What was signed before it expired isn't submitted after.
+    let refused = app
+        .sage
+        .read()
+        .await
+        .submit_transaction(SubmitTransaction {
+            spend_bundle: taken.spend_bundle,
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(sage::Error::TransactionExpired)),
+        "an expired transaction must not be submitted: {refused:?}"
+    );
+
+    let pending = app
+        .get_pending_transactions(GetPendingTransactions {})
+        .await?
+        .transactions;
+    assert!(pending.is_empty(), "nothing must be queued: {pending:?}");
 
     Ok(())
 }

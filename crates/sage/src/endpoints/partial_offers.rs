@@ -211,7 +211,7 @@ impl Sage {
             .expiration
             .is_some_and(|expiration| expiration <= unix_time())
         {
-            return Err(invalid("the offer has expired"));
+            return Err(Error::OfferExpired);
         }
 
         // A CAT is either revocable, with one hidden puzzle hash, or it isn't. If the wallet

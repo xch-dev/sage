@@ -57,6 +57,7 @@ const host = vi.hoisted(() => ({
   handleCommand: vi.fn(async (..._args: unknown[]) => 'handled'),
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
+  viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
 }));
 
@@ -77,6 +78,7 @@ vi.mock('@/bindings', () => ({
       };
     },
     getNetwork: async () => ({ kind: host.network }),
+    viewOffer: (args: unknown) => host.viewOffer(args),
   },
 }));
 
@@ -104,6 +106,10 @@ vi.mock('@tauri-apps/api/window', () => ({
 }));
 
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
+
+// The offer's contents aren't what these tests are about, and showing them
+// needs much more of the wallet.
+vi.mock('@/components/OfferCard', () => ({ OfferCard: () => <div /> }));
 
 let nextId = 1;
 
@@ -412,6 +418,64 @@ describe('WalletConnectProvider requests', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(responses()).toEqual([]);
+  });
+});
+
+describe('WalletConnectProvider take offer requests', () => {
+  function viewedOffer(
+    status: string,
+    expirationTimestamp: number | null,
+  ): unknown {
+    return {
+      status,
+      handle_nfts: [],
+      offer: {
+        fee: '0',
+        maker: [],
+        taker: [],
+        expiration_height: null,
+        expiration_timestamp: expirationTimestamp,
+        partial: null,
+      },
+    };
+  }
+
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  it('can approve an offer that has not expired', async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 60));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByText('This offer has expired')).toBeNull();
+  });
+
+  it("can't approve an offer that was expired when it was shown", async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('expired', nowSeconds() - 1));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    await screen.findByText('This offer has expired');
+    expect(
+      screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled'),
+    ).toBe(true);
+  });
+
+  it("can't approve an offer that expires while the request waits", async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 1));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+
+    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(true), {
+      timeout: 3000,
+    });
+    screen.getByText('This offer has expired');
+    expect(host.handleCommand).not.toHaveBeenCalled();
   });
 });
 

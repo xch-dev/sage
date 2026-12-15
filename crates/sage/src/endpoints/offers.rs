@@ -27,10 +27,11 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Error, ExtractedNftData, Result, Sage, build_with_fee, decode_offer_status,
-    encode_nft_updater_kind, encode_offer_status, extract_nft_data, is_partial_offer, json_bundle,
-    offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash,
-    parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
+    ConfirmationInfo, Deadline, Error, ExtractedNftData, Result, Sage, build_with_fee,
+    decode_offer_status, encode_nft_updater_kind, encode_offer_status, extract_nft_data,
+    is_partial_offer, json_bundle, offer_expiration, parse_amount, parse_asset_id, parse_coin_ids,
+    parse_did_id, parse_hash, parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids,
+    unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -363,6 +364,16 @@ impl Sage {
 
         let offer = decode_offer(&req.offer)?;
         let fee = parse_amount(req.fee)?;
+
+        // An expired offer can't be included in a block, so it isn't signed. Its status when it
+        // was viewed may be out of date by now.
+        let mut ctx = SpendContext::new();
+        let parsed = Offer::from_spend_bundle(&mut ctx, &offer)?;
+        let expiration = offer_expiration(&mut ctx, &parsed)?;
+
+        if self.deadline_has_passed(Deadline::from(&expiration)).await {
+            return Err(Error::OfferExpired);
+        }
 
         // The handle NFTs are checked right before the offer is taken, rather than relying
         // on the check made when it was viewed.
