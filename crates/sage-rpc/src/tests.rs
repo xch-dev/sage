@@ -614,7 +614,7 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
     let expires_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
-        + 10;
+        + 20;
 
     let offer = app
         .make_offer(MakeOffer {

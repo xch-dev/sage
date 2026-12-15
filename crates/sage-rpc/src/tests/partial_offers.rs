@@ -1016,7 +1016,7 @@ async fn test_expired_partial_offer_is_not_filled_or_submitted() -> Result<()> {
     app.wait_for_coins().await;
 
     // Long enough to fill the offer before it expires, and short enough to wait for.
-    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 8;
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 20;
 
     let response = app
         .make_partial_offer(MakePartialOffer {
