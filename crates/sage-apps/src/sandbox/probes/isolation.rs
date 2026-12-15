@@ -6,6 +6,8 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::super::runtime::{start_test_app, stop_test_apps, unique_run_id};
+use super::super::store::SandboxAppResult;
+use super::super::types::SandboxIsolationProbeResult;
 use super::poll::poll_isolation;
 use crate::{
     AppsHostState, BUILTIN_STORAGE_ISOLATION_INCOGNITO_ID, BUILTIN_STORAGE_ISOLATION_PERSISTENT_ID,
@@ -222,41 +224,44 @@ pub(in crate::sandbox) async fn run_isolation_test(
     let results = probe_result?;
     stop_result?;
 
-    let persistent = results
-        .iter()
-        .find(|r| r.app_id == BUILTIN_STORAGE_ISOLATION_PERSISTENT_ID);
-    let incognito = results
-        .iter()
-        .find(|r| r.app_id == BUILTIN_STORAGE_ISOLATION_INCOGNITO_ID);
+    isolation_verdict(&results)
+}
 
-    let Some(persistent) = persistent else {
-        return Ok((false, Some("Missing persistent isolation result.".into())));
-    };
-    let Some(incognito) = incognito else {
-        return Ok((false, Some("Missing incognito isolation result.".into())));
-    };
+/// The isolation capability's verdict from both probe apps' reports.
+///
+/// A probe app seeing the host's probe data is what this probe exists to catch, so both reports
+/// are checked for it first, and it is a final verdict (`Ok(false)`). A missing report or a probe
+/// app that reported an error says nothing about the sandbox: the probe could not finish (`Err`),
+/// so the runner may try again.
+pub(crate) fn isolation_verdict(
+    results: &[SandboxAppResult<SandboxIsolationProbeResult>],
+) -> Result<(bool, Option<String>), String> {
+    let labelled = [
+        ("persistent", BUILTIN_STORAGE_ISOLATION_PERSISTENT_ID),
+        ("incognito", BUILTIN_STORAGE_ISOLATION_INCOGNITO_ID),
+    ]
+    .map(|(label, app_id)| (label, results.iter().find(|r| r.app_id == app_id)));
 
-    for (label, result) in [
-        ("persistent", &persistent.data),
-        ("incognito", &incognito.data),
-    ] {
-        if result.error.is_some() {
-            return Ok((
-                false,
-                Some(format!(
-                    "{label} isolation probe reported error: {}",
-                    result.error.clone().unwrap_or_default()
-                )),
-            ));
-        }
-
-        if result.local_storage_visible || result.indexed_db_visible {
+    for (label, result) in labelled {
+        if let Some(result) = result
+            && (result.data.local_storage_visible || result.data.indexed_db_visible)
+        {
             return Ok((
                 false,
                 Some(format!(
                     "{label} probe was able to observe Sage probe data."
                 )),
             ));
+        }
+    }
+
+    for (label, result) in labelled {
+        let Some(result) = result else {
+            return Err(format!("Missing {label} isolation result."));
+        };
+
+        if let Some(error) = &result.data.error {
+            return Err(format!("{label} isolation probe reported error: {error}"));
         }
     }
 
@@ -267,4 +272,54 @@ pub(in crate::sandbox) async fn run_isolation_test(
                 .into(),
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(
+        app_id: &str,
+        visible: bool,
+        error: Option<&str>,
+    ) -> SandboxAppResult<SandboxIsolationProbeResult> {
+        SandboxAppResult {
+            app_id: app_id.into(),
+            data: SandboxIsolationProbeResult {
+                run_id: "r".into(),
+                local_storage_visible: visible,
+                indexed_db_visible: false,
+                error: error.map(str::to_string),
+            },
+        }
+    }
+
+    const P: &str = BUILTIN_STORAGE_ISOLATION_PERSISTENT_ID;
+    const I: &str = BUILTIN_STORAGE_ISOLATION_INCOGNITO_ID;
+
+    #[test]
+    fn both_isolated_passes() {
+        let got = isolation_verdict(&[report(P, false, None), report(I, false, None)]);
+        assert!(matches!(got, Ok((true, _))), "{got:?}");
+    }
+
+    #[test]
+    fn seen_host_data_is_final_even_beside_an_error_or_missing_report() {
+        let got = isolation_verdict(&[report(P, false, Some("boom")), report(I, true, None)]);
+        assert!(
+            matches!(got, Ok((false, Some(ref m))) if m.contains("observe")),
+            "{got:?}"
+        );
+
+        let got = isolation_verdict(&[report(I, true, None)]);
+        assert!(matches!(got, Ok((false, _))), "{got:?}");
+    }
+
+    #[test]
+    fn error_or_missing_report_is_unfinished() {
+        assert!(
+            isolation_verdict(&[report(P, false, Some("boom")), report(I, false, None)]).is_err()
+        );
+        assert!(isolation_verdict(&[report(P, false, None)]).is_err());
+    }
 }
