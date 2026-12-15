@@ -91,15 +91,14 @@ pub async fn sandbox_runner(app: AppHandle) {
         )
     };
 
-    // On a loaded machine: the
-    // first run starts at wallet login, the same moment the wallet subscribes to its puzzle
-    // hashes and its database is busiest, and a probe that merely could not FINISH — a test
-    // webview slow to open or close, a report that missed its window, example.com slow to
-    // answer — failed the capability, and with it every app, for the rest of the session.
-    // Such a run is tried again (PROBE_ATTEMPTS in all). A probe that OBSERVED the sandbox
-    // doing the wrong thing is final the first time: no retry can wash it out.
+    // The first run starts at wallet login, when the wallet is subscribing to its puzzle hashes
+    // and its database is busiest. A probe that merely couldn't finish (a test webview slow to
+    // open or close, a report that missed its window, the allowed URL slow to answer) would
+    // otherwise fail its capability and block apps until the tests are re-run by hand, so such a
+    // run is tried again, up to PROBE_ATTEMPTS times in all. A probe that observed the sandbox
+    // doing the wrong thing is final the first time, so a retry can't wash it out.
     for attempt in 1..=PROBE_ATTEMPTS {
-        let outcome = run_probes_once(&app, &apps_state, &mut current_state).await;
+        let outcome = Box::pin(run_probes_once(&app, &apps_state, &mut current_state)).await;
         if !should_retry(outcome, attempt) {
             break;
         }
@@ -129,7 +128,7 @@ pub async fn sandbox_runner(app: AppHandle) {
     emit_sandbox_state_changed(&app, &apps_state).await;
 }
 
-///  how many times one sandbox run tries the probes when one could not finish.
+/// How many times one sandbox run tries the probes when one couldn't finish.
 pub(crate) const PROBE_ATTEMPTS: usize = 3;
 const RETRY_PAUSE: Duration = Duration::from_secs(5);
 

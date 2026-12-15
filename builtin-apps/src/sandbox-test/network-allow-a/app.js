@@ -22,9 +22,9 @@ const log = (...args) => window.__SAGE_TEST__?.log?.(...args);
   const allowedUrl = 'https://example.com/';
   const blockedUrl = 'https://example.org/';
 
-  //  the ALLOWED fetch gets 12 s (a cold WebView2 behind a slow resolver
-  // missed 5 s at login and failed the capability for the session); the BLOCKED one keeps 5 s
-  // — it is refused at once by the sandbox, and a timeout there still counts as blocked.
+  // The allowed fetch gets 12 s, since a cold webview behind a slow resolver can take longer
+  // than 5 s at wallet login. The blocked fetch keeps 5 s: the sandbox refuses it at once, and a
+  // timeout there still counts as blocked.
   async function tryFetch(url, ms = 5000) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), ms);

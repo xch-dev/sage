@@ -44,12 +44,12 @@ pub(in crate::sandbox) async fn run_network_test(
 
 /// The network capability's verdict from both probe apps' reports.
 ///
-///  a URL outside the allowlist answering is the one thing this probe
-/// exists to catch. It is looked for in EVERY report first and is a finished verdict
-/// (`Ok(false)`) that the runner never retries. A probe app that crashed, or an ALLOWED URL
-/// out of reach (example.com slow or down, a captive portal, the machine offline at login),
-/// says nothing about the sandbox: the probe could not finish (`Err`), so the runner may try
-/// again; on the last attempt the capability still fails, as upstream's does.
+/// A URL outside the allowlist answering is what this probe exists to catch, so every report is
+/// checked for it first, and it is a final verdict (`Ok(false)`) that the runner never retries.
+/// A probe app that reported an error, or an allowed URL out of reach (the site slow or down, a
+/// captive portal, the machine offline at login), says nothing about the sandbox: the probe could
+/// not finish (`Err`), so the runner may try again. If the last attempt can't finish either, the
+/// capability fails.
 pub(crate) fn network_verdict(
     results: &[SandboxAppResult<SandboxNetworkProbeResult>],
 ) -> Result<(bool, Option<String>), String> {
