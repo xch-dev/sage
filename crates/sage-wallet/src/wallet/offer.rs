@@ -1,26 +1,39 @@
-mod aggregate_offer;
 mod cancel_offer;
+mod combine_offers;
 mod make_offer;
 mod offer_assets;
 mod take_offer;
 
-pub use aggregate_offer::*;
+pub use combine_offers::*;
 pub use make_offer::*;
 pub use take_offer::*;
 
 #[cfg(test)]
 mod tests {
-    use chia_wallet_sdk::{chia::puzzle_types::nft::NftMetadata, prelude::*};
+    use std::slice;
+
+    use chia_wallet_sdk::{
+        chia::puzzle_types::nft::NftMetadata, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH,
+    };
     use indexmap::indexmap;
     use sage_database::NftOfferInfo;
     use test_log::test;
 
     use crate::{
         CoinSelectionAsset, Offered, PreSplitOffer, Requested, RequestedCat, TakenOffer,
-        TestWallet, WalletError, WalletNftMint, assert_before_seconds,
+        TestWallet, WalletError, WalletNftMint, assert_before_seconds, combine_offers,
+        is_placeholder_spend,
     };
 
-    use super::aggregate_offers;
+    /// Asserts that an offer is in the canonical form, which other wallets expect: it encodes the
+    /// same after being parsed. Parsing merges the payments requested for each asset into one
+    /// placeholder spend, and puts the placeholders before the maker's spends.
+    fn assert_canonical_offer(offer: &SpendBundle) -> anyhow::Result<()> {
+        let mut ctx = SpendContext::new();
+        let parsed = Offer::from_spend_bundle(&mut ctx, offer)?;
+        assert_eq!(&parsed.to_spend_bundle(&mut ctx)?, offer);
+        Ok(())
+    }
 
     #[test(tokio::test)]
     async fn test_offer_ignores_transaction_expiration() -> anyhow::Result<()> {
@@ -110,6 +123,7 @@ mod tests {
 
         // Taking an offer is an ordinary transaction, so it expires, unlike the offer.
         bob.wallet.set_transaction_expiration(3600);
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         assert_eq!(
             assert_before_seconds(&offer.spend_bundle.coin_spends)?.len(),
@@ -188,6 +202,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -266,6 +281,7 @@ mod tests {
             .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
             .await?;
 
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -330,6 +346,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -404,6 +421,7 @@ mod tests {
             .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
             .await?;
 
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -480,6 +498,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -567,6 +586,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -649,6 +669,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -747,10 +768,23 @@ mod tests {
             .sign_transaction(second_offer, &alice.agg_sig, alice.master_sk.clone(), true)
             .await?;
 
-        // Aggregate offers
-        let offer = aggregate_offers(vec![first_offer, second_offer]);
+        // Combine offers
+        let offer = combine_offers(&[first_offer, second_offer])?;
+
+        // Both offers request XCH, so their payments share one placeholder
+        let placeholders = offer
+            .coin_spends
+            .iter()
+            .filter(|cs| is_placeholder_spend(cs))
+            .collect::<Vec<_>>();
+        assert_eq!(placeholders.len(), 1);
+        assert_eq!(
+            placeholders[0].coin.puzzle_hash,
+            SETTLEMENT_PAYMENT_HASH.into()
+        );
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -763,6 +797,49 @@ mod tests {
         assert_eq!(alice.wallet.db.xch_balance().await?, 1000);
         assert_ne!(bob.wallet.db.nft(nft_first.info.launcher_id).await?, None);
         assert_ne!(bob.wallet.db.nft(nft_second.info.launcher_id).await?, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_combine_no_offers() {
+        assert!(matches!(
+            combine_offers(&[]),
+            Err(WalletError::NoOffersToCombine)
+        ));
+    }
+
+    #[test(tokio::test)]
+    async fn test_combine_offer_with_itself() -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+
+        let offer = alice
+            .wallet
+            .make_offer(
+                Offered {
+                    xch: 1000,
+                    ..Default::default()
+                },
+                Requested {
+                    xch: 500,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?;
+        let offer = alice
+            .wallet
+            .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
+            .await?;
+
+        // A single offer is already canonical, so combining it alone doesn't change it
+        assert_eq!(combine_offers(slice::from_ref(&offer))?, offer);
+
+        // Both copies spend the same coin, so they can't both be taken
+        assert!(matches!(
+            combine_offers(&[offer.clone(), offer]),
+            Err(WalletError::Driver(DriverError::ConflictingOfferInputs))
+        ));
 
         Ok(())
     }
@@ -829,6 +906,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -906,6 +984,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -975,6 +1054,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1012,6 +1092,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1049,6 +1130,7 @@ mod tests {
             .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
             .await?;
 
+        assert_canonical_offer(&offer)?;
         let result = alice.wallet.take_offer(offer, 0).await;
         assert!(
             matches!(result, Err(WalletError::InsufficientCoins { .. })),
@@ -1252,6 +1334,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1360,6 +1443,7 @@ mod tests {
             .await?;
 
         // Take offer
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         assert_eq!(spend_bundle.coin_spends.len(), 3);
@@ -1504,6 +1588,7 @@ mod tests {
                 true,
             )
             .await?;
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1610,6 +1695,7 @@ mod tests {
                 true,
             )
             .await?;
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1706,6 +1792,7 @@ mod tests {
                 true,
             )
             .await?;
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1805,6 +1892,7 @@ mod tests {
                 true,
             )
             .await?;
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -1929,6 +2017,7 @@ mod tests {
                 true,
             )
             .await?;
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -2042,6 +2131,7 @@ mod tests {
                 true,
             )
             .await?;
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -2112,6 +2202,7 @@ mod tests {
         // Everything but the offered coin and the split fee is change.
         assert_eq!(alice.wallet.db.xch_balance().await?, 990);
 
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -2173,6 +2264,7 @@ mod tests {
         alice.transact(split_coin_spends).await?;
         alice.wait_for_coins().await;
 
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -2258,6 +2350,7 @@ mod tests {
         alice.transact(split_coin_spends).await?;
         alice.wait_for_coins().await;
 
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;
@@ -2350,6 +2443,7 @@ mod tests {
         alice.transact(split_coin_spends).await?;
         alice.wait_for_coins().await;
 
+        assert_canonical_offer(&offer)?;
         let offer = bob.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&bob, offer).await?;
         bob.push_bundle(spend_bundle).await?;

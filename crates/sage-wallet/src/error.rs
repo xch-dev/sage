@@ -110,6 +110,9 @@ pub enum WalletError {
     #[error("No coins were selected")]
     NoCoinsSelected,
 
+    #[error("No offers were given to combine")]
+    NoOffersToCombine,
+
     #[error("Insufficient derivations")]
     InsufficientDerivations,
 
@@ -259,6 +262,7 @@ impl WalletError {
             | Self::AmountOverflow
             | Self::InvalidSplitOutputCount(..)
             | Self::NoCoinsSelected
+            | Self::NoOffersToCombine
             | Self::InsufficientDerivations
             | Self::DerivationsNotSupported
             | Self::WatchOnly

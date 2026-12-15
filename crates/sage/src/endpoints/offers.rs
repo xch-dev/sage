@@ -19,7 +19,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
-    aggregate_offers, offer_royalty_amounts, sort_offer,
+    combine_offers, offer_royalty_amounts, sort_offer,
 };
 use tracing::{debug, warn};
 
@@ -752,7 +752,7 @@ impl Sage {
             .collect::<Result<Vec<_>>>()?;
 
         Ok(CombineOffersResponse {
-            offer: encode_offer(&aggregate_offers(offers))?,
+            offer: encode_offer(&combine_offers(&offers)?)?,
         })
     }
 
