@@ -3,7 +3,10 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum KeychainError {
     #[error("Encoding error: {0}")]
-    Bincode(#[from] bincode::Error),
+    Encode(#[from] bincode::error::EncodeError),
+
+    #[error("Decoding error: {0}")]
+    Decode(#[from] bincode::error::DecodeError),
 
     #[error("Argon2 error: {0}")]
     Argon2(argon2::Error),

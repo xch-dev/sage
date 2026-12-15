@@ -70,7 +70,7 @@ async fn backfills_nft_metadata_updater_kinds() -> anyhow::Result<()> {
     let migrator = migrate!("../../migrations");
 
     for migration in migrator.iter().filter(|m| m.version < 7) {
-        raw_sql(&migration.sql).execute(&pool).await?;
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
     }
 
     let default_nft = Bytes32::new([1; 32]);
@@ -109,7 +109,7 @@ async fn backfills_nft_metadata_updater_kinds() -> anyhow::Result<()> {
     insert_legacy_nft(&pool, unknown_nft, Bytes32::new([5; 32]), handle_metadata).await?;
 
     for migration in migrator.iter().filter(|m| m.version >= 7) {
-        raw_sql(&migration.sql).execute(&pool).await?;
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
     }
 
     let db = Database::new(pool.clone());

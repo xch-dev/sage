@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import process from 'node:process';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn, spawnSync as crossSpawnSync } from 'cross-spawn';
 
 function commandLabel(command, args) {
   return [command, ...args].join(' ');
@@ -29,7 +29,7 @@ export function runCommand(command, args, options = {}) {
 }
 
 export function runCommandSync(command, args, options = {}) {
-  const result = crossSpawn.sync(command, args, options);
+  const result = crossSpawnSync(command, args, options);
 
   if (result.error) {
     throw result.error;

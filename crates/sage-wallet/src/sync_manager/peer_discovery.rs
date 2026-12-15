@@ -18,7 +18,7 @@ use chia_wallet_sdk::{
 };
 use futures_lite::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use rand::Rng;
+use rand::RngExt;
 use tokio::{
     sync::mpsc,
     time::{Instant, timeout},
@@ -453,13 +453,13 @@ impl SyncManager {
             return false;
         } else if force && state.peer_count() >= self.options.target_peers {
             let mut peers = state.peers_with_heights();
-            let mut rng = rand::thread_rng();
+            let mut rng = rand::rng();
 
             // Sort so user managed are deprioritized, then by height, then randomly
             let mut peer_rng = HashMap::new();
 
             for (peer, _) in &peers {
-                peer_rng.insert(peer.socket_addr(), rng.gen_range(0..100));
+                peer_rng.insert(peer.socket_addr(), rng.random_range(0..100));
             }
 
             peers.sort_by_key(|(peer, height)| {

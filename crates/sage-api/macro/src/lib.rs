@@ -136,13 +136,13 @@ fn convert(
                 } else {
                     output.extend(quote!(read));
                 }
-            } else if ident.is_case(Case::Snake) {
+            } else if ident.to_case(Case::Snake) == ident {
                 let ident = proc_macro2::Ident::new(
                     &ident.replace("endpoint", &endpoint.to_case(Case::Snake)),
                     old.span().into(),
                 );
                 output.extend(quote!(#ident));
-            } else if ident.is_case(Case::Pascal) {
+            } else if ident.to_case(Case::Pascal) == ident {
                 let ident = proc_macro2::Ident::new(
                     &ident.replace("Endpoint", &endpoint.to_case(Case::Pascal)),
                     old.span().into(),
