@@ -44,4 +44,5 @@ serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+hex-literal = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

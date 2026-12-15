@@ -539,7 +539,8 @@ mod tests {
             .expect_err("actual decompressed size must enforce the per-file limit");
 
         // Since zip 9 the reader itself fails once an entry decompresses past its declared size,
-        // which happens before our own limit is reached. Either way the entry is rejected.
+        // which happens before our own streaming limit is reached, so this test can no longer
+        // reach that limit. It still checks that the entry is rejected and nothing is left behind.
         let message = format!("{err:#}");
         assert!(
             message.contains("larger than its declared uncompressed size")
@@ -565,7 +566,8 @@ mod tests {
             .expect_err("actual decompressed size must enforce the archive limit");
 
         // Since zip 9 the reader itself fails once an entry decompresses past its declared size,
-        // which happens before our own limit is reached. Either way the entry is rejected.
+        // which happens before our own streaming limit is reached, so this test can no longer
+        // reach that limit. It still checks that the entry is rejected and nothing is left behind.
         let message = format!("{err:#}");
         assert!(
             message.contains("larger than its declared uncompressed size")
