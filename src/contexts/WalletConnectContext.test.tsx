@@ -206,6 +206,7 @@ beforeEach(() => {
   host.fingerprint = 1;
   host.network = 'testnet';
   host.walletError = null;
+  host.offer = { maker: [], taker: [], partial: null };
 });
 
 afterEach(() => {
@@ -626,6 +627,53 @@ describe('WalletConnectProvider fees', () => {
     });
   });
 
+  it('shows and takes a partial offer with the fee edited in the dialog', async () => {
+    host.offer = {
+      maker: [],
+      taker: [],
+      partial: {
+        required_fee: 100_000_000_000,
+        remaining_requested_amount: 5000,
+      },
+    };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_takeOffer', { offer: 'offer1abc', fee: 10 }),
+    );
+
+    await screen.findByText('Offer details');
+    await editFee(EDITED_FEE);
+
+    // The required fee of 0.1 XCH is added to the fee edited in the footer.
+    expect(
+      await screen.findByText(/In total, you pay 0\.6 XCH in fees/),
+    ).toBeTruthy();
+
+    await approve();
+
+    // The amount that's left is pinned when the offer is shown.
+    expect(approvedParams()).toEqual({
+      offer: 'offer1abc',
+      fee: EDITED_FEE_MOJOS,
+      amount: 5000,
+    });
+  });
+
+  it('cancels an offer on chain with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_cancelOffer', { id: 'abc', fee: 10 }),
+    );
+
+    expect(await screen.findByText(/suggested by dApp/)).toBeTruthy();
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({ id: 'abc', fee: EDITED_FEE_MOJOS });
+  });
+
   it('shows no fee for deleting an offer locally', async () => {
     await renderProvider();
     await emit(
@@ -635,6 +683,6 @@ describe('WalletConnectProvider fees', () => {
 
     await screen.findByRole('button', { name: 'Approve' });
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(screen.queryByText('suggested by dApp')).toBeNull();
+    expect(screen.queryByText(/suggested by dApp/)).toBeNull();
   });
 });
