@@ -445,6 +445,25 @@ describe('MakeOffer price', () => {
 
     act(() => priceControl()?.setValue('1.25'));
     expect(requestedAmount()).toBe('35');
+    expect(priceControl()?.priceAmount).toBe('35 XCH');
+
+    // Clearing the price keeps the amount, but hides it as the price's amount.
+    act(() => priceControl()?.setValue(''));
+    expect(requestedAmount()).toBe('35');
+    expect(priceControl()?.priceAmount).toBeNull();
+  });
+
+  it('fills in the defaults on the first change to a new offer', () => {
+    renderPage();
+    act(() => selectors.offer?.setAssets(tokens(USDC, '28')));
+    expect(stored()).toMatchObject({
+      offered: tokens(USDC, '28'),
+      requested: { tokens: [], nfts: [], options: [] },
+      fee: '',
+      expiration: null,
+      splitNftOffers: false,
+    });
+    expect(typeof stored()?.preSplit).toBe('boolean');
   });
 
   it('keeps an entered requested amount when switching to a price', () => {
