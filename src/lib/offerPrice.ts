@@ -49,11 +49,16 @@ function summaryAmount({ amount, royalty, asset }: OfferAsset) {
   return fromMojos(BigNumber(amount).plus(royalty), asset.precision);
 }
 
+/** A token without a ticker or name goes by its shortened asset ID. */
+export function shortAssetId(assetId: string) {
+  return formatAddress(assetId, 4);
+}
+
 function summaryUnit({ asset }: OfferAsset, unknown: string) {
   return (
     asset.ticker ??
     asset.name ??
-    (asset.asset_id ? formatAddress(asset.asset_id, 4) : unknown)
+    (asset.asset_id ? shortAssetId(asset.asset_id) : unknown)
   );
 }
 
@@ -102,7 +107,8 @@ export function tokenInputPrecision(assetId: string | null) {
   return assetId === null ? 12 : 3;
 }
 
-function positive(value: string | number | null | undefined) {
+/** The value as a number, if it's one above zero. */
+export function positive(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return null;
   const number = BigNumber(value);
   return number.isFinite() && number.gt(0) ? number : null;

@@ -7,14 +7,8 @@ import { useOwnedOption } from '@/hooks/useOwnedOption';
 import { useRequestedNft } from '@/hooks/useRequestedNft';
 import { optionsEnabled } from '@/lib/features';
 import { SwapPriceControl } from '@/hooks/useOfferPriceControl';
-import { tokenInputPrecision } from '@/lib/offerPrice';
-import {
-  cn,
-  formatAddress,
-  fromMojos,
-  isValidAddress,
-  toDecimal,
-} from '@/lib/utils';
+import { shortAssetId, tokenInputPrecision } from '@/lib/offerPrice';
+import { cn, fromMojos, isValidAddress, toDecimal } from '@/lib/utils';
 import { Assets } from '@/state';
 import BigNumber from 'bignumber.js';
 import { t } from '@lingui/core/macro';
@@ -537,7 +531,7 @@ const rowInputClassName =
 
 function tokenLabel(token: TokenRecord | undefined, assetId: string | null) {
   if (token) return token.ticker ?? token.name ?? t`Unknown token`;
-  if (assetId) return formatAddress(assetId, 4);
+  if (assetId) return shortAssetId(assetId);
   return t`Choose token`;
 }
 

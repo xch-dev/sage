@@ -34,9 +34,20 @@ export default function useOfferStateWithDefault() {
   );
 
   const setState = useCallback(
-    (newState: Partial<OfferState> | null) => {
+    (
+      newState:
+        | Partial<OfferState>
+        | ((current: OfferState) => OfferState)
+        | null,
+    ) => {
       if (!newState) {
         useOfferState.setState(null);
+        return;
+      }
+
+      // An update applies to the latest stored state, so several in one event all count.
+      if (typeof newState === 'function') {
+        useOfferState.setState((current) => newState(current ?? state));
         return;
       }
 

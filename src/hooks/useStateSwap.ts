@@ -1,6 +1,5 @@
 import { commands } from '@/bindings';
-import { stateSwapTokens, SwapPrice } from '@/lib/offerPrice';
-import { formatAddress } from '@/lib/utils';
+import { shortAssetId, stateSwapTokens, SwapPrice } from '@/lib/offerPrice';
 import { OfferState, useWalletState } from '@/state';
 import BigNumber from 'bignumber.js';
 import { useEffect, useState } from 'react';
@@ -52,11 +51,11 @@ export function useStateSwap(
     };
   }, [isSwap, offeredAssetId, requestedAssetId]);
 
-  // A token without a ticker or name, or one the wallet hasn't seen yet, goes
-  // by its shortened asset ID, as the offer rows show it.
+  // A token without a ticker or name, or one the wallet doesn't know, goes by
+  // its shortened asset ID.
   const xchUnit = useWalletState().sync.unit.ticker;
   const fallbackUnit = (assetId: string | null) =>
-    assetId === null ? xchUnit : formatAddress(assetId, 4);
+    assetId === null ? xchUnit : shortAssetId(assetId);
   const offeredUnit =
     units[unitKey(offeredAssetId)] ?? fallbackUnit(offeredAssetId);
   const requestedUnit =

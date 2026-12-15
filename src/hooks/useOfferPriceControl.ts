@@ -4,6 +4,7 @@ import {
   defaultQuoteIsRequested,
   formatQuote,
   invertedPrice,
+  positive,
   priceFromAmounts,
   quoteFor,
   stateSwapTokens,
@@ -67,9 +68,7 @@ export function useOfferPriceControl(
           )
         : null,
     priceAmount:
-      price &&
-      BigNumber(price.value || NaN).gt(0) &&
-      BigNumber(requestedAmount || 0).gt(0)
+      positive(price?.value) && BigNumber(requestedAmount || 0).gt(0)
         ? `${formatNumber({
             value: requestedAmount,
             minimumFractionDigits: 0,
