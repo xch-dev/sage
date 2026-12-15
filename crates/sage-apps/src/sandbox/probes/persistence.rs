@@ -104,7 +104,7 @@ fn persistence_write_verdict(
 
     for (label, result) in reports {
         let Some(result) = result else {
-            return Err(format!("{label} write result is missing."));
+            return Err(format!("Missing {} write result.", label.to_lowercase()));
         };
 
         if let Some(error) = &result.data.error {
@@ -361,6 +361,12 @@ mod tests {
     fn read_error_or_missing_report_is_unfinished() {
         assert!(
             persistence_read_verdict(&[read(P, true, Some("boom")), read(I, false, None)]).is_err()
+        );
+        // The probe app reports nothing present when its read fails, which must not count as
+        // persistent data lost.
+        assert!(
+            persistence_read_verdict(&[read(P, false, Some("boom")), read(I, false, None)])
+                .is_err()
         );
         assert!(persistence_read_verdict(&[read(P, true, None)]).is_err());
     }
