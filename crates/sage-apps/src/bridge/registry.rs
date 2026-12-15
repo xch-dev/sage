@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BridgeRegistryKind {
     User,
     System,

@@ -65,6 +65,11 @@ impl Database {
             tx.set_rust_migration_version(2).await?;
         }
 
+        if version < 3 {
+            tx.backfill_partial_offer_spends().await?;
+            tx.set_rust_migration_version(3).await?;
+        }
+
         tx.commit().await?;
 
         Ok(())

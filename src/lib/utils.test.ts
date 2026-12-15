@@ -1,5 +1,6 @@
+import { i18n } from '@lingui/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatFiatPrice, normalizeAssetId } from './utils';
+import { formatFiatPrice, formatTimestamp, normalizeAssetId } from './utils';
 
 beforeEach(() => {
   vi.stubGlobal('navigator', { language: 'en-US' });
@@ -42,5 +43,16 @@ describe('normalizeAssetId', () => {
     expect(normalizeAssetId(' 0xABcd\n')).toBe('abcd');
     expect(normalizeAssetId('0XABCD')).toBe('abcd');
     expect(normalizeAssetId('abcd')).toBe('abcd');
+  });
+});
+
+describe('formatTimestamp', () => {
+  it('formats a timestamp in seconds', () => {
+    expect(formatTimestamp(1_700_000_000)).not.toBe('');
+  });
+
+  it("doesn't throw for a timestamp that no date can represent", () => {
+    i18n.loadAndActivate({ locale: 'en', messages: {} });
+    expect(formatTimestamp(10_000_000_000_000)).toBe('Date out of range');
   });
 });

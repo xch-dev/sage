@@ -40,6 +40,19 @@ The run writes `.sandbox/` in the worktree root. It is gitignored:
 Agents should read URLs from `instance.json` rather than parsing terminal output. It only exists
 while the sandbox is running.
 
+## Iterating on the bridge
+
+If you plan to switch between the browser and Rust sandbox tests in the same worktree,
+start with `pnpm sandbox --test-features`. After a change, run a focused test such as
+`cargo test -p sage-sandbox test_send_between_wallets`. Restart the sandbox with the same
+flag to pick up backend edits. Frontend edits use hot reload.
+
+The flag enables Tokio's `test-util` feature, which the sandbox tests need for a paused
+clock. The running sandbox still uses real time. Matching the features lets Cargo reuse
+compiled dependencies across the two commands. Changing feature sets can trigger a
+one-time rebuild, so stick to plain `pnpm sandbox` for UI-only work. The flag runs no
+tests and never reuses wallet data.
+
 ## What runs
 
 - A `PeerSimulator` from `chia-wallet-sdk`, on testnet11's genesis. It confirms each transaction as
