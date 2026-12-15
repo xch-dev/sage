@@ -73,9 +73,9 @@ fn bridge_router(wallets: Vec<SandboxWallet>) -> Router {
 
     Router::new()
         .route("/", get(status))
-        .route("/:wallet/invoke/:command", post(invoke))
-        .route("/:wallet/events", get(events))
-        .route("/xchandles/*path", any(xchandles))
+        .route("/{wallet}/invoke/{command}", post(invoke))
+        .route("/{wallet}/events", get(events))
+        .route("/xchandles/{*path}", any(xchandles))
         .route("/coinset/get_fee_estimate", post(get_fee_estimate))
         .route("/fee-estimates", get(fee_estimates).post(set_fee_estimates))
         .with_state(BridgeState {

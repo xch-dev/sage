@@ -1,10 +1,13 @@
-use aes_gcm::{AeadCore, Aes256Gcm, Key, KeyInit, Nonce, aead::Aead};
+use aes_gcm::{
+    Aes256Gcm, Key, KeyInit,
+    aead::{Aead, Generate, Nonce},
+};
 use argon2::Argon2;
-use rand::{CryptoRng, Rng};
+use rand::{CryptoRng, RngExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_with::{Bytes, serde_as};
 
-use crate::KeychainError;
+use crate::{KeychainError, codec};
 
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,20 +25,20 @@ fn encryption_key(password: &[u8], salt: &[u8]) -> Result<Key<Aes256Gcm>, Keycha
     Argon2::default()
         .hash_password_into(password, salt, &mut key_material)
         .map_err(KeychainError::Argon2)?;
-    Ok(*Key::<Aes256Gcm>::from_slice(&key_material))
+    Ok(Key::<Aes256Gcm>::from(key_material))
 }
 
 pub fn encrypt(
     password: &[u8],
-    rng: &mut (impl CryptoRng + Rng),
+    rng: &mut impl CryptoRng,
     data: &impl Serialize,
 ) -> Result<Encrypted, KeychainError> {
-    let salt: [u8; 32] = rng.r#gen();
+    let salt: [u8; 32] = rng.random();
     let key = encryption_key(password, &salt)?;
     let cipher = Aes256Gcm::new(&key);
-    let nonce = Aes256Gcm::generate_nonce(rng);
+    let nonce = Nonce::<Aes256Gcm>::generate_from_rng(rng);
 
-    let data = bincode::serialize(data)?;
+    let data = codec::encode(data)?;
     let ciphertext = cipher
         .encrypt(&nonce, data.as_ref())
         .map_err(|_| KeychainError::Encrypt)?;
@@ -54,11 +57,12 @@ where
     let key = encryption_key(password, &encrypted.salt)?;
     let cipher = Aes256Gcm::new(&key);
 
-    let nonce = Nonce::from_slice(&encrypted.nonce);
+    let nonce = Nonce::<Aes256Gcm>::try_from(encrypted.nonce.as_slice())
+        .map_err(|_| KeychainError::Decrypt)?;
     let ciphertext = encrypted.ciphertext.as_ref();
     let data = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(&nonce, ciphertext)
         .map_err(|_| KeychainError::Decrypt)?;
 
-    Ok(bincode::deserialize(&data)?)
+    codec::decode(&data)
 }

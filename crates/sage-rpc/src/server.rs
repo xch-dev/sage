@@ -64,10 +64,10 @@ impl RpcListener {
 
     /// Serves requests until the server fails or `handle` shuts it down, which also closes the
     /// connections it has open.
-    pub async fn serve_with_handle(self, handle: Handle) -> Result<()> {
+    pub async fn serve_with_handle(self, handle: Handle<SocketAddr>) -> Result<()> {
         let router = make_router(self.sage);
 
-        tls_rustls::from_tcp_rustls(self.listener, self.config)
+        tls_rustls::from_tcp_rustls(self.listener, self.config)?
             .handle(handle)
             .serve(router.into_make_service())
             .await?;
@@ -80,7 +80,7 @@ impl RpcListener {
 #[derive(Debug, Default)]
 pub struct RpcServer {
     /// The running server's task, and the handle that shuts it down.
-    pub(crate) running: Option<(JoinHandle<Result<()>>, Handle)>,
+    pub(crate) running: Option<(JoinHandle<Result<()>>, Handle<SocketAddr>)>,
     /// Why the server last failed to start, or stopped on its own, if it did.
     pub(crate) error: Option<String>,
 }

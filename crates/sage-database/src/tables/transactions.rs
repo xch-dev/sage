@@ -1,5 +1,5 @@
 use chia_wallet_sdk::prelude::*;
-use sqlx::{QueryBuilder, Row, SqliteExecutor};
+use sqlx::{AssertSqlSafe, QueryBuilder, Row, SqliteExecutor};
 
 use crate::{Asset, AssetKind, Convert, Database, Result};
 
@@ -112,7 +112,10 @@ async fn transaction(conn: impl SqliteExecutor<'_>, height: u32) -> Result<Optio
         WHERE height = ?"
     );
 
-    let rows = sqlx::query(&sql).bind(height).fetch_all(conn).await?;
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(height)
+        .fetch_all(conn)
+        .await?;
 
     if rows.is_empty() {
         return Ok(None);

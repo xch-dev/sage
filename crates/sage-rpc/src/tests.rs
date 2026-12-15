@@ -37,7 +37,7 @@ use chia_wallet_sdk::{
     types::puzzles::{ANY_METADATA_UPDATER_HASH, HandleNftMetadata},
     utils::Address,
 };
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage::Sage;
@@ -207,7 +207,7 @@ impl TestApp {
 
     /// Imports a new wallet that starts with a coin of each of the given amounts.
     async fn setup_bls_coins(&mut self, amounts: &[u64]) -> Result<u32> {
-        let mnemonic = Mnemonic::from_entropy(&self.rng.r#gen::<[u8; 16]>())?;
+        let mnemonic = Mnemonic::from_entropy(&self.rng.random::<[u8; 16]>())?;
 
         if !amounts.is_empty() {
             let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
