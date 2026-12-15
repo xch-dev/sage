@@ -845,6 +845,117 @@ mod tests {
     }
 
     #[test(tokio::test)]
+    async fn test_combine_offers_spending_the_same_coin() -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+
+        // Alice has one coin, so both offers spend it, but they create different settlement coins
+        let mut offers = Vec::new();
+
+        for xch in [400, 600] {
+            let offer = alice
+                .wallet
+                .make_offer(
+                    Offered {
+                        xch,
+                        ..Default::default()
+                    },
+                    Requested {
+                        xch: 500,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await?;
+            let offer = alice
+                .wallet
+                .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
+                .await?;
+            offers.push(offer);
+        }
+
+        assert!(matches!(
+            combine_offers(&offers),
+            Err(WalletError::Driver(DriverError::ConflictingOfferInputs))
+        ));
+
+        Ok(())
+    }
+
+    /// An offer from each wallet, offering 500 mojos for 1000 of a CAT with the given hidden
+    /// puzzle hash.
+    async fn offers_requesting_cat(
+        hidden_puzzle_hashes: [Option<Bytes32>; 2],
+    ) -> anyhow::Result<(Bytes32, Vec<SpendBundle>)> {
+        let alice = TestWallet::new(1000).await?;
+        let bob = alice.next(1000).await?;
+        let asset_id = Bytes32::new([1; 32]);
+        let mut offers = Vec::new();
+
+        for (wallet, hidden_puzzle_hash) in [&alice, &bob].into_iter().zip(hidden_puzzle_hashes) {
+            let offer = wallet
+                .wallet
+                .make_offer(
+                    Offered {
+                        xch: 500,
+                        ..Default::default()
+                    },
+                    Requested {
+                        cats: indexmap! {
+                            asset_id => RequestedCat { amount: 1000, hidden_puzzle_hash },
+                        },
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await?;
+            let offer = wallet
+                .wallet
+                .sign_transaction(offer, &wallet.agg_sig, wallet.master_sk.clone(), true)
+                .await?;
+            offers.push(offer);
+        }
+
+        Ok((asset_id, offers))
+    }
+
+    #[test(tokio::test)]
+    async fn test_combine_offers_requesting_the_same_cat() -> anyhow::Result<()> {
+        let (asset_id, offers) = offers_requesting_cat([None, None]).await?;
+
+        let offer = combine_offers(&offers)?;
+        assert_canonical_offer(&offer)?;
+
+        // Both payments are in the CAT's one placeholder
+        assert_eq!(
+            offer
+                .coin_spends
+                .iter()
+                .filter(|cs| is_placeholder_spend(cs))
+                .count(),
+            1
+        );
+
+        let mut ctx = SpendContext::new();
+        let parsed = Offer::from_spend_bundle(&mut ctx, &offer)?;
+        assert_eq!(parsed.requested_payments().cats[&asset_id].len(), 2);
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_combine_offers_disagreeing_about_a_cat() -> anyhow::Result<()> {
+        // A revocable and a non-revocable CAT with the same asset id are different assets
+        let (_, offers) = offers_requesting_cat([None, Some(Bytes32::new([2; 32]))]).await?;
+
+        assert!(matches!(
+            combine_offers(&offers),
+            Err(WalletError::Driver(DriverError::IncompatibleAssetInfo))
+        ));
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
     async fn test_offer_xch_for_cat_with_selected_coins() -> anyhow::Result<()> {
         let mut alice = TestWallet::new(1000).await?;
         let mut bob = alice.next(1000).await?;

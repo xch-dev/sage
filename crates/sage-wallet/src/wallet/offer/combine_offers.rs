@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chia_wallet_sdk::prelude::*;
 
 use crate::{WalletError, is_placeholder_spend};
@@ -24,13 +26,24 @@ pub fn sort_offer(spend_bundle: SpendBundle) -> SpendBundle {
 ///
 /// Each offer is parsed, so the result is canonical: it has one requested payment placeholder per
 /// asset, with the payments of every offer that requests it, rather than one per offer. Returns
-/// [`DriverError::ConflictingOfferInputs`] if two offers spend the same coin, and
-/// [`DriverError::IncompatibleAssetInfo`] if they disagree about an asset.
+/// [`DriverError::ConflictingOfferInputs`] if a coin is spent more than once, and
+/// [`DriverError::IncompatibleAssetInfo`] if the offers disagree about an asset.
 pub fn combine_offers(spend_bundles: &[SpendBundle]) -> Result<SpendBundle, WalletError> {
     let mut ctx = SpendContext::new();
     let mut combined: Option<Offer> = None;
+    let mut spent_coin_ids = HashSet::new();
 
     for spend_bundle in spend_bundles {
+        // `Offer::extend` only checks the coins the offers create for the taker, so two offers
+        // spending the same coin into different amounts would get past it.
+        for coin_spend in &spend_bundle.coin_spends {
+            if !is_placeholder_spend(coin_spend)
+                && !spent_coin_ids.insert(coin_spend.coin.coin_id())
+            {
+                return Err(DriverError::ConflictingOfferInputs.into());
+            }
+        }
+
         let offer = Offer::from_spend_bundle(&mut ctx, spend_bundle)?;
 
         match &mut combined {
