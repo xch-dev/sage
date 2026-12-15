@@ -151,7 +151,7 @@ Links scanned or pasted inside Sage open in that window, whatever its root.
 
 #### Registration
 
-The `sage:` URL scheme is automatically registered in the app's `Info.plist` during the build process. The Tauri deep-link plugin handles the `CFBundleURLTypes` entries automatically based on the configuration in `tauri.conf.json`.
+The `sage:` URL scheme is automatically registered in the app's `Info.plist` during the build process. The Tauri bundler writes the `CFBundleURLTypes` entries from `plugins.deep-link.desktop.schemes` in `tauri.conf.json`.
 
 #### Testing
 
@@ -248,8 +248,9 @@ Debug builds register the URL scheme for the current user at startup (`register_
 
 On Linux, the URL scheme is registered via a `.desktop` file that includes `MimeType=x-scheme-handler/sage`. This is handled automatically when:
 
-- Installing the `.deb` package
+- Installing the `.deb` or `.rpm` package
 - Using an AppImage with an AppImage launcher
+- Running an AppImage directly: Sage registers itself as the handler for the current user at startup
 
 #### Testing
 
@@ -271,7 +272,7 @@ On Linux, the URL scheme is registered via a `.desktop` file that includes `Mime
 
 #### Development Testing
 
-Debug builds register themselves as the scheme handler at startup (`register_all()` in `src-tauri/src/lib.rs`), so links open the most recently launched debug build. Release builds rely on the package's `.desktop` file instead. To register a handler by hand, create a `.desktop` file and use `xdg-mime`:
+Debug builds register themselves as the scheme handler at startup (`register_all()` in `src-tauri/src/lib.rs`), so links open the most recently launched debug build. Installed release builds rely on the package's `.desktop` file instead, so after testing a debug build, hand links back to the installed app with `xdg-mime default <its .desktop file> x-scheme-handler/sage` (the package installs it under `/usr/share/applications/`). To register a handler by hand, create a `.desktop` file and use `xdg-mime`:
 
 ```bash
 # Create a desktop entry (replace paths appropriately)

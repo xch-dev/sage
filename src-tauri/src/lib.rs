@@ -335,16 +335,23 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
 
-            // Debug builds register the deep link scheme at runtime, since the installers
-            // register it for release builds on Windows and Linux. Registering from a release
-            // build would override the installed association (and the user's choice) on
-            // every launch. Both platforms register per user, so no elevation is needed.
-            #[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
+            // Register the deep link scheme at runtime where nothing installed it: debug
+            // builds, and AppImages run without an AppImage launcher. Installed release builds
+            // rely on the installer's registration, since registering here would override it
+            // (and the user's choice) on every launch. Registration is per user, so no
+            // elevation is needed.
+            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
+
+                #[cfg(target_os = "linux")]
+                let should_register = cfg!(debug_assertions) || app.env().appimage.is_some();
+                #[cfg(windows)]
+                let should_register = true;
+
                 // Always re-register: on Linux `is_registered` only matches the handler's
                 // file name, so it can't tell one build from another
-                if let Err(e) = app.deep_link().register_all() {
+                if should_register && let Err(e) = app.deep_link().register_all() {
                     eprintln!("Failed to register deep link: {e}");
                 }
             }
