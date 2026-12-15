@@ -2082,6 +2082,10 @@ thumbnail: string | null }
  */
 export type GetNfts = { 
 /**
+ * Filter by exact NFT launcher ID
+ */
+nft_id?: string | null; 
+/**
  * Filter by collection ID
  */
 collection_id?: string | null; 
