@@ -102,8 +102,8 @@ pub enum WalletError {
     AmountOverflow,
 
     #[error(
-        "A split must create between 1 and {} coins, not {0}",
-        MAX_SPLIT_OUTPUTS
+        "A split must create between 1 and {max} coins, not {0}",
+        max = MAX_SPLIT_OUTPUTS
     )]
     InvalidSplitOutputCount(usize),
 

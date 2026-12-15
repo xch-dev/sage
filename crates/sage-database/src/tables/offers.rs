@@ -432,7 +432,7 @@ pub(crate) fn offer_status(value: i64) -> Result<OfferStatus> {
 
 /// Appends the search condition of an offers page to the normal offers branch.
 fn push_offer_search(
-    query: &mut QueryBuilder<'_, Sqlite>,
+    query: &mut QueryBuilder<Sqlite>,
     find_text: Option<&str>,
     find_id: Option<Bytes32>,
     side: OfferSearchSide,
@@ -485,7 +485,7 @@ fn push_offer_search(
 /// Appends the search condition of an offers page to the partial offers branch, which has one
 /// asset on each side, stored by its hash.
 fn push_partial_offer_search(
-    query: &mut QueryBuilder<'_, Sqlite>,
+    query: &mut QueryBuilder<Sqlite>,
     find_text: Option<&str>,
     find_id: Option<Bytes32>,
     side: OfferSearchSide,

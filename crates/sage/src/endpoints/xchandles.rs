@@ -392,7 +392,7 @@ impl Sage {
         let (mut handles, mut others): (Vec<Handle>, Vec<Handle>) = names
             .into_iter()
             .partition(|handle| owned.contains(handle.as_str()));
-        others.shuffle(&mut rand::thread_rng());
+        others.shuffle(&mut rand::rng());
         handles.extend(others);
 
         if handles.len() > MAX_REFRESH_HANDLES {

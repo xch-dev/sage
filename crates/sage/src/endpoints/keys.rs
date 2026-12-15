@@ -17,7 +17,7 @@ use chia_wallet_sdk::{
     },
     prelude::*,
 };
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
 use sage_api::{
     AddKey, AddKeyResponse, AddWatchAddresses, AddWatchAddressesResponse, DeleteDatabase,
@@ -141,12 +141,13 @@ impl Sage {
     }
 
     pub fn generate_mnemonic(&self, req: GenerateMnemonic) -> Result<GenerateMnemonicResponse> {
-        let mut rng = ChaCha20Rng::from_entropy();
+        let mut rng = ChaCha20Rng::try_from_rng(&mut SysRng)
+            .expect("failed to seed the mnemonic RNG from the OS");
         let mnemonic = if req.use_24_words {
-            let entropy: [u8; 32] = rng.r#gen();
+            let entropy: [u8; 32] = rng.random();
             Mnemonic::from_entropy(&entropy)?
         } else {
-            let entropy: [u8; 16] = rng.r#gen();
+            let entropy: [u8; 16] = rng.random();
             Mnemonic::from_entropy(&entropy)?
         };
         Ok(GenerateMnemonicResponse {

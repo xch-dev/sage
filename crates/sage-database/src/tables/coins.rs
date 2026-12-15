@@ -905,7 +905,7 @@ async fn coin_records(
     Ok((coins, total_count))
 }
 
-fn push_asset_filter(query: &mut QueryBuilder<'_, Sqlite>, asset_filter: AssetFilter) {
+fn push_asset_filter(query: &mut QueryBuilder<Sqlite>, asset_filter: AssetFilter) {
     match asset_filter {
         AssetFilter::Id(asset_id) => {
             query.push(" WHERE asset_hash = ");

@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
     prelude::*,
     types::puzzles::PartialOfferPrice,
 };
-use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
+use sqlx::{AssertSqlSafe, Row, SqliteExecutor, sqlite::SqliteRow};
 
 use crate::{Convert, Database, DatabaseError, DatabaseTx, OfferStatus, Result, offer_status};
 
@@ -735,9 +735,9 @@ pub(crate) async fn partial_offer(
     conn: impl SqliteExecutor<'_>,
     offer_id: Bytes32,
 ) -> Result<Option<PartialOfferRow>> {
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "SELECT {PARTIAL_OFFER_COLUMNS} FROM partial_offers WHERE hash = ?"
-    ))
+    )))
     .bind(offer_id.as_ref())
     .fetch_optional(conn)
     .await?
@@ -750,7 +750,7 @@ async fn partial_offer_for_coin(
     conn: impl SqliteExecutor<'_>,
     coin_id: Bytes32,
 ) -> Result<Option<PartialOfferRow>> {
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "
         SELECT {PARTIAL_OFFER_COLUMNS} FROM partial_offers
         WHERE hash = ?1 OR coin_hash = ?1 OR claw_back_coin_hash = ?1 OR id IN (
@@ -758,7 +758,7 @@ async fn partial_offer_for_coin(
         )
         LIMIT 1
         "
-    ))
+    )))
     .bind(coin_id.as_ref())
     .fetch_optional(conn)
     .await?
@@ -773,13 +773,13 @@ async fn partial_offers(
 ) -> Result<Vec<PartialOfferRow>> {
     let status = status.map(|status| status as u8);
 
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "
         SELECT {PARTIAL_OFFER_COLUMNS} FROM partial_offers
         WHERE status = ? OR ? IS NULL
         ORDER BY inserted_timestamp DESC, id DESC
         "
-    ))
+    )))
     .bind(status)
     .bind(status)
     .fetch_all(conn)
@@ -796,13 +796,13 @@ async fn partial_offers_for_asset(
 ) -> Result<Vec<PartialOfferRow>> {
     let status = status.map(|status| status as u8);
 
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "
         SELECT {PARTIAL_OFFER_COLUMNS} FROM partial_offers
         WHERE (offered_asset_hash = ? OR requested_asset_hash = ?) AND (status = ? OR ? IS NULL)
         ORDER BY inserted_timestamp DESC, id DESC
         "
-    ))
+    )))
     .bind(asset_id.as_ref())
     .bind(asset_id.as_ref())
     .bind(status)

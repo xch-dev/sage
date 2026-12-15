@@ -6,7 +6,7 @@ import { NumberFormat } from '@/components/NumberFormat';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
-import { formatTimestamp, fromMojos } from '@/lib/utils';
+import { cn, formatTimestamp, fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
@@ -41,6 +41,8 @@ interface OfferCardProps {
   creationTimestamp?: number;
   summary?: OfferSummary;
   content?: React.ReactNode;
+  /** Tighter padding and no section descriptions, for dialogs. */
+  compact?: boolean;
 }
 
 export function OfferCard({
@@ -50,6 +52,7 @@ export function OfferCard({
   creationTimestamp,
   summary: offerSummary,
   content,
+  compact = false,
 }: OfferCardProps) {
   const walletState = useWalletState();
   const { isTestnet } = useNetwork();
@@ -93,11 +96,28 @@ export function OfferCard({
 
   if (!offerSummary) return null;
 
+  const headerClass = cn('pb-2', compact && 'p-4 pb-2');
+  const contentClass = compact ? 'p-4 pt-0' : undefined;
+  const titleClass = cn(
+    'font-medium flex items-center',
+    compact ? 'text-base' : 'text-lg',
+  );
+
   return (
-    <div className='flex flex-col gap-4 max-w-(--breakpoint-lg) pr-1'>
+    <div
+      className={cn(
+        '@container flex flex-col max-w-(--breakpoint-lg) pr-1',
+        compact ? 'gap-3' : 'gap-4',
+      )}
+    >
       <Card>
-        <CardHeader className='pb-2'>
-          <CardTitle className='flex items-center justify-between'>
+        <CardHeader className={headerClass}>
+          <CardTitle
+            className={cn(
+              'flex items-center justify-between',
+              compact && 'text-base',
+            )}
+          >
             <div className='flex items-center gap-2'>
               <InfoIcon className='h-5 w-5' aria-hidden='true' />
               <Trans>Offer Details</Trans>
@@ -128,33 +148,35 @@ export function OfferCard({
             )}
           </CardTitle>
         </CardHeader>
-        <CardContent>
-          <div className='flex items-center gap-4 mb-4'>
-            {status && (
-              <div
-                className={`px-3 py-1 rounded-full text-sm font-medium ${
-                  status === 'active' || status === 'pending'
-                    ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300'
-                    : status === 'completed'
-                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300'
-                      : status === 'cancelled'
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300'
-                        : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300'
-                }`}
-              >
-                {offerStatusLabel(status)}
-              </div>
-            )}
-            {offerSummary.partial && (
-              <PartialOfferBadge partial={offerSummary.partial} />
-            )}
-          </div>
+        <CardContent className={contentClass}>
+          {(status || offerSummary.partial) && (
+            <div className='flex items-center gap-4 mb-4'>
+              {status && (
+                <div
+                  className={`px-3 py-1 rounded-full text-sm font-medium ${
+                    status === 'active' || status === 'pending'
+                      ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300'
+                      : status === 'completed'
+                        ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300'
+                        : status === 'cancelled'
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300'
+                          : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300'
+                  }`}
+                >
+                  {offerStatusLabel(status)}
+                </div>
+              )}
+              {offerSummary.partial && (
+                <PartialOfferBadge partial={offerSummary.partial} />
+              )}
+            </div>
+          )}
 
-          <div className='grid grid-cols-1 md:grid-cols-3 gap-4'>
+          <div className='grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-4 *:min-w-0'>
             {creationTimestamp && (
-              <div className='flex items-center gap-2'>
+              <div className='flex items-start gap-2'>
                 <Calendar
-                  className='h-4 w-4 text-muted-foreground'
+                  className='h-4 w-4 mt-0.5 shrink-0 text-muted-foreground'
                   aria-hidden='true'
                 />
                 <LabeledItem
@@ -166,9 +188,9 @@ export function OfferCard({
 
             {(offerSummary.expiration_timestamp ||
               offerSummary.expiration_height) && (
-              <div className='flex items-center gap-2'>
+              <div className='flex items-start gap-2'>
                 <Clock
-                  className='h-4 w-4 text-muted-foreground'
+                  className='h-4 w-4 mt-0.5 shrink-0 text-muted-foreground'
                   aria-hidden='true'
                 />
                 <LabeledItem
@@ -222,20 +244,27 @@ export function OfferCard({
         ]}
       />
 
-      <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
+      <div
+        className={cn(
+          'grid grid-cols-1 @xl:grid-cols-2',
+          compact ? 'gap-3' : 'gap-4',
+        )}
+      >
         <Card>
-          <CardHeader className='pb-2'>
-            <CardTitle className='text-lg font-medium flex items-center'>
+          <CardHeader className={headerClass}>
+            <CardTitle className={titleClass}>
               <ShoppingBasketIcon className='mr-2 h-5 w-5' aria-hidden='true' />
               <Trans>Requested</Trans>
             </CardTitle>
-            <p className='text-sm text-muted-foreground'>
-              <Trans>
-                The assets the taker will have to pay to fulfill the offer.
-              </Trans>
-            </p>
+            {!compact && (
+              <p className='text-sm text-muted-foreground'>
+                <Trans>
+                  The assets the taker will have to pay to fulfill the offer.
+                </Trans>
+              </p>
+            )}
           </CardHeader>
-          <CardContent className='flex flex-col gap-3'>
+          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
             <Assets
               assets={offerSummary.taker}
               catPresence={catPresence}
@@ -246,16 +275,18 @@ export function OfferCard({
         </Card>
 
         <Card>
-          <CardHeader className='pb-2'>
-            <CardTitle className='text-lg font-medium flex items-center'>
+          <CardHeader className={headerClass}>
+            <CardTitle className={titleClass}>
               <HandCoinsIcon className='mr-2 h-5 w-5' aria-hidden='true' />
               <Trans>Offered</Trans>
             </CardTitle>
-            <p className='text-sm text-muted-foreground'>
-              <Trans>The assets being given to the taker in the offer.</Trans>
-            </p>
+            {!compact && (
+              <p className='text-sm text-muted-foreground'>
+                <Trans>The assets being given to the taker in the offer.</Trans>
+              </p>
+            )}
           </CardHeader>
-          <CardContent className='flex flex-col gap-3'>
+          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
             <Assets assets={offerSummary.maker} catPresence={catPresence} />
           </CardContent>
         </Card>
@@ -263,8 +294,8 @@ export function OfferCard({
 
       {offerId && !offerSummary.partial && (
         <Card>
-          <CardHeader className='pb-2'>
-            <CardTitle className='text-lg font-medium flex items-center'>
+          <CardHeader className={headerClass}>
+            <CardTitle className={titleClass}>
               <Tags className='mr-2 h-5 w-5' aria-hidden='true' />
               <Trans>Marketplaces</Trans>
             </CardTitle>
@@ -272,7 +303,7 @@ export function OfferCard({
               <Trans>Share your offer on these marketplaces.</Trans>
             </p>
           </CardHeader>
-          <CardContent className='flex flex-col gap-3'>
+          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
             {status === 'pending' ? (
               <p className='text-sm text-muted-foreground'>
                 <Trans>
