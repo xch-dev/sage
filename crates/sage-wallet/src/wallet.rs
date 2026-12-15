@@ -7,12 +7,15 @@ use std::{
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::SettlementPaymentsSolution,
     driver::{
-        Clawback as ClawbackV1, ClawbackV2, P2DelegatedConditionsLayer, SpendKind, SpendableAsset,
-        coin_amount,
+        Clawback as ClawbackV1, ClawbackV2, P2DelegatedConditionsLayer, P2OneOfManyLayer,
+        SpendKind, SpendableAsset, coin_amount,
     },
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
-    types::puzzles::P2DelegatedConditionsSolution,
+    types::{
+        MerkleTree,
+        puzzles::{P2DelegatedConditionsSolution, P2OneOfManySolution},
+    },
 };
 use indexmap::IndexMap;
 use sage_database::{
@@ -29,21 +32,24 @@ mod multi_send;
 mod nfts;
 mod offer;
 mod options;
+mod partial_offer;
 #[cfg(test)]
 mod selected_singleton_tests;
 mod signing;
 mod wallet_kind;
 mod xch;
 
+pub use coin_management::*;
 pub use memos::*;
 pub use multi_send::*;
 pub use nfts::*;
 pub use offer::*;
 pub use options::*;
+pub use partial_offer::*;
 pub use signing::*;
 pub use wallet_kind::*;
 
-use crate::WalletError;
+use crate::{CoinSelectionAsset, WalletError};
 
 /// Shows that a wallet's spend lock is held, until it's dropped. See [`Wallet::lock_spends`].
 #[derive(Debug)]
@@ -65,6 +71,9 @@ pub struct Wallet {
     /// How many seconds a transaction can be confirmed for after it's created, or 0 for no
     /// limit. It's atomic so that changing the setting doesn't need the wallet to be reloaded.
     transaction_expiration: AtomicU64,
+    /// Invalidates puzzle lookups started on the old branch, including replacements
+    /// where even the spend height is unchanged.
+    pub(crate) offer_replay_generation: AtomicU64,
     /// Held from when coins are selected for a transaction or offer until it's recorded, so
     /// that coin selection never picks a coin another request is about to spend or lock.
     spend_lock: Mutex<()>,
@@ -89,6 +98,7 @@ impl Wallet {
             agg_sig_constants,
             change_p2_puzzle_hash,
             transaction_expiration: AtomicU64::new(0),
+            offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
         }
     }
@@ -151,7 +161,7 @@ impl Wallet {
         let mut selectable_coins = self.db.selectable_xch_coins().await?;
         selectable_coins.retain(|coin| !selected_coin_ids.contains(&coin.coin_id()));
 
-        Ok(select_coins(selectable_coins, amount)?)
+        select_coins_of(CoinSelectionAsset::Xch, selectable_coins, amount)
     }
 
     async fn select_cat_coins(
@@ -171,10 +181,12 @@ impl Wallet {
             selectable_coins.push(cat.coin);
         }
 
-        Ok(select_coins(selectable_coins, amount)?
-            .into_iter()
-            .map(|coin| cats[&coin])
-            .collect())
+        Ok(
+            select_coins_of(CoinSelectionAsset::Cat(asset_id), selectable_coins, amount)?
+                .into_iter()
+                .map(|coin| cats[&coin])
+                .collect(),
+        )
     }
 
     pub async fn spend(
@@ -553,6 +565,34 @@ impl Wallet {
                                 ),
                             )?,
                         P2Puzzle::External => return Err(WalletError::WatchOnly),
+                        P2Puzzle::PartialOffer(partial_offer) => {
+                            // The maker's own puzzle is one of the two leaves of a partial
+                            // offer coin, which is how what's left of it is clawed back.
+                            let Some(public_key) = partial_offer.public_key else {
+                                return Err(DriverError::MissingKey.into());
+                            };
+
+                            let spend = StandardLayer::new(public_key)
+                                .spend_with_conditions(ctx, spend.finish())?;
+
+                            let merkle_tree = MerkleTree::new(&[
+                                partial_offer.partial_puzzle_hash,
+                                partial_offer.maker_puzzle_hash,
+                            ]);
+
+                            let merkle_proof = merkle_tree
+                                .proof(partial_offer.maker_puzzle_hash)
+                                .ok_or(DriverError::InvalidMerkleProof)?;
+
+                            P2OneOfManyLayer::new(merkle_tree.root()).construct_spend(
+                                ctx,
+                                P2OneOfManySolution::new(
+                                    merkle_proof,
+                                    spend.puzzle,
+                                    spend.solution,
+                                ),
+                            )?
+                        }
                     }
                 }
                 SpendKind::Settlement(spend) => SettlementLayer
@@ -564,4 +604,22 @@ impl Wallet {
 
         Ok(spends.spend(ctx, coin_spends)?)
     }
+}
+
+/// Selects coins of `asset` covering `amount`, saying what was short if they can't.
+fn select_coins_of(
+    asset: CoinSelectionAsset,
+    selectable_coins: Vec<Coin>,
+    amount: u64,
+) -> Result<Vec<Coin>, WalletError> {
+    let available = selectable_coins
+        .iter()
+        .fold(0u64, |total, coin| total.saturating_add(coin.amount));
+
+    select_coins(selectable_coins, amount).map_err(|error| WalletError::InsufficientCoins {
+        asset,
+        needed: amount,
+        available,
+        error,
+    })
 }

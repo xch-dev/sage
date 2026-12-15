@@ -13,12 +13,14 @@ import { AssetSelector } from '@/components/selectors/AssetSelector';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
-import { FeeAmountInput } from '@/components/ui/masked-input';
+import { FeeAmountInput, TokenAmountInput } from '@/components/ui/masked-input';
 import { useDefaultOfferExpiry } from '@/hooks/useDefaultOfferExpiry';
 import { useErrors } from '@/hooks/useErrors';
 import { useNowSeconds } from '@/hooks/useNowSeconds';
 import useOfferStateWithDefault from '@/hooks/useOfferStateWithDefault';
 import { expirationError, futureExpirationTimestamp } from '@/lib/expiration';
+import { canBePartialOffer } from '@/lib/partialOffers';
+import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { HandCoins, Handshake } from 'lucide-react';
@@ -38,7 +40,13 @@ export function MakeOffer() {
   // one split can't be spent on the next offer until it's confirmed.
   const offeredNftCount = state.offered.nfts.filter((n) => n).length;
   const isSplittingNftOffers = splitNftOffers && offeredNftCount > 1;
-  const isPreSplitting = preSplit && !isSplittingNftOffers;
+  // A partial offer trades one token for another, and locks the exact amount on chain itself.
+  const canBePartial = canBePartialOffer(state.offered, state.requested);
+  const isPartial = (state.partial ?? false) && canBePartial;
+  const isPreSplitting = preSplit && !isSplittingNftOffers && !isPartial;
+  const walletState = useWalletState();
+  // The toggle stays on while the assets change, but only applies while they allow it.
+  const offerState = { ...state, partial: isPartial };
   const [isConfirmDialogOpen, setIsConfirmDialogOpen] = useState(false);
   const [isProgressDialogOpen, setIsProgressDialogOpen] = useState(false);
   const [enabledMarketplaces, setEnabledMarketplaces] = useState<
@@ -101,6 +109,19 @@ export function MakeOffer() {
         reason: t`A request-only offer requires a network fee.`,
       });
       return;
+    }
+
+    if (isPartial) {
+      const requested = parseFloat(state.requested.tokens[0].amount.toString());
+      const minAmount = parseFloat(state.partialMinAmount || '0');
+
+      if (minAmount > requested) {
+        addError({
+          kind: 'invalid',
+          reason: t`The smallest fill can't be more than the requested amount.`,
+        });
+        return;
+      }
     }
 
     setIsConfirmDialogOpen(true);
@@ -185,10 +206,17 @@ export function MakeOffer() {
             <OfferSettingCard
               title={<Trans>Network Fee</Trans>}
               description={
-                <Trans>
-                  Paid by you when the offer is taken. Required if you are only
-                  requesting assets.
-                </Trans>
+                isPartial ? (
+                  <Trans>
+                    Paid by you now, for the transaction that locks the offered
+                    amount on chain.
+                  </Trans>
+                ) : (
+                  <Trans>
+                    Paid by you when the offer is taken. Required if you are
+                    only requesting assets.
+                  </Trans>
+                )
               }
             >
               <div className='max-w-xs'>
@@ -246,6 +274,82 @@ export function MakeOffer() {
               )}
             </OfferSettingCard>
 
+            <OfferSettingCard
+              title={<Trans>Allow partial fills</Trans>}
+              description={
+                !canBePartial ? (
+                  <Trans>
+                    Available when you offer one token and request a different
+                    one.
+                  </Trans>
+                ) : isPartial ? (
+                  <Trans>
+                    The offered amount is locked on chain when you create the
+                    offer, and can be taken a part at a time at the same price.
+                  </Trans>
+                ) : (
+                  <Trans>
+                    Lets takers fill a part of the offer instead of all of it.
+                  </Trans>
+                )
+              }
+              toggle={{
+                checked: isPartial,
+                onCheckedChange: (checked) => setState({ partial: checked }),
+                disabled: !canBePartial,
+              }}
+            >
+              {isPartial && (
+                <div className='grid max-w-lg grid-cols-1 gap-4 sm:grid-cols-2'>
+                  <div className='flex flex-col gap-1.5'>
+                    <Label htmlFor='partial-min-amount'>
+                      <Trans>Smallest fill (optional)</Trans>
+                    </Label>
+                    <TokenAmountInput
+                      id='partial-min-amount'
+                      aria-label={t`Smallest fill`}
+                      precision={state.requested.tokens[0].asset_id ? 3 : 12}
+                      hideMaxButton
+                      value={state.partialMinAmount ?? ''}
+                      onValueChange={(values, sourceInfo) => {
+                        if (sourceInfo?.source === 'prop') return;
+                        setState({ partialMinAmount: values.value });
+                      }}
+                    />
+                    <p className='text-xs text-muted-foreground'>
+                      <Trans>
+                        The least of the requested token a taker can pay at
+                        once.
+                      </Trans>
+                    </p>
+                  </div>
+                  <div className='flex flex-col gap-1.5'>
+                    <Label htmlFor='partial-required-fee'>
+                      <Trans>Taker fee per fill (optional)</Trans>
+                    </Label>
+                    <TokenAmountInput
+                      id='partial-required-fee'
+                      aria-label={t`Taker fee per fill`}
+                      precision={walletState.sync.unit.precision}
+                      ticker={walletState.sync.unit.ticker}
+                      hideMaxButton
+                      value={state.partialRequiredFee ?? ''}
+                      onValueChange={(values, sourceInfo) => {
+                        if (sourceInfo?.source === 'prop') return;
+                        setState({ partialRequiredFee: values.value });
+                      }}
+                    />
+                    <p className='text-xs text-muted-foreground'>
+                      <Trans>
+                        The network fee each taker must pay, which keeps small
+                        fills from being replaced for free.
+                      </Trans>
+                    </p>
+                  </div>
+                </div>
+              )}
+            </OfferSettingCard>
+
             {offeredNftCount > 1 && (
               <OfferSettingCard title={<Trans>NFT Offers</Trans>}>
                 <OfferChoice
@@ -280,7 +384,12 @@ export function MakeOffer() {
             <OfferSettingCard
               title={<Trans>Split coins first</Trans>}
               description={
-                isSplittingNftOffers ? (
+                isPartial ? (
+                  <Trans>
+                    Not needed for a partial offer, which locks the exact amount
+                    on chain.
+                  </Trans>
+                ) : isSplittingNftOffers ? (
                   <Trans>Not available when each NFT gets its own offer.</Trans>
                 ) : isPreSplitting ? (
                   <Trans>
@@ -297,7 +406,7 @@ export function MakeOffer() {
               toggle={{
                 checked: isPreSplitting,
                 onCheckedChange: (checked) => setState({ preSplit: checked }),
-                disabled: isSplittingNftOffers,
+                disabled: isSplittingNftOffers || isPartial,
               }}
             >
               <div className='flex max-w-xs flex-col gap-1.5'>
@@ -341,21 +450,22 @@ export function MakeOffer() {
           open={isConfirmDialogOpen}
           onOpenChange={setIsConfirmDialogOpen}
           onConfirm={handleConfirm}
-          offerState={state}
+          offerState={offerState}
           splitNftOffers={splitNftOffers}
           fee={state.fee || '0'}
           preSplitFee={isPreSplitting ? preSplitFee : null}
-          enabledMarketplaces={enabledMarketplaces}
+          // Marketplaces don't take partial offers yet.
+          enabledMarketplaces={isPartial ? undefined : enabledMarketplaces}
           setEnabledMarketplaces={setEnabledMarketplaces}
         />
 
         <OfferCreationProgressDialog
           open={isProgressDialogOpen}
           onOpenChange={handleProgressDialogClose}
-          offerState={state}
+          offerState={offerState}
           splitNftOffers={splitNftOffers}
           preSplitFee={confirmedPreSplitFee}
-          enabledMarketplaces={enabledMarketplaces}
+          enabledMarketplaces={isPartial ? undefined : enabledMarketplaces}
           clearOfferState={() => {
             setState(null);
             navigate('/offers', { replace: true });

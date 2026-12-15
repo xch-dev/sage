@@ -5,14 +5,14 @@ use std::{
 };
 
 use chia_wallet_sdk::{driver::decode_offer, prelude::*};
-use sage_database::{Database, OfferStatus};
+use sage_database::{Database, OfferStatus, PartialOfferRow};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
 };
 use tracing::warn;
 
-use crate::{OfferSettlement, PeerState, SyncEvent, WalletError};
+use crate::{OfferSettlement, PeerState, SyncEvent, WalletError, decode_partial_offer_coin};
 
 #[derive(Debug)]
 pub struct OfferQueue {
@@ -45,6 +45,8 @@ impl OfferQueue {
     }
 
     async fn process_batch(&mut self) -> Result<(), WalletError> {
+        self.process_partial_offers().await?;
+
         if self.state.lock().await.peer_count() == 0 {
             return Ok(());
         }
@@ -209,6 +211,101 @@ impl OfferQueue {
 
         Ok(())
     }
+
+    /// Updates the partial offers whose status depends on something other than a spend of their
+    /// coin, which is handled as the coin is synced.
+    ///
+    /// The wallet tracks the coin of a partial offer itself, so this doesn't need a peer.
+    async fn process_partial_offers(&mut self) -> Result<(), WalletError> {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let mut new_statuses = Vec::new();
+
+        // Most of the time there's nothing to do, which is found out without taking the lock
+        // that a transaction holds on the database.
+        let is_expired = |row: &PartialOfferRow| {
+            row.info
+                .and_then(|info| info.expiration)
+                .is_some_and(|expiration| expiration <= timestamp)
+        };
+
+        if self
+            .db
+            .partial_offers(Some(OfferStatus::Pending))
+            .await?
+            .is_empty()
+            && !self
+                .db
+                .partial_offers(Some(OfferStatus::Active))
+                .await?
+                .iter()
+                .any(is_expired)
+        {
+            return Ok(());
+        }
+
+        // The offers are read again inside the transaction, so that a spend of an offer's coin
+        // can't be recorded in between and then overwritten.
+        let mut tx = self.db.tx().await?;
+
+        let pending = tx.partial_offers(Some(OfferStatus::Pending)).await?;
+        let active = tx.partial_offers(Some(OfferStatus::Active)).await?;
+
+        for row in pending {
+            // The offer is made by a transaction that creates its coin. The wallet forgets the
+            // coin if the transaction fails, and syncs it again if it's confirmed after all.
+            let Some(heights) = tx.coin_heights(row.offer_id).await? else {
+                // A transaction that the wallet gave up on can still be confirmed later, and
+                // then the saved terms are the only way to get the funds back. So the offer is
+                // only over once the coin it would be made from was spent some other way.
+                let parent_coin_id = row
+                    .encoded_offer
+                    .as_deref()
+                    .and_then(|offer| decode_partial_offer_coin(offer).ok())
+                    .filter(|partial_offer| partial_offer.coin.coin_id() == row.offer_id)
+                    .map(|partial_offer| partial_offer.coin.parent_coin_info);
+
+                if let Some(parent_coin_id) = parent_coin_id
+                    && tx
+                        .is_coin_spent_with_children_synced(parent_coin_id)
+                        .await?
+                {
+                    tx.set_partial_offer_coin(row.offer_id, None, None, OfferStatus::Cancelled)
+                        .await?;
+                    new_statuses.push((row.offer_id, OfferStatus::Cancelled));
+                }
+
+                continue;
+            };
+
+            if heights.created_height.is_some() {
+                tx.update_partial_offer_status(row.offer_id, OfferStatus::Active)
+                    .await?;
+                new_statuses.push((row.offer_id, OfferStatus::Active));
+            }
+        }
+
+        // An expired offer can no longer be filled, but its funds stay in its coin until the
+        // maker claws them back.
+        for row in active {
+            if is_expired(&row) {
+                tx.update_partial_offer_status(row.offer_id, OfferStatus::Expired)
+                    .await?;
+                new_statuses.push((row.offer_id, OfferStatus::Expired));
+            }
+        }
+
+        tx.commit().await?;
+
+        for (offer_id, status) in new_statuses {
+            self.sync_sender
+                .send(SyncEvent::OfferUpdated { offer_id, status })
+                .await
+                .ok();
+        }
+
+        Ok(())
+    }
+
     /// Checks whether the coins a pending offer spends have been created, so it can be shared,
     /// or whether the transaction splitting them can no longer happen.
     async fn pending_offer_status(

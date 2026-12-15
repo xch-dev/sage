@@ -278,6 +278,9 @@ async validateAddress(address: string) : Promise<boolean> {
 async makeOffer(req: MakeOffer) : Promise<MakeOfferResponse> {
     return await TAURI_INVOKE("make_offer", { req });
 },
+async makePartialOffer(req: MakePartialOffer) : Promise<MakePartialOfferResponse> {
+    return await TAURI_INVOKE("make_partial_offer", { req });
+},
 async takeOffer(req: TakeOffer) : Promise<TakeOfferResponse> {
     return await TAURI_INVOKE("take_offer", { req });
 },
@@ -401,6 +404,9 @@ async filterUnlockedCoins(req: FilterUnlockedCoins) : Promise<FilterUnlockedCoin
 async getAssetCoins(req: GetAssetCoins) : Promise<SpendableCoin[]> {
     return await TAURI_INVOKE("get_asset_coins", { req });
 },
+async getAssetBalance(req: GetAssetBalance) : Promise<GetAssetBalanceResponse> {
+    return await TAURI_INVOKE("get_asset_balance", { req });
+},
 async signMessageWithPublicKey(req: SignMessageWithPublicKey) : Promise<SignMessageWithPublicKeyResponse> {
     return await TAURI_INVOKE("sign_message_with_public_key", { req });
 },
@@ -416,8 +422,8 @@ async getSelectedTheme(req: GetSelectedTheme) : Promise<GetSelectedThemeResponse
 async setSelectedTheme(req: SetSelectedTheme) : Promise<EmptyResponse> {
     return await TAURI_INVOKE("set_selected_theme", { req });
 },
-async isRpcRunning() : Promise<boolean> {
-    return await TAURI_INVOKE("is_rpc_running");
+async getRpcStatus() : Promise<RpcStatus> {
+    return await TAURI_INVOKE("get_rpc_status");
 },
 async startRpcServer() : Promise<null> {
     return await TAURI_INVOKE("start_rpc_server");
@@ -470,11 +476,25 @@ async appsEnterWorkspace() : Promise<null> {
 async appsLeaveWorkspace() : Promise<null> {
     return await TAURI_INVOKE("apps_leave_workspace");
 },
-async appsInvokeBridge(request: RustBridgeRequest) : Promise<RustBridgeInvokeResult> {
+async appsInvokeBridge(request: RustBridgeRequest) : Promise<BridgeInvokeReply> {
     return await TAURI_INVOKE("apps_invoke_bridge", { request });
 },
-async appsInvokeSystemBridge(request: RustBridgeRequest) : Promise<RustBridgeInvokeResult> {
+async appsInvokeSystemBridge(request: RustBridgeRequest) : Promise<BridgeInvokeReply> {
     return await TAURI_INVOKE("apps_invoke_system_bridge", { request });
+},
+/**
+ * Registers the callback, made with `transformCallback`, that this app webview receives answers
+ * to pending requests and runtime events through.
+ */
+async appsSubscribeBridge(callback: number) : Promise<null> {
+    return await TAURI_INVOKE("apps_subscribe_bridge", { callback });
+},
+/**
+ * Registers the callback that this system app webview receives answers to pending system bridge
+ * requests and system runtime events through.
+ */
+async appsSubscribeSystemBridge(callback: number) : Promise<null> {
+    return await TAURI_INVOKE("apps_subscribe_system_bridge", { callback });
 },
 async appsSetEnvironmentTheme(theme: EnvironmentThemeView) : Promise<null> {
     return await TAURI_INVOKE("apps_set_environment_theme", { theme });
@@ -794,6 +814,12 @@ summary: TransactionSummary;
  */
 coin_spends: CoinSpendJson[] }
 /**
+ * Tauri 2.10.2 queues large JSON command results under a process-wide sequential ID when
+ * their first byte is `{` or `[`. A leading JSON whitespace byte keeps bridge results on
+ * Tauri's direct, webview-bound callback path on every platform.
+ */
+export type BridgeInvokeReply = RustBridgeInvokeResult
+/**
  * Mint multiple NFTs in one transaction
  */
 export type BulkMintNfts = { 
@@ -1051,7 +1077,21 @@ puzzle_hash: string;
 amount: Amount }
 export type CoinFilterMode = "all" | "selectable" | "owned" | "spent" | "clawback"
 export type CoinJson = { parent_coin_info: string; puzzle_hash: string; amount: Amount }
-export type CoinRecord = { coin_id: string; address: string; amount: Amount; transaction_id: string | null; offer_id: string | null; clawback_timestamp: number | null; clawback_version: number | null; clawback_is_sender: boolean | null; clawback_is_receiver: boolean | null; created_height: number | null; spent_height: number | null; spent_timestamp: number | null; created_timestamp: number | null }
+export type CoinRecord = { coin_id: string; 
+/**
+ * The parent coin's id
+ */
+parent_coin_id: string; 
+/**
+ * The coin's full puzzle hash, including outer layers such as the CAT layer. `address`
+ * is its inner p2 puzzle hash instead
+ */
+puzzle_hash: string; address: string; amount: Amount; 
+/**
+ * The id of the coin's asset, in the same form as `Asset::asset_id`: a hex asset id for
+ * CATs, an `nft1`, `did:chia:1` or `option1` address otherwise, and `null` for XCH
+ */
+asset_id: string | null; transaction_id: string | null; offer_id: string | null; clawback_timestamp: number | null; clawback_version: number | null; clawback_is_sender: boolean | null; clawback_is_receiver: boolean | null; created_height: number | null; spent_height: number | null; spent_timestamp: number | null; created_timestamp: number | null }
 export type CoinSortMode = "coin_id" | "amount" | "created_height" | "spent_height" | "clawback_timestamp" | "clawback_version"
 /**
  * Coin spend structure
@@ -1322,7 +1362,15 @@ delete_keys?: boolean }
  */
 export type DeleteWalletResponse = Record<string, never>
 export type DerivationRecord = { index: number; public_key: string; address: string }
-export type DidRecord = { launcher_id: string; name: string | null; visible: boolean; coin_id: string; address: string; amount: Amount; recovery_hash: string | null; created_height: number | null }
+export type DidRecord = { launcher_id: string; name: string | null; visible: boolean; coin_id: string; address: string; amount: Amount; recovery_hash: string | null; 
+/**
+ * How many recovery DIDs must approve a recovery
+ */
+num_verifications_required: number; created_height: number | null; created_timestamp: number | null; 
+/**
+ * The open offer the DID is locked in, if any
+ */
+offer_id: string | null }
 export type EmptyResponse = Record<string, never>
 export type EnvironmentThemeView = { name: string; displayName: string; mostLike?: string | null; inherits?: string | null; cssVars: Partial<{ [key in string]: string }> }
 export type Error = { kind: ErrorKind; reason: string; 
@@ -1501,6 +1549,37 @@ export type GetAreCoinsSpendableResponse = {
  * Whether all coins are spendable
  */
 spendable: boolean }
+/**
+ * Get the balance of an asset
+ */
+export type GetAssetBalance = { 
+/**
+ * Type of asset coin
+ */
+type?: AssetCoinType | null; 
+/**
+ * Asset ID to filter by
+ */
+assetId?: string | null }
+/**
+ * Response with the balance of an asset
+ */
+export type GetAssetBalanceResponse = { 
+/**
+ * Total of the coins the wallet owns, including those locked in offers and those a pending
+ * transaction is creating, such as unconfirmed change
+ */
+confirmed: Amount; 
+/**
+ * Total of the coins that can be selected for a new transaction or offer: confirmed coins
+ * that aren't locked in an offer or being spent by a pending transaction. Always zero for a
+ * watch wallet, which can't sign for its coins
+ */
+spendable: Amount; 
+/**
+ * Number of the coins counted in `spendable`
+ */
+spendableCoinCount: number }
 /**
  * Get spendable coins for an asset
  */
@@ -2078,6 +2157,10 @@ limit?: number | null;
  * Only return offers with this status
  */
 status?: OfferRecordStatus | null; 
+/**
+ * Only return offers of this kind
+ */
+kind?: OfferKind | null; 
 /**
  * Search by asset name, ticker, asset/offer id, or NFT/DID/option address
  */
@@ -3036,6 +3119,61 @@ offer_id: string;
  * offer is pending until it's confirmed.
  */
 pre_split_transaction_id: string | null }
+/**
+ * Create a new partial offer
+ */
+export type MakePartialOffer = { 
+/**
+ * The asset and amount to lock in the offer
+ */
+offered_asset: OfferAmount; 
+/**
+ * The asset to be paid in, and the amount that fills the whole offer, which sets the price
+ */
+requested_asset: OfferAmount; 
+/**
+ * The least of the requested asset that each fill must pay (1 mojo when omitted)
+ */
+min_requested_amount?: Amount | null; 
+/**
+ * The blockchain fee that each fill must pay
+ */
+required_fee?: Amount | null; 
+/**
+ * Optional timestamp after which the offer can't be filled. The funds stay locked until
+ * the offer is cancelled.
+ */
+expires_at_second?: number | null; 
+/**
+ * Fee of the transaction that creates the offer
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, and `fee` is the least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Optional specific coin IDs to use for the offer instead of auto-selecting
+ */
+coin_ids?: string[] | null }
+/**
+ * Response with created partial offer
+ */
+export type MakePartialOfferResponse = { 
+/**
+ * Offer string (bech32 encoded, starting with `partial1`). It shouldn't be shared before
+ * the transaction is confirmed.
+ */
+offer: string; 
+/**
+ * Offer ID, which is the ID of the first offer coin
+ */
+offer_id: string; 
+/**
+ * The ID of the transaction that creates the offer coin
+ */
+transaction_id: string }
 export type MintNftAction = { 
 /**
  * The parent asset id of the minted NFT
@@ -3164,7 +3302,7 @@ kind: NftUriKind;
  * The URI to add
  */
 uri: string }
-export type NftCollectionRecord = { collection_id: string; did_id: string; metadata_collection_id: string; visible: boolean; name: string | null; icon: string | null }
+export type NftCollectionRecord = { collection_id: string; did_id: string; metadata_collection_id: string; visible: boolean; name: string | null; icon: string | null; banner: string | null; description: string | null }
 export type NftData = { blob: string | null; mime_type: string | null; hash_matches: boolean; metadata_json: string | null; metadata_hash_matches: boolean }
 /**
  * Individual NFT to mint
@@ -3214,7 +3352,21 @@ royalty_address?: string | null;
  * Royalty percentage in ten-thousandths (e.g., 300 = 3%)
  */
 royalty_ten_thousandths?: number }
-export type NftRecord = { launcher_id: string; collection_id: string | null; collection_name: string | null; minter_did: string | null; owner_did: string | null; visible: boolean; sensitive_content: boolean; name: string | null; metadata_updater_kind: NftUpdaterKind; created_height: number | null; coin_id: string; address: string; royalty_address: string; royalty_ten_thousandths: number; data_uris: string[]; data_hash: string | null; metadata_uris: string[]; metadata_hash: string | null; license_uris: string[]; license_hash: string | null; edition_number: number | null; edition_total: number | null; icon_url: string | null; created_timestamp: number | null; special_use_type: NftSpecialUseType | null }
+export type NftRecord = { launcher_id: string; collection_id: string | null; collection_name: string | null; minter_did: string | null; owner_did: string | null; visible: boolean; sensitive_content: boolean; name: string | null; metadata_updater_kind: NftUpdaterKind; created_height: number | null; coin_id: string; address: string; royalty_address: string; royalty_ten_thousandths: number; data_uris: string[]; data_hash: string | null; metadata_uris: string[]; metadata_hash: string | null; license_uris: string[]; license_hash: string | null; edition_number: number | null; edition_total: number | null; icon_url: string | null; created_timestamp: number | null; special_use_type: NftSpecialUseType | null; 
+/**
+ * The owner-editable display name of an `XCHandles` NFT. It's a display value and lookup
+ * hint only, and doesn't prove ownership of a handle
+ */
+display_name: string | null; 
+/**
+ * The pending transaction spending the NFT, if any. NFTs with a pending spend aren't
+ * listed by `get_nfts`, so this is only set by `get_nft`
+ */
+transaction_id: string | null; 
+/**
+ * The open offer the NFT is locked in, if any
+ */
+offer_id: string | null }
 export type NftRoyalty = { royalty_address: string; royalty_basis_points: number }
 export type NftSortMode = "name" | "recent"
 export type NftSpecialUseType = "none" | "theme"
@@ -3333,13 +3485,40 @@ export type OfferHandleStatus =
  * The handle couldn't be checked right now. The offer can't be taken until it is.
  */
 "unavailable"
-export type OfferRecord = { offer_id: string; offer: string; status: OfferRecordStatus; creation_timestamp: number; summary: OfferSummary }
+/**
+ * How an offer is taken
+ */
+export type OfferKind = 
+/**
+ * An offer that's taken all at once
+ */
+"normal" | 
+/**
+ * A CHIP-0052 partial offer, which is locked in a coin on chain and can be filled in parts
+ */
+"partial"
+export type OfferRecord = { offer_id: string; 
+/**
+ * The offer string. For a partial offer, this describes the coin that holds what's left
+ * of it, so it changes with every fill. It's empty for a partial offer whose terms
+ * aren't known yet.
+ */
+offer: string; 
+/**
+ * Whether the offer is taken all at once, or can be filled in parts.
+ */
+kind?: OfferKind; status: OfferRecordStatus; creation_timestamp: number; summary: OfferSummary }
 export type OfferRecordStatus = "pending" | "active" | "completed" | "cancelled" | "expired"
 /**
  * Offer list sort column
  */
 export type OfferSortMode = "created" | "expiration"
-export type OfferSummary = { fee: Amount; maker: OfferAsset[]; taker: OfferAsset[]; expiration_height: number | null; expiration_timestamp: number | null }
+export type OfferSummary = { fee: Amount; maker: OfferAsset[]; taker: OfferAsset[]; expiration_height: number | null; expiration_timestamp: number | null; 
+/**
+ * The details of a partial offer, which `maker` and `taker` describe in full: what it
+ * offered when it was made, and what filling all of that costs.
+ */
+partial?: PartialOfferSummary | null }
 /**
  * Asset specification for options
  */
@@ -3372,6 +3551,73 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
  */
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
+/**
+ * One fill of a partial offer
+ */
+export type PartialOfferFill = { 
+/**
+ * The offer coin that the fill spent
+ */
+coin_id: string; 
+/**
+ * The amount of the requested asset that was paid
+ */
+requested_amount: Amount; 
+/**
+ * The amount of the offered asset that was taken
+ */
+offered_amount: Amount; height: number; timestamp: number | null }
+/**
+ * The terms and progress of a CHIP-0052 partial offer
+ */
+export type PartialOfferSummary = { 
+/**
+ * The coin that holds what's left of the offer, unless it was used up or clawed back
+ */
+coin_id: string | null; 
+/**
+ * Whether the terms are known and produce the coin's puzzle hash. An offer found on
+ * chain is unverified until it's imported or first filled, since anyone can create a
+ * coin that claims to be one. The amounts that depend on the terms are null until then.
+ */
+is_verified: boolean; 
+/**
+ * The amount of the offered asset that was locked in the offer when it was made
+ */
+total_offered_amount: Amount; 
+/**
+ * The amount of the offered asset that can still be taken
+ */
+remaining_offered_amount: Amount; 
+/**
+ * The amount of the offered asset that was taken
+ */
+filled_offered_amount: Amount; 
+/**
+ * The amount of the requested asset that was paid
+ */
+filled_requested_amount: Amount; 
+/**
+ * The most of the requested asset that can still be paid
+ */
+remaining_requested_amount: Amount | null; 
+/**
+ * The least of the requested asset that each fill must pay
+ */
+min_requested_amount: Amount | null; 
+/**
+ * The blockchain fee that each fill must pay
+ */
+required_fee: Amount | null; 
+/**
+ * A fill that pays `r` of the requested asset takes `r * price_numerator /
+ * price_denominator` of the offered asset, rounded down
+ */
+price_numerator: Amount | null; price_denominator: Amount | null; 
+/**
+ * The fills so far, oldest first. This is only tracked for the wallet's own offers.
+ */
+fills: PartialOfferFill[] }
 export type PeerRecord = { ip_addr: string; port: number; peak_height: number; user_managed: boolean }
 export type PendingTransactionRecord = { transaction_id: string; fee: Amount; submitted_at: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
@@ -3636,6 +3882,14 @@ export type ResyncCatResponse = Record<string, never>
  * Response from resynchronizing the wallet
  */
 export type ResyncResponse = Record<string, never>
+/**
+ * Whether the app's RPC server is running.
+ */
+export type RpcStatus = { running: boolean; 
+/**
+ * Why the server last failed to start, or stopped on its own, if it did.
+ */
+error: string | null }
 export type RuntimeTargetParams = { appId: string }
 export type RustBridgeErrorPayload = { code: string; message: string }
 export type RustBridgeErrorResponse = { bridgeVersion: string; id: string; ok: boolean; error: RustBridgeErrorPayload }
@@ -4129,7 +4383,12 @@ export type TakeOffer = {
  */
 offer: string; 
 /**
- * Transaction fee
+ * For a partial offer, the amount of the requested asset to pay. Fills all that's left
+ * of the offer when omitted. Not allowed for other offers.
+ */
+amount?: Amount | null; 
+/**
+ * Transaction fee. The fee that a partial offer requires of each fill is paid on top.
  */
 fee: Amount; 
 /**
@@ -4413,7 +4672,7 @@ visible: boolean }
  * Response after updating an option
  */
 export type UpdateOptionResponse = Record<string, never>
-export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.sign_coin_spends" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
+export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.sign_coin_spends" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
 export type UserSageAppPendingUpdateDecisionReviewView = { requiredUserGrantableCapabilities: UserBridgeCapability[]; requiredNetworkWhitelist: SageNetworkWhitelistEntry[]; requiredNetworkWhitelistByNetwork: Partial<{ [key in string]: SageNetworkWhitelistEntry[] }> }
 export type UserSageAppPendingUpdateDecisionView = { kind: "apply" } | ({ kind: "review" } & UserSageAppPendingUpdateDecisionReviewView)
 export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; decision: UserSageAppPendingUpdateDecisionView }

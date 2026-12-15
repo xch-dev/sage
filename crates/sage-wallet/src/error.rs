@@ -13,6 +13,8 @@ use sage_database::{CoinKind, DatabaseError};
 use thiserror::Error;
 use tokio::{task::JoinError, time::error::Elapsed};
 
+use crate::MAX_SPLIT_OUTPUTS;
+
 #[derive(Debug, Error)]
 pub enum WalletError {
     #[error("Database error: {0}")]
@@ -30,6 +32,15 @@ pub enum WalletError {
     #[error("Coin selection error: {0}")]
     CoinSelection(#[from] CoinSelectionError),
 
+    /// The wallet's spendable coins of an asset can't cover the amount a transaction needs.
+    #[error("{}", insufficient_coins_message(*asset, *needed, *available, *error))]
+    InsufficientCoins {
+        asset: CoinSelectionAsset,
+        needed: u64,
+        available: u64,
+        error: CoinSelectionError,
+    },
+
     #[error("Request error: {0}")]
     Request(#[from] reqwest::Error),
 
@@ -45,11 +56,23 @@ pub enum WalletError {
     #[error("Missing spend with id {0}")]
     MissingSpend(Bytes32),
 
+    #[error("Invalid partial offer: {0}")]
+    InvalidPartialOffer(&'static str),
+
+    #[error("The partial offer has been filled too many times to follow")]
+    TooManyPartialOfferFills,
+
     #[error("Missing child of id {0}")]
     MissingChild(Bytes32),
 
     #[error("Peer misbehaved")]
     PeerMisbehaved,
+
+    /// The peer rejected a request from a block that isn't on its chain, which is what an
+    /// honest peer does once that block has been reorged out. Syncing falls back to an earlier
+    /// peak when this happens.
+    #[error("The block to sync from is no longer on the peer's chain")]
+    Reorg,
 
     #[error("No peers are connected")]
     NoPeers,
@@ -77,6 +100,15 @@ pub enum WalletError {
 
     #[error("The transaction's amounts add up to more than the maximum amount")]
     AmountOverflow,
+
+    #[error(
+        "A split must create between 1 and {} coins, not {0}",
+        MAX_SPLIT_OUTPUTS
+    )]
+    InvalidSplitOutputCount(usize),
+
+    #[error("No coins were selected")]
+    NoCoinsSelected,
 
     #[error("Insufficient derivations")]
     InsufficientDerivations,
@@ -188,4 +220,226 @@ pub enum WalletError {
 
     #[error("Try from int error: {0}")]
     TryFromInt(#[from] TryFromIntError),
+}
+
+impl WalletError {
+    /// Whether the error came from the peer a request was sent to, such as a response that
+    /// couldn't be decoded, a timeout or a rejected request, so that another peer may not fail
+    /// the same way. Local errors, such as a failed database write, aren't the peer's fault.
+    ///
+    /// A reorg rejection only gets here once the sync has run out of earlier peaks to fall
+    /// back to, or when it rejects a later page of a sync, which an honest peer only does if
+    /// its chain reorgs in between.
+    pub fn is_peer_fault(&self) -> bool {
+        match self {
+            Self::Client(..)
+            | Self::Elapsed(..)
+            | Self::PeerMisbehaved
+            | Self::Reorg
+            | Self::SubscriptionLimitReached => true,
+            Self::Database(..)
+            | Self::Driver(..)
+            | Self::Signer(..)
+            | Self::CoinSelection(..)
+            | Self::InsufficientCoins { .. }
+            | Self::Request(..)
+            | Self::Uri(..)
+            | Self::Coinset(..)
+            | Self::MissingSpend(..)
+            | Self::InvalidPartialOffer(..)
+            | Self::TooManyPartialOfferFills
+            | Self::MissingChild(..)
+            | Self::NoPeers
+            | Self::SystemTime(..)
+            | Self::Join(..)
+            | Self::ToClvm(..)
+            | Self::FromClvm(..)
+            | Self::Clvm(..)
+            | Self::InsufficientFunds
+            | Self::AmountOverflow
+            | Self::InvalidSplitOutputCount(..)
+            | Self::NoCoinsSelected
+            | Self::InsufficientDerivations
+            | Self::DerivationsNotSupported
+            | Self::WatchOnly
+            | Self::UnknownPublicKey
+            | Self::AggSigUnsafe
+            | Self::MissingXchCoin(..)
+            | Self::MissingCatCoin(..)
+            | Self::MissingDidCoin(..)
+            | Self::MissingNftCoin(..)
+            | Self::MissingCoin(..)
+            | Self::MissingOptionCoin(..)
+            | Self::MissingDid(..)
+            | Self::MissingNft(..)
+            | Self::MissingOption(..)
+            | Self::MissingAsset(..)
+            | Self::UncancellableOffer
+            | Self::CannotImportOffer
+            | Self::MissingPreSplitCoin
+            | Self::NftMetadataNotAppendOnly(..)
+            | Self::NotOptionCreator(..)
+            | Self::MissingStrikeCoin
+            | Self::MissingMeltCoin
+            | Self::NftOptionNotSupported
+            | Self::UnsupportedUnderlyingCoinKind(..)
+            | Self::UnsupportedClawbackCoinKind(..)
+            | Self::MissingClawbackInfo(..)
+            | Self::ClawbackNotYetClaimable(..)
+            | Self::ClawbackVersionMismatch { .. }
+            | Self::ClawbackSpendNotAllowed
+            | Self::ClawbackClaimRequired
+            | Self::ClawbackAlreadySpentOrPending(..)
+            | Self::ClawbackUnconfirmed(..)
+            | Self::TryFromInt(..) => false,
+        }
+    }
+}
+
+/// The asset that coin selection ran short of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoinSelectionAsset {
+    Xch,
+    Cat(Bytes32),
+}
+
+fn insufficient_coins_message(
+    asset: CoinSelectionAsset,
+    needed: u64,
+    available: u64,
+    error: CoinSelectionError,
+) -> String {
+    let (name, decimals) = match asset {
+        CoinSelectionAsset::Xch => ("XCH".to_string(), 12),
+        CoinSelectionAsset::Cat(asset_id) => (format!("CAT {asset_id}"), 3),
+    };
+    let amount = |mojos| format_amount(mojos, decimals);
+
+    let message = match error {
+        CoinSelectionError::ExceededMaxCoins => {
+            return format!(
+                "Paying {} {name} would take more than 500 coins. Combine some of your {name} coins first, then try again.",
+                amount(needed)
+            );
+        }
+        CoinSelectionError::NoSpendableCoins | CoinSelectionError::InsufficientBalance(_)
+            if needed == 0 =>
+        {
+            let article = if asset == CoinSelectionAsset::Xch {
+                "an"
+            } else {
+                "a"
+            };
+            format!(
+                "This needs {article} {name} coin to spend, but there are no spendable {name} coins."
+            )
+        }
+        CoinSelectionError::NoSpendableCoins | CoinSelectionError::InsufficientBalance(_) => {
+            format!(
+                "Not enough spendable {name}: this needs {} {name}, but only {} {name} is spendable.",
+                amount(needed),
+                amount(available)
+            )
+        }
+    };
+
+    if asset == CoinSelectionAsset::Xch {
+        format!(
+            "{message} The network fee is always paid in XCH, even when nothing else in the transaction is."
+        )
+    } else {
+        message
+    }
+}
+
+/// Formats an amount of mojos in whole units, without trailing zeros.
+fn format_amount(mojos: u64, decimals: u32) -> String {
+    let scale = 10u64.pow(decimals);
+    let whole = mojos / scale;
+    let fraction = mojos % scale;
+
+    if fraction == 0 {
+        return whole.to_string();
+    }
+
+    let fraction = format!("{fraction:0width$}", width = decimals as usize);
+    format!("{whole}.{}", fraction.trim_end_matches('0'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(asset: CoinSelectionAsset, needed: u64, available: u64) -> String {
+        WalletError::InsufficientCoins {
+            asset,
+            needed,
+            available,
+            error: CoinSelectionError::InsufficientBalance(available),
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn test_xch_shortfall_mentions_the_network_fee() {
+        assert_eq!(
+            message(CoinSelectionAsset::Xch, 10_000_000, 0),
+            "Not enough spendable XCH: this needs 0.00001 XCH, but only 0 XCH is spendable. \
+             The network fee is always paid in XCH, even when nothing else in the transaction is."
+        );
+    }
+
+    #[test]
+    fn test_cat_shortfall_names_the_asset() {
+        let asset_id = Bytes32::new([1; 32]);
+
+        assert_eq!(
+            message(CoinSelectionAsset::Cat(asset_id), 110_000, 1_500),
+            format!(
+                "Not enough spendable CAT {asset_id}: this needs 110 CAT {asset_id}, but only 1.5 \
+                 CAT {asset_id} is spendable."
+            )
+        );
+    }
+
+    #[test]
+    fn test_any_coin_with_none_spendable() {
+        let error = WalletError::InsufficientCoins {
+            asset: CoinSelectionAsset::Xch,
+            needed: 0,
+            available: 0,
+            error: CoinSelectionError::NoSpendableCoins,
+        };
+
+        assert!(
+            error.to_string().starts_with(
+                "This needs an XCH coin to spend, but there are no spendable XCH coins."
+            )
+        );
+    }
+
+    #[test]
+    fn test_too_many_coins() {
+        let error = WalletError::InsufficientCoins {
+            asset: CoinSelectionAsset::Xch,
+            needed: 1_500_000_000_000,
+            available: 2_000_000_000_000,
+            error: CoinSelectionError::ExceededMaxCoins,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "Paying 1.5 XCH would take more than 500 coins. Combine some of your XCH coins first, \
+             then try again."
+        );
+    }
+
+    #[test]
+    fn test_format_amount() {
+        assert_eq!(format_amount(0, 12), "0");
+        assert_eq!(format_amount(1, 12), "0.000000000001");
+        assert_eq!(format_amount(1_000_000_000_000, 12), "1");
+        assert_eq!(format_amount(1_234_000, 3), "1234");
+        assert_eq!(format_amount(1_230, 3), "1.23");
+    }
 }

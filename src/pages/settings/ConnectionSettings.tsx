@@ -10,8 +10,8 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
 import { TrashIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { commands } from '../../bindings';
+import { useCallback, useEffect, useState } from 'react';
+import { commands, RpcStatus } from '../../bindings';
 import { SettingItem, SettingsSection } from './SettingsSection';
 
 export function ConnectionSettings() {
@@ -106,44 +106,39 @@ function WalletConnectSettings() {
   );
 }
 
-function RpcSettings() {
+export function RpcSettings() {
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
-  const [isRunning, setIsRunning] = useState(false);
+  const [status, setStatus] = useState<RpcStatus>({
+    running: false,
+    error: null,
+  });
   const [runOnStartup, setRunOnStartup] = useState(false);
 
+  const refreshStatus = useCallback(
+    () => commands.getRpcStatus().then(setStatus).catch(addError),
+    [addError],
+  );
+
   useEffect(() => {
-    // Get initial state
-    Promise.all([commands.isRpcRunning(), commands.getRpcRunOnStartup()])
-      .then(([running, startup]) => {
-        setIsRunning(running);
-        setRunOnStartup(startup);
-      })
-      .catch(addError);
+    refreshStatus();
+    commands.getRpcRunOnStartup().then(setRunOnStartup).catch(addError);
 
     // Poll RPC status
-    const interval = setInterval(() => {
-      commands.isRpcRunning().then(setIsRunning).catch(addError);
-    }, 1000);
+    const interval = setInterval(refreshStatus, 1000);
 
     return () => clearInterval(interval);
-  }, [addError]);
+  }, [addError, refreshStatus]);
 
   const start = async () => {
     if (!(await promptIfEnabled())) return;
 
-    commands
-      .startRpcServer()
-      .catch(addError)
-      .then(() => setIsRunning(true));
+    commands.startRpcServer().catch(addError).finally(refreshStatus);
   };
 
   const stop = () => {
-    commands
-      .stopRpcServer()
-      .catch(addError)
-      .then(() => setIsRunning(false));
+    commands.stopRpcServer().catch(addError).finally(refreshStatus);
   };
 
   const toggleRunOnStartup = async (checked: boolean) => {
@@ -162,21 +157,24 @@ function RpcSettings() {
           <div className='flex items-center gap-3'>
             <div
               className={`h-3 w-3 rounded-full ${
-                isRunning ? 'bg-green-500' : 'bg-red-500'
+                status.running ? 'bg-green-500' : 'bg-red-500'
               }`}
             />
             <span className='font-medium'>
-              {isRunning ? <Trans>Running</Trans> : <Trans>Stopped</Trans>}
+              {status.running ? <Trans>Running</Trans> : <Trans>Stopped</Trans>}
             </span>
           </div>
           <Button
-            variant={isRunning ? 'destructive' : 'default'}
+            variant={status.running ? 'destructive' : 'default'}
             size='sm'
-            onClick={isRunning ? stop : start}
+            onClick={status.running ? stop : start}
           >
-            {isRunning ? <Trans>Stop</Trans> : <Trans>Start</Trans>}
+            {status.running ? <Trans>Stop</Trans> : <Trans>Start</Trans>}
           </Button>
         </div>
+        {!status.running && status.error && (
+          <p className='mt-2 text-sm text-destructive'>{status.error}</p>
+        )}
       </div>
 
       <SettingItem

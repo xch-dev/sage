@@ -1,4 +1,7 @@
-use chia_wallet_sdk::{driver::TransferNftById, prelude::*};
+use chia_wallet_sdk::{
+    driver::{FeeAction, PartialOfferBundle, TransferNftById},
+    prelude::*,
+};
 use itertools::Itertools;
 
 use crate::{Wallet, WalletError};
@@ -18,10 +21,44 @@ impl Wallet {
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
 
+        self.take_parsed_offer(ctx, offer, vec![Action::fee(fee)])
+            .await
+    }
+
+    /// Fills a partial offer by paying `requested_amount` of the requested asset to its maker.
+    /// The fee that the offer requires of each fill is paid on top of `fee`.
+    pub async fn take_partial_offer(
+        &self,
+        bundle: &PartialOfferBundle,
+        requested_amount: u64,
+        fee: u64,
+    ) -> Result<TakenOffer, WalletError> {
+        let mut ctx = SpendContext::new();
+        let fill = bundle.fill(&mut ctx, requested_amount)?;
+
+        let mut fee_actions = vec![Action::fee(fee)];
+
+        // The offer coin already reserves the fee it requires, so it's only left unclaimed.
+        if fill.required_fee > 0 {
+            fee_actions.push(Action::Fee(FeeAction {
+                amount: fill.required_fee,
+                reserved: false,
+            }));
+        }
+
+        self.take_parsed_offer(ctx, fill.offer, fee_actions).await
+    }
+
+    async fn take_parsed_offer(
+        &self,
+        mut ctx: SpendContext,
+        offer: Offer,
+        fee_actions: Vec<Action>,
+    ) -> Result<TakenOffer, WalletError> {
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // Make payments
-        let mut actions = vec![Action::fee(fee)];
+        let mut actions = fee_actions;
 
         // Pay the royalty each offered NFT asserts for the trade prices its own maker committed
         // to, including NFTs that are also requested and only pass through settlement. Nothing is
