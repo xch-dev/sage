@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 
 #
-# Depp link handling requires sage to be installed so the handler can be registered. 
+# Deep link handling requires sage to be installed so the handler can be registered. 
 # This script builds the app and optionally installs it to /Applications and launches 
 # it once to register the sage: URL scheme.
 #
@@ -47,6 +47,14 @@ fi
 if [[ "$FULL" == false ]]; then
   echo "==> Done (build only). Re-run with --full to install to /Applications and register the sage: URL scheme."
   exit 0
+fi
+
+if [[ -e "$APPLICATIONS_DEST" ]]; then
+  read -r "reply?$APPLICATIONS_DEST exists and will be replaced by this debug build. Continue? [y/N] "
+  if [[ "$reply" != [yY] ]]; then
+    echo "==> Aborted; $APPLICATIONS_DEST left as it was."
+    exit 1
+  fi
 fi
 
 echo "==> Installing to /Applications"

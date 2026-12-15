@@ -177,7 +177,7 @@ This directory has a helper script for exercising the scheme handler end to end 
 
 - **[`build-test.sh`](build-test.sh)** — builds the app (frontend + builtin apps + debug Tauri bundle). Self-locates the repo root from the script's own path, so it can be run from anywhere.
   - `./deep-links/build-test.sh` — build only (default). Use this to typecheck/compile after code changes without touching your installed `/Applications/Sage.app` or re-registering the URL scheme.
-  - `./deep-links/build-test.sh --full` — also installs the freshly built app to `/Applications` (replacing any existing copy) and launches it once so macOS (re-)registers the `sage:` scheme.
+  - `./deep-links/build-test.sh --full` — also installs the freshly built app to `/Applications` (asking first if that replaces an existing `Sage.app`) and launches it once so macOS (re-)registers the `sage:` scheme.
 
 Typical loop while iterating on deep-link code:
 
