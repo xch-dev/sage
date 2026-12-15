@@ -24,28 +24,33 @@ impl Deadline {
                 continue;
             };
 
-            for condition in conditions {
-                match condition {
-                    Condition::AssertBeforeHeightAbsolute(cond) => {
-                        deadline.height = Some(
-                            deadline
-                                .height
-                                .map_or(cond.height, |height| height.min(cond.height)),
-                        );
-                    }
-                    Condition::AssertBeforeSecondsAbsolute(cond) => {
-                        deadline.timestamp = Some(
-                            deadline
-                                .timestamp
-                                .map_or(cond.seconds, |timestamp| timestamp.min(cond.seconds)),
-                        );
-                    }
-                    _ => {}
-                }
+            for condition in &conditions {
+                deadline.add(condition);
             }
         }
 
         deadline
+    }
+
+    /// A deadline at a Unix time, if there is one.
+    pub fn at_timestamp(timestamp: Option<u64>) -> Self {
+        Self {
+            height: None,
+            timestamp,
+        }
+    }
+
+    /// Makes the deadline the earlier of itself and the one the condition asserts, if any.
+    pub fn add(&mut self, condition: &Condition<NodePtr>) {
+        match condition {
+            Condition::AssertBeforeHeightAbsolute(cond) => {
+                self.height = Some(self.height.map_or(cond.height, |h| h.min(cond.height)));
+            }
+            Condition::AssertBeforeSecondsAbsolute(cond) => {
+                self.timestamp = Some(self.timestamp.map_or(cond.seconds, |t| t.min(cond.seconds)));
+            }
+            _ => {}
+        }
     }
 
     /// Whether the deadline has passed at the time `now` (Unix seconds) and the peak height.
@@ -171,6 +176,21 @@ mod tests {
         ];
 
         assert_eq!(Deadline::of_spends(&spends), deadline(Some(50), Some(1000)));
+
+        // A spend whose puzzle fails doesn't hide the others' deadlines.
+        let failing = {
+            let puzzle = ctx.alloc(&(8, ()))?;
+            let puzzle_reveal = ctx.serialize(&puzzle)?;
+            let solution = ctx.serialize(&NodePtr::NIL)?;
+            let coin = Coin::new(Bytes32::default(), ctx.tree_hash(puzzle).into(), 1);
+            CoinSpend::new(coin, puzzle_reveal, solution)
+        };
+        let mut with_failing = vec![failing];
+        with_failing.extend(spends.iter().cloned());
+        assert_eq!(
+            Deadline::of_spends(&with_failing),
+            deadline(Some(50), Some(1000))
+        );
         assert_eq!(Deadline::of_spends(&spends[3..]), Deadline::default());
 
         Ok(())

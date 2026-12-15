@@ -453,29 +453,44 @@ describe('WalletConnectProvider take offer requests', () => {
   });
 
   it("can't approve an offer that was expired when it was shown", async () => {
-    host.viewOffer.mockResolvedValue(viewedOffer('expired', nowSeconds() - 1));
+    // Expired by height, so only the status says so.
+    host.viewOffer.mockResolvedValue(viewedOffer('expired', null));
     await renderProvider();
     await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
 
     await screen.findByText('This offer has expired');
-    expect(
-      screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled'),
-    ).toBe(true);
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(approve.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(approve);
+    expect(host.handleCommand).not.toHaveBeenCalled();
   });
 
   it("can't approve an offer that expires while the request waits", async () => {
-    host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 1));
-    await renderProvider();
-    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
 
-    const approve = await screen.findByRole('button', { name: 'Approve' });
-    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+    try {
+      host.viewOffer.mockResolvedValue(
+        viewedOffer('active', nowSeconds() + 60),
+      );
+      await renderProvider();
+      await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
 
-    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(true), {
-      timeout: 3000,
-    });
-    screen.getByText('This offer has expired');
-    expect(host.handleCommand).not.toHaveBeenCalled();
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(approve.hasAttribute('disabled')).toBe(true);
+      screen.getByText('This offer has expired');
+
+      fireEvent.click(approve);
+      expect(host.handleCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

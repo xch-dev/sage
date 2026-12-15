@@ -367,11 +367,10 @@ impl Sage {
 
         // An expired offer can't be included in a block, so it isn't signed. Its status when it
         // was viewed may be out of date by now.
-        let mut ctx = SpendContext::new();
-        let parsed = Offer::from_spend_bundle(&mut ctx, &offer)?;
-        let expiration = offer_expiration(&mut ctx, &parsed)?;
-
-        if self.deadline_has_passed(Deadline::from(&expiration)).await {
+        if self
+            .deadline_has_passed(Deadline::of_spends(&offer.coin_spends))
+            .await
+        {
             return Err(Error::OfferExpired);
         }
 
@@ -426,6 +425,15 @@ impl Sage {
             )
             .await?;
         let spend_bundle = offer.take(spend_bundle);
+
+        // Checked again now that the offer is ready to submit, since it was checked before
+        // network requests and coin selection, which can take a while.
+        if self
+            .deadline_has_passed(Deadline::of_spends(&spend_bundle.coin_spends))
+            .await
+        {
+            return Err(Error::OfferExpired);
+        }
 
         debug!(
             "{}",

@@ -614,7 +614,7 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
     let expires_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
-        + 5;
+        + 10;
 
     let offer = app
         .make_offer(MakeOffer {
@@ -691,6 +691,88 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
         .await?
         .transactions;
     assert!(pending.is_empty(), "nothing must be queued: {pending:?}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls_coins(&[500, 500]).await?;
+    let bob = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let offer_amount = |amount: u64| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 60 * 60;
+
+    // Each offer locks one of the coins.
+    let mut offers = Vec::new();
+
+    for _ in 0..2 {
+        let offer = app
+            .make_offer(MakeOffer {
+                confirmed_handles: Vec::new(),
+                requested_assets: vec![offer_amount(100)],
+                offered_assets: vec![offer_amount(300)],
+                fee: Amount::u64(0),
+                receive_address: None,
+                expires_at_second: Some(expires_at),
+                auto_import: true,
+                coin_ids: None,
+                pre_split_fee: None,
+                pre_split_fee_per_cost: None,
+            })
+            .await?
+            .offer;
+        offers.push(offer);
+    }
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    let take = |offer: &str, auto_submit| TakeOffer {
+        offer: offer.to_string(),
+        amount: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit,
+    };
+
+    // Submitted when it's taken, as WalletConnect does.
+    app.take_offer(take(&offers[0], true)).await?;
+    app.wait_for_coins().await;
+
+    // Submitted after it's taken, as the Offer page does.
+    let taken = app.take_offer(take(&offers[1], false)).await?;
+    app.submit_transaction(SubmitTransaction {
+        spend_bundle: taken.spend_bundle,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    for offer in &offers {
+        let view = app
+            .view_offer(ViewOffer {
+                offer: offer.clone(),
+            })
+            .await?;
+        assert!(
+            matches!(view.status, OfferRecordStatus::Completed),
+            "the offer must be taken: {:?}",
+            view.status
+        );
+    }
 
     Ok(())
 }

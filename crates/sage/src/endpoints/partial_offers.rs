@@ -16,8 +16,8 @@ use sage_wallet::{
 };
 
 use crate::{
-    Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount, parse_asset_id,
-    parse_hash, selectable_coin_ids, unix_time,
+    Deadline, Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount,
+    parse_asset_id, parse_hash, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
@@ -206,11 +206,7 @@ impl Sage {
 
         let partial_offer = *bundle.partial_offer();
 
-        if partial_offer
-            .info
-            .expiration
-            .is_some_and(|expiration| expiration <= unix_time())
-        {
+        if Deadline::at_timestamp(partial_offer.info.expiration).has_passed(unix_time(), None) {
             return Err(Error::OfferExpired);
         }
 
@@ -292,9 +288,7 @@ impl Sage {
         };
 
         let status = if matches!(status, OfferStatus::Pending | OfferStatus::Active)
-            && info
-                .expiration
-                .is_some_and(|expiration| expiration <= unix_time())
+            && Deadline::at_timestamp(info.expiration).has_passed(unix_time(), None)
         {
             OfferStatus::Expired
         } else {

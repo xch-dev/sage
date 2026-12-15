@@ -18,7 +18,7 @@ use sage_api::{
 use sage_wallet::incremental_sync;
 use tokio::sync::mpsc;
 
-use super::TestApp;
+use super::{TestApp, wait_until};
 
 fn amount(asset_id: Option<&str>, amount: u64) -> OfferAmount {
     OfferAmount {
@@ -1040,9 +1040,7 @@ async fn test_expired_partial_offer_is_not_filled_or_submitted() -> Result<()> {
         .take_offer(take(&response.offer, Some(100), false))
         .await?;
 
-    while SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() < expires_at {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_until(expires_at).await?;
 
     let view = app
         .view_offer(ViewOffer {
