@@ -233,7 +233,7 @@ pub(in crate::sandbox) async fn run_isolation_test(
 /// are checked for it first, and it is a final verdict (`Ok(false)`). A missing report or a probe
 /// app that reported an error says nothing about the sandbox: the probe could not finish (`Err`),
 /// so the runner may try again.
-pub(crate) fn isolation_verdict(
+fn isolation_verdict(
     results: &[SandboxAppResult<SandboxIsolationProbeResult>],
 ) -> Result<(bool, Option<String>), String> {
     let labelled = [
@@ -301,6 +301,23 @@ mod tests {
     fn both_isolated_passes() {
         let got = isolation_verdict(&[report(P, false, None), report(I, false, None)]);
         assert!(matches!(got, Ok((true, _))), "{got:?}");
+    }
+
+    #[test]
+    fn either_app_seeing_either_store_is_final() {
+        let mut indexed_db = report(I, false, None);
+        indexed_db.data.indexed_db_visible = true;
+        let got = isolation_verdict(&[report(P, false, None), indexed_db]);
+        assert!(
+            matches!(got, Ok((false, Some(ref m))) if m.starts_with("incognito")),
+            "{got:?}"
+        );
+
+        let got = isolation_verdict(&[report(P, true, None), report(I, false, None)]);
+        assert!(
+            matches!(got, Ok((false, Some(ref m))) if m.starts_with("persistent")),
+            "{got:?}"
+        );
     }
 
     #[test]

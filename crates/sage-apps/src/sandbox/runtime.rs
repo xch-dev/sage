@@ -9,7 +9,8 @@ use crate::{
 };
 
 // WebView2 on a loaded Windows machine, and WebKitGTK at wallet login, can take several seconds
-// to close a test webview. A close that times out fails the capability the probe just checked.
+// to close a test webview. A close that times out means the probe couldn't finish, so the runner
+// tries it again.
 const TEST_WEBVIEW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_WEBVIEW_CLOSE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 

@@ -76,30 +76,39 @@ pub(in crate::sandbox) async fn run_persistence_test(
 type ProbeVerdict = (bool, Option<String>);
 
 /// Checks the write phase's reports. `Ok(Some(..))` is a final failure for both capabilities, and
-/// `Ok(None)` means the read phase should run. A missing report or a probe app that reported an
-/// error says nothing about the sandbox: the probe could not finish (`Err`), so the runner may try
-/// again.
+/// `Ok(None)` means the read phase should run. A write that failed without an error is a final
+/// verdict and is looked for in both reports first. A missing report or a probe app that reported
+/// an error says nothing about the sandbox: the probe could not finish (`Err`), so the runner may
+/// try again.
 fn persistence_write_verdict(
     results: &[SandboxAppResult<SandboxPersistenceWriteProbeResult>],
 ) -> Result<Option<(ProbeVerdict, ProbeVerdict)>, String> {
-    for (label, app_id) in [
+    let reports = [
         ("Persistent", BUILTIN_PERSISTENCE_PERSISTENT_ID),
         ("Incognito", BUILTIN_PERSISTENCE_INCOGNITO_ID),
-    ] {
-        let Some(result) = results.iter().find(|r| r.app_id == app_id) else {
-            return Err(format!("{label} write result is missing."));
-        };
+    ]
+    .map(|(label, app_id)| (label, results.iter().find(|r| r.app_id == app_id)));
 
-        if let Some(error) = &result.data.error {
-            return Err(format!("{label} write probe reported error: {error}"));
-        }
-
-        if !result.data.local_storage_wrote || !result.data.indexed_db_wrote {
+    for (label, result) in reports {
+        if let Some(result) = result
+            && result.data.error.is_none()
+            && (!result.data.local_storage_wrote || !result.data.indexed_db_wrote)
+        {
             let message = format!("{label} write probe failed.");
             return Ok(Some((
                 (false, Some(message.clone())),
                 (false, Some(message)),
             )));
+        }
+    }
+
+    for (label, result) in reports {
+        let Some(result) = result else {
+            return Err(format!("{label} write result is missing."));
+        };
+
+        if let Some(error) = &result.data.error {
+            return Err(format!("{label} write probe reported error: {error}"));
         }
     }
 
@@ -109,9 +118,10 @@ fn persistence_write_verdict(
 /// The persistence capabilities' verdicts from the read phase's reports, as
 /// `(normal, incognito)`.
 ///
-/// Incognito storage surviving a reopen is what this probe exists to catch, so it is checked
-/// first and is a final verdict. Otherwise a missing report or a probe app that reported an error
-/// means the probe could not finish (`Err`), so the runner may try again.
+/// Incognito storage surviving a reopen is what this probe exists to catch, and persistent storage
+/// lost without an error is also an observed failure; both are final verdicts and are looked for
+/// first. Otherwise a missing report or a probe app that reported an error means the probe could
+/// not finish (`Err`), so the runner may try again.
 fn persistence_read_verdict(
     results: &[SandboxAppResult<SandboxPersistenceReadProbeResult>],
 ) -> Result<(ProbeVerdict, ProbeVerdict), String> {
@@ -122,10 +132,12 @@ fn persistence_read_verdict(
         .iter()
         .find(|r| r.app_id == BUILTIN_PERSISTENCE_INCOGNITO_ID);
 
-    let incognito_retained =
-        incognito.is_some_and(|r| r.data.local_storage_present || r.data.indexed_db_present);
+    let retained = incognito.filter(|r| r.data.local_storage_present || r.data.indexed_db_present);
+    let lost = persistent.filter(|r| {
+        r.data.error.is_none() && !(r.data.local_storage_present && r.data.indexed_db_present)
+    });
 
-    if !incognito_retained {
+    if retained.is_none() && lost.is_none() {
         for (label, result) in [("persistent", persistent), ("incognito", incognito)] {
             let Some(result) = result else {
                 return Err(format!("Missing {label} read result."));
@@ -160,19 +172,24 @@ fn persistence_read_verdict(
         None => (false, Some("Missing persistent read result.".into())),
     };
 
-    let incognito = match incognito {
-        Some(read) if read.data.error.is_none() && !incognito_retained => (
-            true,
-            Some("Incognito mode did not retain localStorage or IndexedDB across reopen.".into()),
-        ),
-        Some(read) => (
+    let incognito = match (retained, incognito) {
+        (Some(read), _) => (
             false,
             Some(format!(
                 "Incognito read probe mismatch: localStorage present={}, IndexedDB present={}.",
                 read.data.local_storage_present, read.data.indexed_db_present,
             )),
         ),
-        None => (false, Some("Missing incognito read result.".into())),
+        (None, Some(read)) => match &read.data.error {
+            None => (
+                true,
+                Some(
+                    "Incognito mode did not retain localStorage or IndexedDB across reopen.".into(),
+                ),
+            ),
+            Some(error) => (false, Some(error.clone())),
+        },
+        (None, None) => (false, Some("Missing incognito read result.".into())),
     };
 
     Ok((normal, incognito))
@@ -185,17 +202,43 @@ mod tests {
     const P: &str = BUILTIN_PERSISTENCE_PERSISTENT_ID;
     const I: &str = BUILTIN_PERSISTENCE_INCOGNITO_ID;
 
-    fn write(
+    fn write_split(
         app_id: &str,
-        wrote: bool,
+        local_storage: bool,
+        indexed_db: bool,
         error: Option<&str>,
     ) -> SandboxAppResult<SandboxPersistenceWriteProbeResult> {
         SandboxAppResult {
             app_id: app_id.into(),
             data: SandboxPersistenceWriteProbeResult {
                 run_id: "r".into(),
-                local_storage_wrote: wrote,
-                indexed_db_wrote: wrote,
+                local_storage_wrote: local_storage,
+                indexed_db_wrote: indexed_db,
+                error: error.map(str::to_string),
+            },
+        }
+    }
+
+    fn write(
+        app_id: &str,
+        wrote: bool,
+        error: Option<&str>,
+    ) -> SandboxAppResult<SandboxPersistenceWriteProbeResult> {
+        write_split(app_id, wrote, wrote, error)
+    }
+
+    fn read_split(
+        app_id: &str,
+        local_storage: bool,
+        indexed_db: bool,
+        error: Option<&str>,
+    ) -> SandboxAppResult<SandboxPersistenceReadProbeResult> {
+        SandboxAppResult {
+            app_id: app_id.into(),
+            data: SandboxPersistenceReadProbeResult {
+                run_id: "r".into(),
+                local_storage_present: local_storage,
+                indexed_db_present: indexed_db,
                 error: error.map(str::to_string),
             },
         }
@@ -206,15 +249,11 @@ mod tests {
         present: bool,
         error: Option<&str>,
     ) -> SandboxAppResult<SandboxPersistenceReadProbeResult> {
-        SandboxAppResult {
-            app_id: app_id.into(),
-            data: SandboxPersistenceReadProbeResult {
-                run_id: "r".into(),
-                local_storage_present: present,
-                indexed_db_present: present,
-                error: error.map(str::to_string),
-            },
-        }
+        read_split(app_id, present, present, error)
+    }
+
+    fn message(verdict: &ProbeVerdict) -> &str {
+        verdict.1.as_deref().unwrap_or_default()
     }
 
     #[test]
@@ -239,6 +278,39 @@ mod tests {
     }
 
     #[test]
+    fn half_failed_write_is_final_and_names_the_app() {
+        for (persistent, incognito, label) in [
+            (
+                write_split(P, true, false, None),
+                write(I, true, None),
+                "Persistent",
+            ),
+            (
+                write(P, true, None),
+                write_split(I, false, true, None),
+                "Incognito",
+            ),
+        ] {
+            let got = persistence_write_verdict(&[persistent, incognito]);
+            let Ok(Some((normal, incognito))) = got else {
+                panic!("expected a final failure, got {got:?}");
+            };
+            assert!(!normal.0 && !incognito.0);
+            assert_eq!(message(&normal), format!("{label} write probe failed."));
+        }
+    }
+
+    #[test]
+    fn failed_write_is_final_even_beside_an_error_or_missing_report() {
+        let got =
+            persistence_write_verdict(&[write(P, false, Some("boom")), write(I, false, None)]);
+        assert!(matches!(got, Ok(Some(_))), "{got:?}");
+
+        let got = persistence_write_verdict(&[write(I, false, None)]);
+        assert!(matches!(got, Ok(Some(_))), "{got:?}");
+    }
+
+    #[test]
     fn expected_reads_pass_both() {
         let got = persistence_read_verdict(&[read(P, true, None), read(I, false, None)]);
         assert!(matches!(got, Ok(((true, _), (true, _)))), "{got:?}");
@@ -251,6 +323,38 @@ mod tests {
 
         let got = persistence_read_verdict(&[read(I, true, Some("boom"))]);
         assert!(matches!(got, Ok((_, (false, _)))), "{got:?}");
+    }
+
+    #[test]
+    fn incognito_retaining_either_store_is_final() {
+        for incognito in [
+            read_split(I, true, false, None),
+            read_split(I, false, true, None),
+        ] {
+            let got = persistence_read_verdict(&[read(P, true, None), incognito]);
+            let Ok((normal, incognito)) = got else {
+                panic!("expected a final verdict, got {got:?}");
+            };
+            assert!(normal.0);
+            assert!(!incognito.0);
+            assert!(message(&incognito).contains("mismatch"), "{incognito:?}");
+        }
+    }
+
+    #[test]
+    fn persistent_data_lost_is_final_even_beside_an_error_or_missing_report() {
+        let got = persistence_read_verdict(&[
+            read_split(P, true, false, None),
+            read(I, false, Some("boom")),
+        ]);
+        let Ok((normal, incognito)) = got else {
+            panic!("expected a final verdict, got {got:?}");
+        };
+        assert!(!normal.0);
+        assert_eq!(incognito, (false, Some("boom".into())));
+
+        let got = persistence_read_verdict(&[read(P, false, None)]);
+        assert!(matches!(got, Ok(((false, _), (false, _)))), "{got:?}");
     }
 
     #[test]
