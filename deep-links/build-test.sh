@@ -31,6 +31,15 @@ APPLICATIONS_DEST="/Applications/$APP_NAME"
 
 cd "$REPO_ROOT"
 
+# Ask before the long build rather than after it
+if [[ "$FULL" == true && -e "$APPLICATIONS_DEST" ]]; then
+  read -r "reply?$APPLICATIONS_DEST exists and will be replaced by this debug build. Continue? [y/N] " || reply=
+  if [[ "$reply" != [yY] ]]; then
+    echo "==> Aborted; $APPLICATIONS_DEST left as it was."
+    exit 1
+  fi
+fi
+
 export SDKROOT="$(xcrun --show-sdk-path)"
 
 echo "==> Building frontend + builtin apps"
@@ -47,14 +56,6 @@ fi
 if [[ "$FULL" == false ]]; then
   echo "==> Done (build only). Re-run with --full to install to /Applications and register the sage: URL scheme."
   exit 0
-fi
-
-if [[ -e "$APPLICATIONS_DEST" ]]; then
-  read -r "reply?$APPLICATIONS_DEST exists and will be replaced by this debug build. Continue? [y/N] "
-  if [[ "$reply" != [yY] ]]; then
-    echo "==> Aborted; $APPLICATIONS_DEST left as it was."
-    exit 1
-  fi
 fi
 
 echo "==> Installing to /Applications"
