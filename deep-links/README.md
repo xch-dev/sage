@@ -238,7 +238,7 @@ Registry entries are created at:
 
 #### Development Testing
 
-On Windows, you can use `register_all()` in Rust to register the URL scheme during development without installing the app. However, this requires running with elevated permissions.
+Debug builds register the URL scheme for the current user at startup (`register_all()` in `src-tauri/src/lib.rs`), so links open the most recently launched debug build. No elevated permissions are needed. Release builds rely on the installer's registration.
 
 ---
 
@@ -271,7 +271,7 @@ On Linux, the URL scheme is registered via a `.desktop` file that includes `Mime
 
 #### Development Testing
 
-During development, you can manually create a `.desktop` file or use `xdg-mime` to register the scheme handler:
+Debug builds register themselves as the scheme handler at startup (`register_all()` in `src-tauri/src/lib.rs`), so links open the most recently launched debug build. Release builds rely on the package's `.desktop` file instead. To register a handler by hand, create a `.desktop` file and use `xdg-mime`:
 
 ```bash
 # Create a desktop entry (replace paths appropriately)

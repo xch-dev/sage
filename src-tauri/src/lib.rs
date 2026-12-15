@@ -335,14 +335,15 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
 
-            // Register deep link schemes at runtime for Linux and Windows dev mode
-            // Linux: Always needed since schemes aren't registered via installer during dev
-            // Windows: Only in debug mode, requires running as Administrator first time
-            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+            // Debug builds register the deep link scheme at runtime, since the installers
+            // register it for release builds on Windows and Linux. Registering from a release
+            // build would override the installed association (and the user's choice) on
+            // every launch. Both platforms register per user, so no elevation is needed.
+            #[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 // Always re-register: on Linux `is_registered` only matches the handler's
-                // file name, so it can't tell a dev build from an installed binary
+                // file name, so it can't tell one build from another
                 if let Err(e) = app.deep_link().register_all() {
                     eprintln!("Failed to register deep link: {e}");
                 }
