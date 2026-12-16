@@ -196,7 +196,10 @@ impl Wallet {
         let mut spends = self
             .prepare_spends_for_selection(&mut ctx, &offered.selected_coin_ids)
             .await?;
-        self.select_spends(&mut ctx, &mut spends, &actions).await?;
+        // An offer's inputs aren't shown to the user, so it never reclaims an expired partial
+        // offer by selecting its coin.
+        self.select_ordinary_spends(&mut ctx, &mut spends, &actions)
+            .await?;
 
         let mut split_coin_spends = None;
 
@@ -410,7 +413,7 @@ impl Wallet {
         }
 
         // The split fee may need more XCH than the offer selected.
-        self.select_spends(ctx, &mut split_spends, &split_actions)
+        self.select_ordinary_spends(ctx, &mut split_spends, &split_actions)
             .await?;
 
         let split_deltas = split_spends.apply(ctx, &split_actions)?;

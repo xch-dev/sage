@@ -9,12 +9,12 @@ use std::{
 use anyhow::Result;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
-    Amount, AutoCombineXch, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet,
-    GetAreCoinsSpendable, GetCats, GetCoinsByIds, GetOffer, GetOffers, GetPendingTransactions,
-    GetSpendableCoinCount, GetSyncStatus, GetToken, ImportOffer, IssueCat, Login, MakePartialOffer,
-    OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync, SendXch, SubmitTransaction,
-    TakeOffer, ViewOffer, ViewOfferResponse,
-    wallet_connect::{FilterUnlockedCoins, GetAssetBalance, GetAssetCoins},
+    Amount, AutoCombineCat, AutoCombineXch, CancelOffer, CombineOffers, DeleteDatabase,
+    DeleteOffer, DeleteWallet, GetAreCoinsSpendable, GetCats, GetCoinsByIds, GetOffer, GetOffers,
+    GetPendingTransactions, GetSpendableCoinCount, GetSyncStatus, GetToken, ImportOffer, IssueCat,
+    Login, MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync,
+    SendXch, SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
+    wallet_connect::{AssetCoinType, FilterUnlockedCoins, GetAssetBalance, GetAssetCoins},
 };
 use sage_database::PARTIAL_OFFER_RECLAIM_GRACE_SECONDS;
 use sqlx::SqlitePool;
@@ -1259,23 +1259,42 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
             .any(|coin_id| same_id(coin_id, &offer_id))
     );
 
-    // A send that needs the coin reclaims it, and says so.
-    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
-
-    let response = app
-        .send_xch(SendXch {
-            address,
-            amount: Amount::u64(9_500),
+    // Offers never select the coin, since their inputs aren't shown before they're shared.
+    assert!(
+        app.make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 9_500),
+            requested_asset: amount(Some(&cat_id), 300),
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: None,
             fee: Amount::u64(0),
             fee_per_cost: None,
-            deduct_fee: false,
-            memos: Vec::new(),
-            clawback: None,
-            auto_submit: false,
             coin_ids: None,
-            confirmed_handles: Vec::new(),
         })
-        .await?;
+        .await
+        .is_err()
+    );
+
+    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
+    let send = |auto_submit| SendXch {
+        address: address.clone(),
+        amount: Amount::u64(9_500),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        deduct_fee: false,
+        memos: Vec::new(),
+        clawback: None,
+        auto_submit,
+        coin_ids: None,
+        confirmed_handles: Vec::new(),
+    };
+
+    // Neither does a send that's submitted without its inputs being shown, such as one a dApp
+    // asks for.
+    assert!(app.send_xch(send(true)).await.is_err());
+
+    // A send whose inputs are shown first reclaims the coin when it needs it, and says so.
+    let response = app.send_xch(send(false)).await?;
 
     let reclaimed = response
         .summary
@@ -1285,6 +1304,85 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(reclaimed.len(), 1);
     assert!(same_id(reclaimed[0], &offer_id));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_expired_cat_partial_offer_is_left_out_of_tidying() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_alice, bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 2;
+
+    let offer_id = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(Some(&cat_id), 600),
+            requested_asset: amount(None, 300),
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: Some(expires_at),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?
+        .offer_id;
+
+    wait_for_offer(&app, &offer_id, |record| {
+        matches!(record.status, OfferRecordStatus::Expired)
+    })
+    .await?;
+
+    pass_grace_period(&app, bob, &offer_id).await?;
+
+    let token = app
+        .get_token(GetToken {
+            asset_id: Some(cat_id.clone()),
+        })
+        .await?
+        .token
+        .expect("the CAT should exist");
+    assert_eq!(token.selectable_balance, Amount::u64(1000));
+
+    // Only the change of 400 counts, for tidying up coins and for a dApp.
+    assert_eq!(
+        app.get_spendable_coin_count(GetSpendableCoinCount {
+            asset_id: Some(cat_id.clone()),
+        })
+        .await?
+        .count,
+        1
+    );
+
+    let balance = app
+        .sage
+        .read()
+        .await
+        .get_asset_balance(GetAssetBalance {
+            kind: Some(AssetCoinType::Cat),
+            asset_id: Some(cat_id.clone()),
+        })
+        .await?;
+    assert_eq!(balance.confirmed, Amount::u64(1000));
+    assert_eq!(balance.spendable, Amount::u64(400));
+    assert_eq!(balance.spendable_coin_count, 1);
+
+    let combined = app
+        .auto_combine_cat(AutoCombineCat {
+            asset_id: cat_id.clone(),
+            max_coins: 10,
+            max_coin_amount: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            auto_submit: false,
+        })
+        .await?;
+    assert_eq!(combined.coin_ids.len(), 1);
+    assert!(!same_id(&combined.coin_ids[0], &offer_id));
 
     Ok(())
 }

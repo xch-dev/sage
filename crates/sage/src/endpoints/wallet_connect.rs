@@ -187,16 +187,11 @@ impl Sage {
 
         // A watch wallet can't sign for its coins, so none of them can be spent. The coins of
         // expired partial offers are selectable, but stay locked for a dApp, as they do in
-        // get_asset_coins and filter_unlocked_coins.
+        // get_asset_coins and filter_unlocked_coins, so only the unlocked coins are counted.
         let (spendable, spendable_coin_count) = if self.is_watch_only() {
             (0, 0)
         } else {
-            (
-                balance.selectable.saturating_sub(balance.reclaimable),
-                balance
-                    .selectable_coin_count
-                    .saturating_sub(balance.reclaimable_coin_count),
-            )
+            (balance.unlocked, balance.unlocked_coin_count)
         };
 
         Ok(GetAssetBalanceResponse {

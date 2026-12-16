@@ -379,7 +379,8 @@ impl Wallet {
         let memos = info.creation_memos(&mut ctx)?;
         let id = request.offered_asset_id.map_or(Id::Xch, Id::Existing);
 
-        self.spend(
+        // Like any offer, it never reclaims an expired partial offer by selecting its coin.
+        self.spend_ordinary_coins(
             &mut ctx,
             request.selected_coin_ids,
             &[

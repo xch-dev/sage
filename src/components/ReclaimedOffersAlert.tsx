@@ -10,24 +10,21 @@ export interface ReclaimedOffersAlertProps {
   className?: string;
 }
 
-function normalizeId(id: string): string {
-  return id.toLowerCase().replace(/^0x/, '');
-}
-
-/** The partial offers whose funds the transaction reclaims, ending them. */
+/**
+ * The partial offers whose funds the transaction reclaims, ending them. Offer
+ * ids are lowercase hex without a prefix, both here and in the offer records.
+ */
 export function reclaimedOfferIds(
   inputs: TransactionInput[],
   cancelledOfferIds: string[] = [],
 ): string[] {
-  const cancelled = new Set(cancelledOfferIds.map(normalizeId));
+  const cancelled = new Set(cancelledOfferIds);
   const reclaimed = new Set<string>();
 
   for (const input of inputs) {
-    if (!input.reclaimed_offer_id) continue;
+    const id = input.reclaimed_offer_id;
 
-    const id = normalizeId(input.reclaimed_offer_id);
-
-    if (!cancelled.has(id)) reclaimed.add(id);
+    if (id && !cancelled.has(id)) reclaimed.add(id);
   }
 
   return [...reclaimed];

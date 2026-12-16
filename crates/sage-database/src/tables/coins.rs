@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
@@ -82,13 +84,11 @@ pub struct AssetBalance {
     /// The total of the coins the wallet owns, including those locked in offers and those a
     /// pending transaction is creating.
     pub owned: u128,
-    /// The total of the coins that can be selected for a new transaction or offer, including
-    /// those of expired partial offers, which are reclaimed by spending them.
-    pub selectable: u128,
-    pub selectable_coin_count: u32,
-    /// The part of `selectable` that's held by expired partial offers.
-    pub reclaimable: u128,
-    pub reclaimable_coin_count: u32,
+    /// The total of the coins that can be selected for a new transaction or offer, other than
+    /// those of expired partial offers. Those are selectable too, but only the wallet can spend
+    /// them, through the maker's leaf of their puzzle. See [`CoinFilterMode::Unlocked`].
+    pub unlocked: u128,
+    pub unlocked_coin_count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,16 +221,11 @@ impl Database {
         selectable_cat_coins(&self.pool, asset_id).await
     }
 
-    /// The selectable XCH coins of expired partial offers, which spending reclaims. These are
-    /// also in [`Database::selectable_xch_coins`].
-    pub async fn reclaimable_xch_coins(&self) -> Result<Vec<Coin>> {
-        reclaimable_xch_coins(&self.pool).await
-    }
-
-    /// The selectable coins of a CAT held by expired partial offers, which spending reclaims.
-    /// These are also in [`Database::selectable_cat_coins`].
-    pub async fn reclaimable_cat_coins(&self, asset_id: Bytes32) -> Result<Vec<Cat>> {
-        reclaimable_cat_coins(&self.pool, asset_id).await
+    /// The ids of the selectable coins of an asset held by expired partial offers, which
+    /// spending reclaims. XCH is the asset whose id is all zeros. These coins are also in
+    /// [`Database::selectable_xch_coins`] or [`Database::selectable_cat_coins`].
+    pub async fn reclaimable_coin_ids(&self, asset_id: Bytes32) -> Result<HashSet<Bytes32>> {
+        reclaimable_coin_ids(&self.pool, asset_id).await
     }
 
     pub async fn coin_kind(&self, coin_id: Bytes32) -> Result<Option<CoinKind>> {
@@ -718,31 +713,19 @@ async fn asset_balance(
     asset_filter: AssetFilter,
 ) -> Result<AssetBalance> {
     // Both views compare clawback and option expirations with the time each statement starts,
-    // and every selectable coin is also owned. Reading the selectable coins first means a coin
-    // that unlocks between the two statements is counted in neither or only in owned, so the
-    // spendable total never exceeds the owned one.
-    //
-    // The coins of expired partial offers unlock with time as well, and are both selectable and
-    // owned, so they're read first for the same reason.
-    let (reclaimable, reclaimable_coin_count) =
-        coin_amounts(&mut *conn, RECLAIMABLE_COINS, asset_filter).await?;
-    let (selectable, selectable_coin_count) =
-        coin_amounts(&mut *conn, "selectable_coins", asset_filter).await?;
+    // and every unlocked coin is also owned. Reading the unlocked coins first means a coin that
+    // unlocks between the two statements, including the coin of an expired partial offer, is
+    // counted in neither or only in owned, so the spendable total never exceeds the owned one.
+    let (unlocked, unlocked_coin_count) =
+        coin_amounts(&mut *conn, UNLOCKED_COINS, asset_filter).await?;
     let (owned, _) = coin_amounts(&mut *conn, "owned_coins", asset_filter).await?;
 
     Ok(AssetBalance {
         owned,
-        selectable,
-        selectable_coin_count,
-        reclaimable,
-        reclaimable_coin_count,
+        unlocked,
+        unlocked_coin_count,
     })
 }
-
-/// The selectable coins of expired partial offers, as a table for [`coin_amounts`].
-const RECLAIMABLE_COINS: &str = "(
-    SELECT * FROM selectable_coins WHERE expired_partial_offer_hash IS NOT NULL
-) AS reclaimable_coins";
 
 /// The selectable coins without those of expired partial offers. See [`CoinFilterMode::Unlocked`].
 const UNLOCKED_COINS: &str = "(
@@ -1045,40 +1028,15 @@ async fn selectable_cat_coins(
     .collect()
 }
 
-async fn reclaimable_xch_coins(conn: impl SqliteExecutor<'_>) -> Result<Vec<Coin>> {
-    query!(
-        "
-        SELECT parent_coin_hash, puzzle_hash, amount FROM selectable_coins
-        WHERE asset_id = 0 AND expired_partial_offer_hash IS NOT NULL
-        "
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        Ok(Coin::new(
-            row.parent_coin_hash.convert()?,
-            row.puzzle_hash.convert()?,
-            row.amount.convert()?,
-        ))
-    })
-    .collect()
-}
-
-async fn reclaimable_cat_coins(
+async fn reclaimable_coin_ids(
     conn: impl SqliteExecutor<'_>,
     asset_id: Bytes32,
-) -> Result<Vec<Cat>> {
+) -> Result<HashSet<Bytes32>> {
     let asset_id_ref = asset_id.as_ref();
 
     query!(
         "
-        SELECT
-            parent_coin_hash, puzzle_hash, amount, asset_hidden_puzzle_hash,
-            p2_puzzle_hash, parent_parent_coin_hash, parent_inner_puzzle_hash,
-            parent_amount
-        FROM selectable_coins
-        INNER JOIN lineage_proofs ON lineage_proofs.coin_id = selectable_coins.coin_id
+        SELECT coin_hash FROM selectable_coins
         WHERE asset_hash = ? AND expired_partial_offer_hash IS NOT NULL
         ",
         asset_id_ref
@@ -1086,25 +1044,7 @@ async fn reclaimable_cat_coins(
     .fetch_all(conn)
     .await?
     .into_iter()
-    .map(|row| {
-        Ok(Cat::new(
-            Coin::new(
-                row.parent_coin_hash.convert()?,
-                row.puzzle_hash.convert()?,
-                row.amount.convert()?,
-            ),
-            Some(LineageProof {
-                parent_parent_coin_info: row.parent_parent_coin_hash.convert()?,
-                parent_inner_puzzle_hash: row.parent_inner_puzzle_hash.convert()?,
-                parent_amount: row.parent_amount.convert()?,
-            }),
-            CatInfo::new(
-                asset_id,
-                row.asset_hidden_puzzle_hash.convert()?,
-                row.p2_puzzle_hash.convert()?,
-            ),
-        ))
-    })
+    .map(|row| row.coin_hash.convert())
     .collect()
 }
 

@@ -5,7 +5,7 @@ use std::{
 };
 
 use chia_wallet_sdk::{driver::decode_offer, prelude::*};
-use sage_database::{Database, OfferStatus, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS, PartialOfferRow};
+use sage_database::{Database, OfferStatus, PartialOfferRow};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -223,7 +223,7 @@ impl OfferQueue {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut new_statuses = Vec::new();
 
-        self.notify_reclaimable_offers(timestamp).await?;
+        self.notify_reclaimable_offers().await?;
 
         // Most of the time there's nothing to do, which is found out without taking the lock
         // that a transaction holds on the database.
@@ -316,24 +316,8 @@ impl OfferQueue {
     /// offer becomes selectable. That happens when the grace period after the offer's expiration
     /// ends, which the coin views find out by comparing with the time, so no sync event would
     /// report it otherwise.
-    async fn notify_reclaimable_offers(&mut self, timestamp: u64) -> Result<(), WalletError> {
-        let reclaimable_offer_ids = self
-            .db
-            .partial_offers(Some(OfferStatus::Expired))
-            .await?
-            .into_iter()
-            .filter(|row| {
-                row.coin_id.is_some()
-                    && row
-                        .info
-                        .and_then(|info| info.expiration)
-                        .is_some_and(|expiration| {
-                            timestamp.saturating_sub(PARTIAL_OFFER_RECLAIM_GRACE_SECONDS)
-                                >= expiration
-                        })
-            })
-            .map(|row| row.offer_id)
-            .collect::<HashSet<_>>();
+    async fn notify_reclaimable_offers(&mut self) -> Result<(), WalletError> {
+        let reclaimable_offer_ids = self.db.reclaimable_partial_offer_ids().await?;
 
         let has_new = reclaimable_offer_ids
             .iter()
@@ -432,11 +416,11 @@ impl OfferQueue {
 mod tests {
     use std::cell::Cell;
 
-    use chia_wallet_sdk::driver::encode_offer;
-    use sage_database::OfferRow;
+    use chia_wallet_sdk::driver::{PartialOfferAsset, encode_offer};
+    use sage_database::{OfferRow, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS};
     use test_log::test;
 
-    use crate::{Offered, PreSplitOffer, Requested, TestWallet};
+    use crate::{Offered, PartialOfferRequest, PreSplitOffer, Requested, TestWallet};
 
     use super::*;
 
@@ -719,6 +703,108 @@ mod tests {
 
         // Only the change can be spent, since the split coin is reserved for the offer.
         assert_eq!(selectable_amounts(&alice).await?, vec![700]);
+
+        Ok(())
+    }
+
+    /// Makes a partial offer of 300 mojos that expired `expired_ago` seconds ago, and waits
+    /// until its coin is synced.
+    async fn make_expired_partial_offer(
+        wallet: &TestWallet,
+        expired_ago: u64,
+    ) -> anyhow::Result<Bytes32> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
+        let made = wallet
+            .wallet
+            .make_partial_offer(PartialOfferRequest {
+                offered_asset_id: None,
+                offered_amount: 300,
+                requested_asset: PartialOfferAsset::Cat {
+                    asset_id: Bytes32::new([3; 32]),
+                    hidden_puzzle_hash: None,
+                },
+                requested_amount: 300,
+                min_requested_amount: None,
+                expires_at: Some(now - expired_ago),
+                required_fee: None,
+                fee: 0,
+                selected_coin_ids: Vec::new(),
+            })
+            .await?;
+        let coin_id = made.partial_offer.coin.coin_id();
+
+        wallet.wallet.save_partial_offer(made.partial_offer).await?;
+        wallet.transact(made.coin_spends).await?;
+
+        for _ in 0..200 {
+            let coins = wallet.wallet.db.coins_by_ids(&[coin_id]).await?;
+
+            if coins
+                .first()
+                .is_some_and(|row| row.created_height.is_some())
+            {
+                return Ok(coin_id);
+            }
+
+            sleep(Duration::from_millis(50)).await;
+        }
+
+        panic!("timed out waiting for the partial offer's coin");
+    }
+
+    /// How many coin updates the queue has sent.
+    fn coin_updates(receiver: &mut mpsc::Receiver<SyncEvent>) -> usize {
+        let mut count = 0;
+
+        while let Ok(event) = receiver.try_recv() {
+            if matches!(event, SyncEvent::CoinsUpdated) {
+                count += 1;
+            }
+        }
+
+        count
+    }
+
+    #[test(tokio::test)]
+    async fn test_coins_updated_once_when_an_expired_partial_offer_becomes_reclaimable()
+    -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+
+        // A queue of its own, so that its events aren't mixed with those of the wallet's.
+        let (sender, mut receiver) = mpsc::channel(100);
+        let mut queue = OfferQueue::new(
+            alice.wallet.db.clone(),
+            Bytes32::default(),
+            Arc::new(Mutex::new(PeerState::default())),
+            sender,
+        );
+
+        queue.notify_reclaimable_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
+
+        // An offer still inside its grace period can't be reclaimed yet.
+        make_expired_partial_offer(&alice, 5).await?;
+        queue.notify_reclaimable_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
+
+        let offer_id =
+            make_expired_partial_offer(&alice, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS + 60).await?;
+        assert!(
+            alice
+                .wallet
+                .db
+                .reclaimable_partial_offer_ids()
+                .await?
+                .contains(&offer_id)
+        );
+
+        queue.notify_reclaimable_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 1);
+
+        // Nothing has changed since.
+        queue.notify_reclaimable_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
 
         Ok(())
     }

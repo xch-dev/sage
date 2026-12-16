@@ -343,7 +343,7 @@ impl Sage {
 
     pub async fn take_offer(&self, req: TakeOffer) -> Result<TakeOfferResponse> {
         let wallet = self.wallet()?;
-        let spends = wallet.lock_spends().await;
+        let spends = wallet.lock_spends_allowing_reclaim(!req.auto_submit).await;
 
         if is_partial_offer(&req.offer) {
             let taken = self.take_partial_offer(&wallet, &req, &spends).await?;
@@ -1005,7 +1005,7 @@ impl Sage {
 
     pub async fn cancel_offer(&self, req: CancelOffer) -> Result<CancelOfferResponse> {
         let wallet = self.wallet()?;
-        let spends = wallet.lock_spends().await;
+        let spends = wallet.lock_spends_allowing_reclaim(!req.auto_submit).await;
         let offer_id = parse_offer_id(req.offer_id)?;
         let fee = parse_amount(req.fee)?;
 
@@ -1027,7 +1027,7 @@ impl Sage {
 
     pub async fn cancel_offers(&self, req: CancelOffers) -> Result<CancelOffersResponse> {
         let wallet = self.wallet()?;
-        let spends = wallet.lock_spends().await;
+        let spends = wallet.lock_spends_allowing_reclaim(!req.auto_submit).await;
         let fee = parse_amount(req.fee)?;
 
         let offer_ids = req

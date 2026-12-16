@@ -1,13 +1,15 @@
+use std::collections::HashSet;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::nft::NftMetadata,
     prelude::*,
     puzzles::NFT_METADATA_UPDATER_DEFAULT_HASH,
     types::puzzles::{ANY_METADATA_UPDATER_HASH, HandleNftMetadata},
 };
-use sqlx::{SqlitePool, migrate, raw_sql, sqlite::SqlitePoolOptions};
+use sqlx::{AssertSqlSafe, SqlitePool, migrate, raw_sql, sqlite::SqlitePoolOptions};
 
 use crate::{
-    AssetFilter, CoinFilterMode, CoinSortMode, Database, NftUpdaterKind,
+    AssetFilter, CoinFilterMode, CoinSortMode, Database, NftUpdaterKind, OfferStatus,
     PARTIAL_OFFER_RECLAIM_GRACE_SECONDS,
 };
 
@@ -199,7 +201,8 @@ struct PartialOfferCoin {
     expired_ago: Option<i64>,
     known_terms: bool,
     maker_key: bool,
-    in_normal_offer: bool,
+    /// The status of a normal offer the coin is also in, if any.
+    normal_offer_status: Option<OfferStatus>,
 }
 
 impl PartialOfferCoin {
@@ -209,7 +212,7 @@ impl PartialOfferCoin {
             expired_ago: Some(grace_seconds() + 60),
             known_terms: true,
             maker_key: true,
-            in_normal_offer: false,
+            normal_offer_status: None,
         }
     }
 }
@@ -314,10 +317,11 @@ async fn insert_partial_offer_coin(
     .execute(pool)
     .await?;
 
-    if coin.in_normal_offer {
-        sqlx::query("INSERT INTO offers (hash, encoded_offer, fee, status) VALUES (?, '', ?, 1)")
+    if let Some(status) = coin.normal_offer_status {
+        sqlx::query("INSERT INTO offers (hash, encoded_offer, fee, status) VALUES (?, '', ?, ?)")
             .bind(vec![id.wrapping_add(50); 32])
             .bind(0u64.to_be_bytes().to_vec())
+            .bind(status as i64)
             .execute(pool)
             .await?;
 
@@ -340,10 +344,11 @@ async fn insert_partial_offer_coin(
 }
 
 async fn coin_ids_in(pool: &SqlitePool, view: &str) -> anyhow::Result<Vec<Bytes32>> {
-    let rows: Vec<Vec<u8>> =
-        sqlx::query_scalar(&format!("SELECT coin_hash FROM {view} ORDER BY coin_hash"))
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT coin_hash FROM {view} ORDER BY coin_hash"
+    )))
+    .fetch_all(pool)
+    .await?;
 
     Ok(rows
         .into_iter()
@@ -365,7 +370,7 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
     let migrator = migrate!("../../migrations");
 
     for migration in migrator.iter().filter(|m| m.version < 13) {
-        raw_sql(&migration.sql).execute(&pool).await?;
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
     }
 
     let grace = grace_seconds();
@@ -420,14 +425,33 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
         &pool,
         6,
         PartialOfferCoin {
-            in_normal_offer: true,
+            normal_offer_status: Some(OfferStatus::Active),
+            ..reclaimable
+        },
+    )
+    .await?;
+    // A normal offer that's no longer open doesn't lock its coins.
+    let in_expired_normal_offer = insert_partial_offer_coin(
+        &pool,
+        7,
+        PartialOfferCoin {
+            normal_offer_status: Some(OfferStatus::Expired),
+            ..reclaimable
+        },
+    )
+    .await?;
+    let in_cancelled_normal_offer = insert_partial_offer_coin(
+        &pool,
+        8,
+        PartialOfferCoin {
+            normal_offer_status: Some(OfferStatus::Cancelled),
             ..reclaimable
         },
     )
     .await?;
 
     for migration in migrator.iter().filter(|m| m.version >= 13) {
-        raw_sql(&migration.sql).execute(&pool).await?;
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
     }
 
     let mut all = vec![
@@ -437,18 +461,28 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
         unknown_terms,
         no_maker_key,
         in_normal_offer,
+        in_expired_normal_offer,
+        in_cancelled_normal_offer,
     ];
     all.sort();
+
+    let mut reclaimable_coins = vec![
+        after_grace_period,
+        in_expired_normal_offer,
+        in_cancelled_normal_offer,
+    ];
+    reclaimable_coins.sort();
 
     assert_eq!(coin_ids_in(&pool, "owned_coins").await?, all);
     assert_eq!(
         coin_ids_in(&pool, "selectable_coins").await?,
-        vec![after_grace_period]
+        reclaimable_coins
     );
 
     // Like any coin in an open offer, the one in a normal offer can still be spent, which is
     // how such an offer is cancelled.
-    let mut spendable = vec![after_grace_period, in_normal_offer];
+    let mut spendable = reclaimable_coins.clone();
+    spendable.push(in_normal_offer);
     spendable.sort();
     assert_eq!(coin_ids_in(&pool, "spendable_coins").await?, spendable);
 
@@ -457,23 +491,35 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
     let balance = db
         .asset_balance(AssetFilter::Id(Bytes32::default()))
         .await?;
-    assert_eq!(balance.owned, 6000);
-    assert_eq!(balance.selectable, 1000);
-    assert_eq!(balance.selectable_coin_count, 1);
-    assert_eq!(balance.reclaimable, 1000);
-    assert_eq!(balance.reclaimable_coin_count, 1);
-    assert!(balance.selectable <= balance.owned);
+    assert_eq!(balance.owned, 8000);
+    assert_eq!(balance.unlocked, 0);
+    assert_eq!(balance.unlocked_coin_count, 0);
 
     assert_eq!(
-        db.reclaimable_xch_coins()
-            .await?
-            .iter()
-            .map(Coin::coin_id)
-            .collect::<Vec<_>>(),
-        vec![after_grace_period]
+        db.reclaimable_coin_ids(Bytes32::default()).await?,
+        reclaimable_coins.iter().copied().collect::<HashSet<_>>()
     );
-    assert_eq!(db.selectable_xch_coins().await?.len(), 1);
+    assert!(
+        db.reclaimable_coin_ids(Bytes32::new([3; 32]))
+            .await?
+            .is_empty()
+    );
+    assert_eq!(db.selectable_xch_coins().await?.len(), 3);
     assert_eq!(db.selectable_xch_coin_count().await?, 0);
+
+    // Each coin is its offer's id, so these are the offers that can be reclaimed.
+    assert_eq!(
+        db.reclaimable_partial_offer_ids().await?,
+        reclaimable_coins.iter().copied().collect::<HashSet<_>>()
+    );
+
+    // Cancelling the open normal offer would reclaim the partial offer's funds as well.
+    for &coin_id in &all {
+        assert_eq!(
+            db.expired_partial_offer_holding_coin(coin_id).await?,
+            (reclaimable_coins.contains(&coin_id) || coin_id == in_normal_offer).then_some(coin_id),
+        );
+    }
 
     assert!(db.are_coins_spendable(&[after_grace_period]).await?);
     assert!(!db.are_coins_unlocked(&[after_grace_period]).await?);
@@ -493,11 +539,11 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
     assert_eq!(total, 0);
 
     // The coin still links to its offer, and says that the offer has expired, unless it's
-    // locked in a normal offer.
+    // locked in an open normal offer.
     for row in db.coins_by_ids(&all).await? {
         let coin_id = row.coin.coin_id();
 
-        assert_eq!(row.offer_expired, coin_id == after_grace_period);
+        assert_eq!(row.offer_expired, reclaimable_coins.contains(&coin_id));
 
         if coin_id == in_normal_offer {
             assert_eq!(row.offer_hash, Some(Bytes32::new([56; 32])));

@@ -77,8 +77,8 @@ export function PartialOfferDetails({
             <AlertDescription>
               <Trans>
                 What&apos;s left becomes spendable a few minutes after the offer
-                expires. Sage reclaims it when a transaction needs it, or you
-                can reclaim it now.
+                expires. Sage reclaims it when a transaction you confirm needs
+                it, or you can reclaim it now.
               </Trans>
             </AlertDescription>
           </Alert>

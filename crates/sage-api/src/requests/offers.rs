@@ -122,8 +122,9 @@ pub struct MakePartialOffer {
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub required_fee: Option<Amount>,
     /// Optional timestamp after which the offer can't be filled. Ten minutes after that, what's
-    /// left becomes spendable, and any transaction that spends it reclaims it. It can also be
-    /// reclaimed at any time by cancelling the offer.
+    /// left becomes spendable: a transaction that isn't auto submitted may spend it when the
+    /// other coins don't cover it, which reclaims it, and so may one that chooses its coin by
+    /// id. Offers never select it. It can also be reclaimed at any time by cancelling the offer.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub expires_at_second: Option<u64>,
@@ -182,7 +183,9 @@ pub struct TakeOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to automatically submit the transaction. Only when it's off may automatic coin
+    /// selection spend the funds of expired partial offers, which reclaims them, since the
+    /// summary can then be reviewed before the transaction is submitted
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -458,7 +461,9 @@ pub struct CancelOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to automatically submit the transaction. Only when it's off may automatic coin
+    /// selection spend the funds of expired partial offers, which reclaims them, since the
+    /// summary can then be reviewed before the transaction is submitted
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -493,7 +498,9 @@ pub struct CancelOffers {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to automatically submit the transaction. Only when it's off may automatic coin
+    /// selection spend the funds of expired partial offers, which reclaims them, since the
+    /// summary can then be reviewed before the transaction is submitted
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,

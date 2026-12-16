@@ -45,7 +45,7 @@ describe('reclaimedOfferIds', () => {
       reclaimedOfferIds([
         input('a', 'aa'),
         input('b'),
-        input('c', '0xAA'),
+        input('c', 'aa'),
         input('d', 'bb'),
       ]),
     ).toEqual(['aa', 'bb']);
@@ -53,7 +53,7 @@ describe('reclaimedOfferIds', () => {
 
   it('leaves out the offers being cancelled', () => {
     expect(
-      reclaimedOfferIds([input('a', 'aa'), input('b', 'bb')], ['0xaa']),
+      reclaimedOfferIds([input('a', 'aa'), input('b', 'bb')], ['aa']),
     ).toEqual(['bb']);
   });
 });

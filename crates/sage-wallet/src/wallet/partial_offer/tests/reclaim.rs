@@ -1,10 +1,11 @@
 //! The coin of an expired partial offer can be spent like any other, once the grace period
-//! after the expiration has passed, and spending it reclaims the offer's funds.
+//! after the expiration has passed, and spending it reclaims the offer's funds. Automatic coin
+//! selection only picks it for a transaction whose inputs are shown to the user first, and
+//! never for an offer.
 
 use std::future::Future;
 
-use chia_wallet_sdk::driver::encode_offer;
-use sage_database::{OfferRow, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS};
+use sage_database::PARTIAL_OFFER_RECLAIM_GRACE_SECONDS;
 use test_log::test;
 
 use crate::{Offered, Requested, RequestedCat};
@@ -65,8 +66,34 @@ where
     panic!("timed out waiting for the check to pass");
 }
 
-/// Builds a send of the asset to the puzzle hash, selecting coins the usual way.
+/// Builds a send of the asset to the puzzle hash, selecting coins the usual way for a
+/// transaction whose inputs are shown to the user before it's submitted, so that it may reclaim
+/// expired partial offers.
 async fn send(
+    wallet: &TestWallet,
+    asset: PartialOfferAsset,
+    puzzle_hash: Bytes32,
+    amount: u64,
+    fee: u64,
+) -> Result<Vec<CoinSpend>, WalletError> {
+    let _spends = wallet.wallet.lock_spends_allowing_reclaim(true).await;
+    build_send(wallet, asset, puzzle_hash, amount, fee).await
+}
+
+/// Builds a send like [`send`], for a transaction that's submitted without its inputs being
+/// shown, such as one a dApp asks for with `auto_submit`.
+async fn send_without_reclaiming(
+    wallet: &TestWallet,
+    asset: PartialOfferAsset,
+    puzzle_hash: Bytes32,
+    amount: u64,
+    fee: u64,
+) -> Result<Vec<CoinSpend>, WalletError> {
+    let _spends = wallet.wallet.lock_spends().await;
+    build_send(wallet, asset, puzzle_hash, amount, fee).await
+}
+
+async fn build_send(
     wallet: &TestWallet,
     asset: PartialOfferAsset,
     puzzle_hash: Bytes32,
@@ -207,18 +234,19 @@ async fn test_expired_partial_offer_is_only_reclaimed_when_needed() -> anyhow::R
         &mut alice,
         PartialOfferRequest {
             expires_at: Some(reclaimable_expiration()?),
-            ..request(PartialOfferAsset::Xch, 600, unfilled_cat(), 300)
+            ..request(PartialOfferAsset::Xch, 300, unfilled_cat(), 300)
         },
     )
     .await?;
     let offer_id = partial_offer.coin.coin_id();
 
-    // The coins outside of the offer cover this send, so the offer is left alone.
-    let coin_spends = send(&alice, PartialOfferAsset::Xch, RECIPIENT, 300, 0).await?;
+    // The 700 outside of the offer cover this send, so the offer is left alone, although its
+    // coin of 300 is the closer fit, which selecting from every coin would pick.
+    let coin_spends = send(&alice, PartialOfferAsset::Xch, RECIPIENT, 250, 0).await?;
     assert!(!spends_coin(&coin_spends, partial_offer.coin));
     alice.transact(coin_spends).await?;
 
-    wait_until(|| async { Ok(selectable(&alice, PartialOfferAsset::Xch).await? == 700) }).await;
+    wait_until(|| async { Ok(selectable(&alice, PartialOfferAsset::Xch).await? == 750) }).await;
 
     let saved = row(&alice, offer_id).await?;
     assert_eq!(saved.status, OfferStatus::Expired);
@@ -234,7 +262,7 @@ async fn test_expired_partial_offer_is_only_reclaimed_when_needed() -> anyhow::R
         OfferStatus::Cancelled
     );
 
-    wait_until(|| async { Ok(balance(&alice, PartialOfferAsset::Xch).await? == 50) }).await;
+    wait_until(|| async { Ok(balance(&alice, PartialOfferAsset::Xch).await? == 100) }).await;
 
     Ok(())
 }
@@ -319,8 +347,13 @@ async fn test_partial_offers_that_can_be_filled_stay_locked() -> anyhow::Result<
     Ok(())
 }
 
+/// An expired offer the wallet doesn't know the terms of isn't reclaimed. Without the terms,
+/// sync can't tell that the coin is a partial offer, so the wallet doesn't own it at all: it's
+/// neither in the balance nor selectable. The views' own check that the terms are known, for an
+/// offer that's linked to its coin but has no terms, is covered by the sage-database test
+/// `coin_views_unlock_expired_partial_offers`.
 #[test(tokio::test)]
-async fn test_expired_partial_offer_with_unknown_terms_stays_locked() -> anyhow::Result<()> {
+async fn test_expired_partial_offer_with_unknown_terms_is_not_owned() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1000).await?;
 
     // The offer is created without the wallet being told its terms, so nothing proves that the
@@ -469,7 +502,14 @@ async fn test_expired_partial_offer_is_reclaimed_by_combining() -> anyhow::Resul
     })
     .await;
 
-    assert!(alice.wallet.db.reclaimable_xch_coins().await?.is_empty());
+    assert!(
+        alice
+            .wallet
+            .db
+            .reclaimable_coin_ids(Bytes32::default())
+            .await?
+            .is_empty()
+    );
 
     Ok(())
 }
@@ -518,14 +558,34 @@ async fn test_reorg_that_undoes_a_reclaiming_send_restores_the_offer() -> anyhow
     Ok(())
 }
 
-#[test(tokio::test)]
-async fn test_expired_partial_offer_is_reclaimed_when_a_new_offer_is_taken() -> anyhow::Result<()> {
-    let mut alice = TestWallet::new(1000).await?;
-    let mut bob = alice.next(1000).await?;
+/// The assets an offer of `xch` asks for: a CAT that nobody has, since it's never taken.
+fn offer_terms(xch: u64) -> (Offered, Requested) {
+    (
+        Offered {
+            xch,
+            ..Default::default()
+        },
+        Requested {
+            cats: [(
+                Bytes32::new([3; 32]),
+                RequestedCat {
+                    amount: 100,
+                    hidden_puzzle_hash: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+}
 
-    let PartialOfferAsset::Cat { asset_id, .. } = issue(&mut bob, TestAsset::Cat).await? else {
-        unreachable!("a CAT was issued");
-    };
+/// An offer's inputs aren't shown to the user, and a normal offer would only reclaim the
+/// coin when someone takes it, so offers never select the coin of an expired partial offer,
+/// even while the spend lock allows it.
+#[test(tokio::test)]
+async fn test_offers_do_not_select_expired_partial_offer_coins() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
 
     let partial_offer = make_expired(
         &mut alice,
@@ -535,77 +595,118 @@ async fn test_expired_partial_offer_is_reclaimed_when_a_new_offer_is_taken() -> 
         },
     )
     .await?;
-    let partial_offer_id = partial_offer.coin.coin_id();
 
-    // The new offer needs more than the coins outside of the partial offer.
-    let offer = alice
-        .wallet
-        .make_offer(
-            Offered {
-                xch: 900,
-                ..Default::default()
-            },
-            Requested {
-                cats: [(
-                    asset_id,
-                    RequestedCat {
-                        amount: 100,
-                        hidden_puzzle_hash: None,
-                    },
-                )]
-                .into_iter()
-                .collect(),
-                ..Default::default()
-            },
-            None,
-        )
-        .await?;
-    let offer = alice
-        .wallet
-        .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
-        .await?;
-    assert!(spends_coin(&offer.coin_spends, partial_offer.coin));
+    let _spends = alice.wallet.lock_spends_allowing_reclaim(true).await;
 
-    // Saving the offer locks its coins, the partial offer's included, until it's taken.
-    let offer_id = offer.name();
-    let mut tx = alice.wallet.db.tx().await?;
-    tx.insert_offer(OfferRow {
-        offer_id,
-        encoded_offer: encode_offer(&offer)?,
-        expiration_height: None,
-        expiration_timestamp: None,
-        fee: 0,
-        status: OfferStatus::Active,
-        inserted_timestamp: 0,
-    })
+    // Only the 400 outside of the partial offer can be offered.
+    let (offered, requested) = offer_terms(500);
+    assert!(matches!(
+        alice.wallet.make_offer(offered, requested, None).await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
+
+    let (offered, requested) = offer_terms(500);
+    assert!(matches!(
+        alice
+            .wallet
+            .make_pre_split_offer(offered, requested, None, 0)
+            .await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
+
+    assert!(matches!(
+        alice
+            .wallet
+            .make_partial_offer(request(PartialOfferAsset::Xch, 500, unfilled_cat(), 300))
+            .await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
+
+    // A fee is selected the same way.
+    let (offered, requested) = offer_terms(300);
+    assert!(matches!(
+        alice
+            .wallet
+            .make_pre_split_offer(offered, requested, None, 200)
+            .await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
+    assert!(matches!(
+        alice
+            .wallet
+            .make_partial_offer(PartialOfferRequest {
+                fee: 200,
+                ..request(PartialOfferAsset::Xch, 300, unfilled_cat(), 300)
+            })
+            .await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
+
+    // When the other coins cover an offer, its coin is left alone.
+    let (offered, requested) = offer_terms(300);
+    let offer = alice.wallet.make_offer(offered, requested, None).await?;
+    assert!(!spends_coin(&offer.coin_spends, partial_offer.coin));
+
+    let made = alice
+        .wallet
+        .make_partial_offer(request(PartialOfferAsset::Xch, 300, unfilled_cat(), 300))
+        .await?;
+    assert!(!spends_coin(&made.coin_spends, partial_offer.coin));
+
+    Ok(())
+}
+
+/// A transaction that's submitted without its inputs being shown, such as one a dApp asks for
+/// with `auto_submit`, doesn't reclaim an expired partial offer. One whose inputs are shown
+/// first does.
+#[test(tokio::test)]
+async fn test_only_transactions_allowed_to_reclaim_select_expired_partial_offer_coins()
+-> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+
+    let partial_offer = make_expired(
+        &mut alice,
+        PartialOfferRequest {
+            expires_at: Some(reclaimable_expiration()?),
+            ..request(PartialOfferAsset::Xch, 600, unfilled_cat(), 300)
+        },
+    )
     .await?;
-    for coin_spend in &offer.coin_spends {
-        tx.insert_offered_coin(offer_id, coin_spend.coin.coin_id())
-            .await?;
-    }
-    tx.commit().await?;
+    let offer_id = partial_offer.coin.coin_id();
 
-    assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 0);
-    let coin = alice.wallet.db.coins_by_ids(&[partial_offer_id]).await?[0];
-    assert_eq!(coin.offer_hash, Some(offer_id));
-    assert!(!coin.offer_expired);
+    assert!(matches!(
+        send_without_reclaiming(&alice, PartialOfferAsset::Xch, RECIPIENT, 500, 0).await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
+    assert!(matches!(
+        send_without_reclaiming(&alice, PartialOfferAsset::Xch, RECIPIENT, 300, 200).await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
 
-    let TakenOffer {
-        offer: taken,
-        spend_bundle,
-    } = bob.wallet.take_offer(offer, 0).await?;
-    let spend_bundle = bob
-        .wallet
-        .sign_transaction(spend_bundle, &bob.agg_sig, bob.master_sk.clone(), false)
-        .await?;
-    bob.push_bundle(taken.take(spend_bundle)).await?;
+    // Without the spend lock, nothing allows it either.
+    assert!(matches!(
+        build_send(&alice, PartialOfferAsset::Xch, RECIPIENT, 500, 0).await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
 
-    // Taking the offer spent the partial offer's coin through the maker's leaf.
-    assert_eq!(
-        next_status(&mut alice, partial_offer_id).await,
-        OfferStatus::Cancelled
-    );
-    assert_eq!(row(&alice, partial_offer_id).await?.coin_id, None);
+    // The coin can still be chosen explicitly.
+    let coin_spends = {
+        let _spends = alice.wallet.lock_spends().await;
+        alice
+            .wallet
+            .send_xch_with_coins(vec![(RECIPIENT, 500)], 0, Vec::new(), None, vec![offer_id])
+            .await?
+    };
+    assert!(spends_coin(&coin_spends, partial_offer.coin));
+
+    // A send allowed to reclaim it selects it, and once that send's guard is dropped, coin
+    // selection no longer does.
+    let coin_spends = send(&alice, PartialOfferAsset::Xch, RECIPIENT, 500, 0).await?;
+    assert!(spends_coin(&coin_spends, partial_offer.coin));
+    assert!(matches!(
+        build_send(&alice, PartialOfferAsset::Xch, RECIPIENT, 500, 0).await,
+        Err(WalletError::InsufficientCoins { .. })
+    ));
 
     Ok(())
 }
