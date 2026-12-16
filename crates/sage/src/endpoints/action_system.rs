@@ -17,7 +17,7 @@ use crate::{
 impl Sage {
     pub async fn create_transaction(&self, req: CreateTransaction) -> Result<TransactionResponse> {
         let wallet = self.wallet()?;
-        let spends = wallet.lock_spends_allowing_reclaim(!req.auto_submit).await;
+        let spends = wallet.lock_spends_for_request(req.auto_submit).await;
 
         let sender_puzzle_hash = wallet.change_p2_puzzle_hash().await?;
         let selected_coin_ids = parse_coin_ids(req.selected_coin_ids)?;

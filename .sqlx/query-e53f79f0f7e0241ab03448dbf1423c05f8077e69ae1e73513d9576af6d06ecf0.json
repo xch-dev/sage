@@ -6,72 +6,156 @@
       {
         "name": "offer_id",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "asset_id",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "offer_assets",
+            "name": "amount"
+          }
+        }
       },
       {
         "name": "royalty",
         "ordinal": 3,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "offer_assets",
+            "name": "royalty"
+          }
+        }
       },
       {
         "name": "is_requested",
         "ordinal": 4,
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "offer_assets",
+            "name": "is_requested"
+          }
+        }
       },
       {
         "name": "description",
         "ordinal": 5,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "description"
+          }
+        }
       },
       {
         "name": "is_sensitive_content",
         "ordinal": 6,
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "is_sensitive_content"
+          }
+        }
       },
       {
         "name": "is_visible",
         "ordinal": 7,
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "is_visible"
+          }
+        }
       },
       {
         "name": "icon_url",
         "ordinal": 8,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "icon_url"
+          }
+        }
       },
       {
         "name": "name",
         "ordinal": 9,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "name"
+          }
+        }
       },
       {
         "name": "ticker",
         "ordinal": 10,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "ticker"
+          }
+        }
       },
       {
         "name": "precision",
         "ordinal": 11,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "precision"
+          }
+        }
       },
       {
         "name": "kind",
         "ordinal": 12,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "kind"
+          }
+        }
       },
       {
         "name": "hidden_puzzle_hash",
         "ordinal": 13,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hidden_puzzle_hash"
+          }
+        }
       }
     ],
     "parameters": {

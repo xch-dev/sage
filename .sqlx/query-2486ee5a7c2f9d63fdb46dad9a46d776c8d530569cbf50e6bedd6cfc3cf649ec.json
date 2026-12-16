@@ -6,7 +6,13 @@
       {
         "name": "hidden_puzzle_hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hidden_puzzle_hash"
+          }
+        }
       }
     ],
     "parameters": {

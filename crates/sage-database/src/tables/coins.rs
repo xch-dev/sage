@@ -4,11 +4,13 @@ use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
 };
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query};
+use sqlx::{
+    QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query, query_scalar,
+};
 
 use crate::{
-    AssetKind, Convert, Database, DatabaseError, DatabaseTx, Result, SerializedDid,
-    SerializedDidInfo, SerializedNft, SerializedNftInfo,
+    AssetKind, Convert, Database, DatabaseError, DatabaseTx, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS,
+    Result, SerializedDid, SerializedDidInfo, SerializedNft, SerializedNftInfo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -167,12 +169,12 @@ impl Database {
     }
 
     /// The number of selectable XCH coins, other than those of expired partial offers.
-    pub async fn selectable_xch_coin_count(&self) -> Result<u32> {
+    pub async fn unlocked_xch_coin_count(&self) -> Result<u32> {
         selectable_coin_count(&self.pool, Bytes32::default()).await
     }
 
     /// The number of selectable coins of a CAT, other than those of expired partial offers.
-    pub async fn selectable_cat_coin_count(&self, asset_id: Bytes32) -> Result<u32> {
+    pub async fn unlocked_cat_coin_count(&self, asset_id: Bytes32) -> Result<u32> {
         selectable_coin_count(&self.pool, asset_id).await
     }
 
@@ -226,6 +228,23 @@ impl Database {
     /// [`Database::selectable_xch_coins`] or [`Database::selectable_cat_coins`].
     pub async fn reclaimable_coin_ids(&self, asset_id: Bytes32) -> Result<HashSet<Bytes32>> {
         reclaimable_coin_ids(&self.pool, asset_id).await
+    }
+
+    /// The id of the expired partial offer whose funds are in the coin, once the grace period
+    /// after its expiration has passed, so that spending the coin reclaims them. It's `None`
+    /// for the coin of an offer that can still be filled, or is still in the grace period. The
+    /// coin may also be locked in an open normal offer, whose cancellation reclaims it too.
+    pub async fn expired_partial_offer_holding_coin(
+        &self,
+        coin_id: Bytes32,
+    ) -> Result<Option<Bytes32>> {
+        expired_partial_offer_holding_coin(&self.pool, coin_id).await
+    }
+
+    /// The ids of the expired partial offers whose coins can be selected, which reclaims them.
+    /// A coin that's also locked in an open normal offer, or being spent, isn't selectable.
+    pub async fn reclaimable_partial_offer_ids(&self) -> Result<HashSet<Bytes32>> {
+        reclaimable_partial_offer_ids(&self.pool).await
     }
 
     pub async fn coin_kind(&self, coin_id: Bytes32) -> Result<Option<CoinKind>> {
@@ -1048,6 +1067,65 @@ async fn reclaimable_coin_ids(
     .collect()
 }
 
+async fn expired_partial_offer_holding_coin(
+    conn: impl SqliteExecutor<'_>,
+    coin_id: Bytes32,
+) -> Result<Option<Bytes32>> {
+    let coin_id_ref = coin_id.as_ref();
+
+    query_scalar!(
+        "SELECT expired_partial_offer_hash FROM wallet_coins WHERE coin_hash = ? LIMIT 1",
+        coin_id_ref
+    )
+    .fetch_optional(conn)
+    .await?
+    .flatten()
+    .map(Convert::convert)
+    .transpose()
+}
+
+async fn reclaimable_partial_offer_ids(conn: &SqlitePool) -> Result<HashSet<Bytes32>> {
+    let grace_seconds = i64::try_from(PARTIAL_OFFER_RECLAIM_GRACE_SECONDS)?;
+
+    // The offer queue calls this every few seconds, so rather than scanning every selectable
+    // coin, it starts from the few partial offers whose coins could be reclaimed by now, and
+    // usually stops there. Only their coins are then checked against the coin views.
+    let coin_hashes = query_scalar!(
+        r#"
+        SELECT coin_hash AS "coin_hash!" FROM partial_offers
+        WHERE coin_hash IS NOT NULL
+        AND price_numerator IS NOT NULL
+        AND expiration_timestamp IS NOT NULL
+        AND unixepoch() - ? >= expiration_timestamp
+        "#,
+        grace_seconds
+    )
+    .fetch_all(conn)
+    .await?;
+
+    let mut offer_ids = HashSet::new();
+
+    for coin_hash in coin_hashes {
+        let offer_id = query_scalar!(
+            "
+            SELECT expired_partial_offer_hash FROM selectable_coins
+            WHERE coin_hash = ? AND expired_partial_offer_hash IS NOT NULL
+            LIMIT 1
+            ",
+            coin_hash
+        )
+        .fetch_optional(conn)
+        .await?
+        .flatten();
+
+        if let Some(offer_id) = offer_id {
+            offer_ids.insert(offer_id.convert()?);
+        }
+    }
+
+    Ok(offer_ids)
+}
+
 async fn coin_kind(conn: impl SqliteExecutor<'_>, coin_id: Bytes32) -> Result<Option<CoinKind>> {
     let coin_id_ref = coin_id.as_ref();
 
@@ -1247,18 +1325,18 @@ async fn option_coin(
     let coin_id_ref = coin_id.as_ref();
 
     let Some(row) = query!(
-        "
+        r#"
         SELECT
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS "underlying_coin_hash!",
             underlying_delegated_puzzle_hash
         FROM wallet_coins
         INNER JOIN options ON options.asset_id = wallet_coins.asset_id
         INNER JOIN lineage_proofs ON lineage_proofs.coin_id = wallet_coins.coin_id
         WHERE coin_hash = ?
-        ",
+        "#,
         coin_id_ref
     )
     .fetch_optional(conn)
@@ -1478,18 +1556,18 @@ async fn option(
     let launcher_id_ref = launcher_id.as_ref();
 
     let Some(row) = query!(
-        "
+        r#"
         SELECT
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS "underlying_coin_hash!",
             underlying_delegated_puzzle_hash
         FROM wallet_coins
         INNER JOIN options ON options.asset_id = wallet_coins.asset_id
         INNER JOIN lineage_proofs ON lineage_proofs.coin_id = wallet_coins.coin_id
         WHERE asset_hash = ? AND spent_height IS NULL
-        ",
+        "#,
         launcher_id_ref
     )
     .fetch_optional(conn)
@@ -1525,18 +1603,18 @@ async fn spendable_option(
     let launcher_id_ref = launcher_id.as_ref();
 
     let Some(row) = query!(
-        "
+        r#"
         SELECT
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS "underlying_coin_hash!",
             underlying_delegated_puzzle_hash
         FROM spendable_coins
         INNER JOIN options ON options.asset_id = spendable_coins.asset_id
         INNER JOIN lineage_proofs ON lineage_proofs.coin_id = spendable_coins.coin_id
         WHERE asset_hash = ?
-        ",
+        "#,
         launcher_id_ref
     )
     .fetch_optional(conn)

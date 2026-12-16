@@ -6,57 +6,123 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "parent_coin_hash"
+          }
+        }
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "puzzle_hash"
+          }
+        }
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "amount"
+          }
+        }
       },
       {
         "name": "p2_puzzle_hash",
         "ordinal": 3,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "p2_puzzles",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "parent_parent_coin_hash",
         "ordinal": 4,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "lineage_proofs",
+            "name": "parent_parent_coin_hash"
+          }
+        }
       },
       {
         "name": "parent_inner_puzzle_hash",
         "ordinal": 5,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "lineage_proofs",
+            "name": "parent_inner_puzzle_hash"
+          }
+        }
       },
       {
         "name": "parent_amount",
         "ordinal": 6,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "lineage_proofs",
+            "name": "parent_amount"
+          }
+        }
       },
       {
         "name": "launcher_id",
         "ordinal": 7,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "recovery_list_hash",
         "ordinal": 8,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "dids",
+            "name": "recovery_list_hash"
+          }
+        }
       },
       {
         "name": "num_verifications_required",
         "ordinal": 9,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "dids",
+            "name": "num_verifications_required"
+          }
+        }
       },
       {
         "name": "metadata",
         "ordinal": 10,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "dids",
+            "name": "metadata"
+          }
+        }
       }
     ],
     "parameters": {

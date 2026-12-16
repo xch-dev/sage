@@ -1,4 +1,4 @@
-use std::{collections::HashSet, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::LineageProof,
@@ -154,41 +154,6 @@ impl Database {
         status: Option<OfferStatus>,
     ) -> Result<Vec<PartialOfferRow>> {
         partial_offers(&self.pool, status).await
-    }
-
-    /// The id of the expired partial offer whose funds are in the coin, once the grace period
-    /// after its expiration has passed, so that spending the coin reclaims them. It's `None`
-    /// for the coin of an offer that can still be filled, or is still in the grace period. The
-    /// coin may also be locked in an open normal offer, whose cancellation reclaims it too.
-    pub async fn expired_partial_offer_holding_coin(
-        &self,
-        coin_id: Bytes32,
-    ) -> Result<Option<Bytes32>> {
-        sqlx::query_scalar::<_, Option<Vec<u8>>>(
-            "SELECT expired_partial_offer_hash FROM wallet_coins WHERE coin_hash = ? LIMIT 1",
-        )
-        .bind(coin_id.as_ref())
-        .fetch_optional(&self.pool)
-        .await?
-        .flatten()
-        .map(Convert::convert)
-        .transpose()
-    }
-
-    /// The ids of the expired partial offers whose coins can be selected, which reclaims them.
-    /// A coin that's also locked in an open normal offer, or being spent, isn't selectable.
-    pub async fn reclaimable_partial_offer_ids(&self) -> Result<HashSet<Bytes32>> {
-        sqlx::query_scalar::<_, Vec<u8>>(
-            "
-            SELECT DISTINCT expired_partial_offer_hash FROM selectable_coins
-            WHERE expired_partial_offer_hash IS NOT NULL
-            ",
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(Convert::convert)
-        .collect()
     }
 
     /// The partial offers which offer or request an asset.

@@ -343,6 +343,35 @@ async fn insert_partial_offer_coin(
     Ok(coin_id)
 }
 
+/// Inserts an ordinary XCH coin of 500 mojos, and returns its id.
+async fn insert_ordinary_coin(pool: &SqlitePool, id: u8) -> anyhow::Result<Bytes32> {
+    let coin_id = Coin::new(Bytes32::default(), Bytes32::new([id; 32]), 500).coin_id();
+    let p2_puzzle_hash = vec![id; 32];
+
+    sqlx::query("INSERT INTO p2_puzzles (hash, kind) VALUES (?, 0)")
+        .bind(&p2_puzzle_hash)
+        .execute(pool)
+        .await?;
+
+    sqlx::query(
+        "
+        INSERT INTO coins (
+            hash, asset_id, parent_coin_hash, puzzle_hash, amount, p2_puzzle_id, created_height
+        )
+        VALUES (?, 0, ?, ?, ?, (SELECT id FROM p2_puzzles WHERE hash = ?), 1)
+        ",
+    )
+    .bind(coin_id.to_vec())
+    .bind(vec![0u8; 32])
+    .bind(&p2_puzzle_hash)
+    .bind(500u64.to_be_bytes().to_vec())
+    .bind(&p2_puzzle_hash)
+    .execute(pool)
+    .await?;
+
+    Ok(coin_id)
+}
+
 async fn coin_ids_in(pool: &SqlitePool, view: &str) -> anyhow::Result<Vec<Bytes32>> {
     let rows: Vec<Vec<u8>> = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT coin_hash FROM {view} ORDER BY coin_hash"
@@ -449,6 +478,8 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
         },
     )
     .await?;
+    // A coin that was never in an offer, which is unlocked either way.
+    let ordinary = insert_ordinary_coin(&pool, 9).await?;
 
     for migration in migrator.iter().filter(|m| m.version >= 13) {
         raw_sql(migration.sql.clone()).execute(&pool).await?;
@@ -473,15 +504,19 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
     ];
     reclaimable_coins.sort();
 
-    assert_eq!(coin_ids_in(&pool, "owned_coins").await?, all);
-    assert_eq!(
-        coin_ids_in(&pool, "selectable_coins").await?,
-        reclaimable_coins
-    );
+    let mut owned = all.clone();
+    owned.push(ordinary);
+    owned.sort();
+    assert_eq!(coin_ids_in(&pool, "owned_coins").await?, owned);
+
+    let mut selectable = reclaimable_coins.clone();
+    selectable.push(ordinary);
+    selectable.sort();
+    assert_eq!(coin_ids_in(&pool, "selectable_coins").await?, selectable);
 
     // Like any coin in an open offer, the one in a normal offer can still be spent, which is
     // how such an offer is cancelled.
-    let mut spendable = reclaimable_coins.clone();
+    let mut spendable = selectable.clone();
     spendable.push(in_normal_offer);
     spendable.sort();
     assert_eq!(coin_ids_in(&pool, "spendable_coins").await?, spendable);
@@ -491,9 +526,9 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
     let balance = db
         .asset_balance(AssetFilter::Id(Bytes32::default()))
         .await?;
-    assert_eq!(balance.owned, 8000);
-    assert_eq!(balance.unlocked, 0);
-    assert_eq!(balance.unlocked_coin_count, 0);
+    assert_eq!(balance.owned, 8500);
+    assert_eq!(balance.unlocked, 500);
+    assert_eq!(balance.unlocked_coin_count, 1);
 
     assert_eq!(
         db.reclaimable_coin_ids(Bytes32::default()).await?,
@@ -504,8 +539,8 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
             .await?
             .is_empty()
     );
-    assert_eq!(db.selectable_xch_coins().await?.len(), 3);
-    assert_eq!(db.selectable_xch_coin_count().await?, 0);
+    assert_eq!(db.selectable_xch_coins().await?.len(), 4);
+    assert_eq!(db.unlocked_xch_coin_count().await?, 1);
 
     // Each coin is its offer's id, so these are the offers that can be reclaimed.
     assert_eq!(
@@ -514,7 +549,7 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
     );
 
     // Cancelling the open normal offer would reclaim the partial offer's funds as well.
-    for &coin_id in &all {
+    for &coin_id in &owned {
         assert_eq!(
             db.expired_partial_offer_holding_coin(coin_id).await?,
             (reclaimable_coins.contains(&coin_id) || coin_id == in_normal_offer).then_some(coin_id),
@@ -523,20 +558,43 @@ async fn coin_views_unlock_expired_partial_offers() -> anyhow::Result<()> {
 
     assert!(db.are_coins_spendable(&[after_grace_period]).await?);
     assert!(!db.are_coins_unlocked(&[after_grace_period]).await?);
+    assert!(db.are_coins_unlocked(&[ordinary]).await?);
     assert!(!db.are_coins_spendable(&[in_grace_period]).await?);
 
-    let (unlocked, total) = db
-        .coin_records(
+    let records = |filter_mode| {
+        db.coin_records(
             AssetFilter::Id(Bytes32::default()),
-            10,
+            20,
             0,
             CoinSortMode::CoinId,
             true,
-            CoinFilterMode::Unlocked,
+            filter_mode,
         )
-        .await?;
-    assert!(unlocked.is_empty());
-    assert_eq!(total, 0);
+    };
+
+    let (unlocked, total) = records(CoinFilterMode::Unlocked).await?;
+    assert_eq!(
+        unlocked
+            .iter()
+            .map(|row| row.coin.coin_id())
+            .collect::<Vec<_>>(),
+        vec![ordinary]
+    );
+    assert_eq!(total, 1);
+
+    // The coin list says which coins are in an expired offer whose funds they reclaim.
+    let (owned_rows, total) = records(CoinFilterMode::Owned).await?;
+    assert_eq!(total, 9);
+    assert_eq!(owned_rows.len(), 9);
+
+    for row in owned_rows {
+        let coin_id = row.coin.coin_id();
+        assert_eq!(
+            row.offer_expired,
+            reclaimable_coins.contains(&coin_id),
+            "{coin_id}"
+        );
+    }
 
     // The coin still links to its offer, and says that the offer has expired, unless it's
     // locked in an open normal offer.

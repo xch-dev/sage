@@ -6,7 +6,13 @@
       {
         "name": "version",
         "ordinal": 0,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "rust_migrations",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {

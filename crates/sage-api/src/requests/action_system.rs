@@ -24,9 +24,8 @@ pub struct CreateTransaction {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction. Only when it's off may automatic coin
-    /// selection spend the funds of expired partial offers, which reclaims them, since the
-    /// summary can then be reviewed before the transaction is submitted
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,

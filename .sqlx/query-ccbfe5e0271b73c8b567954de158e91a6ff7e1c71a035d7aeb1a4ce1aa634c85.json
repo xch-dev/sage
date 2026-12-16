@@ -6,12 +6,24 @@
       {
         "name": "hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "minter_hash",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "nfts",
+            "name": "minter_hash"
+          }
+        }
       }
     ],
     "parameters": {

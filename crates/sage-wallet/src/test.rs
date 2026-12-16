@@ -28,7 +28,7 @@ use tokio::{
         Mutex,
         mpsc::{Receiver, Sender},
     },
-    time::timeout,
+    time::{sleep, timeout},
 };
 use tokio_tungstenite::{accept_async, connect_async};
 use tracing::debug;
@@ -53,6 +53,25 @@ pub fn quoted_spend(
         ctx.serialize(&puzzle)?,
         ctx.serialize(&NodePtr::NIL)?,
     ))
+}
+
+/// Waits until the check passes, such as for a transaction to be confirmed. The offer queue can
+/// report coin updates of its own once an expired offer's coin can be reclaimed, so waiting for
+/// those doesn't show that the wallet has synced a transaction.
+pub async fn wait_until<F, Fut>(check: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = anyhow::Result<bool>>,
+{
+    for _ in 0..200 {
+        if check().await.expect("the check should run") {
+            return;
+        }
+
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    panic!("timed out waiting for the check to pass");
 }
 
 /// The timestamps that the coin spends must be confirmed before.

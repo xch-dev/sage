@@ -6,17 +6,35 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "parent_coin_hash"
+          }
+        }
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "puzzle_hash"
+          }
+        }
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "amount"
+          }
+        }
       }
     ],
     "parameters": {

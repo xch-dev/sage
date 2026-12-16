@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_database::{NftOfferInfo, OptionOfferInfo};
 
-use crate::{Wallet, WalletError};
+use crate::{CoinPool, Wallet, WalletError};
 
 #[derive(Debug, Default, Clone)]
 pub struct Offered {
@@ -198,8 +198,14 @@ impl Wallet {
             .await?;
         // An offer's inputs aren't shown to the user, so it never reclaims an expired partial
         // offer by selecting its coin.
-        self.select_ordinary_spends(&mut ctx, &mut spends, &actions)
-            .await?;
+        self.select_spends_for_deltas(
+            &mut ctx,
+            &mut spends,
+            Deltas::from_actions(&actions),
+            &[],
+            CoinPool::Ordinary,
+        )
+        .await?;
 
         let mut split_coin_spends = None;
 
@@ -412,9 +418,16 @@ impl Wallet {
             split_actions.push(Action::send(id, split_puzzle_hash, amount, hint));
         }
 
-        // The split fee may need more XCH than the offer selected.
-        self.select_ordinary_spends(ctx, &mut split_spends, &split_actions)
-            .await?;
+        // The split fee may need more XCH than the offer selected. Like the offer itself, it
+        // never reclaims an expired partial offer by selecting its coin.
+        self.select_spends_for_deltas(
+            ctx,
+            &mut split_spends,
+            Deltas::from_actions(&split_actions),
+            &[],
+            CoinPool::Ordinary,
+        )
+        .await?;
 
         let split_deltas = split_spends.apply(ctx, &split_actions)?;
         let outputs = self

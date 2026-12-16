@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT coin_hash AS \"coin_hash!\" FROM partial_offers\n        WHERE coin_hash IS NOT NULL\n        AND price_numerator IS NOT NULL\n        AND expiration_timestamp IS NOT NULL\n        AND unixepoch() - ? >= expiration_timestamp\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "coin_hash!",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "partial_offers",
+            "name": "coin_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1d3c19f65b43584ec96ea4e00d47eb0b726763f3ecf06f7c4cf6a1fc44ea4abe"
+}

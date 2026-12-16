@@ -181,10 +181,10 @@ impl Sage {
     ) -> Result<GetSpendableCoinCountResponse> {
         let wallet = self.wallet()?;
         let count = match req.asset_id {
-            None => wallet.db.selectable_xch_coin_count().await?,
+            None => wallet.db.unlocked_xch_coin_count().await?,
             Some(asset_id_str) => {
                 let asset_id = parse_asset_id(asset_id_str)?;
-                wallet.db.selectable_cat_coin_count(asset_id).await?
+                wallet.db.unlocked_cat_coin_count(asset_id).await?
             }
         };
 

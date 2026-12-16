@@ -7,7 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use sage_api::{
     Amount, GetCats, GetSyncStatus, GetToken, GetWallet, HandleConfirmation, RecipientError,
-    RecipientErrorKind, SendCat, SendXch, SignCoinSpends, TransactionResponse, Unit, WalletKind,
+    RecipientErrorKind, SendCat, SendXch, SignCoinSpends, TransactionResponse, TransactionSummary,
+    Unit, WalletKind,
 };
 use sage_client::{Client, SageRpcError};
 use serde::{Deserialize, Serialize};
@@ -335,7 +336,36 @@ fn print_preview(
         built.summary.inputs.len()
     );
 
+    if let Some(notice) = reclaim_notice(&built.summary) {
+        println!("{notice}");
+    }
+
     Ok(())
+}
+
+/// Says which expired partial offers the transaction ends by reclaiming their funds, if any.
+fn reclaim_notice(summary: &TransactionSummary) -> Option<String> {
+    let mut offer_ids = Vec::new();
+
+    for offer_id in summary
+        .inputs
+        .iter()
+        .filter_map(|input| input.reclaimed_offer_id.as_ref())
+    {
+        if !offer_ids.contains(offer_id) {
+            offer_ids.push(offer_id.clone());
+        }
+    }
+
+    if offer_ids.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "This also reclaims the funds of {} expired partial offer(s), which ends them: {}",
+        offer_ids.len(),
+        offer_ids.join(", ")
+    ))
 }
 
 fn confirm() -> Result<bool> {
@@ -453,6 +483,8 @@ pub fn format_units(value: u128, precision: u8) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sage_api::TransactionInput;
+
     use super::*;
 
     #[test]
@@ -475,6 +507,44 @@ mod tests {
             "@alice changed\nIf you trust the new address, send again with --confirm-handle xch1new"
         );
         assert_eq!(recipient_error_message("Wrong address prefix"), None);
+    }
+
+    fn input(coin_id: &str, reclaimed_offer_id: Option<&str>) -> TransactionInput {
+        TransactionInput {
+            coin_id: coin_id.to_string(),
+            amount: Amount::u64(1),
+            address: "xch1me".to_string(),
+            asset: None,
+            outputs: Vec::new(),
+            reclaimed_offer_id: reclaimed_offer_id.map(str::to_string),
+        }
+    }
+
+    fn summary(inputs: Vec<TransactionInput>) -> TransactionSummary {
+        TransactionSummary {
+            fee: Amount::u64(0),
+            declared_fee: Amount::u64(0),
+            cost: None,
+            inputs,
+            handles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn says_which_expired_partial_offers_are_reclaimed() {
+        assert_eq!(reclaim_notice(&summary(vec![input("a", None)])), None);
+
+        assert_eq!(
+            reclaim_notice(&summary(vec![
+                input("a", Some("offer1")),
+                input("b", None),
+                input("c", Some("offer2")),
+                input("d", Some("offer1")),
+            ]))
+            .unwrap(),
+            "This also reclaims the funds of 2 expired partial offer(s), which ends them: \
+             offer1, offer2"
+        );
     }
 
     #[test]

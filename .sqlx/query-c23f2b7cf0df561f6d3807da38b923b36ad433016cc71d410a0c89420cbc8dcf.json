@@ -6,34 +6,64 @@
       {
         "name": "key?",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "public_keys",
+            "name": "key"
+          }
+        }
       },
       {
         "name": "sender_puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "clawbacks",
+            "name": "sender_puzzle_hash"
+          }
+        }
       },
       {
         "name": "receiver_puzzle_hash",
         "ordinal": 2,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "clawbacks",
+            "name": "receiver_puzzle_hash"
+          }
+        }
       },
       {
         "name": "expiration_seconds",
         "ordinal": 3,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "clawbacks",
+            "name": "expiration_seconds"
+          }
+        }
       },
       {
         "name": "version",
         "ordinal": 4,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "clawbacks",
+            "name": "version"
+          }
+        }
       }
     ],
     "parameters": {
       "Right": 1
     },
     "nullable": [
-      false,
+      true,
       false,
       false,
       false,

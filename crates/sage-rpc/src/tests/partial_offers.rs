@@ -1110,6 +1110,13 @@ fn same_id(a: &str, b: &str) -> bool {
     a.trim_start_matches("0x") == b.trim_start_matches("0x")
 }
 
+/// Whether the request failed because the XCH coins it may select don't cover it.
+fn is_insufficient_coins<T>(result: &Result<T>) -> bool {
+    result
+        .as_ref()
+        .is_err_and(|error| error.to_string().contains("Not enough spendable XCH"))
+}
+
 #[tokio::test]
 async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
     let mut app = TestApp::new().await?;
@@ -1260,8 +1267,8 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
     );
 
     // Offers never select the coin, since their inputs aren't shown before they're shared.
-    assert!(
-        app.make_partial_offer(MakePartialOffer {
+    assert!(is_insufficient_coins(
+        &app.make_partial_offer(MakePartialOffer {
             offered_asset: amount(None, 9_500),
             requested_asset: amount(Some(&cat_id), 300),
             min_requested_amount: None,
@@ -1272,8 +1279,7 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
             coin_ids: None,
         })
         .await
-        .is_err()
-    );
+    ));
 
     let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
     let send = |auto_submit| SendXch {
@@ -1291,7 +1297,7 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
 
     // Neither does a send that's submitted without its inputs being shown, such as one a dApp
     // asks for.
-    assert!(app.send_xch(send(true)).await.is_err());
+    assert!(is_insufficient_coins(&app.send_xch(send(true)).await));
 
     // A send whose inputs are shown first reclaims the coin when it needs it, and says so.
     let response = app.send_xch(send(false)).await?;

@@ -420,7 +420,7 @@ mod tests {
     use sage_database::{OfferRow, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS};
     use test_log::test;
 
-    use crate::{Offered, PartialOfferRequest, PreSplitOffer, Requested, TestWallet};
+    use crate::{Offered, PartialOfferRequest, PreSplitOffer, Requested, TestWallet, wait_until};
 
     use super::*;
 
@@ -737,20 +737,16 @@ mod tests {
         wallet.wallet.save_partial_offer(made.partial_offer).await?;
         wallet.transact(made.coin_spends).await?;
 
-        for _ in 0..200 {
+        wait_until(|| async {
             let coins = wallet.wallet.db.coins_by_ids(&[coin_id]).await?;
 
-            if coins
+            Ok(coins
                 .first()
-                .is_some_and(|row| row.created_height.is_some())
-            {
-                return Ok(coin_id);
-            }
+                .is_some_and(|row| row.created_height.is_some()))
+        })
+        .await;
 
-            sleep(Duration::from_millis(50)).await;
-        }
-
-        panic!("timed out waiting for the partial offer's coin");
+        Ok(coin_id)
     }
 
     /// How many coin updates the queue has sent.

@@ -1,4 +1,4 @@
-import { Amount, commands } from '@/bindings';
+import { commands } from '@/bindings';
 import { withHandleConfirmation } from '@/lib/handles';
 import { isValidAssetId, normalizeAssetId } from '@/lib/utils';
 import { useWalletState } from '@/state';
@@ -89,47 +89,46 @@ export async function handleGetWalletBalances(
     return /^0+$/.test(normalized) ? null : normalized;
   });
 
+  // Both totals come from the same read as chip0002_getAssetBalance.
   // `confirmed` is everything the wallet owns, including coins locked in
-  // offers, matching chip0002_getAssetBalance. `spendable` is what it can
-  // select for a new transaction or offer.
-  const balance = (
-    assetId: string | null,
-    token: { balance: Amount; selectable_balance: Amount } | null,
-  ) => ({
-    assetId,
-    confirmed: (token?.balance ?? 0).toString(),
-    spendable: (token?.selectable_balance ?? 0).toString(),
-  });
+  // offers. `spendable` is what a WalletConnect request can spend: the unlocked
+  // coins. The coins of expired partial offers are left out, since only a
+  // transaction whose inputs the user reviews in Sage may reclaim them, and a
+  // watch wallet can't spend anything.
+  const balance = async (assetId: string | null) => {
+    const { confirmed, spendable } = await commands.getAssetBalance({
+      type: assetId === null ? null : 'cat',
+      assetId,
+    });
+
+    return {
+      assetId,
+      confirmed: confirmed.toString(),
+      spendable: spendable.toString(),
+    };
+  };
 
   // Read only the assets the dapp named, so the cost doesn't grow with every
   // CAT the wallet has seen.
   if (requested) {
     return {
-      balances: await Promise.all(
-        [...new Set(requested)].map(async (assetId) => {
-          const { token } = await commands.getToken({ asset_id: assetId });
-          return balance(assetId, token);
-        }),
-      ),
+      balances: await Promise.all([...new Set(requested)].map(balance)),
     };
   }
 
-  const [{ token: xch }, { cats }] = await Promise.all([
-    commands.getToken({ asset_id: null }),
-    commands.getCats({}),
-  ]);
+  const { cats } = await commands.getCats({});
 
   // XCH is always reported, even when the wallet is empty. The wallet also
   // remembers CATs it has spent all of, which it no longer holds, and CATs the
   // user hid, which a dapp only learns about by naming them.
+  const held = cats.flatMap((cat) =>
+    cat.asset_id !== null && cat.visible && cat.balance.toString() !== '0'
+      ? [cat.asset_id]
+      : [],
+  );
+
   return {
-    balances: [
-      balance(null, xch),
-      ...cats
-        .filter((cat) => cat.visible)
-        .map((cat) => balance(cat.asset_id, cat))
-        .filter((entry) => entry.confirmed !== '0'),
-    ],
+    balances: await Promise.all([balance(null), ...held.map(balance)]),
   };
 }
 

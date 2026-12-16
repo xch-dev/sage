@@ -105,13 +105,13 @@ async fn latest_peak_below(
     height: i64,
 ) -> Result<Option<(u32, Bytes32)>> {
     sqlx::query!(
-        "
-        SELECT height, header_hash
+        r#"
+        SELECT height AS "height!", header_hash
         FROM blocks
         WHERE header_hash IS NOT NULL AND is_peak = TRUE AND height < ?
         ORDER BY height DESC
         LIMIT 1
-        ",
+        "#,
         height
     )
     .fetch_optional(conn)

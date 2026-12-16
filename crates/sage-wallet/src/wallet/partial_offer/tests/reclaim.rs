@@ -3,12 +3,10 @@
 //! selection only picks it for a transaction whose inputs are shown to the user first, and
 //! never for an offer.
 
-use std::future::Future;
-
 use sage_database::PARTIAL_OFFER_RECLAIM_GRACE_SECONDS;
 use test_log::test;
 
-use crate::{Offered, Requested, RequestedCat};
+use crate::{Offered, Requested, RequestedCat, wait_until};
 
 use super::*;
 
@@ -47,25 +45,6 @@ async fn make_expired(
     Ok(partial_offer)
 }
 
-/// Waits until the check passes, such as for a transaction to be confirmed. The offer queue can
-/// report coin updates of its own once an expired offer's coin can be reclaimed, so waiting for
-/// those doesn't show that the wallet has synced a transaction.
-async fn wait_until<F, Fut>(check: F)
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = anyhow::Result<bool>>,
-{
-    for _ in 0..200 {
-        if check().await.expect("the check should run") {
-            return;
-        }
-
-        sleep(Duration::from_millis(50)).await;
-    }
-
-    panic!("timed out waiting for the check to pass");
-}
-
 /// Builds a send of the asset to the puzzle hash, selecting coins the usual way for a
 /// transaction whose inputs are shown to the user before it's submitted, so that it may reclaim
 /// expired partial offers.
@@ -76,7 +55,7 @@ async fn send(
     amount: u64,
     fee: u64,
 ) -> Result<Vec<CoinSpend>, WalletError> {
-    let _spends = wallet.wallet.lock_spends_allowing_reclaim(true).await;
+    let _spends = wallet.wallet.lock_spends_for_request(false).await;
     build_send(wallet, asset, puzzle_hash, amount, fee).await
 }
 
@@ -514,6 +493,60 @@ async fn test_expired_partial_offer_is_reclaimed_by_combining() -> anyhow::Resul
     Ok(())
 }
 
+/// Splitting chooses its coins by id, so it may reclaim an expired partial offer whatever the
+/// spend lock allows.
+#[test(tokio::test)]
+async fn test_expired_partial_offer_is_reclaimed_by_splitting() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+
+    let partial_offer = make_expired(
+        &mut alice,
+        PartialOfferRequest {
+            expires_at: Some(reclaimable_expiration()?),
+            ..request(PartialOfferAsset::Xch, 600, unfilled_cat(), 300)
+        },
+    )
+    .await?;
+    let offer_id = partial_offer.coin.coin_id();
+
+    let coin_spends = {
+        let _spends = alice.wallet.lock_spends().await;
+        alice.wallet.split(vec![offer_id], 2, 0).await?
+    };
+    assert!(spends_coin(&coin_spends, partial_offer.coin));
+    alice.transact(coin_spends).await?;
+
+    assert_eq!(
+        next_status(&mut alice, offer_id).await,
+        OfferStatus::Cancelled
+    );
+
+    wait_until(|| async {
+        let mut amounts = alice
+            .wallet
+            .db
+            .selectable_xch_coins()
+            .await?
+            .iter()
+            .map(|coin| coin.amount)
+            .collect::<Vec<_>>();
+        amounts.sort_unstable();
+        Ok(amounts == vec![300, 300, 400])
+    })
+    .await;
+
+    assert!(
+        alice
+            .wallet
+            .db
+            .reclaimable_coin_ids(Bytes32::default())
+            .await?
+            .is_empty()
+    );
+
+    Ok(())
+}
+
 #[test(tokio::test)]
 async fn test_reorg_that_undoes_a_reclaiming_send_restores_the_offer() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1000).await?;
@@ -596,7 +629,7 @@ async fn test_offers_do_not_select_expired_partial_offer_coins() -> anyhow::Resu
     )
     .await?;
 
-    let _spends = alice.wallet.lock_spends_allowing_reclaim(true).await;
+    let _spends = alice.wallet.lock_spends_for_request(false).await;
 
     // Only the 400 outside of the partial offer can be offered.
     let (offered, requested) = offer_terms(500);
@@ -707,6 +740,50 @@ async fn test_only_transactions_allowed_to_reclaim_select_expired_partial_offer_
         build_send(&alice, PartialOfferAsset::Xch, RECIPIENT, 500, 0).await,
         Err(WalletError::InsufficientCoins { .. })
     ));
+
+    Ok(())
+}
+
+/// Offers don't select the coin of an expired partial offer automatically, but they spend it
+/// when it's chosen explicitly by id.
+#[test(tokio::test)]
+async fn test_offers_spend_an_expired_partial_offer_coin_chosen_by_id() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+
+    let partial_offer = make_expired(
+        &mut alice,
+        PartialOfferRequest {
+            expires_at: Some(reclaimable_expiration()?),
+            ..request(PartialOfferAsset::Xch, 600, unfilled_cat(), 300)
+        },
+    )
+    .await?;
+    let offer_id = partial_offer.coin.coin_id();
+
+    let _spends = alice.wallet.lock_spends().await;
+
+    let (offered, requested) = offer_terms(500);
+    let offer = alice
+        .wallet
+        .make_offer(
+            Offered {
+                selected_coin_ids: vec![offer_id],
+                ..offered
+            },
+            requested,
+            None,
+        )
+        .await?;
+    assert!(spends_coin(&offer.coin_spends, partial_offer.coin));
+
+    let made = alice
+        .wallet
+        .make_partial_offer(PartialOfferRequest {
+            selected_coin_ids: vec![offer_id],
+            ..request(PartialOfferAsset::Xch, 500, unfilled_cat(), 300)
+        })
+        .await?;
+    assert!(spends_coin(&made.coin_spends, partial_offer.coin));
 
     Ok(())
 }

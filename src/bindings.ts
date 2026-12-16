@@ -630,9 +630,8 @@ fee_per_cost?: number | null;
  */
 kind: NftUriKind; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -724,9 +723,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -846,9 +844,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -908,9 +905,8 @@ include_hint?: boolean;
  */
 memos?: string[]; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -946,9 +942,8 @@ fee_per_cost?: number | null;
  */
 memos?: string[]; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -976,9 +971,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -1004,9 +998,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -1032,9 +1025,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1072,9 +1064,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1156,9 +1147,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1283,9 +1273,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 export type CreateInstalledRuntimeArgs = { appId: string; focus?: boolean | null }
@@ -1304,9 +1293,8 @@ actions: Action[];
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -1444,9 +1432,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1537,9 +1524,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -2998,9 +2984,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -3298,9 +3283,8 @@ fee_per_cost?: number | null;
  */
 deduct_fee?: boolean; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -3465,9 +3449,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -4059,9 +4042,8 @@ memos?: string[];
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -4131,9 +4113,8 @@ memos?: string[];
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -4403,9 +4384,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 export type StartAppInstallArgs = { source: StartAppInstallSource }
@@ -4454,9 +4434,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -4479,8 +4458,11 @@ export type TokenRecord = { asset_id: string | null; name: string | null; ticker
 export type TransactionCoinRecord = { coin_id: string; amount: Amount; address: string | null; address_kind: AddressKind; asset: Asset }
 export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[]; 
 /**
- * The id of the wallet's partial offer whose funds this input holds. Spending it reclaims
- * them, which ends the offer.
+ * The id of the wallet's expired partial offer whose funds this input holds. Spending it
+ * reclaims them, which ends the offer. Automatic coin selection only picks such a coin
+ * when the other coins don't cover the transaction, and only for a request that isn't
+ * submitted automatically, so that this summary can be reviewed first. Offers never
+ * select it. A coin chosen explicitly by id may be one either way
  */
 reclaimed_offer_id?: string | null }
 export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean }
@@ -4548,9 +4530,8 @@ fee_per_cost?: number | null;
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -4586,9 +4567,8 @@ fee_per_cost?: number | null;
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -4624,9 +4604,8 @@ fee_per_cost?: number | null;
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction. Only when it's off may automatic coin
- * selection spend the funds of expired partial offers, which reclaims them, since the
- * summary can then be reviewed before the transaction is submitted
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**

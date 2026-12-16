@@ -13,7 +13,7 @@ use chia_wallet_sdk::{
 };
 use sage_database::{OfferStatus, PartialOfferRow};
 
-use crate::{Wallet, WalletError, WalletPeer};
+use crate::{CoinPool, Wallet, WalletError, WalletPeer};
 
 /// The most fills that are followed when looking for the latest coin of a partial offer.
 const MAX_PARTIAL_OFFER_FILLS: usize = 10_000;
@@ -380,13 +380,14 @@ impl Wallet {
         let id = request.offered_asset_id.map_or(Id::Xch, Id::Existing);
 
         // Like any offer, it never reclaims an expired partial offer by selecting its coin.
-        self.spend_ordinary_coins(
+        self.spend_from_pool(
             &mut ctx,
             request.selected_coin_ids,
             &[
                 Action::fee(request.fee),
                 Action::send(id, info.p2_puzzle_hash(), request.offered_amount, memos),
             ],
+            CoinPool::Ordinary,
         )
         .await?;
 
