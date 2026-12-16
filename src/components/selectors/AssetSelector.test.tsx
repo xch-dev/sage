@@ -43,6 +43,15 @@ vi.mock('@/bindings', () => ({
         },
       }),
     ),
+    // Offers can't use the coins of expired partial offers, so the unlocked
+    // total is what an offered row allows. These match the tokens above.
+    getAssetBalance: vi.fn(({ assetId }: { assetId: string | null }) =>
+      Promise.resolve({
+        confirmed: '0',
+        spendable: assetId === null ? '10000000000000' : '500000',
+        spendableCoinCount: 1,
+      }),
+    ),
     getAllCats: vi.fn(() => Promise.resolve({ cats: [] })),
     getOffersForAsset: vi.fn(() => Promise.resolve({ offers: [] })),
     getNfts: vi.fn(() =>
@@ -181,6 +190,49 @@ describe('AssetSelector offered tokens', () => {
     );
 
     expect(setAssets).toHaveBeenCalledWith(tokens(null, '9.5'));
+  });
+
+  it('leaves out funds in expired partial offers, which offers never use', async () => {
+    // 3 of the 10 XCH are in expired partial offers: selectable, but not
+    // unlocked.
+    const unlockedTotal = vi.mocked(commands.getAssetBalance);
+    const original = unlockedTotal.getMockImplementation();
+    if (!original)
+      throw new Error('getAssetBalance should have a default mock');
+    unlockedTotal.mockResolvedValue({
+      confirmed: '10000000000000',
+      spendable: '7000000000000',
+      spendableCoinCount: 7,
+    });
+
+    try {
+      renderOffering(tokens(null, '8'));
+
+      expect(
+        await screen.findByText(
+          'More than your spendable balance after the network fee',
+        ),
+      ).toBeTruthy();
+      expect(commands.getAssetBalance).toHaveBeenCalledWith({
+        type: null,
+        assetId: null,
+      });
+
+      cleanup();
+      renderOffering(tokens(null, ''));
+      expect(await screen.findByText(/^7 XCH spendable/)).toBeTruthy();
+    } finally {
+      unlockedTotal.mockImplementation(original);
+    }
+  });
+
+  it('asks for the unlocked total of a CAT by asset id', async () => {
+    renderOffering(tokens('cat1', ''));
+    await screen.findByText(/500 CAT spendable/);
+    expect(commands.getAssetBalance).toHaveBeenCalledWith({
+      type: 'cat',
+      assetId: 'cat1',
+    });
   });
 });
 

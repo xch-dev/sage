@@ -1184,13 +1184,8 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
         .coins;
     assert_eq!(coins.len(), 1);
     assert!(coins[0].offer_expired);
-    assert!(same_id(
-        coins[0]
-            .offer_id
-            .as_deref()
-            .expect("the coin is in an offer"),
-        &offer_id
-    ));
+    // The confirmation dialog matches these ids against offer records as exact strings.
+    assert_eq!(coins[0].offer_id.as_deref(), Some(offer_id.as_str()));
 
     // A dApp can't spend it through the maker's leaf, so for the CHIP-0002 coin methods it's
     // still locked.
@@ -1308,8 +1303,7 @@ async fn test_expired_partial_offer_funds_are_spendable() -> Result<()> {
         .iter()
         .filter_map(|input| input.reclaimed_offer_id.as_deref())
         .collect::<Vec<_>>();
-    assert_eq!(reclaimed.len(), 1);
-    assert!(same_id(reclaimed[0], &offer_id));
+    assert_eq!(reclaimed, [offer_id.as_str()]);
 
     Ok(())
 }
