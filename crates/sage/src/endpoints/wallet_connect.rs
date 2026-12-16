@@ -350,7 +350,7 @@ fn asset_filter(kind: Option<AssetCoinType>, asset_id: Option<String>) -> Result
     Ok(match (kind, asset_id) {
         (None, _) => AssetFilter::Id(Bytes32::default()),
         (Some(AssetCoinType::Cat), None) => return Err(Error::MissingAssetId),
-        (Some(AssetCoinType::Cat), Some(asset_id)) => AssetFilter::Id(parse_asset_id(asset_id)?),
+        (Some(AssetCoinType::Cat), Some(asset_id)) => AssetFilter::Token(parse_asset_id(asset_id)?),
         (Some(AssetCoinType::Did), None) => AssetFilter::Dids,
         (Some(AssetCoinType::Did), Some(asset_id)) => AssetFilter::Id(parse_did_id(asset_id)?),
         (Some(AssetCoinType::Nft), None) => AssetFilter::Nfts,

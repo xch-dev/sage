@@ -400,8 +400,7 @@ const SpentCell = ({ row }: { row: DataTableRow<CoinRecord> }) =>
         ? t`Pending...`
         : row.original.offer_id
           ? row.original.offer_expired
-            ? // The offer has expired, so the coin can be spent, which reclaims it.
-              t`In expired offer`
+            ? t`In expired offer`
             : offersEnabled
               ? t`Locked in offer`
               : t`Locked`

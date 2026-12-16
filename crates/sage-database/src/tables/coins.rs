@@ -76,6 +76,9 @@ pub enum CoinFilterMode {
 #[derive(Debug, Clone, Copy)]
 pub enum AssetFilter {
     Id(Bytes32),
+    /// The token (XCH or CAT) with this asset ID. An NFT, DID or option with the ID matches
+    /// nothing.
+    Token(Bytes32),
     Nfts,
     Dids,
 }
@@ -980,6 +983,10 @@ fn push_asset_filter(query: &mut QueryBuilder<Sqlite>, asset_filter: AssetFilter
             query.push(" WHERE asset_hash = ");
             query.push_bind(asset_id.to_vec());
         }
+        AssetFilter::Token(asset_id) => {
+            query.push(" WHERE asset_kind = 0 AND asset_hash = ");
+            query.push_bind(asset_id.to_vec());
+        }
         AssetFilter::Nfts => {
             query.push(" WHERE asset_kind = 1");
         }
@@ -1087,43 +1094,49 @@ async fn expired_partial_offer_holding_coin(
 async fn reclaimable_partial_offer_ids(conn: &SqlitePool) -> Result<HashSet<Bytes32>> {
     let grace_seconds = i64::try_from(PARTIAL_OFFER_RECLAIM_GRACE_SECONDS)?;
 
-    // The offer queue calls this every few seconds, so rather than scanning every selectable
-    // coin, it starts from the few partial offers whose coins could be reclaimed by now, and
-    // usually stops there. Only their coins are then checked against the coin views.
-    let coin_hashes = query_scalar!(
+    // The offer queue calls this every few seconds, so it first checks the partial offers table
+    // for offers whose coins could be reclaimed by now, and usually stops there, without
+    // touching the coin views.
+    let any_candidates = query_scalar!(
         r#"
-        SELECT coin_hash AS "coin_hash!" FROM partial_offers
-        WHERE coin_hash IS NOT NULL
-        AND price_numerator IS NOT NULL
-        AND expiration_timestamp IS NOT NULL
-        AND unixepoch() - ? >= expiration_timestamp
+        SELECT EXISTS (
+            SELECT 1 FROM partial_offers
+            WHERE coin_hash IS NOT NULL
+            AND price_numerator IS NOT NULL
+            AND expiration_timestamp IS NOT NULL
+            AND unixepoch() - ? >= expiration_timestamp
+        ) AS "any_candidates!: bool"
+        "#,
+        grace_seconds
+    )
+    .fetch_one(conn)
+    .await?;
+
+    if !any_candidates {
+        return Ok(HashSet::new());
+    }
+
+    // The coin views decide which of those coins are reclaimable. The subquery only narrows
+    // the coins they're asked about.
+    query_scalar!(
+        r#"
+        SELECT DISTINCT expired_partial_offer_hash AS "expired_partial_offer_hash!"
+        FROM selectable_coins
+        WHERE expired_partial_offer_hash IS NOT NULL
+        AND coin_hash IN (
+            SELECT coin_hash FROM partial_offers
+            WHERE coin_hash IS NOT NULL
+            AND expiration_timestamp IS NOT NULL
+            AND unixepoch() - ? >= expiration_timestamp
+        )
         "#,
         grace_seconds
     )
     .fetch_all(conn)
-    .await?;
-
-    let mut offer_ids = HashSet::new();
-
-    for coin_hash in coin_hashes {
-        let offer_id = query_scalar!(
-            "
-            SELECT expired_partial_offer_hash FROM selectable_coins
-            WHERE coin_hash = ? AND expired_partial_offer_hash IS NOT NULL
-            LIMIT 1
-            ",
-            coin_hash
-        )
-        .fetch_optional(conn)
-        .await?
-        .flatten();
-
-        if let Some(offer_id) = offer_id {
-            offer_ids.insert(offer_id.convert()?);
-        }
-    }
-
-    Ok(offer_ids)
+    .await?
+    .into_iter()
+    .map(Convert::convert)
+    .collect()
 }
 
 async fn coin_kind(conn: impl SqliteExecutor<'_>, coin_id: Bytes32) -> Result<Option<CoinKind>> {

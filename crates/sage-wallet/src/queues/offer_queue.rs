@@ -776,30 +776,46 @@ mod tests {
             sender,
         );
 
-        queue.notify_reclaimable_offers().await?;
+        // The queue's regular pass is driven directly, so the check is tested where it's wired
+        // in.
+        queue.process_partial_offers().await?;
         assert_eq!(coin_updates(&mut receiver), 0);
 
         // An offer still inside its grace period can't be reclaimed yet.
         make_expired_partial_offer(&alice, 5).await?;
-        queue.notify_reclaimable_offers().await?;
+        queue.process_partial_offers().await?;
         assert_eq!(coin_updates(&mut receiver), 0);
 
-        let offer_id =
-            make_expired_partial_offer(&alice, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS + 60).await?;
+        let reclaim_after = PARTIAL_OFFER_RECLAIM_GRACE_SECONDS + 60;
+        let first_offer_id = make_expired_partial_offer(&alice, reclaim_after).await?;
         assert!(
             alice
                 .wallet
                 .db
                 .reclaimable_partial_offer_ids()
                 .await?
-                .contains(&offer_id)
+                .contains(&first_offer_id)
         );
 
-        queue.notify_reclaimable_offers().await?;
+        queue.process_partial_offers().await?;
         assert_eq!(coin_updates(&mut receiver), 1);
 
         // Nothing has changed since.
-        queue.notify_reclaimable_offers().await?;
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
+
+        // Another offer becomes reclaimable while the first one's coin is still unspent, which
+        // is reported once more.
+        let second_offer_id = make_expired_partial_offer(&alice, reclaim_after).await?;
+        assert_eq!(
+            alice.wallet.db.reclaimable_partial_offer_ids().await?,
+            HashSet::from([first_offer_id, second_offer_id])
+        );
+
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 1);
+
+        queue.process_partial_offers().await?;
         assert_eq!(coin_updates(&mut receiver), 0);
 
         Ok(())

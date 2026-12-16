@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT EXISTS (\n            SELECT 1 FROM partial_offers\n            WHERE coin_hash IS NOT NULL\n            AND price_numerator IS NOT NULL\n            AND expiration_timestamp IS NOT NULL\n            AND unixepoch() - ? >= expiration_timestamp\n        ) AS \"any_candidates!: bool\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "any_candidates!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "560707c3b4f872e392c2f55add2a9c5d449347908f76b2238917ff9c8b2db59e"
+}
