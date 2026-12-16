@@ -6,13 +6,7 @@
       {
         "name": "handle",
         "ordinal": 0,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "xchandles",
-            "name": "handle"
-          }
-        }
+        "type_info": "Text"
       }
     ],
     "parameters": {

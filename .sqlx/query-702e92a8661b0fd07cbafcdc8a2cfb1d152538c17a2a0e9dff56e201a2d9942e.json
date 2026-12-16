@@ -6,13 +6,7 @@
       {
         "name": "key",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "public_keys",
-            "name": "key"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

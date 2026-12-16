@@ -6,101 +6,47 @@
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "id"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "uuid",
         "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "uuid"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "minter_hash",
         "ordinal": 3,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "minter_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "name",
         "ordinal": 4,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "name"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "icon_url",
         "ordinal": 5,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "icon_url"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "banner_url",
         "ordinal": 6,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "banner_url"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "description",
         "ordinal": 7,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "description"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "is_visible",
         "ordinal": 8,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "collections",
-            "name": "is_visible"
-          }
-        }
+        "type_info": "Bool"
       }
     ],
     "parameters": {

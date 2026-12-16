@@ -6,13 +6,7 @@
       {
         "name": "key",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "p2_arbor",
-            "name": "key"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

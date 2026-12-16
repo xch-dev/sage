@@ -6,35 +6,17 @@
       {
         "name": "data_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "data_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "metadata_hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "metadata_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "display_name",
         "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "display_name"
-          }
-        }
+        "type_info": "Text"
       }
     ],
     "parameters": {

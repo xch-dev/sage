@@ -6,46 +6,22 @@
       {
         "name": "hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "files",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "data",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "files",
-            "name": "data"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "mime_type",
         "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "files",
-            "name": "mime_type"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "is_hash_match",
         "ordinal": 3,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "files",
-            "name": "is_hash_match"
-          }
-        }
+        "type_info": "Bool"
       }
     ],
     "parameters": {

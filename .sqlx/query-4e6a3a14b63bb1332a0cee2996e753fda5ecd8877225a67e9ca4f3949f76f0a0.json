@@ -6,57 +6,27 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "mempool_spends",
-            "name": "parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "mempool_spends",
-            "name": "puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "mempool_spends",
-            "name": "amount"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "puzzle_reveal",
         "ordinal": 3,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "mempool_spends",
-            "name": "puzzle_reveal"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "solution",
         "ordinal": 4,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "mempool_spends",
-            "name": "solution"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

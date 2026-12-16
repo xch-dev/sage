@@ -6,24 +6,12 @@
       {
         "name": "asset_id",
         "ordinal": 0,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "asset_id"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "kind",
         "ordinal": 1,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "kind"
-          }
-        }
+        "type_info": "Integer"
       }
     ],
     "parameters": {

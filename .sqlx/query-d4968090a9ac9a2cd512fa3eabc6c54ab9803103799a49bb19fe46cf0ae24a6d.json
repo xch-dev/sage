@@ -6,101 +6,47 @@
       {
         "name": "hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "name",
         "ordinal": 1,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "name"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "icon_url",
         "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "icon_url"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "description",
         "ordinal": 3,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "description"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "ticker",
         "ordinal": 4,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "ticker"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "precision",
         "ordinal": 5,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "precision"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "is_visible",
         "ordinal": 6,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "is_visible"
-          }
-        }
+        "type_info": "Bool"
       },
       {
         "name": "is_sensitive_content",
         "ordinal": 7,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "is_sensitive_content"
-          }
-        }
+        "type_info": "Bool"
       },
       {
         "name": "hidden_puzzle_hash",
         "ordinal": 8,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "hidden_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

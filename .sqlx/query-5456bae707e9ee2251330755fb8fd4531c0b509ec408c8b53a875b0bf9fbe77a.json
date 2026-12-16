@@ -6,13 +6,7 @@
       {
         "name": "hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "p2_puzzles",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

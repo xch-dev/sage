@@ -6,24 +6,12 @@
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "id"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "metadata",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "metadata"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

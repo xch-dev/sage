@@ -6,69 +6,37 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "amount"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "created_height",
         "ordinal": 3,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "created_height"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "spent_height",
         "ordinal": 4,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "spent_height"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "is_asset_unsynced",
         "ordinal": 5,
-        "type_info": "Integer",
-        "origin": "Expression"
+        "type_info": "Integer"
       },
       {
         "name": "is_children_unsynced",
         "ordinal": 6,
-        "type_info": "Integer",
-        "origin": "Expression"
+        "type_info": "Integer"
       }
     ],
     "parameters": {

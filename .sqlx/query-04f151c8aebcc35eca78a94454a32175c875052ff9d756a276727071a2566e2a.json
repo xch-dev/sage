@@ -6,90 +6,42 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "amount"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "asset_hidden_puzzle_hash",
         "ordinal": 3,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "hidden_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "p2_puzzle_hash",
         "ordinal": 4,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "p2_puzzles",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "parent_parent_coin_hash",
         "ordinal": 5,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "lineage_proofs",
-            "name": "parent_parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "parent_inner_puzzle_hash",
         "ordinal": 6,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "lineage_proofs",
-            "name": "parent_inner_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "parent_amount",
         "ordinal": 7,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "lineage_proofs",
-            "name": "parent_amount"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

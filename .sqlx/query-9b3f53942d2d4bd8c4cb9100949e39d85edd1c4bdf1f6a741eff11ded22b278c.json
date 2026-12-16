@@ -6,46 +6,22 @@
       {
         "name": "metadata",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "metadata"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "metadata_updater_puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "metadata_updater_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "royalty_puzzle_hash",
         "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "royalty_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "royalty_basis_points",
         "ordinal": 3,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "royalty_basis_points"
-          }
-        }
+        "type_info": "Integer"
       }
     ],
     "parameters": {

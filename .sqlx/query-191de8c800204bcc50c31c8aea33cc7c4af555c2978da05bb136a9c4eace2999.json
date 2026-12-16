@@ -6,79 +6,37 @@
       {
         "name": "offer_id",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "encoded_offer",
         "ordinal": 1,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "encoded_offer"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "fee",
         "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "fee"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "status",
         "ordinal": 3,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "status"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "expiration_height",
         "ordinal": 4,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "expiration_height"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "expiration_timestamp",
         "ordinal": 5,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "expiration_timestamp"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "inserted_timestamp",
         "ordinal": 6,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "offers",
-            "name": "inserted_timestamp"
-          }
-        }
+        "type_info": "Integer"
       }
     ],
     "parameters": {

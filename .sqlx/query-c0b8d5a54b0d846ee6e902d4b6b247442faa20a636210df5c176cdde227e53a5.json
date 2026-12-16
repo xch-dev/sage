@@ -6,13 +6,7 @@
       {
         "name": "mempool_item_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "mempool_items",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       }
     ],
     "parameters": {

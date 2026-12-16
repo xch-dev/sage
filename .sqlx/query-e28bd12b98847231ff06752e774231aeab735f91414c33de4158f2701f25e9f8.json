@@ -6,24 +6,12 @@
       {
         "name": "derivation_index",
         "ordinal": 0,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "public_keys",
-            "name": "derivation_index"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "is_hardened",
         "ordinal": 1,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "public_keys",
-            "name": "is_hardened"
-          }
-        }
+        "type_info": "Bool"
       }
     ],
     "parameters": {

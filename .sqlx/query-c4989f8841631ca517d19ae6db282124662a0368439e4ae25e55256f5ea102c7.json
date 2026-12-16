@@ -6,13 +6,7 @@
       {
         "name": "kind",
         "ordinal": 0,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "p2_puzzles",
-            "name": "kind"
-          }
-        }
+        "type_info": "Integer"
       }
     ],
     "parameters": {

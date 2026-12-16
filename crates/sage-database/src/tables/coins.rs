@@ -1325,18 +1325,18 @@ async fn option_coin(
     let coin_id_ref = coin_id.as_ref();
 
     let Some(row) = query!(
-        r#"
+        "
         SELECT
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS "underlying_coin_hash!",
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
             underlying_delegated_puzzle_hash
         FROM wallet_coins
         INNER JOIN options ON options.asset_id = wallet_coins.asset_id
         INNER JOIN lineage_proofs ON lineage_proofs.coin_id = wallet_coins.coin_id
         WHERE coin_hash = ?
-        "#,
+        ",
         coin_id_ref
     )
     .fetch_optional(conn)
@@ -1556,18 +1556,18 @@ async fn option(
     let launcher_id_ref = launcher_id.as_ref();
 
     let Some(row) = query!(
-        r#"
+        "
         SELECT
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS "underlying_coin_hash!",
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
             underlying_delegated_puzzle_hash
         FROM wallet_coins
         INNER JOIN options ON options.asset_id = wallet_coins.asset_id
         INNER JOIN lineage_proofs ON lineage_proofs.coin_id = wallet_coins.coin_id
         WHERE asset_hash = ? AND spent_height IS NULL
-        "#,
+        ",
         launcher_id_ref
     )
     .fetch_optional(conn)
@@ -1603,18 +1603,18 @@ async fn spendable_option(
     let launcher_id_ref = launcher_id.as_ref();
 
     let Some(row) = query!(
-        r#"
+        "
         SELECT
             parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash,
             parent_parent_coin_hash, parent_inner_puzzle_hash, parent_amount,
             asset_hash AS launcher_id,
-            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS "underlying_coin_hash!",
+            (SELECT hash FROM coins WHERE id = underlying_coin_id) AS underlying_coin_hash,
             underlying_delegated_puzzle_hash
         FROM spendable_coins
         INNER JOIN options ON options.asset_id = spendable_coins.asset_id
         INNER JOIN lineage_proofs ON lineage_proofs.coin_id = spendable_coins.coin_id
         WHERE asset_hash = ?
-        "#,
+        ",
         launcher_id_ref
     )
     .fetch_optional(conn)

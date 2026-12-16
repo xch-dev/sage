@@ -6,8 +6,7 @@
       {
         "name": "COUNT(*)",
         "ordinal": 0,
-        "type_info": "Integer",
-        "origin": "Expression"
+        "type_info": "Integer"
       }
     ],
     "parameters": {

@@ -6,255 +6,117 @@
       {
         "name": "asset_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "asset_name",
         "ordinal": 1,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "name"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "asset_ticker",
         "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "ticker"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "asset_precision",
         "ordinal": 3,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "precision"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "asset_icon_url",
         "ordinal": 4,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "icon_url"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "asset_description",
         "ordinal": 5,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "description"
-          }
-        }
+        "type_info": "Text"
       },
       {
         "name": "asset_is_visible",
         "ordinal": 6,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "is_visible"
-          }
-        }
+        "type_info": "Bool"
       },
       {
         "name": "asset_is_sensitive_content",
         "ordinal": 7,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "is_sensitive_content"
-          }
-        }
+        "type_info": "Bool"
       },
       {
         "name": "asset_hidden_puzzle_hash",
         "ordinal": 8,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "hidden_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "created_height",
         "ordinal": 9,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "created_height"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "spent_height",
         "ordinal": 10,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "spent_height"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "parent_coin_hash",
         "ordinal": 11,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "puzzle_hash",
         "ordinal": 12,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "amount",
         "ordinal": 13,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "amount"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "p2_puzzle_hash",
         "ordinal": 14,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "p2_puzzles",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "metadata",
         "ordinal": 15,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "dids",
-            "name": "metadata"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "recovery_list_hash",
         "ordinal": 16,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "dids",
-            "name": "recovery_list_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "num_verifications_required",
         "ordinal": 17,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "dids",
-            "name": "num_verifications_required"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "offer_hash",
         "ordinal": 18,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "partial_offers",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "created_timestamp",
         "ordinal": 19,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "blocks",
-            "name": "timestamp"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "spent_timestamp",
         "ordinal": 20,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "blocks",
-            "name": "timestamp"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "clawback_timestamp",
         "ordinal": 21,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "clawbacks",
-            "name": "expiration_seconds"
-          }
-        }
+        "type_info": "Integer"
       },
       {
         "name": "clawback_version",
         "ordinal": 22,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "clawbacks",
-            "name": "version"
-          }
-        }
+        "type_info": "Integer"
       }
     ],
     "parameters": {

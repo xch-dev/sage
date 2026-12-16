@@ -6,13 +6,7 @@
       {
         "name": "display_name!",
         "ordinal": 0,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "display_name"
-          }
-        }
+        "type_info": "Text"
       }
     ],
     "parameters": {

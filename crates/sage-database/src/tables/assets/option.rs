@@ -209,20 +209,20 @@ impl Database {
         let launcher_id_ref = launcher_id.as_ref();
 
         let Some(row) = query!(
-            r#"
+            "
             SELECT
                 creator_puzzle_hash, expiration_seconds,
                 (
                     SELECT amount FROM coins
                     WHERE coins.p2_puzzle_id = p2_options.p2_puzzle_id LIMIT 1
-                ) AS "underlying_amount!",
-                (SELECT hash FROM assets WHERE id = strike_asset_id) AS "strike_asset_hash!",
+                ) AS underlying_amount,
+                (SELECT hash FROM assets WHERE id = strike_asset_id) AS strike_asset_hash,
                 strike_amount, strike_assets.hidden_puzzle_hash AS strike_hidden_puzzle_hash
             FROM p2_options
             INNER JOIN options ON options.asset_id = p2_options.option_asset_id
             INNER JOIN assets AS strike_assets ON strike_assets.id = options.strike_asset_id
             WHERE option_asset_id = (SELECT id FROM assets WHERE hash = ?)
-            "#,
+            ",
             launcher_id_ref
         )
         .fetch_optional(&self.pool)
@@ -261,14 +261,14 @@ impl Database {
         let hash = hash.as_ref();
 
         query!(
-            r#"
+            "
             SELECT
-                (SELECT hash FROM coins WHERE coins.id = underlying_coin_id) AS "underlying_coin_hash!",
+                (SELECT hash FROM coins WHERE coins.id = underlying_coin_id) AS underlying_coin_hash,
                 underlying_delegated_puzzle_hash
             FROM options
             INNER JOIN assets ON assets.id = options.asset_id
             WHERE hash = ?
-            "#,
+            ",
             hash
         )
         .fetch_optional(&self.pool)

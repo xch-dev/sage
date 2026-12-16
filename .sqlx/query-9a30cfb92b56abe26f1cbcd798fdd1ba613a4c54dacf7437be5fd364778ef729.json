@@ -6,145 +6,67 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "coins",
-            "name": "amount"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "p2_puzzle_hash",
         "ordinal": 3,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "p2_puzzles",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "parent_parent_coin_hash",
         "ordinal": 4,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "lineage_proofs",
-            "name": "parent_parent_coin_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "parent_inner_puzzle_hash",
         "ordinal": 5,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "lineage_proofs",
-            "name": "parent_inner_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "parent_amount",
         "ordinal": 6,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "lineage_proofs",
-            "name": "parent_amount"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "launcher_id",
         "ordinal": 7,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "assets",
-            "name": "hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "metadata",
         "ordinal": 8,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "metadata"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "metadata_updater_puzzle_hash",
         "ordinal": 9,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "metadata_updater_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "owner_hash",
         "ordinal": 10,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "owner_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "royalty_puzzle_hash",
         "ordinal": 11,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "royalty_puzzle_hash"
-          }
-        }
+        "type_info": "Blob"
       },
       {
         "name": "royalty_basis_points",
         "ordinal": 12,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "nfts",
-            "name": "royalty_basis_points"
-          }
-        }
+        "type_info": "Integer"
       }
     ],
     "parameters": {
