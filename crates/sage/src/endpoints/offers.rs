@@ -24,7 +24,7 @@ use sage_wallet::{
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Error, Result, Sage, build_with_fee, decode_offer_status,
+    ConfirmationInfo, Deadline, Error, Result, Sage, build_with_fee, decode_offer_status,
     encode_nft_updater_kind, encode_offer_status, is_partial_offer, json_bundle, offer_expiration,
     parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id,
     parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
@@ -361,6 +361,15 @@ impl Sage {
         let offer = decode_offer(&req.offer)?;
         let fee = parse_amount(req.fee)?;
 
+        // An expired offer can't be included in a block, so it isn't signed. Its status when it
+        // was viewed may be out of date by now.
+        if self
+            .deadline_has_passed(Deadline::of_spends(&offer.coin_spends))
+            .await
+        {
+            return Err(Error::OfferExpired);
+        }
+
         // The handle NFTs are checked right before the offer is taken, rather than relying
         // on the check made when it was viewed.
         if let Some(handle_nft) = self
@@ -412,6 +421,15 @@ impl Sage {
             )
             .await?;
         let spend_bundle = offer.take(spend_bundle);
+
+        // Checked again now that the offer is ready to submit, since it was checked before
+        // network requests and coin selection, which can take a while.
+        if self
+            .deadline_has_passed(Deadline::of_spends(&spend_bundle.coin_spends))
+            .await
+        {
+            return Err(Error::OfferExpired);
+        }
 
         debug!(
             "{}",

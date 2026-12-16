@@ -2,6 +2,7 @@ import {
   commands,
   OfferHandleNft,
   OfferRecord,
+  OfferRecordStatus,
   OfferSummary,
   TokenRecord,
   TransactionSummary,
@@ -9,6 +10,7 @@ import {
 import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
 import { HandleResolution } from '@/components/HandleResolution';
 import { OfferCard } from '@/components/OfferCard';
+import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
@@ -30,6 +32,7 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
 import { useErrors } from '@/hooks/useErrors';
+import { useOfferExpired } from '@/hooks/useOfferExpired';
 import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import {
@@ -905,17 +908,30 @@ function TakeOfferDialog({
   onReadyChange,
 }: CommandDialogProps<'chia_takeOffer'>) {
   const [offer, setOffer] = useState<OfferSummary | null>(null);
+  const [status, setStatus] = useState<OfferRecordStatus | null>(null);
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
+  const [isLoaded, setIsLoaded] = useState(false);
   const { addError } = useErrors();
+
+  // The status is from when the offer was shown, so the expiry is also
+  // watched while the request waits to be approved. The wallet checks it again
+  // before signing.
+  const reachedExpiry = useOfferExpired(offer?.expiration_timestamp);
+  const isExpired = status === 'expired' || reachedExpiry;
+
+  useEffect(() => {
+    onReadyChange?.(isLoaded && !isExpired);
+  }, [isLoaded, isExpired, onReadyChange]);
 
   useEffect(() => {
     // The offer can't be approved until it has been shown.
-    onReadyChange?.(false);
+    setIsLoaded(false);
 
     commands
       .viewOffer({ offer: params.offer ?? '' })
       .then((data) => {
         setOffer(data.offer);
+        setStatus(data.status);
         setHandleNfts(data.handle_nfts ?? []);
 
         // Without an amount, a partial offer is taken for what's left of it.
@@ -928,13 +944,14 @@ function TakeOfferDialog({
           onParamsChange?.({ amount: remaining });
         }
 
-        onReadyChange?.(true);
+        setIsLoaded(true);
       })
       .catch(addError);
-  }, [params, addError, onParamsChange, onReadyChange]);
+  }, [params, addError, onParamsChange]);
 
   return (
     <div className='space-y-3'>
+      {isExpired && <OfferExpiredWarning />}
       <OfferHandleNftWarning handleNfts={handleNfts} />
       {offer?.partial && (
         <PartialFillAmount offer={offer} amount={params.amount} />

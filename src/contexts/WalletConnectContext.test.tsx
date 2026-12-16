@@ -57,6 +57,7 @@ const host = vi.hoisted(() => ({
   handleCommand: vi.fn(async (..._args: unknown[]) => 'handled'),
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
+  viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
 }));
@@ -78,7 +79,7 @@ vi.mock('@/bindings', () => ({
       };
     },
     getNetwork: async () => ({ kind: host.network }),
-    viewOffer: async () => ({ offer: host.offer, handle_nfts: [] }),
+    viewOffer: (args: unknown) => host.viewOffer(args),
     getOffer: async () => ({ offer: null }),
   },
 }));
@@ -207,6 +208,11 @@ beforeEach(() => {
   host.network = 'testnet';
   host.walletError = null;
   host.offer = { maker: [], taker: [], partial: null };
+  host.viewOffer.mockImplementation(async () => ({
+    offer: host.offer,
+    status: 'active',
+    handle_nfts: [],
+  }));
 });
 
 afterEach(() => {
@@ -421,6 +427,79 @@ describe('WalletConnectProvider requests', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(responses()).toEqual([]);
+  });
+});
+
+describe('WalletConnectProvider take offer requests', () => {
+  function viewedOffer(
+    status: string,
+    expirationTimestamp: number | null,
+  ): unknown {
+    return {
+      status,
+      handle_nfts: [],
+      offer: {
+        fee: '0',
+        maker: [],
+        taker: [],
+        expiration_height: null,
+        expiration_timestamp: expirationTimestamp,
+        partial: null,
+      },
+    };
+  }
+
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  it('can approve an offer that has not expired', async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 60));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByText('This offer has expired')).toBeNull();
+  });
+
+  it("can't approve an offer that was expired when it was shown", async () => {
+    // Expired by height, so only the status says so.
+    host.viewOffer.mockResolvedValue(viewedOffer('expired', null));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    await screen.findByText('This offer has expired');
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(approve.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(approve);
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
+  it("can't approve an offer that expires while the request waits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    try {
+      host.viewOffer.mockResolvedValue(
+        viewedOffer('active', nowSeconds() + 60),
+      );
+      await renderProvider();
+      await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(approve.hasAttribute('disabled')).toBe(true);
+      screen.getByText('This offer has expired');
+
+      fireEvent.click(approve);
+      expect(host.handleCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

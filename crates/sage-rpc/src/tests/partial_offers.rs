@@ -1,21 +1,24 @@
 //! Partial offers are made, listed, filled, imported and cancelled through the same endpoints
 //! as other offers.
 
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
     GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
-    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync, TakeOffer,
-    ViewOffer, ViewOfferResponse,
+    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync,
+    SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
 };
 
 use sage_wallet::incremental_sync;
 use tokio::sync::mpsc;
 
-use super::TestApp;
+use super::{TestApp, wait_until};
 
 fn amount(asset_id: Option<&str>, amount: u64) -> OfferAmount {
     OfferAmount {
@@ -1000,6 +1003,82 @@ async fn test_partial_offer_for_another_variant_of_a_held_cat_is_not_taken() -> 
         .token
         .expect("the token should exist");
     assert_eq!(token.revocation_address, None);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_expired_partial_offer_is_not_filled_or_submitted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    // Long enough to fill the offer before it expires, and short enough to wait for.
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 20;
+
+    let response = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 600),
+            requested_asset: amount(Some(&cat_id), 300),
+            min_requested_amount: Some(Amount::u64(10)),
+            required_fee: None,
+            expires_at_second: Some(expires_at),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    wait_for_offer(&app, &response.offer_id, is_active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    // Filled while it's valid, and left waiting to be submitted.
+    let taken = app
+        .take_offer(take(&response.offer, Some(100), false))
+        .await?;
+
+    wait_until(expires_at).await?;
+
+    let view = app
+        .view_offer(ViewOffer {
+            offer: response.offer.clone(),
+        })
+        .await?;
+    assert!(matches!(view.status, OfferRecordStatus::Expired));
+
+    let refused = Box::pin(app.sage.read().await.take_offer(take(
+        &response.offer,
+        Some(100),
+        true,
+    )))
+    .await;
+    assert!(
+        matches!(refused, Err(sage::Error::OfferExpired)),
+        "an expired partial offer must not be filled: {refused:?}"
+    );
+
+    // What was signed before it expired isn't submitted after.
+    let refused = app
+        .sage
+        .read()
+        .await
+        .submit_transaction(SubmitTransaction {
+            spend_bundle: taken.spend_bundle,
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(sage::Error::TransactionExpired)),
+        "an expired fill must not be submitted: {refused:?}"
+    );
+
+    let pending = app
+        .get_pending_transactions(GetPendingTransactions {})
+        .await?
+        .transactions;
+    assert!(pending.is_empty(), "nothing must be queued: {pending:?}");
 
     Ok(())
 }

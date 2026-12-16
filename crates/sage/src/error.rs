@@ -175,6 +175,12 @@ pub enum Error {
     #[error("The offer's expiration is in the past")]
     OfferExpirationInPast,
 
+    #[error("The offer has expired, so it can no longer be taken")]
+    OfferExpired,
+
+    #[error("The transaction has expired, so it can no longer be submitted")]
+    TransactionExpired,
+
     #[error("Invalid hash: {0}")]
     InvalidHash(String),
 
@@ -441,6 +447,8 @@ impl Error {
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
             | Self::OfferExpirationInPast
+            | Self::OfferExpired
+            | Self::TransactionExpired
             | Self::Address(..)
             | Self::InvalidDidId(..)
             | Self::InvalidNftId(..)
