@@ -250,7 +250,9 @@ async fn moved_spend_invalidates_processed_children() -> anyhow::Result<()> {
         tx.insert_height(height).await?;
     }
     let original = CoinState::new(coin, Some(2), Some(1));
+    assert!(!tx.matches_coin_state(original).await?);
     tx.insert_coin(original).await?;
+    assert!(tx.matches_coin_state(original).await?);
     tx.set_children_synced(coin.coin_id()).await?;
     tx.insert_coin(original).await?;
     assert!(
@@ -263,5 +265,8 @@ async fn moved_spend_invalidates_processed_children() -> anyhow::Result<()> {
         !tx.is_coin_spent_with_children_synced(coin.coin_id())
             .await?
     );
+    assert!(!tx.matches_coin_state(original).await?);
+    tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+    assert!(!tx.matches_coin_state(original).await?);
     Ok(())
 }

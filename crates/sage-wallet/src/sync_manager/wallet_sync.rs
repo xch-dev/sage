@@ -280,15 +280,10 @@ pub async fn sync_wallet(
     let mut restored = wallet.db.subscription_coin_ids().await?;
     restored.retain(|id| !subscribed.contains(id));
     for batch in restored.chunks(1000) {
-        let expected = wallet.db.coin_heights_by_ids(batch).await?;
-        let states = peer
-            .subscribe_coins(batch.to_vec(), None, wallet.genesis_challenge)
-            .await?;
-        apply_replayed_spends(
+        resubscribe_restored(
             &wallet,
-            expected,
-            states,
-            None,
+            batch,
+            peer.subscribe_coins(batch.to_vec(), None, wallet.genesis_challenge),
             &sync_sender,
             &command_sender,
         )
@@ -520,6 +515,18 @@ async fn sync_puzzle_hashes(
     wallet.db.mark_p2_puzzles_synced(puzzle_hashes).await?;
 
     Ok(())
+}
+
+pub(super) async fn resubscribe_restored(
+    wallet: &Wallet,
+    restored: &[Bytes32],
+    subscribe: impl Future<Output = Result<Vec<CoinState>, WalletError>>,
+    sync_sender: &mpsc::Sender<SyncEvent>,
+    command_sender: &mpsc::Sender<SyncCommand>,
+) -> Result<(), WalletError> {
+    let expected = wallet.db.coin_heights_by_ids(restored).await?;
+    let states = subscribe.await?;
+    apply_replayed_spends(wallet, expected, states, None, sync_sender, command_sender).await
 }
 
 pub(super) async fn apply_replayed_spends(

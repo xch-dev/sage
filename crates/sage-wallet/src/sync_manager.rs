@@ -2079,22 +2079,19 @@ mod tests {
             tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
         }
         tx.commit().await?;
-        let expected = test
-            .wallet
-            .db
-            .coin_heights_by_ids(&[first.coin_id(), second.coin_id()])
-            .await?;
-        let mut tx = test.wallet.db.tx().await?;
-        tx.mark_coin_spent(second.coin_id(), 3).await?;
-        tx.commit().await?;
-        apply_replayed_spends(
+        let restored = [first.coin_id(), second.coin_id()];
+        resubscribe_restored(
             &test.wallet,
-            expected,
-            vec![
-                CoinState::new(first, Some(2), Some(1)),
-                CoinState::new(second, None, Some(1)),
-            ],
-            None,
+            &restored,
+            async {
+                let mut tx = test.wallet.db.tx().await?;
+                tx.mark_coin_spent(second.coin_id(), 3).await?;
+                tx.commit().await?;
+                Ok(vec![
+                    CoinState::new(first, Some(2), Some(1)),
+                    CoinState::new(second, None, Some(1)),
+                ])
+            },
             &mpsc::channel(10).0,
             &test.sender,
         )

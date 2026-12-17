@@ -365,6 +365,15 @@ impl DatabaseTx<'_> {
         coin_heights(&mut *self.tx, coin_id).await
     }
 
+    /// Check a lookup's snapshot under the same lock used to apply its result.
+    pub async fn matches_coin_state(&mut self, state: CoinState) -> Result<bool> {
+        Ok(self.coin_heights(state.coin.coin_id()).await?
+            == Some(CoinHeights {
+                created_height: state.created_height,
+                spent_height: state.spent_height,
+            }))
+    }
+
     /// Whether the coin is known to be spent on chain, with the coins that its spend created
     /// looked up since.
     pub async fn is_coin_spent_with_children_synced(&mut self, coin_id: Bytes32) -> Result<bool> {
