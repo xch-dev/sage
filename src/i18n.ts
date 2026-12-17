@@ -1,5 +1,12 @@
 import { i18n } from '@lingui/core';
+import { compileMessage } from '@lingui/message-utils/compileMessage';
 import BigNumber from 'bignumber.js';
+
+// Catalogs are only re-extracted when a release is cut, so a build from any other commit has
+// messages that aren't in them yet. The build keeps each message's source text (see
+// `descriptorFields` in vite.config.ts), and this compiles it at runtime, so those messages show
+// in English instead of as their hashed ids. Lingui only does this itself in development.
+i18n.setMessagesCompiler(compileMessage);
 
 export interface NumberFormatProps {
   value: string | number | BigNumber;
