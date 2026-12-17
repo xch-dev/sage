@@ -208,10 +208,17 @@ pub async fn sync_wallet(
                      syncing from an earlier one",
                     peer.socket_addr()
                 );
-                wallet.db.remove_peaks_from(height).await?;
+                // A delta omits a coin created before the common peak whose later spend
+                // was undone. Only resume if the older peak still covers our coin history.
+                // Otherwise clear *all* checkpoints together before replay, so an interrupted
+                // retry cannot resume from a checkpoint that would omit the restored coin.
                 rejections += 1;
-                start = if rejections < MAX_PEAK_FALLBACKS {
-                    wallet.db.latest_peak_below(height).await?
+                start = if rejections < MAX_PEAK_FALLBACKS
+                    && let Some(earlier) = wallet.db.latest_peak_below(height).await?
+                    && earlier.0 >= wallet.db.latest_coin_height().await?
+                {
+                    wallet.db.remove_peaks_from(height).await?;
+                    Some(earlier)
                 } else {
                     None
                 };

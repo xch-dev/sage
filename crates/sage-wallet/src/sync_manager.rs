@@ -1895,12 +1895,7 @@ mod tests {
         Ok(())
     }
 
-    // Connect just this peer and let any initial sync finish before the next reconnect.
-    async fn sync_once(test: &TestWallet, sim: &PeerSimulator) -> anyhow::Result<bool> {
-        let (mut manager, _sender, _events) = manager_with_events(Some(test.wallet.clone()));
-        let (peer, receiver) = sim.connect_raw().await?;
-        assert!(manager.try_add_peer(peer, receiver, true, false).await);
-        manager.update_tasks().await;
+    async fn wait_for_initial_sync(manager: &mut SyncManager) -> anyhow::Result<()> {
         timeout(Duration::from_secs(10), async {
             while matches!(
                 manager.initial_wallet_sync,
@@ -1911,11 +1906,41 @@ mod tests {
             }
         })
         .await?;
+        Ok(())
+    }
+
+    // Connect just this peer and let any initial sync finish before the next reconnect.
+    async fn sync_once(test: &TestWallet, sim: &PeerSimulator) -> anyhow::Result<bool> {
+        let (mut manager, _sender, _events) = manager_with_events(Some(test.wallet.clone()));
+        let (peer, receiver) = sim.connect_raw().await?;
+        assert!(manager.try_add_peer(peer, receiver, true, false).await);
+        manager.update_tasks().await;
+        wait_for_initial_sync(&mut manager).await?;
         assert!(manager.state.lock().await.banned_peers().is_empty());
         Ok(matches!(
             manager.initial_wallet_sync,
             InitialWalletSync::Subscribed(_)
         ))
+    }
+
+    #[tokio::test]
+    async fn deleting_coin_data_recovers_from_an_impossible_height() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let sim = PeerSimulator::new().await?;
+        let coin = sim.lock().await.new_coin(test.puzzle_hash, 1000);
+        let mut tx = test.wallet.db.tx().await?;
+        tx.insert_height(100).await?;
+        tx.insert_coin(CoinState::new(coin, None, Some(100)))
+            .await?;
+        tx.commit().await?;
+
+        test.wallet.db.remove_peaks_from(0).await?;
+        assert!(!sync_once(&test, &sim).await?);
+        sqlx::query("DELETE FROM coins").execute(&test.pool).await?;
+        assert!(sync_once(&test, &sim).await?);
+        assert_eq!(test.wallet.db.latest_coin_height().await?, 0);
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1956,6 +1981,21 @@ mod tests {
         assert!(sync_once(&test, &current).await?);
         assert_eq!(test.wallet.db.xch_balance().await?, 0);
         assert_eq!(test.wallet.db.latest_peak().await?, checkpoint);
+
+        // A light resync clears checkpoints but retains the spend. A stale node
+        // must not be allowed to overwrite it even on a replay from genesis.
+        test.wallet.db.remove_peaks_from(0).await?;
+        assert!(!sync_once(&test, &stale).await?);
+        assert_eq!(test.wallet.db.xch_balance().await?, 0);
+        assert!(sync_once(&test, &current).await?);
+        assert_eq!(test.wallet.db.latest_peak().await?, checkpoint);
+
+        // The two chains share height zero. A delta after that checkpoint would omit
+        // this coin on the competing chain: it was created at zero and never spent.
+        test.wallet
+            .db
+            .insert_block(0, Bytes32::default(), None, true)
+            .await?;
 
         // A competing chain that has caught up but never included the spend can undo it.
         for _ in 0..=checkpoint.unwrap().0 {
@@ -2052,16 +2092,7 @@ mod tests {
 
         manager.update_tasks().await;
         assert!(matches!(events.recv().await, Some(SyncEvent::Start(_))));
-        timeout(Duration::from_secs(10), async {
-            while matches!(
-                manager.initial_wallet_sync,
-                InitialWalletSync::Syncing { .. }
-            ) {
-                manager.poll_tasks().await;
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
+        wait_for_initial_sync(&mut manager).await?;
 
         assert!(manager.state.lock().await.is_banned(ip));
         assert!(matches!(

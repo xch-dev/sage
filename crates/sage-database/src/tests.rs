@@ -65,6 +65,32 @@ async fn nft_columns(
 }
 
 #[tokio::test]
+async fn latest_coin_height_includes_creations_and_spends_without_checkpoints() -> anyhow::Result<()>
+{
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    assert_eq!(db.latest_coin_height().await?, 0);
+
+    let coin = Coin::new(Bytes32::default(), Bytes32::default(), 10);
+    let mut tx = db.tx().await?;
+    tx.insert_height(1).await?;
+    tx.insert_height(2).await?;
+    tx.insert_coin(CoinState::new(coin, Some(2), Some(1)))
+        .await?;
+    tx.commit().await?;
+    assert_eq!(db.latest_coin_height().await?, 2);
+
+    let child = Coin::new(coin.coin_id(), coin.puzzle_hash, 5);
+    let mut tx = db.tx().await?;
+    tx.insert_height(3).await?;
+    tx.insert_coin(CoinState::new(child, None, Some(3))).await?;
+    tx.commit().await?;
+    assert_eq!(db.latest_coin_height().await?, 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn backfills_nft_metadata_updater_kinds() -> anyhow::Result<()> {
     let pool = SqlitePool::connect("sqlite::memory:").await?;
     let migrator = migrate!("../../migrations");
