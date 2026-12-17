@@ -372,15 +372,23 @@ impl DatabaseTx<'_> {
 
     /// Recheck the conflict under the write lock after waiting for the peer.
     pub async fn remove_orphaned_change(&mut self, id: Bytes32) -> Result<()> {
-        sqlx::query(
+        // Deleting the coin cascades to its mempool links. Remember the transactions
+        // spending it first, since they cannot confirm without this input.
+        let dependent = self.mempool_items_for_input(id).await?;
+        let result = sqlx::query(
             "DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL AND spent_height IS NULL
              AND EXISTS (SELECT 1 FROM coins parent WHERE parent.hash = coins.parent_coin_hash
                          AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL)
-             AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id)",
+             AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND is_output)",
         )
         .bind(id.as_ref())
         .execute(&mut *self.tx)
         .await?;
+        if result.rows_affected() != 0 {
+            for item in dependent {
+                self.remove_mempool_item(item).await?;
+            }
+        }
         Ok(())
     }
 

@@ -274,6 +274,23 @@ pub async fn sync_wallet(
         }
     }
 
+    // A restored clawback or asset was spent when we chose the initial ID
+    // subscriptions. Its puzzle hash alone may not deliver its next spend.
+    let subscribed: HashSet<_> = coin_ids.into_iter().collect();
+    let mut restored = wallet.db.subscription_coin_ids().await?;
+    restored.retain(|id| !subscribed.contains(id));
+    sync_coin_ids(
+        &wallet,
+        &peer,
+        None,
+        wallet.genesis_challenge,
+        &restored,
+        sync_sender,
+        command_sender,
+        true,
+    )
+    .await?;
+
     if delta_sync {
         if let Some((height, header_hash)) = state.lock().await.peak_of(peer.socket_addr().ip()) {
             info!(
@@ -369,14 +386,27 @@ async fn sync_from_peak(
 
     // A restored input can leave its old change in the wallet. A missing puzzle
     // response alone isn't evidence of removal. Check each contradictory child by ID.
-    for id in wallet.db.conflicting_change(start_height).await? {
-        if peer
-            .fetch_optional_coin(id, wallet.genesis_challenge)
-            .await?
-            .is_none()
-        {
+    for batch in wallet
+        .db
+        .conflicting_change(start_height)
+        .await?
+        .chunks(1000)
+    {
+        let mut missing = Vec::new();
+        for &id in batch {
+            if peer
+                .fetch_optional_coin(id, wallet.genesis_challenge)
+                .await?
+                .is_none()
+            {
+                missing.push(id);
+            }
+        }
+        if !missing.is_empty() {
             let mut tx = wallet.db.tx().await?;
-            tx.remove_orphaned_change(id).await?;
+            for id in missing {
+                tx.remove_orphaned_change(id).await?;
+            }
             tx.commit().await?;
             sync_sender.send(SyncEvent::CoinsUpdated).await.ok();
         }

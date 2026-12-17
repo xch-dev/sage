@@ -2020,6 +2020,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restored_clawback_is_subscribed_by_id() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let fork = PeerSimulator::new().await?;
+        let clawback = ClawbackV2::new(test.puzzle_hash, id(5), 1000, 400, false);
+        let coin = fork.lock().await.new_coin(clawback.tree_hash().into(), 400);
+        fork.lock().await.create_block();
+        let mut tx = test.wallet.db.tx().await?;
+        tx.insert_height(0).await?;
+        tx.insert_height(1).await?;
+        tx.insert_clawback_p2_puzzle(clawback).await?;
+        tx.insert_coin(CoinState::new(coin, Some(1), Some(0)))
+            .await?;
+        tx.update_coin(coin.coin_id(), Bytes32::default(), coin.puzzle_hash)
+            .await?;
+        tx.commit().await?;
+
+        let (mut manager, _sender, _events) = manager_with_events(Some(test.wallet.clone()));
+        let (peer, receiver) = fork.connect_raw().await?;
+        assert!(
+            manager
+                .try_add_peer(peer.clone(), receiver, true, false)
+                .await
+        );
+        manager.update_tasks().await;
+        wait_for_initial_sync(&mut manager).await?;
+        assert_eq!(
+            test.wallet.db.subscription_coin_ids().await?,
+            [coin.coin_id()]
+        );
+        assert_eq!(
+            peer.remove_coin_subscriptions(None).await?.coin_ids,
+            [coin.coin_id()]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn interrupted_delta_restores_the_input_without_its_change() -> anyhow::Result<()> {
         let test = TestWallet::new(0).await?;
         let fork = PeerSimulator::new().await?;
@@ -2039,6 +2076,11 @@ mod tests {
             tx.update_coin(output.coin_id(), Bytes32::default(), test.puzzle_hash)
                 .await?;
         }
+        // A pending spend of the orphan must not leave it spendable on cancellation.
+        tx.insert_mempool_item(id(9), Signature::default(), 0)
+            .await?;
+        tx.insert_mempool_coin(id(9), change.coin_id(), true, false)
+            .await?;
         tx.commit().await?;
         assert_eq!(test.wallet.db.latest_peak().await?.unwrap().0, 0);
         fork.lock().await.create_block();
@@ -2049,6 +2091,7 @@ mod tests {
             None
         );
         assert!(!tx.is_known_coin(change.coin_id()).await?);
+        assert!(test.wallet.db.mempool_items().await?.is_empty());
         assert!(tx.is_known_coin(pending.coin_id()).await?);
         Ok(())
     }
