@@ -279,17 +279,21 @@ pub async fn sync_wallet(
     let subscribed: HashSet<_> = coin_ids.into_iter().collect();
     let mut restored = wallet.db.subscription_coin_ids().await?;
     restored.retain(|id| !subscribed.contains(id));
-    sync_coin_ids(
-        &wallet,
-        &peer,
-        None,
-        wallet.genesis_challenge,
-        &restored,
-        sync_sender,
-        command_sender,
-        true,
-    )
-    .await?;
+    for batch in restored.chunks(1000) {
+        let expected = wallet.db.coin_heights_by_ids(batch).await?;
+        let states = peer
+            .subscribe_coins(batch.to_vec(), None, wallet.genesis_challenge)
+            .await?;
+        apply_replayed_spends(
+            &wallet,
+            expected,
+            states,
+            None,
+            &sync_sender,
+            &command_sender,
+        )
+        .await?;
+    }
 
     if delta_sync {
         if let Some((height, header_hash)) = state.lock().await.peak_of(peer.socket_addr().ip()) {

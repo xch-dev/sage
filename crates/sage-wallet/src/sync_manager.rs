@@ -2067,6 +2067,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_subscription_reply_preserves_a_newer_live_spend() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let first = Coin::new(id(1), test.puzzle_hash, 1000);
+        let second = Coin::new(id(2), test.puzzle_hash, 500);
+        let mut tx = test.wallet.db.tx().await?;
+        for height in 1..=3 {
+            tx.insert_height(height).await?;
+        }
+        for coin in [first, second] {
+            tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+        }
+        tx.commit().await?;
+        let expected = test
+            .wallet
+            .db
+            .coin_heights_by_ids(&[first.coin_id(), second.coin_id()])
+            .await?;
+        let mut tx = test.wallet.db.tx().await?;
+        tx.mark_coin_spent(second.coin_id(), 3).await?;
+        tx.commit().await?;
+        apply_replayed_spends(
+            &test.wallet,
+            expected,
+            vec![
+                CoinState::new(first, Some(2), Some(1)),
+                CoinState::new(second, None, Some(1)),
+            ],
+            None,
+            &mpsc::channel(10).0,
+            &test.sender,
+        )
+        .await?;
+        let mut tx = test.wallet.db.read_tx().await?;
+        for (coin, height) in [(first, 2), (second, 3)] {
+            assert_eq!(
+                tx.coin_heights(coin.coin_id()).await?.unwrap().spent_height,
+                Some(height)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn restored_clawback_is_subscribed_by_id() -> anyhow::Result<()> {
         for genesis in [false, true] {
             check_replayed_clawback(genesis, false, 0).await?;
@@ -2149,7 +2192,11 @@ mod tests {
         let coin = fork.lock().await.new_coin(test.puzzle_hash, 1000);
         let change = Coin::new(coin.coin_id(), test.puzzle_hash, 400);
         let other = fork.lock().await.new_coin(test.puzzle_hash, 500);
-        let pending = Coin::new(id(8), test.puzzle_hash, 300);
+        // The peer still knows this second child by ID even though its delta
+        // omitted it. A contradictory parent alone must not delete it.
+        let retained = Coin::new(coin.coin_id(), test.puzzle_hash, 350);
+        fork.lock().await.insert_coin(retained);
+        let pending = Coin::new(retained.coin_id(), test.puzzle_hash, 300);
         let mut tx = test.wallet.db.tx().await?;
         tx.insert_height(0).await?;
         tx.insert_height(1).await?;
@@ -2160,7 +2207,9 @@ mod tests {
             .await?;
         tx.insert_coin(CoinState::new(pending, None, None)).await?;
         tx.insert_coin(CoinState::new(other, None, Some(0))).await?;
-        for output in [coin, change, pending, other] {
+        tx.insert_coin(CoinState::new(retained, None, Some(1)))
+            .await?;
+        for output in [coin, change, pending, other, retained] {
             tx.update_coin(output.coin_id(), Bytes32::default(), test.puzzle_hash)
                 .await?;
         }
@@ -2168,6 +2217,8 @@ mod tests {
         tx.insert_mempool_item(id(9), Signature::default(), 0)
             .await?;
         tx.insert_mempool_item(id(8), Signature::default(), 0)
+            .await?;
+        tx.insert_mempool_coin(id(8), retained.coin_id(), true, false)
             .await?;
         tx.insert_mempool_coin(id(8), pending.coin_id(), false, true)
             .await?;
@@ -2191,6 +2242,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].hash, id(8));
         assert_eq!(items[0].created[0].coin, pending);
+        assert_eq!(items[0].spent[0].coin, retained);
         drop(tx);
         let mut tx = test.wallet.db.tx().await?;
         tx.mark_coin_spent(coin.coin_id(), 1).await?;
