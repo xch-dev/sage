@@ -450,7 +450,9 @@ async fn insert_coin(conn: impl SqliteExecutor<'_>, coin_state: CoinState) -> Re
             (?, ?, ?, ?, ?, ?)
         ON CONFLICT(hash) DO UPDATE SET
             created_height = excluded.created_height,
-            spent_height = excluded.spent_height
+            spent_height = excluded.spent_height,
+            is_children_synced = coins.is_children_synced AND
+                (coins.spent_height IS NULL OR coins.spent_height IS excluded.spent_height)
         ",
         hash,
         parent_coin_hash,
@@ -653,30 +655,31 @@ async fn insert_lineage_proof(
     Ok(())
 }
 
-/// Unspent coins that are subscribed to by coin ID. XCH coins at public key (0), arbor (3) and
+/// Coins tracked by ID, either live subscriptions or past spends to recheck. XCH coins at public key (0), arbor (3) and
 /// external (4) puzzles are left out, since sync subscribes to those puzzle hashes.
 ///
 /// The current coins of partial offers are included even when their puzzle hasn't been
 /// verified, which keeps them out of `wallet_coins`, since their spends are how fills and
 /// claw backs are found.
 async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>, spent: bool) -> Result<Vec<Bytes32>> {
-    sqlx::query(
+    let predicate = if spent { "IS NOT NULL" } else { "IS NULL" };
+    let sql = format!(
         "
         SELECT coin_hash FROM wallet_coins
-        WHERE (spent_height IS NOT NULL) = ?1
+        WHERE spent_height {predicate}
         AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
         UNION
         SELECT coins.hash AS coin_hash FROM partial_offers
         INNER JOIN coins ON coins.hash = partial_offers.coin_hash
-        WHERE (coins.spent_height IS NOT NULL) = ?1
+        WHERE coins.spent_height {predicate}
         ",
-    )
-    .bind(spent)
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| row.get::<Vec<u8>, _>("coin_hash").convert())
-    .collect()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("coin_hash").convert())
+        .collect()
 }
 
 async fn selectable_coin_count(conn: impl SqliteExecutor<'_>, asset_id: Bytes32) -> Result<u32> {

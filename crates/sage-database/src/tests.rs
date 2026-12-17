@@ -214,3 +214,27 @@ async fn mempool_items_to_submit_puts_the_longest_waiting_first() -> anyhow::Res
 
     Ok(())
 }
+
+#[tokio::test]
+async fn orphan_cleanup_preserves_a_linked_pending_output() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    let mut tx = db.tx().await?;
+    let parent = Coin::new(Bytes32::default(), Bytes32::default(), 10);
+    let child = Coin::new(parent.coin_id(), parent.puzzle_hash, 5);
+    tx.insert_height(1).await?;
+    tx.insert_height(2).await?;
+    tx.insert_coin(CoinState::new(parent, None, Some(1)))
+        .await?;
+    tx.insert_coin(CoinState::new(child, None, Some(2))).await?;
+    let item = Bytes32::new([7; 32]);
+    tx.insert_mempool_item(item, Signature::default(), 0)
+        .await?;
+    tx.insert_mempool_coin(item, child.coin_id(), false, true)
+        .await?;
+    tx.remove_orphaned_change(child.coin_id()).await?;
+    assert!(tx.is_known_coin(child.coin_id()).await?);
+    assert_eq!(tx.mempool_items_for_output(child.coin_id()).await?, [item]);
+    Ok(())
+}

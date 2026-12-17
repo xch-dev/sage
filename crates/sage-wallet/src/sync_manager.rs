@@ -2021,16 +2021,32 @@ mod tests {
 
     #[tokio::test]
     async fn restored_clawback_is_subscribed_by_id() -> anyhow::Result<()> {
-        check_restored_clawback(false).await?;
-        check_restored_clawback(true).await
+        for genesis in [false, true] {
+            check_replayed_clawback(genesis, false).await?;
+            check_replayed_clawback(genesis, true).await?;
+        }
+        Ok(())
     }
 
-    async fn check_restored_clawback(genesis: bool) -> anyhow::Result<()> {
+    async fn check_replayed_clawback(genesis: bool, respent: bool) -> anyhow::Result<()> {
         let test = TestWallet::new(0).await?;
         let fork = PeerSimulator::new().await?;
-        let clawback = ClawbackV2::new(test.puzzle_hash, id(5), 1000, 400, false);
+        let sender = fork.lock().await.bls(1000);
+        let clawback = ClawbackV2::new(sender.puzzle_hash, test.puzzle_hash, 1000, 400, false);
         let coin = fork.lock().await.new_coin(clawback.tree_hash().into(), 400);
         fork.lock().await.create_block();
+        if respent {
+            let mut chain = fork.lock().await;
+            chain.create_block();
+            let mut ctx = SpendContext::new();
+            clawback.recover_coin_spend(
+                &mut ctx,
+                coin,
+                &StandardLayer::new(sender.pk),
+                Conditions::new(),
+            )?;
+            chain.spend_coins(ctx.take(), &[sender.sk])?;
+        }
         let mut tx = test.wallet.db.tx().await?;
         tx.insert_height(0).await?;
         tx.insert_height(1).await?;
@@ -2053,6 +2069,14 @@ mod tests {
         );
         manager.update_tasks().await;
         wait_for_initial_sync(&mut manager).await?;
+        if respent {
+            let mut tx = test.wallet.db.read_tx().await?;
+            assert_eq!(
+                tx.coin_heights(coin.coin_id()).await?.unwrap().spent_height,
+                Some(2)
+            );
+            return Ok(());
+        }
         assert_eq!(
             test.wallet.db.subscription_coin_ids().await?,
             [coin.coin_id()]
@@ -2095,6 +2119,7 @@ mod tests {
             .await?;
         tx.insert_mempool_coin(id(9), other.coin_id(), true, false)
             .await?;
+        tx.set_children_synced(coin.coin_id()).await?;
         tx.set_children_synced(other.coin_id()).await?;
         tx.insert_mempool_coin(id(9), change.coin_id(), true, false)
             .await?;
@@ -2114,6 +2139,11 @@ mod tests {
         assert_eq!(items[0].created[0].coin, pending);
         drop(tx);
         let mut tx = test.wallet.db.tx().await?;
+        tx.mark_coin_spent(coin.coin_id(), 1).await?;
+        assert!(
+            !tx.is_coin_spent_with_children_synced(coin.coin_id())
+                .await?
+        );
         tx.mark_coin_spent(other.coin_id(), 1).await?;
         assert!(
             !tx.is_coin_spent_with_children_synced(other.coin_id())

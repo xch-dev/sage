@@ -98,7 +98,7 @@ impl PeerState {
         // connection if discovery would otherwise have no room to try another.
         if target > 0
             && self.peer_count() >= target
-            && self.sync_peer_at_least(height).is_none()
+            && self.peers.values().all(|info| info.claimed_peak < height)
             && let Some((&ip, _)) = self
                 .peers
                 .iter()

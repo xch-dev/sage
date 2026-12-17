@@ -379,12 +379,25 @@ async fn sync_from_peak(
         if start_height.is_some() && states.len() != batch.len() {
             return Err(WalletError::PeerMisbehaved);
         }
-        let restored = states
-            .into_iter()
-            .filter(|s| s.spent_height.is_none())
-            .collect::<Vec<_>>();
-        if !restored.is_empty() {
-            incremental_sync(wallet, restored, true, sync_sender, command_sender).await?;
+        // An ID-only spend can also move to a different height on the new
+        // branch. Avoid reprocessing unchanged historical spends on full replay.
+        let mut changed = Vec::new();
+        let mut tx = wallet.db.read_tx().await?;
+        for state in states {
+            if tx
+                .coin_heights(state.coin.coin_id())
+                .await?
+                .is_some_and(|old| {
+                    old.spent_height != state.spent_height
+                        || old.created_height != state.created_height
+                })
+            {
+                changed.push(state);
+            }
+        }
+        drop(tx);
+        if !changed.is_empty() {
+            incremental_sync(wallet, changed, true, sync_sender, command_sender).await?;
         }
     }
 
