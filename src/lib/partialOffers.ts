@@ -79,18 +79,34 @@ export function partialOfferedAmount(
 }
 
 /**
+ * The single token on each side of an offer being made, when it trades one
+ * token for a different one. NFT and option rows that haven't been filled in
+ * don't count.
+ */
+export function offerSwapTokens(offered: Assets, requested: Assets) {
+  const onlyToken = (assets: Assets) =>
+    assets.tokens.length === 1 &&
+    assets.nfts.filter((nft) => nft).length === 0 &&
+    assets.options.filter((option) => option).length === 0
+      ? assets.tokens[0]
+      : null;
+
+  const offeredToken = onlyToken(offered);
+  const requestedToken = onlyToken(requested);
+  if (
+    !offeredToken ||
+    !requestedToken ||
+    offeredToken.asset_id === requestedToken.asset_id
+  ) {
+    return null;
+  }
+  return { offered: offeredToken, requested: requestedToken };
+}
+
+/**
  * Whether the assets can be made into a partial offer, which trades one token
  * for a different one.
  */
 export function canBePartialOffer(offered: Assets, requested: Assets): boolean {
-  const isOneToken = (assets: Assets) =>
-    assets.tokens.length === 1 &&
-    assets.nfts.filter((nft) => nft).length === 0 &&
-    assets.options.filter((option) => option).length === 0;
-
-  return (
-    isOneToken(offered) &&
-    isOneToken(requested) &&
-    offered.tokens[0].asset_id !== requested.tokens[0].asset_id
-  );
+  return offerSwapTokens(offered, requested) !== null;
 }

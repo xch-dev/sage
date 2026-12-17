@@ -7,6 +7,7 @@ import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { Blocks, Clock3, Hourglass } from 'lucide-react';
 import { AssetIcon } from './AssetIcon';
+import { OfferPrice } from './OfferPrice';
 import { OfferStatusBadge, offerStatusLabel } from './OfferStatusBadge';
 import {
   PartialOfferBadge,
@@ -66,8 +67,9 @@ export function OfferTileCard({
         <PartialOfferProgress partial={record.summary.partial} />
       )}
 
-      <div className='text-xs text-muted-foreground'>
+      <div className='flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground'>
         <TileTime record={record} now={now} />
+        <OfferPrice summary={record.summary} className='min-w-0' />
       </div>
     </div>
   );
