@@ -2022,17 +2022,24 @@ mod tests {
     #[tokio::test]
     async fn restored_clawback_is_subscribed_by_id() -> anyhow::Result<()> {
         for genesis in [false, true] {
-            check_replayed_clawback(genesis, false).await?;
-            check_replayed_clawback(genesis, true).await?;
+            check_replayed_clawback(genesis, false, 0).await?;
+            check_replayed_clawback(genesis, true, 0).await?;
         }
-        Ok(())
+        check_replayed_clawback(false, false, 1).await
     }
 
-    async fn check_replayed_clawback(genesis: bool, respent: bool) -> anyhow::Result<()> {
+    async fn check_replayed_clawback(
+        genesis: bool,
+        respent: bool,
+        creation: u32,
+    ) -> anyhow::Result<()> {
         let test = TestWallet::new(0).await?;
         let fork = PeerSimulator::new().await?;
         let sender = fork.lock().await.bls(1000);
         let clawback = ClawbackV2::new(sender.puzzle_hash, test.puzzle_hash, 1000, 400, false);
+        for _ in 0..creation {
+            fork.lock().await.create_block();
+        }
         let coin = fork.lock().await.new_coin(clawback.tree_hash().into(), 400);
         fork.lock().await.create_block();
         if respent {
@@ -2048,10 +2055,10 @@ mod tests {
             chain.spend_coins(ctx.take(), &[sender.sk])?;
         }
         let mut tx = test.wallet.db.tx().await?;
-        tx.insert_height(0).await?;
-        tx.insert_height(1).await?;
+        tx.insert_height(creation).await?;
+        tx.insert_height(creation + 1).await?;
         tx.insert_clawback_p2_puzzle(clawback).await?;
-        tx.insert_coin(CoinState::new(coin, Some(1), Some(0)))
+        tx.insert_coin(CoinState::new(coin, Some(creation + 1), Some(creation)))
             .await?;
         tx.update_coin(coin.coin_id(), Bytes32::default(), coin.puzzle_hash)
             .await?;

@@ -238,3 +238,30 @@ async fn orphan_cleanup_preserves_a_linked_pending_output() -> anyhow::Result<()
     assert_eq!(tx.mempool_items_for_output(child.coin_id()).await?, [item]);
     Ok(())
 }
+
+#[tokio::test]
+async fn moved_spend_invalidates_processed_children() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    let mut tx = db.tx().await?;
+    let coin = Coin::new(Bytes32::default(), Bytes32::default(), 10);
+    for height in 1..=3 {
+        tx.insert_height(height).await?;
+    }
+    let original = CoinState::new(coin, Some(2), Some(1));
+    tx.insert_coin(original).await?;
+    tx.set_children_synced(coin.coin_id()).await?;
+    tx.insert_coin(original).await?;
+    assert!(
+        tx.is_coin_spent_with_children_synced(coin.coin_id())
+            .await?
+    );
+    tx.insert_coin(CoinState::new(coin, Some(3), Some(1)))
+        .await?;
+    assert!(
+        !tx.is_coin_spent_with_children_synced(coin.coin_id())
+            .await?
+    );
+    Ok(())
+}

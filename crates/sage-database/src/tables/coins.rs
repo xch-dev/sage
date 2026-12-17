@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
@@ -144,18 +146,40 @@ impl Database {
         are_coins_spendable(&self.pool, coin_ids).await
     }
 
-    /// Coins the peer's delta can omit if their spend was undone but their creation
-    /// predates the checkpoint. Capture them before applying the delta.
+    /// Include creations above the checkpoint too. A spent coin tracked only by
+    /// ID was excluded from subscriptions and may not have a wallet hint.
     pub async fn spends_after(&self, height: u32) -> Result<Vec<Bytes32>> {
-        sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT hash FROM coins WHERE spent_height > ?1 AND created_height <= ?1",
-        )
-        .bind(height)
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(Convert::convert)
-        .collect()
+        sqlx::query_scalar::<_, Vec<u8>>("SELECT hash FROM coins WHERE spent_height > ?")
+            .bind(height)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(Convert::convert)
+            .collect()
+    }
+
+    pub async fn coin_heights_by_ids(
+        &self,
+        ids: &[Bytes32],
+    ) -> Result<HashMap<Bytes32, CoinHeights>> {
+        let mut query = QueryBuilder::new(
+            "SELECT hash, created_height, spent_height FROM coins WHERE hash IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(id.as_ref());
+        }
+        query.push(")");
+        query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let id = row.try_get::<Vec<u8>, _>("hash")?.convert()?;
+                Ok((id, read_coin_heights(&row)?))
+            })
+            .collect()
     }
 
     /// A confirmed child cannot coexist with an unspent parent. Only consider ordinary
@@ -494,17 +518,17 @@ async fn coin_heights(
         .fetch_optional(conn)
         .await?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    row.as_ref().map(read_coin_heights).transpose()
+}
 
+fn read_coin_heights(row: &sqlx::sqlite::SqliteRow) -> Result<CoinHeights> {
     let created_height: Option<i64> = row.try_get("created_height")?;
     let spent_height: Option<i64> = row.try_get("spent_height")?;
 
-    Ok(Some(CoinHeights {
+    Ok(CoinHeights {
         created_height: created_height.map(u32::try_from).transpose()?,
         spent_height: spent_height.map(u32::try_from).transpose()?,
-    }))
+    })
 }
 
 async fn is_known_coin(conn: impl SqliteExecutor<'_>, coin_id: Bytes32) -> Result<bool> {

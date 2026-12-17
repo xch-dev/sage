@@ -374,28 +374,25 @@ async fn sync_from_peak(
         let states = peer
             .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
             .await?;
-        // Only a creation at or below an accepted checkpoint is guaranteed
-        // to exist. During genesis replay even the creation can be orphaned.
-        if start_height.is_some() && states.len() != batch.len() {
-            return Err(WalletError::PeerMisbehaved);
-        }
-        // An ID-only spend can also move to a different height on the new
-        // branch. Avoid reprocessing unchanged historical spends on full replay.
+        let mut known = wallet.db.coin_heights_by_ids(batch).await?;
         let mut changed = Vec::new();
-        let mut tx = wallet.db.read_tx().await?;
         for state in states {
-            if tx
-                .coin_heights(state.coin.coin_id())
-                .await?
-                .is_some_and(|old| {
-                    old.spent_height != state.spent_height
-                        || old.created_height != state.created_height
-                })
+            if let Some(old) = known.remove(&state.coin.coin_id())
+                && (old.spent_height != state.spent_height
+                    || old.created_height != state.created_height)
             {
                 changed.push(state);
             }
         }
-        drop(tx);
+        // Only coins created by an accepted checkpoint must still exist.
+        // A later creation may itself have been orphaned.
+        if let Some(height) = start_height
+            && known
+                .values()
+                .any(|old| old.created_height.is_some_and(|h| h <= height))
+        {
+            return Err(WalletError::PeerMisbehaved);
+        }
         if !changed.is_empty() {
             incremental_sync(wallet, changed, true, sync_sender, command_sender).await?;
         }
