@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT expired_partial_offer_hash FROM wallet_coins WHERE coin_hash = ? LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "expired_partial_offer_hash",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "partial_offers",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "77c68615b2c606eae3d34631317f4ac85bd6dbdc1085560731bcb23254c427f0"
+}

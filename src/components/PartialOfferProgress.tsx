@@ -104,8 +104,10 @@ export function partialCancelText(isReclaim: boolean) {
         title: <Trans>Reclaim funds?</Trans>,
         description: (
           <Trans>
-            This offer has expired, but still holds what wasn&apos;t taken.
-            Reclaiming it returns those funds to your wallet with a transaction.
+            This offer has expired. What wasn&apos;t taken becomes spendable a
+            few minutes after it expires, and Sage reclaims it when a
+            transaction you confirm needs it. You can also reclaim it now, with
+            a transaction.
           </Trans>
         ),
       }

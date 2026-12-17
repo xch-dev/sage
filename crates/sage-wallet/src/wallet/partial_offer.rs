@@ -13,7 +13,7 @@ use chia_wallet_sdk::{
 };
 use sage_database::{OfferStatus, PartialOfferRow};
 
-use crate::{Wallet, WalletError, WalletPeer};
+use crate::{CoinPool, Wallet, WalletError, WalletPeer};
 
 /// The most fills that are followed when looking for the latest coin of a partial offer.
 const MAX_PARTIAL_OFFER_FILLS: usize = 10_000;
@@ -379,13 +379,15 @@ impl Wallet {
         let memos = info.creation_memos(&mut ctx)?;
         let id = request.offered_asset_id.map_or(Id::Xch, Id::Existing);
 
-        self.spend(
+        // Like any offer, it never reclaims an expired partial offer by selecting its coin.
+        self.spend_from_pool(
             &mut ctx,
             request.selected_coin_ids,
             &[
                 Action::fee(request.fee),
                 Action::send(id, info.p2_puzzle_hash(), request.offered_amount, memos),
             ],
+            CoinPool::Ordinary,
         )
         .await?;
 
@@ -461,6 +463,9 @@ impl Wallet {
 
 #[cfg(test)]
 mod tests {
+    // When the funds of an expired offer become spendable, and how spending them reclaims them.
+    mod reclaim;
+
     use std::{cell::Cell, time::Duration};
 
     use chia_traits::Streamable;
@@ -809,50 +814,6 @@ mod tests {
             assert_eq!(balance(&alice, offered).await?, 800);
             assert_eq!(selectable(&alice, offered).await?, 800);
         }
-
-        Ok(())
-    }
-
-    #[test(tokio::test)]
-    async fn test_partial_offer_expires() -> anyhow::Result<()> {
-        let mut alice = TestWallet::new(1000).await?;
-        let mut bob = alice.next(1000).await?;
-
-        let requested = issue(&mut bob, TestAsset::Cat).await?;
-
-        let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3;
-
-        let partial_offer = make(
-            &mut alice,
-            PartialOfferRequest {
-                expires_at: Some(expires_at),
-                ..request(PartialOfferAsset::Xch, 600, requested, 300)
-            },
-        )
-        .await?;
-        let offer_id = partial_offer.coin.coin_id();
-
-        assert_eq!(
-            next_status(&mut alice, offer_id).await,
-            OfferStatus::Expired
-        );
-
-        // The funds stay locked in the expired offer until it's clawed back.
-        let saved = row(&alice, offer_id).await?;
-        assert_eq!(saved.coin_id, Some(offer_id));
-        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 400);
-
-        let coin_spends = alice
-            .wallet
-            .cancel_offers(Vec::new(), vec![offer_id], 0, Vec::new())
-            .await?;
-        alice.transact(coin_spends).await?;
-
-        assert_eq!(
-            next_status(&mut alice, offer_id).await,
-            OfferStatus::Cancelled
-        );
-        assert_eq!(selectable(&alice, PartialOfferAsset::Xch).await?, 1000);
 
         Ok(())
     }

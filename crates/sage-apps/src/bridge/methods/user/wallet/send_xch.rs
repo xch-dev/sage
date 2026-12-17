@@ -286,6 +286,20 @@ mod tests {
     }
 
     #[test]
+    fn send_xch_is_submitted_automatically() {
+        let RustBridgeApprovalBody::SendXch { summary, .. } = send_xch_approval().body else {
+            unreachable!();
+        };
+
+        // The user never reviews the transaction's inputs, so it must be submitted
+        // automatically, which keeps coin selection from reclaiming the funds of expired
+        // partial offers.
+        let request = SendXch::from(summary);
+        assert!(request.auto_submit);
+        assert_eq!(request.coin_ids, None);
+    }
+
+    #[test]
     fn selected_fee_replaces_app_suggestion_and_uses_reviewed_summary() {
         let response = approval_response("0");
         let (params, _) = approved_send_xch_params(&send_xch_approval(), Some(&response))

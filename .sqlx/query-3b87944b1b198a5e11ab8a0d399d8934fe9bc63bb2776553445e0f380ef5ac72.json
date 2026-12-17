@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT coin_hash FROM selectable_coins\n        WHERE asset_hash = ? AND expired_partial_offer_hash IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "coin_hash",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3b87944b1b198a5e11ab8a0d399d8934fe9bc63bb2776553445e0f380ef5ac72"
+}

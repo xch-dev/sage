@@ -20,6 +20,8 @@ pub struct OfferQueue {
     genesis_challenge: Bytes32,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
+    /// The expired partial offers whose coins could be reclaimed when last checked.
+    reclaimable_offer_ids: HashSet<Bytes32>,
 }
 
 impl OfferQueue {
@@ -34,6 +36,7 @@ impl OfferQueue {
             genesis_challenge,
             state,
             sync_sender,
+            reclaimable_offer_ids: HashSet::new(),
         }
     }
 
@@ -220,6 +223,8 @@ impl OfferQueue {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut new_statuses = Vec::new();
 
+        self.notify_reclaimable_offers().await?;
+
         // Most of the time there's nothing to do, which is found out without taking the lock
         // that a transaction holds on the database.
         let is_expired = |row: &PartialOfferRow| {
@@ -284,8 +289,9 @@ impl OfferQueue {
             }
         }
 
-        // An expired offer can no longer be filled, but its funds stay in its coin until the
-        // maker claws them back.
+        // An expired offer can no longer be filled. Its funds stay in its coin until the maker
+        // claws them back, which any transaction that selects the coin does once the grace
+        // period after the expiration has passed.
         for row in active {
             if is_expired(&row) {
                 tx.update_partial_offer_status(row.offer_id, OfferStatus::Expired)
@@ -301,6 +307,26 @@ impl OfferQueue {
                 .send(SyncEvent::OfferUpdated { offer_id, status })
                 .await
                 .ok();
+        }
+
+        Ok(())
+    }
+
+    /// Tells the frontend to refresh its balances and coins once the coin of an expired partial
+    /// offer becomes selectable. That happens when the grace period after the offer's expiration
+    /// ends, which the coin views find out by comparing with the time, so no sync event would
+    /// report it otherwise.
+    async fn notify_reclaimable_offers(&mut self) -> Result<(), WalletError> {
+        let reclaimable_offer_ids = self.db.reclaimable_partial_offer_ids().await?;
+
+        let has_new = reclaimable_offer_ids
+            .iter()
+            .any(|offer_id| !self.reclaimable_offer_ids.contains(offer_id));
+
+        self.reclaimable_offer_ids = reclaimable_offer_ids;
+
+        if has_new {
+            self.sync_sender.send(SyncEvent::CoinsUpdated).await.ok();
         }
 
         Ok(())
@@ -390,11 +416,11 @@ impl OfferQueue {
 mod tests {
     use std::cell::Cell;
 
-    use chia_wallet_sdk::driver::encode_offer;
-    use sage_database::OfferRow;
+    use chia_wallet_sdk::driver::{PartialOfferAsset, encode_offer};
+    use sage_database::{OfferRow, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS};
     use test_log::test;
 
-    use crate::{Offered, PreSplitOffer, Requested, TestWallet};
+    use crate::{Offered, PartialOfferRequest, PreSplitOffer, Requested, TestWallet, wait_until};
 
     use super::*;
 
@@ -677,6 +703,120 @@ mod tests {
 
         // Only the change can be spent, since the split coin is reserved for the offer.
         assert_eq!(selectable_amounts(&alice).await?, vec![700]);
+
+        Ok(())
+    }
+
+    /// Makes a partial offer of 300 mojos that expired `expired_ago` seconds ago, and waits
+    /// until its coin is synced.
+    async fn make_expired_partial_offer(
+        wallet: &TestWallet,
+        expired_ago: u64,
+    ) -> anyhow::Result<Bytes32> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
+        let made = wallet
+            .wallet
+            .make_partial_offer(PartialOfferRequest {
+                offered_asset_id: None,
+                offered_amount: 300,
+                requested_asset: PartialOfferAsset::Cat {
+                    asset_id: Bytes32::new([3; 32]),
+                    hidden_puzzle_hash: None,
+                },
+                requested_amount: 300,
+                min_requested_amount: None,
+                expires_at: Some(now - expired_ago),
+                required_fee: None,
+                fee: 0,
+                selected_coin_ids: Vec::new(),
+            })
+            .await?;
+        let coin_id = made.partial_offer.coin.coin_id();
+
+        wallet.wallet.save_partial_offer(made.partial_offer).await?;
+        wallet.transact(made.coin_spends).await?;
+
+        wait_until(|| async {
+            let coins = wallet.wallet.db.coins_by_ids(&[coin_id]).await?;
+
+            Ok(coins
+                .first()
+                .is_some_and(|row| row.created_height.is_some()))
+        })
+        .await;
+
+        Ok(coin_id)
+    }
+
+    /// How many coin updates the queue has sent.
+    fn coin_updates(receiver: &mut mpsc::Receiver<SyncEvent>) -> usize {
+        let mut count = 0;
+
+        while let Ok(event) = receiver.try_recv() {
+            if matches!(event, SyncEvent::CoinsUpdated) {
+                count += 1;
+            }
+        }
+
+        count
+    }
+
+    #[test(tokio::test)]
+    async fn test_coins_updated_once_when_an_expired_partial_offer_becomes_reclaimable()
+    -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+
+        // A queue of its own, so that its events aren't mixed with those of the wallet's.
+        let (sender, mut receiver) = mpsc::channel(100);
+        let mut queue = OfferQueue::new(
+            alice.wallet.db.clone(),
+            Bytes32::default(),
+            Arc::new(Mutex::new(PeerState::default())),
+            sender,
+        );
+
+        // The queue's regular pass is driven directly, so the check is tested where it's wired
+        // in.
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
+
+        // An offer still inside its grace period can't be reclaimed yet.
+        make_expired_partial_offer(&alice, 5).await?;
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
+
+        let reclaim_after = PARTIAL_OFFER_RECLAIM_GRACE_SECONDS + 60;
+        let first_offer_id = make_expired_partial_offer(&alice, reclaim_after).await?;
+        assert!(
+            alice
+                .wallet
+                .db
+                .reclaimable_partial_offer_ids()
+                .await?
+                .contains(&first_offer_id)
+        );
+
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 1);
+
+        // Nothing has changed since.
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
+
+        // Another offer becomes reclaimable while the first one's coin is still unspent, which
+        // is reported once more.
+        let second_offer_id = make_expired_partial_offer(&alice, reclaim_after).await?;
+        assert_eq!(
+            alice.wallet.db.reclaimable_partial_offer_ids().await?,
+            HashSet::from([first_offer_id, second_offer_id])
+        );
+
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 1);
+
+        queue.process_partial_offers().await?;
+        assert_eq!(coin_updates(&mut receiver), 0);
 
         Ok(())
     }

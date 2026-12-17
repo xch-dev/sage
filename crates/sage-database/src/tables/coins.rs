@@ -1,12 +1,16 @@
+use std::collections::HashSet;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
 };
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query};
+use sqlx::{
+    QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query, query_scalar,
+};
 
 use crate::{
-    AssetKind, Convert, Database, DatabaseError, DatabaseTx, Result, SerializedDid,
-    SerializedDidInfo, SerializedNft, SerializedNftInfo,
+    AssetKind, Convert, Database, DatabaseError, DatabaseTx, PARTIAL_OFFER_RECLAIM_GRACE_SECONDS,
+    Result, SerializedDid, SerializedDidInfo, SerializedNft, SerializedNftInfo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,6 +64,10 @@ pub enum CoinSortMode {
 pub enum CoinFilterMode {
     All,
     Selectable,
+    /// The selectable coins, without those of expired partial offers. Those can only be spent
+    /// through the maker's leaf of their puzzle, which is how the wallet reclaims them, so they
+    /// stay locked for anything that builds its own spends from the coins it's given.
+    Unlocked,
     Owned,
     Spent,
     Clawback,
@@ -68,6 +76,9 @@ pub enum CoinFilterMode {
 #[derive(Debug, Clone, Copy)]
 pub enum AssetFilter {
     Id(Bytes32),
+    /// The token (XCH or CAT) with this asset ID. An NFT, DID or option with the ID matches
+    /// nothing.
+    Token(Bytes32),
     Nfts,
     Dids,
 }
@@ -78,9 +89,11 @@ pub struct AssetBalance {
     /// The total of the coins the wallet owns, including those locked in offers and those a
     /// pending transaction is creating.
     pub owned: u128,
-    /// The total of the coins that can be selected for a new transaction or offer.
-    pub selectable: u128,
-    pub selectable_coin_count: u32,
+    /// The total of the coins that can be selected for a new transaction or offer, other than
+    /// those of expired partial offers. Those are selectable too, but only the wallet can spend
+    /// them, through the maker's leaf of their puzzle. See [`CoinFilterMode::Unlocked`].
+    pub unlocked: u128,
+    pub unlocked_coin_count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -92,6 +105,10 @@ pub struct CoinRow {
     pub kind: CoinKind,
     pub mempool_item_hash: Option<Bytes32>,
     pub offer_hash: Option<Bytes32>,
+    /// Whether `offer_hash` is a partial offer that has expired, whose coin this is, and which
+    /// can be selected, which reclaims it. It's false while the coin is also locked in an open
+    /// normal offer, since `offer_hash` is that offer's hash then.
+    pub offer_expired: bool,
     pub clawback_timestamp: Option<u64>,
     pub clawback_version: Option<u8>,
     pub clawback_is_sender: bool,
@@ -141,18 +158,26 @@ impl Database {
     }
 
     pub async fn are_coins_spendable(&self, coin_ids: &[Bytes32]) -> Result<bool> {
-        are_coins_spendable(&self.pool, coin_ids).await
+        are_coins_spendable(&self.pool, coin_ids, false).await
+    }
+
+    /// Whether the coins are spendable, and none of them is the coin of an expired partial
+    /// offer, which can only be spent through the maker's leaf of its puzzle.
+    pub async fn are_coins_unlocked(&self, coin_ids: &[Bytes32]) -> Result<bool> {
+        are_coins_spendable(&self.pool, coin_ids, true).await
     }
 
     pub async fn total_coin_count(&self) -> Result<u32> {
         total_coin_count(&self.pool).await
     }
 
-    pub async fn selectable_xch_coin_count(&self) -> Result<u32> {
+    /// The number of selectable XCH coins, other than those of expired partial offers.
+    pub async fn unlocked_xch_coin_count(&self) -> Result<u32> {
         selectable_coin_count(&self.pool, Bytes32::default()).await
     }
 
-    pub async fn selectable_cat_coin_count(&self, asset_id: Bytes32) -> Result<u32> {
+    /// The number of selectable coins of a CAT, other than those of expired partial offers.
+    pub async fn unlocked_cat_coin_count(&self, asset_id: Bytes32) -> Result<u32> {
         selectable_coin_count(&self.pool, asset_id).await
     }
 
@@ -199,6 +224,30 @@ impl Database {
 
     pub async fn selectable_cat_coins(&self, asset_id: Bytes32) -> Result<Vec<Cat>> {
         selectable_cat_coins(&self.pool, asset_id).await
+    }
+
+    /// The ids of the selectable coins of an asset held by expired partial offers, which
+    /// spending reclaims. XCH is the asset whose id is all zeros. These coins are also in
+    /// [`Database::selectable_xch_coins`] or [`Database::selectable_cat_coins`].
+    pub async fn reclaimable_coin_ids(&self, asset_id: Bytes32) -> Result<HashSet<Bytes32>> {
+        reclaimable_coin_ids(&self.pool, asset_id).await
+    }
+
+    /// The id of the expired partial offer whose funds are in the coin, once the grace period
+    /// after its expiration has passed, so that spending the coin reclaims them. It's `None`
+    /// for the coin of an offer that can still be filled, or is still in the grace period. The
+    /// coin may also be locked in an open normal offer, whose cancellation reclaims it too.
+    pub async fn expired_partial_offer_holding_coin(
+        &self,
+        coin_id: Bytes32,
+    ) -> Result<Option<Bytes32>> {
+        expired_partial_offer_holding_coin(&self.pool, coin_id).await
+    }
+
+    /// The ids of the expired partial offers whose coins can be selected, which reclaims them.
+    /// A coin that's also locked in an open normal offer, or being spent, isn't selectable.
+    pub async fn reclaimable_partial_offer_ids(&self) -> Result<HashSet<Bytes32>> {
+        reclaimable_partial_offer_ids(&self.pool).await
     }
 
     pub async fn coin_kind(&self, coin_id: Bytes32) -> Result<Option<CoinKind>> {
@@ -352,7 +401,11 @@ impl DatabaseTx<'_> {
     }
 }
 
-async fn are_coins_spendable(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Result<bool> {
+async fn are_coins_spendable(
+    conn: impl SqliteExecutor<'_>,
+    coin_ids: &[Bytes32],
+    unlocked_only: bool,
+) -> Result<bool> {
     if coin_ids.is_empty() {
         return Ok(false);
     }
@@ -362,8 +415,14 @@ async fn are_coins_spendable(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]
         SELECT COUNT(*) AS count
         FROM spendable_coins
         WHERE 1=1
-        AND coin_hash IN (",
+        ",
     );
+
+    if unlocked_only {
+        query.push(" AND expired_partial_offer_hash IS NULL");
+    }
+
+    query.push(" AND coin_hash IN (");
 
     let mut separated = query.separated(", ");
     for coin_id in coin_ids {
@@ -624,7 +683,10 @@ async fn selectable_coin_count(conn: impl SqliteExecutor<'_>, asset_id: Bytes32)
     let asset_id_ref = asset_id.as_ref();
 
     query!(
-        "SELECT COUNT(*) AS count FROM selectable_coins WHERE asset_hash = ?",
+        "
+        SELECT COUNT(*) AS count FROM selectable_coins
+        WHERE asset_hash = ? AND expired_partial_offer_hash IS NULL
+        ",
         asset_id_ref
     )
     .fetch_one(conn)
@@ -673,19 +735,24 @@ async fn asset_balance(
     asset_filter: AssetFilter,
 ) -> Result<AssetBalance> {
     // Both views compare clawback and option expirations with the time each statement starts,
-    // and every selectable coin is also owned. Reading the selectable coins first means a coin
-    // that unlocks between the two statements is counted in neither or only in owned, so the
-    // spendable total never exceeds the owned one.
-    let (selectable, selectable_coin_count) =
-        coin_amounts(&mut *conn, "selectable_coins", asset_filter).await?;
+    // and every unlocked coin is also owned. Reading the unlocked coins first means a coin that
+    // unlocks between the two statements, including the coin of an expired partial offer, is
+    // counted in neither or only in owned, so the spendable total never exceeds the owned one.
+    let (unlocked, unlocked_coin_count) =
+        coin_amounts(&mut *conn, UNLOCKED_COINS, asset_filter).await?;
     let (owned, _) = coin_amounts(&mut *conn, "owned_coins", asset_filter).await?;
 
     Ok(AssetBalance {
         owned,
-        selectable,
-        selectable_coin_count,
+        unlocked,
+        unlocked_coin_count,
     })
 }
+
+/// The selectable coins without those of expired partial offers. See [`CoinFilterMode::Unlocked`].
+const UNLOCKED_COINS: &str = "(
+    SELECT * FROM selectable_coins WHERE expired_partial_offer_hash IS NULL
+) AS unlocked_coins";
 
 /// The total amount and the number of the coins in a coin view that match the filter. Amounts
 /// are stored as blobs, so they are added up here rather than in SQL.
@@ -715,6 +782,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
        SELECT
             parent_coin_hash, puzzle_hash, amount, spent_height, created_height, p2_puzzle_hash,
             asset_hash, asset_kind, mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
+            COALESCE(offer_hash = expired_partial_offer_hash, FALSE) AS offer_expired,
             clawback_expiration_seconds AS clawback_timestamp, clawback_version,
             clawback_sender_p2_puzzle_id, clawback_receiver_p2_puzzle_id
         FROM wallet_coins
@@ -751,6 +819,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
                     .get::<Option<Vec<u8>>, _>("offer_hash")
                     .map(Convert::convert)
                     .transpose()?,
+                offer_expired: row.get::<bool, _>("offer_expired"),
                 kind: CoinKind::from_asset(asset_kind, asset_hash),
                 clawback_timestamp: row.get::<Option<i64>, _>("clawback_timestamp").convert()?,
                 clawback_version: row.get::<Option<u8>, _>("clawback_version"),
@@ -789,6 +858,7 @@ async fn coin_records(
     let table = match filter_mode {
         CoinFilterMode::All => "wallet_coins",
         CoinFilterMode::Selectable => "selectable_coins",
+        CoinFilterMode::Unlocked => UNLOCKED_COINS,
         CoinFilterMode::Owned => "owned_coins",
         CoinFilterMode::Spent => "spent_coins",
         CoinFilterMode::Clawback => "clawback_coins",
@@ -800,6 +870,7 @@ async fn coin_records(
             parent_coin_hash, puzzle_hash, amount,
             spent_height, created_height, p2_puzzle_hash,
             asset_hash, asset_kind, mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
+            COALESCE(offer_hash = expired_partial_offer_hash, FALSE) AS offer_expired,
             clawback_expiration_seconds AS clawback_timestamp,
             clawback_version,
             clawback_sender_p2_puzzle_id, clawback_receiver_p2_puzzle_id,
@@ -879,6 +950,7 @@ async fn coin_records(
                     .get::<Option<Vec<u8>>, _>("offer_hash")
                     .map(Convert::convert)
                     .transpose()?,
+                offer_expired: row.get::<bool, _>("offer_expired"),
                 kind: CoinKind::from_asset(asset_kind, asset_hash),
                 clawback_timestamp: row.get::<Option<i64>, _>("clawback_timestamp").convert()?,
                 clawback_version: row.get::<Option<u8>, _>("clawback_version"),
@@ -909,6 +981,10 @@ fn push_asset_filter(query: &mut QueryBuilder<Sqlite>, asset_filter: AssetFilter
     match asset_filter {
         AssetFilter::Id(asset_id) => {
             query.push(" WHERE asset_hash = ");
+            query.push_bind(asset_id.to_vec());
+        }
+        AssetFilter::Token(asset_id) => {
+            query.push(" WHERE asset_kind = 0 AND asset_hash = ");
             query.push_bind(asset_id.to_vec());
         }
         AssetFilter::Nfts => {
@@ -975,6 +1051,91 @@ async fn selectable_cat_coins(
             ),
         ))
     })
+    .collect()
+}
+
+async fn reclaimable_coin_ids(
+    conn: impl SqliteExecutor<'_>,
+    asset_id: Bytes32,
+) -> Result<HashSet<Bytes32>> {
+    let asset_id_ref = asset_id.as_ref();
+
+    query!(
+        "
+        SELECT coin_hash FROM selectable_coins
+        WHERE asset_hash = ? AND expired_partial_offer_hash IS NOT NULL
+        ",
+        asset_id_ref
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| row.coin_hash.convert())
+    .collect()
+}
+
+async fn expired_partial_offer_holding_coin(
+    conn: impl SqliteExecutor<'_>,
+    coin_id: Bytes32,
+) -> Result<Option<Bytes32>> {
+    let coin_id_ref = coin_id.as_ref();
+
+    query_scalar!(
+        "SELECT expired_partial_offer_hash FROM wallet_coins WHERE coin_hash = ? LIMIT 1",
+        coin_id_ref
+    )
+    .fetch_optional(conn)
+    .await?
+    .flatten()
+    .map(Convert::convert)
+    .transpose()
+}
+
+async fn reclaimable_partial_offer_ids(conn: &SqlitePool) -> Result<HashSet<Bytes32>> {
+    let grace_seconds = i64::try_from(PARTIAL_OFFER_RECLAIM_GRACE_SECONDS)?;
+
+    // The offer queue calls this every few seconds, so it first checks the partial offers table
+    // for offers whose coins could be reclaimed by now, and usually stops there, without
+    // touching the coin views.
+    let any_candidates = query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM partial_offers
+            WHERE coin_hash IS NOT NULL
+            AND price_numerator IS NOT NULL
+            AND expiration_timestamp IS NOT NULL
+            AND unixepoch() - ? >= expiration_timestamp
+        ) AS "any_candidates!: bool"
+        "#,
+        grace_seconds
+    )
+    .fetch_one(conn)
+    .await?;
+
+    if !any_candidates {
+        return Ok(HashSet::new());
+    }
+
+    // The coin views decide which of those coins are reclaimable. The subquery only narrows
+    // the coins they're asked about.
+    query_scalar!(
+        r#"
+        SELECT DISTINCT expired_partial_offer_hash AS "expired_partial_offer_hash!"
+        FROM selectable_coins
+        WHERE expired_partial_offer_hash IS NOT NULL
+        AND coin_hash IN (
+            SELECT coin_hash FROM partial_offers
+            WHERE coin_hash IS NOT NULL
+            AND expiration_timestamp IS NOT NULL
+            AND unixepoch() - ? >= expiration_timestamp
+        )
+        "#,
+        grace_seconds
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(Convert::convert)
     .collect()
 }
 

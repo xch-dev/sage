@@ -84,6 +84,7 @@ export function CancelOffersFlow({
       <ConfirmationDialog
         response={response}
         showRecipientDetails={false}
+        cancelledOfferIds={offers.map((offer) => offer.offer_id)}
         close={() => {
           setResponse(null);
           setFee('');

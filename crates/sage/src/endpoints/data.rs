@@ -181,10 +181,10 @@ impl Sage {
     ) -> Result<GetSpendableCoinCountResponse> {
         let wallet = self.wallet()?;
         let count = match req.asset_id {
-            None => wallet.db.selectable_xch_coin_count().await?,
+            None => wallet.db.unlocked_xch_coin_count().await?,
             Some(asset_id_str) => {
                 let asset_id = parse_asset_id(asset_id_str)?;
-                wallet.db.selectable_cat_coin_count(asset_id).await?
+                wallet.db.unlocked_cat_coin_count(asset_id).await?
             }
         };
 
@@ -207,6 +207,7 @@ impl Sage {
                 asset_id: encode_asset_id(row.asset_hash, row.kind.asset_kind())?,
                 transaction_id: row.mempool_item_hash.map(hex::encode),
                 offer_id: row.offer_hash.map(hex::encode),
+                offer_expired: row.offer_expired,
                 clawback_timestamp: row.clawback_timestamp,
                 clawback_version: row.clawback_version,
                 clawback_is_sender: row.clawback_version.map(|_| row.clawback_is_sender),
@@ -265,6 +266,7 @@ impl Sage {
                 asset_id: encode_asset_id(row.asset_hash, row.kind.asset_kind())?,
                 transaction_id: row.mempool_item_hash.map(hex::encode),
                 offer_id: row.offer_hash.map(hex::encode),
+                offer_expired: row.offer_expired,
                 clawback_timestamp: row.clawback_timestamp,
                 clawback_version: row.clawback_version,
                 clawback_is_sender: row.clawback_version.map(|_| row.clawback_is_sender),

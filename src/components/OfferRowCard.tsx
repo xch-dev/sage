@@ -53,7 +53,8 @@ export function OfferRowCard({
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
-  // An expired partial offer can't be taken, but still holds what wasn't.
+  // An expired partial offer can't be taken. What wasn't taken becomes spendable
+  // after a grace period, and can be reclaimed on its own at any time.
   const isReclaim = isPartialOffer(record) && record.status === 'expired';
 
   const actions = (

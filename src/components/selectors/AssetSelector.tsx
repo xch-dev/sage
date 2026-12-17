@@ -1,4 +1,4 @@
-import { TokenRecord, commands } from '@/bindings';
+import { Amount, TokenRecord, commands } from '@/bindings';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { TokenAmountInput } from '@/components/ui/masked-input';
@@ -79,6 +79,39 @@ export function AssetSelector({
   }, [offering]);
 
   useEffect(loadTokens, [loadTokens]);
+
+  // Offers only spend ordinary coins, so the most you can offer is the unlocked
+  // total. Unlike the token's selectable balance, it leaves out the coins of
+  // expired partial offers, which only a transaction you confirm can reclaim.
+  const [unlocked, setUnlocked] = useState<Record<string, Amount>>({});
+  const offeredIds = JSON.stringify(
+    offering ? [...new Set(assets.tokens.map((token) => token.asset_id))] : [],
+  );
+
+  useEffect(() => {
+    const ids: (string | null)[] = JSON.parse(offeredIds);
+    if (ids.length === 0) return;
+
+    let cancelled = false;
+
+    Promise.all(
+      ids.map(async (assetId) => {
+        const { spendable } = await commands.getAssetBalance({
+          type: assetId === null ? null : 'cat',
+          assetId,
+        });
+        return [assetId ?? '', spendable] as const;
+      }),
+    )
+      .then((entries) => {
+        if (!cancelled) setUnlocked(Object.fromEntries(entries));
+      })
+      .catch(console.error);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [offeredIds, tokens]);
 
   // Check which assets are part of open offers
   useEffect(() => {
@@ -253,14 +286,18 @@ export function AssetSelector({
       {assets.tokens.map(({ asset_id: assetId, amount }, i) => {
         const token = tokens.find((t) => t.asset_id === assetId);
         const ownedToken = offering ? token : undefined;
-        const maxValue = ownedToken
-          ? BigNumber.max(
-              0,
-              BigNumber(
-                toDecimal(ownedToken.selectable_balance, ownedToken.precision),
-              ).minus(assetId === null ? fee || 0 : 0),
-            )
+        const spendable = ownedToken
+          ? (unlocked[assetId ?? ''] ?? ownedToken.selectable_balance)
           : undefined;
+        const maxValue =
+          ownedToken && spendable !== undefined
+            ? BigNumber.max(
+                0,
+                BigNumber(toDecimal(spendable, ownedToken.precision)).minus(
+                  assetId === null ? fee || 0 : 0,
+                ),
+              )
+            : undefined;
         const overBalance =
           maxValue !== undefined &&
           amount !== '' &&
@@ -285,7 +322,10 @@ export function AssetSelector({
                     )
                   ) : (
                     <span className='truncate'>
-                      <SpendableBalance token={ownedToken} />
+                      <SpendableBalance
+                        token={ownedToken}
+                        amount={spendable ?? ownedToken.selectable_balance}
+                      />
                     </span>
                   )}
                 </OfferAssetRowFooter>
@@ -574,13 +614,19 @@ function RequestedOptionRow({
   );
 }
 
-function SpendableBalance({ token }: { token: TokenRecord }) {
+function SpendableBalance({
+  token,
+  amount,
+}: {
+  token: TokenRecord;
+  amount: Amount;
+}) {
   const ticker = token.ticker ?? '';
 
   return (
     <Trans>
       <NumberFormat
-        value={fromMojos(token.selectable_balance, token.precision)}
+        value={fromMojos(amount, token.precision)}
         minimumFractionDigits={0}
         maximumFractionDigits={token.precision}
       />{' '}

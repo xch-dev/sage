@@ -263,7 +263,7 @@ impl Wallet {
         deltas.set_needed(id);
 
         match self
-            .select_spends_for_deltas(ctx, spends, deltas, &[])
+            .select_spends_for_deltas(ctx, spends, deltas, &[], self.coin_pool())
             .await
         {
             Err(WalletError::InsufficientCoins {

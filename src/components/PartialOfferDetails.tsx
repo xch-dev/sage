@@ -1,10 +1,14 @@
-import { OfferSummary, PartialOfferSummary } from '@/bindings';
+import {
+  OfferRecordStatus,
+  OfferSummary,
+  PartialOfferSummary,
+} from '@/bindings';
 import { NumberFormat } from '@/components/NumberFormat';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { AlertTriangle, PieChart } from 'lucide-react';
+import { AlertTriangle, InfoIcon, PieChart } from 'lucide-react';
 import { LabeledItem } from './LabeledItem';
 import { PartialOfferProgress } from './PartialOfferProgress';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
@@ -13,6 +17,8 @@ import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 export interface PartialOfferDetailsProps {
   summary: OfferSummary;
   partial: PartialOfferSummary;
+  /** The status of the wallet's own offer, if it's one. */
+  status?: OfferRecordStatus;
 }
 
 function blockLabel(height: number): string {
@@ -23,6 +29,7 @@ function blockLabel(height: number): string {
 export function PartialOfferDetails({
   summary,
   partial,
+  status,
 }: PartialOfferDetailsProps) {
   const walletState = useWalletState();
   const offered = summary.maker[0]?.asset;
@@ -56,6 +63,22 @@ export function PartialOfferDetails({
                 This offer was found on chain, so what it requests can&apos;t be
                 checked until you import its offer string or it&apos;s first
                 filled. It can&apos;t be copied or cancelled until then.
+              </Trans>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {status === 'expired' && partial.coin_id !== null && (
+          <Alert>
+            <InfoIcon className='h-4 w-4' aria-hidden='true' />
+            <AlertTitle>
+              <Trans>Expired</Trans>
+            </AlertTitle>
+            <AlertDescription>
+              <Trans>
+                What&apos;s left becomes spendable a few minutes after the offer
+                expires. Sage reclaims it when a transaction you confirm needs
+                it, or you can reclaim it now.
               </Trans>
             </AlertDescription>
           </Alert>

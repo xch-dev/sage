@@ -234,6 +234,7 @@ export function OfferCard({
         <PartialOfferDetails
           summary={offerSummary}
           partial={offerSummary.partial}
+          status={status}
         />
       )}
 

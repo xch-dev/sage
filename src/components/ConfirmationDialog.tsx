@@ -52,6 +52,7 @@ import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { ReclaimedOffersAlert } from './ReclaimedOffersAlert';
 import { UndeclaredFeeAlert } from './UndeclaredFeeAlert';
 
 export interface ConfirmationDialogProps {
@@ -63,6 +64,8 @@ export interface ConfirmationDialogProps {
     content: React.ReactNode;
   };
   showRecipientDetails?: boolean;
+  /** Offers the transaction is meant to end, which needn't be pointed out. */
+  cancelledOfferIds?: string[];
 }
 
 export default function ConfirmationDialog({
@@ -71,6 +74,7 @@ export default function ConfirmationDialog({
   onConfirm,
   additionalData,
   showRecipientDetails = true,
+  cancelledOfferIds,
 }: ConfirmationDialogProps) {
   const isMounted = useIsMounted();
   const walletState = useWalletState();
@@ -250,6 +254,14 @@ export default function ConfirmationDialog({
                     fee={response.summary.fee}
                     declaredFee={response.summary.declared_fee}
                     unit={walletState.sync.unit}
+                    className='mb-3'
+                  />
+                )}
+
+                {response && (
+                  <ReclaimedOffersAlert
+                    inputs={response.summary.inputs}
+                    cancelledOfferIds={cancelledOfferIds}
                     className='mb-3'
                   />
                 )}

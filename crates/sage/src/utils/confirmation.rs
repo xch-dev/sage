@@ -144,12 +144,23 @@ impl Sage {
                 });
             }
 
+            // Spending the coin of an expired partial offer reclaims its funds, which ends the
+            // offer, so the confirmation has to say so. The coin of an offer that can still be
+            // filled is left out, since spending it is either a fill or a cancellation the user
+            // asked for.
+            let reclaimed_offer_id = wallet
+                .db
+                .expired_partial_offer_holding_coin(coin.coin_id())
+                .await?
+                .map(hex::encode);
+
             inputs.push(TransactionInput {
                 coin_id: hex::encode(coin.coin_id()),
                 amount: Amount::u64(coin.amount),
                 address,
                 asset: asset.map(|asset| self.encode_asset(asset)).transpose()?,
                 outputs,
+                reclaimed_offer_id,
             });
         }
 

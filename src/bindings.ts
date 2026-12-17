@@ -630,7 +630,8 @@ fee_per_cost?: number | null;
  */
 kind: NftUriKind; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -722,7 +723,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -842,7 +844,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -902,7 +905,8 @@ include_hint?: boolean;
  */
 memos?: string[]; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -938,7 +942,8 @@ fee_per_cost?: number | null;
  */
 memos?: string[]; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -966,7 +971,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -992,7 +998,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -1018,7 +1025,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1056,7 +1064,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1091,7 +1100,16 @@ puzzle_hash: string; address: string; amount: Amount;
  * The id of the coin's asset, in the same form as `Asset::asset_id`: a hex asset id for
  * CATs, an `nft1`, `did:chia:1` or `option1` address otherwise, and `null` for XCH
  */
-asset_id: string | null; transaction_id: string | null; offer_id: string | null; clawback_timestamp: number | null; clawback_version: number | null; clawback_is_sender: boolean | null; clawback_is_receiver: boolean | null; created_height: number | null; spent_height: number | null; spent_timestamp: number | null; created_timestamp: number | null }
+asset_id: string | null; transaction_id: string | null; 
+/**
+ * The open offer the coin is locked in, or the partial offer whose funds it holds
+ */
+offer_id: string | null; 
+/**
+ * Whether `offer_id` is a partial offer that has expired, so the coin isn't locked: it can
+ * be spent like any other, which reclaims the offer's funds and ends it
+ */
+offer_expired?: boolean; clawback_timestamp: number | null; clawback_version: number | null; clawback_is_sender: boolean | null; clawback_is_receiver: boolean | null; created_height: number | null; spent_height: number | null; spent_timestamp: number | null; created_timestamp: number | null }
 export type CoinSortMode = "coin_id" | "amount" | "created_height" | "spent_height" | "clawback_timestamp" | "clawback_version"
 /**
  * Coin spend structure
@@ -1129,7 +1147,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1254,7 +1273,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 export type CreateInstalledRuntimeArgs = { appId: string; focus?: boolean | null }
@@ -1273,7 +1293,8 @@ actions: Action[];
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -1411,7 +1432,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1502,7 +1524,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -1572,8 +1595,9 @@ export type GetAssetBalanceResponse = {
 confirmed: Amount; 
 /**
  * Total of the coins that can be selected for a new transaction or offer: confirmed coins
- * that aren't locked in an offer or being spent by a pending transaction. Always zero for a
- * watch wallet, which can't sign for its coins
+ * that aren't locked in an offer or being spent by a pending transaction. The coins of
+ * expired partial offers aren't counted, since only the wallet can spend them, to reclaim
+ * them. Always zero for a watch wallet, which can't sign for its coins
  */
 spendable: Amount; 
 /**
@@ -2960,7 +2984,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -3144,8 +3169,10 @@ min_requested_amount?: Amount | null;
  */
 required_fee?: Amount | null; 
 /**
- * Optional timestamp after which the offer can't be filled. The funds stay locked until
- * the offer is cancelled.
+ * Optional timestamp after which the offer can't be filled. Ten minutes after that, what's
+ * left becomes spendable: a transaction that isn't auto submitted may spend it when the
+ * other coins don't cover it, which reclaims it, and so may one that chooses its coin by
+ * id. Offers never select it. It can also be reclaimed at any time by cancelling the offer.
  */
 expires_at_second?: number | null; 
 /**
@@ -3256,7 +3283,8 @@ fee_per_cost?: number | null;
  */
 deduct_fee?: boolean; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -3421,7 +3449,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -4013,11 +4042,12 @@ memos?: string[];
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
- * Optional coin IDs to spend first: coins of this CAT for the amount, XCH coins for the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer
+ * Optional coin IDs to spend first: coins of this CAT for the amount, XCH coins for the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer. The coin of an expired partial offer is selectable, and spending it reclaims the offer's funds
  */
 coin_ids?: string[] | null; 
 /**
@@ -4083,11 +4113,12 @@ memos?: string[];
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
- * Optional XCH coin IDs to spend first, for the amount and the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer
+ * Optional XCH coin IDs to spend first, for the amount and the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer. The coin of an expired partial offer is selectable, and spending it reclaims the offer's funds
  */
 coin_ids?: string[] | null; 
 /**
@@ -4353,7 +4384,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 export type StartAppInstallArgs = { source: StartAppInstallSource }
@@ -4402,7 +4434,8 @@ fee: Amount;
  */
 fee_per_cost?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean }
 /**
@@ -4423,7 +4456,15 @@ spend_bundle: SpendBundleJson;
 transaction_id: string }
 export type TokenRecord = { asset_id: string | null; name: string | null; ticker: string | null; precision: number; description: string | null; icon_url: string | null; visible: boolean; balance: Amount; selectable_balance: Amount; revocation_address: string | null }
 export type TransactionCoinRecord = { coin_id: string; amount: Amount; address: string | null; address_kind: AddressKind; asset: Asset }
-export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[] }
+export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[]; 
+/**
+ * The id of the wallet's expired partial offer whose funds this input holds. Spending it
+ * reclaims them, which ends the offer. Automatic coin selection only picks such a coin
+ * when the other coins don't cover the transaction, and only for a request that isn't
+ * submitted automatically, so that this summary can be reviewed first. Offers never
+ * select it. A coin chosen explicitly by id may be one either way
+ */
+reclaimed_offer_id?: string | null }
 export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
@@ -4489,7 +4530,8 @@ fee_per_cost?: number | null;
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -4525,7 +4567,8 @@ fee_per_cost?: number | null;
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**
@@ -4561,7 +4604,8 @@ fee_per_cost?: number | null;
  */
 clawback?: number | null; 
 /**
- * Whether to automatically submit the transaction
+ * Whether to submit the transaction automatically. If set, coin selection won't reclaim
+ * the funds of expired partial offers
  */
 auto_submit?: boolean; 
 /**

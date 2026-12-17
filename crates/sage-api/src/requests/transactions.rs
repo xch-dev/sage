@@ -41,11 +41,12 @@ pub struct SendXch {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub clawback: Option<u64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
-    /// Optional XCH coin IDs to spend first, for the amount and the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer
+    /// Optional XCH coin IDs to spend first, for the amount and the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer. The coin of an expired partial offer is selectable, and spending it reclaims the offer's funds
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub coin_ids: Option<Vec<String>>,
@@ -84,7 +85,8 @@ pub struct BulkSendXch {
     /// Optional memos
     #[serde(default)]
     pub memos: Vec<String>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -118,7 +120,8 @@ pub struct Combine {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -149,7 +152,8 @@ pub struct Split {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -278,7 +282,8 @@ pub struct IssueCat {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -322,11 +327,12 @@ pub struct SendCat {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub clawback: Option<u64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
-    /// Optional coin IDs to spend first: coins of this CAT for the amount, XCH coins for the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer
+    /// Optional coin IDs to spend first: coins of this CAT for the amount, XCH coins for the fee. Each must be selectable: confirmed, unspent, and not pending or locked in an offer. The coin of an expired partial offer is selectable, and spending it reclaims the offer's funds
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub coin_ids: Option<Vec<String>>,
@@ -371,7 +377,8 @@ pub struct BulkSendCat {
     /// Optional memos
     #[serde(default)]
     pub memos: Vec<String>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -409,7 +416,8 @@ pub struct MultiSend {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -462,7 +470,8 @@ pub struct CreateDid {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -492,7 +501,8 @@ pub struct BulkMintNfts {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -594,7 +604,8 @@ pub struct TransferNfts {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub clawback: Option<u64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -632,7 +643,8 @@ pub struct AddNftUri {
     pub fee_per_cost: Option<f64>,
     /// Type of URI
     pub kind: NftUriKind,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -676,7 +688,8 @@ pub struct AssignNftsToDid {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -711,7 +724,8 @@ pub struct TransferDids {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub clawback: Option<u64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -745,7 +759,8 @@ pub struct NormalizeDids {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -796,7 +811,8 @@ pub struct MintOption {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub deduct_fee: bool,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -839,7 +855,8 @@ pub struct ExerciseOptions {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -868,7 +885,8 @@ pub struct CancelOptions {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -903,7 +921,8 @@ pub struct TransferOptions {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub clawback: Option<u64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -937,7 +956,8 @@ pub struct FinalizeClawback {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,
@@ -966,7 +986,8 @@ pub struct ClaimClawback {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub fee_per_cost: Option<f64>,
-    /// Whether to automatically submit the transaction
+    /// Whether to submit the transaction automatically. If set, coin selection won't reclaim
+    /// the funds of expired partial offers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub auto_submit: bool,

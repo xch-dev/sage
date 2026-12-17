@@ -67,6 +67,14 @@ pub struct TransactionInput {
     pub address: String,
     pub asset: Option<Asset>,
     pub outputs: Vec<TransactionOutput>,
+    /// The id of the wallet's expired partial offer whose funds this input holds. Spending it
+    /// reclaims them, which ends the offer. Automatic coin selection only picks such a coin
+    /// when the other coins don't cover the transaction, and only for a request that isn't
+    /// submitted automatically, so that this summary can be reviewed first. Offers never
+    /// select it. A coin chosen explicitly by id may be one either way
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub reclaimed_offer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

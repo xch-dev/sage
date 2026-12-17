@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT DISTINCT expired_partial_offer_hash AS \"expired_partial_offer_hash!\"\n        FROM selectable_coins\n        WHERE expired_partial_offer_hash IS NOT NULL\n        AND coin_hash IN (\n            SELECT coin_hash FROM partial_offers\n            WHERE coin_hash IS NOT NULL\n            AND expiration_timestamp IS NOT NULL\n            AND unixepoch() - ? >= expiration_timestamp\n        )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "expired_partial_offer_hash!",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "partial_offers",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "3f8504069c112f1b62aa86467f07ea21ddf9a29cb7840f94a6da800db1ffb0a6"
+}

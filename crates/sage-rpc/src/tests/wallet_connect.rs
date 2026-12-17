@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use chia_wallet_sdk::utils::Address;
 use sage_api::{
     Amount, BulkMintNfts, CreateDid, GetCats, GetDids, GetSyncStatus, ImportWatchWallet, IssueCat,
     Login, MakeOffer, OfferAmount, SendXch,
@@ -262,6 +263,18 @@ async fn asset_balance_finds_dids_and_nfts_by_id() -> Result<()> {
             .await
             .is_err()
     );
+
+    // A CAT asset ID is plain hex, so a singleton's launcher ID parses as one, but no token has
+    // it, so it has no balance.
+    for id in [&nft_id, &did_id] {
+        let launcher_id = hex::encode(Address::decode(id)?.puzzle_hash);
+        assert_balance(
+            &balance(&app, Some(AssetCoinType::Cat), Some(launcher_id)).await?,
+            0,
+            0,
+            0,
+        );
+    }
 
     Ok(())
 }

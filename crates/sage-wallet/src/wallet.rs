@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -52,7 +52,15 @@ use crate::{CoinSelectionAsset, WalletError};
 /// Shows that a wallet's spend lock is held, until it's dropped. See [`Wallet::lock_spends`].
 #[derive(Debug)]
 pub struct SpendGuard<'a> {
+    reclaim_allowed: &'a AtomicBool,
     _guard: MutexGuard<'a, ()>,
+}
+
+impl Drop for SpendGuard<'_> {
+    fn drop(&mut self) {
+        // This runs before the lock is released, so the next holder starts from the default.
+        self.reclaim_allowed.store(false, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +83,10 @@ pub struct Wallet {
     /// Held from when coins are selected for a transaction or offer until it's recorded, so
     /// that coin selection never picks a coin another request is about to spend or lock.
     spend_lock: Mutex<()>,
+    /// Whether automatic coin selection may pick the coins of expired partial offers, which
+    /// reclaims them. It's only set while the holder of the spend lock allows it. See
+    /// [`Wallet::lock_spends_allowing_reclaim`].
+    reclaim_allowed: AtomicBool,
 }
 
 impl Wallet {
@@ -98,6 +110,7 @@ impl Wallet {
             transaction_expiration: AtomicU64::new(0),
             offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
+            reclaim_allowed: AtomicBool::new(false),
         }
     }
 
@@ -112,9 +125,44 @@ impl Wallet {
     /// The helpers that record a transaction or offer take a [`SpendGuard`], so an endpoint
     /// that forgets the lock doesn't compile. Take it before selecting any coins, not just
     /// before recording, or the selection isn't covered.
+    ///
+    /// While this guard is held, automatic coin selection never picks the coin of an expired
+    /// partial offer. See [`Wallet::lock_spends_for_request`] for requests that may.
     pub async fn lock_spends(&self) -> SpendGuard<'_> {
+        self.lock_spends_allowing_reclaim(false).await
+    }
+
+    /// Like [`Wallet::lock_spends`], for a request that builds a transaction and says whether
+    /// to submit it automatically.
+    ///
+    /// Spending the coin of an expired partial offer reclaims the offer's funds, which ends
+    /// the offer. So automatic coin selection may only pick such a coin, when the other coins
+    /// don't cover the transaction, if the user is shown the transaction's inputs, and that it
+    /// reclaims an offer, before it's submitted. That's only the case when it isn't submitted
+    /// automatically, so the summary can be reviewed first. Coins chosen explicitly by id may
+    /// be such coins either way, and offers never select them automatically.
+    pub async fn lock_spends_for_request(&self, auto_submit: bool) -> SpendGuard<'_> {
+        self.lock_spends_allowing_reclaim(!auto_submit).await
+    }
+
+    /// Takes the spend lock, letting automatic coin selection pick the coins of expired
+    /// partial offers while it's held if `reclaim` is set.
+    async fn lock_spends_allowing_reclaim(&self, reclaim: bool) -> SpendGuard<'_> {
+        let guard = self.spend_lock.lock().await;
+        self.reclaim_allowed.store(reclaim, Ordering::SeqCst);
+
         SpendGuard {
-            _guard: self.spend_lock.lock().await,
+            reclaim_allowed: &self.reclaim_allowed,
+            _guard: guard,
+        }
+    }
+
+    /// Which coins automatic coin selection may pick now, given the spend lock's holder.
+    fn coin_pool(&self) -> CoinPool {
+        if self.reclaim_allowed.load(Ordering::SeqCst) {
+            CoinPool::ReclaimIfNeeded
+        } else {
+            CoinPool::Ordinary
         }
     }
 
@@ -155,11 +203,20 @@ impl Wallet {
         &self,
         amount: u64,
         selected_coin_ids: &HashSet<Bytes32>,
+        pool: CoinPool,
     ) -> Result<Vec<Coin>, WalletError> {
         let mut selectable_coins = self.db.selectable_xch_coins().await?;
         selectable_coins.retain(|coin| !selected_coin_ids.contains(&coin.coin_id()));
 
-        select_coins_of(CoinSelectionAsset::Xch, selectable_coins, amount)
+        let reclaimable_coin_ids = self.db.reclaimable_coin_ids(Bytes32::default()).await?;
+
+        select_coins_from_pool(
+            CoinSelectionAsset::Xch,
+            selectable_coins,
+            &reclaimable_coin_ids,
+            amount,
+            pool,
+        )
     }
 
     async fn select_cat_coins(
@@ -167,9 +224,12 @@ impl Wallet {
         asset_id: Bytes32,
         amount: u64,
         selected_coin_ids: &HashSet<Bytes32>,
+        pool: CoinPool,
     ) -> Result<Vec<Cat>, WalletError> {
         let mut cat_coins = self.db.selectable_cat_coins(asset_id).await?;
         cat_coins.retain(|cat| !selected_coin_ids.contains(&cat.coin.coin_id()));
+
+        let reclaimable_coin_ids = self.db.reclaimable_coin_ids(asset_id).await?;
 
         let mut cats = HashMap::new();
         let mut selectable_coins = Vec::new();
@@ -179,12 +239,16 @@ impl Wallet {
             selectable_coins.push(cat.coin);
         }
 
-        Ok(
-            select_coins_of(CoinSelectionAsset::Cat(asset_id), selectable_coins, amount)?
-                .into_iter()
-                .map(|coin| cats[&coin])
-                .collect(),
-        )
+        Ok(select_coins_from_pool(
+            CoinSelectionAsset::Cat(asset_id),
+            selectable_coins,
+            &reclaimable_coin_ids,
+            amount,
+            pool,
+        )?
+        .into_iter()
+        .map(|coin| cats[&coin])
+        .collect())
     }
 
     pub async fn spend(
@@ -193,7 +257,26 @@ impl Wallet {
         selected_coin_ids: Vec<Bytes32>,
         actions: &[Action],
     ) -> Result<Outputs, WalletError> {
-        let mut spends = self.prepare_spends(ctx, selected_coin_ids, actions).await?;
+        self.spend_from_pool(ctx, selected_coin_ids, actions, self.coin_pool())
+            .await
+    }
+
+    /// Spends the selected coins and whatever else automatic coin selection picks from the
+    /// pool. Offers pass [`CoinPool::Ordinary`], so that they never reclaim an expired partial
+    /// offer by selecting its coin, whatever the spend lock allows, since their inputs aren't
+    /// shown to the user before they're shared.
+    async fn spend_from_pool(
+        &self,
+        ctx: &mut SpendContext,
+        selected_coin_ids: Vec<Bytes32>,
+        actions: &[Action],
+        pool: CoinPool,
+    ) -> Result<Outputs, WalletError> {
+        let mut spends = self
+            .prepare_spends_for_selection(ctx, &selected_coin_ids)
+            .await?;
+        self.select_spends_for_deltas(ctx, &mut spends, Deltas::from_actions(actions), &[], pool)
+            .await?;
         let deltas = spends.apply(ctx, actions)?;
         self.complete_spends(ctx, &deltas, spends).await
     }
@@ -300,6 +383,7 @@ impl Wallet {
             spends,
             Deltas::from_actions(actions),
             excluded_coin_ids,
+            self.coin_pool(),
         )
         .await
     }
@@ -310,6 +394,7 @@ impl Wallet {
         spends: &mut Spends,
         mut deltas: Deltas,
         excluded_coin_ids: &[Bytes32],
+        pool: CoinPool,
     ) -> Result<(), WalletError> {
         self.ensure_spendable()?;
 
@@ -337,7 +422,7 @@ impl Wallet {
                     }
 
                     let coins = self
-                        .select_xch_coins(coin_amount(required_amount)?, &selected_coin_ids)
+                        .select_xch_coins(coin_amount(required_amount)?, &selected_coin_ids, pool)
                         .await?;
 
                     for coin in coins {
@@ -361,6 +446,7 @@ impl Wallet {
                                 asset_id,
                                 coin_amount(required_amount)?,
                                 &selected_coin_ids,
+                                pool,
                             )
                             .await?;
 
@@ -600,6 +686,44 @@ impl Wallet {
     }
 }
 
+/// Which coins automatic coin selection may pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoinPool {
+    /// Only coins that aren't held by expired partial offers.
+    Ordinary,
+    /// Every selectable coin, using those of expired partial offers only if the others can't
+    /// cover the amount.
+    ReclaimIfNeeded,
+}
+
+/// Selects coins of `asset` covering `amount` from the pool.
+///
+/// Spending the coin of an expired partial offer reclaims it, which ends its offer and costs
+/// more than an ordinary spend. So the ordinary coins are tried first. If they fail for any
+/// reason, such as needing too many coins, and the pool allows it, every coin is tried, and
+/// that error is the one returned, so that it says how much was available in all.
+fn select_coins_from_pool(
+    asset: CoinSelectionAsset,
+    selectable_coins: Vec<Coin>,
+    reclaimable_coin_ids: &HashSet<Bytes32>,
+    amount: u64,
+    pool: CoinPool,
+) -> Result<Vec<Coin>, WalletError> {
+    let ordinary_coins = selectable_coins
+        .iter()
+        .copied()
+        .filter(|coin| !reclaimable_coin_ids.contains(&coin.coin_id()))
+        .collect::<Vec<_>>();
+
+    // With nothing to reclaim, or nothing allowed to be, only the ordinary coins are tried.
+    if pool == CoinPool::Ordinary || ordinary_coins.len() == selectable_coins.len() {
+        return select_coins_of(asset, ordinary_coins, amount);
+    }
+
+    select_coins_of(asset, ordinary_coins, amount)
+        .or_else(|_| select_coins_of(asset, selectable_coins, amount))
+}
+
 /// Selects coins of `asset` covering `amount`, saying what was short if they can't.
 fn select_coins_of(
     asset: CoinSelectionAsset,
@@ -616,4 +740,129 @@ fn select_coins_of(
         available,
         error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chia_wallet_sdk::utils::CoinSelectionError;
+
+    use super::*;
+
+    fn coin(id: u32, amount: u64) -> Coin {
+        let mut puzzle_hash = [0; 32];
+        puzzle_hash[..4].copy_from_slice(&id.to_be_bytes());
+        Coin::new(Bytes32::default(), puzzle_hash.into(), amount)
+    }
+
+    fn select(
+        coins: &[Coin],
+        reclaimable: &[Coin],
+        amount: u64,
+        pool: CoinPool,
+    ) -> Result<Vec<Coin>, WalletError> {
+        let mut selectable_coins = coins.to_vec();
+        selectable_coins.extend_from_slice(reclaimable);
+
+        select_coins_from_pool(
+            CoinSelectionAsset::Xch,
+            selectable_coins,
+            &reclaimable.iter().map(Coin::coin_id).collect(),
+            amount,
+            pool,
+        )
+    }
+
+    #[test]
+    fn ordinary_coins_are_preferred_over_a_closer_reclaimable_fit() -> anyhow::Result<()> {
+        let ordinary = coin(1, 700);
+        let reclaimable = coin(2, 300);
+
+        // Selecting from every coin would pick the closer fit.
+        assert_eq!(
+            select_coins(vec![ordinary, reclaimable], 250)?,
+            vec![reclaimable]
+        );
+
+        for pool in [CoinPool::Ordinary, CoinPool::ReclaimIfNeeded] {
+            assert_eq!(
+                select(&[ordinary], &[reclaimable], 250, pool)?,
+                vec![ordinary]
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn reclaimable_coins_are_only_used_when_needed_and_allowed() -> anyhow::Result<()> {
+        let ordinary = coin(1, 700);
+        let reclaimable = coin(2, 300);
+
+        let mut selected = select(&[ordinary], &[reclaimable], 900, CoinPool::ReclaimIfNeeded)?;
+        selected.sort_by_key(|coin| coin.amount);
+        assert_eq!(selected, vec![reclaimable, ordinary]);
+
+        // Without them, the error says how much was available to select from.
+        assert!(matches!(
+            select(&[ordinary], &[reclaimable], 900, CoinPool::Ordinary),
+            Err(WalletError::InsufficientCoins {
+                needed: 900,
+                available: 700,
+                error: CoinSelectionError::InsufficientBalance(_),
+                ..
+            })
+        ));
+
+        assert!(matches!(
+            select(&[], &[reclaimable], 100, CoinPool::Ordinary),
+            Err(WalletError::InsufficientCoins {
+                available: 0,
+                error: CoinSelectionError::NoSpendableCoins,
+                ..
+            })
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn when_no_coins_cover_the_amount_the_error_counts_every_coin() {
+        let ordinary = coin(1, 700);
+        let reclaimable = coin(2, 300);
+
+        assert!(matches!(
+            select(&[ordinary], &[reclaimable], 1500, CoinPool::ReclaimIfNeeded),
+            Err(WalletError::InsufficientCoins {
+                needed: 1500,
+                available: 1000,
+                error: CoinSelectionError::InsufficientBalance(_),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn reclaimable_coins_are_used_when_ordinary_coins_fail_for_another_reason() -> anyhow::Result<()>
+    {
+        // The ordinary coins cover the amount, but only with more coins than a transaction may
+        // spend.
+        let ordinary = (0..600).map(|id| coin(id, 1)).collect::<Vec<_>>();
+        let reclaimable = coin(1000, 1000);
+
+        assert!(matches!(
+            select(&ordinary, &[reclaimable], 550, CoinPool::Ordinary),
+            Err(WalletError::InsufficientCoins {
+                available: 600,
+                error: CoinSelectionError::ExceededMaxCoins,
+                ..
+            })
+        ));
+
+        assert_eq!(
+            select(&ordinary, &[reclaimable], 550, CoinPool::ReclaimIfNeeded)?,
+            vec![reclaimable]
+        );
+
+        Ok(())
+    }
 }
