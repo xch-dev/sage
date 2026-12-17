@@ -29,3 +29,31 @@ Rayon threads, system app builds and Vitest workers. Explicit worker flags and e
 take precedence. For other agents set `SAGE_AGENT_BUILD=1`. Set `SAGE_AGENT_BUILD=0`
 to opt out. CI and Windows skip automatic limits. Separate clones have separate
 queues. The OS releases slots on exit. Never remove the coordination file.
+
+## Fast feedback between edits
+
+Keep the same worktree, Cargo target directory and feature flags across edits and
+review rounds. Leave incremental artifacts in place. Never copy a whole target
+directory from another worktree or share a writable one. Cargo can reuse a stale
+test binary when the destination sources have older timestamps.
+
+For a Rust unit test, run the test directly. Skip a separate check first when
+the test already builds the code you changed. Drop `--lib` for other targets.
+
+```sh
+SQLX_OFFLINE=true python3 scripts/agent-run.py cargo test -p sage-wallet --lib sync_manager::peer_state::tests
+```
+
+Before the first frontend command and after dependency changes, run
+`pnpm install --frozen-lockfile --prefer-offline` once. This uses the local store
+when possible and can fetch missing packages. Keep install scripts enabled.
+For a one-off test, use the installed Vitest directly to avoid pnpm startup.
+`pnpm test:unit` already passes `src` as a filter, so adding a path can still
+select the entire suite.
+
+```sh
+python3 scripts/agent-run.py node_modules/.bin/vitest run --dir src src/lib/fees.test.ts
+```
+
+Keep test isolation enabled. Verify the intended files and test counts, widen
+coverage for shared changes and run all applicable final checks.
