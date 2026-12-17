@@ -2019,6 +2019,40 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn interrupted_delta_restores_the_input_without_its_change() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let fork = PeerSimulator::new().await?;
+        let coin = fork.lock().await.new_coin(test.puzzle_hash, 1000);
+        let change = Coin::new(coin.coin_id(), test.puzzle_hash, 400);
+        let pending = Coin::new(coin.coin_id(), test.puzzle_hash, 300);
+        let mut tx = test.wallet.db.tx().await?;
+        tx.insert_height(0).await?;
+        tx.insert_height(1).await?;
+        // The spend and change were committed but the new checkpoint never was.
+        tx.insert_coin(CoinState::new(coin, Some(1), Some(0)))
+            .await?;
+        tx.insert_coin(CoinState::new(change, None, Some(1)))
+            .await?;
+        tx.insert_coin(CoinState::new(pending, None, None)).await?;
+        for output in [coin, change, pending] {
+            tx.update_coin(output.coin_id(), Bytes32::default(), test.puzzle_hash)
+                .await?;
+        }
+        tx.commit().await?;
+        assert_eq!(test.wallet.db.latest_peak().await?.unwrap().0, 0);
+        fork.lock().await.create_block();
+        assert!(sync_once(&test, &fork).await?);
+        let mut tx = test.wallet.db.read_tx().await?;
+        assert_eq!(
+            tx.coin_heights(coin.coin_id()).await?.unwrap().spent_height,
+            None
+        );
+        assert!(!tx.is_known_coin(change.coin_id()).await?);
+        assert!(tx.is_known_coin(pending.coin_id()).await?);
+        Ok(())
+    }
+
     /// Stores peaks with header hashes the simulator's chain doesn't have at each of `heights`,
     /// as if they had been reorged out, then syncs the wallet again.
     async fn resync_with_orphaned_peaks(
@@ -2046,7 +2080,20 @@ mod tests {
     async fn orphaned_peaks_fall_back_to_an_earlier_one() -> anyhow::Result<()> {
         let mut test = TestWallet::new(1000).await?;
         let good_peak = test.wallet.db.latest_peak().await?.expect("no peak");
-        let orphaned_heights = (1..=MAX_PEAK_FALLBACKS as u32).map(|offset| good_peak.0 + offset);
+        // Two common checkpoints distinguish using the earlier one from clearing
+        // everything and recording the same tip again after a full replay.
+        test.sim.lock().await.create_block();
+        let tip = test.sim.lock().await.header_hash();
+        test.state
+            .lock()
+            .await
+            .update_peak(test.peer.socket_addr().ip(), good_peak.0 + 1, tip);
+        test.wallet
+            .db
+            .insert_block(good_peak.0 + 1, tip, None, true)
+            .await?;
+        let orphaned_heights =
+            (1..MAX_PEAK_FALLBACKS as u32).map(|offset| good_peak.0 + 1 + offset);
 
         resync_with_orphaned_peaks(&test, orphaned_heights).await?;
         test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
@@ -2055,8 +2102,14 @@ mod tests {
         assert_eq!(test.state.lock().await.peer_count(), 1);
         assert_eq!(test.wallet.db.xch_balance().await?, 1000);
 
-        // The orphaned peaks are forgotten, so the next sync starts from the good one.
-        assert_eq!(test.wallet.db.latest_peak().await?, Some(good_peak));
+        assert_eq!(
+            test.wallet.db.latest_peak().await?,
+            Some((good_peak.0 + 1, tip))
+        );
+        assert_eq!(
+            test.wallet.db.latest_peak_below(good_peak.0 + 1).await?,
+            Some(good_peak)
+        );
 
         Ok(())
     }

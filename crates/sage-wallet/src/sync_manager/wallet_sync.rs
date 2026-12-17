@@ -309,6 +309,11 @@ async fn sync_from_peak(
         |(height, header_hash)| (Some(height), header_hash),
     );
 
+    let spends = match start_height {
+        Some(height) => wallet.db.spends_after(height).await?,
+        None => Vec::new(),
+    };
+
     replay_partial_offers(
         wallet,
         peer,
@@ -341,6 +346,40 @@ async fn sync_from_peak(
             command_sender.clone(),
         )
         .await?;
+    }
+
+    // A live update or interrupted delta can leave a spend above even an accepted
+    // checkpoint. The winning chain omits an unchanged input. Recheck just these IDs
+    // from genesis instead of replaying the whole wallet on every active reconnect.
+    for batch in spends.chunks(1000) {
+        let states = peer
+            .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
+            .await?;
+        if states.len() != batch.len() {
+            return Err(WalletError::PeerMisbehaved);
+        }
+        let restored = states
+            .into_iter()
+            .filter(|s| s.spent_height.is_none())
+            .collect::<Vec<_>>();
+        if !restored.is_empty() {
+            incremental_sync(wallet, restored, true, sync_sender, command_sender).await?;
+        }
+    }
+
+    // A restored input can leave its old change in the wallet. A missing puzzle
+    // response alone isn't evidence of removal. Check each contradictory child by ID.
+    for id in wallet.db.conflicting_change(start_height).await? {
+        if peer
+            .fetch_optional_coin(id, wallet.genesis_challenge)
+            .await?
+            .is_none()
+        {
+            let mut tx = wallet.db.tx().await?;
+            tx.remove_orphaned_change(id).await?;
+            tx.commit().await?;
+            sync_sender.send(SyncEvent::CoinsUpdated).await.ok();
+        }
     }
 
     Ok(())

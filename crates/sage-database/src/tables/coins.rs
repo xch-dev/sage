@@ -144,6 +144,37 @@ impl Database {
         are_coins_spendable(&self.pool, coin_ids).await
     }
 
+    /// Coins the peer's delta can omit if their spend was undone but their creation
+    /// predates the checkpoint. Capture them before applying the delta.
+    pub async fn spends_after(&self, height: u32) -> Result<Vec<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT hash FROM coins WHERE spent_height > ?1 AND created_height <= ?1",
+        )
+        .bind(height)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Convert::convert)
+        .collect()
+    }
+
+    /// A confirmed child cannot coexist with an unspent parent. Only consider ordinary
+    /// change above the replay checkpoint. An unconfirmed output can still be pending.
+    pub async fn conflicting_change(&self, checkpoint: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT c.hash FROM coins c JOIN coins parent ON parent.hash = c.parent_coin_hash
+             WHERE c.created_height > ? AND c.asset_id = 0 AND c.spent_height IS NULL
+               AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL
+               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4))",
+        )
+        .bind(checkpoint.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Convert::convert)
+        .collect()
+    }
+
     pub async fn total_coin_count(&self) -> Result<u32> {
         total_coin_count(&self.pool).await
     }
@@ -337,6 +368,20 @@ impl DatabaseTx<'_> {
         mempool_item_id: Bytes32,
     ) -> Result<()> {
         set_transaction_children_unsynced(&mut *self.tx, mempool_item_id).await
+    }
+
+    /// Recheck the conflict under the write lock after waiting for the peer.
+    pub async fn remove_orphaned_change(&mut self, id: Bytes32) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL AND spent_height IS NULL
+             AND EXISTS (SELECT 1 FROM coins parent WHERE parent.hash = coins.parent_coin_hash
+                         AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id)",
+        )
+        .bind(id.as_ref())
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
     }
 
     pub async fn delete_coin(&mut self, coin_id: Bytes32) -> Result<()> {

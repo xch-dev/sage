@@ -244,6 +244,16 @@ impl TestApp {
         self.consume_until(|event| matches!(event, SyncEvent::Subscribed))
             .await;
 
+        // Creating a block directly doesn't send NewPeakWallet. Announce the funding
+        // height before reconnecting so this peer can serve the wallet's known history.
+        if !amounts.is_empty() {
+            let sim = self.sim.lock().await;
+            self.sage.read().await.peer_state.lock().await.update_peak(
+                self.sim.socket_addr().ip(),
+                sim.height(),
+                sim.header_hash(),
+            );
+        }
         Ok(fingerprint)
     }
 
