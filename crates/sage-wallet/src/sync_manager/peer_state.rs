@@ -90,9 +90,23 @@ impl PeerState {
             .collect()
     }
 
-    pub(super) fn drop_lagging_peers(&mut self, height: u32) {
+    pub(super) fn drop_lagging_peers(&mut self, height: u32, target: usize) {
         self.peers
             .retain(|_, info| info.user_managed || !is_too_far_behind(info.claimed_peak, height));
+
+        // Even a one-block gap can last indefinitely. Rotate one automatic
+        // connection if discovery would otherwise have no room to try another.
+        if target > 0
+            && self.peer_count() >= target
+            && self.sync_peer_at_least(height).is_none()
+            && let Some((&ip, _)) = self
+                .peers
+                .iter()
+                .filter(|(_, info)| !info.user_managed)
+                .min_by_key(|(_, info)| info.claimed_peak)
+        {
+            self.remove_peer(ip);
+        }
     }
 
     /// Whether a peer claiming `peak` is more than [`MAX_PEER_LAG`] blocks behind the peak the
@@ -366,13 +380,16 @@ mod tests {
         let now = Instant::now();
         let old = add_peer(&mut state, 1, 10, now, false).await?;
         let manual = add_peer(&mut state, 2, 10, now, true).await?;
+        let near = add_peer(&mut state, 4, 19, now, false).await?;
+        state.drop_lagging_peers(20, 2);
+        assert!(!state.is_connected(near));
         assert!(state.sync_peer_at_least(20).is_none());
         let current = add_peer(&mut state, 3, 20, now, false).await?;
         assert_eq!(
             state.sync_peer_at_least(20).unwrap().socket_addr(),
             state.peer(current).unwrap().peer.socket_addr()
         );
-        state.drop_lagging_peers(20);
+        state.drop_lagging_peers(20, 2);
         assert!(!state.is_connected(old));
         assert!(state.is_connected(manual));
         assert!(state.is_connected(current));

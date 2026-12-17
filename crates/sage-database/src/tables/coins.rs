@@ -205,7 +205,11 @@ impl Database {
     }
 
     pub async fn subscription_coin_ids(&self) -> Result<Vec<Bytes32>> {
-        subscription_coin_ids(&self.pool).await
+        subscription_coin_ids(&self.pool, false).await
+    }
+
+    pub async fn spent_subscription_coin_ids(&self) -> Result<Vec<Bytes32>> {
+        subscription_coin_ids(&self.pool, true).await
     }
 
     pub async fn xch_balance(&self) -> Result<u128> {
@@ -386,6 +390,7 @@ impl DatabaseTx<'_> {
         .await?;
         if result.rows_affected() != 0 {
             for item in dependent {
+                self.set_transaction_children_unsynced(item).await?;
                 self.remove_mempool_item(item).await?;
             }
         }
@@ -654,18 +659,19 @@ async fn insert_lineage_proof(
 /// The current coins of partial offers are included even when their puzzle hasn't been
 /// verified, which keeps them out of `wallet_coins`, since their spends are how fills and
 /// claw backs are found.
-async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>) -> Result<Vec<Bytes32>> {
+async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>, spent: bool) -> Result<Vec<Bytes32>> {
     sqlx::query(
         "
         SELECT coin_hash FROM wallet_coins
-        WHERE spent_height IS NULL
+        WHERE (spent_height IS NOT NULL) = ?1
         AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
         UNION
         SELECT coins.hash AS coin_hash FROM partial_offers
         INNER JOIN coins ON coins.hash = partial_offers.coin_hash
-        WHERE coins.spent_height IS NULL
+        WHERE (coins.spent_height IS NOT NULL) = ?1
         ",
     )
+    .bind(spent)
     .fetch_all(conn)
     .await?
     .into_iter()

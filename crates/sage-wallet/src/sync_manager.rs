@@ -822,7 +822,7 @@ impl SyncManager {
             && let Some(height) = minimum_height
         {
             // Leave room for discovery even when every slot is occupied by stale nodes.
-            state.drop_lagging_peers(height);
+            state.drop_lagging_peers(height, self.options.target_peers);
         }
 
         match &mut self.initial_wallet_sync {
@@ -2021,6 +2021,11 @@ mod tests {
 
     #[tokio::test]
     async fn restored_clawback_is_subscribed_by_id() -> anyhow::Result<()> {
+        check_restored_clawback(false).await?;
+        check_restored_clawback(true).await
+    }
+
+    async fn check_restored_clawback(genesis: bool) -> anyhow::Result<()> {
         let test = TestWallet::new(0).await?;
         let fork = PeerSimulator::new().await?;
         let clawback = ClawbackV2::new(test.puzzle_hash, id(5), 1000, 400, false);
@@ -2037,6 +2042,9 @@ mod tests {
         tx.commit().await?;
 
         let (mut manager, _sender, _events) = manager_with_events(Some(test.wallet.clone()));
+        if genesis {
+            test.wallet.db.remove_peaks_from(0).await?;
+        }
         let (peer, receiver) = fork.connect_raw().await?;
         assert!(
             manager
@@ -2062,7 +2070,8 @@ mod tests {
         let fork = PeerSimulator::new().await?;
         let coin = fork.lock().await.new_coin(test.puzzle_hash, 1000);
         let change = Coin::new(coin.coin_id(), test.puzzle_hash, 400);
-        let pending = Coin::new(coin.coin_id(), test.puzzle_hash, 300);
+        let other = fork.lock().await.new_coin(test.puzzle_hash, 500);
+        let pending = Coin::new(id(8), test.puzzle_hash, 300);
         let mut tx = test.wallet.db.tx().await?;
         tx.insert_height(0).await?;
         tx.insert_height(1).await?;
@@ -2072,13 +2081,21 @@ mod tests {
         tx.insert_coin(CoinState::new(change, None, Some(1)))
             .await?;
         tx.insert_coin(CoinState::new(pending, None, None)).await?;
-        for output in [coin, change, pending] {
+        tx.insert_coin(CoinState::new(other, None, Some(0))).await?;
+        for output in [coin, change, pending, other] {
             tx.update_coin(output.coin_id(), Bytes32::default(), test.puzzle_hash)
                 .await?;
         }
         // A pending spend of the orphan must not leave it spendable on cancellation.
         tx.insert_mempool_item(id(9), Signature::default(), 0)
             .await?;
+        tx.insert_mempool_item(id(8), Signature::default(), 0)
+            .await?;
+        tx.insert_mempool_coin(id(8), pending.coin_id(), false, true)
+            .await?;
+        tx.insert_mempool_coin(id(9), other.coin_id(), true, false)
+            .await?;
+        tx.set_children_synced(other.coin_id()).await?;
         tx.insert_mempool_coin(id(9), change.coin_id(), true, false)
             .await?;
         tx.commit().await?;
@@ -2091,8 +2108,17 @@ mod tests {
             None
         );
         assert!(!tx.is_known_coin(change.coin_id()).await?);
-        assert!(test.wallet.db.mempool_items().await?.is_empty());
-        assert!(tx.is_known_coin(pending.coin_id()).await?);
+        let items = test.wallet.db.mempool_items_with_coins().await?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].hash, id(8));
+        assert_eq!(items[0].created[0].coin, pending);
+        drop(tx);
+        let mut tx = test.wallet.db.tx().await?;
+        tx.mark_coin_spent(other.coin_id(), 1).await?;
+        assert!(
+            !tx.is_coin_spent_with_children_synced(other.coin_id())
+                .await?
+        );
         Ok(())
     }
 

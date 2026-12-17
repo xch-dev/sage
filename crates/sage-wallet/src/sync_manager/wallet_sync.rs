@@ -328,7 +328,9 @@ async fn sync_from_peak(
 
     let spends = match start_height {
         Some(height) => wallet.db.spends_after(height).await?,
-        None => Vec::new(),
+        // Genesis puzzle queries cover ordinary coins, but can miss an
+        // unhinted clawback or asset that was spent on the old branch.
+        None => wallet.db.spent_subscription_coin_ids().await?,
     };
 
     replay_partial_offers(
@@ -372,7 +374,9 @@ async fn sync_from_peak(
         let states = peer
             .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
             .await?;
-        if states.len() != batch.len() {
+        // Only a creation at or below an accepted checkpoint is guaranteed
+        // to exist. During genesis replay even the creation can be orphaned.
+        if start_height.is_some() && states.len() != batch.len() {
             return Err(WalletError::PeerMisbehaved);
         }
         let restored = states
