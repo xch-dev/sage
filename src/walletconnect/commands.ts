@@ -386,10 +386,24 @@ export const walletConnectCommands = {
       // never expires.
       expiresAt: expiresAt.optional(),
       expiresAtSecond: misspelledExpiresAt,
+      // First split the coins the offer would spend into the exact amounts it
+      // offers, in a transaction paying this fee, so the offer spends one coin
+      // per asset and the rest of the balance isn't locked up by it. The offer
+      // is pending until that transaction confirms, so it shouldn't be shared
+      // before then. If the coins are already the exact amounts, nothing is
+      // split.
+      preSplitFee: safeAmount.optional(),
+      // Fee rate for the split, in mojos per cost: its fee is raised until it
+      // covers the split's cost at this rate, and `preSplitFee` is the least it
+      // pays. Only used with `preSplitFee`.
+      preSplitFeePerCost: z.number().finite().nonnegative().optional(),
     }),
     returnType: z.object({
       id: z.string(),
       offer: z.string(),
+      // Set when the coins had to be split: the offer is pending until this
+      // transaction confirms.
+      preSplitTransactionId: z.string().optional(),
     }),
     confirm: true,
   },
