@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE blocks SET is_peak = FALSE WHERE is_peak AND height >= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "cd47627e764c84475508801c4789d90004480284174a990c90fff84faeb5af27"
+}

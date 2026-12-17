@@ -796,15 +796,40 @@ impl SyncManager {
     }
 
     async fn update_tasks(&mut self) {
+        // A peer below a known spend returns that coin as unspent on replay. A checkpoint
+        // alone isn't a reliable floor: it may be a bogus claim, or absent after a resync.
+        // Read before locking peer state, only when about to choose a sync peer.
+        let minimum_height = if matches!(self.initial_wallet_sync, InitialWalletSync::Idle)
+            && self
+                .retry_sync_at
+                .is_none_or(|retry| Instant::now() >= retry)
+            && let Some(wallet) = &self.wallet
+            && self.state.lock().await.peer_count() > 0
+        {
+            match wallet.db.latest_coin_height().await {
+                Ok(height) => Some(height),
+                Err(error) => {
+                    warn!("Failed to read the latest coin height: {error}");
+                    self.retry_sync_later().await;
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut state = self.state.lock().await;
+        if self.options.discover_peers
+            && let Some(height) = minimum_height
+        {
+            // Leave room for discovery even when every slot is occupied by stale nodes.
+            state.drop_lagging_peers(height);
+        }
 
         match &mut self.initial_wallet_sync {
             sync @ InitialWalletSync::Idle => {
-                if self
-                    .retry_sync_at
-                    .is_none_or(|retry_sync_at| Instant::now() >= retry_sync_at)
+                if let Some(height) = minimum_height
                     && let Some(wallet) = self.wallet.clone()
-                    && let Some(peer) = state.acquire_sync_peer()
+                    && let Some(peer) = state.sync_peer_at_least(height)
                 {
                     self.retry_sync_at = None;
                     let ip = peer.socket_addr().ip();
@@ -1094,13 +1119,19 @@ impl SyncManager {
 #[cfg(test)]
 mod tests {
     use chia_wallet_sdk::{
-        chia::protocol::{MempoolRemoveReason, RemovedMempoolItem},
+        chia::{
+            bls::master_to_wallet_hardened,
+            protocol::{MempoolRemoveReason, RemovedMempoolItem},
+            puzzle_types::DeriveSynthetic,
+        },
         client::Connector,
         test::PeerSimulator,
     };
     use sage_config::TESTNET11;
 
-    use crate::{FakeMempool, TestWallet, closed_peer, default_test_options, unresponsive_peer};
+    use crate::{
+        FakeMempool, TestWallet, WalletPeer, closed_peer, default_test_options, unresponsive_peer,
+    };
 
     use super::{wallet_sync::MAX_PEAK_FALLBACKS, *};
 
@@ -1706,8 +1737,9 @@ mod tests {
         let (mut manager, sender, mut events) =
             subscribed_manager(test.wallet.clone(), sync_ip, other_ip).await?;
 
-        // Every database write fails from here on.
-        test.pool.close().await;
+        // Fail the update, then allow the retry to read the wallet again.
+        sqlx::query("CREATE TRIGGER fail_update BEFORE INSERT ON coins BEGIN SELECT RAISE(ABORT, 'failed update'); END")
+            .execute(&test.pool).await?;
 
         sender
             .send(SyncCommand::HandleMessage {
@@ -1740,6 +1772,9 @@ mod tests {
         ));
 
         // Once the delay has passed, it syncs again.
+        sqlx::query("DROP TRIGGER fail_update")
+            .execute(&test.pool)
+            .await?;
         manager.retry_sync_at = Some(Instant::now());
         manager.update_tasks().await;
         assert!(matches!(
@@ -1813,21 +1848,19 @@ mod tests {
 
     #[tokio::test]
     async fn local_errors_during_the_initial_sync_do_not_ban_the_peer() -> anyhow::Result<()> {
-        let mut test = TestWallet::new(0).await?;
+        let test = TestWallet::new(0).await?;
+        let (mut manager, _sender) = bare_manager(Some(test.wallet.clone()));
+        let ip = test.peer.socket_addr().ip();
+        manager
+            .state
+            .lock()
+            .await
+            .add_peer_at(ip, WalletPeer::new(test.peer.clone()));
         test.pool.close().await;
 
-        test.sender
-            .send(SyncCommand::SwitchWallet {
-                wallet: Some(test.wallet.clone()),
-                delta_sync: true,
-            })
-            .await?;
-        test.consume_until(|event| matches!(event, SyncEvent::Start(_)))
-            .await;
-        test.consume_until(|event| matches!(event, SyncEvent::Stop))
-            .await;
-
-        let mut state = test.state.lock().await;
+        manager.update_tasks().await;
+        assert!(manager.retry_sync_at.is_some());
+        let mut state = manager.state.lock().await;
         assert_eq!(state.peer_count(), 1);
         assert!(state.banned_peers().is_empty());
 
@@ -1859,6 +1892,90 @@ mod tests {
         assert!(state.is_banned(other_ip));
         assert!(state.is_connected(sync_ip));
 
+        Ok(())
+    }
+
+    // Connect just this peer and let any initial sync finish before the next reconnect.
+    async fn sync_once(test: &TestWallet, sim: &PeerSimulator) -> anyhow::Result<bool> {
+        let (mut manager, _sender, _events) = manager_with_events(Some(test.wallet.clone()));
+        let (peer, receiver) = sim.connect_raw().await?;
+        assert!(manager.try_add_peer(peer, receiver, true, false).await);
+        manager.update_tasks().await;
+        timeout(Duration::from_secs(10), async {
+            while matches!(
+                manager.initial_wallet_sync,
+                InitialWalletSync::Syncing { .. }
+            ) {
+                manager.poll_tasks().await;
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(manager.state.lock().await.banned_peers().is_empty());
+        Ok(matches!(
+            manager.initial_wallet_sync,
+            InitialWalletSync::Subscribed(_)
+        ))
+    }
+
+    #[tokio::test]
+    async fn stale_replay_cannot_restore_a_spent_coin() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let stale = PeerSimulator::new().await?;
+        let current = PeerSimulator::new().await?;
+        let coin = stale.lock().await.new_coin(test.hardened_puzzle_hash, 1000);
+        let sk = master_to_wallet_hardened(&test.master_sk, 0).derive_synthetic();
+        let mut ctx = SpendContext::new();
+        StandardLayer::new(sk.public_key()).spend(&mut ctx, coin, Conditions::new())?;
+
+        // Leave a valid checkpoint after the spend even if the three newest are rejected.
+        let mut chain = current.lock().await;
+        chain.insert_coin(coin);
+        chain.create_block();
+        let spent = chain.spend_coins(ctx.take(), &[sk])?[&coin.coin_id()];
+        for _ in 0..=MAX_PEAK_FALLBACKS {
+            chain.create_block();
+            test.wallet
+                .db
+                .insert_block(chain.height(), chain.header_hash(), None, true)
+                .await?;
+        }
+        drop(chain);
+        incremental_sync(
+            &test.wallet,
+            vec![spent],
+            false,
+            &mpsc::channel(10).0,
+            &test.sender,
+        )
+        .await?;
+        let checkpoint = test.wallet.db.latest_peak().await?;
+
+        assert!(!sync_once(&test, &stale).await?);
+        assert_eq!(test.wallet.db.latest_peak().await?, checkpoint);
+        assert!(sync_once(&test, &current).await?);
+        assert_eq!(test.wallet.db.xch_balance().await?, 0);
+        assert_eq!(test.wallet.db.latest_peak().await?, checkpoint);
+
+        // A competing chain that has caught up but never included the spend can undo it.
+        for _ in 0..=checkpoint.unwrap().0 {
+            stale.lock().await.create_block();
+        }
+        // Interrupt the fallback after coins are written but before saving its new peak.
+        sqlx::query("CREATE TRIGGER fail_peak BEFORE INSERT ON blocks WHEN NEW.is_peak BEGIN SELECT RAISE(ABORT, 'failed peak'); END")
+            .execute(&test.pool).await?;
+        assert!(!sync_once(&test, &stale).await?);
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
+        assert_eq!(test.wallet.db.latest_peak().await?, None);
+        sqlx::query("DROP TRIGGER fail_peak")
+            .execute(&test.pool)
+            .await?;
+
+        // Both branches are now caught up. Replaying either must recover its own balance.
+        assert!(sync_once(&test, &current).await?);
+        assert_eq!(test.wallet.db.xch_balance().await?, 0);
+        assert!(sync_once(&test, &stale).await?);
+        assert_eq!(test.wallet.db.xch_balance().await?, 1000);
         Ok(())
     }
 
@@ -1918,16 +2035,8 @@ mod tests {
         assert_eq!(test.state.lock().await.peer_count(), 1);
         assert_eq!(test.wallet.db.xch_balance().await?, 1000);
 
-        // Only the peaks the peer rejected are forgotten, which leaves the lowest orphaned one
-        // for the next sync to reject.
-        assert_eq!(
-            test.wallet
-                .db
-                .latest_peak()
-                .await?
-                .map(|(height, _)| height),
-            Some(good_peak.0 + 1)
-        );
+        // Genesis replay also invalidates the untested orphan below the fallback limit.
+        assert_eq!(test.wallet.db.latest_peak().await?, Some(good_peak));
 
         Ok(())
     }

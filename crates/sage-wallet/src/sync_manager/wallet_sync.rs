@@ -176,16 +176,20 @@ pub async fn sync_wallet(
     // back to an earlier peak, a few times at most, and then to genesis. Genesis can't be
     // reorged out, so a rejection there is treated as the peer's fault and it's banned, as is a
     // rejection of a later page. An honest peer only sends one of those if its chain reorgs
-    // while the pages are being fetched, which is rare. The rejected peaks are only forgotten
-    // once the sync succeeds.
+    // while the pages are being fetched, which is rare. Invalidate rejected checkpoints
+    // before writing any earlier history, since a replay can be interrupted between pages.
     let mut start = if delta_sync {
         wallet.db.latest_peak().await?
     } else {
         None
     };
-    let mut rejected_peaks = Vec::new();
+    let mut rejections = 0;
 
     loop {
+        if start.is_none() {
+            // A bounded fallback can skip older checkpoints the peer never tested.
+            wallet.db.remove_peaks_from(0).await?;
+        }
         let result = sync_from_peak(
             &wallet,
             &peer,
@@ -204,8 +208,9 @@ pub async fn sync_wallet(
                      syncing from an earlier one",
                     peer.socket_addr()
                 );
-                rejected_peaks.push(height);
-                start = if rejected_peaks.len() < MAX_PEAK_FALLBACKS {
+                wallet.db.remove_peaks_from(height).await?;
+                rejections += 1;
+                start = if rejections < MAX_PEAK_FALLBACKS {
                     wallet.db.latest_peak_below(height).await?
                 } else {
                     None
@@ -216,10 +221,6 @@ pub async fn sync_wallet(
                 break;
             }
         }
-    }
-
-    for height in rejected_peaks {
-        wallet.db.remove_peak(height).await?;
     }
 
     for batch in unsynced.chunks(1000) {
