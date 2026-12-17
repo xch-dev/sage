@@ -8,6 +8,7 @@ import {
 import ConfirmationDialog from '@/components/ConfirmationDialog';
 import { TakeOfferConfirmation } from '@/components/confirmations/TakeOfferConfirmation';
 import Container from '@/components/Container';
+import { DeepLinkNotice } from '@/components/DeepLinkNotice';
 import Header from '@/components/Header';
 import { Loading } from '@/components/Loading';
 import { NumberFormat } from '@/components/NumberFormat';
@@ -24,6 +25,7 @@ import { Label } from '@/components/ui/label';
 import { FeeAmountInput, TokenAmountInput } from '@/components/ui/masked-input';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
+import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
 import { hasOfferExpired } from '@/lib/expiration';
@@ -36,15 +38,17 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useNetwork } from '@/hooks/useNetwork';
 
 export function Offer() {
   const { offer } = useParams();
   const { addError } = useErrors();
   const { isReadOnly } = useWallet();
+  const { promptIfEnabled } = useBiometric();
   const walletState = useWalletState();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadingStatus, setLoadingStatus] = useState(t`Initializing...`);
@@ -52,7 +56,13 @@ export function Offer() {
   const [status, setStatus] = useState<OfferRecordStatus | null>(null);
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
   const [response, setResponse] = useState<TakeOfferResponse | null>(null);
-  const [fee, setFee] = useState('');
+  // Prefilled from the URL (e.g. deep links); the route remounts per URL
+  const [fee, setFee] = useState(() => {
+    const feeMojos = searchParams.get('fee');
+    return feeMojos
+      ? fromMojos(feeMojos, walletState.sync.unit.precision).toString()
+      : '';
+  });
   // How much of a partial offer's requested asset to pay, or all that's left if empty.
   const [fillAmount, setFillAmount] = useState('');
   const [resolvedOffer, setResolvedOffer] = useState<string | null>(null);
@@ -192,6 +202,10 @@ export function Offer() {
       return;
     }
 
+    // takeOffer signs before the confirmation dialog, which only prompts when
+    // it does the signing itself, so ask here
+    if (!(await promptIfEnabled())) return;
+
     try {
       const result = await commands.takeOffer({
         offer: resolvedOffer,
@@ -209,6 +223,7 @@ export function Offer() {
       <Header title='View Offer' />
 
       <Container>
+        <DeepLinkNotice className='mb-4' />
         {isLoading ? (
           <Loading className='my-8' text={loadingStatus} />
         ) : (
