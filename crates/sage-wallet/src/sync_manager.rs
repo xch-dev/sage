@@ -2020,6 +2020,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_respects_live_spends_and_the_checkpoint_boundary() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let coin = Coin::new(id(8), test.puzzle_hash, 1000);
+        let mut tx = test.wallet.db.tx().await?;
+        for height in 1..=3 {
+            tx.insert_height(height).await?;
+        }
+        tx.insert_coin(CoinState::new(coin, Some(2), Some(1)))
+            .await?;
+        tx.commit().await?;
+        let expected = test
+            .wallet
+            .db
+            .coin_heights_by_ids(&[coin.coin_id()])
+            .await?;
+        let events = mpsc::channel(10).0;
+        let replay = |states, height| {
+            apply_replayed_spends(
+                &test.wallet,
+                expected.clone(),
+                states,
+                Some(height),
+                &events,
+                &test.sender,
+            )
+        };
+        assert!(matches!(
+            replay(vec![], 1).await,
+            Err(WalletError::PeerMisbehaved)
+        ));
+        replay(vec![], 0).await?;
+
+        // A newer live spend commits after we requested the earlier state.
+        let mut tx = test.wallet.db.tx().await?;
+        tx.insert_coin(CoinState::new(coin, Some(3), Some(1)))
+            .await?;
+        tx.commit().await?;
+        replay(vec![CoinState::new(coin, None, Some(1))], 1).await?;
+        let mut tx = test.wallet.db.read_tx().await?;
+        assert_eq!(
+            tx.coin_heights(coin.coin_id()).await?.unwrap().spent_height,
+            Some(3)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn restored_clawback_is_subscribed_by_id() -> anyhow::Result<()> {
         for genesis in [false, true] {
             check_replayed_clawback(genesis, false, 0).await?;

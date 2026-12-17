@@ -1,11 +1,11 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
 use chia_wallet_sdk::{chia::protocol::CoinStateFilters, prelude::*};
-use sage_database::DatabaseTx;
+use sage_database::{CoinHeights, DatabaseTx};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -371,31 +371,19 @@ async fn sync_from_peak(
     // checkpoint. The winning chain omits an unchanged input. Recheck just these IDs
     // from genesis instead of replaying the whole wallet on every active reconnect.
     for batch in spends.chunks(1000) {
+        let expected = wallet.db.coin_heights_by_ids(batch).await?;
         let states = peer
             .fetch_coins(batch.to_vec(), wallet.genesis_challenge)
             .await?;
-        let mut known = wallet.db.coin_heights_by_ids(batch).await?;
-        let mut changed = Vec::new();
-        for state in states {
-            if let Some(old) = known.remove(&state.coin.coin_id())
-                && (old.spent_height != state.spent_height
-                    || old.created_height != state.created_height)
-            {
-                changed.push(state);
-            }
-        }
-        // Only coins created by an accepted checkpoint must still exist.
-        // A later creation may itself have been orphaned.
-        if let Some(height) = start_height
-            && known
-                .values()
-                .any(|old| old.created_height.is_some_and(|h| h <= height))
-        {
-            return Err(WalletError::PeerMisbehaved);
-        }
-        if !changed.is_empty() {
-            incremental_sync(wallet, changed, true, sync_sender, command_sender).await?;
-        }
+        apply_replayed_spends(
+            wallet,
+            expected,
+            states,
+            start_height,
+            sync_sender,
+            command_sender,
+        )
+        .await?;
     }
 
     // A restored input can leave its old change in the wallet. A missing puzzle
@@ -530,6 +518,50 @@ async fn sync_puzzle_hashes(
     Ok(())
 }
 
+pub(super) async fn apply_replayed_spends(
+    wallet: &Wallet,
+    mut expected: HashMap<Bytes32, CoinHeights>,
+    states: Vec<CoinState>,
+    checkpoint: Option<u32>,
+    sync_sender: &mpsc::Sender<SyncEvent>,
+    command_sender: &mpsc::Sender<SyncCommand>,
+) -> Result<(), WalletError> {
+    let mut changed = Vec::new();
+    for state in states {
+        if let Some(old) = expected.remove(&state.coin.coin_id())
+            && (old.spent_height != state.spent_height
+                || old.created_height != state.created_height)
+        {
+            changed.push((old, state));
+        }
+    }
+    // A creation after the common checkpoint may itself have been orphaned.
+    if let Some(height) = checkpoint
+        && expected
+            .values()
+            .any(|old| old.created_height.is_some_and(|h| h <= height))
+    {
+        return Err(WalletError::PeerMisbehaved);
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+
+    // A live update may have arrived while the request was in flight. Check
+    // only changed rows, under the same write lock used to apply the replay.
+    let mut tx = wallet.db.tx().await?;
+    let mut updates = Vec::new();
+    for (old, state) in changed {
+        if tx.coin_heights(state.coin.coin_id()).await? == Some(old) {
+            updates.push(state);
+        }
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    incremental_sync_in_tx(wallet, tx, updates, true, sync_sender, command_sender).await
+}
+
 pub async fn incremental_sync(
     wallet: &Wallet,
     coin_states: Vec<CoinState>,
@@ -537,7 +569,25 @@ pub async fn incremental_sync(
     sync_sender: &mpsc::Sender<SyncEvent>,
     command_sender: &mpsc::Sender<SyncCommand>,
 ) -> Result<(), WalletError> {
-    let mut tx = wallet.db.tx().await?;
+    incremental_sync_in_tx(
+        wallet,
+        wallet.db.tx().await?,
+        coin_states,
+        derive_automatically,
+        sync_sender,
+        command_sender,
+    )
+    .await
+}
+
+async fn incremental_sync_in_tx(
+    wallet: &Wallet,
+    mut tx: DatabaseTx<'_>,
+    coin_states: Vec<CoinState>,
+    derive_automatically: bool,
+    sync_sender: &mpsc::Sender<SyncEvent>,
+    command_sender: &mpsc::Sender<SyncCommand>,
+) -> Result<(), WalletError> {
     let mut confirmed_transactions = HashSet::new();
     let mut offer_updates = Vec::new();
 
