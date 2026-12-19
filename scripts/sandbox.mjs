@@ -14,7 +14,7 @@ import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn } from 'cross-spawn';
 import { agentCommand, runCommand, signalProcessTree } from './run-command.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');

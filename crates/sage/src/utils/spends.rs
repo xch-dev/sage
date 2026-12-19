@@ -1,7 +1,7 @@
 use chia_wallet_sdk::prelude::*;
 use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
 
-use crate::{Error, Result, Sage};
+use crate::{Deadline, Error, Result, Sage};
 
 impl Sage {
     pub(crate) async fn sign(
@@ -37,14 +37,23 @@ impl Sage {
         )?)
     }
 
-    /// Submits a transaction. If it was created by Sage with handle recipients, they're
-    /// resolved again first, and it's only submitted if they still resolve to the same
-    /// addresses.
+    /// Submits a transaction, unless its deadline has passed. If it was created by Sage with
+    /// handle recipients, they're resolved again first, and it's only submitted if they still
+    /// resolve to the same addresses.
     pub(crate) async fn submit(
         &self,
         spend_bundle: SpendBundle,
         spends: &SpendGuard<'_>,
     ) -> Result<()> {
+        // A transaction past its deadline can't be included in a block, which is how a taken
+        // offer that expired while it waited to be submitted would fail.
+        if self
+            .deadline_has_passed(Deadline::of_spends(&spend_bundle.coin_spends))
+            .await
+        {
+            return Err(Error::TransactionExpired);
+        }
+
         let handle_sends = self.recheck_handle_sends(&spend_bundle.coin_spends).await?;
 
         if handle_sends.is_empty() {

@@ -981,6 +981,104 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn owned_nft_lookup_tracks_the_current_coin() -> Result<()> {
+        use sage_api::{GetNft, GetNfts, NftSortMode};
+
+        let dir = TempDir::new()?;
+        let mut sage = Sage::new(dir.path(), true);
+        let pool = SqlitePool::connect("sqlite::memory:").await?;
+        sqlx::migrate!("../../migrations").run(&pool).await?;
+        let db = Database::new(pool.clone());
+        sage.config.global.fingerprint = Some(1);
+        sage.wallet_config.wallets.push(WalletEntry {
+            fingerprint: 1,
+            ..Default::default()
+        });
+        sage.wallet = Some(Arc::new(Wallet::new(
+            db.clone(),
+            SharedDatabase::new(pool.clone()),
+            1,
+            WalletKind::Watch,
+            sage.network().genesis_challenge,
+            AggSigConstants::new(sage.network().agg_sig_me()),
+            None,
+        )));
+
+        let launcher = Bytes32::new([7; 32]);
+        sqlx::query(
+            "INSERT INTO assets (hash, kind, precision, is_visible) VALUES (?, 1, 1, TRUE)",
+        )
+        .bind(launcher.to_vec())
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO nfts (asset_id, metadata, metadata_updater_puzzle_hash,
+                               royalty_puzzle_hash, royalty_basis_points)
+             SELECT id, x'80', zeroblob(32), zeroblob(32), 0 FROM assets WHERE hash = ?",
+        )
+        .bind(launcher.to_vec())
+        .execute(&pool)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO blocks (height, is_peak) VALUES (1, FALSE), (2, FALSE), (3, TRUE);
+             INSERT INTO p2_puzzles (hash, kind) VALUES (zeroblob(32), 0);",
+        )
+        .execute(&pool)
+        .await?;
+        let insert_coin = async |coin: Coin, created, spent| -> Result<()> {
+            let mut tx = db.tx().await?;
+            tx.insert_coin(CoinState::new(coin, spent, Some(created)))
+                .await?;
+            tx.update_coin(coin.coin_id(), launcher, Bytes32::default())
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        };
+
+        let nft_id = Address::new(launcher, "nft".to_string()).encode()?;
+        let mut search = GetNfts {
+            nft_id: Some(nft_id.clone()),
+            name: None,
+            collection_id: None,
+            minter_did_id: None,
+            owner_did_id: None,
+            sort_mode: NftSortMode::Name,
+            include_hidden: false,
+            offset: 0,
+            limit: 10,
+        };
+
+        let old = Coin::new(launcher, Bytes32::new([8; 32]), 1);
+        insert_coin(old, 1, Some(2)).await?;
+        let history = sage.get_nft(GetNft { nft_id }).await?.nft.unwrap();
+        assert_eq!(history.coin_id, hex::encode(old.coin_id()));
+        let away = sage.get_nfts(search.clone()).await?;
+        assert!(away.nfts.is_empty());
+        assert_eq!(away.total, 0);
+
+        let current = Coin::new(Bytes32::new([9; 32]), old.puzzle_hash, 1);
+        insert_coin(current, 3, None).await?;
+        let reacquired = sage.get_nfts(search.clone()).await?;
+        assert_eq!(reacquired.total, 1);
+        assert_eq!(reacquired.nfts.len(), 1);
+        assert_eq!(reacquired.nfts[0].coin_id, hex::encode(current.coin_id()));
+
+        sqlx::query("UPDATE assets SET is_visible = FALSE WHERE hash = ?")
+            .bind(launcher.to_vec())
+            .execute(&pool)
+            .await?;
+        assert!(sage.get_nfts(search.clone()).await?.nfts.is_empty());
+        search.include_hidden = true;
+        assert_eq!(sage.get_nfts(search.clone()).await?.total, 1);
+
+        search.nft_id = Some(Address::new(Bytes32::default(), "nft".to_string()).encode()?);
+        let other = sage.get_nfts(search).await?;
+        assert!(other.nfts.is_empty());
+        assert_eq!(other.total, 0);
+        Ok(())
+    }
+
     #[test]
     fn is_valid_address_checks_the_network() -> Result<()> {
         let dir = TempDir::new()?;

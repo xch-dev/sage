@@ -65,9 +65,6 @@ pub enum Error {
     #[error("BIP39 error: {0}")]
     Bip39(#[from] bip39::Error),
 
-    #[error("Bech32m error: {0}")]
-    Bech32m(#[from] bech32::Error),
-
     #[error("Send error: {0}")]
     Send(#[from] SendError<SyncCommand>),
 
@@ -81,7 +78,7 @@ pub enum Error {
     TomlSer(#[from] toml::ser::Error),
 
     #[error("Bincode error: {0}")]
-    Bincode(#[from] bincode::Error),
+    Bincode(#[from] bincode::error::EncodeError),
 
     #[error("Logging initialization error: {0}")]
     LogSubscriber(#[from] TryInitError),
@@ -177,6 +174,12 @@ pub enum Error {
 
     #[error("The offer's expiration is in the past")]
     OfferExpirationInPast,
+
+    #[error("The offer has expired, so it can no longer be taken")]
+    OfferExpired,
+
+    #[error("The transaction has expired, so it can no longer be submitted")]
+    TransactionExpired,
 
     #[error("Invalid hash: {0}")]
     InvalidHash(String),
@@ -379,7 +382,8 @@ impl Error {
             Self::Keychain(error) => match error {
                 KeychainError::Decrypt => ErrorKind::Unauthorized,
                 KeychainError::KeyExists
-                | KeychainError::Bincode(..)
+                | KeychainError::Encode(..)
+                | KeychainError::Decode(..)
                 | KeychainError::Encrypt
                 | KeychainError::Bls(..)
                 | KeychainError::Bip39(..)
@@ -399,7 +403,6 @@ impl Error {
             | Self::SetGlobalDefault(..)
             | Self::ParseLogLevel(..)
             | Self::Database(..)
-            | Self::Bech32m(..)
             | Self::ToClvm(..)
             | Self::FromClvm(..)
             | Self::Bincode(..)
@@ -444,6 +447,8 @@ impl Error {
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
             | Self::OfferExpirationInPast
+            | Self::OfferExpired
+            | Self::TransactionExpired
             | Self::Address(..)
             | Self::InvalidDidId(..)
             | Self::InvalidNftId(..)

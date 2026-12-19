@@ -2,8 +2,8 @@ use anyhow::Result;
 use bip39::Mnemonic;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
-    AddKey, DeleteKey, DeleteWallet, GetKey, GetKeys, GetSecretKey, GetWallets, ImportWallet,
-    KeyKind,
+    AddKey, DeleteKey, DeleteWallet, GenerateMnemonic, GetKey, GetKeys, GetSecretKey, GetWallets,
+    ImportWallet, KeyKind,
 };
 
 use super::TestApp;
@@ -164,6 +164,28 @@ async fn a_mnemonic_can_be_added_to_a_stored_secret_key() -> Result<()> {
         error.to_string().contains("is already in the keychain"),
         "{error}"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn generates_random_mnemonics() -> Result<()> {
+    let app = TestApp::new().await?;
+
+    for (use_24_words, words) in [(false, 12), (true, 24)] {
+        let first = app
+            .generate_mnemonic(GenerateMnemonic { use_24_words })
+            .await?
+            .mnemonic;
+        let second = app
+            .generate_mnemonic(GenerateMnemonic { use_24_words })
+            .await?
+            .mnemonic;
+
+        assert_eq!(Mnemonic::parse(&first)?.word_count(), words);
+        assert_eq!(Mnemonic::parse(&second)?.word_count(), words);
+        assert_ne!(first, second);
+    }
 
     Ok(())
 }

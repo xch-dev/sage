@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::{
-    Row, SqlitePool,
+    AssertSqlSafe, Row, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow},
 };
 
@@ -133,9 +133,9 @@ impl AgentStore {
     }
 
     pub async fn list_agents(&self) -> Result<Vec<Agent>> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {AGENT_COLUMNS} FROM sage_agents ORDER BY name COLLATE NOCASE, agent_id"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await
         .context("failed to list agents")?;
@@ -144,9 +144,9 @@ impl AgentStore {
     }
 
     pub async fn get_agent(&self, id: &str) -> Result<Option<Agent>> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {AGENT_COLUMNS} FROM sage_agents WHERE agent_id = ?"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -156,9 +156,9 @@ impl AgentStore {
     }
 
     pub async fn find_agent_by_token_hash(&self, token_hash: &str) -> Result<Option<Agent>> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {AGENT_COLUMNS} FROM sage_agents WHERE token_hash = ?"
-        ))
+        )))
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await

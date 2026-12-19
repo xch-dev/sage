@@ -50,14 +50,14 @@ export function Assets({
             className='flex flex-col gap-2 rounded-lg border p-3'
           >
             <div className='flex items-center gap-2'>
-              <Badge className='px-2 py-0.5 bg-blue-600 text-white'>
+              <Badge className='max-w-32 shrink-0 px-2 py-0.5 bg-blue-600 text-white'>
                 <span className='truncate'>
                   {asset.ticker ??
                     (asset.kind === 'token' ? 'CAT' : asset.kind.toUpperCase())}
                 </span>
               </Badge>
 
-              <div className='font-medium'>
+              <div className='min-w-0 flex-1 font-medium'>
                 {!unknownAmounts &&
                   asset.kind !== 'nft' &&
                   asset.kind !== 'option' && (
@@ -84,7 +84,7 @@ export function Assets({
               <MutableNftBadge kind={nft_metadata_updater_kind} />
 
               {catPresence && asset.kind === 'token' && asset.asset_id && (
-                <div className='flex items-center gap-1'>
+                <div className='flex shrink-0 items-center gap-1'>
                   {asset.revocation_address && (
                     <p className='text-sm text-amber-500'>
                       <Trans>Revocable</Trans>
@@ -123,8 +123,8 @@ export function Assets({
               )}
             </div>
 
-            <div className='flex items-center gap-2'>
-              <AssetIcon asset={asset} size='sm' />
+            <div className='flex min-w-0 items-center gap-2'>
+              <AssetIcon asset={asset} size='sm' className='shrink-0' />
 
               {asset.asset_id && (
                 <>
@@ -134,7 +134,10 @@ export function Assets({
                       asset.asset_id.slice(-10)}
                   </div>
 
-                  <CopyButton value={asset.asset_id} className='w-4 h-4' />
+                  <CopyButton
+                    value={asset.asset_id}
+                    className='w-4 h-4 shrink-0'
+                  />
                 </>
               )}
             </div>

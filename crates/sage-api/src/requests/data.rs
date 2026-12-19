@@ -747,6 +747,10 @@ pub struct GetNftCollectionResponse {
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GetNfts {
+    /// Filter by exact NFT launcher ID
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub nft_id: Option<String>,
     /// Filter by collection ID
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]

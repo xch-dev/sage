@@ -57,7 +57,9 @@ const host = vi.hoisted(() => ({
   handleCommand: vi.fn(async (..._args: unknown[]) => 'handled'),
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
+  viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
+  offer: { maker: [], taker: [], partial: null } as unknown,
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -77,7 +79,14 @@ vi.mock('@/bindings', () => ({
       };
     },
     getNetwork: async () => ({ kind: host.network }),
+    viewOffer: (args: unknown) => host.viewOffer(args),
+    getOffer: async () => ({ offer: null }),
   },
+}));
+
+// The offer summary's own rendering isn't what these tests are about.
+vi.mock('@/components/OfferCard', () => ({
+  OfferCard: () => <div>Offer details</div>,
 }));
 
 vi.mock('@/walletconnect/handler', () => ({
@@ -198,6 +207,12 @@ beforeEach(() => {
   host.fingerprint = 1;
   host.network = 'testnet';
   host.walletError = null;
+  host.offer = { maker: [], taker: [], partial: null };
+  host.viewOffer.mockImplementation(async () => ({
+    offer: host.offer,
+    status: 'active',
+    handle_nfts: [],
+  }));
 });
 
 afterEach(() => {
@@ -415,6 +430,79 @@ describe('WalletConnectProvider requests', () => {
   });
 });
 
+describe('WalletConnectProvider take offer requests', () => {
+  function viewedOffer(
+    status: string,
+    expirationTimestamp: number | null,
+  ): unknown {
+    return {
+      status,
+      handle_nfts: [],
+      offer: {
+        fee: '0',
+        maker: [],
+        taker: [],
+        expiration_height: null,
+        expiration_timestamp: expirationTimestamp,
+        partial: null,
+      },
+    };
+  }
+
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  it('can approve an offer that has not expired', async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 60));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByText('This offer has expired')).toBeNull();
+  });
+
+  it("can't approve an offer that was expired when it was shown", async () => {
+    // Expired by height, so only the status says so.
+    host.viewOffer.mockResolvedValue(viewedOffer('expired', null));
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    await screen.findByText('This offer has expired');
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(approve.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(approve);
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
+  it("can't approve an offer that expires while the request waits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    try {
+      host.viewOffer.mockResolvedValue(
+        viewedOffer('active', nowSeconds() + 60),
+      );
+      await renderProvider();
+      await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(approve.hasAttribute('disabled')).toBe(true);
+      screen.getByText('This offer has expired');
+
+      fireEvent.click(approve);
+      expect(host.handleCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('WalletConnectProvider proposals', () => {
   it('asks before connecting, then approves the active wallet', async () => {
     await renderProvider();
@@ -540,5 +628,140 @@ describe('WalletConnectProvider proposals', () => {
         reason: { code: 4001, message: 'relay down' },
       }),
     );
+  });
+});
+
+describe('WalletConnectProvider fees', () => {
+  // A fee typed into the dialog's footer, in XCH, and the same fee in mojos.
+  const EDITED_FEE = '0.5';
+  const EDITED_FEE_MOJOS = '500000000000';
+
+  async function editFee(value: string) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value } });
+    await waitFor(() => expect(input).toHaveProperty('value', value));
+  }
+
+  async function approve() {
+    const button = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    fireEvent.click(button);
+    await waitFor(() => expect(host.handleCommand).toHaveBeenCalledTimes(1));
+  }
+
+  function approvedParams() {
+    return host.handleCommand.mock.calls[0][1] as Record<string, unknown>;
+  }
+
+  it('sends with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1000, fee: 10, address: 'txch1abc' }),
+    );
+
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({
+      amount: 1000,
+      fee: EDITED_FEE_MOJOS,
+      address: 'txch1abc',
+    });
+  });
+
+  it("sends with the dApp's fee when the edit is reset", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1000, fee: 10, address: 'txch1abc' }),
+    );
+
+    await editFee(EDITED_FEE);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    await approve();
+
+    expect(approvedParams()).toEqual({
+      amount: 1000,
+      fee: 10,
+      address: 'txch1abc',
+    });
+  });
+
+  it('takes an offer with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_takeOffer', { offer: 'offer1abc', fee: 10 }),
+    );
+
+    await screen.findByText('Offer details');
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({
+      offer: 'offer1abc',
+      fee: EDITED_FEE_MOJOS,
+    });
+  });
+
+  it('shows and takes a partial offer with the fee edited in the dialog', async () => {
+    host.offer = {
+      maker: [],
+      taker: [],
+      partial: {
+        required_fee: 100_000_000_000,
+        remaining_requested_amount: 5000,
+      },
+    };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_takeOffer', { offer: 'offer1abc', fee: 10 }),
+    );
+
+    await screen.findByText('Offer details');
+    await editFee(EDITED_FEE);
+
+    // The required fee of 0.1 XCH is added to the fee edited in the footer.
+    expect(
+      await screen.findByText(/In total, you pay 0\.6 XCH in fees/),
+    ).toBeTruthy();
+
+    await approve();
+
+    // The amount that's left is pinned when the offer is shown.
+    expect(approvedParams()).toEqual({
+      offer: 'offer1abc',
+      fee: EDITED_FEE_MOJOS,
+      amount: 5000,
+    });
+  });
+
+  it('cancels an offer on chain with the fee edited in the dialog', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_cancelOffer', { id: 'abc', fee: 10 }),
+    );
+
+    expect(await screen.findByText(/suggested by dApp/)).toBeTruthy();
+    await editFee(EDITED_FEE);
+    await approve();
+
+    expect(approvedParams()).toEqual({ id: 'abc', fee: EDITED_FEE_MOJOS });
+  });
+
+  it('shows no fee for deleting an offer locally', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_cancelOffer', { id: 'abc', offChain: true }),
+    );
+
+    await screen.findByRole('button', { name: 'Approve' });
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByText(/suggested by dApp/)).toBeNull();
   });
 });

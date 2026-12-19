@@ -26,8 +26,8 @@ use sage_api::{
     TransactionCoinRecord, TransactionRecord,
 };
 use sage_database::{
-    AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftGroupSearch, NftRow, NftSortMode,
-    OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
+    AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftFilter, NftGroupSearch, NftRow,
+    NftSortMode, OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
 };
 use sage_wallet::WalletKind;
 
@@ -721,8 +721,11 @@ impl Sage {
         let (nfts, total) = wallet
             .db
             .owned_nfts(
-                req.name,
-                group,
+                NftFilter {
+                    launcher_id: req.nft_id.map(parse_nft_id).transpose()?,
+                    name: req.name,
+                    group,
+                },
                 sort_mode,
                 req.include_hidden,
                 req.limit,

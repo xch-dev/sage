@@ -102,13 +102,16 @@ pub enum WalletError {
     AmountOverflow,
 
     #[error(
-        "A split must create between 1 and {} coins, not {0}",
-        MAX_SPLIT_OUTPUTS
+        "A split must create between 1 and {max} coins, not {0}",
+        max = MAX_SPLIT_OUTPUTS
     )]
     InvalidSplitOutputCount(usize),
 
     #[error("No coins were selected")]
     NoCoinsSelected,
+
+    #[error("No offers were given to combine")]
+    NoOffersToCombine,
 
     #[error("Insufficient derivations")]
     InsufficientDerivations,
@@ -259,6 +262,7 @@ impl WalletError {
             | Self::AmountOverflow
             | Self::InvalidSplitOutputCount(..)
             | Self::NoCoinsSelected
+            | Self::NoOffersToCombine
             | Self::InsufficientDerivations
             | Self::DerivationsNotSupported
             | Self::WatchOnly

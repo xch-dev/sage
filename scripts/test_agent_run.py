@@ -94,6 +94,23 @@ os._exit(17)
             self.assertEqual(run(*flags, CLAUDECODE="1"), "run src " + " ".join(flags))
         self.assertEqual(run("--", NIMIS_THREAD_ID="id"), "run src --maxWorkers=2 --")
 
+    def test_local_vitest(self):
+        stub = self.root / "node_modules/.bin/vitest"
+        stub.parent.mkdir(parents=True)
+        stub.write_text('#!/bin/sh\necho "$SAGE_AGENT_SLOT_HELD $@"\n')
+        stub.chmod(0o700)
+
+        def run(*flags, **env):
+            return subprocess.check_output(
+                [*RUN, "node_modules/.bin/vitest", "run", "--dir", "src", "fees.test.ts", *flags],
+                cwd=self.root, text=True, env={**self.env, **env},
+            ).strip()
+
+        prefix = "1 run --dir src fees.test.ts"
+        self.assertEqual(run(), prefix + " --maxWorkers=2")
+        self.assertEqual(run("--maxWorkers=1"), prefix + " --maxWorkers=1")
+        self.assertEqual(run(VITEST_MAX_WORKERS="1"), prefix)
+
     def test_overrides(self):
         for extra, expected in [
             ({}, "2"),

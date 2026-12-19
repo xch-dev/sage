@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     fs,
     io::{self, Read},
@@ -93,9 +94,14 @@ fn extract_archive_into(
         let mut entry = archive
             .by_index(index)
             .with_context(|| format!("failed to read zip entry #{index}"))?;
+        // The name is only used in error messages, so fall back to a lossy decoding if it is invalid.
+        let entry_name = entry.name().map_or_else(
+            |_| String::from_utf8_lossy(entry.name_raw()).into_owned(),
+            Cow::into_owned,
+        );
 
         let Some(enclosed_name) = entry.enclosed_name() else {
-            anyhow::bail!("zip entry has unsafe path: {}", entry.name());
+            anyhow::bail!("zip entry has unsafe path: {entry_name}");
         };
 
         let uncompressed_size = entry.size();
@@ -105,11 +111,11 @@ fn extract_archive_into(
         // cheap fast path. The authoritative limits are enforced against the
         // actual decompressed byte count below.
         if uncompressed_size > max_single_file_bytes {
-            anyhow::bail!("zip entry is too large: {}", entry.name());
+            anyhow::bail!("zip entry is too large: {entry_name}");
         }
 
         if compressed_size > 0 && uncompressed_size / compressed_size > MAX_ZIP_COMPRESSION_RATIO {
-            anyhow::bail!("zip entry compression ratio is too high: {}", entry.name());
+            anyhow::bail!("zip entry compression ratio is too high: {entry_name}");
         }
 
         declared_total = declared_total
@@ -141,7 +147,7 @@ fn extract_archive_into(
         })?;
 
         if !canonical_parent.starts_with(&root) {
-            anyhow::bail!("zip entry escapes extraction directory: {}", entry.name());
+            anyhow::bail!("zip entry escapes extraction directory: {entry_name}");
         }
 
         let mut out = fs::File::create(&target)
@@ -149,7 +155,6 @@ fn extract_archive_into(
 
         let remaining_total = max_total_uncompressed_bytes.saturating_sub(total_written);
         let stream_limit = remaining_total.min(max_single_file_bytes);
-        let entry_name = entry.name().to_string();
         let mut limited = (&mut entry).take(stream_limit + 1);
         let written = io::copy(&mut limited, &mut out)
             .with_context(|| format!("failed to extract zip entry {entry_name}"))?;
@@ -533,9 +538,14 @@ mod tests {
         let err = unzip_to_dir_with_limits(&zip_path, &out_dir, 256, 32)
             .expect_err("actual decompressed size must enforce the per-file limit");
 
+        // Since zip 9 the reader itself fails once an entry decompresses past its declared size,
+        // which happens before our own streaming limit is reached, so this test can no longer
+        // reach that limit. It still checks that the entry is rejected and nothing is left behind.
+        let message = format!("{err:#}");
         assert!(
-            err.to_string().contains("too large"),
-            "unexpected error: {err}"
+            message.contains("larger than its declared uncompressed size")
+                || message.contains("too large"),
+            "unexpected error: {message}"
         );
         assert!(!out_dir.exists());
         assert_eq!(staging_dir_count(dir.path(), "out"), 0);
@@ -555,9 +565,14 @@ mod tests {
         let err = unzip_to_dir_with_limits(&zip_path, &out_dir, 40, 32)
             .expect_err("actual decompressed size must enforce the archive limit");
 
+        // Since zip 9 the reader itself fails once an entry decompresses past its declared size,
+        // which happens before our own streaming limit is reached, so this test can no longer
+        // reach that limit. It still checks that the entry is rejected and nothing is left behind.
+        let message = format!("{err:#}");
         assert!(
-            err.to_string().contains("maximum extracted size"),
-            "unexpected error: {err}"
+            message.contains("larger than its declared uncompressed size")
+                || message.contains("maximum extracted size"),
+            "unexpected error: {message}"
         );
         assert!(!out_dir.exists());
         assert_eq!(staging_dir_count(dir.path(), "out"), 0);

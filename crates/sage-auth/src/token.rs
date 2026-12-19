@@ -1,4 +1,4 @@
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use sha2::{Digest, Sha256};
 
 const TOKEN_PREFIX: &str = "sage_agent_";
@@ -12,7 +12,9 @@ pub struct AgentToken(String);
 impl AgentToken {
     pub fn generate() -> Self {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng
+            .try_fill_bytes(&mut bytes)
+            .expect("failed to read OS randomness");
         Self(format!("{TOKEN_PREFIX}{}", hex::encode(bytes)))
     }
 
