@@ -44,13 +44,14 @@ use sage::Sage;
 use sage_api::{
     Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
     CoinSortMode, CoinSpendJson, CreateDid, CreateTransaction, GetAreCoinsSpendable, GetCats,
-    GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft, GetNftMetadataUpdater,
-    GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions, GetSyncStatus,
-    GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
-    Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
-    NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
-    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat,
-    UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
+    GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNetworks, GetNft,
+    GetNftMetadataUpdater, GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions,
+    GetSyncStatus, GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus,
+    HandleVerification, Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login,
+    LookupAddressHandles, MakeOffer, NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount,
+    OfferAsset, OfferRecordStatus, ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction,
+    TakeOffer, UpdateCat, UpdateNftAction, ViewCoinSpends, ViewOffer,
+    wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -289,6 +290,17 @@ async fn test_rpc_version() -> Result<()> {
     let response = app.get_version(GetVersion {}).await?;
 
     assert_eq!(response.version, env!("CARGO_PKG_VERSION"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_reaches_unmapped_and_mapped_endpoints_without_a_wallet() -> Result<()> {
+    let app = TestApp::new().await?;
+
+    // `get_version` has a capability mapping; `get_networks` does not.
+    app.get_version(GetVersion {}).await?;
+    app.get_networks(GetNetworks {}).await?;
 
     Ok(())
 }
