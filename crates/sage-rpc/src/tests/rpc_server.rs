@@ -1,13 +1,19 @@
-//! The RPC server reports a port it can't bind, and whether it's still running.
+//! The RPC server reports a port it can't bind, and whether it's still running, and never
+//! refuses the owner.
 
-use std::net::TcpListener;
+use std::{collections::BTreeSet, net::TcpListener};
 
 use anyhow::{Result, bail};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
 use axum_server::Handle;
 use reqwest::Identity;
 use sage_api::{GetVersion, RpcStatus};
 use sage_client::Client;
 use tokio::task::JoinHandle;
+use tower::ServiceExt;
 
 use crate::RpcServer;
 
@@ -170,6 +176,82 @@ async fn test_a_server_that_returned_or_panicked_is_not_running() -> Result<()> 
             "{error}"
         );
     }
+
+    Ok(())
+}
+
+/// `get_xch_usd_price` asks an outside service, so it is skipped. Most endpoints stop at parsing
+/// `{}`, which needs fields; only the ones named below get as far as the gate and run, against
+/// the temporary wallet directory of `TestApp` with peer discovery off. `sage-auth` tests that
+/// the owner is allowed every operation.
+#[tokio::test]
+async fn the_owner_is_never_refused() -> Result<()> {
+    let app = TestApp::new().await?;
+
+    let endpoints: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../../sage-api/endpoints.json"))?;
+    let names: Vec<_> = endpoints
+        .keys()
+        .filter(|name| *name != "get_xch_usd_price")
+        .collect();
+    assert!(!names.is_empty());
+
+    let mut refused = Vec::new();
+    let mut reached_the_gate = BTreeSet::new();
+
+    for name in names {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/{name}"))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        let status = app.router.clone().oneshot(request).await?.status();
+
+        if status == StatusCode::FORBIDDEN {
+            refused.push(name.as_str());
+        }
+
+        if ![
+            StatusCode::BAD_REQUEST,
+            StatusCode::NOT_FOUND,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ]
+        .contains(&status)
+        {
+            reached_the_gate.insert(name.as_str());
+        }
+    }
+
+    assert!(refused.is_empty(), "the owner was refused: {refused:?}");
+    assert_eq!(
+        reached_the_gate,
+        BTreeSet::from([
+            "export_contacts",
+            "get_all_cats",
+            "get_cats",
+            "get_database_stats",
+            "get_dids",
+            "get_fee_rate",
+            "get_keys",
+            "get_network",
+            "get_networks",
+            "get_nft_collection",
+            "get_offers",
+            "get_peers",
+            "get_pending_transactions",
+            "get_spendable_coin_count",
+            "get_sync_status",
+            "get_token",
+            "get_user_themes",
+            "get_version",
+            "get_wallet",
+            "get_wallets",
+            "logout",
+        ]),
+        "a new endpoint without required fields must be added to this list, once it is confirmed \
+         that it doesn't use the network"
+    );
 
     Ok(())
 }

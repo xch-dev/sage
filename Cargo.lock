@@ -6956,6 +6956,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sage-auth"
+version = "0.14.0"
+dependencies = [
+ "async-trait",
+ "rustls",
+ "sage",
+ "sage-api",
+ "sage-api-macro",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "sage-cli"
 version = "0.14.0"
 dependencies = [
@@ -7056,6 +7073,7 @@ dependencies = [
  "sage",
  "sage-api",
  "sage-api-macro",
+ "sage-auth",
  "sage-client",
  "sage-database",
  "sage-wallet",

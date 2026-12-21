@@ -1,0 +1,245 @@
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Declares every capability once: variant, key, label, description, reveals secrets and
+/// externally observable. The variant is the key in Pascal case.
+macro_rules! capabilities {
+    ($($variant:ident, $key:literal, $label:literal, $desc:literal, $secrets:literal, $external:literal;)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Capability {
+            $($variant,)*
+        }
+
+        impl Capability {
+            pub const ALL: &'static [Capability] = &[$(Capability::$variant,)*];
+
+            pub fn key(self) -> &'static str {
+                match self {
+                    $(Capability::$variant => $key,)*
+                }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Capability::$variant => $label,)*
+                }
+            }
+
+            pub fn description(self) -> &'static str {
+                match self {
+                    $(Capability::$variant => $desc,)*
+                }
+            }
+
+            /// Whether the capability exposes wallet secrets.
+            pub fn reveals_secrets(self) -> bool {
+                match self {
+                    $(Capability::$variant => $secrets,)*
+                }
+            }
+
+            /// Whether using it can reveal something to, or act on, a party outside the wallet.
+            pub fn externally_observable(self) -> bool {
+                match self {
+                    $(Capability::$variant => $external,)*
+                }
+            }
+
+            fn from_canonical_key(key: &str) -> Option<Self> {
+                match key {
+                    $($key => Some(Capability::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+capabilities! {
+    WalletGetWallet, "wallet.get_wallet", "Read wallet", "Read public information about the selected wallet.", false, false;
+    WalletGetWallets, "wallet.get_wallets", "List wallets", "List the wallets Sage has, with their names and fingerprints.", false, false;
+    WalletGetAddress, "wallet.get_address", "Read wallet address", "Read the wallet's current receive address.", false, false;
+    WalletGetSyncStatus, "wallet.get_sync_status", "Read sync status", "Read wallet sync status and the current balance summary.", false, false;
+    WalletGetVersion, "wallet.get_version", "Read wallet version", "Read the current Sage wallet version.", false, false;
+    WalletGetXchUsdPrice, "wallet.get_xch_usd_price", "Read XCH/USD price", "Read the current estimated XCH price in USD.", false, false;
+    WalletCheckAddress, "wallet.check_address", "Check address", "Check whether an address belongs to this wallet.", false, false;
+    WalletResolveHandle, "wallet.resolve_handle", "Resolve XCHandles", "Look up XCHandles handles, which sends them to the XCHandles API, and verify them against the blockchain.", false, true;
+    WalletGetHandles, "wallet.get_handles", "Read known XCHandles", "Read the XCHandles handles Sage has already verified on this network, in any wallet, including which ones this wallet owns and which handles point to an address.", false, false;
+    WalletGetContacts, "wallet.get_contacts", "Read address book", "Read the contacts in the address book, which every wallet on this network shares.", false, false;
+    WalletGetDerivations, "wallet.get_derivations", "Read derivations", "Read wallet derivation records and addresses.", false, false;
+    WalletGetSpendableCoinCount, "wallet.get_spendable_coin_count", "Read spendable coin count", "Read the number of spendable coins in the wallet.", false, false;
+    WalletGetCoinsByIds, "wallet.get_coins_by_ids", "Read coins by IDs", "Read specific wallet coin records by coin ID.", false, false;
+    WalletGetCoins, "wallet.get_coins", "Read coins", "List wallet coins.", false, false;
+    WalletGetAreCoinsSpendable, "wallet.get_are_coins_spendable", "Check coins are spendable", "Check whether specific coins are spendable.", false, false;
+    WalletGetPendingTransactions, "wallet.get_pending_transactions", "Read pending transactions", "Read pending wallet transactions.", false, false;
+    WalletGetTransaction, "wallet.get_transaction", "Read transaction", "Read a wallet transaction by height.", false, false;
+    WalletGetTransactions, "wallet.get_transactions", "Read transactions", "List wallet transactions.", false, false;
+    WalletGetTokens, "wallet.get_tokens", "Read tokens", "Read the wallet's CAT tokens and whether it owns an asset.", false, false;
+    WalletGetNfts, "wallet.get_nfts", "Read NFTs", "Read the wallet's NFTs and collections.", false, false;
+    WalletGetDids, "wallet.get_dids", "Read DIDs", "Read the wallet's DIDs.", false, false;
+    WalletGetOptions, "wallet.get_options", "Read options", "Read the wallet's option contracts.", false, false;
+    WalletGetOffers, "wallet.get_offers", "Read offers", "Read the offers the wallet has made or taken.", false, false;
+    WalletInspect, "wallet.inspect", "Inspect offers and spends", "Decode offers and coin spends. This can fetch NFT data from web addresses in them, and caches it.", false, true;
+    WalletGetDatabaseStats, "wallet.get_database_stats", "Read database statistics", "Read statistics about the wallet database.", false, false;
+    WalletGetNodeInfo, "wallet.get_node_info", "Read node and network info", "Read connected peers, networks, the fee rate and user themes.", false, false;
+    WalletSendXch, "wallet.send_xch", "Send XCH", "Send XCH from the wallet.", false, true;
+    WalletSendAssets, "wallet.send_assets", "Send assets", "Send XCH, CATs, NFTs, DIDs and options, and handle clawbacks.", false, true;
+    WalletManageCoins, "wallet.manage_coins", "Combine and split coins", "Combine or split the wallet's coins and normalize DIDs.", false, true;
+    WalletMintAssets, "wallet.mint_assets", "Issue and mint assets", "Issue CATs and mint DIDs, NFTs and options.", false, true;
+    WalletManageAssets, "wallet.manage_assets", "Manage assets", "Add NFT URIs, assign NFTs to DIDs, and exercise or cancel options.", false, true;
+    WalletCreateTransaction, "wallet.create_transaction", "Create transactions", "Build transactions with any mix of sends, mints and other actions, and optionally sign and submit them.", false, true;
+    WalletSignCoinSpends, "wallet.sign_coin_spends", "Sign coin spends", "Sign custom coin spends.", false, true;
+    WalletSubmitTransaction, "wallet.submit_transaction", "Submit transactions", "Submit signed transactions to the Chia network.", false, true;
+    WalletMakeOffers, "wallet.make_offers", "Make offers", "Make offers from the wallet's coins.", false, true;
+    WalletTakeOffers, "wallet.take_offers", "Take offers", "Take offers using the wallet's coins.", false, true;
+    WalletCancelOffers, "wallet.cancel_offers", "Cancel offers", "Cancel the wallet's offers.", false, true;
+    WalletEditOffers, "wallet.edit_offers", "Import and delete offers", "Import offers into the wallet and delete stored offers. Importing can contact outside servers for NFT data.", false, true;
+    WalletEditContacts, "wallet.edit_contacts", "Edit address book", "Add, update, delete and import contacts.", false, false;
+    WalletEditRecords, "wallet.edit_records", "Edit asset records", "Update stored token, DID, option and NFT records and refresh their data, which can contact outside servers.", false, true;
+    WalletGetPublicKeys, "wallet.get_public_keys", "Read wallet public keys", "Read public keys derived by the active wallet.", false, false;
+    WalletGetAssetBalance, "wallet.get_asset_balance", "Read wallet asset balance", "Read confirmed and spendable balances for XCH, CAT, DID or NFT assets.", false, false;
+    WalletGetAssetCoins, "wallet.get_asset_coins", "Read wallet asset coins", "List spendable XCH, CAT, DID or NFT coins.", false, false;
+    WalletFilterUnlockedCoins, "wallet.filter_unlocked_coins", "Filter unlocked wallet coins", "Check which supplied coin IDs are currently spendable.", false, false;
+    WalletCreateOffer, "wallet.create_offer", "Create offers with royalties", "Create offers from the wallet's coins, listed on the Offers page with their coins reserved.", false, true;
+    WalletSignMessage, "wallet.sign_message", "Sign wallet messages", "Sign a message with a wallet key.", false, true;
+    WalletSendTransaction, "wallet.send_transaction", "Broadcast wallet transactions", "Submit an already signed spend bundle to the Chia network.", false, true;
+    WalletGetSecretKey, "wallet.get_secret_key", "Read wallet secret key", "Read wallet secrets, including the mnemonic or private key when available.", true, false;
+    WalletSendXchAutoSubmit, "wallet.send_xch_auto_submit", "Automatic XCH send", "Submit XCH transactions without asking for approval each time.", false, false;
+}
+
+impl Capability {
+    /// Parses a key, including aliases from older grants.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "wallet.get_key" => Some(Capability::WalletGetWallet),
+            _ => Self::from_canonical_key(key),
+        }
+    }
+}
+
+impl Serialize for Capability {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for Capability {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        Self::from_key(&key)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown capability `{key}`")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// Every wallet key Sage Apps stored before this crate. Never remove one.
+    const APPS_KEYS: &[&str] = &[
+        "wallet.get_wallet",
+        "wallet.get_key",
+        "wallet.get_secret_key",
+        "wallet.send_xch",
+        "wallet.send_xch_auto_submit",
+        "wallet.get_sync_status",
+        "wallet.get_version",
+        "wallet.get_xch_usd_price",
+        "wallet.check_address",
+        "wallet.resolve_handle",
+        "wallet.get_handles",
+        "wallet.get_contacts",
+        "wallet.filter_unlocked_coins",
+        "wallet.get_asset_coins",
+        "wallet.get_asset_balance",
+        "wallet.sign_coin_spends",
+        "wallet.create_offer",
+        "wallet.sign_message",
+        "wallet.send_transaction",
+        "wallet.get_public_keys",
+        "wallet.get_derivations",
+        "wallet.get_spendable_coin_count",
+        "wallet.get_coins_by_ids",
+        "wallet.get_coins",
+        "wallet.get_pending_transactions",
+        "wallet.get_transaction",
+        "wallet.get_transactions",
+    ];
+
+    #[test]
+    fn keys_used_by_apps_still_parse() {
+        for key in APPS_KEYS {
+            let parsed = Capability::from_key(key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!(
+                serde_json::from_value::<Capability>(json!(key)).unwrap(),
+                parsed
+            );
+        }
+    }
+
+    #[test]
+    fn variants_are_the_pascal_case_key() {
+        for c in Capability::ALL {
+            let pascal: String = c
+                .key()
+                .split(['.', '_'])
+                .map(|w| w[..1].to_uppercase() + &w[1..])
+                .collect();
+            assert_eq!(format!("{c:?}"), pascal);
+        }
+    }
+
+    #[test]
+    fn secrets_and_external_flags() {
+        let secrets: Vec<_> = Capability::ALL
+            .iter()
+            .filter(|c| c.reveals_secrets())
+            .collect();
+        assert_eq!(secrets, [&Capability::WalletGetSecretKey]);
+        // Auto-submit changes how a send is approved, not who can see it.
+        assert!(!Capability::WalletSendXchAutoSubmit.externally_observable());
+        let external: BTreeSet<_> = Capability::ALL
+            .iter()
+            .filter(|c| c.externally_observable())
+            .map(|c| c.key())
+            .collect();
+        assert_eq!(
+            external,
+            BTreeSet::from([
+                "wallet.resolve_handle",
+                "wallet.inspect",
+                "wallet.send_xch",
+                "wallet.send_assets",
+                "wallet.manage_coins",
+                "wallet.mint_assets",
+                "wallet.manage_assets",
+                "wallet.create_transaction",
+                "wallet.sign_coin_spends",
+                "wallet.submit_transaction",
+                "wallet.make_offers",
+                "wallet.take_offers",
+                "wallet.cancel_offers",
+                "wallet.edit_offers",
+                "wallet.edit_records",
+                "wallet.create_offer",
+                "wallet.sign_message",
+                "wallet.send_transaction",
+            ])
+        );
+    }
+
+    #[test]
+    fn every_capability_is_complete_and_unique() {
+        let keys: BTreeSet<_> = Capability::ALL.iter().map(|c| c.key()).collect();
+        assert_eq!(keys.len(), Capability::ALL.len());
+        assert_eq!(keys.len(), 49);
+        for c in Capability::ALL {
+            assert_eq!(Capability::from_key(c.key()), Some(*c));
+            assert_eq!(serde_json::to_value(c).unwrap(), json!(c.key()));
+            assert!(!c.label().is_empty() && !c.description().is_empty());
+        }
+    }
+}

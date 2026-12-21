@@ -1,0 +1,273 @@
+use serde_json::Value;
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{CallerId, Refusal};
+
+pub const APPROVAL_TIMEOUT_MS: u64 = 180_000;
+pub const MAX_PENDING_PER_CALLER: usize = 3;
+
+/// What the user is asked to approve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalRequest {
+    pub caller: CallerId,
+    pub operation: &'static str,
+    pub request: Value,
+    /// The wallet that was open.
+    pub fingerprint: Option<u32>,
+    pub network: String,
+}
+
+/// Permission to run one exact request once. Not `Clone`, and only [`Pending::approve`] makes one.
+#[derive(Debug)]
+pub struct Approval {
+    request: ApprovalRequest,
+    expires_at_ms: u64,
+}
+
+impl Approval {
+    /// Checks that this approval covers `current`, which describes the call being made.
+    pub(crate) fn check(self, current: &ApprovalRequest, now_ms: u64) -> Result<(), Refusal> {
+        let approved = self.request;
+        if now_ms >= self.expires_at_ms {
+            return Err(Refusal::ApprovalExpired);
+        }
+        if approved.caller != current.caller
+            || approved.operation != current.operation
+            || approved.request != current.request
+        {
+            return Err(Refusal::ApprovalInvalid);
+        }
+        if approved.fingerprint != current.fingerprint || approved.network != current.network {
+            return Err(Refusal::WalletChanged);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("this caller already has {MAX_PENDING_PER_CALLER} requests waiting for approval")]
+pub struct TooManyPending;
+
+/// Approvals waiting for the user, oldest first.
+///
+/// `T` is the transport's own data, such as the dialog contents and where to send the answer.
+/// Times are in milliseconds since the Unix epoch, which is what the gate compares expiries with.
+#[derive(Debug)]
+pub struct ApprovalQueue<T> {
+    pending: Vec<Pending<T>>,
+}
+
+impl<T> Default for ApprovalQueue<T> {
+    fn default() -> Self {
+        Self {
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl<T> ApprovalQueue<T> {
+    /// `request` is `None` for approvals that aren't wallet operations. Otherwise `caller` must
+    /// be `request.caller`, so that the limit counts the caller the approval is for.
+    ///
+    /// A `timeout_ms` above [`APPROVAL_TIMEOUT_MS`] is shortened to it.
+    pub fn insert(
+        &mut self,
+        caller: CallerId,
+        request: Option<ApprovalRequest>,
+        data: T,
+        now_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<String, TooManyPending> {
+        debug_assert!(
+            request.as_ref().is_none_or(|r| r.caller == caller),
+            "the approval is for another caller"
+        );
+        let waiting = self.iter().filter(|pending| pending.caller == caller);
+        if waiting.count() >= MAX_PENDING_PER_CALLER {
+            return Err(TooManyPending);
+        }
+        let id = Uuid::new_v4().to_string();
+        self.pending.push(Pending {
+            id: id.clone(),
+            caller,
+            request,
+            data,
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(timeout_ms.min(APPROVAL_TIMEOUT_MS)),
+        });
+        Ok(id)
+    }
+
+    /// Oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &Pending<T>> {
+        self.pending.iter()
+    }
+
+    pub fn take(&mut self, id: &str) -> Option<Pending<T>> {
+        let index = self.pending.iter().position(|pending| pending.id == id)?;
+        Some(self.pending.remove(index))
+    }
+
+    pub fn take_expired(&mut self, now_ms: u64) -> Vec<Pending<T>> {
+        self.pending
+            .extract_if(.., |pending| now_ms >= pending.expires_at_ms)
+            .collect()
+    }
+
+    pub fn next_expiry(&self) -> Option<u64> {
+        self.iter().map(|pending| pending.expires_at_ms).min()
+    }
+}
+
+#[derive(Debug)]
+pub struct Pending<T> {
+    pub id: String,
+    pub caller: CallerId,
+    pub request: Option<ApprovalRequest>,
+    pub data: T,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+impl<T> Pending<T> {
+    /// `final_request` replaces the request when the user changed it, such as the fee. Serialize it
+    /// from the typed request: any difference in the JSON makes the gate refuse the approval.
+    pub fn approve(
+        self,
+        final_request: Option<Value>,
+        now_ms: u64,
+    ) -> Result<(Option<Approval>, T), (Refusal, T)> {
+        if now_ms >= self.expires_at_ms {
+            return Err((Refusal::ApprovalExpired, self.data));
+        }
+        let approval = self.request.map(|mut request| {
+            if let Some(final_request) = final_request {
+                request.request = final_request;
+            }
+            Approval {
+                request,
+                expires_at_ms: self.expires_at_ms,
+            }
+        });
+        Ok((approval, self.data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn app(id: &str) -> CallerId {
+        CallerId::App(id.to_string())
+    }
+
+    fn request(caller: CallerId) -> ApprovalRequest {
+        ApprovalRequest {
+            caller,
+            operation: "send_xch",
+            request: json!({"amount": 1}),
+            fingerprint: Some(1),
+            network: "testnet11".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_caller_can_have_three_waiting() {
+        let mut queue = ApprovalQueue::default();
+        let insert = |queue: &mut ApprovalQueue<()>, id: &str, wallet_operation: bool| {
+            let request = wallet_operation.then(|| request(app(id)));
+            queue.insert(app(id), request, (), 0, APPROVAL_TIMEOUT_MS)
+        };
+
+        let first = insert(&mut queue, "a", true).unwrap();
+        let second = insert(&mut queue, "a", false).unwrap();
+        let third = insert(&mut queue, "a", true).unwrap();
+        assert_eq!(insert(&mut queue, "a", true), Err(TooManyPending));
+        assert_eq!(insert(&mut queue, "a", false), Err(TooManyPending));
+
+        let other = insert(&mut queue, "b", true).unwrap();
+        let ids: Vec<_> = queue.iter().map(|pending| pending.id.clone()).collect();
+        assert_eq!(ids, [first.clone(), second, third, other]);
+
+        queue.take(&first).unwrap();
+        insert(&mut queue, "a", false).unwrap();
+        assert_eq!(insert(&mut queue, "a", true), Err(TooManyPending));
+    }
+
+    #[test]
+    fn an_approval_can_only_be_taken_once() {
+        let mut queue = ApprovalQueue::default();
+        let id = queue
+            .insert(app("a"), None, "data", 0, APPROVAL_TIMEOUT_MS)
+            .unwrap();
+        assert_eq!(queue.take(&id).unwrap().data, "data");
+        assert!(queue.take(&id).is_none());
+    }
+
+    #[test]
+    fn expired_approvals_are_removed_together() {
+        let mut queue = ApprovalQueue::default();
+        assert_eq!(queue.next_expiry(), None);
+        for timeout_ms in [300, 100, 200] {
+            queue
+                .insert(app("a"), None, timeout_ms, 0, timeout_ms)
+                .unwrap();
+        }
+        assert_eq!(queue.next_expiry(), Some(100));
+
+        let expired: Vec<_> = queue
+            .take_expired(200)
+            .into_iter()
+            .map(|p| p.data)
+            .collect();
+        assert_eq!(expired, [100, 200]);
+        assert_eq!(queue.next_expiry(), Some(300));
+        assert!(queue.take_expired(200).is_empty());
+    }
+
+    #[test]
+    fn a_timeout_can_only_be_shortened() {
+        let mut queue = ApprovalQueue::default();
+        for (timeout_ms, expires_at_ms) in [
+            (u64::MAX, 50 + APPROVAL_TIMEOUT_MS),
+            (APPROVAL_TIMEOUT_MS - 1, 49 + APPROVAL_TIMEOUT_MS),
+        ] {
+            let id = queue.insert(app("a"), None, (), 50, timeout_ms).unwrap();
+            assert_eq!(queue.take(&id).unwrap().expires_at_ms, expires_at_ms);
+        }
+    }
+
+    #[test]
+    fn approving_too_late_fails() {
+        let approve_at = |now_ms| {
+            let mut queue = ApprovalQueue::default();
+            let id = queue
+                .insert(app("a"), Some(request(app("a"))), "data", 50, 100)
+                .unwrap();
+            queue.take(&id).unwrap().approve(None, now_ms)
+        };
+
+        let (approval, data) = approve_at(149).unwrap();
+        assert!(approval.is_some());
+        assert_eq!(data, "data");
+        assert_eq!(
+            approve_at(150).unwrap_err(),
+            (Refusal::ApprovalExpired, "data")
+        );
+    }
+
+    #[test]
+    fn without_a_wallet_operation_there_is_no_approval_to_use() {
+        let mut queue = ApprovalQueue::default();
+        let id = queue
+            .insert(app("a"), None, "data", 0, APPROVAL_TIMEOUT_MS)
+            .unwrap();
+        let pending = queue.take(&id).unwrap();
+        let (approval, data) = pending.approve(Some(json!({"amount": 1})), 0).unwrap();
+        assert!(approval.is_none());
+        assert_eq!(data, "data");
+    }
+}

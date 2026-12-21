@@ -20,6 +20,7 @@ use axum::{
 use sage::Sage;
 use sage_api::{ErrorKind, RecipientError, RecipientErrorKind};
 use sage_api_macro::impl_endpoints;
+use sage_auth::{Gate, GateError};
 use serde::Serialize;
 use tokio::sync::RwLock;
 
@@ -29,17 +30,32 @@ pub use server::*;
 
 #[derive(Debug, Clone)]
 struct AppState {
-    sage: Arc<RwLock<Sage>>,
+    gate: Gate,
 }
 
 impl_endpoints! {
     (repeat async fn endpoint(State(state): State<AppState>, Json(req): Json<sage_api::Endpoint>) -> Response {
-        handle(state.sage.read_or_write().await.endpoint(req) maybe_await)
+        respond(Box::pin(state.gate.owner().endpoint(req)).await)
     })
 
     fn api_router() -> Router<AppState> {
         Router::new()
             (repeat .route(&format!("/{}", endpoint_string), post(endpoint)))
+    }
+}
+
+/// The RPC server only acts for the owner, who is never refused, but a refusal still fails
+/// closed rather than being treated as a wallet error.
+fn respond<T>(value: Result<T, GateError>) -> Response
+where
+    T: Serialize,
+{
+    match value {
+        Ok(data) => handle(Ok(data)),
+        Err(GateError::Wallet(error)) => handle::<T>(Err(error)),
+        Err(error @ (GateError::Refused(_) | GateError::NeedsApproval(_))) => {
+            (StatusCode::FORBIDDEN, error.to_string()).into_response()
+        }
     }
 }
 
@@ -106,5 +122,7 @@ pub async fn start_rpc(sage: Arc<RwLock<Sage>>) -> Result<()> {
 }
 
 pub fn make_router(sage: Arc<RwLock<Sage>>) -> Router {
-    api_router().with_state(AppState { sage })
+    api_router().with_state(AppState {
+        gate: Gate::new(sage),
+    })
 }

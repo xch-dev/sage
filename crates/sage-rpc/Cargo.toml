@@ -17,6 +17,7 @@ workspace = true
 sage = { workspace = true }
 sage-api = { workspace = true, features = ["openapi"] }
 sage-api-macro = { workspace = true }
+sage-auth = { workspace = true }
 axum = { workspace = true }
 axum-server = { workspace = true, features = ["tls-rustls"] }
 tokio = { workspace = true, features = ["full"] }
