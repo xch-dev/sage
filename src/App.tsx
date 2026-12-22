@@ -33,9 +33,9 @@ import useInitialization from './hooks/useInitialization';
 import { useTransactionFailures } from './hooks/useTransactionFailures';
 import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
+import AddWallet from './pages/AddWallet';
 import CollectionMetaData from './pages/CollectionMetaData';
 import CreateProfile from './pages/CreateProfile';
-import AddWallet from './pages/AddWallet';
 import CreateWallet from './pages/CreateWallet';
 import { DidList } from './pages/DidList';
 import ImportWallet from './pages/ImportWallet';
@@ -229,13 +229,14 @@ function AppInner() {
           <RustThemeSync />
           <PeerProvider>
             <AppsProvider>
-              <WalletConnectProvider>
-                <PriceProvider>
+              {/* Outside WalletConnect, whose requests show what they're worth. */}
+              <PriceProvider>
+                <WalletConnectProvider>
                   <UpdateProvider>
                     <RouterProvider router={router} />
                   </UpdateProvider>
-                </PriceProvider>
-              </WalletConnectProvider>
+                </WalletConnectProvider>
+              </PriceProvider>
             </AppsProvider>
           </PeerProvider>
         </WalletProvider>

@@ -7,7 +7,10 @@ import {
   TokenRecord,
   TransactionSummary,
 } from '@/bindings';
-import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
+import { AddressLabels } from '@/components/AddressLabels';
+import { FiatAmount } from '@/components/FiatAmount';
+import { ActionBar } from '@/components/PageLayout';
+import { TransactionReview } from '@/components/TransactionReview';
 import { HandleResolution } from '@/components/HandleResolution';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
@@ -84,7 +87,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useTheme } from 'theme-o-rama';
 import { formatNumber } from '../i18n';
 
 export interface WalletConnectContextType {
@@ -779,7 +781,7 @@ function SignCoinSpendsDialog({
   }, [params, addError]);
 
   return summary ? (
-    <AdvancedTransactionSummary summary={summary} />
+    <TransactionReview summary={summary} source='external' />
   ) : (
     <div className='p-4 text-center'>Loading transaction summary...</div>
   );
@@ -1042,7 +1044,7 @@ function CreatePartialOfferDialog({
 
   return (
     <div className='space-y-4 p-4'>
-      <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+      <div className='rounded-lg border tone-warning p-3 text-sm'>
         <Trans>
           The offered amount is locked on chain as soon as you approve this.
           Anyone with the offer can then take a part of it at the same price,
@@ -1050,7 +1052,7 @@ function CreatePartialOfferDialog({
         </Trans>
       </div>
       {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
-        <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+        <div className='rounded-lg border tone-warning p-3 text-sm'>
           <Trans>
             The requested asset is revocable, so its issuer can take it back at
             any time.
@@ -1217,7 +1219,7 @@ function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
       <div className='text-sm text-muted-foreground'>{params.id}</div>
 
       {params.offChain && (
-        <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+        <div className='rounded-lg border tone-warning p-3 text-sm'>
           <Trans>
             This only deletes the offer from your wallet. It stays valid, so
             anyone who already has it can still take it, and you will not be
@@ -1237,38 +1239,46 @@ function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
 
 function SendDialog({ params }: CommandDialogProps<'chia_send'>) {
   const walletState = useWalletState();
+  const assetId = params.assetId || null;
+  const precision = assetId ? 3 : walletState.sync.unit.precision;
+  const amount = fromMojos(params.amount ?? 0, precision);
 
   return (
-    <div className='space-y-2 p-4'>
-      <div>
-        <div className='font-medium'>Address</div>
-        <div className='text-sm truncate text-muted-foreground'>
-          {params.address}
+    <div className='space-y-4'>
+      <div className='rounded-lg border p-4'>
+        <div className='flex items-end justify-between gap-3'>
+          <div className='min-w-0'>
+            <div className='text-sm text-muted-foreground'>
+              <Trans>You send</Trans>
+            </div>
+            <div className='text-xl font-semibold wrap-anywhere'>
+              {formatNumber({
+                value: amount,
+                minimumFractionDigits: 0,
+                maximumFractionDigits: precision,
+              })}{' '}
+              {assetId ? 'CAT' : walletState.sync.unit.ticker}
+            </div>
+          </div>
+          <div className='shrink-0 text-sm text-muted-foreground'>
+            <FiatAmount assetId={assetId} amount={amount.toString()} />
+          </div>
         </div>
+        {assetId && (
+          <div className='mt-2 text-xs text-muted-foreground'>
+            <Trans>Asset ID</Trans>{' '}
+            <span className='font-mono break-all'>{assetId}</span>
+          </div>
+        )}
+      </div>
+      <div className='space-y-1 rounded-lg border p-4'>
+        <div className='text-sm text-muted-foreground'>
+          <Trans>To</Trans>
+        </div>
+        <AddressLabels address={params.address} />
+        <div className='font-mono text-xs break-all'>{params.address}</div>
         <HandleResolution value={params.address ?? ''} />
       </div>
-      <div>
-        <div className='font-medium'>Amount</div>
-        <div className='text-sm text-muted-foreground'>
-          {formatNumber({
-            value: fromMojos(
-              params.amount ?? 0,
-              params.assetId ? 3 : walletState.sync.unit.precision,
-            ),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: params.assetId
-              ? 3
-              : walletState.sync.unit.precision,
-          })}{' '}
-          {params.assetId ? 'CAT' : walletState.sync.unit.ticker}
-        </div>
-      </div>
-      {params.assetId && (
-        <div>
-          <div className='font-medium'>Asset Id</div>
-          <div className='text-sm text-muted-foreground'>{params.assetId}</div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1744,11 +1754,14 @@ function RequestDialog({
     unknown
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
-  const { currentTheme } = useTheme();
+  const { wallet } = useWallet();
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
   const commandInfo = walletConnectCommands[method];
   const peerMetadata = signClient?.session.get(request.topic)?.peer.metadata;
+
+  const siteName = peerMetadata?.name || t`An unnamed site`;
+  const walletName = wallet?.name ?? t`your wallet`;
 
   // The component is selected by `method`, so its params always match `parsedParams`.
   const CommandComponent = (COMMAND_COMPONENTS[method] ??
@@ -1803,37 +1816,20 @@ function RequestDialog({
     return null;
   }
 
-  const style: React.CSSProperties = {
-    backgroundImage: currentTheme?.backgroundImage
-      ? `url(${currentTheme.backgroundImage})`
-      : undefined,
-    backgroundSize: currentTheme?.backgroundImage ? 'cover' : undefined,
-    backgroundPosition: currentTheme?.backgroundImage ? 'center' : undefined,
-    backgroundRepeat: currentTheme?.backgroundImage ? 'no-repeat' : undefined,
-  };
-
-  if (currentTheme?.backgroundImage) {
-    style.backgroundColor =
-      currentTheme?.inherits === 'dark'
-        ? 'rgba(0, 0, 0, 0.5)'
-        : 'rgba(255, 255, 255, 0.5)';
-    style.backgroundBlendMode = 'overlay';
-  }
-
   return (
     <Dialog open={true} onOpenChange={(open) => !open && reject(request)}>
-      <DialogContent
-        className='md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
-        style={style}
-      >
+      <DialogContent className='md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'>
         <DialogHeader>
-          {peerMetadata && (
-            <div className='text-sm text-muted-foreground mb-2'>
-              From {peerMetadata.name}
-            </div>
-          )}
           <DialogTitle>{metadata.title}</DialogTitle>
           <DialogDescription>{metadata.description}</DialogDescription>
+          {peerMetadata && (
+            <p className='text-sm wrap-anywhere'>
+              <Trans>
+                <strong>{siteName}</strong> is asking{' '}
+                <strong>{walletName}</strong> to approve this.
+              </Trans>
+            </p>
+          )}
         </DialogHeader>
 
         <div className='min-h-0 flex-1 overflow-y-auto'>
@@ -1858,10 +1854,10 @@ function RequestDialog({
           </div>
         )}
 
-        <DialogFooter>
+        <ActionBar>
           <DialogClose asChild>
             <Button variant='outline' onClick={() => reject(request)}>
-              Reject
+              <Trans>Reject</Trans>
             </Button>
           </DialogClose>
           <LoadingButton
@@ -1879,7 +1875,7 @@ function RequestDialog({
           >
             <Trans>Approve</Trans>
           </LoadingButton>
-        </DialogFooter>
+        </ActionBar>
       </DialogContent>
     </Dialog>
   );

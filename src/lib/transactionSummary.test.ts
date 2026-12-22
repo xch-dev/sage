@@ -3,12 +3,7 @@
 import { TransactionSummary, Unit } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  calculateTransaction,
-  groupSentAssets,
-} from './AdvancedTransactionSummary';
-
-vi.mock('@/state', () => ({ useWalletState: vi.fn() }));
+import { calculateTransaction, groupSentAssets } from './transactionSummary';
 
 const xch = { ticker: 'XCH', precision: 12 } as Unit;
 const asset = { asset_id: null, kind: 'token' };
