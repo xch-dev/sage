@@ -150,6 +150,10 @@ hand for host operations. Each method:
    was given, returns "needs approval" without running. If one was given, checks and uses it up.
 7. Runs the operation, applies the response filter for grantees, and releases the lock.
 
+Endpoint methods refuse owner-only and unknown operations for grantees before step 1, so a call that
+can never be allowed doesn't wait for the lock. A revoked caller therefore gets `permission_denied`
+for those, not `unauthorized`.
+
 Steps 2 to 7 happen under one lock, so neither the wallet nor the check can go stale before the
 operation runs. The lock is never held while waiting for the user.
 
