@@ -1,8 +1,10 @@
 import { EmojiPicker } from '@/components/EmojiPicker';
+import { WalletEmoji } from '@/components/WalletEmoji';
+import { WalletKindBadge } from '@/components/WalletKindBadge';
 import { MigrationDialog } from '@/components/dialogs/MigrationDialog';
 import { ResyncDialog } from '@/components/dialogs/ResyncDialog';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -30,24 +32,21 @@ import {
   toCustomError,
 } from '@/lib/errors';
 import { clearPendingOfferUploads } from '@/lib/pendingOfferUploads';
-import { watchedAddresses } from '@/lib/walletKind';
+import { walletAccess, watchedAddresses } from '@/lib/walletKind';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
+import { Plural, Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   CopyIcon,
   EraserIcon,
   EyeIcon,
-  FlameIcon,
   LogInIcon,
   MoreVerticalIcon,
   PenIcon,
   RefreshCcw,
-  SnowflakeIcon,
   TrashIcon,
-  WalletIcon,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -245,180 +244,161 @@ export function WalletCard({
   const { name, fingerprint } = info;
   const networkId = info.network_id;
   const watched = watchedAddresses(info);
+  const access = walletAccess(info, keyInfo);
 
   return (
     <>
       <Card
         ref={values.setNodeRef}
         {...values.listeners}
-        {...values.attributes}
         style={style}
-        onClick={() => loginSelf()}
-        className='cursor-pointer'
+        className='relative flex items-center gap-3 border p-4 transition-colors has-[[data-open-wallet]:hover]:bg-accent has-[[data-open-wallet]:focus-visible]:ring-2 has-[[data-open-wallet]:focus-visible]:ring-ring'
       >
-        <CardHeader className='flex flex-row items-center justify-between p-5 pt-4 pb-2'>
-          <div className='flex items-center gap-3'>
-            <EmojiPicker
-              value={info.emoji}
-              onChange={updateEmoji}
-              open={isEmojiPickerOpen}
-              onOpenChange={setIsEmojiPickerOpen}
+        <EmojiPicker
+          value={info.emoji}
+          onChange={updateEmoji}
+          open={isEmojiPickerOpen}
+          onOpenChange={setIsEmojiPickerOpen}
+        >
+          <button
+            type='button'
+            className='relative z-10 shrink-0 rounded-md transition-opacity hover:opacity-80 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
+            title={t`Change emoji`}
+            aria-label={t`Change emoji for ${name}`}
+          >
+            <WalletEmoji emoji={info.emoji} className='text-3xl' />
+          </button>
+        </EmojiPicker>
+        <div className='min-w-0 flex-1 space-y-1'>
+          <div className='flex items-center gap-2'>
+            {/* Covers the whole card, under the emoji and menu buttons. */}
+            <button
+              type='button'
+              data-open-wallet
+              onClick={() => loginSelf()}
+              title={name}
+              className='min-w-0 truncate text-left font-heading font-semibold outline-hidden after:absolute after:inset-0'
             >
-              <div
-                className='cursor-pointer hover:opacity-80 transition-opacity'
-                onClick={(e) => {
-                  e.stopPropagation();
-                }}
-                title='Click to change emoji'
-              >
-                {info.emoji ? (
-                  <span
-                    className='text-3xl'
-                    role='img'
-                    aria-label='Wallet emoji'
-                  >
-                    {info.emoji}
-                  </span>
-                ) : (
-                  <div className='w-8 h-8 rounded-full bg-muted flex items-center justify-center'>
-                    <WalletIcon className='h-4 w-4 text-muted-foreground' />
-                  </div>
-                )}
-              </div>
-            </EmojiPicker>
-            <CardTitle className='text-2xl'>{info.name}</CardTitle>
+              {name}
+            </button>
+            <WalletKindBadge access={access} />
           </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild className='-mr-2.5'>
-              <Button
-                variant='ghost'
-                size='icon'
-                aria-label={t`Wallet options for ${name}`}
-                onClick={(event) => event.stopPropagation()}
-              >
-                <MoreVerticalIcon className='h-5 w-5' />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align='end' data-no-dnd>
-              <DropdownMenuGroup>
-                <DropdownMenuItem
-                  className='cursor-pointer'
-                  onClick={(e) => {
-                    loginSelf();
-                    e.stopPropagation();
-                  }}
-                >
-                  <LogInIcon className='mr-2 h-4 w-4' />
-                  <span>
-                    <Trans>Login</Trans>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className='cursor-pointer'
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    await copyAddress();
-                  }}
-                >
-                  <CopyIcon className='mr-2 h-4 w-4' />
-                  <span>
-                    <Trans>Copy Address</Trans>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className='cursor-pointer'
-                  onClick={(e) => {
-                    setIsDetailsOpen(true);
-                    e.stopPropagation();
-                  }}
-                >
-                  <EyeIcon className='mr-2 h-4 w-4' />
-                  <span>
-                    <Trans>Details</Trans>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className='cursor-pointer'
-                  onClick={(e) => {
-                    setIsRenameOpen(true);
-                    e.stopPropagation();
-                  }}
-                >
-                  <PenIcon className='mr-2 h-4 w-4' />
-                  <span>
-                    <Trans>Rename</Trans>
-                  </span>
-                </DropdownMenuItem>
-                {info.emoji && (
-                  <DropdownMenuItem
-                    className='cursor-pointer'
-                    onClick={(e) => {
-                      updateEmoji(null);
-                      e.stopPropagation();
-                    }}
-                  >
-                    <EraserIcon className='mr-2 h-4 w-4' />
-                    <span>
-                      <Trans>Remove Emoji</Trans>
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem
-                  className='cursor-pointer text-red-600 focus:text-red-500'
-                  onClick={(e) => {
-                    setIsResyncOpen(true);
-                    e.stopPropagation();
-                  }}
-                >
-                  <RefreshCcw className='mr-2 h-4 w-4' />
-                  <span>
-                    <Trans>Resync ({networkId})</Trans>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className='cursor-pointer text-red-600 focus:text-red-500'
-                  onClick={(e) => {
-                    setDeleteKeys(true);
-                    setIsDeleteOpen(true);
-                    e.stopPropagation();
-                  }}
-                >
-                  <TrashIcon className='mr-2 h-4 w-4' />
-                  <span>
-                    <Trans>Delete Wallet</Trans>
-                  </span>
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </CardHeader>
-        <CardContent className='p-0 px-5 pb-5'>
-          <div className='flex items-center justify-between'>
-            <span className='text-muted-foreground'>{info.fingerprint}</span>
+          <div className='min-h-5 truncate text-sm text-muted-foreground'>
             {watched ? (
-              <div className='inline-flex gap-1 items-center rounded-full px-3 py-1.5 text-xs bg-muted'>
-                <EyeIcon className='h-4 w-4' />
-                <span>
-                  <Trans>Watch</Trans>
-                </span>
-              </div>
-            ) : keyInfo === undefined ? null : keyInfo?.has_secrets ? (
-              <div className='inline-flex gap-1 items-center rounded-full px-3 py-1.5 text-xs bg-muted'>
-                <FlameIcon className='h-4 w-4' />
-                <span>
-                  <Trans>Hot</Trans>
-                </span>
-              </div>
+              <Plural
+                value={watched.length}
+                one='# address'
+                other='# addresses'
+              />
+            ) : access === 'signing' ? (
+              <Trans>Keys on this device</Trans>
             ) : (
-              <div className='inline-flex gap-1 items-center rounded-full px-3 py-1.5 text-xs bg-muted'>
-                <SnowflakeIcon className='h-4 w-4' />
-                <span>
-                  <Trans>Cold</Trans>
-                </span>
-              </div>
+              access === 'cold' && <Trans>Keys kept elsewhere</Trans>
             )}
           </div>
-        </CardContent>
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild className='relative z-10 -mr-2'>
+            <Button
+              variant='ghost'
+              size='icon'
+              aria-label={t`Wallet options for ${name}`}
+            >
+              <MoreVerticalIcon className='h-5 w-5' aria-hidden='true' />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align='end' data-no-dnd>
+            <DropdownMenuGroup>
+              <DropdownMenuItem
+                className='cursor-pointer'
+                onClick={(e) => {
+                  loginSelf();
+                  e.stopPropagation();
+                }}
+              >
+                <LogInIcon className='mr-2 h-4 w-4' />
+                <span>
+                  <Trans>Login</Trans>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className='cursor-pointer'
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await copyAddress();
+                }}
+              >
+                <CopyIcon className='mr-2 h-4 w-4' />
+                <span>
+                  <Trans>Copy Address</Trans>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className='cursor-pointer'
+                onClick={(e) => {
+                  setIsDetailsOpen(true);
+                  e.stopPropagation();
+                }}
+              >
+                <EyeIcon className='mr-2 h-4 w-4' />
+                <span>
+                  <Trans>Details</Trans>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className='cursor-pointer'
+                onClick={(e) => {
+                  setIsRenameOpen(true);
+                  e.stopPropagation();
+                }}
+              >
+                <PenIcon className='mr-2 h-4 w-4' />
+                <span>
+                  <Trans>Rename</Trans>
+                </span>
+              </DropdownMenuItem>
+              {info.emoji && (
+                <DropdownMenuItem
+                  className='cursor-pointer'
+                  onClick={(e) => {
+                    updateEmoji(null);
+                    e.stopPropagation();
+                  }}
+                >
+                  <EraserIcon className='mr-2 h-4 w-4' />
+                  <span>
+                    <Trans>Remove Emoji</Trans>
+                  </span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                className='cursor-pointer text-red-600 focus:text-red-500'
+                onClick={(e) => {
+                  setIsResyncOpen(true);
+                  e.stopPropagation();
+                }}
+              >
+                <RefreshCcw className='mr-2 h-4 w-4' />
+                <span>
+                  <Trans>Resync ({networkId})</Trans>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className='cursor-pointer text-red-600 focus:text-red-500'
+                onClick={(e) => {
+                  setDeleteKeys(true);
+                  setIsDeleteOpen(true);
+                  e.stopPropagation();
+                }}
+              >
+                <TrashIcon className='mr-2 h-4 w-4' />
+                <span>
+                  <Trans>Delete Wallet</Trans>
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </Card>
 
       <ResyncDialog
@@ -568,6 +548,12 @@ export function WalletCard({
             </DialogTitle>
           </DialogHeader>
           <div className='space-y-4'>
+            <div>
+              <h3 className='font-semibold'>
+                <Trans>Fingerprint</Trans>
+              </h3>
+              <p className='text-sm text-muted-foreground'>{fingerprint}</p>
+            </div>
             <div>
               <h3 className='font-semibold'>
                 <Trans>Network</Trans>
