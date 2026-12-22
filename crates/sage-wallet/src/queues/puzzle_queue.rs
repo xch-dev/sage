@@ -152,7 +152,9 @@ impl PuzzleQueue {
 
                     // The write lock orders this check against the replay transaction.
                     // Leave stale lookups for the next batch, even for a same-height fork.
-                    if generation != self.wallet.offer_replay_generation.load(Ordering::Relaxed) {
+                    if generation != self.wallet.offer_replay_generation.load(Ordering::Relaxed)
+                        || !tx.matches_coin_state(root.coin_state).await?
+                    {
                         continue;
                     }
 
