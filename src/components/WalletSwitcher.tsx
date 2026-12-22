@@ -301,18 +301,17 @@ function WalletSwitcherList({
                   className='min-h-10 cursor-pointer gap-2.5'
                 >
                   <WalletEmoji emoji={wallet.emoji} className='text-lg' />
-                  <span className='min-w-0 flex-1 truncate font-medium'>
-                    {wallet.name}
+                  <span className='flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 gap-y-1'>
+                    <span className='max-w-full truncate font-medium'>
+                      {wallet.name}
+                    </span>
+                    <WalletKindBadge
+                      access={walletAccess(wallet, keyFor(wallet.fingerprint))}
+                    />
                   </span>
-                  <WalletKindBadge
-                    access={walletAccess(wallet, keyFor(wallet.fingerprint))}
-                  />
                   {isCurrent && (
                     <>
-                      <Check
-                        className='h-4 w-4 shrink-0 text-primary'
-                        aria-hidden='true'
-                      />
+                      <Check className='h-4 w-4 shrink-0' aria-hidden='true' />
                       <span className='sr-only'>
                         <Trans>Open now</Trans>
                       </span>

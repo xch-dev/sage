@@ -270,20 +270,21 @@ export function WalletCard({
           </button>
         </EmojiPicker>
         <div className='min-w-0 flex-1 space-y-1'>
-          <div className='flex items-center gap-2'>
+          {/* The badge goes below a name that needs the space, such as with large text. */}
+          <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
             {/* Covers the whole card, under the emoji and menu buttons. */}
             <button
               type='button'
               data-open-wallet
               onClick={() => loginSelf()}
               title={name}
-              className='min-w-0 truncate text-left font-heading font-semibold outline-hidden after:absolute after:inset-0'
+              className='max-w-full truncate text-left font-heading font-semibold outline-hidden after:absolute after:inset-0'
             >
               {name}
             </button>
             <WalletKindBadge access={access} />
           </div>
-          <div className='min-h-5 truncate text-sm text-muted-foreground'>
+          <div className='min-h-5 text-sm text-muted-foreground'>
             {watched ? (
               <Plural
                 value={watched.length}
