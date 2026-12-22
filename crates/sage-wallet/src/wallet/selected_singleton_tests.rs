@@ -2,9 +2,10 @@
 //!
 //! `select_spends` skips the wallet lookup for a DID, NFT or option that is already in `spends`,
 //! rather than fetching it again and replacing the caller's spend. Taking an offer relies on this
-//! for NFTs that come from the offer instead of the wallet, but it applies to every transaction
-//! builder that passes selected coins to `Wallet::spend`. These tests cover that path outside of
-//! offers.
+//! for NFTs that come from the offer instead of the wallet, which the aggregate offer tests cover.
+//! It also applies to every transaction builder that passes selected coins to `Wallet::spend`, so
+//! these tests check that sending a selected singleton the wallet owns still works. They pass
+//! with or without the skip.
 
 use chia_wallet_sdk::{chia::puzzle_types::nft::NftMetadata, driver::OptionType, prelude::*};
 use test_log::test;

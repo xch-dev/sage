@@ -112,6 +112,41 @@ async fn owns_nft(wallet: &TestWallet, nft: &SerializedNft) -> anyhow::Result<bo
     Ok(wallet.wallet.db.nft(nft.info.launcher_id).await?.is_some())
 }
 
+/// Alice sells an NFT that Bob bids more for, so the NFT only passes through settlement and Carol,
+/// who takes both offers, never owns it or needs any funds of her own.
+#[test(tokio::test)]
+async fn test_take_aggregate_offer_with_pass_through_nft() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2).await?;
+    let mut bob = alice.next(1030).await?;
+    let mut carol = bob.next(0).await?;
+
+    let nft = mint_nft_with_royalty(&mut alice, ROYALTY_A, 300).await?;
+
+    let offers = vec![
+        sell_for_xch(&alice, &[&nft], 500).await?,
+        bid_xch(&bob, &nft, 1000).await?,
+    ];
+    let offer = take_aggregate(&carol, offers).await?;
+    assert_eq!(offer.requested_royalty_amounts()?, xch_amounts(15));
+    assert_eq!(offer.offered_royalty_amounts()?, xch_amounts(30));
+
+    carol.wait_for_coins().await;
+    alice.wait_for_coins().await;
+    bob.wait_for_puzzles().await;
+
+    // Bob prepaid the royalty on his 1000, so Carol keeps it minus Alice's 500 and the royalty
+    // on that
+    assert_eq!(alice.wallet.db.xch_balance().await?, 500);
+    assert_eq!(bob.wallet.db.xch_balance().await?, 0);
+    assert_eq!(carol.wallet.db.xch_balance().await?, 485);
+    assert!(owns_nft(&bob, &nft).await?);
+    assert!(!owns_nft(&alice, &nft).await?);
+    assert!(!owns_nft(&carol, &nft).await?);
+    assert_eq!(royalties_paid(&carol, ROYALTY_A).await, (45, 0));
+
+    Ok(())
+}
+
 #[test(tokio::test)]
 async fn test_aggregate_sells_same_price_different_royalties() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(2).await?;
