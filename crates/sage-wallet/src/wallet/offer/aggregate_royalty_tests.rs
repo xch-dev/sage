@@ -14,12 +14,9 @@ use indexmap::{IndexMap, indexmap};
 use sage_database::SerializedNft;
 use test_log::test;
 
-use crate::{Offered, Requested, RequestedCat, TestWallet};
+use crate::{Offered, Requested, RequestedCat, TestWallet, combine_offers};
 
-use super::{
-    aggregate_offers,
-    tests::{mint_nft_with_royalty, nft_offer_info, sign_taken_offer},
-};
+use super::tests::{mint_nft_with_royalty, nft_offer_info, sign_taken_offer};
 
 const ROYALTY_A: Bytes32 = Bytes32::new([1; 32]);
 const ROYALTY_B: Bytes32 = Bytes32::new([2; 32]);
@@ -75,7 +72,7 @@ async fn bid_xch(maker: &TestWallet, nft: &SerializedNft, xch: u64) -> anyhow::R
 /// amounts Sage displays for it. The spend is validated against a copy of the simulator first, so
 /// a rejected take fails with the validation error instead of a sync timeout.
 async fn take_aggregate(taker: &TestWallet, offers: Vec<SpendBundle>) -> anyhow::Result<Offer> {
-    let taken = taker.wallet.take_offer(aggregate_offers(offers), 0).await?;
+    let taken = taker.wallet.take_offer(combine_offers(&offers)?, 0).await?;
     let offer = taken.offer.clone();
     let spend_bundle = sign_taken_offer(taker, taken).await?;
     taker

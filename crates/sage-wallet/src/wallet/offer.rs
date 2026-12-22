@@ -1192,7 +1192,7 @@ mod tests {
             .await?;
 
         // Carol takes the aggregate without owning the NFT
-        let offer = aggregate_offers(vec![sell_offer, buy_offer]);
+        let offer = combine_offers(&[sell_offer, buy_offer])?;
         let offer = carol.wallet.take_offer(offer, 0).await?;
         let spend_bundle = sign_taken_offer(&carol, offer).await?;
         carol.push_bundle(spend_bundle).await?;
