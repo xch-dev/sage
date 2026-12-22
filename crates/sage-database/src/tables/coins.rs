@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
@@ -144,6 +146,59 @@ impl Database {
         are_coins_spendable(&self.pool, coin_ids).await
     }
 
+    /// Include creations above the checkpoint too. A spent coin tracked only by
+    /// ID was excluded from subscriptions and may not have a wallet hint.
+    pub async fn spends_after(&self, height: u32) -> Result<Vec<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>("SELECT hash FROM coins WHERE spent_height > ?")
+            .bind(height)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(Convert::convert)
+            .collect()
+    }
+
+    pub async fn coin_heights_by_ids(
+        &self,
+        ids: &[Bytes32],
+    ) -> Result<HashMap<Bytes32, CoinHeights>> {
+        let mut query = QueryBuilder::new(
+            "SELECT hash, created_height, spent_height FROM coins WHERE hash IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(id.as_ref());
+        }
+        query.push(")");
+        query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let id = row.try_get::<Vec<u8>, _>("hash")?.convert()?;
+                Ok((id, read_coin_heights(&row)?))
+            })
+            .collect()
+    }
+
+    /// A confirmed child cannot coexist with an unspent parent. Only consider ordinary
+    /// change above the replay checkpoint. An unconfirmed output can still be pending.
+    pub async fn conflicting_change(&self, checkpoint: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT c.hash FROM coins c JOIN coins parent ON parent.hash = c.parent_coin_hash
+             WHERE c.created_height > ? AND c.asset_id = 0 AND c.spent_height IS NULL
+               AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL
+               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4))",
+        )
+        .bind(checkpoint.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Convert::convert)
+        .collect()
+    }
+
     pub async fn total_coin_count(&self) -> Result<u32> {
         total_coin_count(&self.pool).await
     }
@@ -174,7 +229,11 @@ impl Database {
     }
 
     pub async fn subscription_coin_ids(&self) -> Result<Vec<Bytes32>> {
-        subscription_coin_ids(&self.pool).await
+        subscription_coin_ids(&self.pool, false).await
+    }
+
+    pub async fn spent_subscription_coin_ids(&self) -> Result<Vec<Bytes32>> {
+        subscription_coin_ids(&self.pool, true).await
     }
 
     pub async fn xch_balance(&self) -> Result<u128> {
@@ -306,6 +365,15 @@ impl DatabaseTx<'_> {
         coin_heights(&mut *self.tx, coin_id).await
     }
 
+    /// Check a lookup's snapshot under the same lock used to apply its result.
+    pub async fn matches_coin_state(&mut self, state: CoinState) -> Result<bool> {
+        Ok(self.coin_heights(state.coin.coin_id()).await?
+            == Some(CoinHeights {
+                created_height: state.created_height,
+                spent_height: state.spent_height,
+            }))
+    }
+
     /// Whether the coin is known to be spent on chain, with the coins that its spend created
     /// looked up since.
     pub async fn is_coin_spent_with_children_synced(&mut self, coin_id: Bytes32) -> Result<bool> {
@@ -337,6 +405,29 @@ impl DatabaseTx<'_> {
         mempool_item_id: Bytes32,
     ) -> Result<()> {
         set_transaction_children_unsynced(&mut *self.tx, mempool_item_id).await
+    }
+
+    /// Recheck the conflict under the write lock after waiting for the peer.
+    pub async fn remove_orphaned_change(&mut self, id: Bytes32) -> Result<()> {
+        // Deleting the coin cascades to its mempool links. Remember the transactions
+        // spending it first, since they cannot confirm without this input.
+        let dependent = self.mempool_items_for_input(id).await?;
+        let result = sqlx::query(
+            "DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL AND spent_height IS NULL
+             AND EXISTS (SELECT 1 FROM coins parent WHERE parent.hash = coins.parent_coin_hash
+                         AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND is_output)",
+        )
+        .bind(id.as_ref())
+        .execute(&mut *self.tx)
+        .await?;
+        if result.rows_affected() != 0 {
+            for item in dependent {
+                self.set_transaction_children_unsynced(item).await?;
+                self.remove_mempool_item(item).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn delete_coin(&mut self, coin_id: Bytes32) -> Result<()> {
@@ -392,7 +483,9 @@ async fn insert_coin(conn: impl SqliteExecutor<'_>, coin_state: CoinState) -> Re
             (?, ?, ?, ?, ?, ?)
         ON CONFLICT(hash) DO UPDATE SET
             created_height = excluded.created_height,
-            spent_height = excluded.spent_height
+            spent_height = excluded.spent_height,
+            is_children_synced = coins.is_children_synced AND
+                (coins.spent_height IS NULL OR coins.spent_height IS excluded.spent_height)
         ",
         hash,
         parent_coin_hash,
@@ -434,17 +527,17 @@ async fn coin_heights(
         .fetch_optional(conn)
         .await?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    row.as_ref().map(read_coin_heights).transpose()
+}
 
+fn read_coin_heights(row: &sqlx::sqlite::SqliteRow) -> Result<CoinHeights> {
     let created_height: Option<i64> = row.try_get("created_height")?;
     let spent_height: Option<i64> = row.try_get("spent_height")?;
 
-    Ok(Some(CoinHeights {
+    Ok(CoinHeights {
         created_height: created_height.map(u32::try_from).transpose()?,
         spent_height: spent_height.map(u32::try_from).transpose()?,
-    }))
+    })
 }
 
 async fn is_known_coin(conn: impl SqliteExecutor<'_>, coin_id: Bytes32) -> Result<bool> {
@@ -595,29 +688,31 @@ async fn insert_lineage_proof(
     Ok(())
 }
 
-/// Unspent coins that are subscribed to by coin ID. XCH coins at public key (0), arbor (3) and
+/// Coins tracked by ID, either live subscriptions or past spends to recheck. XCH coins at public key (0), arbor (3) and
 /// external (4) puzzles are left out, since sync subscribes to those puzzle hashes.
 ///
 /// The current coins of partial offers are included even when their puzzle hasn't been
 /// verified, which keeps them out of `wallet_coins`, since their spends are how fills and
 /// claw backs are found.
-async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>) -> Result<Vec<Bytes32>> {
-    sqlx::query(
+async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>, spent: bool) -> Result<Vec<Bytes32>> {
+    let predicate = if spent { "IS NOT NULL" } else { "IS NULL" };
+    let sql = format!(
         "
         SELECT coin_hash FROM wallet_coins
-        WHERE spent_height IS NULL
+        WHERE spent_height {predicate}
         AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
         UNION
         SELECT coins.hash AS coin_hash FROM partial_offers
         INNER JOIN coins ON coins.hash = partial_offers.coin_hash
-        WHERE coins.spent_height IS NULL
+        WHERE coins.spent_height {predicate}
         ",
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| row.get::<Vec<u8>, _>("coin_hash").convert())
-    .collect()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("coin_hash").convert())
+        .collect()
 }
 
 async fn selectable_coin_count(conn: impl SqliteExecutor<'_>, asset_id: Bytes32) -> Result<u32> {
