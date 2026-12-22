@@ -81,6 +81,8 @@ interface TokenInputProps extends MaskedInputProps {
   maxValue?: string;
   maxButtonClassName?: string;
   hideMaxButton?: boolean;
+  /** Labels the max button with text instead of an icon, for when the amount is the main input. */
+  maxButtonText?: boolean;
   /**
    * Whether the input stands for the whole balance, less a fee that's only known once the
    * transaction is built, rather than an amount.
@@ -101,6 +103,7 @@ const TokenAmountInput = React.forwardRef<HTMLInputElement, TokenInputProps>(
       maxValue,
       maxButtonClassName,
       hideMaxButton = false,
+      maxButtonText = false,
       wholeBalance = false,
       onWholeBalanceChange,
       onChange,
@@ -233,13 +236,17 @@ const TokenAmountInput = React.forwardRef<HTMLInputElement, TokenInputProps>(
               <Button
                 variant='outline'
                 type='button'
-                tabIndex={-1}
-                className={`border-l-0! rounded-l-none! shrink-0 ${heightClass} w-10 px-0 ${maxButtonClassName || ''}`}
+                tabIndex={maxButtonText ? undefined : -1}
+                className={`border-l-0! rounded-l-none! shrink-0 ${heightClass} ${maxButtonText ? 'px-4' : 'w-10 px-0'} ${maxButtonClassName || ''}`}
                 onClick={handleMaxClick}
                 disabled={!hasBalance}
                 aria-label={t`Use maximum spendable balance`}
               >
-                <ArrowUpToLine className='h-4 w-4' />
+                {maxButtonText ? (
+                  <Trans>Max</Trans>
+                ) : (
+                  <ArrowUpToLine className='h-4 w-4' />
+                )}
               </Button>
             </TooltipTrigger>
             <TooltipContent>
