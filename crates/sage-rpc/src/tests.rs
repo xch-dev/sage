@@ -2131,6 +2131,33 @@ async fn test_mutable_nft() -> Result<()> {
     Ok(())
 }
 
+/// Creates a DID and mints an NFT with it, with a royalty in basis points.
+async fn mint_royalty_nft(app: &mut TestApp, royalty_basis_points: u16) -> Result<String> {
+    app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let nft_id = app
+        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
+            "mints": [{ "royalty_ten_thousandths": royalty_basis_points }],
+            "did_id": did_id,
+            "fee": 0,
+            "auto_submit": true,
+        }))?)
+        .await?
+        .nft_ids
+        .remove(0);
+    app.wait_for_coins().await;
+
+    Ok(nft_id)
+}
+
 /// The royalties shown before an offer is approved are the ones the offer it builds pays, and an
 /// offer is only made with the royalties it was approved with.
 #[tokio::test]
@@ -2154,27 +2181,7 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
     app.login(Login { fingerprint: alice }).await?;
     app.wait_for_coins().await;
 
-    app.create_did(CreateDid {
-        name: "Alice".to_string(),
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.wait_for_coins().await;
-
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let nft_id = app
-        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
-            "mints": [{ "royalty_ten_thousandths": 300 }],
-            "did_id": did_id,
-            "fee": 0,
-            "auto_submit": true,
-        }))?)
-        .await?
-        .nft_ids
-        .remove(0);
-    app.wait_for_coins().await;
+    let nft_id = mint_royalty_nft(&mut app, 300).await?;
 
     app.login(Login { fingerprint: bob }).await?;
     app.wait_for_coins().await;
@@ -2309,27 +2316,7 @@ async fn test_royalty_in_unrequested_cat_is_listed() -> Result<()> {
     app.login(Login { fingerprint: alice }).await?;
     app.wait_for_coins().await;
 
-    app.create_did(CreateDid {
-        name: "Alice".to_string(),
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.wait_for_coins().await;
-
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let nft_id = app
-        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
-            "mints": [{ "royalty_ten_thousandths": 300 }],
-            "did_id": did_id,
-            "fee": 0,
-            "auto_submit": true,
-        }))?)
-        .await?
-        .nft_ids
-        .remove(0);
-    app.wait_for_coins().await;
+    let nft_id = mint_royalty_nft(&mut app, 300).await?;
 
     app.issue_cat(IssueCat {
         name: "RYL".to_string(),
@@ -2464,27 +2451,7 @@ async fn test_take_combined_offer_with_pass_through_nft() -> Result<()> {
     app.login(Login { fingerprint: alice }).await?;
     app.wait_for_coins().await;
 
-    app.create_did(CreateDid {
-        name: "Alice".to_string(),
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.wait_for_coins().await;
-
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let nft_id = app
-        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
-            "mints": [{ "royalty_ten_thousandths": 300 }],
-            "did_id": did_id,
-            "fee": 0,
-            "auto_submit": true,
-        }))?)
-        .await?
-        .nft_ids
-        .remove(0);
-    app.wait_for_coins().await;
+    let nft_id = mint_royalty_nft(&mut app, 300).await?;
 
     let nft = || OfferAmount {
         asset_id: Some(nft_id.clone()),
@@ -2533,6 +2500,25 @@ async fn test_take_combined_offer_with_pass_through_nft() -> Result<()> {
         })
         .await?
         .offer;
+
+    // The NFT is on both sides, with the royalty that each side pays for it.
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?
+        .offer;
+    let xch_of = |assets: &[OfferAsset]| {
+        let asset = assets
+            .iter()
+            .find(|asset| asset.asset.asset_id.is_none())
+            .expect("missing XCH in offer summary");
+        (asset.amount.to_u64(), asset.royalty.to_u64())
+    };
+    assert_eq!(xch_of(&view.maker), (Some(1000), Some(30)));
+    assert_eq!(xch_of(&view.taker), (Some(500), Some(15)));
+    find_nft(&view.maker, &nft_id);
+    find_nft(&view.taker, &nft_id);
 
     let summary = app
         .take_offer(TakeOffer {
