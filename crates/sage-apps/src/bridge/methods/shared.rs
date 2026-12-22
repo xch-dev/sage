@@ -218,6 +218,7 @@ where
 mod tests {
     use std::sync::Arc;
 
+    use rustls::crypto::aws_lc_rs::default_provider;
     use sage_api::{ImportWallet, Login, Logout};
     use tempfile::TempDir;
     use tokio::sync::RwLock;
@@ -242,6 +243,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_approval_only_locks_the_wallet_it_was_given_for() {
+        let _ = default_provider().install_default();
+
         let dir = TempDir::new().unwrap();
         let mut sage = Sage::new(dir.path(), true);
         let _events = sage.initialize().await.expect("failed to initialize Sage");
