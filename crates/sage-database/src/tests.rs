@@ -65,6 +65,32 @@ async fn nft_columns(
 }
 
 #[tokio::test]
+async fn latest_coin_height_includes_creations_and_spends_without_checkpoints() -> anyhow::Result<()>
+{
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    assert_eq!(db.latest_coin_height().await?, 0);
+
+    let coin = Coin::new(Bytes32::default(), Bytes32::default(), 10);
+    let mut tx = db.tx().await?;
+    tx.insert_height(1).await?;
+    tx.insert_height(2).await?;
+    tx.insert_coin(CoinState::new(coin, Some(2), Some(1)))
+        .await?;
+    tx.commit().await?;
+    assert_eq!(db.latest_coin_height().await?, 2);
+
+    let child = Coin::new(coin.coin_id(), coin.puzzle_hash, 5);
+    let mut tx = db.tx().await?;
+    tx.insert_height(3).await?;
+    tx.insert_coin(CoinState::new(child, None, Some(3))).await?;
+    tx.commit().await?;
+    assert_eq!(db.latest_coin_height().await?, 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn backfills_nft_metadata_updater_kinds() -> anyhow::Result<()> {
     let pool = SqlitePool::connect("sqlite::memory:").await?;
     let migrator = migrate!("../../migrations");
@@ -186,5 +212,61 @@ async fn mempool_items_to_submit_puts_the_longest_waiting_first() -> anyhow::Res
         .collect();
     assert_eq!(order, vec![hashes[3], hashes[2], hashes[0]]);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn orphan_cleanup_preserves_a_linked_pending_output() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    let mut tx = db.tx().await?;
+    let parent = Coin::new(Bytes32::default(), Bytes32::default(), 10);
+    let child = Coin::new(parent.coin_id(), parent.puzzle_hash, 5);
+    tx.insert_height(1).await?;
+    tx.insert_height(2).await?;
+    tx.insert_coin(CoinState::new(parent, None, Some(1)))
+        .await?;
+    tx.insert_coin(CoinState::new(child, None, Some(2))).await?;
+    let item = Bytes32::new([7; 32]);
+    tx.insert_mempool_item(item, Signature::default(), 0)
+        .await?;
+    tx.insert_mempool_coin(item, child.coin_id(), false, true)
+        .await?;
+    tx.remove_orphaned_change(child.coin_id()).await?;
+    assert!(tx.is_known_coin(child.coin_id()).await?);
+    assert_eq!(tx.mempool_items_for_output(child.coin_id()).await?, [item]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn moved_spend_invalidates_processed_children() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    let mut tx = db.tx().await?;
+    let coin = Coin::new(Bytes32::default(), Bytes32::default(), 10);
+    for height in 1..=3 {
+        tx.insert_height(height).await?;
+    }
+    let original = CoinState::new(coin, Some(2), Some(1));
+    assert!(!tx.matches_coin_state(original).await?);
+    tx.insert_coin(original).await?;
+    assert!(tx.matches_coin_state(original).await?);
+    tx.set_children_synced(coin.coin_id()).await?;
+    tx.insert_coin(original).await?;
+    assert!(
+        tx.is_coin_spent_with_children_synced(coin.coin_id())
+            .await?
+    );
+    tx.insert_coin(CoinState::new(coin, Some(3), Some(1)))
+        .await?;
+    assert!(
+        !tx.is_coin_spent_with_children_synced(coin.coin_id())
+            .await?
+    );
+    assert!(!tx.matches_coin_state(original).await?);
+    tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+    assert!(!tx.matches_coin_state(original).await?);
     Ok(())
 }

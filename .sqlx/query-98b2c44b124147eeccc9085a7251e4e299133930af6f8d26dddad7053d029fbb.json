@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO coins\n            (hash, parent_coin_hash, puzzle_hash, amount, created_height, spent_height)\n        VALUES\n            (?, ?, ?, ?, ?, ?)\n        ON CONFLICT(hash) DO UPDATE SET\n            created_height = excluded.created_height,\n            spent_height = excluded.spent_height,\n            is_children_synced = coins.is_children_synced AND\n                (coins.spent_height IS NULL OR coins.spent_height IS excluded.spent_height)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "98b2c44b124147eeccc9085a7251e4e299133930af6f8d26dddad7053d029fbb"
+}
