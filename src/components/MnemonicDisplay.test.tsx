@@ -19,6 +19,11 @@ function overlappingMnemonic(generation: number) {
   return words.join(' ');
 }
 
+/** The words as they're shown, each after its number. */
+function numbered(words: string) {
+  return words.split(' ').map((word, index) => `${index + 1}${word}`);
+}
+
 describe('MnemonicDisplay', () => {
   it('renders every position when words repeat', () => {
     const words = mnemonic(24).split(' ');
@@ -39,7 +44,7 @@ describe('MnemonicDisplay', () => {
     const displayedWords = screen
       .getAllByRole('listitem')
       .map((item) => item.textContent);
-    expect(displayedWords).toEqual(mnemonic(24, 'new').split(' '));
+    expect(displayedWords).toEqual(numbered(mnemonic(24, 'new')));
   });
 
   it('stays at exactly 24 words through many generations', () => {
@@ -54,7 +59,7 @@ describe('MnemonicDisplay', () => {
       const displayedWords = screen
         .getAllByRole('listitem')
         .map((item) => item.textContent);
-      expect(displayedWords).toEqual(currentMnemonic.split(' '));
+      expect(displayedWords).toEqual(numbered(currentMnemonic));
     }
   });
 });
