@@ -60,6 +60,7 @@ const host = vi.hoisted(() => ({
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
+  summary: null as unknown,
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -81,6 +82,7 @@ vi.mock('@/bindings', () => ({
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
     getOffer: async () => ({ offer: null }),
+    viewCoinSpends: async () => ({ summary: host.summary }),
   },
 }));
 
@@ -100,6 +102,17 @@ vi.mock('@/contexts/WalletContext', () => ({
 vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: host.addError }),
 }));
+
+vi.mock('@/hooks/usePrices', () => ({
+  usePrices: () => ({
+    fiatCurrency: 'USD',
+    getPriceInFiat: (assetId: string | null) => (assetId === null ? 2 : 0),
+    getBalanceInFiat: (_assetId: string | null, amount: string) =>
+      (Number(amount) * 2).toFixed(2),
+  }),
+}));
+
+vi.mock('@/hooks/useFeeRates', () => ({ useFeeRates: () => null }));
 
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: host.promptIfEnabled }),
@@ -500,6 +513,78 @@ describe('WalletConnectProvider take offer requests', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('WalletConnectProvider transaction requests', () => {
+  const CAT = 'ca'.repeat(32);
+  const ADDRESS = 'txch1' + 'q'.repeat(58);
+
+  it('shows what a site wants to send, to whom, and who is asking', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: '1500000000000', address: ADDRESS }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(
+      'Test dApp is asking Alice to approve this.',
+    );
+    expect(dialog.textContent).toMatch(/You send1\.5 \S+/);
+    expect(screen.getByText('$3.00')).toBeTruthy();
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+  });
+
+  it("shows a token's own amount and its ID", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1500, address: ADDRESS, assetId: CAT }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('You send1.5 CAT');
+    expect(screen.getByText(CAT)).toBeTruthy();
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+    // Its price isn't known.
+    expect(screen.queryByText(/\$/)).toBeNull();
+  });
+
+  it("lists the coins a site wants signed, without saying they're this wallet's", async () => {
+    host.summary = {
+      fee: 0,
+      declared_fee: 0,
+      cost: null,
+      handles: [],
+      inputs: [
+        {
+          coin_id: 'their-coin',
+          amount: 1000,
+          address: 'txch1theirs',
+          asset: { asset_id: CAT, kind: 'token', ticker: 'DUSD' },
+          outputs: [
+            {
+              coin_id: 'output',
+              amount: 1000,
+              address: ADDRESS,
+              receiving: false,
+              burning: false,
+            },
+          ],
+        },
+      ],
+    };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+
+    expect(await screen.findByText('their-coin')).toBeTruthy();
+    expect(screen.getByText('Sending')).toBeTruthy();
+    expect(screen.queryByText('You send')).toBeNull();
+    expect(screen.queryByText('From')).toBeNull();
   });
 });
 

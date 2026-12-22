@@ -111,6 +111,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -146,6 +147,7 @@ it('sends XCH to the recipient from the address book', async () => {
     amount: '1500000000000',
     deduct_fee: false,
     fee: '100000000',
+    fee_per_cost: null,
     memos: [],
     clawback: null,
     confirmed_handles: [],
@@ -192,6 +194,7 @@ it('sends to several people with a memo', async () => {
     addresses: [ADDRESS, `${ADDRESS}2`],
     amount: '1000000000000',
     fee: '0',
+    fee_per_cost: null,
     memos: ['6869'],
     confirmed_handles: [],
   });
@@ -222,4 +225,82 @@ it('opens the options to show a mistake in them', async () => {
 
   expect(await screen.findByText(/Memo must be valid hex/)).toBeTruthy();
   expect(host.sendXch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['xch', host.sendXch, { amount: '1000000000000', deduct_fee: false }],
+  [CAT, host.sendCat, { asset_id: CAT, amount: '1000' }],
+])('sends %s with a take-back window', async (asset, command, params) => {
+  vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] });
+  await open(`/wallet/send/${asset}?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network fee', '0');
+  showMore();
+  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.click(review());
+
+  await waitFor(() => expect(command).toHaveBeenCalledOnce());
+  expect(command).toHaveBeenCalledWith({
+    ...params,
+    address: ADDRESS,
+    fee: '0',
+    fee_per_cost: null,
+    memos: [],
+    // The default of one day.
+    clawback: 1_800_000_000 + 24 * 60 * 60,
+    confirmed_handles: [],
+  });
+});
+
+it('takes the fee out of the whole balance', async () => {
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Network fee', '0.1');
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Use maximum spendable balance' }),
+  );
+  fireEvent.click(review());
+
+  await waitFor(() => expect(host.sendXch).toHaveBeenCalledOnce());
+  expect(host.sendXch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      amount: '5000000000000',
+      deduct_fee: true,
+      fee: '100000000000',
+    }),
+  );
+});
+
+it('sends a token to several people', async () => {
+  await open(`/wallet/send/${CAT}`);
+  showMore();
+  fireEvent.click(screen.getByLabelText('Send to several people (airdrop)'));
+  type('To', `${ADDRESS}, ${ADDRESS}2`);
+  type('Amount for each person', '2.5');
+  type('Network fee', '0');
+  fireEvent.click(review());
+
+  await waitFor(() => expect(host.bulkSendCat).toHaveBeenCalledOnce());
+  expect(host.bulkSendCat).toHaveBeenCalledWith({
+    asset_id: CAT,
+    addresses: [ADDRESS, `${ADDRESS}2`],
+    amount: '2500',
+    fee: '0',
+    fee_per_cost: null,
+    memos: [],
+    confirmed_handles: [],
+  });
+});
+
+it("isn't blocked by a take-back window that several people can't have", async () => {
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network fee', '0');
+  showMore();
+  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  // Not a valid window: it has already ended.
+  fireEvent.change(screen.getByLabelText(/^Days/), { target: { value: '0' } });
+  fireEvent.click(screen.getByLabelText('Send to several people (airdrop)'));
+  fireEvent.click(review());
+
+  await waitFor(() => expect(host.bulkSendXch).toHaveBeenCalledOnce());
 });

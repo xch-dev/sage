@@ -6,6 +6,7 @@ import {
   Disclosure,
   Panel,
   Steps,
+  SwitchRow,
 } from '@/components/PageLayout';
 import SafeAreaView from '@/components/SafeAreaView';
 import { Button } from '@/components/ui/button';
@@ -21,15 +22,13 @@ import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { LoadingButton } from '@/components/ui/loading-button';
-import { Switch } from '@/components/ui/switch';
 import {
   WalletNameField,
   WalletNameValues,
 } from '@/components/WalletNameField';
-import { useWallet } from '@/contexts/WalletContext';
+import { useAddWallet } from '@/hooks/useAddWallet';
 import { useErrors } from '@/hooks/useErrors';
 import { copySensitiveText } from '@/lib/clipboard';
-import { toCustomError } from '@/lib/errors';
 import { pickWordsToCheck } from '@/lib/walletKey';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -46,7 +45,6 @@ import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import { commands } from '../bindings';
 import Container from '../components/Container';
-import { fetchState } from '../state';
 
 const NAME_STEP = 0;
 const WORDS_STEP = 1;
@@ -55,14 +53,13 @@ const CHECK_STEP = 2;
 export default function CreateWallet() {
   const { addError } = useErrors();
   const navigate = useNavigate();
-  const { setWallet } = useWallet();
+  const { addWallet, pending } = useAddWallet();
 
   const [step, setStep] = useState(NAME_STEP);
   const [use24Words, setUse24Words] = useState(true);
   const [saveMnemonic, setSaveMnemonic] = useState(true);
   const [mnemonic, setMnemonic] = useState('');
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
-  const [pending, setPending] = useState(false);
 
   const form = useForm<WalletNameValues>({
     defaultValues: { name: '', emoji: null },
@@ -102,25 +99,17 @@ export default function CreateWallet() {
 
   const create = () => {
     const { name, emoji } = form.getValues();
-    setPending(true);
 
-    commands
-      .importWallet({
+    addWallet(
+      commands.importWallet({
         name,
         key: mnemonic,
         // The initial sync status needs a receive address before background sync starts.
         derivation_index: 1,
         save_secrets: saveMnemonic,
         emoji: emoji || null,
-      })
-      .then(async () => {
-        await fetchState();
-        const data = await commands.getWallet({});
-        setWallet(data.wallet);
-        navigate('/wallet');
-      })
-      .catch((error) => addError(toCustomError(error)))
-      .finally(() => setPending(false));
+      }),
+    );
   };
 
   return (
@@ -321,37 +310,6 @@ function WordsPanel({
       </p>
       <MnemonicDisplay mnemonic={mnemonic} />
     </Panel>
-  );
-}
-
-function SwitchRow({
-  label,
-  description,
-  checked,
-  onChange,
-}: {
-  label: React.ReactNode;
-  description: React.ReactNode;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  const id = useId();
-
-  return (
-    <div className='flex items-center justify-between gap-4'>
-      <div className='space-y-1'>
-        <Label htmlFor={id}>{label}</Label>
-        <p id={`${id}-description`} className='text-sm text-muted-foreground'>
-          {description}
-        </p>
-      </div>
-      <Switch
-        id={id}
-        aria-describedby={`${id}-description`}
-        checked={checked}
-        onCheckedChange={onChange}
-      />
-    </div>
   );
 }
 

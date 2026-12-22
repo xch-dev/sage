@@ -1,4 +1,6 @@
 import { Card, CardContent } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { Trans } from '@lingui/react/macro';
 import { ChevronDown, ChevronRight, type LucideIcon } from 'lucide-react';
@@ -155,6 +157,41 @@ export function ChoiceRow({
         aria-hidden='true'
       />
     </button>
+  );
+}
+
+/** A setting that's either on or off. */
+export function SwitchRow({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label: ReactNode;
+  description?: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  const descriptionId = description ? `${id}-description` : undefined;
+
+  return (
+    <div className='flex items-center justify-between gap-4'>
+      <div className='space-y-1'>
+        <Label htmlFor={id}>{label}</Label>
+        {description && (
+          <p id={descriptionId} className='text-sm text-muted-foreground'>
+            {description}
+          </p>
+        )}
+      </div>
+      <Switch
+        id={id}
+        aria-describedby={descriptionId}
+        checked={checked}
+        onCheckedChange={onChange}
+      />
+    </div>
   );
 }
 

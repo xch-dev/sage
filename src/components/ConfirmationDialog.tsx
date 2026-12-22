@@ -13,12 +13,9 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useAddressContacts } from '@/hooks/useAddressContacts';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
+import { useTransactionSummary } from '@/hooks/useTransactionSummary';
+import { contactNeedsWarning } from '@/lib/contacts';
 import { IDENTITY_SIGNATURE, stringifySpendBundle } from '@/lib/spendBundle';
-import {
-  calculateTransaction,
-  groupSentAssets,
-} from '@/lib/transactionSummary';
-import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -262,10 +259,7 @@ function SendTitle({
 }: {
   response: TransactionResponse | TakeOfferResponse;
 }) {
-  const { unit } = useWalletState().sync;
-  const sent = groupSentAssets(
-    calculateTransaction(unit, response.summary).created,
-  );
+  const { sent } = useTransactionSummary(response.summary);
   const recipients = new Set(sent.flatMap((group) => group.recipients));
   const recipient = recipients.size === 1 ? [...recipients][0] : null;
   const contacts = useAddressContacts(recipient);
@@ -273,7 +267,11 @@ function SendTitle({
   if (sent.length !== 1) return <Trans>Confirm Transaction</Trans>;
 
   const amount = sent[0].total;
-  const name = contacts.length === 1 ? contacts[0].name : null;
+  // A name that may be out of date is only shown with the address, where there's a warning on it.
+  const name =
+    contacts.length === 1 && !contactNeedsWarning(contacts[0])
+      ? contacts[0].name
+      : null;
 
   return name ? (
     <Trans>

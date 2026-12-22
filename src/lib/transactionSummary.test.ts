@@ -37,6 +37,52 @@ describe('calculateTransaction', () => {
     expect(spent.map((coin) => coin.coinId)).toEqual(['base']);
     expect(created).toHaveLength(1);
   });
+
+  describe('coins that are not listed', () => {
+    const unlisted = (inputs: unknown[]) =>
+      calculateTransaction(xch, {
+        fee: 0,
+        handles: [],
+        inputs,
+      } as unknown as TransactionSummary).unlistedCoins;
+    const unknown = (coin_id: string, outputs: unknown[]) => ({
+      ...input(coin_id, 0, outputs),
+      asset: null,
+    });
+
+    it('leaves out the launchers of something new', () => {
+      expect(
+        unlisted([
+          input('base', 5, [output('intermediate', 0), output('change', 4)]),
+          unknown('intermediate', [output('launcher', 1)]),
+          unknown('launcher', [output('nft', 1)]),
+          {
+            ...input('nft', 1, [output('minted', 1)]),
+            asset: { asset_id: 'nft1', kind: 'nft' },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    it("counts someone else's coins", () => {
+      expect(
+        unlisted([
+          input('base', 5, [output('change', 5)]),
+          unknown('theirs', [output('payment', 1)]),
+          unknown('no outputs', []),
+        ]),
+      ).toBe(2);
+    });
+
+    it("counts a coin made here whose own outputs aren't accounted for", () => {
+      expect(
+        unlisted([
+          input('base', 5, [output('puzzle', 5)]),
+          unknown('puzzle', [output('elsewhere', 5)]),
+        ]),
+      ).toBe(1);
+    });
+  });
 });
 
 function send(address: string, amount: number | string) {

@@ -10,11 +10,10 @@ import { UndeclaredFeeAlert } from '@/components/UndeclaredFeeAlert';
 import { WalletEmoji } from '@/components/WalletEmoji';
 import { useWallet } from '@/contexts/WalletContext';
 import { useFeeRates } from '@/hooks/useFeeRates';
+import { useTransactionSummary } from '@/hooks/useTransactionSummary';
 import {
-  calculateTransaction,
   CalculatedTransaction,
   formatFungibleAmount,
-  groupSentAssets,
   isAddress,
   SentAssetGroup,
 } from '@/lib/transactionSummary';
@@ -24,7 +23,7 @@ import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { AlertCircleIcon } from 'lucide-react';
-import { ReactNode, useEffect, useMemo, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 
 interface TransactionReviewProps {
@@ -55,21 +54,14 @@ export function TransactionReview({
   children,
   rawData,
 }: TransactionReviewProps) {
-  const { unit } = useWalletState().sync;
-  const transaction = useMemo(
-    () => calculateTransaction(unit, summary),
-    [unit, summary],
-  );
-  const sent = useMemo(
-    () => groupSentAssets(transaction.created),
-    [transaction],
-  );
+  const { transaction, sent } = useTransactionSummary(summary);
 
   return (
     <div className='space-y-4'>
       <TransactionWarnings
         summary={summary}
-        unknownCoins={transaction.unknownCoins}
+        // The ones this wallet builds can spend the coins of an offer's maker, or a launcher.
+        unlistedCoins={source === 'external' ? transaction.unlistedCoins : 0}
       />
 
       {showSent && <SentAssets sent={sent} source={source} />}
@@ -121,10 +113,10 @@ function feePerCost({ fee, cost }: TransactionSummary): BigNumber | null {
 
 function TransactionWarnings({
   summary,
-  unknownCoins,
+  unlistedCoins,
 }: {
   summary: TransactionSummary;
-  unknownCoins: number;
+  unlistedCoins: number;
 }) {
   const { unit } = useWalletState().sync;
   const ticker = unit.ticker;
@@ -170,7 +162,7 @@ function TransactionWarnings({
         unit={unit}
       />
 
-      {unknownCoins > 0 && (
+      {unlistedCoins > 0 && (
         <Alert variant='warning'>
           <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
           <AlertTitle>
@@ -178,9 +170,9 @@ function TransactionWarnings({
           </AlertTitle>
           <AlertDescription>
             <Plural
-              value={unknownCoins}
-              one='This transaction spends # coin of a kind Sage doesn’t recognize, so it may do more than what’s shown here.'
-              other='This transaction spends # coins of a kind Sage doesn’t recognize, so it may do more than what’s shown here.'
+              value={unlistedCoins}
+              one='This transaction also spends # coin that Sage doesn’t recognize as yours, so it may do more than what’s shown here.'
+              other='This transaction also spends # coins that Sage doesn’t recognize as yours, so it may do more than what’s shown here.'
             />
           </AlertDescription>
         </Alert>
@@ -232,6 +224,7 @@ function SentAsset({
             ) : (
               <Trans>Sending</Trans>
             )}
+            {!fungible && ` · ${group.badge}`}
           </div>
           <div className='text-xl font-semibold wrap-anywhere'>
             {group.total}
@@ -503,8 +496,11 @@ function CoinRow({
   return (
     <div className='space-y-1.5 rounded-md border p-2 text-sm'>
       <div className='flex items-start justify-between gap-2'>
-        <Badge variant='secondary' className='min-w-0 max-w-[60%]'>
-          <span className='truncate'>{badge}</span>
+        <Badge
+          variant='secondary'
+          className='max-w-[60%] min-w-0 wrap-anywhere whitespace-normal'
+        >
+          {badge}
         </Badge>
         <span className='min-w-0 text-right font-medium wrap-anywhere'>
           {label}

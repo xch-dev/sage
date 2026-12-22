@@ -37,6 +37,7 @@ export function TokenMenu({
   actionHandlers?: TokenActionHandlers;
 }) {
   const { isTestnet } = useNetwork();
+  const assetId = record.asset_id;
   const balance = toDecimal(record.balance, record.precision);
   const name = getAssetDisplayName(record.name, record.ticker, 'token');
 
@@ -53,14 +54,11 @@ export function TokenMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end'>
-        {record.asset_id !== null && (
+        {assetId !== null && (
           <>
             {actionHandlers?.onRefreshInfo && (
               <DropdownMenuItem
-                onClick={() => {
-                  if (!record.asset_id) return;
-                  actionHandlers.onRefreshInfo?.(record.asset_id);
-                }}
+                onClick={() => actionHandlers.onRefreshInfo?.(assetId)}
               >
                 <RefreshCw className='mr-2 h-4 w-4' aria-hidden='true' />
                 <Trans>Refresh Info</Trans>
@@ -79,32 +77,25 @@ export function TokenMenu({
                 <Trans>Asset</Trans>
               </DropdownMenuItem>
             )}
-            {record.asset_id && (
-              <DropdownMenuItem
-                onClick={() => {
-                  openUrl(
-                    dexieAssetUrl(record.asset_id ?? '', isTestnet),
-                  ).catch((error) => {
-                    toast.error(t`Failed to open dexie.space: ${error}`);
-                  });
-                }}
-              >
-                <ExternalLink className='mr-2 h-4 w-4' aria-hidden='true' />
-                <Trans>View on dexie</Trans>
-              </DropdownMenuItem>
-            )}
-            {record.asset_id && (
-              <DropdownMenuItem
-                onClick={() => {
-                  if (!record.asset_id) return;
-                  navigator.clipboard.writeText(record.asset_id);
-                  toast.success(t`Asset ID copied to clipboard`);
-                }}
-              >
-                <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
-                <Trans>Copy Asset ID</Trans>
-              </DropdownMenuItem>
-            )}
+            <DropdownMenuItem
+              onClick={() => {
+                openUrl(dexieAssetUrl(assetId, isTestnet)).catch((error) => {
+                  toast.error(t`Failed to open dexie.space: ${error}`);
+                });
+              }}
+            >
+              <ExternalLink className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>View on dexie</Trans>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                navigator.clipboard.writeText(assetId);
+                toast.success(t`Asset ID copied to clipboard`);
+              }}
+            >
+              <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>Copy Asset ID</Trans>
+            </DropdownMenuItem>
           </>
         )}
         <DropdownMenuItem

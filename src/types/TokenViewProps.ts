@@ -1,7 +1,7 @@
 import { TokenRecord } from '../bindings';
 
 export interface TokenViewProps {
-  tokens: (PricedTokenRecord & { sortValue: number })[];
+  tokens: PricedTokenRecord[];
 }
 
 export interface PricedTokenRecord extends TokenRecord {

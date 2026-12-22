@@ -1,11 +1,7 @@
-import { PriceContext } from '@/contexts/PriceContext';
-import { useContext } from 'react';
+import { useFiatValue } from '@/hooks/useFiatValue';
 import { NumberFormat } from './NumberFormat';
 
-/**
- * Roughly what an amount of a token is worth, or nothing if its price isn't known or price
- * lookups are off, so that an unknown value is never shown as zero.
- */
+/** Roughly what an amount of a token is worth, or nothing if that isn't known. */
 export function FiatAmount({
   assetId,
   amount,
@@ -14,16 +10,14 @@ export function FiatAmount({
   /** In the token's own units, not mojos. */
   amount: string;
 }) {
-  const prices = useContext(PriceContext);
-  if (!prices?.fiatCurrency || !(prices.getPriceInFiat(assetId) > 0)) {
-    return null;
-  }
+  const fiat = useFiatValue(assetId, amount);
+  if (!fiat) return null;
 
   return (
     <NumberFormat
-      value={prices.getBalanceInFiat(assetId, amount)}
+      value={fiat.value}
       style='currency'
-      currency={prices.fiatCurrency}
+      currency={fiat.currency}
     />
   );
 }

@@ -13,10 +13,15 @@ import Container from '@/components/Container';
 import { ExpirationInput } from '@/components/ExpirationInput';
 import Header from '@/components/Header';
 import { NumberFormat } from '@/components/NumberFormat';
-import { ActionBar, Column, Disclosure, Panel } from '@/components/PageLayout';
+import {
+  ActionBar,
+  Column,
+  Disclosure,
+  Panel,
+  SwitchRow,
+} from '@/components/PageLayout';
 import { PasteInput } from '@/components/PasteInput';
 import { TokenSelector } from '@/components/selectors/TokenSelector';
-import { FiatAmount } from '@/components/FiatAmount';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -34,7 +39,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useDefaultClawback } from '@/hooks/useDefaultClawback';
 import { useErrors } from '@/hooks/useErrors';
-import { usePrices } from '@/hooks/usePrices';
+import { useFiatValue } from '@/hooks/useFiatValue';
 import { useScannerOrClipboard } from '@/hooks/useScannerOrClipboard';
 import { useWholeBalance } from '@/hooks/useWholeBalance';
 import { expirationError, futureExpirationTimestamp } from '@/lib/expiration';
@@ -552,12 +557,10 @@ export default function Send() {
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>
-                          <Trans>Network Fee</Trans>
+                          <Trans>Network fee</Trans>
                         </FormLabel>
                         <FormControl>
-                          <div className='relative'>
-                            <FeeAmountInput {...field} className='pr-12' />
-                          </div>
+                          <FeeAmountInput {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -639,16 +642,11 @@ export default function Send() {
 
                 {!bulk && (
                   <div className='space-y-3'>
-                    <div className='flex items-center justify-between gap-3'>
-                      <Label htmlFor='clawbackEnabled'>
-                        <Trans>Take-back window (clawback)</Trans>
-                      </Label>
-                      <Switch
-                        id='clawbackEnabled'
-                        checked={clawbackEnabled ?? false}
-                        onCheckedChange={setClawbackEnabled}
-                      />
-                    </div>
+                    <SwitchRow
+                      label={<Trans>Take-back window (clawback)</Trans>}
+                      checked={clawbackEnabled ?? false}
+                      onChange={setClawbackEnabled}
+                    />
 
                     {clawbackEnabled && (
                       <div className='flex flex-col gap-4'>
@@ -681,16 +679,11 @@ export default function Send() {
                   </div>
                 )}
 
-                <div className='flex items-center justify-between gap-3'>
-                  <Label htmlFor='bulk'>
-                    <Trans>Send to several people (airdrop)</Trans>
-                  </Label>
-                  <Switch
-                    id='bulk'
-                    checked={bulk}
-                    onCheckedChange={changeBulk}
-                  />
-                </div>
+                <SwitchRow
+                  label={<Trans>Send to several people (airdrop)</Trans>}
+                  checked={bulk}
+                  onChange={changeBulk}
+                />
               </Disclosure>
 
               <ActionBar>
@@ -730,15 +723,18 @@ function AmountInFiat({
   assetId: string | null;
   amount: string | undefined;
 }) {
-  const { getPriceInFiat, fiatCurrency } = usePrices();
-  if (!fiatCurrency || !Number(amount) || !(getPriceInFiat(assetId) > 0)) {
-    return null;
-  }
+  const fiat = useFiatValue(assetId, amount);
+  if (!fiat) return null;
 
   return (
     <p className='text-sm text-muted-foreground'>
       <Trans>
-        About <FiatAmount assetId={assetId} amount={amount ?? '0'} />
+        About{' '}
+        <NumberFormat
+          value={fiat.value}
+          style='currency'
+          currency={fiat.currency}
+        />
       </Trans>
     </p>
   );

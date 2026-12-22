@@ -117,4 +117,29 @@ describe('DebouncedSearchInput', () => {
     expect(onChange).not.toHaveBeenCalledWith('spacex');
     expect(onChange).not.toHaveBeenCalledWith('space');
   });
+
+  it.each([
+    ['the button', () => fireEvent.click(screen.getByRole('button'))],
+    ['Escape', () => fireEvent.keyDown(input(), { key: 'Escape' })],
+  ])('clears right away and closes with %s', (_name, close) => {
+    const onChange = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <DebouncedSearchInput
+        value='space'
+        onChange={onChange}
+        onClose={onClose}
+        placeholder='Search'
+      />,
+    );
+
+    fireEvent.change(input(), { target: { value: 'spacebucks' } });
+    close();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(null);
+    expect(onClose).toHaveBeenCalledOnce();
+
+    // What was typed just before closing isn't searched for.
+    act(() => vi.advanceTimersByTime(400));
+    expect(onChange).toHaveBeenCalledOnce();
+  });
 });

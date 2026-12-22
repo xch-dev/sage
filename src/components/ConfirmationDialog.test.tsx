@@ -4,6 +4,7 @@ import { TransactionResponse, TransactionSummary } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -21,7 +22,7 @@ const host = vi.hoisted(() => ({
   submitTransaction: vi.fn(),
   addError: vi.fn(),
   wallet: {} as Record<string, unknown>,
-  contacts: [] as { name: string }[],
+  contacts: [] as { name: string; kind: string; resolution?: unknown }[],
 }));
 
 vi.mock('@/bindings', () => ({
@@ -43,6 +44,9 @@ vi.mock('@/hooks/useErrors', () => ({
 }));
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: async () => true }),
+}));
+vi.mock('@/hooks/usePrices', () => ({
+  usePrices: () => ({ fiatCurrency: null }),
 }));
 vi.mock('@/hooks/useFeeRates', () => ({
   useFeeRates: () => ({ minimum_fee_per_cost: 1, tiers: [] }),
@@ -89,6 +93,10 @@ function summary(
     ],
     ...overrides,
   } as unknown as TransactionSummary;
+}
+
+function spend(coin_id: string, asset: unknown, outputs: unknown[]) {
+  return { coin_id, amount: 1, address: 'txch1own', asset, outputs };
 }
 
 function show(children: ReactNode) {
@@ -148,12 +156,72 @@ describe('ConfirmationDialog', () => {
   });
 
   it('names the contact it goes to', () => {
-    host.contacts = [{ name: 'Alex' }];
+    host.contacts = [{ name: 'Alex', kind: 'address' }];
     confirm();
     expect(
       screen.getByRole('heading', { name: 'Send 2.5 TXCH to Alex?' }),
     ).toBeTruthy();
     expect(screen.getByText(ALICE)).toBeTruthy();
+  });
+
+  it("doesn't name a contact whose handle may have moved", () => {
+    host.contacts = [{ name: 'Alex', kind: 'handle', resolution: null }];
+    confirm();
+    expect(
+      screen.getByRole('heading', { name: 'Send 2.5 TXCH?' }),
+    ).toBeTruthy();
+  });
+
+  it("takes a token's own balance down, and not the fee", async () => {
+    host.getToken.mockResolvedValue({ token: { balance: '7000' } });
+    confirm(
+      summary({
+        inputs: [spend('cat-coin', cat, [output(ALICE, 2000)])],
+      }),
+    );
+    expect(await screen.findByText('5 TXCH')).toBeTruthy();
+    expect(host.getToken).toHaveBeenCalledWith({ asset_id: CAT_ID });
+  });
+
+  it("doesn't say what's left when the balance can't cover it", async () => {
+    host.getToken.mockResolvedValue({ token: { balance: '1' } });
+    confirm();
+    await waitFor(() => expect(host.getToken).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(screen.queryByText(/have left/)).toBeNull();
+  });
+
+  it('shows which NFT is sent', () => {
+    confirm(
+      summary({
+        inputs: [
+          spend(
+            'nft-coin',
+            { asset_id: 'nft1abc', kind: 'nft', name: 'Cool cat' },
+            [output(ALICE, 1)],
+          ),
+        ],
+      }),
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Send Cool cat?' }),
+    ).toBeTruthy();
+    expect(screen.getByText('nft1abc')).toBeTruthy();
+    expect(screen.getByText('You send · NFT')).toBeTruthy();
+    expect(host.getToken).not.toHaveBeenCalled();
+  });
+
+  it('says when something is burned, instead of an address to copy', () => {
+    confirm(
+      summary({
+        inputs: [
+          spend('coin', xch, [{ ...output(ALICE, 1e12), burning: true }]),
+        ],
+      }),
+    );
+    expect(screen.getByText('Permanently Burned')).toBeTruthy();
+    expect(screen.queryByText(ALICE)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy address' })).toBeNull();
   });
 
   it('shows the ID of a token, which its name and ticker could disguise', () => {
@@ -226,7 +294,7 @@ describe('ConfirmationDialog', () => {
       screen.getByRole('heading', { name: 'Confirm Transaction' }),
     ).toBeTruthy();
     expect(screen.queryByText('You send')).toBeNull();
-    expect(screen.queryByText(/have left/)).toBeNull();
+    expect(host.getToken).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Submit' })).toBeTruthy();
   });
 });
@@ -255,16 +323,23 @@ describe('TransactionReview', () => {
     ]);
   });
 
-  it('warns about coins it cannot describe', () => {
-    expect(
-      warnings({
-        inputs: [
-          ...summary().inputs,
-          { coin_id: 'x', amount: 1, address: '', asset: null, outputs: [] },
-        ],
-      }),
-    ).toEqual([expect.stringContaining('spends 1 coin of a kind')]);
-  });
+  it.each([
+    ['external', 1],
+    ['wallet', 0],
+  ] as const)(
+    "warns about coins that aren't listed in an %s transaction",
+    (source, count) => {
+      show(
+        <TransactionReview
+          summary={summary({
+            inputs: [...summary().inputs, spend('x', null, [])],
+          })}
+          source={source}
+        />,
+      );
+      expect(screen.queryAllByText(/also spends 1 coin/)).toHaveLength(count);
+    },
+  );
 
   it('shows every handle with the address it resolves to', () => {
     show(

@@ -311,10 +311,7 @@ export function WalletCard({
             <DropdownMenuGroup>
               <DropdownMenuItem
                 className='cursor-pointer'
-                onClick={(e) => {
-                  loginSelf();
-                  e.stopPropagation();
-                }}
+                onClick={() => loginSelf()}
               >
                 <LogInIcon className='mr-2 h-4 w-4' />
                 <span>
@@ -323,10 +320,7 @@ export function WalletCard({
               </DropdownMenuItem>
               <DropdownMenuItem
                 className='cursor-pointer'
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  await copyAddress();
-                }}
+                onClick={copyAddress}
               >
                 <CopyIcon className='mr-2 h-4 w-4' />
                 <span>
@@ -335,10 +329,7 @@ export function WalletCard({
               </DropdownMenuItem>
               <DropdownMenuItem
                 className='cursor-pointer'
-                onClick={(e) => {
-                  setIsDetailsOpen(true);
-                  e.stopPropagation();
-                }}
+                onClick={() => setIsDetailsOpen(true)}
               >
                 <EyeIcon className='mr-2 h-4 w-4' />
                 <span>
@@ -347,10 +338,7 @@ export function WalletCard({
               </DropdownMenuItem>
               <DropdownMenuItem
                 className='cursor-pointer'
-                onClick={(e) => {
-                  setIsRenameOpen(true);
-                  e.stopPropagation();
-                }}
+                onClick={() => setIsRenameOpen(true)}
               >
                 <PenIcon className='mr-2 h-4 w-4' />
                 <span>
@@ -360,10 +348,7 @@ export function WalletCard({
               {info.emoji && (
                 <DropdownMenuItem
                   className='cursor-pointer'
-                  onClick={(e) => {
-                    updateEmoji(null);
-                    e.stopPropagation();
-                  }}
+                  onClick={() => updateEmoji(null)}
                 >
                   <EraserIcon className='mr-2 h-4 w-4' />
                   <span>
@@ -373,10 +358,7 @@ export function WalletCard({
               )}
               <DropdownMenuItem
                 className='cursor-pointer text-red-600 focus:text-red-500'
-                onClick={(e) => {
-                  setIsResyncOpen(true);
-                  e.stopPropagation();
-                }}
+                onClick={() => setIsResyncOpen(true)}
               >
                 <RefreshCcw className='mr-2 h-4 w-4' />
                 <span>
@@ -385,10 +367,9 @@ export function WalletCard({
               </DropdownMenuItem>
               <DropdownMenuItem
                 className='cursor-pointer text-red-600 focus:text-red-500'
-                onClick={(e) => {
+                onClick={() => {
                   setDeleteKeys(true);
                   setIsDeleteOpen(true);
-                  e.stopPropagation();
                 }}
               >
                 <TrashIcon className='mr-2 h-4 w-4' />
