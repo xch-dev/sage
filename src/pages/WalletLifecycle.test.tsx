@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -20,7 +21,10 @@ const {
   logoutAndUpdateState,
   deleteWallet,
   fetchState,
+  MNEMONIC,
 } = vi.hoisted(() => ({
+  // Not a real phrase.
+  MNEMONIC: Array.from({ length: 24 }, (_, i) => `word${i + 1}`).join(' '),
   addError: vi.fn(),
   importWallet: vi.fn(),
   logoutAndUpdateState: vi.fn(),
@@ -36,7 +40,7 @@ vi.mock('@/bindings', () => ({
     getNetworks: async () => ({ networks: [] }),
     networkConfig: async () => ({ default_network: 'testnet11' }),
     walletConfig: async () => ({ name: 'Disposable' }),
-    generateMnemonic: async () => ({ mnemonic: 'dummy' }),
+    generateMnemonic: async () => ({ mnemonic: MNEMONIC }),
     getWallet: async () => ({ wallet: { fingerprint: 1 } }),
   },
 }));
@@ -83,7 +87,30 @@ function renderPage(path: string) {
   );
 }
 
-it('derives the initial receive address and only opens a successfully created wallet', async () => {
+/** Goes from the name to the check, and types the words it asks for. */
+async function createUpToCheck(answer = (number: string) => `word${number}`) {
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'Disposable' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  const written = await screen.findByRole('button', {
+    name: 'I wrote them down',
+  });
+  await waitFor(() => expect(written.hasAttribute('disabled')).toBe(false));
+  return () => {
+    fireEvent.click(written);
+    const inputs = screen.getAllByLabelText(/^Word \d+$/);
+    expect(inputs).toHaveLength(3);
+    for (const input of inputs) {
+      const label = document.querySelector(`label[for="${input.id}"]`);
+      const number = label?.textContent?.replace('Word ', '') ?? '';
+      fireEvent.change(input, { target: { value: answer(number) } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create wallet' }));
+  };
+}
+
+function stubResizeObserver() {
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -92,23 +119,61 @@ it('derives the initial receive address and only opens a successfully created wa
       disconnect = vi.fn();
     },
   );
+}
+
+it('derives the initial receive address and only opens a successfully created wallet', async () => {
+  stubResizeObserver();
   importWallet
     .mockRejectedValueOnce({ kind: 'internal', reason: 'Failed' })
     .mockResolvedValue({});
   renderPage('/create');
-  fireEvent.change(screen.getByRole('textbox'), {
-    target: { value: 'Disposable' },
-  });
-  const submit = screen.getByRole('button', { name: 'Submit' });
-  await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
-  fireEvent.click(submit);
+  const check = await createUpToCheck();
+  check();
   await waitFor(() => expect(addError).toHaveBeenCalledOnce());
   expect(fetchState).not.toHaveBeenCalled();
-  expect(importWallet).toHaveBeenCalledWith(
-    expect.objectContaining({ derivation_index: 1, save_secrets: true }),
-  );
+  expect(importWallet).toHaveBeenCalledWith({
+    name: 'Disposable',
+    key: MNEMONIC,
+    derivation_index: 1,
+    save_secrets: true,
+    emoji: null,
+  });
+  const submit = screen.getByRole('button', { name: 'Create wallet' });
+  await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
   fireEvent.click(submit);
   await screen.findByText('Open wallet');
+});
+
+it("doesn't create a wallet until the words match the written copy", async () => {
+  stubResizeObserver();
+  renderPage('/create');
+  const check = await createUpToCheck(() => 'wrong');
+  check();
+  expect(await screen.findAllByRole('alert')).toHaveLength(3);
+  expect(importWallet).not.toHaveBeenCalled();
+});
+
+it('asks first before making a wallet whose words are not kept', async () => {
+  stubResizeObserver();
+  importWallet.mockResolvedValue({});
+  renderPage('/create');
+  const check = await createUpToCheck();
+  fireEvent.click(screen.getByRole('button', { name: /^Advanced/ }));
+  fireEvent.click(
+    screen.getByRole('switch', { name: 'Keep the words in Sage' }),
+  );
+  check();
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Create a cold wallet?',
+  });
+  expect(importWallet).not.toHaveBeenCalled();
+  fireEvent.click(
+    within(dialog).getByRole('button', { name: 'Create wallet' }),
+  );
+  await screen.findByText('Open wallet');
+  expect(importWallet).toHaveBeenCalledWith(
+    expect.objectContaining({ save_secrets: false }),
+  );
 });
 
 it('explains how to delete a wallet and returns to the list only after logout succeeds', async () => {

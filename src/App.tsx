@@ -37,9 +37,11 @@ import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
 import CollectionMetaData from './pages/CollectionMetaData';
 import CreateProfile from './pages/CreateProfile';
+import AddWallet from './pages/AddWallet';
 import CreateWallet from './pages/CreateWallet';
 import { DidList } from './pages/DidList';
 import ImportWallet from './pages/ImportWallet';
+import ImportWatchWallet from './pages/ImportWatchWallet';
 import IssueToken from './pages/IssueToken';
 import Login from './pages/Login';
 import { MakeOffer } from './pages/MakeOffer';
@@ -106,8 +108,10 @@ const router = createHashRouter(
   createRoutesFromElements(
     <>
       <Route path='/' element={<Login />} />
+      <Route path='/add' element={<AddWallet />} />
       <Route path='/create' element={<CreateWallet />} />
       <Route path='/import' element={<ImportWallet />} />
+      <Route path='/import/addresses' element={<ImportWatchWallet />} />
       <Route path='/wallet' element={<Wallet />}>
         <Route path='' element={<TokenList />} />
         <Route path='token/:asset_id' element={<Token />} />
