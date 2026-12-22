@@ -5,6 +5,41 @@
   stream. Utilities would otherwise always win over these.
 */
 
+/*
+  Warnings and floating surfaces that stay readable on every theme. Several
+  themes have transparent cards over a picture, so these mix their tone into
+  Canvas and CanvasText, the solid system colors that follow the theme's
+  light or dark color scheme.
+*/
+.tone-info,
+.tone-success,
+.tone-warning,
+.tone-danger {
+  background-color: color-mix(in srgb, var(--tone) 12%, Canvas);
+  border-color: color-mix(in srgb, var(--tone) 50%, Canvas);
+  color: color-mix(in srgb, var(--tone) 45%, CanvasText);
+}
+
+.tone-info {
+  --tone: #2563eb;
+}
+
+.tone-success {
+  --tone: #059669;
+}
+
+.tone-warning {
+  --tone: #d97706;
+}
+
+.tone-danger {
+  --tone: #dc2626;
+}
+
+.has-background-image .surface-solid {
+  background-color: Canvas;
+}
+
 /* Dynamic theme-specific button variant overrides */
 /* Gradient buttons - applied when theme has gradient flag */
 .btn-variant-default[data-theme-style*='gradient'] {
