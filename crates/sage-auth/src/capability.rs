@@ -78,7 +78,7 @@ capabilities! {
     WalletGetDids, "wallet.get_dids", "Read DIDs", "Read the wallet's DIDs.", false, false;
     WalletGetOptions, "wallet.get_options", "Read options", "Read the wallet's option contracts.", false, false;
     WalletGetOffers, "wallet.get_offers", "Read offers", "Read the offers the wallet has made or taken.", false, false;
-    WalletInspect, "wallet.inspect", "Inspect offers and spends", "Decode offers and coin spends. This can fetch NFT data from web addresses in them, and caches it.", false, true;
+    WalletInspect, "wallet.inspect", "Inspect offers and spends", "Decode offers and coin spends, and ask a peer about an NFT the caller names. Decoding can fetch NFT data from web addresses in them, and caches it.", false, true;
     WalletGetDatabaseStats, "wallet.get_database_stats", "Read database statistics", "Read statistics about the wallet database.", false, false;
     WalletGetNodeInfo, "wallet.get_node_info", "Read node and network info", "Read connected peers, networks, the fee rate and user themes.", false, false;
     WalletSendXch, "wallet.send_xch", "Send XCH", "Send XCH from the wallet.", false, true;
@@ -177,7 +177,18 @@ mod tests {
                 serde_json::from_value::<Capability>(json!(key)).unwrap(),
                 parsed
             );
+            if *key != "wallet.get_key" {
+                assert_eq!(parsed.key(), *key);
+            }
         }
+    }
+
+    /// Older apps were granted this to read the wallet, never its secrets.
+    #[test]
+    fn the_old_wallet_key_only_reads_the_wallet() {
+        let parsed = Capability::from_key("wallet.get_key").unwrap();
+        assert_eq!(parsed, Capability::WalletGetWallet);
+        assert_eq!(json!(parsed), json!("wallet.get_wallet"));
     }
 
     #[test]

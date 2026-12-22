@@ -11,11 +11,12 @@ use axum::{
 use axum_server::Handle;
 use reqwest::Identity;
 use sage_api::{GetVersion, RpcStatus};
+use sage_auth::{ApprovalRequest, CallerId, GateError, Refusal};
 use sage_client::Client;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
-use crate::RpcServer;
+use crate::{RpcServer, respond};
 
 use super::TestApp;
 
@@ -178,6 +179,23 @@ async fn test_a_server_that_returned_or_panicked_is_not_running() -> Result<()> 
     }
 
     Ok(())
+}
+
+#[test]
+fn a_refusal_is_forbidden() {
+    let needs_approval = ApprovalRequest {
+        caller: CallerId::Agent("a".to_string()),
+        operation: "send_xch",
+        request: serde_json::Value::Null,
+        fingerprint: None,
+        network: "testnet11".to_string(),
+    };
+    for error in [
+        GateError::Refused(Refusal::NoWallet),
+        GateError::NeedsApproval(Box::new(needs_approval)),
+    ] {
+        assert_eq!(respond::<()>(Err(error)).status(), StatusCode::FORBIDDEN);
+    }
 }
 
 /// `get_xch_usd_price` asks an outside service, so it is skipped. Most endpoints stop at parsing

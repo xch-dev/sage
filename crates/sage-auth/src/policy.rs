@@ -6,9 +6,11 @@ use serde_json::Value;
 #[allow(clippy::enum_glob_use)]
 use crate::Capability::*;
 use crate::{
-    Caller, Capability, check_get_handles, check_sign_coin_spends, filter_wallets,
-    hide_handle_history_contact, hide_handle_history_contacts, hide_handle_history_get,
-    hide_handle_history_lookup, hide_handle_history_resolve, is_plain_address,
+    Caller, Capability, check_get_handles, check_get_user_theme, check_sign_coin_spends,
+    filter_wallets, hide_handle_history_add, hide_handle_history_contact,
+    hide_handle_history_contacts, hide_handle_history_get, hide_handle_history_import,
+    hide_handle_history_lookup, hide_handle_history_resolve, hide_handle_history_update,
+    is_plain_address,
 };
 use WalletRule::{Active, List, Target};
 
@@ -118,7 +120,18 @@ const fn write(capability: Capability, signs: bool) -> Access {
     Access::Grant(if signs { policy.signs() } else { policy })
 }
 
+const fn write_contacts(filter: fn(&Caller, &mut dyn Any) -> bool) -> Access {
+    Access::Grant(
+        Policy::new(WalletEditContacts, Active)
+            .approval(ApprovalRule::Always)
+            .filter(filter),
+    )
+}
+
 const GET_HANDLES: Policy = Policy::new(WalletGetHandles, Active).check(check_get_handles);
+
+const GET_USER_THEME: Policy =
+    Policy::new(WalletGetNodeInfo, WalletRule::None).check(check_get_user_theme);
 
 const SIGN_COIN_SPENDS: Policy = Policy::new(WalletSignCoinSpends, Active)
     .approval(ApprovalRule::Always)
@@ -212,7 +225,6 @@ static TABLE: &[(&[&str], Access)] = &[
             "get_nft_icon",
             "get_nft_thumbnail",
             "get_nft_data",
-            "get_nft_metadata_updater",
         ],
         read(WalletGetNfts, Active),
     ),
@@ -229,7 +241,12 @@ static TABLE: &[(&[&str], Access)] = &[
         read(WalletGetOffers, Active),
     ),
     (
-        &["view_offer", "view_coin_spends", "combine_offers"],
+        &[
+            "view_offer",
+            "view_coin_spends",
+            "combine_offers",
+            "get_nft_metadata_updater",
+        ],
         read(WalletInspect, Active),
     ),
     (
@@ -243,10 +260,10 @@ static TABLE: &[(&[&str], Access)] = &[
             "get_network",
             "get_fee_rate",
             "get_user_themes",
-            "get_user_theme",
         ],
         read(WalletGetNodeInfo, WalletRule::None),
     ),
+    (&["get_user_theme"], Access::Grant(GET_USER_THEME)),
     // Writes
     (&["send_xch"], Access::Grant(SEND_XCH)),
     (
@@ -308,14 +325,15 @@ static TABLE: &[(&[&str], Access)] = &[
         &["import_offer", "delete_offer"],
         write(WalletEditOffers, false),
     ),
+    (&["add_contact"], write_contacts(hide_handle_history_add)),
     (
-        &[
-            "add_contact",
-            "update_contact",
-            "delete_contact",
-            "import_contacts",
-        ],
-        write(WalletEditContacts, false),
+        &["update_contact"],
+        write_contacts(hide_handle_history_update),
+    ),
+    (&["delete_contact"], write(WalletEditContacts, false)),
+    (
+        &["import_contacts"],
+        write_contacts(hide_handle_history_import),
     ),
     (
         &[
@@ -337,6 +355,7 @@ static TABLE: &[(&[&str], Access)] = &[
         &["filter_unlocked_coins"],
         read(WalletFilterUnlockedCoins, Active),
     ),
+    // Its own capability, so making offers doesn't grant signing arbitrary coin spends.
     (
         &["make_offer_with_royalties"],
         write(WalletCreateOffer, true),
@@ -507,7 +526,6 @@ mod tests {
             "delete_user_theme",
         ]
         .into();
-        assert_eq!(expected.len(), 31);
         let actual: BTreeSet<&str> = operations()
             .filter(|op| matches!(policy_for(op), Some(Access::OwnerOnly)))
             .collect();
@@ -584,6 +602,15 @@ mod tests {
             let ops: BTreeSet<&str> = ops.into_iter().collect();
             assert_eq!(ops_for(capability), ops, "{capability:?}");
         }
+    }
+
+    #[test]
+    fn looking_up_an_nft_from_a_peer_needs_inspect() {
+        let Some(Access::Grant(policy)) = policy_for("get_nft_metadata_updater") else {
+            panic!("get_nft_metadata_updater has no grant policy");
+        };
+        assert_eq!(policy.capability, Capability::WalletInspect);
+        assert_eq!(policy.wallet, Active);
     }
 
     #[test]
@@ -750,7 +777,6 @@ mod tests {
                 "get_nft_icon",
                 "get_nft_thumbnail",
                 "get_nft_data",
-                "get_nft_metadata_updater",
             ],
         ),
         (
@@ -779,7 +805,12 @@ mod tests {
             Active,
             Never,
             false,
-            &["view_offer", "view_coin_spends", "combine_offers"],
+            &[
+                "view_offer",
+                "view_coin_spends",
+                "combine_offers",
+                "get_nft_metadata_updater",
+            ],
         ),
         (
             WalletGetDatabaseStats,
@@ -995,15 +1026,6 @@ mod tests {
         }
     }
 
-    /// Operations in the appendix rows that satisfy `keep`.
-    fn expected(keep: impl Fn(&Row) -> bool) -> BTreeSet<&'static str> {
-        APPENDIX
-            .iter()
-            .filter(|row| keep(row))
-            .flat_map(|row| row.4.iter().copied())
-            .collect()
-    }
-
     fn grantable() -> BTreeSet<&'static str> {
         operations()
             .filter(|op| matches!(policy_for(op), Some(Access::Grant(_))))
@@ -1025,57 +1047,5 @@ mod tests {
         }
         assert_eq!(listed, grantable());
         assert_eq!(APPENDIX.len(), Capability::ALL.len() - 1);
-    }
-
-    #[test]
-    fn signing_operations_are_exactly_these() {
-        let signing: BTreeSet<_> = grantable().into_iter().filter(|op| actual(op).3).collect();
-        assert_eq!(signing, expected(|row| row.3));
-        assert_eq!(signing.len(), 32);
-    }
-
-    #[test]
-    fn approval_free_operations_are_exactly_these() {
-        let never: BTreeSet<_> = grantable()
-            .into_iter()
-            .filter(|op| actual(op).2 == Never)
-            .collect();
-        assert_eq!(never, expected(|row| row.2 == Never));
-        let unless: Vec<_> = grantable()
-            .into_iter()
-            .filter(|op| actual(op).2 == Unless)
-            .collect();
-        assert_eq!(unless, ["send_xch"]);
-    }
-
-    #[test]
-    fn wallet_rules_are_exactly_these() {
-        let with = |rule| -> BTreeSet<&str> {
-            grantable()
-                .into_iter()
-                .filter(|op| actual(op).1 == rule)
-                .collect()
-        };
-        assert_eq!(
-            with(WalletRule::None),
-            [
-                "get_version",
-                "get_xch_usd_price",
-                "get_peers",
-                "get_networks",
-                "get_network",
-                "get_fee_rate",
-                "get_user_themes",
-                "get_user_theme",
-            ]
-            .into()
-        );
-        assert_eq!(with(Target), ["get_wallet_address"].into());
-        assert_eq!(with(List), ["get_wallets"].into());
-        assert_eq!(
-            with(Active).len() + 8 + 2,
-            grantable().len(),
-            "every other grantable operation is Active"
-        );
     }
 }

@@ -1,6 +1,6 @@
 # Shared permissions for Apps, MCP and RPC
 
-Supersedes the authorization parts of `2026-11-15-agents-shared-authorization-design.md`. The MCP
+Supersedes the authorization parts of `2026-11-15-agents-shared-authorization-design.md` in #1005. The MCP
 server, token format, agent store and settings UI described there still apply unless this document
 says otherwise.
 
@@ -46,7 +46,7 @@ and brings over #1019's policy table, caller IDs and approval binding.
 
 ## Approaches considered
 
-1. **Build from `sage-auth`, taking #1019's policy model** (chosen by Don). Merges cleanly with
+1. **Build from `sage-auth`, taking #1019's policy model** (chosen). Merges cleanly with
    `main` and already fits the `RwLock`. Costs re-porting parts of #1019 by hand.
 2. **Revive #1019 and rebase MCP onto it.** 23 conflicting files, the lock change, and its two
    check paths still to merge.
@@ -95,7 +95,8 @@ appendix.
   reveals the address book. This is the rule Apps have now.
 - `sign_coin_spends` refuses `auto_submit`, so permission to sign isn't permission to broadcast. Apps
   never set it.
-- `resolve_handle`, `get_handle` and the contact reads drop a handle's previous addresses, as Apps
+- `get_user_theme` refuses anything but a plain NFT ID, which becomes part of a file path.
+- `resolve_handle`, `get_handle` and contact reads and writes drop a handle's previous addresses, as Apps
   do now.
 - `get_wallets` is filtered by scope.
 
@@ -156,8 +157,7 @@ The gate returns a success, a refusal with a stable code, "needs approval", or t
 error unchanged. Each transport translates these into its own format. Apps keep the error codes they
 return now.
 
-#1018 adds vault signing rules at the same point as step 6. Whichever lands second moves them into
-the gate.
+If vault signing rules are added later (#1018 was closed), they belong in the gate at step 6.
 
 ### Approvals
 
@@ -186,11 +186,10 @@ bridge acts on them.
 
 - **Secret key:** today the dialog names one wallet, but if the user switches wallets before
   approving, the app gets the new wallet's key. It will be refused, and Apps return their
-  existing `wallet_changed` code. The gate itself answers `approval_invalid` (asking for the open wallet's key) or
-  `wallet_not_in_scope` (asking for the other wallet's key), so the phase 2 bridge compares the open
-  wallet with the approved one first and returns `wallet_changed`, with a test for it. If the wallet
-  changes just after that comparison, the bridge maps the gate's refusal the same way. #1107
-  fixes today's behaviour on `main` separately.
+  existing `wallet_changed` code. The approved call always names the wallet the user was shown, so
+  after a switch the gate refuses it with `wallet_not_in_scope`, which the bridge reports as
+  `wallet_changed`. #1107
+  has since fixed this for Apps on `main`.
 - **Network:** changing network while an approval waits now refuses it. Apps get `wallet_changed` for
   this too, so there is no new error code.
 
@@ -206,9 +205,9 @@ with the dialogs, events and waiting behaviour they have now.
   credentials.
 - **Apps:** the bridge still checks the webview origin, that the app is enabled for the current
   wallet, and app-only capabilities. Wallet methods then call the gate instead of `Sage`. The
-  bridge's own checks of wallet capabilities, watch-only and wallet binding are removed. The
-  one exception is comparing the open wallet with the approved one for `get_secret_key`, which only
-  chooses the error code; the gate still decides. An app
+  bridge's own checks of wallet capabilities, watch-only and wallet binding are removed. It doesn't
+  compare wallets before running an approved call either: the gate refuses the call if the wallet or
+  network changed, even if it no longer needs approval, and the bridge reports `wallet_changed`. An app
   still can't call `get_version` while the logged-in wallet is outside its scope, because of the
   "enabled" check.
 - **MCP:** a token resolves to a caller, and a tool names an operation. The pre-check in `call_tool`,
@@ -233,8 +232,7 @@ Each is its own PR, stacked in order.
 
 1. **Shared layer.** `sage-auth` with the table, capabilities, callers, gate and approvals, and RPC
    calling the gate as owner. No visible change.
-2. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible
-   change apart from the two stricter approvals.
+2. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the two stricter approvals and a few error codes in rare cases, listed in the phase 2 plan.
 3. **MCP (#1005).** Rebased onto 1 and 2. Keeps the server, agent store, token handling and UI. The
    agent store moves out of `sage-auth` if that keeps phase 1 free of agents. Still read-only: it
    offers the same 12 tools.
@@ -278,34 +276,34 @@ can be revised in phase 4.
 
 ### Reads
 
-| Capability                             | Operations                                                                                                                                          | Wallet |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| `wallet.get_wallet`                    | `get_wallet`                                                                                                                                        | Active |
-| `wallet.get_wallets` (new)             | `get_wallets`                                                                                                                                       | List   |
-| `wallet.get_address` (new)             | `get_wallet_address`                                                                                                                                | Target |
-| `wallet.get_sync_status`               | `get_sync_status`                                                                                                                                   | Active |
-| `wallet.get_version`                   | `get_version`                                                                                                                                       | None   |
-| `wallet.get_xch_usd_price`             | `get_xch_usd_price`                                                                                                                                 | None   |
-| `wallet.check_address`                 | `check_address`                                                                                                                                     | Active |
-| `wallet.resolve_handle`                | `resolve_handle`, `get_handle`                                                                                                                      | Active |
-| `wallet.get_handles`                   | `get_handles`, `lookup_address_handles`                                                                                                             | Active |
-| `wallet.get_contacts`                  | `get_contacts`, `get_contact`, `lookup_address_contacts`, `export_contacts`                                                                         | Active |
-| `wallet.get_derivations`               | `get_derivations`                                                                                                                                   | Active |
-| `wallet.get_spendable_coin_count`      | `get_spendable_coin_count`                                                                                                                          | Active |
-| `wallet.get_coins_by_ids`              | `get_coins_by_ids`                                                                                                                                  | Active |
-| `wallet.get_coins`                     | `get_coins`                                                                                                                                         | Active |
-| `wallet.get_are_coins_spendable` (new) | `get_are_coins_spendable`                                                                                                                           | Active |
-| `wallet.get_pending_transactions`      | `get_pending_transactions`                                                                                                                          | Active |
-| `wallet.get_transaction`               | `get_transaction`                                                                                                                                   | Active |
-| `wallet.get_transactions`              | `get_transactions`                                                                                                                                  | Active |
-| `wallet.get_tokens` (new)              | `get_token`, `get_cats`, `get_all_cats`, `is_asset_owned`                                                                                           | Active |
-| `wallet.get_nfts` (new)                | `get_nfts`, `get_nft`, `get_nft_collections`, `get_nft_collection`, `get_nft_icon`, `get_nft_thumbnail`, `get_nft_data`, `get_nft_metadata_updater` | Active |
-| `wallet.get_dids` (new)                | `get_dids`, `get_minter_did_ids`                                                                                                                    | Active |
-| `wallet.get_options` (new)             | `get_options`, `get_option`                                                                                                                         | Active |
-| `wallet.get_offers` (new)              | `get_offers`, `get_offers_for_asset`, `get_offer`                                                                                                   | Active |
-| `wallet.inspect` (new)                 | `view_offer`, `view_coin_spends`, `combine_offers`                                                                                                  | Active |
-| `wallet.get_database_stats` (new)      | `get_database_stats`                                                                                                                                | Active |
-| `wallet.get_node_info` (new)           | `get_peers`, `get_networks`, `get_network`, `get_fee_rate`, `get_user_themes`, `get_user_theme`                                                     | None   |
+| Capability                             | Operations                                                                                                              | Wallet |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------ |
+| `wallet.get_wallet`                    | `get_wallet`                                                                                                            | Active |
+| `wallet.get_wallets` (new)             | `get_wallets`                                                                                                           | List   |
+| `wallet.get_address` (new)             | `get_wallet_address`                                                                                                    | Target |
+| `wallet.get_sync_status`               | `get_sync_status`                                                                                                       | Active |
+| `wallet.get_version`                   | `get_version`                                                                                                           | None   |
+| `wallet.get_xch_usd_price`             | `get_xch_usd_price`                                                                                                     | None   |
+| `wallet.check_address`                 | `check_address`                                                                                                         | Active |
+| `wallet.resolve_handle`                | `resolve_handle`, `get_handle`                                                                                          | Active |
+| `wallet.get_handles`                   | `get_handles`, `lookup_address_handles`                                                                                 | Active |
+| `wallet.get_contacts`                  | `get_contacts`, `get_contact`, `lookup_address_contacts`, `export_contacts`                                             | Active |
+| `wallet.get_derivations`               | `get_derivations`                                                                                                       | Active |
+| `wallet.get_spendable_coin_count`      | `get_spendable_coin_count`                                                                                              | Active |
+| `wallet.get_coins_by_ids`              | `get_coins_by_ids`                                                                                                      | Active |
+| `wallet.get_coins`                     | `get_coins`                                                                                                             | Active |
+| `wallet.get_are_coins_spendable` (new) | `get_are_coins_spendable`                                                                                               | Active |
+| `wallet.get_pending_transactions`      | `get_pending_transactions`                                                                                              | Active |
+| `wallet.get_transaction`               | `get_transaction`                                                                                                       | Active |
+| `wallet.get_transactions`              | `get_transactions`                                                                                                      | Active |
+| `wallet.get_tokens` (new)              | `get_token`, `get_cats`, `get_all_cats`, `is_asset_owned`                                                               | Active |
+| `wallet.get_nfts` (new)                | `get_nfts`, `get_nft`, `get_nft_collections`, `get_nft_collection`, `get_nft_icon`, `get_nft_thumbnail`, `get_nft_data` | Active |
+| `wallet.get_dids` (new)                | `get_dids`, `get_minter_did_ids`                                                                                        | Active |
+| `wallet.get_options` (new)             | `get_options`, `get_option`                                                                                             | Active |
+| `wallet.get_offers` (new)              | `get_offers`, `get_offers_for_asset`, `get_offer`                                                                       | Active |
+| `wallet.inspect` (new)                 | `view_offer`, `view_coin_spends`, `combine_offers`, `get_nft_metadata_updater`                                          | Active |
+| `wallet.get_database_stats` (new)      | `get_database_stats`                                                                                                    | Active |
+| `wallet.get_node_info` (new)           | `get_peers`, `get_networks`, `get_network`, `get_fee_rate`, `get_user_themes`, `get_user_theme`                         | None   |
 
 `wallet.get_tokens` replaces `wallet.get_token` from #1005, which never shipped.
 

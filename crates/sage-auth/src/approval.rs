@@ -18,6 +18,14 @@ pub struct ApprovalRequest {
     pub network: String,
 }
 
+/// What an approval is for. The caller of an operation always comes from its request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pendable {
+    Operation(ApprovalRequest),
+    /// Something other than a wallet operation.
+    Other(CallerId),
+}
+
 /// Permission to run one exact request once. Not `Clone`, and only [`Pending::approve`] makes one.
 #[derive(Debug)]
 pub struct Approval {
@@ -67,22 +75,18 @@ impl<T> Default for ApprovalQueue<T> {
 }
 
 impl<T> ApprovalQueue<T> {
-    /// `request` is `None` for approvals that aren't wallet operations. Otherwise `caller` must
-    /// be `request.caller`, so that the limit counts the caller the approval is for.
-    ///
     /// A `timeout_ms` above [`APPROVAL_TIMEOUT_MS`] is shortened to it.
     pub fn insert(
         &mut self,
-        caller: CallerId,
-        request: Option<ApprovalRequest>,
+        subject: Pendable,
         data: T,
         now_ms: u64,
         timeout_ms: u64,
     ) -> Result<String, TooManyPending> {
-        debug_assert!(
-            request.as_ref().is_none_or(|r| r.caller == caller),
-            "the approval is for another caller"
-        );
+        let (caller, request) = match subject {
+            Pendable::Operation(request) => (request.caller.clone(), Some(request)),
+            Pendable::Other(caller) => (caller, None),
+        };
         let waiting = self.iter().filter(|pending| pending.caller == caller);
         if waiting.count() >= MAX_PENDING_PER_CALLER {
             return Err(TooManyPending);
@@ -122,15 +126,36 @@ impl<T> ApprovalQueue<T> {
 
 #[derive(Debug)]
 pub struct Pending<T> {
-    pub id: String,
-    pub caller: CallerId,
-    pub request: Option<ApprovalRequest>,
+    id: String,
+    caller: CallerId,
+    request: Option<ApprovalRequest>,
     pub data: T,
-    pub created_at_ms: u64,
-    pub expires_at_ms: u64,
+    created_at_ms: u64,
+    expires_at_ms: u64,
 }
 
 impl<T> Pending<T> {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn caller(&self) -> &CallerId {
+        &self.caller
+    }
+
+    /// `None` if this isn't a wallet operation.
+    pub fn request(&self) -> Option<&ApprovalRequest> {
+        self.request.as_ref()
+    }
+
+    pub fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
+    }
+
+    pub fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
+
     /// `final_request` replaces the request when the user changed it, such as the fee. Serialize it
     /// from the typed request: any difference in the JSON makes the gate refuse the approval.
     pub fn approve(
@@ -178,8 +203,12 @@ mod tests {
     fn a_caller_can_have_three_waiting() {
         let mut queue = ApprovalQueue::default();
         let insert = |queue: &mut ApprovalQueue<()>, id: &str, wallet_operation: bool| {
-            let request = wallet_operation.then(|| request(app(id)));
-            queue.insert(app(id), request, (), 0, APPROVAL_TIMEOUT_MS)
+            let subject = if wallet_operation {
+                Pendable::Operation(request(app(id)))
+            } else {
+                Pendable::Other(app(id))
+            };
+            queue.insert(subject, (), 0, APPROVAL_TIMEOUT_MS)
         };
 
         let first = insert(&mut queue, "a", true).unwrap();
@@ -189,7 +218,10 @@ mod tests {
         assert_eq!(insert(&mut queue, "a", false), Err(TooManyPending));
 
         let other = insert(&mut queue, "b", true).unwrap();
-        let ids: Vec<_> = queue.iter().map(|pending| pending.id.clone()).collect();
+        let ids: Vec<_> = queue
+            .iter()
+            .map(|pending| pending.id().to_string())
+            .collect();
         assert_eq!(ids, [first.clone(), second, third, other]);
 
         queue.take(&first).unwrap();
@@ -198,10 +230,45 @@ mod tests {
     }
 
     #[test]
+    fn an_operation_counts_towards_its_requests_caller() {
+        let mut queue = ApprovalQueue::default();
+        let insert = |queue: &mut ApprovalQueue<()>, subject: Pendable| {
+            queue.insert(subject, (), 0, APPROVAL_TIMEOUT_MS)
+        };
+
+        for _ in 0..3 {
+            insert(&mut queue, Pendable::Operation(request(app("a")))).unwrap();
+        }
+        assert_eq!(
+            insert(&mut queue, Pendable::Other(app("a"))),
+            Err(TooManyPending)
+        );
+        insert(&mut queue, Pendable::Other(app("b"))).unwrap();
+    }
+
+    #[test]
+    fn a_pending_approval_says_who_and_what_it_is_for() {
+        let mut queue = ApprovalQueue::default();
+        let operation = queue
+            .insert(Pendable::Operation(request(app("a"))), (), 0, 1)
+            .unwrap();
+        let other = queue.insert(Pendable::Other(app("b")), (), 0, 1).unwrap();
+
+        let pending = queue.take(&operation).unwrap();
+        assert_eq!(pending.id(), operation);
+        assert_eq!(pending.caller(), &app("a"));
+        assert_eq!(pending.request(), Some(&request(app("a"))));
+
+        let pending = queue.take(&other).unwrap();
+        assert_eq!(pending.caller(), &app("b"));
+        assert_eq!(pending.request(), None);
+    }
+
+    #[test]
     fn an_approval_can_only_be_taken_once() {
         let mut queue = ApprovalQueue::default();
         let id = queue
-            .insert(app("a"), None, "data", 0, APPROVAL_TIMEOUT_MS)
+            .insert(Pendable::Other(app("a")), "data", 0, APPROVAL_TIMEOUT_MS)
             .unwrap();
         assert_eq!(queue.take(&id).unwrap().data, "data");
         assert!(queue.take(&id).is_none());
@@ -213,7 +280,7 @@ mod tests {
         assert_eq!(queue.next_expiry(), None);
         for timeout_ms in [300, 100, 200] {
             queue
-                .insert(app("a"), None, timeout_ms, 0, timeout_ms)
+                .insert(Pendable::Other(app("a")), timeout_ms, 0, timeout_ms)
                 .unwrap();
         }
         assert_eq!(queue.next_expiry(), Some(100));
@@ -235,8 +302,12 @@ mod tests {
             (u64::MAX, 50 + APPROVAL_TIMEOUT_MS),
             (APPROVAL_TIMEOUT_MS - 1, 49 + APPROVAL_TIMEOUT_MS),
         ] {
-            let id = queue.insert(app("a"), None, (), 50, timeout_ms).unwrap();
-            assert_eq!(queue.take(&id).unwrap().expires_at_ms, expires_at_ms);
+            let id = queue
+                .insert(Pendable::Other(app("a")), (), 50, timeout_ms)
+                .unwrap();
+            let pending = queue.take(&id).unwrap();
+            assert_eq!(pending.created_at_ms(), 50);
+            assert_eq!(pending.expires_at_ms(), expires_at_ms);
         }
     }
 
@@ -245,7 +316,7 @@ mod tests {
         let approve_at = |now_ms| {
             let mut queue = ApprovalQueue::default();
             let id = queue
-                .insert(app("a"), Some(request(app("a"))), "data", 50, 100)
+                .insert(Pendable::Operation(request(app("a"))), "data", 50, 100)
                 .unwrap();
             queue.take(&id).unwrap().approve(None, now_ms)
         };
@@ -263,7 +334,7 @@ mod tests {
     fn without_a_wallet_operation_there_is_no_approval_to_use() {
         let mut queue = ApprovalQueue::default();
         let id = queue
-            .insert(app("a"), None, "data", 0, APPROVAL_TIMEOUT_MS)
+            .insert(Pendable::Other(app("a")), "data", 0, APPROVAL_TIMEOUT_MS)
             .unwrap();
         let pending = queue.take(&id).unwrap();
         let (approval, data) = pending.approve(Some(json!({"amount": 1})), 0).unwrap();

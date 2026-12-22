@@ -74,7 +74,8 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    /// The approval is used up by the next operation, whether or not it succeeds or needs one.
+    /// The next operation must match the approval, even if it doesn't need one, and uses it up
+    /// whether or not it succeeds.
     #[must_use]
     pub fn with_approval(mut self, approval: Approval) -> Self {
         self.approval = Some(approval);
@@ -134,7 +135,8 @@ async fn authorize(
     }
     check_wallet(&caller, policy, sage, request)?;
     check_can_sign(policy, sage)?;
-    if policy.approval.is_required(&caller, request) {
+    // An approval names the wallet the user saw, so it's checked even if none is needed any more.
+    if approval.is_some() || policy.approval.is_required(&caller, request) {
         let current = ApprovalRequest {
             caller: caller.id.clone(),
             operation,
@@ -155,6 +157,17 @@ fn unix_time_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// Refuses what no grantee may do before waiting for the lock. Many of these operations take the
+/// write lock, and waiting for it holds up everyone else.
+fn refuse_owner_only(subject: &Subject, operation: &str) -> Result<(), Refusal> {
+    match (subject, policy_for(operation)) {
+        (Subject::Owner, _) | (_, Some(Access::Grant(_))) => Ok(()),
+        (Subject::Grantee(_), Some(Access::OwnerOnly) | None) => Err(Refusal::PermissionDenied {
+            operation: operation.to_string(),
+        }),
+    }
 }
 
 /// The operation's policy, if the caller holds the capability it needs.
@@ -237,6 +250,7 @@ impl_endpoints! {
         (repeat
             #[allow(unused_mut)]
             pub async fn endpoint(self, req: sage_api::Endpoint) -> Result<sage_api::EndpointResponse, GateError> {
+                refuse_owner_only(&self.subject, endpoint_string)?;
                 let mut sage = self.sage.read_or_write().await;
                 let allowed = allow(&self.subject, self.approval, &sage, endpoint_string, &req).await?;
                 let response = sage.endpoint(req) maybe_await?;
@@ -310,15 +324,15 @@ mod tests {
 
     use sage_api::{
         CheckAddress, GetCoins, GetHandles, GetSecretKey, GetVersion, GetWallet, GetWalletAddress,
-        GetWallets, Login, Logout, SendXch, SetNetworkOverride,
+        GetWallets, Login, Logout, SendXch, SetNetworkOverride, TransactionResponse,
     };
     use serde::{Serializer, de::DeserializeOwned, ser::Error as _};
     use serde_json::json;
 
     use super::*;
     use crate::{
-        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerLookupError, Capability, TestSource,
-        WalletScope, caller, login, login_watch_wallet, operations, two_wallets,
+        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerLookupError, Capability, Pendable,
+        TestSource, WalletScope, caller, login, login_watch_wallet, operations, two_wallets,
     };
 
     type MakeId = fn(String) -> CallerId;
@@ -420,8 +434,7 @@ mod tests {
         let mut queue = ApprovalQueue::default();
         let id = queue
             .insert(
-                request.caller.clone(),
-                Some(request),
+                Pendable::Operation(request),
                 (),
                 now_ms,
                 APPROVAL_TIMEOUT_MS,
@@ -482,6 +495,17 @@ mod tests {
             assert_eq!(sage.read().await.wallet().unwrap().fingerprint, a);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn owner_only_is_refused_without_waiting_for_the_lock() {
+        let (sage, _, _, _dir) = two_wallets().await;
+        let _held = sage.read().await;
+        let session = session(&sage, caller(Capability::ALL));
+        let result = tokio::time::timeout(Duration::from_secs(5), session.logout(Logout {}))
+            .await
+            .expect("it waited for the lock");
+        assert_eq!(refusal(result).code(), "permission_denied");
     }
 
     #[tokio::test]
@@ -806,6 +830,8 @@ mod tests {
         let source = TestSource::new(caller(&[
             Capability::WalletGetVersion,
             Capability::WalletGetAssetBalance,
+            Capability::WalletGetPublicKeys,
+            Capability::WalletCreateOffer,
         ]));
         let held = sage.clone().write_owned().await;
 
@@ -821,6 +847,14 @@ mod tests {
     async fn grants_are_read_after_the_lock_is_taken() {
         revoked_while_waiting(|session| session.get_version(GetVersion {})).await;
         revoked_while_waiting(|session| session.get_asset_balance(parse(json!({})))).await;
+        revoked_while_waiting(|session| session.get_public_keys(derivations())).await;
+        revoked_while_waiting(|session| async move {
+            let expected = MakeOfferRoyalties::default();
+            session
+                .make_offer_with_royalties(make_offer(), &expected)
+                .await
+        })
+        .await;
         revoked_while_waiting(|session| async move { session.precheck("get_version").await }).await;
     }
 
@@ -986,7 +1020,7 @@ mod tests {
             let request = request_signing(&sage, caller.clone()).await;
             let mut queue = ApprovalQueue::default();
             let id = queue
-                .insert(caller.id.clone(), Some(request), (), 0, 1)
+                .insert(Pendable::Operation(request), (), 0, 1)
                 .unwrap();
             let (approval, ()) = queue.take(&id).unwrap().approve(None, 0).unwrap();
             let result = session(&sage, caller.clone())
@@ -995,6 +1029,28 @@ mod tests {
                 .await;
             assert_eq!(refusal(result).code(), "approval_expired");
         }
+    }
+
+    /// Transports stamp approvals in milliseconds, so the gate's clock must use them too.
+    #[tokio::test]
+    async fn expired_a_second_ago() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let caller = caller(&[Capability::WalletSignMessage]);
+        let request = request_signing(&sage, caller.clone()).await;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let created_ms = u64::try_from(now.as_millis()).unwrap() - 2_000;
+        let mut queue = ApprovalQueue::default();
+        let id = queue
+            .insert(Pendable::Operation(request), (), created_ms, 1_000)
+            .unwrap();
+        let pending = queue.take(&id).unwrap();
+        let (approval, ()) = pending.approve(None, created_ms).unwrap();
+        let result = session(&sage, caller)
+            .with_approval(approval.unwrap())
+            .sign_message_with_public_key(sign_message("a"))
+            .await;
+        assert_eq!(refusal(result).code(), "approval_expired");
     }
 
     #[tokio::test]
@@ -1081,16 +1137,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unneeded_approval_is_ignored() {
+    async fn an_unneeded_approval_is_still_checked() {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
         let caller = caller(&[Capability::WalletSignMessage, Capability::WalletGetVersion]);
         let approval = approved_signing(&sage, caller.clone()).await;
-        session(&sage, caller)
+        let result = session(&sage, caller)
             .with_approval(approval)
             .get_version(GetVersion {})
+            .await;
+        assert_eq!(refusal(result).code(), "approval_invalid");
+    }
+
+    /// Approves a send on wallet A, then runs it after automatic sends were granted.
+    async fn send_after_automatic_sends_were_granted(
+        switch_wallet: bool,
+    ) -> Result<TransactionResponse, GateError> {
+        let (sage, a, b, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let source = TestSource::new(caller(&[Capability::WalletSendXch]));
+        let gate = Gate::new(sage.clone());
+        let result = gate.session(source.clone()).send_xch(send_xch()).await;
+        let approval = approve(approval_request(result), None);
+
+        source.set(Ok(caller(&[
+            Capability::WalletSendXch,
+            Capability::WalletSendXchAutoSubmit,
+        ])));
+        if switch_wallet {
+            login(&sage, b).await;
+        }
+        gate.session(source)
+            .with_approval(approval)
+            .send_xch(send_xch())
             .await
-            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_approved_send_stays_on_its_wallet_once_automatic() {
+        let result = send_after_automatic_sends_were_granted(true).await;
+        assert_eq!(refusal(result).code(), "wallet_changed");
+
+        let result = send_after_automatic_sends_were_granted(false).await;
+        assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
     }
 
     /// Compiles only if the futures can be spawned.

@@ -1,8 +1,9 @@
 use std::any::Any;
 
 use sage_api::{
-    ContactRecord, GetContactResponse, GetContactsResponse, GetHandleResponse, GetWalletsResponse,
-    HandleRecord, LookupAddressContactsResponse, ResolveHandleResponse,
+    AddContactResponse, ContactRecord, GetContactResponse, GetContactsResponse, GetHandleResponse,
+    GetWalletsResponse, HandleRecord, ImportContactsResponse, LookupAddressContactsResponse,
+    ResolveHandleResponse, UpdateContactResponse,
 };
 use serde_json::{Map, Value};
 
@@ -39,6 +40,14 @@ pub(crate) fn check_sign_coin_spends(request: &Value) -> Result<(), &'static str
         return Err("permission to sign is not permission to submit");
     }
     Ok(())
+}
+
+/// The ID becomes part of a file path, so it can't contain separators, dots or a drive.
+pub(crate) fn check_get_user_theme(request: &Value) -> Result<(), &'static str> {
+    match object(request)?.get("nft_id") {
+        Some(Value::String(id)) if id.chars().all(|c| c.is_ascii_alphanumeric()) => Ok(()),
+        _ => Err("invalid NFT ID"),
+    }
 }
 
 /// Whether an address is a plain address and not an `@handle`, whose owner can change.
@@ -89,6 +98,20 @@ pub(crate) fn hide_handle_history_lookup(_: &Caller, response: &mut dyn Any) -> 
             .iter_mut()
             .flat_map(|result| result.contacts.iter_mut())
             .for_each(hide_in_contact);
+    })
+}
+
+pub(crate) fn hide_handle_history_add(_: &Caller, response: &mut dyn Any) -> bool {
+    with::<AddContactResponse>(response, |r| hide_in_contact(&mut r.contact))
+}
+
+pub(crate) fn hide_handle_history_update(_: &Caller, response: &mut dyn Any) -> bool {
+    with::<UpdateContactResponse>(response, |r| hide_in_contact(&mut r.contact))
+}
+
+pub(crate) fn hide_handle_history_import(_: &Caller, response: &mut dyn Any) -> bool {
+    with::<ImportContactsResponse>(response, |r| {
+        r.added.iter_mut().for_each(hide_in_contact);
     })
 }
 
@@ -213,8 +236,29 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_id_cannot_be_a_path() {
+        let check = grant("get_user_theme").check.unwrap();
+        for good in ["", "nft1qqqsyqcyq5rqwzqfpg9scrgwpugpzysn"] {
+            assert!(check(&json!({"nft_id": good})).is_ok(), "{good}");
+        }
+        for bad in [
+            json!({"nft_id": "/etc"}),
+            json!({"nft_id": ".."}),
+            json!({"nft_id": "../../x"}),
+            json!({"nft_id": "nft1abc/x"}),
+            json!({"nft_id": r"\\host\share"}),
+            json!({"nft_id": "C:"}),
+            json!({"nft_id": 5}),
+            json!({}),
+            json!("nft1abc"),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn only_these_operations_have_checks() {
-        let expected: BTreeSet<&str> = ["get_handles", "sign_coin_spends"].into();
+        let expected: BTreeSet<&str> = ["get_handles", "get_user_theme", "sign_coin_spends"].into();
         assert_eq!(all_with(|p| p.check), expected);
     }
 
@@ -226,6 +270,9 @@ mod tests {
             "get_contacts",
             "get_contact",
             "lookup_address_contacts",
+            "add_contact",
+            "update_contact",
+            "import_contacts",
             "get_wallets",
         ]
         .into();
@@ -317,6 +364,25 @@ mod tests {
         };
         assert!(filter_for("lookup_address_contacts")(&c, &mut lookup));
         assert_clean(lookup.results[0].contacts[0].resolution.as_ref().unwrap());
+
+        let mut add = AddContactResponse {
+            contact: contact(Some(r())),
+        };
+        assert!(filter_for("add_contact")(&c, &mut add));
+        assert_clean(add.contact.resolution.as_ref().unwrap());
+
+        let mut update = UpdateContactResponse {
+            contact: contact(Some(r())),
+        };
+        assert!(filter_for("update_contact")(&c, &mut update));
+        assert_clean(update.contact.resolution.as_ref().unwrap());
+
+        let mut import = ImportContactsResponse {
+            added: vec![contact(None), contact(Some(r()))],
+            skipped: vec![],
+        };
+        assert!(filter_for("import_contacts")(&c, &mut import));
+        assert_clean(import.added[1].resolution.as_ref().unwrap());
     }
 
     #[test]
@@ -348,6 +414,9 @@ mod tests {
             "get_contacts",
             "get_contact",
             "lookup_address_contacts",
+            "add_contact",
+            "update_contact",
+            "import_contacts",
             "get_wallets",
         ] {
             assert!(!filter_for(op)(&c, &mut ()), "{op}");
