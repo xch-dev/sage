@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'react-toastify';
-import { AdvancedTransactionSummary } from '../AdvancedTransactionSummary';
+import { ActionBar } from '../PageLayout';
+import { TransactionReview } from '../TransactionReview';
 import { ReadOnlyButton } from '../ReadOnlyButton';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Badge } from '../ui/badge';
@@ -27,7 +28,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
@@ -242,7 +242,7 @@ export function ImportSpendBundleDialog({
               )}
             </div>
 
-            <AdvancedTransactionSummary summary={summary} />
+            <TransactionReview summary={summary} source='external' />
 
             {confirmUnsigned && (
               <Alert variant='warning'>
@@ -287,7 +287,7 @@ export function ImportSpendBundleDialog({
           </div>
         )}
 
-        <DialogFooter className='gap-2 sm:gap-0 flex-wrap'>
+        <ActionBar>
           {spendBundle && summary ? (
             <>
               <Button
@@ -356,7 +356,7 @@ export function ImportSpendBundleDialog({
               </LoadingButton>
             </>
           )}
-        </DialogFooter>
+        </ActionBar>
       </DialogContent>
     </Dialog>
   );

@@ -1,0 +1,311 @@
+import { fromMojos } from '@/lib/utils';
+import { t } from '@lingui/core/macro';
+import BigNumber from 'bignumber.js';
+import { Asset, TransactionOutput, TransactionSummary, Unit } from '@/bindings';
+import { formatNumber } from '@/i18n';
+
+export interface SpentCoin {
+  sort: number;
+  badge: string;
+  label: string;
+  coinId: string;
+}
+
+export interface CreatedCoin {
+  sort: number;
+  badge: string;
+  label: string;
+  coinId: string;
+  address: string;
+  asset: Asset;
+  /** Whether the output comes back to this wallet (change, or a self-send). */
+  toSelf: boolean;
+  /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
+  assetKey: string;
+  /** Raw amount and display unit, for fungible assets (XCH and CATs) only. */
+  fungible?: FungibleAmount;
+}
+
+export interface FungibleAmount {
+  mojos: BigNumber;
+  precision: number;
+  ticker: string;
+}
+
+export interface CalculatedTransaction {
+  spent: SpentCoin[];
+  created: CreatedCoin[];
+  /** Spent coins of a kind Sage doesn't recognize, which aren't in the lists. */
+  unknownCoins: number;
+}
+
+export function calculateTransaction(
+  xch: Unit,
+  summary: TransactionSummary,
+): CalculatedTransaction {
+  const spent: SpentCoin[] = [];
+  const created: CreatedCoin[] = [];
+
+  const inputs = summary.inputs || [];
+  const inputCoinIds = new Set(inputs.map((input) => input.coin_id));
+  const outputCoinIds = new Set(
+    inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
+  );
+
+  for (const input of inputs) {
+    const isEphemeral = outputCoinIds.has(input.coin_id);
+
+    if (input.asset && !input.asset.asset_id) {
+      if (!isEphemeral) {
+        spent.push({
+          badge: 'Chia',
+          label: `${formatNumber({
+            value: fromMojos(input.amount, xch.precision),
+            minimumFractionDigits: 0,
+            maximumFractionDigits: xch.precision,
+          })} ${xch.ticker}`,
+          coinId: input.coin_id,
+          sort: 1,
+        });
+      }
+
+      for (const output of input.outputs) {
+        if (inputCoinIds.has(output.coin_id)) {
+          continue;
+        }
+
+        const fungible = {
+          mojos: BigNumber(output.amount),
+          precision: xch.precision,
+          ticker: xch.ticker,
+        };
+
+        created.push({
+          badge: 'Chia',
+          label: formatFungibleAmount(fungible),
+          assetKey: 'xch',
+          fungible,
+          asset: input.asset,
+          ...outputRecipient(output),
+          sort: 1,
+        });
+      }
+    }
+
+    if (input.asset?.kind === 'token' && input.asset.asset_id) {
+      const ticker = input.asset.ticker || 'CAT';
+
+      if (!isEphemeral) {
+        spent.push({
+          badge: `CAT ${input.asset.name ?? input.asset.ticker ?? input.asset.asset_id}`,
+          label: `${formatNumber({
+            value: fromMojos(input.amount, 3),
+            minimumFractionDigits: 0,
+            maximumFractionDigits: 3,
+          })} ${ticker}`,
+          coinId: input.coin_id,
+          sort: 2,
+        });
+      }
+
+      for (const output of input.outputs) {
+        if (inputCoinIds.has(output.coin_id)) {
+          continue;
+        }
+
+        const fungible = {
+          mojos: BigNumber(output.amount),
+          precision: 3,
+          ticker,
+        };
+
+        created.push({
+          badge: `CAT ${input.asset.name ?? input.asset.ticker ?? input.asset.asset_id}`,
+          label: formatFungibleAmount(fungible),
+          assetKey: `cat:${input.asset.asset_id}`,
+          fungible,
+          asset: input.asset,
+          ...outputRecipient(output),
+          sort: 2,
+        });
+      }
+    }
+
+    if (input.asset?.kind === 'did') {
+      if (!isEphemeral) {
+        spent.push({
+          badge: t`Profile`,
+          label: input.asset.name ?? t`Unnamed`,
+          coinId: input.coin_id,
+          sort: 3,
+        });
+      }
+
+      for (const output of input.outputs) {
+        if (inputCoinIds.has(output.coin_id)) {
+          continue;
+        }
+
+        if (BigNumber(output.amount).mod(2).eq(1)) {
+          created.push({
+            badge: t`Profile`,
+            label: input.asset.name ?? t`Unnamed`,
+            assetKey: `did:${input.asset.asset_id ?? input.coin_id}`,
+            asset: input.asset,
+            ...outputRecipient(output),
+            sort: 3,
+          });
+        }
+      }
+    }
+
+    if (input.asset?.kind === 'nft') {
+      if (!isEphemeral) {
+        spent.push({
+          badge: 'NFT',
+          label: input.asset.name ?? t`Unknown`,
+          coinId: input.coin_id,
+          sort: 4,
+        });
+      }
+
+      for (const output of input.outputs) {
+        if (inputCoinIds.has(output.coin_id)) {
+          continue;
+        }
+
+        if (BigNumber(output.amount).mod(2).isEqualTo(1)) {
+          created.push({
+            badge: 'NFT',
+            label: input.asset.name ?? t`Unknown`,
+            assetKey: `nft:${input.asset.asset_id ?? input.coin_id}`,
+            asset: input.asset,
+            ...outputRecipient(output),
+            sort: 4,
+          });
+        }
+      }
+    }
+
+    if (input.asset?.kind === 'option') {
+      if (!isEphemeral) {
+        spent.push({
+          badge: 'Option',
+          label: input.asset.name ?? t`Untitled`,
+          coinId: input.coin_id,
+          sort: 5,
+        });
+      }
+
+      for (const output of input.outputs) {
+        if (inputCoinIds.has(output.coin_id)) {
+          continue;
+        }
+
+        if (BigNumber(output.amount).mod(2).isEqualTo(1)) {
+          created.push({
+            badge: 'Option',
+            label: input.asset.name ?? t`Untitled`,
+            assetKey: `option:${input.asset.asset_id ?? input.coin_id}`,
+            asset: input.asset,
+            ...outputRecipient(output),
+            sort: 5,
+          });
+        }
+      }
+    }
+  }
+  return {
+    spent: spent.sort((a, b) => a.sort - b.sort),
+    created: created.sort((a, b) => a.sort - b.sort),
+    unknownCoins: inputs.filter((input) => input.asset === null).length,
+  };
+}
+
+/** Whether an output's `address` is one, rather than a label such as "You". */
+export function isAddress(recipient: string): boolean {
+  return recipient !== t`Permanently Burned` && recipient !== t`You`;
+}
+
+function outputRecipient(output: TransactionOutput) {
+  const toSelf = !output.burning && output.receiving;
+
+  return {
+    coinId: output.coin_id,
+    address: output.burning
+      ? t`Permanently Burned`
+      : toSelf
+        ? t`You`
+        : output.address,
+    toSelf,
+  };
+}
+
+export function formatFungibleAmount({
+  mojos,
+  precision,
+  ticker,
+}: FungibleAmount) {
+  return `${formatNumber({
+    value: fromMojos(mojos, precision),
+    minimumFractionDigits: 0,
+    maximumFractionDigits: precision,
+  })} ${ticker}`;
+}
+
+export interface SentAssetGroup {
+  key: string;
+  badge: string;
+  asset: Asset;
+  /** The raw total, for fungible assets only. */
+  fungible?: FungibleAmount;
+  /** The formatted total for fungible assets, or the asset's label otherwise. */
+  total: string;
+  /** Each recipient once, in the order they first appear. */
+  recipients: string[];
+}
+
+/**
+ * Groups the coins sent to other recipients by asset for the confirmation
+ * summary, leaving out outputs that come back to this wallet. Fungible totals
+ * are summed from the raw amounts of every output, including repeated outputs
+ * to the same address, and only the final total is formatted.
+ */
+export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
+  const groups = new Map<
+    string,
+    { coin: CreatedCoin; total?: FungibleAmount; recipients: Set<string> }
+  >();
+
+  for (const coin of created) {
+    if (coin.toSelf) continue;
+
+    const group = groups.get(coin.assetKey);
+
+    if (!group) {
+      groups.set(coin.assetKey, {
+        coin,
+        total: coin.fungible,
+        recipients: new Set([coin.address]),
+      });
+      continue;
+    }
+
+    group.recipients.add(coin.address);
+    if (group.total && coin.fungible) {
+      group.total = {
+        ...group.total,
+        mojos: group.total.mojos.plus(coin.fungible.mojos),
+      };
+    }
+  }
+
+  return [...groups].map(([key, { coin, total, recipients }]) => ({
+    key,
+    badge: coin.badge,
+    asset: coin.asset,
+    fungible: total,
+    total: total ? formatFungibleAmount(total) : coin.label,
+    recipients: [...recipients],
+  }));
+}

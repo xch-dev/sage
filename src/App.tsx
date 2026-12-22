@@ -24,7 +24,6 @@ import {
 } from './contexts/LanguageContext';
 import { PeerProvider } from './contexts/PeerContext';
 import { PriceProvider } from './contexts/PriceContext';
-import { PromptTurnProvider } from './contexts/PromptTurnContext';
 import { SafeAreaProvider } from './contexts/SafeAreaContext';
 import { UpdateProvider } from './contexts/UpdateContext';
 import { WalletConnectProvider } from './contexts/WalletConnectContext';
@@ -35,9 +34,9 @@ import { useIgnoredTokens } from './hooks/useIgnoredTokens';
 import { useTransactionFailures } from './hooks/useTransactionFailures';
 import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
+import AddWallet from './pages/AddWallet';
 import CollectionMetaData from './pages/CollectionMetaData';
 import CreateProfile from './pages/CreateProfile';
-import AddWallet from './pages/AddWallet';
 import CreateWallet from './pages/CreateWallet';
 import { DidList } from './pages/DidList';
 import ImportWallet from './pages/ImportWallet';
@@ -65,7 +64,6 @@ import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
-import { AgentApprovals } from '@/components/AgentApprovals';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
 import { Apps } from '@/pages/Apps.tsx';
@@ -233,16 +231,14 @@ function AppInner() {
           <RustThemeSync />
           <PeerProvider>
             <AppsProvider>
-              <PromptTurnProvider>
+              {/* Outside WalletConnect, whose requests show what they're worth. */}
+              <PriceProvider>
                 <WalletConnectProvider>
-                  <PriceProvider>
-                    <UpdateProvider>
-                      <RouterProvider router={router} />
-                    </UpdateProvider>
-                  </PriceProvider>
+                  <UpdateProvider>
+                    <RouterProvider router={router} />
+                  </UpdateProvider>
                 </WalletConnectProvider>
-                {supportsSageApps && <AgentApprovals />}
-              </PromptTurnProvider>
+              </PriceProvider>
             </AppsProvider>
           </PeerProvider>
         </WalletProvider>

@@ -7,7 +7,10 @@ import {
   TokenRecord,
   TransactionSummary,
 } from '@/bindings';
-import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
+import { AddressLabels } from '@/components/AddressLabels';
+import { FiatAmount } from '@/components/FiatAmount';
+import { ActionBar } from '@/components/PageLayout';
+import { TransactionReview } from '@/components/TransactionReview';
 import { HandleResolution } from '@/components/HandleResolution';
 import { unverifiedTrade } from '@/components/TakeOfferAmounts';
 import { formatExactMojos } from '@/lib/formatExactMojos';
@@ -16,10 +19,6 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
-import {
-  OfferRevocationWarning,
-  revocationAddress,
-} from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -51,6 +50,7 @@ import {
   isHex,
   normalizeAssetId,
   puzzleHash,
+  toAddress,
 } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import {
@@ -93,7 +93,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useTheme } from 'theme-o-rama';
 import { formatNumber } from '../i18n';
 
 export interface WalletConnectContextType {
@@ -645,11 +644,9 @@ interface CommandDialogProps<T extends WalletConnectCommand> {
 }
 
 function EditableFee({
-  label = t`Fee`,
   suggestedFeeMojos,
   onFeeChange,
 }: {
-  label?: string;
   suggestedFeeMojos: string | number | undefined;
   onFeeChange?: (feeMojos: string | null) => void;
 }) {
@@ -686,14 +683,18 @@ function EditableFee({
     return (
       <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
         <div className='font-medium'>
-          {label}{' '}
+          <Trans>Fee</Trans>{' '}
           <span className='text-xs text-muted-foreground'>
             (<Trans>suggested by dApp</Trans>)
           </span>
         </div>
         <div className='flex items-center gap-2'>
           <div className='text-sm text-muted-foreground'>
-            {formatExactMojos(suggestedFeeMojos || 0, precision)}{' '}
+            {formatNumber({
+              value: fromMojos(suggestedFeeMojos || 0, precision),
+              minimumFractionDigits: 0,
+              maximumFractionDigits: precision,
+            })}{' '}
             {walletState.sync.unit.ticker}
           </div>
           <Button
@@ -721,7 +722,9 @@ function EditableFee({
 
   return (
     <div>
-      <div className='font-medium'>{label}</div>
+      <div className='font-medium'>
+        <Trans>Fee</Trans>
+      </div>
       <div className='flex items-center gap-2 mt-1'>
         <div className='flex-1'>
           <FeeAmountInput
@@ -781,7 +784,7 @@ function SignCoinSpendsDialog({
   }, [params, addError]);
 
   return summary ? (
-    <AdvancedTransactionSummary summary={summary} />
+    <TransactionReview summary={summary} source='external' />
   ) : (
     <div className='p-4 text-center'>Loading transaction summary...</div>
   );
@@ -1012,8 +1015,9 @@ function CreatePartialOfferDialog({
   // terms which are shown are the ones that are signed.
   const requestedAssetId = requestAsset?.assetId;
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
-  const prefix = useAddressPrefix();
-  const [knownAddress, setKnownAddress] = useState<string | null>(null);
+  const [revocationAddress, setRevocationAddress] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1025,7 +1029,7 @@ function CreatePartialOfferDialog({
       .then(({ token }) => {
         const address = token?.revocation_address ?? null;
 
-        setKnownAddress(address);
+        setRevocationAddress(address);
 
         if (address) {
           onParamsChange?.({
@@ -1064,18 +1068,26 @@ function CreatePartialOfferDialog({
 
   return (
     <div className='space-y-4 p-4'>
-      <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+      <div className='rounded-lg border tone-warning p-3 text-sm'>
         <Trans>
           The offered amount is locked on chain as soon as you approve this.
           Anyone with the offer can then take a part of it at the same price,
           until nothing is left or you cancel it.
         </Trans>
       </div>
-      <OfferRevocationWarning
-        address={knownAddress}
-        hiddenPuzzleHash={givenHiddenPuzzleHash}
-        prefix={prefix}
-      />
+      {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
+        <div className='rounded-lg border tone-warning p-3 text-sm'>
+          <Trans>
+            The requested asset is revocable, so its issuer can take it back at
+            any time.
+          </Trans>
+          {revocationAddress && (
+            <div className='mt-1 break-all font-mono text-xs'>
+              {revocationAddress}
+            </div>
+          )}
+        </div>
+      )}
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
@@ -1145,6 +1157,15 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
   );
 }
 
+function revocationAddress(hiddenPuzzleHash: string, prefix: string | null) {
+  try {
+    return prefix ? toAddress(hiddenPuzzleHash, prefix) : hiddenPuzzleHash;
+  } catch {
+    // The site gave something else, which the wallet refuses.
+    return hiddenPuzzleHash;
+  }
+}
+
 function CreateOfferDialog({
   params,
   onParamsChange,
@@ -1201,11 +1222,9 @@ function CreateOfferDialog({
                 <Trans>Warning: Revocable Assets</Trans>
               </h4>
               <p className='text-sm text-amber-700 dark:text-amber-300 mt-1'>
-                <Trans>
-                  These assets can be taken back at any time, even after you
-                  receive them. Usually only the issuer can do that, but check
-                  that you trust whoever has the address for each one.
-                </Trans>
+                <Trans>These assets can be taken back at any time, even after you
+                receive them. Usually only the issuer can do that, but check
+                that you trust whoever has the address for each one.</Trans>
               </p>
               {revocableAssets.map((asset) => (
                 <div
@@ -1265,28 +1284,6 @@ function CreateOfferDialog({
   );
 }
 
-function PreSplitNote({ fee }: { fee: string | number }) {
-  const { unit } = useWalletState().sync;
-  return (
-    <div className='mb-3 space-y-1 text-sm'>
-      <div className='flex flex-wrap items-center gap-x-3'>
-        <span className='font-medium'>
-          <Trans>Split fee, if needed</Trans>
-        </span>
-        <span>
-          {formatExactMojos(fee, unit.precision)} {unit.ticker}
-        </span>
-      </div>
-      <p className='text-muted-foreground'>
-        <Trans>
-          Exact coins skip the split. Otherwise, you pay this fee even if nobody
-          takes the offer. The offer stays pending until the split confirms.
-        </Trans>
-      </p>
-    </div>
-  );
-}
-
 function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
   const [record, setRecord] = useState<OfferRecord | null>(null);
   const { addError } = useErrors();
@@ -1304,7 +1301,7 @@ function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
       <div className='text-sm text-muted-foreground'>{params.id}</div>
 
       {params.offChain && (
-        <div className='text-sm text-yellow-600 dark:text-yellow-400'>
+        <div className='rounded-lg border tone-warning p-3 text-sm'>
           <Trans>
             This only deletes the offer from your wallet. It stays valid, so
             anyone who already has it can still take it, and you will not be
@@ -1324,38 +1321,46 @@ function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
 
 function SendDialog({ params }: CommandDialogProps<'chia_send'>) {
   const walletState = useWalletState();
+  const assetId = params.assetId || null;
+  const precision = assetId ? 3 : walletState.sync.unit.precision;
+  const amount = fromMojos(params.amount ?? 0, precision);
 
   return (
-    <div className='space-y-2 p-4'>
-      <div>
-        <div className='font-medium'>Address</div>
-        <div className='text-sm truncate text-muted-foreground'>
-          {params.address}
+    <div className='space-y-4'>
+      <div className='rounded-lg border p-4'>
+        <div className='flex items-end justify-between gap-3'>
+          <div className='min-w-0'>
+            <div className='text-sm text-muted-foreground'>
+              <Trans>You send</Trans>
+            </div>
+            <div className='text-xl font-semibold wrap-anywhere'>
+              {formatNumber({
+                value: amount,
+                minimumFractionDigits: 0,
+                maximumFractionDigits: precision,
+              })}{' '}
+              {assetId ? 'CAT' : walletState.sync.unit.ticker}
+            </div>
+          </div>
+          <div className='shrink-0 text-sm text-muted-foreground'>
+            <FiatAmount assetId={assetId} amount={amount.toString()} />
+          </div>
         </div>
+        {assetId && (
+          <div className='mt-2 text-xs text-muted-foreground'>
+            <Trans>Asset ID</Trans>{' '}
+            <span className='font-mono break-all'>{assetId}</span>
+          </div>
+        )}
+      </div>
+      <div className='space-y-1 rounded-lg border p-4'>
+        <div className='text-sm text-muted-foreground'>
+          <Trans>To</Trans>
+        </div>
+        <AddressLabels address={params.address} />
+        <div className='font-mono text-xs break-all'>{params.address}</div>
         <HandleResolution value={params.address ?? ''} />
       </div>
-      <div>
-        <div className='font-medium'>Amount</div>
-        <div className='text-sm text-muted-foreground'>
-          {formatNumber({
-            value: fromMojos(
-              params.amount ?? 0,
-              params.assetId ? 3 : walletState.sync.unit.precision,
-            ),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: params.assetId
-              ? 3
-              : walletState.sync.unit.precision,
-          })}{' '}
-          {params.assetId ? 'CAT' : walletState.sync.unit.ticker}
-        </div>
-      </div>
-      {params.assetId && (
-        <div>
-          <div className='font-medium'>Asset Id</div>
-          <div className='text-sm text-muted-foreground'>{params.assetId}</div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1831,11 +1836,14 @@ function RequestDialog({
     unknown
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
-  const { currentTheme } = useTheme();
+  const { wallet } = useWallet();
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
   const commandInfo = walletConnectCommands[method];
   const peerMetadata = signClient?.session.get(request.topic)?.peer.metadata;
+
+  const siteName = peerMetadata?.name || t`An unnamed site`;
+  const walletName = wallet?.name ?? t`your wallet`;
 
   // The component is selected by `method`, so its params always match `parsedParams`.
   const CommandComponent = (COMMAND_COMPONENTS[method] ??
@@ -1853,10 +1861,6 @@ function RequestDialog({
     method === 'chia_cancelOffer' &&
     (parsedParams as Params<'chia_cancelOffer'>).offChain === true;
 
-  const splitFee =
-    method === 'chia_createOffer'
-      ? (parsedParams as Params<'chia_createOffer'>).preSplitFee
-      : undefined;
   const hasFee = COMMANDS_WITH_FEE.has(method) && !isOffChainCancel;
 
   const metadata = (isOffChainCancel
@@ -1894,50 +1898,23 @@ function RequestDialog({
     return null;
   }
 
-  const style: React.CSSProperties = {
-    backgroundImage: currentTheme?.backgroundImage
-      ? `url(${currentTheme.backgroundImage})`
-      : undefined,
-    backgroundSize: currentTheme?.backgroundImage ? 'cover' : undefined,
-    backgroundPosition: currentTheme?.backgroundImage ? 'center' : undefined,
-    backgroundRepeat: currentTheme?.backgroundImage ? 'no-repeat' : undefined,
-  };
-
-  if (currentTheme?.backgroundImage) {
-    style.backgroundColor =
-      currentTheme?.inherits === 'dark'
-        ? 'rgba(0, 0, 0, 0.5)'
-        : 'rgba(255, 255, 255, 0.5)';
-    style.backgroundBlendMode = 'overlay';
-  }
-
   return (
     <Dialog open={true} onOpenChange={(open) => !open && reject(request)}>
-      <DialogContent
-        className={
-          splitFee !== undefined
-            ? 'md:max-w-2xl flex flex-col overflow-y-auto p-4 sm:p-6 [&>*]:shrink-0'
-            : 'md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
-        }
-        style={style}
-      >
+      <DialogContent className='md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'>
         <DialogHeader>
-          {peerMetadata && (
-            <div className='text-sm text-muted-foreground mb-2'>
-              From {peerMetadata.name}
-            </div>
-          )}
           <DialogTitle>{metadata.title}</DialogTitle>
           <DialogDescription>{metadata.description}</DialogDescription>
+          {peerMetadata && (
+            <p className='text-sm wrap-anywhere'>
+              <Trans>
+                <strong>{siteName}</strong> is asking{' '}
+                <strong>{walletName}</strong> to approve this.
+              </Trans>
+            </p>
+          )}
         </DialogHeader>
 
-        <div
-          className={
-            splitFee !== undefined
-              ? undefined
-              : 'min-h-0 flex-1 overflow-y-auto'
-          }
-        >
+        <div className='min-h-0 flex-1 overflow-y-auto'>
           {CommandComponent && (
             <CommandComponent
               params={parsedParams ?? {}}
@@ -1950,9 +1927,7 @@ function RequestDialog({
 
         {hasFee && (
           <div className='border-t pt-3'>
-            {splitFee !== undefined && <PreSplitNote fee={splitFee} />}
             <EditableFee
-              label={splitFee !== undefined ? t`Offer fee` : undefined}
               suggestedFeeMojos={
                 (parsedParams as { fee?: string | number }).fee
               }
@@ -1961,10 +1936,10 @@ function RequestDialog({
           </div>
         )}
 
-        <DialogFooter>
+        <ActionBar>
           <DialogClose asChild>
             <Button variant='outline' onClick={() => reject(request)}>
-              Reject
+              <Trans>Reject</Trans>
             </Button>
           </DialogClose>
           <LoadingButton
@@ -1982,7 +1957,7 @@ function RequestDialog({
           >
             <Trans>Approve</Trans>
           </LoadingButton>
-        </DialogFooter>
+        </ActionBar>
       </DialogContent>
     </Dialog>
   );
