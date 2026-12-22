@@ -1,0 +1,363 @@
+# Shared permissions for Apps, MCP and RPC
+
+Supersedes the authorization parts of `2026-11-15-agents-shared-authorization-design.md`. The MCP
+server, token format, agent store and settings UI described there still apply unless this document
+says otherwise.
+
+## Intent
+
+Sage has three ways for something other than its own UI to use a wallet: Sage Apps, the MCP server
+(PR #1005) and the RPC server. Each should be permissioned by the same rules, in one place, so that
+"what may this caller do" has one answer and one implementation.
+
+Two branches got part of the way:
+
+- **#1005** has a shared `sage-auth` crate, but RPC is always the owner, MCP does its own check and
+  dispatch, and Apps don't use it.
+- **#1019** (Hadamcik's draft) has the better policy model, but Apps and agents still go through
+  different rules inside it, and it predates the `RwLock` around `Sage`.
+
+Hadamcik doesn't have time to continue #1019, so this work takes it over. It builds on `sage-auth`
+and brings over #1019's policy table, caller IDs and approval binding.
+
+## Goals
+
+- One policy table, one check and one approval queue, used by Apps, MCP and RPC.
+- The check never branches on what kind of caller is asking.
+- Adding an endpoint without deciding its policy fails a test, and is owner-only at runtime.
+- Nothing changes for installed apps, existing RPC clients or the CLI, except that app approvals get
+  stricter in two cases (see Approvals).
+
+## Non-goals
+
+- **WalletConnect and Sage's own UI.** Both use the Tauri commands, which stay as they are.
+- **System capabilities.** The ones only Sage's built-in apps have (installing apps, resolving
+  approvals and so on) stay in Apps. A built-in app that uses wallet methods, as Donation does, is an
+  ordinary app caller for those.
+- **Moving app installs into a shared store.** Apps keep their install records and manifests.
+- **Scoped RPC tokens, pairing and agent signing.** This design leaves room for them (see Phase 4)
+  but they get their own design.
+
+## Anti-goals
+
+- A caller gaining access it wasn't granted because a key was renamed or widened.
+- A second place that decides whether a caller may do something.
+- Apps contributors having to think about agents, or the reverse.
+
+## Approaches considered
+
+1. **Build from `sage-auth`, taking #1019's policy model** (chosen by Don). Merges cleanly with
+   `main` and already fits the `RwLock`. Costs re-porting parts of #1019 by hand.
+2. **Revive #1019 and rebase MCP onto it.** 23 conflicting files, the lock change, and its two
+   check paths still to merge.
+3. **Merge read-only MCP now and unify later.** Soonest to ship, but adds a second permission
+   system and goes against the review feedback on #1005.
+
+## Design
+
+```
+App webview ─┐
+MCP token   ─┼─> CallerSource ─> Gate ─> Sage
+RPC token   ─┤                    │
+Owner cert  ─┘ (Owner)     policy table, approvals
+```
+
+### Operations and the policy table
+
+An **operation** is one thing a caller can ask the wallet to do. Every endpoint in
+`crates/sage-api/endpoints.json` is an operation of the same name. There are also a few **host
+operations**: `Sage` methods that Apps use and that have no endpoint. The full list is in the
+appendix.
+
+`sage-auth` holds one table with a row per operation:
+
+| Column          | Values                                                |
+| --------------- | ----------------------------------------------------- |
+| Capability      | The capability it needs, or owner-only                |
+| Wallet rule     | `None`, `Active`, `Target` or `List`                  |
+| Approval        | `Never`, `Always`, or `Unless(capability, condition)` |
+| Signs           | Whether it needs the wallet's keys                    |
+| Extra check     | Optional: refuses certain request contents            |
+| Response filter | Optional: removes data the capability doesn't cover   |
+
+**Wallet rules:**
+
+- `None`: doesn't concern a wallet (`get_version`, the XCH price). Works with no wallet logged in.
+- `Active`: the logged-in wallet must be in the caller's scope. A request that names a different
+  wallet is refused.
+- `Target`: the request may name a wallet by fingerprint. That wallet, or the logged-in one if none
+  is named, must be in scope.
+- `List`: returns several wallets, filtered to those in scope.
+
+**Extra checks and filters** today:
+
+- `get_handles` refuses `refresh`, which needs a network lookup, and the contacts filter, which
+  reveals the address book. This is the rule Apps have now.
+- `sign_coin_spends` refuses `auto_submit`, so permission to sign isn't permission to broadcast. Apps
+  never set it.
+- `resolve_handle`, `get_handle` and the contact reads drop a handle's previous addresses, as Apps
+  do now.
+- `get_wallets` is filtered by scope.
+
+These sit in the table so every caller gets them. Changes of shape that only suit one transport,
+such as leaving row IDs out of an app's contacts, stay in that transport.
+
+### Capabilities
+
+`Capability` covers wallet operations only. Many operations can share one.
+
+- Every wallet capability Apps have today keeps its key and aliases.
+- An existing key never covers more data or actions than it does today. An operation may only join
+  an existing key if it returns data that key already gives access to.
+- New capabilities group operations by area (`wallet.get_nfts`, `wallet.send_assets`) instead of
+  having one per endpoint. This is a proposal: #1019 used one per endpoint, giving about 40 write
+  permissions to choose from.
+- Each has a label, a description, and the two flags Apps have now: reveals secrets, and visible
+  outside Sage. A grant can't combine the two.
+- `wallet.get_secret_key` can only be granted to an app. The code that saves grants enforces this;
+  the check itself doesn't look at the caller's kind.
+
+Apps keep `UserBridgeCapability` as the type for manifests and stored grants, with its app-only
+entries (storage, network, lifecycle, theme and so on) and its app-only flags. Each wallet entry
+maps to a shared `Capability` and takes its key and security flags from it. App-only entries are
+never passed to the shared layer.
+
+### Callers
+
+A **caller** is `Owner`, or a grantee with an ID, a set of capabilities and a wallet scope. The ID
+says what kind of caller it is (`App`, `Agent`, later `Service`) and which one.
+
+Transports don't hand over a caller. They hand over a `CallerSource`, which looks one up. The gate
+asks it for the caller **after** taking the lock, on every call and again after an approval, so a
+revoked or edited grant applies immediately. A source must not take the `Sage` lock itself.
+Nothing in a request can set the caller, its grants or an approval.
+
+### The gate
+
+`Gate` is the only way for a grantee to reach `Sage`. It lives in `sage-auth`, which therefore
+depends on `sage` and `sage-api`. Apps don't depend on the HTTP server crate.
+
+It has one typed method per operation, generated for endpoints with `impl_endpoints!` and written by
+hand for host operations. Each method:
+
+1. Takes the read or write lock the endpoint needs.
+2. Looks up the caller. `Owner` skips to step 7.
+3. Finds the operation in the table. Owner-only or missing: `permission_denied`.
+4. Checks the capability, then any extra check on the request.
+5. Applies the wallet rule: `no_wallet` or `wallet_not_in_scope`.
+6. Refuses signing operations on a watch-only wallet (`watch_only`). If approval is needed and none
+   was given, returns "needs approval" without running. If one was given, checks and uses it up.
+7. Runs the operation, applies the response filter for grantees, and releases the lock.
+
+Steps 2 to 7 happen under one lock, so neither the wallet nor the check can go stale before the
+operation runs. The lock is never held while waiting for the user.
+
+The gate returns a success, a refusal with a stable code, "needs approval", or the wallet's own
+error unchanged. Each transport translates these into its own format. Apps keep the error codes they
+return now.
+
+#1018 adds vault signing rules at the same point as step 6. Whichever lands second moves them into
+the gate.
+
+### Approvals
+
+One queue in `sage-auth` holds pending approvals for every caller. An entry has the caller ID,
+operation, request, wallet, network and expiry.
+
+- **Limits:** at most 3 waiting per caller, and they expire after 3 minutes, as Apps do now. A
+  transport can ask for a shorter expiry, which Apps need for older SDKs.
+- **Granting:** approving produces a single-use approval for the _final_ request. The host may change
+  the request to match what the user picked in the dialog (the fee, or the confirmed address for a
+  handle). The caller can't.
+- **Using:** the gate checks caller, operation, exact request, wallet, network and expiry. A mismatch
+  is refused, and the approval is used up either way.
+- **An approval isn't a grant.** The capability and wallet scope are checked again.
+
+The host builds what the user sees, not the caller. Reading the wallet to build a summary (token
+names, royalties, resolving a handle) runs as the owner, after the caller has passed steps 3 to 6,
+and goes only to the user.
+
+**App-only approvals** (opening a URL, granting a capability or network access) use the same queue and
+count towards the same limit, as they do now. They have no operation, so the gate never sees them; the
+bridge acts on them.
+
+**Two app approvals get stricter**, because every approval is now tied to a wallet and network:
+
+- **Secret key:** today the dialog names one wallet, but if the user switches wallets before
+  approving, the app gets the new wallet's key. It will be refused with `wallet_changed`. This is a bug
+  on `main`, and could be fixed there first.
+- **Network:** changing network while an approval waits now refuses it. Apps get `wallet_changed` for
+  this too, so there is no new error code.
+
+Showing the dialog and delivering the answer belong to each transport. In this work only Apps do so,
+with the dialogs, events and waiting behaviour they have now.
+
+`wallet.send_xch` is the one `Unless` case: no approval if the caller also holds
+`wallet.send_xch_auto_submit`, except when sending to a handle, which always asks.
+
+### Transports
+
+- **RPC:** the handler calls the gate as `Owner`. No change to URLs, bodies, status codes or
+  credentials.
+- **Apps:** the bridge still checks the webview origin, that the app is enabled for the current
+  wallet, and app-only capabilities. Wallet methods then call the gate instead of `Sage`. The
+  bridge's own checks of wallet capabilities, watch-only and wallet binding are removed. An app
+  still can't call `get_version` while the logged-in wallet is outside its scope, because of the
+  "enabled" check.
+- **MCP:** a token resolves to a caller, and a tool names an operation. The pre-check in `call_tool`,
+  the `AgentToolExecutor` authorization and the per-capability `match` in `src-tauri` go away.
+  `get_wallet` still takes no arguments. Tools that need no wallet now work without one.
+
+`get_network` and `get_info` in Apps read the network name directly from `Sage`. They are app-only
+capabilities, not wallet operations, and stay that way.
+
+### Keeping Apps the same
+
+Two details are easy to break when porting:
+
+- **Effective grants:** an app also holds the required capabilities a user can't toggle, such as
+  `wallet.get_xch_usd_price`. Its `CallerSource` must use the resolved grants, not the stored ones.
+- **Order of errors:** a malformed request from an app without the grant returns `permission_denied`
+  today, not `invalid_request`. The gate needs a way to check a caller before the request is parsed.
+
+## Phases
+
+Each is its own PR, stacked in order.
+
+1. **Shared layer.** `sage-auth` with the table, capabilities, callers, gate and approvals, and RPC
+   calling the gate as owner. No visible change.
+2. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible
+   change apart from the two stricter approvals.
+3. **MCP (#1005).** Rebased onto 1 and 2. Keeps the server, agent store, token handling and UI. The
+   agent store moves out of `sage-auth` if that keeps phase 1 free of agents. Still read-only: it
+   offers the same 12 tools.
+4. **Scoped RPC tokens and signing for agents.** Separate design. It adds `Service` callers and an
+   approval dialog for callers without a webview, and settles whether a waiting call holds its
+   connection or returns "pending". MCP clients' timeouts need checking first. #1019's pairing flow
+   and credential screens are the starting point. One credential store should serve both kinds, and
+   only one listener can default to port 9258.
+
+#1019 can be closed with a pointer to phase 1, crediting Hadamcik.
+
+## Testing
+
+- **Table:** every endpoint in `endpoints.json` has a row, and every row is a real operation. Every
+  capability has at least one operation, except `wallet.send_xch_auto_submit`.
+- **Compatibility:** every wallet key and alias Apps have on `main` still parses, and allows the same
+  operations as before.
+- **Same rules for everyone:** each check runs with an `App` and an `Agent` caller holding the same
+  grant, and must give the same result.
+- **Gate:** each refusal; a wallet switch or revocation between request and approval; `Target` naming
+  an out-of-scope wallet; response filters.
+- **Approvals:** wrong caller, operation, request, wallet or network; expired; used twice; over the
+  limit.
+- **RPC:** existing tests pass unchanged.
+- **Apps:** existing tests pass, with new ones for the two stricter approvals, effective grants, error
+  order and the Donation app's automatic send. The sandbox
+  can't run apps, so someone also checks a read, an approved send, a rejected send and an automatic
+  send by hand in a dev build with test wallets.
+
+## Left to the builder
+
+- Module layout, type and method names, and how the table is written.
+- How a `CallerSource` is expressed, as long as lookup happens under the lock.
+- Wording of new capability labels and descriptions.
+
+## Appendix: policy for every operation
+
+Approval is `Never` unless stated. In phases 1 to 3 only the operations Apps and the MCP tools
+already use can be reached by a grantee. The rest are classified now so the table is complete, and
+can be revised in phase 4.
+
+### Reads
+
+| Capability                             | Operations                                                                                                                                          | Wallet |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `wallet.get_wallet`                    | `get_wallet`                                                                                                                                        | Active |
+| `wallet.get_wallets` (new)             | `get_wallets`                                                                                                                                       | List   |
+| `wallet.get_address` (new)             | `get_wallet_address`                                                                                                                                | Target |
+| `wallet.get_sync_status`               | `get_sync_status`                                                                                                                                   | Active |
+| `wallet.get_version`                   | `get_version`                                                                                                                                       | None   |
+| `wallet.get_xch_usd_price`             | `get_xch_usd_price`                                                                                                                                 | None   |
+| `wallet.check_address`                 | `check_address`                                                                                                                                     | Active |
+| `wallet.resolve_handle`                | `resolve_handle`, `get_handle`                                                                                                                      | Active |
+| `wallet.get_handles`                   | `get_handles`, `lookup_address_handles`                                                                                                             | Active |
+| `wallet.get_contacts`                  | `get_contacts`, `get_contact`, `lookup_address_contacts`, `export_contacts`                                                                         | Active |
+| `wallet.get_derivations`               | `get_derivations`                                                                                                                                   | Active |
+| `wallet.get_spendable_coin_count`      | `get_spendable_coin_count`                                                                                                                          | Active |
+| `wallet.get_coins_by_ids`              | `get_coins_by_ids`                                                                                                                                  | Active |
+| `wallet.get_coins`                     | `get_coins`                                                                                                                                         | Active |
+| `wallet.get_are_coins_spendable` (new) | `get_are_coins_spendable`                                                                                                                           | Active |
+| `wallet.get_pending_transactions`      | `get_pending_transactions`                                                                                                                          | Active |
+| `wallet.get_transaction`               | `get_transaction`                                                                                                                                   | Active |
+| `wallet.get_transactions`              | `get_transactions`                                                                                                                                  | Active |
+| `wallet.get_tokens` (new)              | `get_token`, `get_cats`, `get_all_cats`, `is_asset_owned`                                                                                           | Active |
+| `wallet.get_nfts` (new)                | `get_nfts`, `get_nft`, `get_nft_collections`, `get_nft_collection`, `get_nft_icon`, `get_nft_thumbnail`, `get_nft_data`, `get_nft_metadata_updater` | Active |
+| `wallet.get_dids` (new)                | `get_dids`, `get_minter_did_ids`                                                                                                                    | Active |
+| `wallet.get_options` (new)             | `get_options`, `get_option`                                                                                                                         | Active |
+| `wallet.get_offers` (new)              | `get_offers`, `get_offers_for_asset`, `get_offer`                                                                                                   | Active |
+| `wallet.inspect` (new)                 | `view_offer`, `view_coin_spends`, `combine_offers`                                                                                                  | Active |
+| `wallet.get_database_stats` (new)      | `get_database_stats`                                                                                                                                | Active |
+| `wallet.get_node_info` (new)           | `get_peers`, `get_networks`, `get_network`, `get_fee_rate`, `get_user_themes`, `get_user_theme`                                                     | None   |
+
+`wallet.get_tokens` replaces `wallet.get_token` from #1005, which never shipped.
+
+### Writes
+
+All use the `Active` rule and `Always` need approval, except as noted.
+
+| Capability                        | Operations                                                                                                                                              | Signs |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `wallet.send_xch`                 | `send_xch` (approval `Unless`, see Approvals)                                                                                                           | Yes   |
+| `wallet.send_assets` (new)        | `bulk_send_xch`, `send_cat`, `bulk_send_cat`, `multi_send`, `transfer_nfts`, `transfer_dids`, `transfer_options`, `finalize_clawback`, `claim_clawback` | Yes   |
+| `wallet.manage_coins` (new)       | `combine`, `split`, `auto_combine_xch`, `auto_combine_cat`, `normalize_dids`                                                                            | Yes   |
+| `wallet.mint_assets` (new)        | `issue_cat`, `create_did`, `bulk_mint_nfts`, `mint_option`                                                                                              | Yes   |
+| `wallet.manage_assets` (new)      | `add_nft_uri`, `assign_nfts_to_did`, `exercise_options`, `cancel_options`                                                                               | Yes   |
+| `wallet.create_transaction` (new) | `create_transaction`                                                                                                                                    | Yes   |
+| `wallet.sign_coin_spends`         | `sign_coin_spends`                                                                                                                                      | Yes   |
+| `wallet.submit_transaction` (new) | `submit_transaction`                                                                                                                                    | No    |
+| `wallet.make_offers` (new)        | `make_offer`, `make_partial_offer`                                                                                                                      | Yes   |
+| `wallet.take_offers` (new)        | `take_offer`                                                                                                                                            | Yes   |
+| `wallet.cancel_offers` (new)      | `cancel_offer`, `cancel_offers`                                                                                                                         | Yes   |
+| `wallet.edit_offers` (new)        | `import_offer`, `delete_offer`                                                                                                                          | No    |
+| `wallet.edit_contacts` (new)      | `add_contact`, `update_contact`, `delete_contact`, `import_contacts`                                                                                    | No    |
+| `wallet.edit_records` (new)       | `resync_cat`, `update_cat`, `update_did`, `update_option`, `update_nft`, `update_nft_collection`, `redownload_nft`                                      | No    |
+
+### Host operations
+
+`Sage` methods without an endpoint, used by Apps today. All use the `Active` rule.
+
+| Capability                     | `Sage` method                       | Approval | Signs |
+| ------------------------------ | ----------------------------------- | -------- | ----- |
+| `wallet.get_public_keys`       | `get_derivations`, public keys only | Never    | No    |
+| `wallet.get_asset_balance`     | `get_asset_balance`                 | Never    | No    |
+| `wallet.get_asset_coins`       | `get_asset_coins`                   | Never    | No    |
+| `wallet.filter_unlocked_coins` | `filter_unlocked_coins`             | Never    | No    |
+| `wallet.create_offer`          | `make_offer_with_royalties`         | Always   | Yes   |
+| `wallet.sign_message`          | `sign_message_with_public_key`      | Always   | Yes   |
+| `wallet.send_transaction`      | `send_transaction_immediately`      | Never    | No    |
+
+`wallet.send_transaction` broadcasts a bundle that is already signed, and Apps don't ask for approval
+today, so it stays `Never`. Its endpoint counterpart, `submit_transaction`, has its own key and does
+ask. Phase 4 should decide whether they become one.
+
+`wallet.send_xch_auto_submit` has no operation of its own; it only waives the approval for
+`send_xch`. `wallet.listen_selected_wallet_changed` is an event subscription and stays in Apps.
+
+### Secrets
+
+| Capability              | Operations       | Wallet | Approval |
+| ----------------------- | ---------------- | ------ | -------- |
+| `wallet.get_secret_key` | `get_secret_key` | Active | Always   |
+
+### Owner-only
+
+- **Wallets and keys:** `login`, `logout`, `generate_mnemonic`, `import_wallet`,
+  `import_watch_wallet`, `add_watch_addresses`, `remove_watch_addresses`, `delete_wallet`,
+  `rename_wallet`, `set_wallet_emoji`, `get_key`, `get_keys`, `add_key`, `delete_key`,
+  `increase_derivation_index`, `set_change_address`
+- **Database and sync:** `resync`, `delete_database`, `perform_database_maintenance`,
+  `set_delta_sync`, `set_delta_sync_override`
+- **Network:** `add_peer`, `remove_peer`, `set_discover_peers`, `set_mempool_discovery`,
+  `set_target_peers`, `set_network`, `set_network_override`
+- **Settings:** `set_transaction_expiration`, `save_user_theme`, `delete_user_theme`
