@@ -10,10 +10,11 @@ export function WalletKindBadge({ access }: { access: WalletAccess | null }) {
 
   const Icon = access === 'watch' ? Eye : Snowflake;
 
+  // Takes the color of the text around it, since a list row's changes when it's highlighted.
   return (
     <Badge
-      variant='secondary'
-      className='shrink-0 gap-1 whitespace-nowrap font-medium'
+      variant='outline'
+      className='shrink-0 gap-1 whitespace-nowrap border-current/30 font-medium text-inherit'
     >
       <Icon className='h-3 w-3' aria-hidden='true' />
       {access === 'watch' ? <Trans>Watch only</Trans> : <Trans>Cold</Trans>}

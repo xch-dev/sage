@@ -259,7 +259,7 @@ export function TokenList() {
                 </div>
               )}
             </div>
-            <div className='grid auto-cols-fr grid-flow-col gap-2 [&_button]:h-auto [&_button]:min-h-11 [&_button]:w-full [&_button]:px-2 [&_button]:whitespace-normal'>
+            <div className='grid grid-cols-[repeat(auto-fit,minmax(5.75rem,1fr))] gap-2 [&_button]:h-auto [&_button]:min-h-11 [&_button]:w-full [&_button]:px-2 [&_button]:whitespace-normal'>
               <ReadOnlyButton onClick={() => navigate('/wallet/send/xch')}>
                 <ArrowUpRight
                   className='mr-1.5 h-4 w-4 shrink-0'

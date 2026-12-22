@@ -497,7 +497,7 @@ function CoinRow({
     <div className='space-y-1.5 rounded-md border p-2 text-sm'>
       <div className='flex items-start justify-between gap-2'>
         <Badge
-          variant='secondary'
+          variant='outline'
           className='max-w-[60%] min-w-0 wrap-anywhere whitespace-normal'
         >
           {badge}
