@@ -117,7 +117,10 @@ export function AgentSettings() {
         setPortInput(String(s.port));
       })
       .catch(addError);
-    commands.isRpcRunning().then(setRpcRunning).catch(addError);
+    commands
+      .getRpcStatus()
+      .then((rpc) => setRpcRunning(rpc.running))
+      .catch(addError);
 
     // Agents are used, and the RPC server toggled, outside this component. A failure here was
     // already reported by the first load, so it isn't repeated on every tick.
@@ -127,8 +130,8 @@ export function AgentSettings() {
         .then(setAgents)
         .catch(() => undefined);
       commands
-        .isRpcRunning()
-        .then(setRpcRunning)
+        .getRpcStatus()
+        .then((rpc) => setRpcRunning(rpc.running))
         .catch(() => undefined);
     }, REFRESH_INTERVAL_MS);
 
