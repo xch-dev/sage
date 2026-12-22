@@ -85,16 +85,18 @@ function isExternal(coin: TransactionCoinRecord) {
 /**
  * The coins that the given partial offers were locked in: the first one, the ones that were filled,
  * and the one that holds what's left. The last coin of an offer that was partly filled and then
- * cancelled isn't in its record, so that's found from the fill that made it, if `newestFirst` has it.
+ * cancelled isn't in its record, so that's found from the fill that made it, if `transactions` has
+ * it. Unverified offers are left out, like in the wallet's balance, since anyone can make a coin that
+ * claims to be one of its offers.
  */
 export function partialOfferCoinIds(
   offers: OfferRecord[],
-  newestFirst: TransactionCoins[],
+  transactions: TransactionCoins[],
 ): Set<string> {
   const ids = new Set<string>();
 
   for (const { offer_id, summary } of offers) {
-    if (!summary.partial) continue;
+    if (!summary.partial?.is_verified) continue;
 
     // A partial offer's ID is the ID of its first coin.
     ids.add(offer_id);
@@ -102,7 +104,7 @@ export function partialOfferCoinIds(
     for (const fill of summary.partial.fills) ids.add(fill.coin_id);
   }
 
-  for (const { spent, created } of [...newestFirst].reverse()) {
+  for (const { spent, created } of transactions) {
     for (const { asset } of spent.filter((coin) => ids.has(coin.coin_id))) {
       for (const coin of created) {
         if (isExternal(coin) && coin.asset.asset_id === asset.asset_id) {

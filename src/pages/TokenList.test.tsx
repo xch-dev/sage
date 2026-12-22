@@ -5,6 +5,7 @@ import { TOKEN_VIEW_MODE_STORAGE_KEY } from '@/hooks/useTokenParams';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TokenList } from './TokenList';
@@ -25,6 +26,8 @@ const prices = vi.hoisted(
       ['hidden', 100],
     ]),
 );
+
+const access = vi.hoisted(() => ({ isReadOnly: false, isWatchOnly: false }));
 
 vi.mock('@/bindings', () => ({
   commands: {
@@ -52,8 +55,10 @@ vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => ({}) }));
 vi.mock('@/state', () => ({
   useWalletState: () => ({ sync: { synced_coins: 1, total_coins: 1 } }),
 }));
-vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => ({}) }));
-vi.mock('@/components/Header', () => ({ default: () => null }));
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => access }));
+vi.mock('@/components/Header', () => ({
+  default: ({ title }: { title: ReactNode }) => <h1>{title}</h1>,
+}));
 vi.mock('@/components/dialogs/ReceiveDialog', () => ({
   ReceiveDialog: ({ open }: { open: boolean }) =>
     open ? <p>Receive dialog</p> : null,
@@ -139,4 +144,16 @@ it('finds a token, and closes the search again', async () => {
   expect(document.activeElement).toBe(
     screen.getByRole('button', { name: 'Search tokens' }),
   );
+});
+
+it.each([
+  [{ isReadOnly: false, isWatchOnly: false }, 'Wallet'],
+  [{ isReadOnly: true, isWatchOnly: false }, 'WalletCold'],
+  [{ isReadOnly: true, isWatchOnly: true }, 'WalletWatch only'],
+])('marks a wallet that is %o', async (kind, title) => {
+  Object.assign(access, kind);
+  mount();
+  await screen.findAllByRole('listitem');
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title);
+  Object.assign(access, { isReadOnly: false, isWatchOnly: false });
 });

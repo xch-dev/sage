@@ -140,8 +140,11 @@ describe('transactionChanges', () => {
 });
 
 describe('partialOfferCoinIds', () => {
-  const offer = (offer_id: string, partial: unknown) =>
-    ({ offer_id, summary: { partial } }) as OfferRecord;
+  const offer = (offer_id: string, partial: object | null) =>
+    ({
+      offer_id,
+      summary: { partial: partial && { is_verified: true, ...partial } },
+    }) as OfferRecord;
 
   it('has the first, filled and current coins of partial offers only', () => {
     expect([
@@ -157,6 +160,24 @@ describe('partialOfferCoinIds', () => {
         [],
       ),
     ]).toEqual(['first', 'current', 'filled', 'cancelled']);
+  });
+
+  it('leaves out an offer that may not be real, and what comes from it', () => {
+    const [fake, next] = [
+      coin(null, 500, 'external'),
+      coin(null, 400, 'external'),
+    ];
+    const ids = partialOfferCoinIds(
+      [
+        offer(fake.coin_id, {
+          is_verified: false,
+          coin_id: fake.coin_id,
+          fills: [],
+        }),
+      ],
+      [{ spent: [fake], created: [next] }],
+    );
+    expect(ids.size).toBe(0);
   });
 
   it('finds the last coin of a cancelled offer from the fill that made it', () => {

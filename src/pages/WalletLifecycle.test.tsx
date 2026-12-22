@@ -149,6 +149,35 @@ it("doesn't create a wallet until the words match the written copy", async () =>
   expect(importWallet).not.toHaveBeenCalled();
 });
 
+it('catches one wrong word among the right ones', async () => {
+  renderPage('/create');
+  let wrong = '';
+  const check = await createUpToCheck((number) => {
+    wrong ||= number;
+    return number === wrong ? 'typo' : `word${number}`;
+  });
+  check();
+  expect(await screen.findAllByRole('alert')).toHaveLength(1);
+  expect(document.activeElement).toBe(screen.getByLabelText(`Word ${wrong}`));
+  expect(importWallet).not.toHaveBeenCalled();
+});
+
+it('makes the wallet from the words that replaced the first ones', async () => {
+  importWallet.mockResolvedValue({});
+  renderPage('/create');
+  const other = words(24).replace(/word/g, 'other');
+  const check = await createUpToCheck((number) => `other${number}`);
+  generateMnemonic.mockResolvedValue({ mnemonic: other });
+  fireEvent.click(screen.getByRole('button', { name: 'Get different words' }));
+  expect(await screen.findByText('other1')).toBeTruthy();
+  expect(screen.queryByText('word1')).toBeNull();
+  check();
+  await screen.findByText('Open wallet');
+  expect(importWallet).toHaveBeenCalledWith(
+    expect.objectContaining({ key: other }),
+  );
+});
+
 it('replaces the words when their number changes', async () => {
   importWallet.mockResolvedValue({});
   renderPage('/create');

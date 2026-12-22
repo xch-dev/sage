@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
-import { TransactionResponse, TransactionSummary } from '@/bindings';
+import {
+  TakeOfferResponse,
+  TransactionResponse,
+  TransactionSummary,
+} from '@/bindings';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
@@ -11,6 +15,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { bech32m } from 'bech32';
 import { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ConfirmationDialog from './ConfirmationDialog';
@@ -25,6 +30,7 @@ const host = vi.hoisted(() => ({
   contacts: [] as { name: string; kind: string; resolution?: unknown }[],
   writeText: vi.fn(),
   price: 0,
+  sync: (): void => undefined,
 }));
 
 vi.mock('@/bindings', () => ({
@@ -39,11 +45,16 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
 }));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('react-toastify', () => ({ toast: { success: vi.fn() } }));
-vi.mock('@/state', () => ({
-  useWalletState: () => ({
-    sync: { unit: { ticker: 'TXCH', precision: 12 } },
-  }),
-}));
+vi.mock('@/state', async () => {
+  const { useReducer } = await import('react');
+  return {
+    useWalletState: () => {
+      // Like the real one, every update makes a new unit.
+      [, host.sync] = useReducer((updates: number) => updates + 1, 0);
+      return { sync: { unit: { ticker: 'TXCH', precision: 12 } } };
+    },
+  };
+});
 vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: host.addError }),
 }));
@@ -72,8 +83,10 @@ vi.mock('@/components/AddressLabels', () => ({
 }));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => host.wallet }));
 
-const ALICE = 'txch1alicealicealicealicealicealicealicealicealicealicealice';
-const BOB = 'txch1bobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbob';
+const address = (byte: number) =>
+  bech32m.encode('txch', bech32m.toWords(new Uint8Array(32).fill(byte)), 100);
+const ALICE = address(1);
+const BOB = address(2);
 const CAT_ID = 'ca'.repeat(32);
 const COIN_SPENDS = [
   {
@@ -240,6 +253,14 @@ describe('ConfirmationDialog', () => {
     expect(screen.getByText('$25.00')).toBeTruthy();
   });
 
+  it("keeps what's left while the wallet syncs", async () => {
+    confirm();
+    expect(await screen.findByText('7.4999 TXCH')).toBeTruthy();
+    act(() => host.sync());
+    expect(screen.getByText('7.4999 TXCH')).toBeTruthy();
+    expect(host.getToken).toHaveBeenCalledOnce();
+  });
+
   it("takes a token's own balance down, and not the fee", async () => {
     host.getToken.mockResolvedValue({ token: { balance: '7000' } });
     confirm(
@@ -355,6 +376,53 @@ describe('ConfirmationDialog', () => {
       },
     });
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("submits a transaction that's already signed as it is", async () => {
+    host.submitTransaction.mockResolvedValue({});
+    const spend_bundle = {
+      coin_spends: COIN_SPENDS,
+      aggregated_signature: 'signed by both',
+    };
+    show(
+      <ConfirmationDialog
+        response={
+          { summary: summary(), spend_bundle } as unknown as TakeOfferResponse
+        }
+        close={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => expect(host.submitTransaction).toHaveBeenCalled());
+    expect(host.submitTransaction).toHaveBeenCalledWith({ spend_bundle });
+    expect(host.signCoinSpends).not.toHaveBeenCalled();
+  });
+
+  it('says so when nothing leaves the wallet', () => {
+    confirm(
+      summary({ inputs: [spend('coin', xch, [output(ALICE, 5e12, true)])] }),
+    );
+    expect(
+      screen.getByText('No assets being sent to external recipients.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('You send')).toBeNull();
+  });
+
+  it('only says the raw data is copied when it is, and copies IDs whole', async () => {
+    confirm();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy address' }));
+    expect(host.writeText).toHaveBeenLastCalledWith(ALICE);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy coin ID' }));
+    expect(host.writeText).toHaveBeenLastCalledWith('input-coin');
+
+    host.writeText.mockRejectedValueOnce(new Error('No clipboard'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
+    await waitFor(() => expect(host.addError).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
   });
 
   it('gives a cold wallet the raw data up front, and nothing to submit', () => {

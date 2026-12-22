@@ -137,10 +137,11 @@ it('closes the open wallet before adding another', async () => {
 });
 
 it('keeps the order of the wallet list', async () => {
+  host.getWallets.mockResolvedValue({ wallets: [savings, spending] });
   await open();
   expect(screen.getAllByRole('option').map((option) => option.title)).toEqual([
-    'Spending',
     'Savings',
+    'Spending',
   ]);
 });
 

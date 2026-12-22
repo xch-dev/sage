@@ -35,32 +35,35 @@ export function RecentActivity() {
   } | null>(null);
 
   useEffect(() => {
-    const update = () =>
-      Promise.all([
-        commands.getPendingTransactions({}),
-        commands.getTransactions({
-          offset: 0,
-          limit: RECENT_COUNT,
-          ascending: false,
-          find_value: null,
-        }),
-      ])
-        .then(
-          async ([{ transactions: pending }, { transactions: confirmed }]) => {
-            const newestFirst = [...pending, ...confirmed];
-            const offers = newestFirst.some(hasExternalCoins)
-              ? (await commands.getOffers({ kind: 'partial' })).offers
-              : [];
-            setActivity({
-              pending,
-              confirmed,
-              offerCoinIds: partialOfferCoinIds(offers, newestFirst),
-            });
-          },
-        )
-        .catch(addError);
+    // The latest request, since an older one can take longer.
+    let latest = 0;
 
-    update();
+    const update = async () => {
+      const request = ++latest;
+      const [{ transactions: pending }, { transactions: confirmed }] =
+        await Promise.all([
+          commands.getPendingTransactions({}),
+          commands.getTransactions({
+            offset: 0,
+            limit: RECENT_COUNT,
+            ascending: false,
+            find_value: null,
+          }),
+        ]);
+      const transactions = [...pending, ...confirmed];
+      const offers = transactions.some(hasExternalCoins)
+        ? (await commands.getOffers({ kind: 'partial' })).offers
+        : [];
+      if (request !== latest) return;
+
+      setActivity({
+        pending,
+        confirmed,
+        offerCoinIds: partialOfferCoinIds(offers, transactions),
+      });
+    };
+
+    update().catch(addError);
 
     const unlisten = events.syncEvent.listen((event) => {
       switch (event.payload.type) {
@@ -70,11 +73,12 @@ export function RecentActivity() {
         case 'nft_data':
         case 'puzzle_batch_synced':
         case 'transaction_failed':
-          update();
+          update().catch(addError);
       }
     });
 
     return () => {
+      latest = -1;
       unlisten.then((u) => u());
     };
   }, [addError]);
@@ -202,7 +206,7 @@ function ChangeAmount({ asset, amount }: AssetChange) {
     <>
       {sign}
       <NumberFormat
-        value={fromMojos(amount.abs().toFixed(), asset.precision)}
+        value={fromMojos(amount.abs(), asset.precision)}
         minimumFractionDigits={0}
         maximumFractionDigits={asset.precision}
       />{' '}
