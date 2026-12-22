@@ -15,7 +15,7 @@ use sage_api::{
 };
 use tokio::time::timeout;
 
-use super::TestApp;
+use super::{SyncEvent, TestApp};
 
 fn send(address: &str, auto_submit: bool) -> SendXch {
     SendXch {
@@ -88,7 +88,8 @@ fn assert_first_wins<A, B>(first: &sage::Result<A>, second: &sage::Result<B>) {
 async fn wallet_with_one_coin(app: &mut TestApp) -> Result<(u32, String)> {
     let fingerprint = app.setup_bls(1000).await?;
     app.login(Login { fingerprint }).await?;
-    app.wait_for_coins().await;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
 
     let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
 
@@ -210,12 +211,15 @@ async fn send_doesnt_select_a_coin_a_concurrent_take_spends() -> Result<()> {
     let (maker, _) = wallet_with_one_coin(&mut app).await?;
     let (taker, address) = wallet_with_one_coin(&mut app).await?;
 
+    // A repeat login at the same checkpoint may have no coin updates.
     app.login(Login { fingerprint: maker }).await?;
-    app.wait_for_coins().await;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
     let encoded = app.make_offer(offer(false)).await?.offer;
 
     app.login(Login { fingerprint: taker }).await?;
-    app.wait_for_coins().await;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
 
     let (taken, sent) = {
         let sage = app.sage.read().await;

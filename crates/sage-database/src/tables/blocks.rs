@@ -21,10 +21,28 @@ impl Database {
         latest_peak_below(&self.pool, i64::from(u32::MAX) + 1).await
     }
 
-    /// Stops using the block at a height as a peak to sync from, once it has been reorged out.
-    /// The block itself is kept, since coins may refer to it.
-    pub async fn remove_peak(&self, height: u32) -> Result<()> {
-        remove_peak(&self.pool, height).await
+    /// The highest block for which we have a coin creation or spend, even during a full
+    /// replay when there is no checkpoint. Both height columns are indexed.
+    pub async fn latest_coin_height(&self) -> Result<u32> {
+        let height: i64 = sqlx::query_scalar!(
+            r#"SELECT MAX(COALESCE((SELECT MAX(created_height) FROM coins), 0),
+                        COALESCE((SELECT MAX(spent_height) FROM coins), 0)) AS "height!: i64""#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        height.convert()
+    }
+
+    /// Invalidate checkpoints before replay can change any coins they covered. Keep the
+    /// blocks themselves since coins may refer to them.
+    pub async fn remove_peaks_from(&self, height: u32) -> Result<()> {
+        sqlx::query!(
+            "UPDATE blocks SET is_peak = FALSE WHERE is_peak AND height >= ?",
+            height
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// The highest peak below a height, such as when the peak at that height was reorged out.
@@ -121,12 +139,4 @@ async fn latest_peak_below(
             .map(|hash| Ok((row.height.convert()?, hash.convert()?)))
     })
     .transpose()
-}
-
-async fn remove_peak(conn: impl SqliteExecutor<'_>, height: u32) -> Result<()> {
-    sqlx::query!("UPDATE blocks SET is_peak = FALSE WHERE height = ?", height)
-        .execute(conn)
-        .await?;
-
-    Ok(())
 }
