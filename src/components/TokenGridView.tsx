@@ -14,7 +14,7 @@ import { AssetIcon } from './AssetIcon';
 import { TokenActionHandlers, TokenMenu } from './TokenMenu';
 
 type TokenGridViewProps = TokenViewProps & {
-  actionHandlers?: TokenActionHandlers;
+  actionHandlers: TokenActionHandlers;
 };
 
 export function TokenGridView({ tokens, actionHandlers }: TokenGridViewProps) {

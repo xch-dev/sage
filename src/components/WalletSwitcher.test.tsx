@@ -60,14 +60,6 @@ const savings = wallet('Savings', 222);
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
 beforeEach(() => {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
   Element.prototype.scrollIntoView = vi.fn();
   host.getWallets.mockResolvedValue({ wallets: [spending, savings] });
   host.getWallet.mockResolvedValue({ wallet: savings });
@@ -84,7 +76,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
-  vi.unstubAllGlobals();
 });
 
 async function open() {

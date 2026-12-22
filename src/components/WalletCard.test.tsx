@@ -11,25 +11,32 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { toast } from 'react-toastify';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WalletCard } from './WalletCard';
 
-const { deleteWallet, promptIfEnabled, addError } = vi.hoisted(() => ({
-  deleteWallet: vi.fn(),
-  promptIfEnabled: vi.fn(),
-  addError: vi.fn(),
-}));
+const { deleteWallet, promptIfEnabled, addError, login, setWallet } =
+  vi.hoisted(() => ({
+    deleteWallet: vi.fn(),
+    promptIfEnabled: vi.fn(),
+    addError: vi.fn(),
+    login: vi.fn(),
+    setWallet: vi.fn(),
+  }));
 vi.mock('react-toastify', () => ({
   toast: { success: vi.fn(), warning: vi.fn() },
 }));
-vi.mock('@/bindings', () => ({ commands: { deleteWallet } }));
+vi.mock('@/bindings', () => ({
+  commands: { deleteWallet, getWallet: async () => ({ wallet: 'opened' }) },
+}));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({ addError }) }));
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled }),
 }));
-vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => ({}) }));
-vi.mock('@/state', () => ({}));
+vi.mock('@/contexts/WalletContext', () => ({
+  useWallet: () => ({ setWallet }),
+}));
+vi.mock('@/state', () => ({ loginAndUpdateState: login }));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('./EmojiPicker', () => ({ EmojiPicker: () => null }));
 vi.mock('./dialogs/ResyncDialog', () => ({ ResyncDialog: () => null }));
@@ -86,6 +93,60 @@ async function openDelete(
   const confirm = await screen.findByRole('button', { name: 'Delete Wallet' });
   return { confirm, setWallets, loadKey: () => rerender(card(key)) };
 }
+
+it.each([
+  ['Keys on this device', 'bls', key, null],
+  ['Keys kept elsewhere', 'bls', { ...key, has_secrets: false }, 'Cold'],
+  ['2 addresses', { watch: { addresses: ['a', 'b'] } }, null, 'Watch only'],
+  [null, 'bls', undefined, null],
+] as const)(
+  'says %j and opens when clicked',
+  async (hint, kind, keyInfo, badge) => {
+    const info = {
+      name: 'Disposable',
+      fingerprint: 7,
+      kind,
+      network_id: 'testnet11',
+      emoji: null,
+    } as unknown as WalletInfo;
+    render(
+      <MemoryRouter>
+        <I18nProvider i18n={i18n}>
+          <Routes>
+            <Route
+              path='/'
+              element={
+                <WalletCard
+                  info={info}
+                  keyInfo={keyInfo}
+                  wallets={[info]}
+                  setWallets={vi.fn()}
+                />
+              }
+            />
+            <Route path='/wallet' element={<p>Wallet page</p>} />
+          </Routes>
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    for (const text of [
+      'Keys on this device',
+      'Keys kept elsewhere',
+      '2 addresses',
+      'Cold',
+      'Watch only',
+    ]) {
+      expect(screen.queryAllByText(text)).toHaveLength(
+        text === hint || text === badge ? 1 : 0,
+      );
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disposable' }));
+    expect(await screen.findByText('Wallet page')).toBeTruthy();
+    expect(login).toHaveBeenCalledWith(7);
+    expect(setWallet).toHaveBeenCalledWith('opened');
+  },
+);
 
 it('identifies the wallet and explains deletion before the user confirms', async () => {
   await openDelete();

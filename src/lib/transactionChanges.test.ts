@@ -1,6 +1,6 @@
-import { Asset, TransactionCoinRecord } from '@/bindings';
+import { Asset, OfferRecord, TransactionCoinRecord } from '@/bindings';
 import { describe, expect, it } from 'vitest';
-import { transactionChanges, transactionDirection } from './transactionChanges';
+import { partialOfferCoinIds, transactionChanges } from './transactionChanges';
 
 function coin(
   asset_id: string | null,
@@ -19,14 +19,15 @@ function coin(
 function changes(
   spent: TransactionCoinRecord[],
   created: TransactionCoinRecord[],
+  offerCoinIds: string[] = [],
 ) {
-  const result = transactionChanges({ spent, created });
+  const result = transactionChanges({ spent, created }, new Set(offerCoinIds));
   return {
-    amounts: result.map(({ asset, amount }) => [
+    amounts: result.changes.map(({ asset, amount }) => [
       asset.asset_id,
       amount.toFixed(),
     ]),
-    direction: transactionDirection(result),
+    direction: result.direction,
   };
 }
 
@@ -66,7 +67,7 @@ describe('transactionChanges', () => {
   it('leaves out assets that only moved within the wallet', () => {
     expect(changes([coin('nft', 1)], [coin('nft', 1)])).toEqual({
       amounts: [],
-      direction: 'none',
+      direction: 'moved',
     });
   });
 
@@ -83,9 +84,99 @@ describe('transactionChanges', () => {
     });
   });
 
+  it("says nothing of the wallet's changed when a recipient collects a send", () => {
+    expect(changes([coin(null, 30, 'external')], [])).toEqual({
+      amounts: [],
+      direction: 'unaffected',
+    });
+  });
+
+  describe('with a partial offer', () => {
+    const locked = coin('cat', 300, 'external');
+
+    it("still counts what's locked in it as the wallet's", () => {
+      const transaction = [
+        [coin('cat', 1000)],
+        [locked, coin('cat', 700)],
+      ] as const;
+      expect(
+        changes([...transaction[0]], [...transaction[1]], [locked.coin_id]),
+      ).toEqual({ amounts: [], direction: 'moved' });
+      expect(changes([...transaction[0]], [...transaction[1]])).toEqual({
+        amounts: [['cat', '-300']],
+        direction: 'sent',
+      });
+    });
+
+    it('counts a cancelled one as moved back', () => {
+      expect(
+        changes([locked], [coin('cat', 300)], [locked.coin_id]).direction,
+      ).toBe('moved');
+    });
+
+    it('takes off what a fill took', () => {
+      const left = coin('cat', 200, 'external');
+      expect(
+        changes(
+          [locked],
+          [left, coin(null, 5)],
+          [locked.coin_id, left.coin_id],
+        ),
+      ).toEqual({
+        amounts: [
+          ['cat', '-100'],
+          [null, '5'],
+        ],
+        direction: 'mixed',
+      });
+    });
+  });
+
   it('keeps amounts too large for a number exact', () => {
     expect(
       changes([coin(null, '18446744073709551615')], [coin(null, 1)]).amounts,
     ).toEqual([[null, '-18446744073709551614']]);
+  });
+});
+
+describe('partialOfferCoinIds', () => {
+  const offer = (offer_id: string, partial: unknown) =>
+    ({ offer_id, summary: { partial } }) as OfferRecord;
+
+  it('has the first, filled and current coins of partial offers only', () => {
+    expect([
+      ...partialOfferCoinIds(
+        [
+          offer('first', {
+            coin_id: 'current',
+            fills: [{ coin_id: 'filled' }],
+          }),
+          offer('cancelled', { coin_id: null, fills: [] }),
+          offer('normal', null),
+        ],
+        [],
+      ),
+    ]).toEqual(['first', 'current', 'filled', 'cancelled']);
+  });
+
+  it('finds the last coin of a cancelled offer from the fill that made it', () => {
+    const [first, last] = [
+      coin('cat', 300, 'external'),
+      coin('cat', 200, 'external'),
+    ];
+    const cancel = { spent: [last], created: [coin('cat', 201)] };
+    const fill = {
+      spent: [first],
+      created: [last, coin(null, 5), coin(null, 6, 'external')],
+    };
+    const send = {
+      spent: [coin('cat', 9)],
+      created: [coin('cat', 8, 'external')],
+    };
+    const cancelled = offer(first.coin_id, { coin_id: null, fills: [] });
+
+    expect([...partialOfferCoinIds([cancelled], [cancel, fill, send])]).toEqual(
+      [first.coin_id, last.coin_id],
+    );
   });
 });

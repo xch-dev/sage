@@ -24,8 +24,8 @@ import {
 import { toast } from 'react-toastify';
 
 export interface TokenActionHandlers {
-  onRefreshInfo?: (assetId: string) => void;
-  onToggleVisibility?: (asset: PricedTokenRecord) => void;
+  onRefreshInfo: (assetId: string) => void;
+  onToggleVisibility: (asset: PricedTokenRecord) => void;
 }
 
 /** What can be done with a token from the wallet page. */
@@ -34,7 +34,7 @@ export function TokenMenu({
   actionHandlers,
 }: {
   record: PricedTokenRecord;
-  actionHandlers?: TokenActionHandlers;
+  actionHandlers: TokenActionHandlers;
 }) {
   const { isTestnet } = useNetwork();
   const assetId = record.asset_id;
@@ -56,27 +56,23 @@ export function TokenMenu({
       <DropdownMenuContent align='end'>
         {assetId !== null && (
           <>
-            {actionHandlers?.onRefreshInfo && (
-              <DropdownMenuItem
-                onClick={() => actionHandlers.onRefreshInfo?.(assetId)}
-              >
-                <RefreshCw className='mr-2 h-4 w-4' aria-hidden='true' />
-                <Trans>Refresh Info</Trans>
-              </DropdownMenuItem>
-            )}
-            {actionHandlers?.onToggleVisibility && (
-              <DropdownMenuItem
-                onClick={() => actionHandlers.onToggleVisibility?.(record)}
-              >
-                {record.visible ? (
-                  <EyeOff className='mr-2 h-4 w-4' aria-hidden='true' />
-                ) : (
-                  <Eye className='mr-2 h-4 w-4' aria-hidden='true' />
-                )}
-                {record.visible ? <Trans>Hide</Trans> : <Trans>Show</Trans>}{' '}
-                <Trans>Asset</Trans>
-              </DropdownMenuItem>
-            )}
+            <DropdownMenuItem
+              onClick={() => actionHandlers.onRefreshInfo(assetId)}
+            >
+              <RefreshCw className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>Refresh Info</Trans>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => actionHandlers.onToggleVisibility(record)}
+            >
+              {record.visible ? (
+                <EyeOff className='mr-2 h-4 w-4' aria-hidden='true' />
+              ) : (
+                <Eye className='mr-2 h-4 w-4' aria-hidden='true' />
+              )}
+              {record.visible ? <Trans>Hide</Trans> : <Trans>Show</Trans>}{' '}
+              <Trans>Asset</Trans>
+            </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => {
                 openUrl(dexieAssetUrl(assetId, isTestnet)).catch((error) => {

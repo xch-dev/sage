@@ -4,8 +4,8 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { TOKEN_VIEW_MODE_STORAGE_KEY } from '@/hooks/useTokenParams';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
-import { cleanup, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TokenList } from './TokenList';
 
@@ -55,7 +55,8 @@ vi.mock('@/state', () => ({
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => ({}) }));
 vi.mock('@/components/Header', () => ({ default: () => null }));
 vi.mock('@/components/dialogs/ReceiveDialog', () => ({
-  ReceiveDialog: () => null,
+  ReceiveDialog: ({ open }: { open: boolean }) =>
+    open ? <p>Receive dialog</p> : null,
 }));
 vi.mock('@/components/RecentActivity', () => ({ RecentActivity: () => null }));
 vi.mock('@/components/TokenGridView', () => ({
@@ -74,7 +75,10 @@ function mount() {
     <I18nProvider i18n={i18n}>
       <TooltipProvider>
         <MemoryRouter>
-          <TokenList />
+          <Routes>
+            <Route path='/' element={<TokenList />} />
+            <Route path='/wallet/send/xch' element={<p>Send page</p>} />
+          </Routes>
         </MemoryRouter>
       </TooltipProvider>
     </I18nProvider>,
@@ -104,4 +108,35 @@ it('keeps the grid for someone who chose it', async () => {
   mount();
   expect(await screen.findByText('Grid')).toBeTruthy();
   expect(screen.queryByRole('list', { name: 'Token list' })).toBeNull();
+});
+
+it('opens receiving and sending', async () => {
+  mount();
+  expect(screen.queryByText('Receive dialog')).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: 'Receive' }));
+  expect(screen.getByText('Receive dialog')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(screen.getByText('Send page')).toBeTruthy();
+});
+
+it('finds a token, and closes the search again', async () => {
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Search tokens' }));
+  const search = screen.getByPlaceholderText('Search tokens...');
+  expect(document.activeElement).toBe(search);
+  fireEvent.change(search, { target: { value: 'Myst' } });
+  // XCH is always listed.
+  await vi.waitFor(() =>
+    expect(screen.getAllByRole('listitem')).toHaveLength(2),
+  );
+  expect(screen.queryByText('Dollar')).toBeNull();
+
+  fireEvent.keyDown(search, { key: 'Escape' });
+  await vi.waitFor(() =>
+    expect(screen.getAllByRole('listitem')).toHaveLength(3),
+  );
+  expect(document.activeElement).toBe(
+    screen.getByRole('button', { name: 'Search tokens' }),
+  );
 });

@@ -74,6 +74,26 @@ describe('calculateTransaction', () => {
       ).toBe(2);
     });
 
+    it.each([
+      [
+        "wasn't made here, although its output is spent here",
+        unknown('theirs', [output('nft', 1)]),
+      ],
+      ['was made here but has no outputs', unknown('made here', [])],
+      [
+        'was made here but only has one of its outputs spent here',
+        unknown('made here', [output('nft', 1), output('elsewhere', 1)]),
+      ],
+    ])('counts a coin that %s', (_, coin) => {
+      expect(
+        unlisted([
+          input('base', 5, [output('made here', 5)]),
+          coin,
+          input('nft', 1, []),
+        ]),
+      ).toBe(1);
+    });
+
     it("counts a coin made here whose own outputs aren't accounted for", () => {
       expect(
         unlisted([

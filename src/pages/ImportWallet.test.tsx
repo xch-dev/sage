@@ -32,15 +32,6 @@ vi.mock('@/components/Header', () => ({ default: () => null }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
-vi.stubGlobal(
-  'ResizeObserver',
-  class {
-    observe = vi.fn();
-    unobserve = vi.fn();
-    disconnect = vi.fn();
-  },
-);
-
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
@@ -97,4 +88,36 @@ it("doesn't import a phrase with a word missing", async () => {
     fireEvent.submit(key);
   });
   expect(importWallet).not.toHaveBeenCalled();
+});
+
+it('imports with the chosen number of addresses and key types', async () => {
+  importWallet.mockResolvedValue({});
+  enter(Array(12).fill('abandon').join(' '));
+  fireEvent.click(screen.getByRole('button', { name: /^Advanced/ }));
+  const [addresses] = screen.getAllByDisplayValue('5000');
+
+  fireEvent.change(addresses, { target: { value: '200001' } });
+  expect(await screen.findByText(/^Enter a whole number up to/)).toBeTruthy();
+  expect(submit().hasAttribute('disabled')).toBe(true);
+
+  fireEvent.change(addresses, { target: { value: '200000' } });
+  fireEvent.click(screen.getByRole('switch', { name: /^Hardened/ }));
+  await waitFor(() => expect(submit().hasAttribute('disabled')).toBe(false));
+  fireEvent.click(submit());
+
+  await waitFor(() => expect(importWallet).toHaveBeenCalledOnce());
+  expect(importWallet).toHaveBeenCalledWith(
+    expect.objectContaining({
+      derivation_index: 200000,
+      hardened: false,
+      unhardened: true,
+    }),
+  );
+});
+
+it('sends an address to where addresses are watched', () => {
+  enter(`xch1${'q'.repeat(58)}`);
+  expect(
+    screen.getByRole('link', { name: 'Watch it instead' }).getAttribute('href'),
+  ).toBe('/import/addresses');
 });

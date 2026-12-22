@@ -116,6 +116,6 @@ export default defineConfig({
     },
   },
   test: {
-    setupFiles: ['./src/bignumberConfig.ts'],
+    setupFiles: ['./src/bignumberConfig.ts', './src/testSetup.ts'],
   },
 });
