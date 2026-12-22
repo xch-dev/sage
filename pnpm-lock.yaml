@@ -277,8 +277,8 @@ importers:
         specifier: ^8.0.0
         version: 8.0.0
       eslint-plugin-lingui:
-        specifier: ^0.17.0
-        version: 0.17.0(eslint@8.57.1)(typescript@7.0.2)
+        specifier: ^0.17.1
+        version: 0.17.1(eslint@8.57.1)(typescript@7.0.2)
       jsdom:
         specifier: ^31.3.0
         version: 31.3.0(@noble/hashes@2.5.0)
@@ -2889,8 +2889,8 @@ packages:
     resolution: {integrity: sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==}
     engines: {node: '>=10'}
 
-  eslint-plugin-lingui@0.17.0:
-    resolution: {integrity: sha512-MhXeb2kti6CBLJ7jqXHv2DX9muvxqbdePAHeAgheu82iC98SZzjMu3TnzFQWSIq3eaWBtDF0nwSKp74tq+AANg==}
+  eslint-plugin-lingui@0.17.1:
+    resolution: {integrity: sha512-eXPM6f6HZS6q1o0H4+ZjUywl5de2h8qvYvc45X6f+DYV/i5Pde9D8R/+U7YkhkVdm8RNhIR+hzzoul2RkhFKlA==}
     engines: {node: '>=16.0.0'}
     peerDependencies:
       eslint: ^8.37.0 || ^9 || ^10
@@ -6556,7 +6556,7 @@ snapshots:
 
   escape-string-regexp@4.0.0: {}
 
-  eslint-plugin-lingui@0.17.0(eslint@8.57.1)(typescript@7.0.2):
+  eslint-plugin-lingui@0.17.1(eslint@8.57.1)(typescript@7.0.2):
     dependencies:
       '@typescript-eslint/utils': 8.76.0(eslint@8.57.1)(typescript@7.0.2)
       eslint: 8.57.1
