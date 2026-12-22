@@ -1,7 +1,6 @@
+import { useCopied } from '@/hooks/useCopied';
 import { t } from '@lingui/core/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { CopyCheckIcon, CopyIcon } from 'lucide-react';
-import { useState } from 'react';
 import { Button } from './ui/button';
 
 interface CopyButtonProps {
@@ -17,21 +16,15 @@ export function CopyButton({
   onCopy,
   'aria-label': ariaLabel,
 }: CopyButtonProps) {
-  const [copied, setCopied] = useState(false);
-
-  const copyAddress = () => {
-    writeText(value);
-
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-    onCopy?.();
-  };
+  const { copied, copy } = useCopied();
 
   return (
     <Button
       size='icon'
       variant='outline'
-      onClick={copyAddress}
+      onClick={async () => {
+        if (await copy(value)) onCopy?.();
+      }}
       className={className}
       aria-label={ariaLabel || (copied ? t`Copied!` : t`Copy ${value}`)}
       title={copied ? t`Copied!` : t`Copy ${value}`}
