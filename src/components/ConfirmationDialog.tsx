@@ -61,7 +61,6 @@ export default function ConfirmationDialog({
   // Once dispatched, the wallet can no longer cancel the transaction.
   const submitting = pending === 'submitting';
   const [signature, setSignature] = useState<string | null>(null);
-  const [jsonCopied, setJsonCopied] = useState(false);
 
   useEffect(() => {
     if (response !== null && 'spend_bundle' in response) {
@@ -87,13 +86,6 @@ export default function ConfirmationDialog({
             : response.spend_bundle,
         );
 
-  const copyJson = () => {
-    writeText(json);
-    setJsonCopied(true);
-    setTimeout(() => setJsonCopied(false), 2000);
-    toast.success(t`JSON copied to clipboard`);
-  };
-
   const sign = async () => {
     if ((await promptIfEnabled()) && isMounted()) {
       commands
@@ -117,8 +109,6 @@ export default function ConfirmationDialog({
   const rawData = (
     <RawTransaction
       json={json}
-      copied={jsonCopied}
-      onCopy={copyJson}
       signed={!!signature}
       onSign={sign}
       signDisabled={!!pending || !!signature || isReadOnly}
@@ -285,19 +275,24 @@ function SendTitle({
 /** The transaction itself, to sign or submit somewhere else. */
 function RawTransaction({
   json,
-  copied,
-  onCopy,
   signed,
   onSign,
   signDisabled,
 }: {
   json: string;
-  copied: boolean;
-  onCopy: () => void;
   signed: boolean;
   onSign: () => void;
   signDisabled: boolean;
 }) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = () => {
+    writeText(json);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+    toast.success(t`JSON copied to clipboard`);
+  };
+
   return (
     <section className='space-y-3'>
       <h3 className='text-sm font-semibold'>
@@ -328,7 +323,7 @@ function RawTransaction({
           )}
         </ReadOnlyButton>
 
-        <Button variant='outline' size='sm' onClick={onCopy}>
+        <Button variant='outline' size='sm' onClick={copy}>
           {copied ? (
             <CopyCheckIcon className='mr-1 h-4 w-4' aria-hidden='true' />
           ) : (

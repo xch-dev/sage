@@ -63,11 +63,11 @@ export function calculateTransaction(
       if (!isEphemeral) {
         spent.push({
           badge: 'Chia',
-          label: `${formatNumber({
-            value: fromMojos(input.amount, xch.precision),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: xch.precision,
-          })} ${xch.ticker}`,
+          label: formatFungibleAmount({
+            mojos: BigNumber(input.amount),
+            precision: xch.precision,
+            ticker: xch.ticker,
+          }),
           coinId: input.coin_id,
           sort: 1,
         });
@@ -102,11 +102,11 @@ export function calculateTransaction(
       if (!isEphemeral) {
         spent.push({
           badge: `CAT ${input.asset.name ?? input.asset.ticker ?? input.asset.asset_id}`,
-          label: `${formatNumber({
-            value: fromMojos(input.amount, 3),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: 3,
-          })} ${ticker}`,
+          label: formatFungibleAmount({
+            mojos: BigNumber(input.amount),
+            precision: 3,
+            ticker,
+          }),
           coinId: input.coin_id,
           sort: 2,
         });

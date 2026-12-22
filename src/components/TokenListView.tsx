@@ -15,7 +15,7 @@ import { AssetIcon } from './AssetIcon';
 import { TokenActionHandlers, TokenMenu } from './TokenMenu';
 
 type TokenListViewProps = TokenViewProps & {
-  actionHandlers?: TokenActionHandlers;
+  actionHandlers: TokenActionHandlers;
 };
 
 export function TokenListView({ tokens, actionHandlers }: TokenListViewProps) {
@@ -37,7 +37,7 @@ function TokenRow({
   actionHandlers,
 }: {
   token: PricedTokenRecord;
-  actionHandlers?: TokenActionHandlers;
+  actionHandlers: TokenActionHandlers;
 }) {
   const { fiatCurrency } = usePrices();
   const name = getAssetDisplayName(token.name, token.ticker, 'token');

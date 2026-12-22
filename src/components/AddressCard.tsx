@@ -7,7 +7,7 @@ import { CopyCheckIcon, CopyIcon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'react-toastify';
 
-// Kept out of the component so the QR code isn't drawn again on every render.
+// Kept out of the component, since the QR code is drawn again when any of them changes.
 const cornersSquareOptions = { type: 'extra-rounded' } as const;
 const dotsOptions = { type: 'rounded', color: '#000000' } as const;
 const qrOptions = { errorCorrectionLevel: 'M' } as const;

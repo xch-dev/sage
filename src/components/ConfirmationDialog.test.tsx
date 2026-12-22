@@ -23,6 +23,8 @@ const host = vi.hoisted(() => ({
   addError: vi.fn(),
   wallet: {} as Record<string, unknown>,
   contacts: [] as { name: string; kind: string; resolution?: unknown }[],
+  writeText: vi.fn(),
+  price: 0,
 }));
 
 vi.mock('@/bindings', () => ({
@@ -31,6 +33,9 @@ vi.mock('@/bindings', () => ({
     signCoinSpends: host.signCoinSpends,
     submitTransaction: host.submitTransaction,
   },
+}));
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
+  writeText: host.writeText,
 }));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('react-toastify', () => ({ toast: { success: vi.fn() } }));
@@ -46,7 +51,12 @@ vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: async () => true }),
 }));
 vi.mock('@/hooks/usePrices', () => ({
-  usePrices: () => ({ fiatCurrency: null }),
+  usePrices: () => ({
+    fiatCurrency: host.price ? 'USD' : null,
+    getPriceInFiat: () => host.price,
+    getBalanceInFiat: (_: unknown, amount: string) =>
+      (Number(amount) * host.price).toString(),
+  }),
 }));
 vi.mock('@/hooks/useFeeRates', () => ({
   useFeeRates: () => ({ minimum_fee_per_cost: 1, tiers: [] }),
@@ -55,12 +65,23 @@ vi.mock('@/hooks/useAddressContacts', () => ({
   useAddressContacts: (address: string | null) =>
     address === ALICE ? host.contacts : [],
 }));
-vi.mock('@/components/AddressLabels', () => ({ AddressLabels: () => null }));
+vi.mock('@/components/AddressLabels', () => ({
+  AddressLabels: ({ address }: { address: string }) => (
+    <p>Labels of {address}</p>
+  ),
+}));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => host.wallet }));
 
 const ALICE = 'txch1alicealicealicealicealicealicealicealicealicealicealice';
 const BOB = 'txch1bobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbob';
 const CAT_ID = 'ca'.repeat(32);
+const COIN_SPENDS = [
+  {
+    coin: { parent_coin_info: '0xparent', puzzle_hash: '0xpuzzle', amount: 5 },
+    puzzle_reveal: '0x01',
+    solution: '0x02',
+  },
+];
 const xch = { asset_id: null, kind: 'token', name: 'Chia', ticker: 'TXCH' };
 const cat = { asset_id: CAT_ID, kind: 'token', name: 'Dollar', ticker: 'TXCH' };
 
@@ -112,7 +133,10 @@ function confirm(
   show(
     <ConfirmationDialog
       response={
-        { summary: transaction, coin_spends: [] } as TransactionResponse
+        {
+          summary: transaction,
+          coin_spends: COIN_SPENDS,
+        } as TransactionResponse
       }
       close={close}
       onConfirm={onConfirm}
@@ -131,6 +155,7 @@ beforeEach(() => {
     allowUnsigned: false,
   };
   host.contacts = [];
+  host.price = 0;
   host.getToken.mockResolvedValue({ token: { balance: '10000000000000' } });
 });
 
@@ -170,6 +195,49 @@ describe('ConfirmationDialog', () => {
     expect(
       screen.getByRole('heading', { name: 'Send 2.5 TXCH?' }),
     ).toBeTruthy();
+  });
+
+  it("doesn't name anyone when it goes to more than one person", () => {
+    host.contacts = [{ name: 'Alex', kind: 'address' }];
+    confirm(
+      summary({
+        inputs: [spend('coin', xch, [output(ALICE, 2e12), output(BOB, 3e12)])],
+      }),
+    );
+    expect(screen.getByRole('heading', { name: 'Send 5 TXCH?' })).toBeTruthy();
+  });
+
+  it("doesn't pick between two names for the same address", () => {
+    host.contacts = [
+      { name: 'Alex', kind: 'address' },
+      { name: 'Sam', kind: 'address' },
+    ];
+    confirm();
+    expect(
+      screen.getByRole('heading', { name: 'Send 2.5 TXCH?' }),
+    ).toBeTruthy();
+  });
+
+  it("doesn't put only one of several assets in the title", () => {
+    confirm(
+      summary({
+        inputs: [
+          spend('coin', xch, [output(ALICE, 1e12)]),
+          spend('cat-coin', cat, [output(ALICE, 2000)]),
+        ],
+      }),
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Confirm Transaction' }),
+    ).toBeTruthy();
+    expect(screen.getAllByText('You send')).toHaveLength(2);
+  });
+
+  it('shows who an address belongs to and what the amount is worth', () => {
+    host.price = 10;
+    confirm();
+    expect(screen.getByText(`Labels of ${ALICE}`)).toBeTruthy();
+    expect(screen.getByText('$25.00')).toBeTruthy();
   });
 
   it("takes a token's own balance down, and not the fee", async () => {
@@ -251,11 +319,22 @@ describe('ConfirmationDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
 
     expect(screen.getByText('input-coin')).toBeTruthy();
-    expect(screen.getByText('Transaction Output')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Copy JSON' })).toBeTruthy();
+    const outputs = screen
+      .getByRole('heading', { name: 'Transaction Output' })
+      .closest('section')?.textContent;
+    expect(outputs).toContain('Fee0.0001 TXCH');
+    expect(outputs).toContain(`2.5 TXCHLabels of ${ALICE}${ALICE}`);
+    expect(outputs).toContain('2.4999 TXCHYou');
     expect(
       screen.getByRole('button', { name: 'Sign Transaction' }),
     ).toBeTruthy();
+
+    const json = screen.getByRole('region', {
+      name: 'Raw data (JSON)',
+    }).textContent;
+    expect(json).toContain('"parent_coin_info": "0xparent"');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
+    expect(host.writeText).toHaveBeenCalledWith(json);
   });
 
   it('signs and submits only once confirmed', async () => {
@@ -270,7 +349,10 @@ describe('ConfirmationDialog', () => {
 
     await waitFor(() => expect(onConfirm).toHaveBeenCalledOnce());
     expect(host.submitTransaction).toHaveBeenCalledWith({
-      spend_bundle: { coin_spends: [], aggregated_signature: 'signed' },
+      spend_bundle: {
+        coin_spends: COIN_SPENDS,
+        aggregated_signature: 'signed',
+      },
     });
     expect(close).toHaveBeenCalledOnce();
   });
@@ -282,6 +364,10 @@ describe('ConfirmationDialog', () => {
     expect(screen.getByText(/Cold wallets cannot sign/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Copy JSON' })).toHaveLength(
       1,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
+    expect(host.writeText).toHaveBeenCalledWith(
+      expect.stringContaining('"parent_coin_info": "0xparent"'),
     );
     expect(
       screen.getByRole('button', { name: 'Submit' }).hasAttribute('disabled'),
@@ -341,7 +427,10 @@ describe('TransactionReview', () => {
     },
   );
 
-  it('shows every handle with the address it resolves to', () => {
+  it.each([
+    [false, 'Verified'],
+    [true, 'Verified recently'],
+  ])('shows every handle with the address it resolves to', (cached, status) => {
     show(
       <TransactionReview
         summary={summary({
@@ -349,7 +438,7 @@ describe('TransactionReview', () => {
             {
               handle: 'alex',
               address: ALICE,
-              cached: false,
+              cached,
               updated_height: 9,
             },
           ],
@@ -359,6 +448,7 @@ describe('TransactionReview', () => {
       />,
     );
     expect(screen.getByText('@alex')).toBeTruthy();
+    expect(screen.getByText(status)).toBeTruthy();
     expect(screen.getByText(ALICE)).toBeTruthy();
     expect(screen.getByText('Last updated at height 9')).toBeTruthy();
   });

@@ -10,9 +10,10 @@ import { Button } from '@/components/ui/button';
 import { useErrors } from '@/hooks/useErrors';
 import {
   AssetChange,
+  hasExternalCoins,
+  partialOfferCoinIds,
   transactionChanges,
   TransactionDirection,
-  transactionDirection,
 } from '@/lib/transactionChanges';
 import { formatTimestamp, fromMojos, getAssetDisplayName } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
@@ -30,6 +31,7 @@ export function RecentActivity() {
   const [activity, setActivity] = useState<{
     pending: PendingTransactionRecord[];
     confirmed: TransactionRecord[];
+    offerCoinIds: ReadonlySet<string>;
   } | null>(null);
 
   useEffect(() => {
@@ -43,11 +45,18 @@ export function RecentActivity() {
           find_value: null,
         }),
       ])
-        .then(([pending, confirmed]) =>
-          setActivity({
-            pending: pending.transactions,
-            confirmed: confirmed.transactions,
-          }),
+        .then(
+          async ([{ transactions: pending }, { transactions: confirmed }]) => {
+            const newestFirst = [...pending, ...confirmed];
+            const offers = newestFirst.some(hasExternalCoins)
+              ? (await commands.getOffers({ kind: 'partial' })).offers
+              : [];
+            setActivity({
+              pending,
+              confirmed,
+              offerCoinIds: partialOfferCoinIds(offers, newestFirst),
+            });
+          },
         )
         .catch(addError);
 
@@ -96,7 +105,7 @@ export function RecentActivity() {
           {activity.pending.map((transaction) => (
             <ActivityRow
               key={transaction.transaction_id}
-              changes={transactionChanges(transaction)}
+              {...transactionChanges(transaction, activity.offerCoinIds)}
               to='/transactions'
               status={<Trans>Waiting to confirm</Trans>}
             />
@@ -108,7 +117,7 @@ export function RecentActivity() {
               return (
                 <ActivityRow
                   key={height}
-                  changes={transactionChanges(transaction)}
+                  {...transactionChanges(transaction, activity.offerCoinIds)}
                   to={`/transactions/${height}`}
                   status={
                     formatTimestamp(
@@ -128,10 +137,12 @@ export function RecentActivity() {
 
 function ActivityRow({
   changes,
+  direction,
   to,
   status,
 }: {
   changes: AssetChange[];
+  direction: TransactionDirection;
   to: string;
   status: ReactNode;
 }) {
@@ -145,7 +156,7 @@ function ActivityRow({
           to={to}
           className='font-medium outline-hidden after:absolute after:inset-0 hover:underline focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring'
         >
-          {directionLabel(transactionDirection(changes))}
+          {directionLabel(direction)}
         </Link>
         <div className='text-muted-foreground'>{status}</div>
       </div>
@@ -173,8 +184,10 @@ function directionLabel(direction: TransactionDirection) {
       return t`Received`;
     case 'mixed':
       return t`Sent and received`;
-    case 'none':
+    case 'moved':
       return t`Moved within this wallet`;
+    case 'unaffected':
+      return t`No change to this wallet`;
   }
 }
 

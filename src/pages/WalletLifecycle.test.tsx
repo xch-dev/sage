@@ -11,7 +11,7 @@ import {
   within,
 } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CreateWallet from './CreateWallet';
 import { WalletSettings } from './settings/WalletSettings';
 
@@ -21,10 +21,13 @@ const {
   logoutAndUpdateState,
   deleteWallet,
   fetchState,
-  MNEMONIC,
+  generateMnemonic,
+  words,
 } = vi.hoisted(() => ({
   // Not a real phrase.
-  MNEMONIC: Array.from({ length: 24 }, (_, i) => `word${i + 1}`).join(' '),
+  words: (count: number) =>
+    Array.from({ length: count }, (_, i) => `word${i + 1}`).join(' '),
+  generateMnemonic: vi.fn(),
   addError: vi.fn(),
   importWallet: vi.fn(),
   logoutAndUpdateState: vi.fn(),
@@ -40,7 +43,7 @@ vi.mock('@/bindings', () => ({
     getNetworks: async () => ({ networks: [] }),
     networkConfig: async () => ({ default_network: 'testnet11' }),
     walletConfig: async () => ({ name: 'Disposable' }),
-    generateMnemonic: async () => ({ mnemonic: MNEMONIC }),
+    generateMnemonic,
     getWallet: async () => ({ wallet: { fingerprint: 1 } }),
   },
 }));
@@ -63,10 +66,16 @@ vi.mock('@/components/dialogs/ResyncDialog', () => ({
 }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
+beforeEach(() => {
+  generateMnemonic.mockImplementation(
+    async ({ use_24_words }: { use_24_words: boolean }) => ({
+      mnemonic: words(use_24_words ? 24 : 12),
+    }),
+  );
+});
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
-  vi.unstubAllGlobals();
 });
 
 function renderPage(path: string) {
@@ -110,19 +119,7 @@ async function createUpToCheck(answer = (number: string) => `word${number}`) {
   };
 }
 
-function stubResizeObserver() {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
-}
-
 it('derives the initial receive address and only opens a successfully created wallet', async () => {
-  stubResizeObserver();
   importWallet
     .mockRejectedValueOnce({ kind: 'internal', reason: 'Failed' })
     .mockResolvedValue({});
@@ -133,7 +130,7 @@ it('derives the initial receive address and only opens a successfully created wa
   expect(fetchState).not.toHaveBeenCalled();
   expect(importWallet).toHaveBeenCalledWith({
     name: 'Disposable',
-    key: MNEMONIC,
+    key: words(24),
     derivation_index: 1,
     save_secrets: true,
     emoji: null,
@@ -145,7 +142,6 @@ it('derives the initial receive address and only opens a successfully created wa
 });
 
 it("doesn't create a wallet until the words match the written copy", async () => {
-  stubResizeObserver();
   renderPage('/create');
   const check = await createUpToCheck(() => 'wrong');
   check();
@@ -153,8 +149,31 @@ it("doesn't create a wallet until the words match the written copy", async () =>
   expect(importWallet).not.toHaveBeenCalled();
 });
 
+it('replaces the words when their number changes', async () => {
+  importWallet.mockResolvedValue({});
+  renderPage('/create');
+  const check = await createUpToCheck();
+  expect(screen.getByText('word24')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: /^Advanced/ }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Use 24 words' }));
+  // The old words are gone right away, so they can't be written down by mistake.
+  const written = screen.getByRole('button', { name: 'I wrote them down' });
+  expect(written.hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByText('word1')).toBeNull();
+
+  await waitFor(() => expect(written.hasAttribute('disabled')).toBe(false));
+  expect(screen.getByText('word12')).toBeTruthy();
+  expect(screen.queryByText('word13')).toBeNull();
+  expect(generateMnemonic).toHaveBeenLastCalledWith({ use_24_words: false });
+  check();
+  await screen.findByText('Open wallet');
+  expect(importWallet).toHaveBeenCalledWith(
+    expect.objectContaining({ key: words(12) }),
+  );
+});
+
 it('asks first before making a wallet whose words are not kept', async () => {
-  stubResizeObserver();
   importWallet.mockResolvedValue({});
   renderPage('/create');
   const check = await createUpToCheck();

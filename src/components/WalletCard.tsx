@@ -32,7 +32,7 @@ import {
   toCustomError,
 } from '@/lib/errors';
 import { clearPendingOfferUploads } from '@/lib/pendingOfferUploads';
-import { walletAccess, watchedAddresses } from '@/lib/walletKind';
+import { WalletAccess, walletAccess, watchedAddresses } from '@/lib/walletKind';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { t } from '@lingui/core/macro';
@@ -91,7 +91,6 @@ export function WalletCard({
   const [isResyncOpen, setIsResyncOpen] = useState(false);
   const [isMigrationDialogOpen, setIsMigrationDialogOpen] = useState(false);
   const [migration, setMigration] = useState<DatabaseMigration>('wallet');
-  const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const { currentTheme } = useTheme();
 
   const [deleting, setDeleting] = useState(false);
@@ -254,12 +253,7 @@ export function WalletCard({
         style={style}
         className='relative flex items-center gap-3 border p-4 transition-colors has-[[data-open-wallet]:hover]:bg-accent has-[[data-open-wallet]:focus-visible]:ring-2 has-[[data-open-wallet]:focus-visible]:ring-ring'
       >
-        <EmojiPicker
-          value={info.emoji}
-          onChange={updateEmoji}
-          open={isEmojiPickerOpen}
-          onOpenChange={setIsEmojiPickerOpen}
-        >
+        <EmojiPicker value={info.emoji} onChange={updateEmoji}>
           <button
             type='button'
             className='relative z-10 shrink-0 rounded-md transition-opacity hover:opacity-80 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
@@ -285,17 +279,7 @@ export function WalletCard({
             <WalletKindBadge access={access} />
           </div>
           <div className='min-h-5 text-sm text-muted-foreground'>
-            {watched ? (
-              <Plural
-                value={watched.length}
-                one='# address'
-                other='# addresses'
-              />
-            ) : access === 'signing' ? (
-              <Trans>Keys on this device</Trans>
-            ) : (
-              access === 'cold' && <Trans>Keys kept elsewhere</Trans>
-            )}
+            <WalletHint access={access} addressCount={watched?.length ?? 0} />
           </div>
         </div>
         <DropdownMenu>
@@ -629,4 +613,27 @@ export function WalletCard({
       />
     </>
   );
+}
+
+/** Where a wallet's keys are, or how much it watches. */
+function WalletHint({
+  access,
+  addressCount,
+}: {
+  access: WalletAccess | null;
+  addressCount: number;
+}) {
+  switch (access) {
+    case 'signing':
+      return <Trans>Keys on this device</Trans>;
+    case 'cold':
+      return <Trans>Keys kept elsewhere</Trans>;
+    case 'watch':
+      return (
+        <Plural value={addressCount} one='# address' other='# addresses' />
+      );
+    // The key is still loading.
+    case null:
+      return null;
+  }
 }

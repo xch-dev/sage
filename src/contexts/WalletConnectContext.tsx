@@ -38,6 +38,7 @@ import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
 import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
+import { formatFungibleAmount } from '@/lib/transactionSummary';
 import {
   decodeHexMessage,
   fromMojos,
@@ -1252,12 +1253,11 @@ function SendDialog({ params }: CommandDialogProps<'chia_send'>) {
               <Trans>You send</Trans>
             </div>
             <div className='text-xl font-semibold wrap-anywhere'>
-              {formatNumber({
-                value: amount,
-                minimumFractionDigits: 0,
-                maximumFractionDigits: precision,
-              })}{' '}
-              {assetId ? 'CAT' : walletState.sync.unit.ticker}
+              {formatFungibleAmount({
+                mojos: BigNumber(params.amount ?? 0),
+                precision,
+                ticker: assetId ? 'CAT' : walletState.sync.unit.ticker,
+              })}
             </div>
           </div>
           <div className='shrink-0 text-sm text-muted-foreground'>

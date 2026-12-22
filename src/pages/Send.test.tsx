@@ -9,6 +9,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Send from './Send';
@@ -56,7 +57,22 @@ vi.mock('@/lib/handles', () => ({
   withHandleConfirmation: (send: (confirmed: never[]) => unknown) => send([]),
 }));
 vi.mock('@/components/Header', () => ({ default: () => null }));
-vi.mock('@/components/ConfirmationDialog', () => ({ default: () => null }));
+vi.mock('@/components/ConfirmationDialog', () => ({
+  default: ({
+    response,
+    additionalData,
+  }: {
+    response: unknown;
+    additionalData?: { title: string; content: ReactNode };
+  }) =>
+    response ? (
+      <section aria-label='Confirmation'>
+        {JSON.stringify(response)}
+        {additionalData?.title}
+        {additionalData?.content}
+      </section>
+    ) : null,
+}));
 vi.mock('@/components/HandleResolution', () => ({
   HandleResolution: () => null,
   HandleResolutionList: () => null,
@@ -79,14 +95,6 @@ vi.mock('@/components/selectors/TokenSelector', () => ({
 i18n.loadAndActivate({ locale: 'en-US', messages: {} });
 
 beforeEach(() => {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
   host.getToken.mockImplementation(
     async ({ asset_id }: { asset_id: string | null }) => ({
       token: asset_id
@@ -113,7 +121,6 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.resetAllMocks();
-  vi.unstubAllGlobals();
 });
 
 async function open(path = '/wallet/send/xch') {
@@ -154,6 +161,52 @@ it('sends XCH to the recipient from the address book', async () => {
   });
 });
 
+it('has the transaction and its memo confirmed', async () => {
+  host.sendXch.mockResolvedValue({ summary: 'built' });
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network fee', '0');
+  showMore();
+  type('Memo (optional)', 'for lunch');
+  expect(screen.queryByRole('region', { name: 'Confirmation' })).toBeNull();
+  fireEvent.click(review());
+
+  const confirmation = await screen.findByRole('region', {
+    name: 'Confirmation',
+  });
+  expect(confirmation.textContent).toContain('{"summary":"built"}Send TXCH');
+  expect(confirmation.textContent).toContain('for lunch');
+});
+
+it("can't send more than there is", async () => {
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '5.1');
+  type('Network fee', '0');
+  fireEvent.click(review());
+
+  expect(
+    await screen.findByText('Amount exceeds spendable balance'),
+  ).toBeTruthy();
+  expect(host.sendXch).not.toHaveBeenCalled();
+});
+
+it("says so when the wallet doesn't have the token", async () => {
+  host.getToken.mockResolvedValue({ token: null });
+  render(
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter initialEntries={[`/wallet/send/${CAT}`]}>
+        <Routes>
+          <Route path='/wallet/send/:asset_id' element={<Send />} />
+        </Routes>
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+  expect(
+    await screen.findByText(/^This wallet doesn.t have that token/),
+  ).toBeTruthy();
+  expect(review().hasAttribute('disabled')).toBe(true);
+});
+
 it("sends another token's own amount after switching to it", async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1.5');
@@ -184,7 +237,7 @@ it('sends to several people with a memo', async () => {
   showMore();
   type('Memo (optional)', 'hi');
   fireEvent.click(screen.getByLabelText('Send to several people (airdrop)'));
-  type('To', `${ADDRESS}\n${ADDRESS}2`);
+  type('To', `${ADDRESS}\n${ADDRESS}2\n${ADDRESS}`);
   type('Amount for each person', '1');
   type('Network fee', '0');
   fireEvent.click(review());

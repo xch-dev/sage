@@ -111,18 +111,7 @@ import { AssetSelector } from './AssetSelector';
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en', messages: {} });
-  // cmdk and Radix use these, and jsdom doesn't have them.
-  globalThis.ResizeObserver ??= class {
-    observe() {
-      return undefined;
-    }
-    unobserve() {
-      return undefined;
-    }
-    disconnect() {
-      return undefined;
-    }
-  };
+  // cmdk uses this, and jsdom doesn't have it.
   Element.prototype.scrollIntoView ??= vi.fn();
 });
 

@@ -63,14 +63,6 @@ vi.mock('@/hooks/useBiometric', () => ({ useBiometric: () => mocks }));
 const transaction = { summary: { fee: 0, inputs: [] }, coin_spends: [] };
 
 beforeEach(() => {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
   i18n.loadAndActivate({ locale: 'en', messages: {} });
   mocks.isReadOnly = false;
   mocks.allowUnsigned = false;
@@ -82,7 +74,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
   clearFeeRates();
   localStorage.clear();
   vi.resetAllMocks();
