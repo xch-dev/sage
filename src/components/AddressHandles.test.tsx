@@ -9,6 +9,7 @@ const { lookupAddressContacts, lookupAddressHandles, resolveHandle } =
     resolveHandle: vi.fn(),
   }));
 
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 vi.mock('@/bindings', () => ({
   commands: { lookupAddressContacts, lookupAddressHandles, resolveHandle },
   events: { syncEvent: { listen: vi.fn(() => Promise.resolve(vi.fn())) } },

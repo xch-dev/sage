@@ -17,6 +17,7 @@ import {
 } from '@testing-library/react';
 import { bech32m } from 'bech32';
 import { ReactNode } from 'react';
+import { toast } from 'react-toastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ConfirmationDialog from './ConfirmationDialog';
 import { TransactionReview } from './TransactionReview';
@@ -418,9 +419,16 @@ describe('ConfirmationDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy coin ID' }));
     expect(host.writeText).toHaveBeenLastCalledWith('input-coin');
 
-    host.writeText.mockRejectedValueOnce(new Error('No clipboard'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(2));
+
+    host.writeText.mockRejectedValue(new Error('No clipboard'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy coin ID' }));
+    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
-    await waitFor(() => expect(host.addError).toHaveBeenCalledOnce());
+    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(2));
+    expect(toast.success).toHaveBeenCalledTimes(2);
+
+    host.writeText.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
   });
