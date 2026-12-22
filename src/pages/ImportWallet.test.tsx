@@ -3,6 +3,7 @@
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -83,7 +84,17 @@ it('says what was pasted and imports it with the usual options', async () => {
 });
 
 it("doesn't import a phrase with a word missing", async () => {
-  enter(Array(11).fill('abandon').join(' '));
+  enter(Array(12).fill('abandon').join(' '));
+  await waitFor(() => expect(submit().hasAttribute('disabled')).toBe(false));
+
+  const key = screen.getByLabelText('Seed phrase, private key or public key');
+  fireEvent.change(key, {
+    target: { value: Array(11).fill('abandon').join(' ') },
+  });
   expect(screen.getByText(/^11 words so far/)).toBeTruthy();
   await waitFor(() => expect(submit().hasAttribute('disabled')).toBe(true));
+  await act(async () => {
+    fireEvent.submit(key);
+  });
+  expect(importWallet).not.toHaveBeenCalled();
 });

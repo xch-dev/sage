@@ -35,8 +35,12 @@ export interface FungibleAmount {
 export interface CalculatedTransaction {
   spent: SpentCoin[];
   created: CreatedCoin[];
-  /** Spent coins of a kind Sage doesn't recognize, which aren't in the lists. */
-  unknownCoins: number;
+  /**
+   * Spent coins that Sage can't describe, so they aren't in the lists: XCH that isn't this
+   * wallet's, or a kind it doesn't recognize. A coin that only links others isn't counted, such as
+   * the launcher of a new NFT, since both the coins it comes from and goes to are accounted for.
+   */
+  unlistedCoins: number;
 }
 
 export function calculateTransaction(
@@ -218,7 +222,15 @@ export function calculateTransaction(
   return {
     spent: spent.sort((a, b) => a.sort - b.sort),
     created: created.sort((a, b) => a.sort - b.sort),
-    unknownCoins: inputs.filter((input) => input.asset === null).length,
+    unlistedCoins: inputs.filter(
+      (input) =>
+        input.asset === null &&
+        !(
+          outputCoinIds.has(input.coin_id) &&
+          input.outputs.length > 0 &&
+          input.outputs.every((output) => inputCoinIds.has(output.coin_id))
+        ),
+    ).length,
   };
 }
 

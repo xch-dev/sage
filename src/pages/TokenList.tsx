@@ -52,7 +52,7 @@ export function TokenList() {
 
   const pricedTokens = useMemo(
     () =>
-      tokens.map((token): PricedTokenRecord & { sortValue: number } => {
+      tokens.map((token): PricedTokenRecord => {
         const balance = Number(toDecimal(token.balance, token.precision));
         const fiatValue = parseFloat(
           getBalanceInFiat(token.asset_id, balance.toString()),
@@ -61,7 +61,6 @@ export function TokenList() {
         return {
           ...token,
           balanceInFiat: fiatValue,
-          sortValue: fiatValue,
           priceInFiat: getPriceInFiat(token.asset_id),
         };
       }),
@@ -154,11 +153,7 @@ export function TokenList() {
   }, [updateCats]);
 
   const tokenActionHandlers = {
-    onEdit: (asset: TokenRecord) => {
-      navigate(`/wallet/token/${asset.asset_id ?? 'xch'}`);
-    },
-    onRefreshInfo: (assetId: string | null) => {
-      if (!assetId) return;
+    onRefreshInfo: (assetId: string) => {
       commands
         .resyncCat({ asset_id: assetId })
         .then(() => {

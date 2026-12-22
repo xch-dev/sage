@@ -310,7 +310,7 @@ it('does not reuse a late signature after cancelling and preparing a new token',
   fill();
   fireEvent.click(button);
   await screen.findByText('Token Details');
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'JSON' }), { button: 0 });
+  fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
   fireEvent.click(await screen.findByText('Sign Transaction'));
   await waitFor(() => expect(mocks.signCoinSpends).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByText('Cancel'));
@@ -320,7 +320,7 @@ it('does not reuse a late signature after cancelling and preparing a new token',
   await act(async () =>
     signature.resolve({ spend_bundle: { aggregated_signature: 'old' } }),
   );
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'JSON' }), { button: 0 });
+  fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
   expect(screen.queryByText('Signed')).toBeNull();
   screen.getByText('Sign Transaction');
   expect(mocks.submitTransaction).not.toHaveBeenCalled();

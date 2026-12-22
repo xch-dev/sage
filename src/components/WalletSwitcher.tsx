@@ -253,7 +253,7 @@ function WalletSwitcherList({
   onShowAll,
 }: Omit<WalletSwitcherContentProps, 'side'>) {
   const { addError } = useErrors();
-  const keys = useKeys();
+  const keyFor = useKeys();
   const [wallets, setWallets] = useState<WalletInfo[] | null>(null);
 
   useEffect(() => {
@@ -305,12 +305,7 @@ function WalletSwitcherList({
                     {wallet.name}
                   </span>
                   <WalletKindBadge
-                    access={walletAccess(
-                      wallet,
-                      keys === null
-                        ? undefined
-                        : (keys.get(wallet.fingerprint) ?? null),
-                    )}
+                    access={walletAccess(wallet, keyFor(wallet.fingerprint))}
                   />
                   {isCurrent && (
                     <>

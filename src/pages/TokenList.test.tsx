@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { TOKEN_VIEW_MODE_STORAGE_KEY } from '@/hooks/useTokenParams';
+import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
+import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { TokenList } from './TokenList';
+
+const token = (
+  asset_id: string | null,
+  name: string,
+  balance: number,
+  visible = true,
+) => ({ asset_id, name, ticker: name, precision: 0, balance, visible });
+
+// What one of each is worth. The price of Mystery isn't known.
+const prices = vi.hoisted(
+  () =>
+    new Map<string | null, number>([
+      [null, 2],
+      ['a', 3],
+      ['hidden', 100],
+    ]),
+);
+
+vi.mock('@/bindings', () => ({
+  commands: {
+    getToken: async () => ({ token: token(null, 'TXCH', 10) }),
+    getCats: async () => ({
+      cats: [
+        token('a', 'Dollar', 5),
+        token('b', 'Mystery', 7),
+        token('hidden', 'Spam', 9, false),
+      ],
+    }),
+  },
+  events: { syncEvent: { listen: async () => vi.fn() } },
+}));
+vi.mock('@/hooks/usePrices', () => ({
+  usePrices: () => ({
+    fiatCurrency: 'USD',
+    getPriceInFiat: (id: string | null) => prices.get(id) ?? 0,
+    getBalanceInFiat: (id: string | null, balance: string) =>
+      (Number(balance) * (prices.get(id) ?? 0)).toFixed(2),
+  }),
+}));
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
+vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => ({}) }));
+vi.mock('@/state', () => ({
+  useWalletState: () => ({ sync: { synced_coins: 1, total_coins: 1 } }),
+}));
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => ({}) }));
+vi.mock('@/components/Header', () => ({ default: () => null }));
+vi.mock('@/components/dialogs/ReceiveDialog', () => ({
+  ReceiveDialog: () => null,
+}));
+vi.mock('@/components/RecentActivity', () => ({ RecentActivity: () => null }));
+vi.mock('@/components/TokenGridView', () => ({
+  TokenGridView: () => <div>Grid</div>,
+}));
+
+i18n.loadAndActivate({ locale: 'en-US', messages: {} });
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+function mount() {
+  render(
+    <I18nProvider i18n={i18n}>
+      <TooltipProvider>
+        <MemoryRouter>
+          <TokenList />
+        </MemoryRouter>
+      </TooltipProvider>
+    </I18nProvider>,
+  );
+}
+
+it("adds up what the tokens that aren't hidden are worth", async () => {
+  mount();
+  expect(
+    (await screen.findByText(/^About/)).textContent?.replace(/\s+/g, ' '),
+  ).toBe('About $35.00 with all tokens');
+});
+
+it('lists the tokens in rows, without a value for one with no known price', async () => {
+  mount();
+  const rows = (await screen.findAllByRole('listitem')).map(
+    (row) => row.textContent,
+  );
+  expect(rows).toHaveLength(3);
+  expect(rows[1]).toContain('$15.00');
+  expect(rows[2]).toContain('Mystery');
+  expect(rows[2]).not.toContain('$');
+});
+
+it('keeps the grid for someone who chose it', async () => {
+  localStorage.setItem(TOKEN_VIEW_MODE_STORAGE_KEY, JSON.stringify('grid'));
+  mount();
+  expect(await screen.findByText('Grid')).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Token list' })).toBeNull();
+});

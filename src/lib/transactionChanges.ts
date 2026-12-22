@@ -23,7 +23,13 @@ export function transactionChanges({
 }): AssetChange[] {
   const changes = new Map<string | null, AssetChange>();
 
-  const add = ({ asset }: TransactionCoinRecord, amount: BigNumber) => {
+  const add = (
+    { asset, address_kind }: TransactionCoinRecord,
+    amount: BigNumber,
+  ) => {
+    // Someone else's, such as a coin that was sent with a take-back window.
+    if (address_kind === 'external') return;
+
     const change = changes.get(asset.asset_id);
     changes.set(asset.asset_id, {
       asset,

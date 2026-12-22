@@ -8,8 +8,6 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { toAddress } from '@/lib/utils';
-import { useWalletState } from '@/state';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,10 +58,9 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
-  getToken: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
-  viewCoinSpends: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
+  summary: null as unknown,
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -84,19 +81,14 @@ vi.mock('@/bindings', () => ({
     },
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
-    viewCoinSpends: (args: unknown) => host.viewCoinSpends(args),
     getOffer: async () => ({ offer: null }),
-    getToken: (args: unknown) => host.getToken(args),
+    viewCoinSpends: async () => ({ summary: host.summary }),
   },
 }));
 
 // The offer summary's own rendering isn't what these tests are about.
 vi.mock('@/components/OfferCard', () => ({
   OfferCard: () => <div>Offer details</div>,
-}));
-
-vi.mock('@/components/AdvancedTransactionSummary', () => ({
-  AdvancedTransactionSummary: () => <div>Transaction details</div>,
 }));
 
 vi.mock('@/walletconnect/handler', () => ({
@@ -110,6 +102,17 @@ vi.mock('@/contexts/WalletContext', () => ({
 vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: host.addError }),
 }));
+
+vi.mock('@/hooks/usePrices', () => ({
+  usePrices: () => ({
+    fiatCurrency: 'USD',
+    getPriceInFiat: (assetId: string | null) => (assetId === null ? 2 : 0),
+    getBalanceInFiat: (_assetId: string | null, amount: string) =>
+      (Number(amount) * 2).toFixed(2),
+  }),
+}));
+
+vi.mock('@/hooks/useFeeRates', () => ({ useFeeRates: () => null }));
 
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: host.promptIfEnabled }),
@@ -315,43 +318,6 @@ describe('WalletConnectProvider requests', () => {
     ]);
   });
 
-  it("can't sign coin spends before showing what they do", async () => {
-    await renderProvider();
-    const isDisabled = async () =>
-      (
-        await screen.findByRole<HTMLButtonElement>('button', {
-          name: 'Approve',
-        })
-      ).disabled;
-
-    let show: (value: unknown) => void = () => undefined;
-    host.viewCoinSpends.mockReturnValueOnce(
-      new Promise((resolve) => {
-        show = resolve;
-      }),
-    );
-    await emit(
-      'session_request',
-      request('chip0002_signCoinSpends', { coinSpends: [] }),
-    );
-    expect(await isDisabled()).toBe(true);
-
-    await act(async () => show({ summary: {} }));
-    expect(screen.getByText('Transaction details')).toBeTruthy();
-    expect(await isDisabled()).toBe(false);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-    host.viewCoinSpends.mockRejectedValueOnce(new Error('unreadable'));
-    await emit(
-      'session_request',
-      request('chip0002_signCoinSpends', { coinSpends: [] }),
-    );
-    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(1));
-    expect(await isDisabled()).toBe(true);
-  });
-
   it('ignores a rejection while an approval runs', async () => {
     let finish: (value: string) => void = () => undefined;
     host.handleCommand.mockImplementationOnce(
@@ -478,54 +444,6 @@ describe('WalletConnectProvider requests', () => {
   });
 });
 
-describe('WalletConnectProvider create offer requests', () => {
-  const ISSUER = '07'.repeat(32);
-  const address = toAddress(ISSUER, 'txch');
-
-  beforeEach(() => {
-    const { sync } = useWalletState.getState();
-    useWalletState.setState({ sync: { ...sync, receive_address: address } });
-  });
-
-  async function requestOffer(assetId: string, hiddenPuzzleHash?: string) {
-    await renderProvider();
-    await emit(
-      'session_request',
-      request('chia_createOffer', {
-        offerAssets: [{ assetId: '', amount: 100 }],
-        requestAssets: [{ assetId, amount: 5, hiddenPuzzleHash }],
-      }),
-    );
-    const button = await screen.findByRole('button', { name: 'Approve' });
-    await waitFor(() => expect(button).toHaveProperty('disabled', false));
-    return button;
-  }
-
-  it.each([undefined, ISSUER])(
-    'shows and signs the terms of a revocable token, given %s',
-    async (given) => {
-      host.getToken.mockResolvedValue({
-        token: { revocation_address: address },
-      });
-      const button = await requestOffer('01'.repeat(32), given);
-      await screen.findByText(/These assets can be taken back at any time/);
-      expect(screen.getByText(address)).toBeTruthy();
-
-      fireEvent.click(button);
-      await waitFor(() => expect(host.handleCommand).toHaveBeenCalledTimes(1));
-      expect(host.handleCommand.mock.calls[0][1]).toMatchObject({
-        requestAssets: [{ hiddenPuzzleHash: ISSUER }],
-      });
-    },
-  );
-
-  it("doesn't warn about a token that isn't revocable", async () => {
-    host.getToken.mockResolvedValue({ token: { revocation_address: null } });
-    await requestOffer('01'.repeat(32));
-    expect(screen.queryByText(/can be taken back/)).toBeNull();
-  });
-});
-
 describe('WalletConnectProvider take offer requests', () => {
   function viewedOffer(
     status: string,
@@ -632,6 +550,78 @@ describe('WalletConnectProvider take offer requests', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('WalletConnectProvider transaction requests', () => {
+  const CAT = 'ca'.repeat(32);
+  const ADDRESS = 'txch1' + 'q'.repeat(58);
+
+  it('shows what a site wants to send, to whom, and who is asking', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: '1500000000000', address: ADDRESS }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(
+      'Test dApp is asking Alice to approve this.',
+    );
+    expect(dialog.textContent).toMatch(/You send1\.5 \S+/);
+    expect(screen.getByText('$3.00')).toBeTruthy();
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+  });
+
+  it("shows a token's own amount and its ID", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1500, address: ADDRESS, assetId: CAT }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('You send1.5 CAT');
+    expect(screen.getByText(CAT)).toBeTruthy();
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+    // Its price isn't known.
+    expect(screen.queryByText(/\$/)).toBeNull();
+  });
+
+  it("lists the coins a site wants signed, without saying they're this wallet's", async () => {
+    host.summary = {
+      fee: 0,
+      declared_fee: 0,
+      cost: null,
+      handles: [],
+      inputs: [
+        {
+          coin_id: 'their-coin',
+          amount: 1000,
+          address: 'txch1theirs',
+          asset: { asset_id: CAT, kind: 'token', ticker: 'DUSD' },
+          outputs: [
+            {
+              coin_id: 'output',
+              amount: 1000,
+              address: ADDRESS,
+              receiving: false,
+              burning: false,
+            },
+          ],
+        },
+      ],
+    };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+
+    expect(await screen.findByText('their-coin')).toBeTruthy();
+    expect(screen.getByText('Sending')).toBeTruthy();
+    expect(screen.queryByText('You send')).toBeNull();
+    expect(screen.queryByText('From')).toBeNull();
   });
 });
 

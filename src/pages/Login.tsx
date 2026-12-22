@@ -40,11 +40,7 @@ export default function Login() {
   const updateVersion = update?.version ?? '';
   const { addError } = useErrors();
   const [wallets, setWallets] = useState<WalletInfo[] | null>(null);
-  const keychain = useKeys();
-
-  // Unknown until the keychain loads, so cards don't show hot wallets as cold.
-  const keyFor = (fingerprint: number) =>
-    keychain === null ? undefined : (keychain.get(fingerprint) ?? null);
+  const keyFor = useKeys();
 
   useEffect(() => {
     commands

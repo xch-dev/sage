@@ -20,12 +20,16 @@ const host = vi.hoisted(() => ({
   getKeys: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
+  deleteDatabase: vi.fn(),
+  addError: vi.fn(),
 }));
 
 vi.mock('@/bindings', () => ({ commands: host }));
 vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
-vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
+vi.mock('@/hooks/useErrors', () => ({
+  useErrors: () => ({ addError: host.addError }),
+}));
 vi.mock('@/contexts/WalletContext', () => ({
   useWallet: () => ({ setWallet: vi.fn(), setIsSwitching: vi.fn() }),
 }));
@@ -35,7 +39,12 @@ vi.mock('@/state', () => ({
   logoutAndUpdateState: host.logout,
 }));
 vi.mock('@/components/dialogs/MigrationDialog', () => ({
-  MigrationDialog: () => null,
+  MigrationDialog: (props: { open: boolean; onConfirm: () => void }) =>
+    props.open && (
+      <button type='button' onClick={props.onConfirm}>
+        Reset the database
+      </button>
+    ),
 }));
 
 const wallet = (name: string, fingerprint: number): WalletInfo => ({
@@ -62,6 +71,8 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   host.getWallets.mockResolvedValue({ wallets: [spending, savings] });
   host.getWallet.mockResolvedValue({ wallet: savings });
+  host.login.mockResolvedValue(undefined);
+  host.logout.mockResolvedValue(undefined);
   host.getKeys.mockResolvedValue({
     keys: [
       { fingerprint: 111, has_secrets: true },
@@ -132,4 +143,50 @@ it('closes the open wallet before adding another', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Add wallet' }));
   await screen.findByText('Add page');
   expect(host.logout).toHaveBeenCalledOnce();
+});
+
+it('keeps the order of the wallet list', async () => {
+  await open();
+  expect(screen.getAllByRole('option').map((option) => option.title)).toEqual([
+    'Spending',
+    'Savings',
+  ]);
+});
+
+it("goes to the open wallet's page without opening it again", async () => {
+  await open();
+  fireEvent.click(screen.getByRole('option', { name: /Spending/ }));
+  await screen.findByText('Wallet page');
+  expect(host.login).not.toHaveBeenCalled();
+  expect(host.logout).not.toHaveBeenCalled();
+});
+
+it("goes back to the list and says why when a wallet can't be opened", async () => {
+  const error = { kind: 'internal', reason: 'no' };
+  host.login.mockRejectedValue(error);
+  await open();
+  fireEvent.click(screen.getByRole('option', { name: /Savings/ }));
+
+  await screen.findByText('Wallet list');
+  expect(host.logout).toHaveBeenCalledOnce();
+  expect(host.addError).toHaveBeenCalledWith(error);
+});
+
+it('offers to reset a database that failed to migrate, once', async () => {
+  const error = { kind: 'database_migration', reason: 'old' };
+  host.login.mockRejectedValue(error);
+  await open();
+  fireEvent.click(screen.getByRole('option', { name: /Savings/ }));
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Reset the database' }),
+  );
+
+  await screen.findByText('Wallet list');
+  expect(host.deleteDatabase).toHaveBeenCalledWith({
+    fingerprint: 222,
+    network: 'testnet11',
+    shared: false,
+  });
+  expect(host.login).toHaveBeenCalledTimes(2);
+  expect(host.addError).toHaveBeenCalledWith(error);
 });

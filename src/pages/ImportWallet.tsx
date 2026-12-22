@@ -1,5 +1,11 @@
 import Header from '@/components/Header';
-import { ActionBar, Column, Disclosure, Panel } from '@/components/PageLayout';
+import {
+  ActionBar,
+  Column,
+  Disclosure,
+  Panel,
+  SwitchRow,
+} from '@/components/PageLayout';
 import SafeAreaView from '@/components/SafeAreaView';
 import {
   Form,
@@ -11,13 +17,10 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { LoadingButton } from '@/components/ui/loading-button';
-import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { WalletNameField } from '@/components/WalletNameField';
-import { useWallet } from '@/contexts/WalletContext';
-import { useErrors } from '@/hooks/useErrors';
+import { useAddWallet } from '@/hooks/useAddWallet';
 import { cleanKey, recognizeKey, RecognizedKey } from '@/lib/walletKey';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
@@ -29,17 +32,14 @@ import { Link, useNavigate } from 'react-router-dom';
 import * as z from 'zod';
 import { commands } from '../bindings';
 import Container from '../components/Container';
-import { fetchState } from '../state';
 
 const MAX_ADDRESSES = 200_000;
 
 export default function ImportWallet() {
   const navigate = useNavigate();
 
-  const { addError } = useErrors();
-  const { setWallet } = useWallet();
+  const { addWallet, pending } = useAddWallet();
 
-  const [pending, setPending] = useState(false);
   const [hardened, setHardened] = useState(true);
   const [unhardened, setUnhardened] = useState(true);
 
@@ -64,25 +64,16 @@ export default function ImportWallet() {
   const recognized = recognizeKey(form.watch('key'));
 
   const submit = (values: z.infer<typeof formSchema>) => {
-    setPending(true);
-
-    commands
-      .importWallet({
+    addWallet(
+      commands.importWallet({
         name: values.name,
         key: cleanKey(values.key),
         derivation_index: parseInt(values.addresses),
         hardened,
         unhardened,
         emoji: values.emoji || null,
-      })
-      .then(async () => {
-        await fetchState();
-        const data = await commands.getWallet({});
-        setWallet(data.wallet);
-        navigate('/wallet');
-      })
-      .catch(addError)
-      .finally(() => setPending(false));
+      }),
+    );
   };
 
   return (
@@ -156,26 +147,16 @@ export default function ImportWallet() {
                     </FormItem>
                   )}
                 />
-                <div className='flex items-center justify-between gap-4'>
-                  <Label htmlFor='unhardened'>
-                    <Trans>Unhardened Keys</Trans>
-                  </Label>
-                  <Switch
-                    id='unhardened'
-                    checked={unhardened}
-                    onCheckedChange={setUnhardened}
-                  />
-                </div>
-                <div className='flex items-center justify-between gap-4'>
-                  <Label htmlFor='hardened'>
-                    <Trans>Hardened Keys</Trans>
-                  </Label>
-                  <Switch
-                    id='hardened'
-                    checked={hardened}
-                    onCheckedChange={setHardened}
-                  />
-                </div>
+                <SwitchRow
+                  label={<Trans>Unhardened Keys</Trans>}
+                  checked={unhardened}
+                  onChange={setUnhardened}
+                />
+                <SwitchRow
+                  label={<Trans>Hardened Keys</Trans>}
+                  checked={hardened}
+                  onChange={setHardened}
+                />
               </Disclosure>
 
               <ActionBar>

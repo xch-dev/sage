@@ -15,14 +15,11 @@ import {
 import { LoadingButton } from '@/components/ui/loading-button';
 import { Textarea } from '@/components/ui/textarea';
 import { WalletNameField } from '@/components/WalletNameField';
-import { useWallet } from '@/contexts/WalletContext';
-import { useErrors } from '@/hooks/useErrors';
+import { useAddWallet } from '@/hooks/useAddWallet';
 import { splitAddresses } from '@/lib/walletKind';
-import { fetchState } from '@/state';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import * as z from 'zod';
@@ -30,9 +27,7 @@ import * as z from 'zod';
 /** Adds a read-only wallet that watches addresses, without any keys. */
 export default function ImportWatchWallet() {
   const navigate = useNavigate();
-  const { addError } = useErrors();
-  const { setWallet } = useWallet();
-  const [pending, setPending] = useState(false);
+  const { addWallet, pending } = useAddWallet();
 
   const formSchema = z.object({
     name: z.string().trim().min(1),
@@ -49,22 +44,13 @@ export default function ImportWatchWallet() {
   });
 
   const submit = (values: z.infer<typeof formSchema>) => {
-    setPending(true);
-
-    commands
-      .importWatchWallet({
+    addWallet(
+      commands.importWatchWallet({
         name: values.name,
         addresses: splitAddresses(values.addresses),
         emoji: values.emoji || null,
-      })
-      .then(async () => {
-        await fetchState();
-        const data = await commands.getWallet({});
-        setWallet(data.wallet);
-        navigate('/wallet');
-      })
-      .catch(addError)
-      .finally(() => setPending(false));
+      }),
+    );
   };
 
   return (

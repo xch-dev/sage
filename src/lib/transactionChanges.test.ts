@@ -5,12 +5,13 @@ import { transactionChanges, transactionDirection } from './transactionChanges';
 function coin(
   asset_id: string | null,
   amount: string | number,
+  address_kind: TransactionCoinRecord['address_kind'] = 'own',
 ): TransactionCoinRecord {
   return {
     coin_id: `${asset_id}-${amount}`,
     amount,
     address: null,
-    address_kind: 'own',
+    address_kind,
     asset: { asset_id, kind: 'token' } as Asset,
   };
 }
@@ -66,6 +67,19 @@ describe('transactionChanges', () => {
     expect(changes([coin('nft', 1)], [coin('nft', 1)])).toEqual({
       amounts: [],
       direction: 'none',
+    });
+  });
+
+  it('counts a send that can still be taken back as sent', () => {
+    expect(
+      changes([coin(null, 100)], [coin(null, 30, 'external'), coin(null, 70)]),
+    ).toEqual({ amounts: [[null, '-30']], direction: 'sent' });
+  });
+
+  it('counts a coin that was taken back as received', () => {
+    expect(changes([coin(null, 30, 'external')], [coin(null, 30)])).toEqual({
+      amounts: [[null, '30']],
+      direction: 'received',
     });
   });
 
