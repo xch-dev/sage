@@ -44,7 +44,10 @@ vi.mock('@/hooks/useErrors', () => ({
 vi.mock('@/components/TokenOptions', () => ({ TokenOptions: () => null }));
 vi.mock('@/components/TokenGridView', () => ({ TokenGridView: () => null }));
 vi.mock('@/components/TokenListView', () => ({ TokenListView: () => null }));
-vi.mock('@/components/ReceiveAddress', () => ({ ReceiveAddress: () => null }));
+vi.mock('@/components/dialogs/ReceiveDialog', () => ({
+  ReceiveDialog: () => null,
+}));
+vi.mock('@/components/RecentActivity', () => ({ RecentActivity: () => null }));
 vi.mock('@/state', () => ({
   useWalletState: () => ({
     sync: {

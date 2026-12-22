@@ -13,10 +13,12 @@ import Container from '@/components/Container';
 import { ExpirationInput } from '@/components/ExpirationInput';
 import Header from '@/components/Header';
 import { NumberFormat } from '@/components/NumberFormat';
+import { ActionBar, Column, Disclosure, Panel } from '@/components/PageLayout';
 import { PasteInput } from '@/components/PasteInput';
+import { TokenSelector } from '@/components/selectors/TokenSelector';
+import { FiatAmount } from '@/components/FiatAmount';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import {
   Form,
   FormControl,
@@ -32,6 +34,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useDefaultClawback } from '@/hooks/useDefaultClawback';
 import { useErrors } from '@/hooks/useErrors';
+import { usePrices } from '@/hooks/usePrices';
 import { useScannerOrClipboard } from '@/hooks/useScannerOrClipboard';
 import { useWholeBalance } from '@/hooks/useWholeBalance';
 import { expirationError, futureExpirationTimestamp } from '@/lib/expiration';
@@ -82,24 +85,32 @@ export default function Send() {
   const navigate = useNavigate();
   const walletState = useWalletState();
 
-  const [asset, setAsset] = useState<TokenRecord | null>(null);
+  const [loaded, setLoaded] = useState<{
+    assetId: string | null;
+    token: TokenRecord | null;
+  } | null>(null);
+  // Never the token that was picked before, whose balance and precision are different.
+  const asset = loaded?.assetId === assetId ? loaded.token : null;
+  const isMissing = loaded?.assetId === assetId && loaded.token === null;
   const [response, setResponse] = useState<TransactionResponse | null>(null);
   const [currentMemo, setCurrentMemo] = useState<Memo | undefined>(undefined);
 
   const [bulk, setBulk] = useState(false);
+  const [isMoreOpen, setIsMoreOpen] = useState(false);
 
   const ticker = asset?.ticker || 'CAT';
 
-  const updateToken = useCallback(
-    () =>
+  useEffect(() => {
+    let isCurrent = true;
+
+    const updateToken = () =>
       commands
         .getToken({ asset_id: assetId })
-        .then((data) => setAsset(data.token))
-        .catch(addError),
-    [assetId, addError],
-  );
+        .then((data) => {
+          if (isCurrent) setLoaded({ assetId, token: data.token });
+        })
+        .catch(addError);
 
-  useEffect(() => {
     updateToken();
 
     const unlisten = events.syncEvent.listen((event) => {
@@ -114,9 +125,10 @@ export default function Send() {
     });
 
     return () => {
+      isCurrent = false;
       unlisten.then((u) => u());
     };
-  }, [updateToken]);
+  }, [assetId, addError]);
 
   const addressList = (value: string) => {
     if (bulk) {
@@ -149,14 +161,14 @@ export default function Send() {
               ? t`Invalid addresses`
               : t`Invalid address`,
         ),
-      amount: positiveAmount(asset?.precision || 12).refine(
+      amount: positiveAmount(asset?.precision ?? 12).refine(
         (amount) =>
           asset
             ? BigNumber(amount).lte(
                 toDecimal(asset.selectable_balance, asset.precision),
               )
             : true,
-        'Amount exceeds spendable balance',
+        t`Amount exceeds spendable balance`,
       ),
       fee: feeAmount(walletState.sync.unit.precision),
       memo: z.string().optional(),
@@ -223,7 +235,39 @@ export default function Send() {
     },
   );
 
+  const selectAsset = (selected: string | null) => {
+    if (selected === assetId) return;
+
+    // An amount of one token means nothing for another.
+    wholeBalance.reset();
+    form.resetField('amount', { defaultValue: '' });
+    navigate(`/wallet/send/${selected ?? 'xch'}`, { replace: true });
+  };
+
+  const setClawbackEnabled = (enabled: boolean) => {
+    form.setValue('clawbackEnabled', enabled);
+    form.clearErrors('clawback');
+    form.setValue(
+      'clawback',
+      enabled
+        ? {
+            days: clawback?.days?.toString() ?? '0',
+            hours: clawback?.hours?.toString() ?? '0',
+            minutes: clawback?.minutes?.toString() ?? '0',
+          }
+        : undefined,
+    );
+  };
+
+  const changeBulk = (enabled: boolean) => {
+    setBulk(enabled);
+    // Can't be combined, and an error in it couldn't be seen.
+    if (enabled) setClawbackEnabled(false);
+  };
+
   const onSubmit = () => {
+    if (!asset) return;
+
     const values = form.getValues();
 
     let memos: string[] = [];
@@ -255,7 +299,7 @@ export default function Send() {
     let result: Promise<TransactionResponse>;
     const address = values.address.trim();
 
-    const amount = toMojos(values.amount.toString(), asset?.precision || 12);
+    const amount = toMojos(values.amount.toString(), asset.precision);
     const fee = feeParams(values.fee, walletState.sync.unit.precision);
 
     if (!assetId) {
@@ -314,263 +358,299 @@ export default function Send() {
     result.then((confirmation) => setResponse(confirmation)).catch(addError);
   };
 
+  const spendable = asset
+    ? fromMojos(asset.selectable_balance, asset.precision)
+    : null;
+  const assetTicker = asset?.ticker;
+  const { memo, clawbackEnabled, amount: enteredAmount } = form.watch();
+
+  const activeOptions = [
+    memo ? t`memo` : null,
+    clawbackEnabled ? t`take-back window` : null,
+    bulk ? t`several people` : null,
+  ]
+    .filter((option) => option !== null)
+    .join(', ');
+
   return (
     <>
-      <Header title={t`Send ${ticker}`} back={() => navigate(-1)} />
+      <Header title={<Trans>Send</Trans>} back={() => navigate(-1)} />
 
-      <Container className='max-w-xl'>
-        {asset && (
-          <Card className='mb-6'>
-            <CardContent className='pt-6'>
-              <div className='text-sm text-muted-foreground'>
-                <Trans>Spendable Balance</Trans>
-              </div>
-              <div className='text-2xl font-medium mt-1'>
-                <NumberFormat
-                  value={fromMojos(asset.selectable_balance, asset.precision)}
-                  minimumFractionDigits={0}
-                  maximumFractionDigits={asset.precision}
-                />{' '}
-                {asset.ticker}
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        <div className='flex items-center gap-2 mb-4'>
-          <Label htmlFor='bulk'>
-            <Trans>Send in bulk (airdrop)</Trans>
-          </Label>
-          <Switch id='bulk' checked={bulk} onCheckedChange={setBulk} />
-        </div>
-
+      <Container>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className='space-y-4'>
-            <FormField
-              control={form.control}
-              name='address'
-              render={({ field }) => (
-                <FormItem>
-                  <div className='flex items-center justify-between'>
-                    <FormLabel>
-                      <Trans>Address</Trans>
-                    </FormLabel>
-                    <div className='flex items-center gap-1'>
-                      <ContactPicker
-                        onSelect={(recipient) => {
-                          if (!bulk) {
-                            form.setValue('address', recipient, {
-                              shouldValidate: true,
-                            });
-                            return;
-                          }
-
-                          // Bulk sends take one recipient per line.
-                          const current = (field.value ?? '').trimEnd();
-                          form.setValue(
-                            'address',
-                            current ? `${current}\n${recipient}` : recipient,
-                            { shouldValidate: true },
-                          );
-                        }}
-                      />
-                      {!bulk && (
-                        <WalletAddressPicker
-                          onSelect={(address) =>
-                            form.setValue('address', address)
-                          }
-                        />
-                      )}
-                    </div>
+          <form
+            onSubmit={form.handleSubmit(onSubmit, (errors) => {
+              if (errors.memo || errors.clawback) setIsMoreOpen(true);
+            })}
+          >
+            <Column>
+              <Panel>
+                <div className='space-y-2'>
+                  <Label id='send-asset'>
+                    <Trans>What to send</Trans>
+                  </Label>
+                  <div role='group' aria-labelledby='send-asset'>
+                    <TokenSelector
+                      value={assetId}
+                      onChange={selectAsset}
+                      includeXch
+                    />
                   </div>
-                  <FormControl>
-                    {bulk ? (
-                      <Textarea
-                        autoCorrect='off'
-                        autoCapitalize='off'
-                        autoComplete='off'
-                        placeholder={
-                          xchandlesEnabled
-                            ? t`Enter multiple distinct addresses or handles`
-                            : t`Enter multiple distinct addresses`
-                        }
-                        {...field}
-                      />
-                    ) : (
-                      <PasteInput
-                        autoCorrect='off'
-                        autoCapitalize='off'
-                        autoComplete='off'
-                        placeholder={
-                          xchandlesEnabled
-                            ? t`Enter address or @handle`
-                            : t`Enter address`
-                        }
-                        onEndIconClick={handleScanOrPaste}
-                        onScanImage={handleScanImage}
-                        {...field}
-                      />
+                  <p
+                    className='text-sm text-muted-foreground'
+                    aria-live='polite'
+                  >
+                    {spendable && (
+                      <Trans>
+                        <NumberFormat
+                          value={spendable}
+                          minimumFractionDigits={0}
+                          maximumFractionDigits={asset?.precision}
+                        />{' '}
+                        {assetTicker} available
+                      </Trans>
                     )}
-                  </FormControl>
-                  {bulk ? (
-                    <HandleResolutionList
-                      values={addressList(field.value ?? '')}
-                    />
-                  ) : (
-                    <>
-                      <RecipientContact value={field.value ?? ''} />
-                      <HandleResolution value={field.value ?? ''} />
-                    </>
-                  )}
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <div className='grid sm:grid-cols-2 gap-4'>
-              <FormField
-                control={form.control}
-                name='amount'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      <Trans>Amount</Trans>
-                    </FormLabel>
-                    <FormControl>
-                      <TokenAmountInput
-                        {...field}
-                        ticker={asset?.ticker}
-                        precision={
-                          asset?.precision ?? (assetId === null ? 12 : 3)
-                        }
-                        className='pr-12'
-                        wholeBalance={wholeBalance.active}
-                        onWholeBalanceChange={wholeBalance.onWholeBalanceChange}
-                        maxValue={
-                          asset
-                            ? BigNumber.max(
-                                0,
-                                fromMojos(
-                                  asset.selectable_balance,
-                                  asset.precision,
-                                ).minus(
-                                  assetId === null &&
-                                    !isAutoFee(form.watch('fee'))
-                                    ? form.watch('fee') || 0
-                                    : 0,
-                                ),
-                              ).toString()
-                            : undefined
-                        }
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='fee'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      <Trans>Network Fee</Trans>
-                    </FormLabel>
-                    <FormControl>
-                      <div className='relative'>
-                        <FeeAmountInput {...field} className='pr-12' />
-                      </div>
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <div className='sm:col-span-2'>
-                <div className='flex items-center justify-between mb-2'>
-                  <FormLabel>
-                    <Trans>Memo (optional)</Trans>
-                  </FormLabel>
-
-                  <div className='flex items-center gap-2 text-sm'>
-                    <Trans>Hex</Trans>
-
-                    <Switch
-                      aria-label={t`Hex memo`}
-                      checked={memoMode === MemoMode.Hex}
-                      onCheckedChange={(checked) => {
-                        form.setValue(
-                          'memoMode',
-                          checked ? MemoMode.Hex : MemoMode.Text,
-                          {
-                            shouldValidate: true,
-                          },
-                        );
-                      }}
-                    />
-                  </div>
+                    {isMissing && (
+                      <Trans>This wallet doesn&apos;t have that token.</Trans>
+                    )}
+                  </p>
                 </div>
 
                 <FormField
                   control={form.control}
-                  name='memo'
+                  name='address'
                   render={({ field }) => (
                     <FormItem>
+                      <div className='flex items-center justify-between'>
+                        <FormLabel>
+                          <Trans>To</Trans>
+                        </FormLabel>
+                        <div className='flex items-center gap-1'>
+                          <ContactPicker
+                            onSelect={(recipient) => {
+                              if (!bulk) {
+                                form.setValue('address', recipient, {
+                                  shouldValidate: true,
+                                });
+                                return;
+                              }
+
+                              // Bulk sends take one recipient per line.
+                              const current = (field.value ?? '').trimEnd();
+                              form.setValue(
+                                'address',
+                                current
+                                  ? `${current}\n${recipient}`
+                                  : recipient,
+                                { shouldValidate: true },
+                              );
+                            }}
+                          />
+                          {!bulk && (
+                            <WalletAddressPicker
+                              onSelect={(address) =>
+                                form.setValue('address', address)
+                              }
+                            />
+                          )}
+                        </div>
+                      </div>
                       <FormControl>
-                        <Input
-                          autoCorrect='off'
-                          autoCapitalize='off'
-                          autoComplete='off'
-                          placeholder={
-                            memoMode === MemoMode.Hex
-                              ? t`e.g. ff00ab`
-                              : t`Enter memo`
-                          }
-                          {...field}
-                        />
+                        {bulk ? (
+                          <Textarea
+                            autoCorrect='off'
+                            autoCapitalize='off'
+                            autoComplete='off'
+                            placeholder={
+                              xchandlesEnabled
+                                ? t`Enter multiple distinct addresses or handles`
+                                : t`Enter multiple distinct addresses`
+                            }
+                            {...field}
+                          />
+                        ) : (
+                          <PasteInput
+                            autoCorrect='off'
+                            autoCapitalize='off'
+                            autoComplete='off'
+                            placeholder={
+                              xchandlesEnabled
+                                ? t`Enter address or @handle`
+                                : t`Enter address`
+                            }
+                            onEndIconClick={handleScanOrPaste}
+                            onScanImage={handleScanImage}
+                            {...field}
+                          />
+                        )}
                       </FormControl>
+                      {bulk ? (
+                        <HandleResolutionList
+                          values={addressList(field.value ?? '')}
+                        />
+                      ) : (
+                        <>
+                          <RecipientContact value={field.value ?? ''} />
+                          <HandleResolution value={field.value ?? ''} />
+                        </>
+                      )}
                       <FormMessage />
                     </FormItem>
                   )}
                 />
 
-                <div className='text-sm text-muted-foreground mt-2'>
-                  {memoMode === MemoMode.Hex ? (
-                    <Trans>Hex bytes</Trans>
-                  ) : (
-                    <Trans>UTF-8 string</Trans>
-                  )}
-                </div>
-              </div>
-
-              {!bulk && (
-                <div className='sm:col-span-2'>
-                  <div className='flex flex-col gap-2'>
-                    <div className='flex items-center gap-2'>
-                      <Label htmlFor='clawbackEnabled'>
-                        <Trans>Enable clawback</Trans>
-                      </Label>
-                      <Switch
-                        id='clawbackEnabled'
-                        checked={form.watch('clawbackEnabled')}
-                        onCheckedChange={(checked) => {
-                          form.setValue('clawbackEnabled', checked);
-                          form.clearErrors('clawback');
-                          if (checked) {
-                            form.setValue('clawback', {
-                              days: clawback?.days?.toString() ?? '0',
-                              hours: clawback?.hours?.toString() ?? '0',
-                              minutes: clawback?.minutes?.toString() ?? '0',
-                            });
-                          } else {
-                            form.setValue('clawback', undefined);
+                <FormField
+                  control={form.control}
+                  name='amount'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        {bulk ? (
+                          <Trans>Amount for each person</Trans>
+                        ) : (
+                          <Trans>Amount</Trans>
+                        )}
+                      </FormLabel>
+                      <FormControl>
+                        <TokenAmountInput
+                          {...field}
+                          ticker={asset?.ticker}
+                          precision={
+                            asset?.precision ?? (assetId === null ? 12 : 3)
                           }
+                          className='h-12 pr-16 text-lg font-semibold md:text-lg'
+                          maxButtonText
+                          wholeBalance={wholeBalance.active}
+                          onWholeBalanceChange={
+                            wholeBalance.onWholeBalanceChange
+                          }
+                          maxValue={
+                            spendable
+                              ? BigNumber.max(
+                                  0,
+                                  spendable.minus(
+                                    assetId === null &&
+                                      !isAutoFee(form.watch('fee'))
+                                      ? form.watch('fee') || 0
+                                      : 0,
+                                  ),
+                                ).toString()
+                              : undefined
+                          }
+                        />
+                      </FormControl>
+                      <AmountInFiat assetId={assetId} amount={enteredAmount} />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className='border-t pt-4'>
+                  <FormField
+                    control={form.control}
+                    name='fee'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          <Trans>Network Fee</Trans>
+                        </FormLabel>
+                        <FormControl>
+                          <div className='relative'>
+                            <FeeAmountInput {...field} className='pr-12' />
+                          </div>
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </Panel>
+
+              <Disclosure
+                open={isMoreOpen}
+                onOpenChange={setIsMoreOpen}
+                label={
+                  activeOptions ? (
+                    <Trans>More options, using: {activeOptions}</Trans>
+                  ) : (
+                    <Trans>
+                      More options: memo, take-back window, several people
+                    </Trans>
+                  )
+                }
+              >
+                <div>
+                  <div className='flex items-center justify-between mb-2'>
+                    <Label htmlFor='memo'>
+                      <Trans>Memo (optional)</Trans>
+                    </Label>
+
+                    <div className='flex items-center gap-2 text-sm'>
+                      <Trans>Hex</Trans>
+
+                      <Switch
+                        aria-label={t`Hex memo`}
+                        checked={memoMode === MemoMode.Hex}
+                        onCheckedChange={(checked) => {
+                          form.setValue(
+                            'memoMode',
+                            checked ? MemoMode.Hex : MemoMode.Text,
+                            {
+                              shouldValidate: true,
+                            },
+                          );
                         }}
                       />
                     </div>
+                  </div>
 
-                    {form.watch('clawbackEnabled') && (
+                  <FormField
+                    control={form.control}
+                    name='memo'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormControl>
+                          <Input
+                            id='memo'
+                            autoCorrect='off'
+                            autoCapitalize='off'
+                            autoComplete='off'
+                            placeholder={
+                              memoMode === MemoMode.Hex
+                                ? t`e.g. ff00ab`
+                                : t`Enter memo`
+                            }
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <div className='text-sm text-muted-foreground mt-2'>
+                    {memoMode === MemoMode.Hex ? (
+                      <Trans>Hex bytes</Trans>
+                    ) : (
+                      <Trans>UTF-8 string</Trans>
+                    )}
+                  </div>
+                </div>
+
+                {!bulk && (
+                  <div className='space-y-3'>
+                    <div className='flex items-center justify-between gap-3'>
+                      <Label htmlFor='clawbackEnabled'>
+                        <Trans>Take-back window (clawback)</Trans>
+                      </Label>
+                      <Switch
+                        id='clawbackEnabled'
+                        checked={clawbackEnabled ?? false}
+                        onCheckedChange={setClawbackEnabled}
+                      />
+                    </div>
+
+                    {clawbackEnabled && (
                       <div className='flex flex-col gap-4'>
                         <ExpirationInput
                           value={form.watch('clawback') ?? emptyClawback}
@@ -599,13 +679,26 @@ export default function Send() {
                       </div>
                     )}
                   </div>
-                </div>
-              )}
-            </div>
+                )}
 
-            <Button type='submit'>
-              <Trans>Send {ticker}</Trans>
-            </Button>
+                <div className='flex items-center justify-between gap-3'>
+                  <Label htmlFor='bulk'>
+                    <Trans>Send to several people (airdrop)</Trans>
+                  </Label>
+                  <Switch
+                    id='bulk'
+                    checked={bulk}
+                    onCheckedChange={changeBulk}
+                  />
+                </div>
+              </Disclosure>
+
+              <ActionBar>
+                <Button type='submit' disabled={!asset}>
+                  <Trans>Review</Trans>
+                </Button>
+              </ActionBar>
+            </Column>
           </form>
         </Form>
       </Container>
@@ -626,5 +719,27 @@ export default function Send() {
         }
       />
     </>
+  );
+}
+
+/** What the amount is worth, if it's a number and the token has a price. */
+function AmountInFiat({
+  assetId,
+  amount,
+}: {
+  assetId: string | null;
+  amount: string | undefined;
+}) {
+  const { getPriceInFiat, fiatCurrency } = usePrices();
+  if (!fiatCurrency || !Number(amount) || !(getPriceInFiat(assetId) > 0)) {
+    return null;
+  }
+
+  return (
+    <p className='text-sm text-muted-foreground'>
+      <Trans>
+        About <FiatAmount assetId={assetId} amount={amount ?? '0'} />
+      </Trans>
+    </p>
   );
 }

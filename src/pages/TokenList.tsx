@@ -1,7 +1,11 @@
 import Container from '@/components/Container';
 import Header from '@/components/Header';
 import { NumberFormat } from '@/components/NumberFormat';
-import { ReceiveAddress } from '@/components/ReceiveAddress';
+import { ReceiveDialog } from '@/components/dialogs/ReceiveDialog';
+import { Panel } from '@/components/PageLayout';
+import { RecentActivity } from '@/components/RecentActivity';
+import { WalletKindBadge } from '@/components/WalletKindBadge';
+import { Button } from '@/components/ui/button';
 import { TokenGridView } from '@/components/TokenGridView';
 import { TokenListView } from '@/components/TokenListView';
 import { TokenOptions } from '@/components/TokenOptions';
@@ -10,19 +14,25 @@ import { ReadOnlyButton } from '@/components/ReadOnlyButton';
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { usePrices } from '@/hooks/usePrices';
 import { TokenSortMode, useTokenParams } from '@/hooks/useTokenParams';
+import { offersEnabled } from '@/lib/features';
 import { exportTokens } from '@/lib/exportTokens';
-import { isValidAssetId, toDecimal } from '@/lib/utils';
+import { fromMojos, isValidAssetId, toDecimal } from '@/lib/utils';
 import { PricedTokenRecord } from '@/types/TokenViewProps';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { Coins, InfoIcon, ShieldAlert } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Coins,
+  Handshake,
+  InfoIcon,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
@@ -30,7 +40,7 @@ import { commands, events, TokenRecord } from '../bindings';
 import { useWalletState } from '../state';
 
 export function TokenList() {
-  const { isTransactionDisabled } = useWallet();
+  const { isReadOnly, isWatchOnly, isTransactionDisabled } = useWallet();
   const navigate = useNavigate();
   const walletState = useWalletState();
   const { getBalanceInFiat, getPriceInFiat, fiatCurrency } = usePrices();
@@ -38,6 +48,7 @@ export function TokenList() {
   const [params, setParams] = useTokenParams();
   const { viewMode, sortMode, showZeroBalanceTokens, showHiddenCats } = params;
   const [tokens, setTokens] = useState<TokenRecord[]>([]);
+  const [isReceiveOpen, setIsReceiveOpen] = useState(false);
 
   const pricedTokens = useMemo(
     () =>
@@ -55,7 +66,9 @@ export function TokenList() {
         };
       }),
     [tokens, getBalanceInFiat, getPriceInFiat],
-  )
+  );
+
+  const shownTokens = [...pricedTokens]
     .sort((a, b) => {
       if (!a.asset_id && b.asset_id) return -1;
       if (a.asset_id && !b.asset_id) return 1;
@@ -105,12 +118,10 @@ export function TokenList() {
       return true;
     });
 
-  const totalFiatBalance = useMemo(() => {
-    // Use the filtered pricedTokens array which already respects all filters including search
-    return pricedTokens.reduce((total, token) => {
-      return total + (token.balanceInFiat || 0);
-    }, 0);
-  }, [pricedTokens]);
+  // Every token that isn't hidden, whether or not it's in the list below.
+  const totalInFiat = pricedTokens
+    .filter((token) => token.asset_id === null || token.visible)
+    .reduce((total, token) => total + (token.balanceInFiat || 0), 0);
 
   const updateCats = useCallback(
     () =>
@@ -171,111 +182,176 @@ export function TokenList() {
     },
   };
 
+  const xch = tokens.find((token) => token.asset_id === null);
+
   return (
     <>
-      <Header title={<Trans>Assets</Trans>}>
-        <div className='flex items-center gap-2'>
-          <ReceiveAddress />
-        </div>
-      </Header>
-      <Container>
-        <ReadOnlyButton
-          onClick={() => navigate('/wallet/issue-token')}
-          aria-label={t`Issue new token`}
-          className='mb-4 min-h-11'
-        >
-          <Coins className='h-4 w-4 mr-2' aria-hidden='true' />
-          <Trans>Issue Token</Trans>
-        </ReadOnlyButton>
-        {isTransactionDisabled && (
-          <p role='status' className='mb-4 text-sm text-muted-foreground'>
-            <Trans>Open a wallet with signing keys to issue a token.</Trans>
-          </p>
-        )}
-
-        <TokenOptions
-          query={params.search}
-          setQuery={(value) => setParams({ search: value })}
-          viewMode={viewMode}
-          setViewMode={(value) => setParams({ viewMode: value })}
-          sortMode={sortMode}
-          setSortMode={(value) => setParams({ sortMode: value })}
-          showZeroBalanceTokens={showZeroBalanceTokens}
-          setShowZeroBalanceTokens={(value) =>
-            setParams({ showZeroBalanceTokens: value })
-          }
-          showHiddenCats={showHiddenCats}
-          setShowHiddenCats={(value) => setParams({ showHiddenCats: value })}
-          handleSearch={(value) => {
-            setParams({ search: value });
-          }}
-          className='mb-4'
-          onExport={() => exportTokens(pricedTokens, fiatCurrency)}
-        />
-
-        {walletState.sync.synced_coins < walletState.sync.total_coins && (
-          <Alert className='mt-4 mb-4' role='status'>
-            <InfoIcon className='h-4 w-4' aria-hidden='true' />
-            <AlertTitle>
-              <Trans>Syncing in progress...</Trans>
-            </AlertTitle>
-            <AlertDescription>
-              <Trans>
-                The wallet is still syncing. Balances may not be accurate until
-                it completes.
-              </Trans>
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {viewMode === 'grid' ? (
-          <TokenGridView
-            tokens={pricedTokens}
-            actionHandlers={tokenActionHandlers}
-          />
-        ) : (
-          <div className='mt-4'>
-            <TokenListView
-              tokens={pricedTokens}
-              actionHandlers={tokenActionHandlers}
+      <Header
+        title={
+          <span className='flex min-w-0 items-center gap-2'>
+            <span className='truncate'>
+              <Trans>Wallet</Trans>
+            </span>
+            <WalletKindBadge
+              access={isWatchOnly ? 'watch' : isReadOnly ? 'cold' : null}
             />
-          </div>
-        )}
+          </span>
+        }
+      />
+      <Container>
+        <div className='mx-auto w-full max-w-3xl space-y-4'>
+          {walletState.sync.synced_coins < walletState.sync.total_coins && (
+            <Alert role='status'>
+              <InfoIcon className='h-4 w-4' aria-hidden='true' />
+              <AlertTitle>
+                <Trans>Syncing in progress...</Trans>
+              </AlertTitle>
+              <AlertDescription>
+                <Trans>
+                  The wallet is still syncing. Balances may not be accurate
+                  until it completes.
+                </Trans>
+              </AlertDescription>
+            </Alert>
+          )}
 
-        {fiatCurrency && pricedTokens.length > 0 && (
-          <div className='mt-6 pt-4 border-t border-border'>
-            <div className='flex justify-between items-center font-semibold text-lg'>
-              <div className='flex items-center gap-2'>
-                <span>
-                  <Trans>Total Estimated Balance</Trans>
-                </span>
-                <TooltipProvider>
+          <Panel>
+            <div>
+              <h2 className='text-sm text-muted-foreground'>
+                <Trans>Balance</Trans>
+              </h2>
+              <p className='text-3xl font-semibold wrap-anywhere'>
+                {xch ? (
+                  <>
+                    <NumberFormat
+                      value={fromMojos(xch.balance, xch.precision)}
+                      minimumFractionDigits={0}
+                      maximumFractionDigits={xch.precision}
+                    />{' '}
+                    {xch.ticker}
+                  </>
+                ) : (
+                  '…'
+                )}
+              </p>
+              {fiatCurrency && totalInFiat > 0 && (
+                <div className='flex items-center gap-1.5 text-sm text-muted-foreground'>
+                  <span>
+                    <Trans>
+                      About{' '}
+                      <NumberFormat
+                        value={totalInFiat}
+                        style='currency'
+                        currency={fiatCurrency}
+                      />{' '}
+                      with all tokens
+                    </Trans>
+                  </span>
                   <Tooltip>
-                    <TooltipTrigger asChild>
-                      <ShieldAlert className='h-4 w-4 text-muted-foreground cursor-help' />
+                    <TooltipTrigger
+                      type='button'
+                      aria-label={t`About this estimate`}
+                    >
+                      <InfoIcon className='h-4 w-4' aria-hidden='true' />
                     </TooltipTrigger>
                     <TooltipContent>
-                      <p>
-                        <Trans>
-                          This is an estimate only and does not account for
-                          liquidity
-                        </Trans>
-                      </p>
+                      <Trans>
+                        This is an estimate only and does not account for
+                        liquidity
+                      </Trans>
                     </TooltipContent>
                   </Tooltip>
-                </TooltipProvider>
-              </div>
-              <span className='foreground'>
-                <NumberFormat
-                  value={totalFiatBalance}
-                  style='currency'
-                  currency={fiatCurrency}
-                />
-              </span>
+                </div>
+              )}
             </div>
+            <div className='grid auto-cols-fr grid-flow-col gap-2 [&_button]:h-auto [&_button]:min-h-11 [&_button]:w-full [&_button]:px-2 [&_button]:whitespace-normal'>
+              <ReadOnlyButton onClick={() => navigate('/wallet/send/xch')}>
+                <ArrowUpRight
+                  className='mr-1.5 h-4 w-4 shrink-0'
+                  aria-hidden='true'
+                />
+                <Trans>Send</Trans>
+              </ReadOnlyButton>
+              <Button variant='outline' onClick={() => setIsReceiveOpen(true)}>
+                <ArrowDownLeft
+                  className='mr-1.5 h-4 w-4 shrink-0'
+                  aria-hidden='true'
+                />
+                <Trans>Receive</Trans>
+              </Button>
+              {offersEnabled && (
+                <ReadOnlyButton
+                  variant='outline'
+                  requiresSigning
+                  onClick={() => navigate('/offers/make')}
+                >
+                  <Handshake
+                    className='mr-1.5 h-4 w-4 shrink-0'
+                    aria-hidden='true'
+                  />
+                  <Trans>Offer</Trans>
+                </ReadOnlyButton>
+              )}
+            </div>
+          </Panel>
+
+          <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>
+            <ReadOnlyButton
+              variant='outline'
+              onClick={() => navigate('/wallet/issue-token')}
+              aria-label={t`Issue new token`}
+              className='min-h-11'
+            >
+              <Coins className='mr-2 h-4 w-4' aria-hidden='true' />
+              <Trans>Issue Token</Trans>
+            </ReadOnlyButton>
+            {isTransactionDisabled && (
+              <p role='status' className='text-sm text-muted-foreground'>
+                <Trans>Open a wallet with signing keys to issue a token.</Trans>
+              </p>
+            )}
           </div>
-        )}
+
+          <Panel
+            title={<Trans>Tokens</Trans>}
+            action={
+              <TokenOptions
+                query={params.search}
+                setQuery={(value) => setParams({ search: value })}
+                viewMode={viewMode}
+                setViewMode={(value) => setParams({ viewMode: value })}
+                sortMode={sortMode}
+                setSortMode={(value) => setParams({ sortMode: value })}
+                showZeroBalanceTokens={showZeroBalanceTokens}
+                setShowZeroBalanceTokens={(value) =>
+                  setParams({ showZeroBalanceTokens: value })
+                }
+                showHiddenCats={showHiddenCats}
+                setShowHiddenCats={(value) =>
+                  setParams({ showHiddenCats: value })
+                }
+                onExport={() => exportTokens(shownTokens, fiatCurrency)}
+              />
+            }
+          >
+            {viewMode === 'grid' ? (
+              <TokenGridView
+                tokens={shownTokens}
+                actionHandlers={tokenActionHandlers}
+              />
+            ) : (
+              <TokenListView
+                tokens={shownTokens}
+                actionHandlers={tokenActionHandlers}
+              />
+            )}
+          </Panel>
+
+          <RecentActivity />
+        </div>
       </Container>
+
+      <ReceiveDialog open={isReceiveOpen} onOpenChange={setIsReceiveOpen} />
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { NumberFormat } from '@/components/NumberFormat';
-import { QRCodeDialog } from '@/components/QRCodeDialog';
+import { ReceiveDialog } from '@/components/dialogs/ReceiveDialog';
 import { ReadOnlyButton } from '@/components/ReadOnlyButton';
 import { ReceiveAddress } from '@/components/ReceiveAddress';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,6 @@ import { fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { usePrices } from '@/hooks/usePrices';
 import { dexieAssetUrl } from '@/lib/urls';
-import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -63,7 +62,6 @@ export function TokenCard({
   onVisibilityChange,
   onUpdate,
 }: TokenCardProps) {
-  const walletState = useWalletState();
   const navigate = useNavigate();
   const { isTestnet } = useNetwork();
   const { fiatCurrency } = usePrices();
@@ -298,12 +296,7 @@ export function TokenCard({
         </DialogContent>
       </Dialog>
 
-      <QRCodeDialog
-        isOpen={isReceiveOpen}
-        onClose={() => setIsReceiveOpen(false)}
-        asset={asset}
-        qr_code_contents={walletState.sync.receive_address}
-      />
+      <ReceiveDialog open={isReceiveOpen} onOpenChange={setIsReceiveOpen} />
     </>
   );
 }
