@@ -13,10 +13,11 @@ export function useTransactionSummary(summary: TransactionSummary): {
   transaction: CalculatedTransaction;
   sent: SentAssetGroup[];
 } {
-  const { unit } = useWalletState().sync;
+  // The sync state is replaced on every update, even though the unit in it stays the same.
+  const { ticker, precision } = useWalletState().sync.unit;
 
   return useMemo(() => {
-    const transaction = calculateTransaction(unit, summary);
+    const transaction = calculateTransaction({ ticker, precision }, summary);
     return { transaction, sent: groupSentAssets(transaction.created) };
-  }, [unit, summary]);
+  }, [ticker, precision, summary]);
 }

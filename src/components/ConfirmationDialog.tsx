@@ -12,13 +12,13 @@ import { LoadingButton } from '@/components/ui/loading-button';
 import { useWallet } from '@/contexts/WalletContext';
 import { useAddressContacts } from '@/hooks/useAddressContacts';
 import { useBiometric } from '@/hooks/useBiometric';
+import { useCopied } from '@/hooks/useCopied';
 import { useErrors } from '@/hooks/useErrors';
 import { useTransactionSummary } from '@/hooks/useTransactionSummary';
 import { contactNeedsWarning } from '@/lib/contacts';
 import { IDENTITY_SIGNATURE, stringifySpendBundle } from '@/lib/spendBundle';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   AlertCircleIcon,
   CheckCircleIcon,
@@ -284,14 +284,7 @@ function RawTransaction({
   onSign: () => void;
   signDisabled: boolean;
 }) {
-  const [copied, setCopied] = useState(false);
-
-  const copy = () => {
-    writeText(json);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-    toast.success(t`JSON copied to clipboard`);
-  };
+  const { copied, copy } = useCopied();
 
   return (
     <section className='space-y-3'>
@@ -323,13 +316,15 @@ function RawTransaction({
           )}
         </ReadOnlyButton>
 
-        <Button variant='outline' size='sm' onClick={copy}>
+        <Button variant='outline' size='sm' onClick={() => copy(json)}>
           {copied ? (
             <CopyCheckIcon className='mr-1 h-4 w-4' aria-hidden='true' />
           ) : (
             <CopyIcon className='mr-1 h-4 w-4' aria-hidden='true' />
           )}
-          {copied ? <Trans>Copied</Trans> : <Trans>Copy JSON</Trans>}
+          <span aria-live='polite'>
+            {copied ? <Trans>Copied</Trans> : <Trans>Copy JSON</Trans>}
+          </span>
         </Button>
       </div>
 

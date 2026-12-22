@@ -101,7 +101,7 @@ it("doesn't call making a partial offer a send", async () => {
     offers: [
       {
         offer_id: 'locked',
-        summary: { partial: { coin_id: null, fills: [] } },
+        summary: { partial: { is_verified: true, coin_id: null, fills: [] } },
       },
     ],
   });
@@ -133,6 +133,101 @@ it("doesn't call making a partial offer a send", async () => {
     'No change to this walletBlock 6',
   ]);
   expect(host.getOffers).toHaveBeenCalledWith({ kind: 'partial' });
+});
+
+it('knows the coins of an offer that was partly filled and cancelled', async () => {
+  const external = (coin_id: string, amount: number) => ({
+    ...coin(cat, amount),
+    coin_id,
+    address_kind: 'external',
+  });
+  const [first, last] = [external('first', 300), external('last', 200)];
+  const block = (height: number, spent: unknown[], created: unknown[]) => ({
+    height,
+    timestamp: null,
+    spent,
+    created,
+  });
+  host.getOffers.mockResolvedValue({
+    offers: [
+      {
+        offer_id: 'first',
+        summary: {
+          partial: {
+            is_verified: true,
+            coin_id: null,
+            fills: [{ coin_id: 'first' }],
+          },
+        },
+      },
+      {
+        offer_id: 'new',
+        summary: {
+          partial: { is_verified: true, coin_id: 'new', fills: [] },
+        },
+      },
+    ],
+  });
+  await show(
+    [
+      {
+        transaction_id: 'a',
+        spent: [coin(cat, 50)],
+        created: [external('new', 50)],
+      },
+    ],
+    [
+      block(9, [last], [coin(cat, 200)]),
+      block(8, [first], [last, coin(xch, 1e12)]),
+    ],
+  );
+  const rows = await screen.findAllByRole('listitem');
+  expect(rows.map((row) => row.textContent)).toEqual([
+    'Moved within this walletWaiting to confirm',
+    'Moved within this walletBlock 9',
+    'Sent and receivedBlock 8−0.1 DUSD+1 TXCH',
+  ]);
+});
+
+it('asks for offers when the only external coin was spent', async () => {
+  host.getOffers.mockResolvedValue({ offers: [] });
+  await show(
+    [],
+    [
+      {
+        height: 7,
+        timestamp: null,
+        spent: [{ ...coin(cat, 300), coin_id: 'x', address_kind: 'external' }],
+        created: [],
+      },
+    ],
+  );
+  await screen.findByText('Block 7');
+  expect(host.getOffers).toHaveBeenCalledOnce();
+});
+
+it("isn't overwritten by an older, slower request", async () => {
+  let finish: (offers: unknown) => void = () => undefined;
+  host.getOffers.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const pending = {
+    transaction_id: 'a',
+    spent: [coin(xch, 1e12)],
+    created: [{ ...coin(xch, 1e12), coin_id: 'x', address_kind: 'external' }],
+  };
+  await show([pending], []);
+  await waitFor(() => expect(host.getOffers).toHaveBeenCalled());
+
+  host.getPendingTransactions.mockResolvedValue({ transactions: [] });
+  await act(async () =>
+    host.sync.current?.({ payload: { type: 'transaction_failed' } }),
+  );
+  await screen.findByText(/^Nothing yet/);
+  await act(async () => finish({ offers: [] }));
+  expect(screen.queryByText('Waiting to confirm')).toBeNull();
 });
 
 it('only asks for offers when it needs them, and follows the sync', async () => {

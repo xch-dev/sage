@@ -234,11 +234,6 @@ export function calculateTransaction(
   };
 }
 
-/** Whether an output's `address` is one, rather than a label such as "You". */
-export function isAddress(recipient: string): boolean {
-  return recipient !== t`Permanently Burned` && recipient !== t`You`;
-}
-
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
 

@@ -127,8 +127,6 @@ const StyledQRCode: React.FC<StyledQRCodeProps> = ({
     backgroundOptions,
     rest,
     updateImageSrc,
-    // Note: rest is intentionally omitted from dependencies to avoid infinite loops
-    // The spread operator in the options object will still include rest properties
   ]);
 
   return (

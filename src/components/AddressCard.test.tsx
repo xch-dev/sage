@@ -21,6 +21,8 @@ vi.mock('qr-code-styling', () => ({
   },
 }));
 
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
+
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 afterEach(cleanup);
 

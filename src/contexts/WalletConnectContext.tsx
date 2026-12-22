@@ -7,6 +7,7 @@ import {
   TokenRecord,
   TransactionSummary,
 } from '@/bindings';
+import { Alert } from '@/components/ui/alert';
 import { AddressLabels } from '@/components/AddressLabels';
 import { FiatAmount } from '@/components/FiatAmount';
 import { ActionBar } from '@/components/PageLayout';
@@ -1045,15 +1046,15 @@ function CreatePartialOfferDialog({
 
   return (
     <div className='space-y-4 p-4'>
-      <div className='rounded-lg border tone-warning p-3 text-sm'>
+      <Alert variant='warning'>
         <Trans>
           The offered amount is locked on chain as soon as you approve this.
           Anyone with the offer can then take a part of it at the same price,
           until nothing is left or you cancel it.
         </Trans>
-      </div>
+      </Alert>
       {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
-        <div className='rounded-lg border tone-warning p-3 text-sm'>
+        <Alert variant='warning'>
           <Trans>
             The requested asset is revocable, so its issuer can take it back at
             any time.
@@ -1063,7 +1064,7 @@ function CreatePartialOfferDialog({
               {revocationAddress}
             </div>
           )}
-        </div>
+        </Alert>
       )}
       <div>
         <div className='font-medium mb-1'>
@@ -1220,13 +1221,13 @@ function CancelOfferDialog({ params }: CommandDialogProps<'chia_cancelOffer'>) {
       <div className='text-sm text-muted-foreground'>{params.id}</div>
 
       {params.offChain && (
-        <div className='rounded-lg border tone-warning p-3 text-sm'>
+        <Alert variant='warning'>
           <Trans>
             This only deletes the offer from your wallet. It stays valid, so
             anyone who already has it can still take it, and you will not be
             able to cancel it on-chain unless you import it again.
           </Trans>
-        </div>
+        </Alert>
       )}
 
       {record && (

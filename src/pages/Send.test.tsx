@@ -60,9 +60,13 @@ vi.mock('@/components/Header', () => ({ default: () => null }));
 vi.mock('@/components/ConfirmationDialog', () => ({
   default: ({
     response,
+    close,
+    onConfirm,
     additionalData,
   }: {
     response: unknown;
+    close: () => void;
+    onConfirm: () => void;
     additionalData?: { title: string; content: ReactNode };
   }) =>
     response ? (
@@ -70,6 +74,12 @@ vi.mock('@/components/ConfirmationDialog', () => ({
         {JSON.stringify(response)}
         {additionalData?.title}
         {additionalData?.content}
+        <button type='button' onClick={close}>
+          Close it
+        </button>
+        <button type='button' onClick={onConfirm}>
+          Confirm it
+        </button>
       </section>
     ) : null,
 }));
@@ -126,8 +136,9 @@ afterEach(() => {
 async function open(path = '/wallet/send/xch') {
   render(
     <I18nProvider i18n={i18n}>
-      <MemoryRouter initialEntries={[path]}>
+      <MemoryRouter initialEntries={['/wallet', path]}>
         <Routes>
+          <Route path='/wallet' element={<p>Previous page</p>} />
           <Route path='/wallet/send/:asset_id' element={<Send />} />
         </Routes>
       </MemoryRouter>
@@ -176,6 +187,13 @@ it('has the transaction and its memo confirmed', async () => {
   });
   expect(confirmation.textContent).toContain('{"summary":"built"}Send TXCH');
   expect(confirmation.textContent).toContain('for lunch');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Close it' }));
+  expect(screen.queryByRole('region', { name: 'Confirmation' })).toBeNull();
+
+  fireEvent.click(review());
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm it' }));
+  expect(await screen.findByText('Previous page')).toBeTruthy();
 });
 
 it("can't send more than there is", async () => {

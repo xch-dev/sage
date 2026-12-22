@@ -11,10 +11,10 @@ import { WalletEmoji } from '@/components/WalletEmoji';
 import { useWallet } from '@/contexts/WalletContext';
 import { useFeeRates } from '@/hooks/useFeeRates';
 import { useTransactionSummary } from '@/hooks/useTransactionSummary';
+import { addressPrefix } from '@/lib/addressLookup';
 import {
   CalculatedTransaction,
   formatFungibleAmount,
-  isAddress,
   SentAssetGroup,
 } from '@/lib/transactionSummary';
 import { fromMojos } from '@/lib/utils';
@@ -276,7 +276,8 @@ function SentAsset({
 /** Who a coin goes to: the names an address is known by, then the whole address, since a lookalike
  *  can match its start and end. */
 function Recipient({ address }: { address: string }) {
-  if (!isAddress(address)) {
+  // Something like "You" instead.
+  if (addressPrefix(address) === null) {
     return <div className='text-sm font-medium'>{address}</div>;
   }
 
