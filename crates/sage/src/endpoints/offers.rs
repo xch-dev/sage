@@ -24,10 +24,10 @@ use sage_wallet::{
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Deadline, Error, Result, Sage, build_with_fee, decode_offer_status,
-    encode_nft_updater_kind, encode_offer_status, is_partial_offer, json_bundle, offer_expiration,
-    parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id,
-    parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
+    ConfirmationInfo, Deadline, Error, Result, Sage, amounts_with_royalty_cats, build_with_fee,
+    decode_offer_status, encode_nft_updater_kind, encode_offer_status, is_partial_offer,
+    json_bundle, offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
+    parse_hash, parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -566,10 +566,12 @@ impl Sage {
 
         let status = offer_expiration(&mut ctx, &offer)?;
 
-        let offered_amounts = offer.offered_coins().amounts();
-        let requested_amounts = offer.requested_payments().amounts();
         let offered_royalties = offer.offered_royalty_amounts()?;
         let requested_royalties = offer.requested_royalty_amounts()?;
+        let offered_amounts =
+            amounts_with_royalty_cats(offer.offered_coins().amounts(), &offered_royalties);
+        let requested_amounts =
+            amounts_with_royalty_cats(offer.requested_payments().amounts(), &requested_royalties);
 
         let mut cat_rows = Vec::new();
         let mut nft_rows = Vec::new();
