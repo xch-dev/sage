@@ -75,6 +75,9 @@ refuses a spend unless:
 - The vault's keys stay the same, unless it's from one of the commands that change them.
 - It expires, other than when a vault is created, or for an offer that's meant to last.
 - It makes no coins other than the vault itself, a recovery marker, or the launcher for a mint.
+- If somebody else can spend one of the coins too, such as one that can still be taken back, nothing
+  but that coin depends on it. When Sage uses such a coin, all of it goes to the vault's own address
+  first, in the same transaction.
 
 Sage also refuses to go back to keys that the vault had before, since that could bring back old
 offers. A failed payment is only retried with a coin from every earlier attempt, so that no more than

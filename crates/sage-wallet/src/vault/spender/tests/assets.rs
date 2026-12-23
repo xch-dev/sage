@@ -17,19 +17,22 @@ use crate::{
     wait_for_balance, wait_for_sync,
 };
 
-async fn transact(wallet: &mut TestWallet, coin_spends: Vec<CoinSpend>) -> anyhow::Result<()> {
+pub(super) async fn transact(
+    wallet: &mut TestWallet,
+    coin_spends: Vec<CoinSpend>,
+) -> anyhow::Result<()> {
     transact_for_vault(wallet, coin_spends, &[key(1).sk]).await?;
     wait_for_sync(wallet).await
 }
 
 /// The address that an NFT is at.
-async fn owner(test: &TestWallet, nft_id: Bytes32) -> anyhow::Result<Bytes32> {
+pub(super) async fn owner(test: &TestWallet, nft_id: Bytes32) -> anyhow::Result<Bytes32> {
     let nft = test.wallet.db.nft(nft_id).await?.expect("an NFT");
     Ok(nft.info.p2_puzzle_hash)
 }
 
 /// Waits until a block is later than the timestamp.
-async fn wait_until(test: &TestWallet, timestamp: u64) -> anyhow::Result<()> {
+pub(super) async fn wait_until(test: &TestWallet, timestamp: u64) -> anyhow::Result<()> {
     while test.new_block_with_current_time().await? <= timestamp {
         sleep(Duration::from_millis(200)).await;
     }

@@ -14,7 +14,10 @@ use crate::{
     open_vault, sign_for_vault, transact_for_vault, wait_for_balance, wait_for_sync,
 };
 
-use super::{TestWallet, issue, now, open_with_take_back, requested_cat, wait_until};
+use super::{
+    TestWallet, issue, make_normal, now, open_with_take_back, requested_cat, submit, take,
+    wait_for_cat, wait_until,
+};
 
 fn xch(amount: u64) -> Offered {
     Offered {
@@ -68,6 +71,30 @@ async fn test_reserve_after_a_take_back_is_over() -> anyhow::Result<()> {
     let coin_spends = wallet.wallet.cancel_offer(offer, 0).await?;
     transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
     wait_for_balance(&mut wallet, 600).await?;
+
+    Ok(())
+}
+
+/// The offer is for the coin that's on chain, rather than the one that it goes through.
+#[test(tokio::test)]
+async fn test_normal_offer_after_a_take_back_is_over() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_with_take_back(&mut alice).await?;
+
+    let (offer, _) = make_normal(&wallet, 450, asset_id).await?;
+    assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, 100);
+    wallet
+        .wallet
+        .ensure_insists_on_new(&offer.coin_spends, &[])
+        .await?;
+    let cancel = wallet.wallet.cancel_offer(offer.clone(), 0).await?;
+    assert!(!cancel.is_empty());
+
+    let taken = take(&alice, &offer).await?;
+    submit(&alice, &wallet, taken).await?;
+    wait_for_balance(&mut wallet, 150).await?;
+    wait_for_cat(&wallet, asset_id, 100).await?;
 
     Ok(())
 }

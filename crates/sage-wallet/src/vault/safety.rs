@@ -17,6 +17,12 @@
 //! The seventh rule is about retries, which depends on more than one transaction, so it's up to
 //! whatever makes them. The eighth is that there's no way around this check: a signer only accepts
 //! [`CheckedVaultSpends`], which can't be made any other way.
+//!
+//! 9. If somebody else can spend one of the coins too, such as one that can be taken back, nothing
+//!    but that coin depends on it. All of its value has to go into coins that it creates, and it
+//!    can't be what insists on something that the rest of the transaction needs.
+
+mod shared;
 
 #[cfg(test)]
 mod tests;
@@ -122,6 +128,9 @@ pub enum VaultSafetyError {
 
     #[error("what's approved for the coin with ID {0} isn't what its spend does")]
     WrongApproval(Bytes32),
+
+    #[error("the coin with ID {0} might be spent by somebody else, but other coins depend on it")]
+    SharedCoin(Bytes32),
 
     #[error("the vault creates a coin that it shouldn't")]
     UnexpectedCoin,
@@ -695,6 +704,9 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::NoExpiration.into());
         }
 
+        let only_vault = self.check_shared_coins(&mut allocator, spends, &approvals)?;
+        approvals.retain(|approval| only_vault.contains(&approval.coin_id));
+
         for launcher in launchers {
             check_launcher_spend(&mut allocator, spends, launcher, &approvals)?;
         }
@@ -1116,7 +1128,7 @@ fn find_by_hash(allocator: &Allocator, root: NodePtr, hash: TreeHash) -> Option<
 }
 
 /// Checks that a launcher can only be used for what's in the transaction. Anyone can spend one, so
-/// one of the coins that the vault approves has to insist on how it's spent.
+/// one of the coins that only the vault can spend has to insist on how it's spent.
 fn check_launcher_spend(
     allocator: &mut Allocator,
     spends: &Spends<'_>,

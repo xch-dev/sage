@@ -19,9 +19,7 @@ use chia_wallet_sdk::{
     },
 };
 use indexmap::IndexMap;
-use sage_database::{
-    AssetKind, CoinKind, Custody, Database, DeserializePrimitive, P2Puzzle, SharedDatabase,
-};
+use sage_database::{AssetKind, Custody, Database, DeserializePrimitive, P2Puzzle, SharedDatabase};
 use tokio::sync::{Mutex, MutexGuard};
 
 mod cats;
@@ -34,6 +32,7 @@ mod nfts;
 mod offer;
 mod options;
 mod partial_offer;
+mod shared_coins;
 mod signing;
 mod wallet_kind;
 mod xch;
@@ -48,6 +47,8 @@ pub use options::*;
 pub use partial_offer::*;
 pub use signing::*;
 pub use wallet_kind::*;
+
+use shared_coins::put_revocable_coins_last;
 
 use crate::{CoinSelectionAsset, VaultMarker, VaultSpender, WalletError, missing_vault_markers};
 
@@ -245,54 +246,12 @@ impl Wallet {
         let mut spends = Spends::new(change_p2_puzzle_hash);
 
         for &coin_id in selected_coin_ids {
-            match self.db.coin_kind(coin_id).await? {
-                Some(CoinKind::Xch) => {
-                    let coin = self
-                        .db
-                        .xch_coin(coin_id)
-                        .await?
-                        .ok_or(WalletError::MissingXchCoin(coin_id))?;
+            let asset = self
+                .load_asset(ctx, coin_id)
+                .await?
+                .ok_or(WalletError::MissingCoin(coin_id))?;
 
-                    spends.add(coin);
-                }
-                Some(CoinKind::Cat) => {
-                    let cat = self
-                        .db
-                        .cat_coin(coin_id)
-                        .await?
-                        .ok_or(WalletError::MissingCatCoin(coin_id))?;
-
-                    spends.add(cat);
-                }
-                Some(CoinKind::Did) => {
-                    let did = self
-                        .db
-                        .did_coin(coin_id)
-                        .await?
-                        .ok_or(WalletError::MissingDidCoin(coin_id))?;
-
-                    spends.add(did.deserialize(ctx)?);
-                }
-                Some(CoinKind::Nft) => {
-                    let nft = self
-                        .db
-                        .nft_coin(coin_id)
-                        .await?
-                        .ok_or(WalletError::MissingNftCoin(coin_id))?;
-
-                    spends.add(nft.deserialize(ctx)?);
-                }
-                Some(CoinKind::Option) => {
-                    let option = self
-                        .db
-                        .option_coin(coin_id)
-                        .await?
-                        .ok_or(WalletError::MissingOptionCoin(coin_id))?;
-
-                    spends.add(option);
-                }
-                None => return Err(WalletError::MissingCoin(coin_id)),
-            }
+            self.add_to_spends(&mut spends, &asset).await?;
         }
 
         Ok(spends)
@@ -354,8 +313,11 @@ impl Wallet {
             deltas.update(id).input += cat.selected_amount();
         }
 
-        let mut selected_coin_ids: HashSet<Bytes32> =
-            spends.non_settlement_coin_ids().into_iter().collect();
+        let mut selected_coin_ids: HashSet<Bytes32> = self
+            .source_coin_ids(ctx, spends)
+            .await?
+            .into_iter()
+            .collect();
         selected_coin_ids.extend(excluded_coin_ids);
 
         for &id in deltas.ids() {
@@ -376,7 +338,8 @@ impl Wallet {
                         .await?;
 
                     for coin in coins {
-                        spends.add(coin);
+                        self.add_to_spends(spends, &SpendableAsset::Xch(coin))
+                            .await?;
                     }
                 }
                 Id::Existing(asset_id) => match self.db.asset_kind(asset_id).await? {
@@ -399,8 +362,9 @@ impl Wallet {
                             )
                             .await?;
 
-                        for coin in coins {
-                            spends.add(coin);
+                        for cat in coins {
+                            self.add_to_spends(spends, &SpendableAsset::Cat(cat))
+                                .await?;
                         }
                     }
                     Some(AssetKind::Did) => {
@@ -414,7 +378,8 @@ impl Wallet {
                             .await?
                             .ok_or(WalletError::MissingDid(asset_id))?;
 
-                        spends.add(did.deserialize(ctx)?);
+                        let did = SpendableAsset::Did(did.deserialize(ctx)?);
+                        self.add_to_spends(spends, &did).await?;
                     }
                     Some(AssetKind::Nft) => {
                         if required_amount == 0 && !deltas.is_needed(&id) && delta.output == 0 {
@@ -427,7 +392,8 @@ impl Wallet {
                             .await?
                             .ok_or(WalletError::MissingNft(asset_id))?;
 
-                        spends.add(nft.deserialize(ctx)?);
+                        let nft = SpendableAsset::Nft(nft.deserialize(ctx)?);
+                        self.add_to_spends(spends, &nft).await?;
                     }
                     Some(AssetKind::Option) => {
                         if required_amount == 0 && !deltas.is_needed(&id) && delta.output == 0 {
@@ -440,7 +406,8 @@ impl Wallet {
                             .await?
                             .ok_or(WalletError::MissingOption(asset_id))?;
 
-                        spends.add(option);
+                        self.add_to_spends(spends, &SpendableAsset::Option(option))
+                            .await?;
                     }
                     None => {
                         if required_amount == 0 && !deltas.is_needed(&id) {
@@ -583,7 +550,7 @@ impl Wallet {
         &self,
         ctx: &mut SpendContext,
         deltas: &Deltas,
-        spends: Spends,
+        mut spends: Spends,
         mut vault: Option<&mut VaultSpender>,
     ) -> Result<Outputs, WalletError> {
         let mut p2_puzzles = IndexMap::new();
@@ -600,167 +567,29 @@ impl Wallet {
 
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
+        for (asset, replacement) in self.replaced_coins(ctx, &spends).await? {
+            let vault = vault.as_deref_mut();
+            self.move_shared_coin(ctx, &asset, &replacement, timestamp, vault)
+                .await?;
+        }
+
+        if vault.is_some() {
+            put_revocable_coins_last(&mut spends);
+        }
+
         let spends = spends.prepare(ctx, deltas, Relation::AssertConcurrent)?;
         let mut coin_spends = HashMap::new();
 
         for (asset, kind) in spends.unspent() {
             let spend = match kind {
                 SpendKind::Conditions(spend) => {
-                    let coin_id = asset.coin().coin_id();
-
                     let Some(p2_puzzle) = p2_puzzles.get(&asset.p2_puzzle_hash()) else {
                         return Err(DriverError::MissingKey.into());
                     };
 
-                    match p2_puzzle {
-                        P2Puzzle::PublicKey(public_key) => spend_custody(
-                            ctx,
-                            None,
-                            Custody::PublicKey(*public_key),
-                            coin_id,
-                            spend.finish(),
-                        )?,
-                        P2Puzzle::Clawback(clawback) if clawback.version == 1 => {
-                            // The V1 key lookup only resolves the sender key, since the sender can
-                            // claw back at any time. Receivers must go through claim_clawback.
-                            let Some(custody) = clawback.custody else {
-                                if self
-                                    .db
-                                    .custody(clawback.receiver_puzzle_hash)
-                                    .await?
-                                    .is_some()
-                                {
-                                    return Err(WalletError::ClawbackClaimRequired);
-                                }
-
-                                return Err(DriverError::MissingKey.into());
-                            };
-
-                            let spend = spend_custody(
-                                ctx,
-                                vault.as_deref_mut(),
-                                custody,
-                                coin_id,
-                                spend.finish(),
-                            )?;
-
-                            ClawbackV1::new(
-                                clawback.seconds,
-                                clawback.sender_puzzle_hash,
-                                clawback.receiver_puzzle_hash,
-                            )
-                            .sender_spend(ctx, spend)?
-                        }
-                        P2Puzzle::Clawback(clawback) => {
-                            let Some(custody) = clawback.custody else {
-                                return Err(DriverError::MissingKey.into());
-                            };
-
-                            let spend = spend_custody(
-                                ctx,
-                                vault.as_deref_mut(),
-                                custody,
-                                coin_id,
-                                spend.finish(),
-                            )?;
-                            let owner = ctx.tree_hash(spend.puzzle);
-                            let is_receiver = owner == clawback.receiver_puzzle_hash.into();
-                            let is_sender = owner == clawback.sender_puzzle_hash.into();
-
-                            let v2 = ClawbackV2::new(
-                                clawback.sender_puzzle_hash,
-                                clawback.receiver_puzzle_hash,
-                                clawback.seconds,
-                                asset.coin().amount,
-                                !matches!(asset, SpendableAsset::Xch(..)),
-                            );
-
-                            if is_sender && timestamp < clawback.seconds {
-                                v2.sender_spend(ctx, spend)?
-                            } else if is_receiver && timestamp >= clawback.seconds {
-                                v2.receiver_spend(ctx, spend)?
-                            } else if is_sender || is_receiver {
-                                return Err(WalletError::ClawbackSpendNotAllowed);
-                            } else {
-                                return Err(DriverError::MissingKey.into());
-                            }
-                        }
-                        P2Puzzle::Option(underlying) => {
-                            let spend = spend_custody(
-                                ctx,
-                                vault.as_deref_mut(),
-                                underlying.custody,
-                                coin_id,
-                                spend.finish(),
-                            )?;
-
-                            let underlying = OptionUnderlying::new(
-                                underlying.launcher_id,
-                                ctx.tree_hash(spend.puzzle).into(),
-                                underlying.seconds,
-                                underlying.amount,
-                                underlying.strike_type,
-                            );
-
-                            if asset.p2_puzzle_hash() != underlying.tree_hash().into() {
-                                return Err(DriverError::MissingKey.into());
-                            }
-
-                            underlying.clawback_spend(ctx, spend)?
-                        }
-                        P2Puzzle::Arbor(key) => P2DelegatedConditionsLayer::new(*key)
-                            .construct_spend(
-                                ctx,
-                                P2DelegatedConditionsSolution::new(
-                                    spend.finish().into_iter().collect(),
-                                ),
-                            )?,
-                        P2Puzzle::External => return Err(WalletError::WatchOnly),
-                        P2Puzzle::Vault { nonce } => spend_custody(
-                            ctx,
-                            vault.as_deref_mut(),
-                            Custody::Vault { nonce: *nonce },
-                            coin_id,
-                            spend.finish(),
-                        )?,
-                        P2Puzzle::VaultReserved(reserved) => vault
-                            .as_deref_mut()
-                            .ok_or(DriverError::MissingKey)?
-                            .spend_reserved_coin(ctx, coin_id, *reserved, spend.finish())?,
-                        P2Puzzle::PartialOffer(partial_offer) => {
-                            // The maker's own puzzle is one of the two leaves of a partial
-                            // offer coin, which is how what's left of it is clawed back.
-                            let Some(custody) = partial_offer.custody else {
-                                return Err(DriverError::MissingKey.into());
-                            };
-
-                            let spend = spend_custody(
-                                ctx,
-                                vault.as_deref_mut(),
-                                custody,
-                                coin_id,
-                                spend.finish(),
-                            )?;
-
-                            let merkle_tree = MerkleTree::new(&[
-                                partial_offer.partial_puzzle_hash,
-                                partial_offer.maker_puzzle_hash,
-                            ]);
-
-                            let merkle_proof = merkle_tree
-                                .proof(partial_offer.maker_puzzle_hash)
-                                .ok_or(DriverError::InvalidMerkleProof)?;
-
-                            P2OneOfManyLayer::new(merkle_tree.root()).construct_spend(
-                                ctx,
-                                P2OneOfManySolution::new(
-                                    merkle_proof,
-                                    spend.puzzle,
-                                    spend.solution,
-                                ),
-                            )?
-                        }
-                    }
+                    let vault = vault.as_deref_mut();
+                    self.spend_p2_puzzle(ctx, p2_puzzle, &asset, timestamp, vault, spend.finish())
+                        .await?
                 }
                 SpendKind::Settlement(spend) => SettlementLayer
                     .construct_spend(ctx, SettlementPaymentsSolution::new(spend.finish()))?,
@@ -770,6 +599,137 @@ impl Wallet {
         }
 
         Ok(spends.spend(ctx, coin_spends)?)
+    }
+
+    /// The puzzle and solution of the wallet's side of a coin, which outputs these conditions.
+    async fn spend_p2_puzzle(
+        &self,
+        ctx: &mut SpendContext,
+        p2_puzzle: &P2Puzzle,
+        asset: &SpendableAsset,
+        timestamp: u64,
+        vault: Option<&mut VaultSpender>,
+        conditions: Conditions,
+    ) -> Result<Spend, WalletError> {
+        let coin_id = asset.coin().coin_id();
+
+        Ok(match p2_puzzle {
+            P2Puzzle::PublicKey(public_key) => spend_custody(
+                ctx,
+                None,
+                Custody::PublicKey(*public_key),
+                coin_id,
+                conditions,
+            )?,
+            P2Puzzle::Clawback(clawback) if clawback.version == 1 => {
+                // The V1 key lookup only resolves the sender key, since the sender can
+                // claw back at any time. Receivers must go through claim_clawback.
+                let Some(custody) = clawback.custody else {
+                    if self
+                        .db
+                        .custody(clawback.receiver_puzzle_hash)
+                        .await?
+                        .is_some()
+                    {
+                        return Err(WalletError::ClawbackClaimRequired);
+                    }
+
+                    return Err(DriverError::MissingKey.into());
+                };
+
+                let spend = spend_custody(ctx, vault, custody, coin_id, conditions)?;
+
+                ClawbackV1::new(
+                    clawback.seconds,
+                    clawback.sender_puzzle_hash,
+                    clawback.receiver_puzzle_hash,
+                )
+                .sender_spend(ctx, spend)?
+            }
+            P2Puzzle::Clawback(clawback) => {
+                let Some(custody) = clawback.custody else {
+                    return Err(DriverError::MissingKey.into());
+                };
+
+                let spend = spend_custody(ctx, vault, custody, coin_id, conditions)?;
+                let owner = ctx.tree_hash(spend.puzzle);
+                let is_receiver = owner == clawback.receiver_puzzle_hash.into();
+                let is_sender = owner == clawback.sender_puzzle_hash.into();
+
+                let v2 = ClawbackV2::new(
+                    clawback.sender_puzzle_hash,
+                    clawback.receiver_puzzle_hash,
+                    clawback.seconds,
+                    asset.coin().amount,
+                    !matches!(asset, SpendableAsset::Xch(..)),
+                );
+
+                if is_sender && timestamp < clawback.seconds {
+                    v2.sender_spend(ctx, spend)?
+                } else if is_receiver && timestamp >= clawback.seconds {
+                    v2.receiver_spend(ctx, spend)?
+                } else if is_sender || is_receiver {
+                    return Err(WalletError::ClawbackSpendNotAllowed);
+                } else {
+                    return Err(DriverError::MissingKey.into());
+                }
+            }
+            P2Puzzle::Option(underlying) => {
+                let spend = spend_custody(ctx, vault, underlying.custody, coin_id, conditions)?;
+
+                let underlying = OptionUnderlying::new(
+                    underlying.launcher_id,
+                    ctx.tree_hash(spend.puzzle).into(),
+                    underlying.seconds,
+                    underlying.amount,
+                    underlying.strike_type,
+                );
+
+                if asset.p2_puzzle_hash() != underlying.tree_hash().into() {
+                    return Err(DriverError::MissingKey.into());
+                }
+
+                underlying.clawback_spend(ctx, spend)?
+            }
+            P2Puzzle::Arbor(key) => P2DelegatedConditionsLayer::new(*key).construct_spend(
+                ctx,
+                P2DelegatedConditionsSolution::new(conditions.into_iter().collect()),
+            )?,
+            P2Puzzle::External => return Err(WalletError::WatchOnly),
+            P2Puzzle::Vault { nonce } => spend_custody(
+                ctx,
+                vault,
+                Custody::Vault { nonce: *nonce },
+                coin_id,
+                conditions,
+            )?,
+            P2Puzzle::VaultReserved(reserved) => vault
+                .ok_or(DriverError::MissingKey)?
+                .spend_reserved_coin(ctx, coin_id, *reserved, conditions)?,
+            P2Puzzle::PartialOffer(partial_offer) => {
+                // The maker's own puzzle is one of the two leaves of a partial
+                // offer coin, which is how what's left of it is clawed back.
+                let Some(custody) = partial_offer.custody else {
+                    return Err(DriverError::MissingKey.into());
+                };
+
+                let spend = spend_custody(ctx, vault, custody, coin_id, conditions)?;
+
+                let merkle_tree = MerkleTree::new(&[
+                    partial_offer.partial_puzzle_hash,
+                    partial_offer.maker_puzzle_hash,
+                ]);
+
+                let merkle_proof = merkle_tree
+                    .proof(partial_offer.maker_puzzle_hash)
+                    .ok_or(DriverError::InvalidMerkleProof)?;
+
+                P2OneOfManyLayer::new(merkle_tree.root()).construct_spend(
+                    ctx,
+                    P2OneOfManySolution::new(merkle_proof, spend.puzzle, spend.solution),
+                )?
+            }
+        })
     }
 }
 

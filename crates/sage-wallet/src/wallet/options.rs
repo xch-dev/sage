@@ -2,7 +2,7 @@ use std::mem;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::{Delta, FungibleSpend},
+    driver::{Delta, FungibleSpend, OptionInfo, SpendableAsset},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     utils::CoinSelectionError,
@@ -209,7 +209,8 @@ impl Wallet {
         let mut spends = self.prepare_spends_for_selection(&mut ctx, &[]).await?;
 
         for &option in &exercise.options {
-            spends.add(option);
+            self.add_to_spends(&mut spends, &SpendableAsset::Option(option))
+                .await?;
         }
 
         exercise.add_settlements(&mut spends);
@@ -280,6 +281,7 @@ impl Wallet {
         option_ids: Vec<Bytes32>,
     ) -> Result<OptionExercise, WalletError> {
         let mut exercise = OptionExercise::default();
+        let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // An option can only be spent once, so repeated ids are ignored
         let option_ids: IndexSet<Bytes32> = option_ids.into_iter().collect();
@@ -297,9 +299,16 @@ impl Wallet {
                 .await?
                 .ok_or(WalletError::MissingOption(option_id))?;
 
+            let used = self
+                .usable_asset(&SpendableAsset::Option(option), change_puzzle_hash)
+                .await?;
+            let used = OptionInfo {
+                p2_puzzle_hash: used.p2_puzzle_hash(),
+                ..option.info
+            };
             let underlying_spend = underlying.exercise_spend(
                 ctx,
-                option.info.inner_puzzle_hash().into(),
+                used.inner_puzzle_hash().into(),
                 option.coin.amount,
             )?;
 
