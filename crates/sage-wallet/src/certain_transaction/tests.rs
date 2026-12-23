@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use chia_wallet_sdk::{
     chia::{
         bls::master_to_wallet_unhardened,
@@ -12,14 +14,15 @@ use chia_wallet_sdk::{
     clvm_traits::{clvm_list, clvm_quote},
     clvm_utils::CurriedProgram,
     driver::{
-        CatSpend, ClawbackV2, IntermediateLauncher, NftMint, PartialOfferAsset, SettlementLayer,
+        CatSpend, ClawbackV2, IntermediateLauncher, NftMint, OptionType, PartialOfferAsset,
+        SettlementLayer,
     },
     puzzles::NFT_INTERMEDIATE_LAUNCHER,
     types::{conditions::TransferNft, puzzles::SettlementPayment},
 };
 use test_log::test;
 
-use crate::{TestWallet, WalletNftMint, quoted_spend};
+use crate::{TestWallet, WalletNftMint, WalletOptionMint, quoted_spend};
 
 use super::*;
 
@@ -973,6 +976,92 @@ async fn test_own_transactions() -> anyhow::Result<()> {
         assert_all_shown(&alice, coin_spends.clone(), 10, None).await?;
         alice.transact(coin_spends).await?;
         alice.wait_for_coins().await;
+    }
+
+    Ok(())
+}
+
+/// What an exercised option gives is only received with the payments that the transaction insists
+/// on.
+#[test(tokio::test)]
+async fn test_own_options() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(10000).await?;
+    let mut bob = alice.next(10000).await?;
+    let (coin_spends, asset_id) = alice.wallet.issue_cat(1000, 0, None).await?;
+    alice.transact(coin_spends).await?;
+    alice.wait_for_coins().await;
+
+    let sent = vec![(bob.puzzle_hash, 500)];
+    let coin_spends = alice
+        .wallet
+        .send_cat(asset_id, sent, 0, true, Vec::new(), None)
+        .await?;
+    alice.transact(coin_spends).await?;
+    alice.wait_for_coins().await;
+    bob.wait_for_puzzles().await;
+
+    let token = |amount| OptionType::Cat { asset_id, amount };
+    let xch = |amount| OptionType::Xch { amount };
+
+    for (underlying_type, strike_type) in [
+        (token(400), xch(5000)),
+        (xch(3000), xch(200)),
+        (xch(3000), token(70)),
+    ] {
+        let mint = WalletOptionMint {
+            expiration_seconds: 1 << 40,
+            underlying_type,
+            strike_type,
+        };
+        let (coin_spends, option) = alice.wallet.mint_option(mint, 0).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        let option_ids = vec![option.info.launcher_id];
+        // The creator's coin isn't the wallet's to give away, so only what comes from it is shown.
+        let underlying_coin_id = Some(option.info.underlying_coin_id);
+        // The creator is owed the strike payment for the underlying asset, so it can't count for
+        // anything else that happens when the option is exercised.
+        for coin_spends in [
+            alice.wallet.cancel_options(option_ids.clone(), 10).await?,
+            alice
+                .wallet
+                .exercise_options(option_ids.clone(), 10)
+                .await?,
+        ] {
+            let transaction = certain(&alice, coin_spends).await?;
+            let is_paid = |amounts: RangeInclusive<u64>| {
+                let mut outputs = transaction.inputs.iter().flat_map(|input| &input.outputs);
+                outputs.any(|output| {
+                    amounts.contains(&output.coin.amount)
+                        && pays(output, alice.puzzle_hash, output.coin.amount)
+                })
+            };
+            let strike = strike_type.amount();
+            assert!(!is_paid(strike..=strike));
+
+            // The fee can come from the underlying asset, and so can what the option itself holds.
+            let underlying = underlying_type.amount();
+            assert!(is_paid(underlying - 10..=underlying + 1));
+        }
+
+        let coin_spends = alice
+            .wallet
+            .transfer_options(option_ids.clone(), bob.puzzle_hash, 0, None)
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+        bob.wait_for_puzzles().await;
+
+        for fee in [0, 10] {
+            let coin_spends = bob.wallet.exercise_options(option_ids.clone(), fee).await?;
+            assert_all_shown(&bob, coin_spends, fee, underlying_coin_id).await?;
+        }
+
+        let coin_spends = bob.wallet.exercise_options(option_ids, 0).await?;
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+        alice.wait_for_puzzles().await;
     }
 
     Ok(())
