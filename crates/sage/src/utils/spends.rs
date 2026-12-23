@@ -1,15 +1,34 @@
 use chia_wallet_sdk::prelude::*;
-use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
+use sage_wallet::{
+    SpendGuard, SyncCommand, Transaction, WalletKind, insert_transaction, is_fully_signed,
+};
 
-use crate::{Deadline, Error, Result, Sage};
+use crate::{Deadline, Error, Result, Sage, SpendOrigin};
 
 impl Sage {
+    /// Signs a transaction that Sage has just made.
     pub(crate) async fn sign(
         &self,
         coin_spends: Vec<CoinSpend>,
         partial: bool,
     ) -> Result<SpendBundle> {
+        self.sign_from(coin_spends, partial, SpendOrigin::Sage)
+            .await
+    }
+
+    pub(crate) async fn sign_from(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+        partial: bool,
+        origin: SpendOrigin,
+    ) -> Result<SpendBundle> {
         let wallet = self.wallet()?;
+
+        if matches!(wallet.kind, WalletKind::Vault { .. }) {
+            return self
+                .sign_vault_transaction(&wallet, coin_spends, partial, origin)
+                .await;
+        }
 
         let master_sk = self.master_secret_key(&wallet)?;
 

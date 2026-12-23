@@ -142,11 +142,27 @@ impl VaultMarker {
                 condition.puzzle_hash == coin.puzzle_hash && condition.amount == coin.amount
             })?;
 
+        Self::from_create_coin(&allocator, &create_coin, recovery_key, genesis_challenge)
+    }
+
+    /// Reads a marker from the condition that creates it.
+    pub fn from_create_coin(
+        allocator: &Allocator,
+        create_coin: &CreateCoin<NodePtr>,
+        recovery_key: PublicKey,
+        genesis_challenge: Bytes32,
+    ) -> Option<Self> {
+        if create_coin.amount != 0
+            || create_coin.puzzle_hash != vault_marker_puzzle_hash(recovery_key)
+        {
+            return None;
+        }
+
         let Memos::Some(memos) = create_coin.memos else {
             return None;
         };
 
-        let [memo] = <[Bytes; 1]>::from_clvm(&allocator, memos).ok()?;
+        let [memo] = <[Bytes; 1]>::from_clvm(allocator, memos).ok()?;
 
         Self::from_memo(&memo, recovery_key, genesis_challenge)
     }

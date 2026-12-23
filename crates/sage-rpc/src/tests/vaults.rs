@@ -1,5 +1,8 @@
 use anyhow::{Result, bail};
 use chia_wallet_sdk::{
+    chia::puzzle_types::Memos,
+    clvm_utils::ToTreeHash,
+    driver::{P2Singleton, Vault, VaultInfo},
     prelude::*,
     test::{BlsPair, sign_transaction},
     utils::Address,
@@ -8,8 +11,11 @@ use sage_api::{
     AddVaultKey, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit, GetWalletAddress,
     ImportVault, SetChangeAddress, VaultKeyKind, VaultKeyRole, VaultState, WalletKind,
 };
-use sage_database::VaultConfig;
-use sage_wallet::{SyncEvent, VaultMarker, build_vault, vault_p2_puzzle_hash};
+use sage_database::{VaultConfig, VaultLayout};
+use sage_wallet::{
+    SyncEvent, VAULT_MESSAGE_MODE, VaultMarker, build_vault, spend_everyday_side, vault_hashes,
+    vault_p2_puzzle_hash,
+};
 
 use super::*;
 
@@ -437,6 +443,80 @@ async fn test_view_only_vault_refuses_to_sign() -> Result<()> {
         change_address: None,
     })
     .await?;
+
+    Ok(())
+}
+
+/// Whatever comes in through the API is checked before it's signed for a vault.
+#[tokio::test]
+async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+
+    app.import_vault(import(vault_id(launcher_id), Some(mnemonic(1))))
+        .await?;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+
+    let sage = app.sage.read().await;
+    let history = sage.wallet()?.db.vault_history(launcher_id).await?;
+    drop(sage);
+    let current = *history.current().expect("the vault should be synced");
+    let custody_hash = current.inner_puzzle_hash.expect("known puzzle");
+    let vault = Vault::new(
+        current.coin,
+        history.current_proof().expect("known parent"),
+        VaultInfo::new(launcher_id, custody_hash.into()),
+    );
+
+    let p2 = P2Singleton::new(launcher_id, 0);
+    let coin = app.sim.lock().await.new_coin(p2.tree_hash().into(), 1000);
+
+    let request = |target: Bytes32, expires: bool| -> Result<SignCoinSpends> {
+        let mut ctx = SpendContext::new();
+        let delegated = ctx.delegated_spend(Conditions::new().reserve_fee(1000))?;
+        let spend = p2.spend(&mut ctx, custody_hash, 1, delegated)?;
+        ctx.spend(coin, spend)?;
+
+        let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+        let coin_id = ctx.alloc(&coin.coin_id())?;
+        let mut conditions = Conditions::new()
+            .create_coin(target, 1, Memos::None)
+            .send_message(VAULT_MESSAGE_MODE, hash.to_vec().into(), vec![coin_id]);
+        if expires {
+            conditions = conditions.assert_before_seconds_absolute(4_000_000_000);
+        }
+
+        let delegated = ctx.delegated_spend(conditions)?;
+        let spend = spend_everyday_side(
+            &mut ctx,
+            &VaultLayout::Active(config.clone()),
+            delegated,
+            &[secret_key(1).public_key()],
+        )?;
+        vault.spend(&mut ctx, &spend)?;
+
+        Ok(SignCoinSpends {
+            coin_spends: ctx.take().iter().map(json_spend).collect(),
+            aggregated_signature: None,
+            auto_submit: true,
+            partial: false,
+        })
+    };
+
+    let other = VaultConfig::new(secret_key(3).public_key(), secret_key(2).public_key(), WAIT);
+    let other_hash = vault_hashes(&other)?.inner_puzzle_hash.into();
+    expect_error(
+        app.sign_coin_spends(request(other_hash, true)?).await,
+        "it would change the vault's keys",
+    )?;
+    expect_error(
+        app.sign_coin_spends(request(custody_hash, false)?).await,
+        "it doesn't expire",
+    )?;
+
+    app.sign_coin_spends(request(custody_hash, true)?).await?;
 
     Ok(())
 }

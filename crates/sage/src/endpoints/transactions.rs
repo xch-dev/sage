@@ -21,10 +21,10 @@ use sage_wallet::{MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletNftMint, Wa
 use tokio::time::timeout;
 
 use crate::{
-    ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
-    json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, rust_bundle,
-    rust_spend, selectable_coin_ids,
+    ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, SpendOrigin, amount_after_fee,
+    build_with_fee, json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids,
+    parse_did_id, parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature,
+    rust_bundle, rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -668,7 +668,9 @@ impl Sage {
             .into_iter()
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
-        let mut spend_bundle = self.sign(coin_spends, req.partial).await?;
+        let mut spend_bundle = self
+            .sign_from(coin_spends, req.partial, SpendOrigin::Request)
+            .await?;
 
         if let Some(signature) = req.aggregated_signature {
             let existing = parse_signature(signature)?;

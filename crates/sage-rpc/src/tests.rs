@@ -482,15 +482,23 @@ fn quoted_spend(amount: u64, conditions: Conditions) -> Result<CoinSpendJson> {
     let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
     let coin = Coin::new(Bytes32::new([1; 32]), ctx.tree_hash(puzzle).into(), amount);
 
-    Ok(CoinSpendJson {
+    Ok(json_spend(&CoinSpend::new(
+        coin,
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&NodePtr::NIL)?,
+    )))
+}
+
+fn json_spend(spend: &CoinSpend) -> CoinSpendJson {
+    CoinSpendJson {
         coin: CoinJson {
-            parent_coin_info: hex::encode(coin.parent_coin_info),
-            puzzle_hash: hex::encode(coin.puzzle_hash),
-            amount: Amount::u64(coin.amount),
+            parent_coin_info: hex::encode(spend.coin.parent_coin_info),
+            puzzle_hash: hex::encode(spend.coin.puzzle_hash),
+            amount: Amount::u64(spend.coin.amount),
         },
-        puzzle_reveal: hex::encode(ctx.serialize(&puzzle)?),
-        solution: hex::encode(ctx.serialize(&NodePtr::NIL)?),
-    })
+        puzzle_reveal: hex::encode(&spend.puzzle_reveal),
+        solution: hex::encode(&spend.solution),
+    }
 }
 
 #[tokio::test]

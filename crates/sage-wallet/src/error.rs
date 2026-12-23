@@ -13,7 +13,7 @@ use sage_database::{CoinKind, DatabaseError};
 use thiserror::Error;
 use tokio::{task::JoinError, time::error::Elapsed};
 
-use crate::{MAX_SPLIT_OUTPUTS, VaultLayoutError};
+use crate::{MAX_SPLIT_OUTPUTS, VaultLayoutError, VaultSafetyError};
 
 #[derive(Debug, Error)]
 pub enum WalletError {
@@ -130,6 +130,9 @@ pub enum WalletError {
 
     #[error("Vault layout error: {0}")]
     VaultLayout(#[from] VaultLayoutError),
+
+    #[error("Sage won't sign this for the vault: {0}")]
+    VaultSafety(#[from] VaultSafetyError),
 
     #[error("This wallet isn't a vault")]
     NotVault,
@@ -282,6 +285,7 @@ impl WalletError {
             | Self::NotVault
             | Self::InvalidVault(..)
             | Self::VaultLayout(..)
+            | Self::VaultSafety(..)
             | Self::UnknownPublicKey
             | Self::AggSigUnsafe
             | Self::MissingXchCoin(..)
