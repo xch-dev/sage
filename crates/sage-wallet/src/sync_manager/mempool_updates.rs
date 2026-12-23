@@ -969,6 +969,7 @@ mod tests {
             created_height: Some(1),
             spent_height: None,
             is_melted: false,
+            is_settled: false,
             created_timestamp: None,
         });
 

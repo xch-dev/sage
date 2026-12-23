@@ -64,7 +64,7 @@ pub async fn fetch_coins_from_peers(
     Err(last_error)
 }
 
-/// Whether every peer that answers says so, and at least one does. A single wrong peer can't make
+/// Whether most peers say so, and none of the others disagree. A single wrong peer can't make
 /// something look final that way, unless it's the only one.
 pub async fn do_peers_agree<T>(
     peers: &[(WalletPeer, u32)],
@@ -79,17 +79,17 @@ where
             .map(|(peer, peak_height)| check(peer.clone(), *peak_height)),
     )
     .await;
-    let mut is_agreed = false;
+    let mut agreed = 0;
 
     for answer in answers {
         match answer {
-            Ok(true) => is_agreed = true,
+            Ok(true) => agreed += 1,
             Ok(false) => return false,
             Err(error) => warn!("Failed to check whether something is final: {error}"),
         }
     }
 
-    is_agreed
+    agreed * 2 > peers.len()
 }
 
 /// Whether a coin was spent so long ago that a reorg can't change it.
@@ -725,8 +725,9 @@ impl WalletPeer {
         height: u32,
     ) -> Result<(Bytes32, Option<u64>), WalletError> {
         #[cfg(test)]
-        if self.block_timestamp.is_some() {
-            return Ok((Bytes32::default(), self.block_timestamp));
+        if let Some(timestamp) = self.block_timestamp {
+            return check_timestamp(Some(timestamp))
+                .map(|()| (Bytes32::default(), Some(timestamp)));
         }
 
         let header_block = self
@@ -742,7 +743,17 @@ impl WalletPeer {
             .as_ref()
             .map(|block| block.timestamp);
 
+        check_timestamp(timestamp)?;
+
         Ok((header_block.header_hash(), timestamp))
+    }
+}
+
+/// Turns down a time that's too far in the future for the database to store.
+fn check_timestamp(timestamp: Option<u64>) -> Result<(), WalletError> {
+    match timestamp.map(i64::try_from) {
+        Some(Err(_)) => Err(WalletError::PeerMisbehaved),
+        _ => Ok(()),
     }
 }
 
@@ -1055,6 +1066,43 @@ mod tests {
             sent?;
             check(found, &(program.clone(), program.clone()), matches);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_most_peers_have_to_agree() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let no_answer = || Err(WalletError::PeerMisbehaved);
+
+        for (answers, expected) in [
+            (vec![], false),
+            (vec![Ok(true)], true),
+            (vec![Ok(true), Ok(true), Ok(false)], false),
+            (vec![Ok(true), Ok(true), no_answer()], true),
+            (vec![Ok(true), no_answer()], false),
+            (vec![Ok(true), no_answer(), no_answer()], false),
+        ] {
+            let peers = vec![(peer.clone(), 1); answers.len()];
+            let answers = std::sync::Mutex::new(answers);
+            let next = |_, _| {
+                let answer = answers.lock().expect("not poisoned").pop();
+                async { answer.expect("one for each peer") }
+            };
+            assert_eq!(do_peers_agree(&peers, next).await, expected);
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_turn_down_impossible_timestamp() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let nonsense = peer.with_block_timestamp(u64::MAX).block_timestamp(1).await;
+        assert!(matches!(nonsense, Err(WalletError::PeerMisbehaved)));
+        let possible = peer.with_block_timestamp(5).block_timestamp(1).await?;
+        assert_eq!(possible.1, 5);
         Ok(())
     }
 

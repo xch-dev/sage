@@ -385,6 +385,11 @@ impl Sage {
             .expect("pending handle sends lock poisoned")
             .clear();
 
+        // Recovery keys that were only entered are for the vault that's open.
+        if self.wallet.as_ref().map(|wallet| wallet.fingerprint) != self.config.global.fingerprint {
+            self.forget_all_entered_keys();
+        }
+
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
             self.switch_network().await?;

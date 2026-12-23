@@ -19,6 +19,8 @@ pub struct VaultCoin {
     pub spent_height: Option<u32>,
     /// Whether the coin's spend ended the vault.
     pub is_melted: bool,
+    /// Whether peers agree that whatever the vault was before this coin is final.
+    pub is_settled: bool,
     pub created_timestamp: Option<u64>,
 }
 
@@ -94,6 +96,15 @@ impl VaultHistory {
     pub fn current_proof(&self) -> Option<Proof> {
         self.current()?;
         self.proof(self.coins.len() - 1)
+    }
+
+    /// The last coin from before the vault became what it is now, if that's different.
+    pub fn replaced(&self) -> Option<&VaultCoin> {
+        let current = self.current()?;
+
+        self.coins
+            .iter()
+            .rfind(|coin| coin.inner_puzzle_hash != current.inner_puzzle_hash)
     }
 
     /// Whether every coin's inner puzzle is known, all the way from the launcher.
@@ -178,7 +189,8 @@ impl DatabaseTx<'_> {
                 inner_puzzle_hash = COALESCE(inner_puzzle_hash, excluded.inner_puzzle_hash),
                 created_height = excluded.created_height,
                 spent_height = excluded.spent_height,
-                is_melted = is_melted AND excluded.spent_height IS NOT NULL
+                is_melted = is_melted AND excluded.spent_height IS NOT NULL,
+                is_settled = is_settled AND excluded.created_height IS NOT NULL
             ",
         )
         .bind(coin.coin_id().as_ref())
@@ -204,6 +216,16 @@ impl DatabaseTx<'_> {
 
         Ok(())
     }
+
+    /// Records that whatever the vault was before this coin is final.
+    pub async fn settle_vault_coin(&mut self, coin_id: Bytes32) -> Result<()> {
+        sqlx::query("UPDATE vault_coins SET is_settled = TRUE WHERE hash = ?")
+            .bind(coin_id.as_ref())
+            .execute(&mut *self.tx)
+            .await?;
+
+        Ok(())
+    }
 }
 
 fn vault_coin_from_row(row: &SqliteRow) -> Result<VaultCoin> {
@@ -219,6 +241,7 @@ fn vault_coin_from_row(row: &SqliteRow) -> Result<VaultCoin> {
         created_height: row.get::<Option<i64>, _>("created_height").convert()?,
         spent_height: row.get::<Option<i64>, _>("spent_height").convert()?,
         is_melted: row.get("is_melted"),
+        is_settled: row.get("is_settled"),
         created_timestamp: row.get::<Option<i64>, _>("timestamp").convert()?,
     })
 }

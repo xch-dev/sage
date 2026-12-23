@@ -313,16 +313,18 @@ impl Sage {
         // for something else or it expires. That doesn't take a transaction.
         if row.operation.kind != VaultOperationKind::Create {
             if req.auto_submit {
-                let is_too_early = row.operation.kind == VaultOperationKind::FinishRecovery
-                    && wallet
-                        .vault_status()
-                        .await?
-                        .is_wait_over(wallet.db.chain_timestamp().await?)
-                        == Some(false);
+                // It's either not submitted yet, or it never expires, since nobody has to sign it.
+                // Anyone could submit that one, so there's nothing to wait for.
+                let is_forgotten = row.operation.kind == VaultOperationKind::FinishRecovery
+                    && (row.operation.expiration_timestamp.is_none()
+                        || wallet
+                            .vault_status()
+                            .await?
+                            .is_wait_over(wallet.db.chain_timestamp().await?)
+                            == Some(false));
 
                 let mut tx = wallet.db.tx().await?;
-                if is_too_early {
-                    // It hasn't been submitted yet.
+                if is_forgotten {
                     tx.delete_vault_operation(row.id).await?;
                 } else {
                     tx.cancel_vault_operation(row.id, None).await?;
@@ -861,13 +863,14 @@ impl Sage {
     }
 }
 
-/// What Sage is doing to a vault, if that could still be changed. There's only ever one of these at
-/// a time, since anything else waits for it.
+/// What Sage is doing to a vault, if that could still be changed. Anything else waits for it, so
+/// there's only more than one of these if a reorg undoes something. Then it's the latest, which is
+/// the one that the user sees.
 pub(super) async fn pending_operation(db: &Database) -> Result<VaultOperationRow> {
     db.vault_operations()
         .await?
         .into_iter()
-        .find(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
+        .rfind(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
         .ok_or(Error::VaultNotPending)
 }
 
@@ -878,7 +881,7 @@ async fn cancellable_operation(db: &Database) -> Result<VaultOperationRow> {
             .vault_operations()
             .await?
             .into_iter()
-            .find(|row| row.is_cancelled && !row.is_failed && row.cancel_spend_bundle.is_some())
+            .rfind(|row| row.is_cancelled && !row.is_failed && row.cancel_spend_bundle.is_some())
             .ok_or(Error::VaultNotPending),
         result => result,
     }
@@ -909,7 +912,8 @@ pub(super) fn replacement_fee(fee: u64, fee_per_cost: Option<f64>, lowest_fee: u
     }
 }
 
-/// The coins that pay for a vault, starting with the one that creates it.
+/// The coins that pay for a vault, starting with the one that creates it. If the paying wallet was
+/// deleted and added again, it doesn't hold them anymore, but they're still in what was signed.
 async fn payment_coin_ids(
     payer: &Wallet,
     launcher_id: Bytes32,
@@ -920,11 +924,23 @@ async fn payment_coin_ids(
             .ok_or(Error::VaultNotPending)?;
     let mut coin_ids = vec![payment_coin_id];
 
-    for coin_id in payer.db.held_coin_ids(launcher_id).await? {
-        if coin_id != payment_coin_id {
-            coin_ids.push(coin_id);
-        }
+    coin_ids.extend(payer.db.held_coin_ids(launcher_id).await?);
+
+    for bundle in iter::once(&row.operation.spend_bundle).chain(&row.cancel_spend_bundle) {
+        let spent = bundle
+            .coin_spends
+            .iter()
+            .map(|spend| spend.coin.coin_id())
+            .collect_vec();
+
+        coin_ids.extend(
+            bundle
+                .coin_spends
+                .iter()
+                .filter(|spend| !spent.contains(&spend.coin.parent_coin_info))
+                .map(|spend| spend.coin.coin_id()),
+        );
     }
 
-    Ok(coin_ids)
+    Ok(coin_ids.into_iter().unique().collect())
 }

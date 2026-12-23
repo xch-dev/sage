@@ -58,7 +58,6 @@ impl Sage {
             self.config.global.fingerprint = previous;
             return Err(error);
         }
-        self.forget_all_entered_keys();
         // Logout is already persisted and the local wallet is closed before
         // we notify sync. A stopped receiver cannot keep the wallet open.
         match self.switch_wallet().await {
@@ -274,6 +273,11 @@ impl Sage {
             ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
             ensure_no_vault_transactions(slice::from_ref(&database)).await?;
             ensure_no_unfinished_vaults(slice::from_ref(&database)).await?;
+
+            // Without the database, it would look like the vault has no use for the new keys.
+            if has_unfinished_operation(slice::from_ref(&database)).await? {
+                return Err(Error::VaultKeysChanging);
+            }
 
             // Delete the specific SQLite file for this network
             remove_sqlite_database(&database)?;
