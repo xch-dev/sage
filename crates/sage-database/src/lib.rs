@@ -181,6 +181,15 @@ pub enum DatabaseError {
 
     #[error("Public key not found for puzzle hash")]
     PublicKeyNotFound,
+
+    #[error("The layout of the vault is missing its recovery side or target")]
+    VaultConfigNotFound,
+
+    #[error("Invalid vault key")]
+    InvalidVaultKey,
+
+    #[error("Streamable error: {0}")]
+    Streamable(#[from] chia_wallet_sdk::chia::traits::Error),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, DatabaseError>;

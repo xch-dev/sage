@@ -122,6 +122,12 @@ pub enum Error {
     #[error("Key {0} is used by a wallet, so it can only be removed by deleting the wallet")]
     KeyInUse(u32),
 
+    #[error("Key {0} is used by the vault \"{1}\", which may not be possible to use without it")]
+    KeyUsedByVault(u32, String),
+
+    #[error("A vault only exists on the network that it was created on")]
+    VaultNetwork,
+
     #[error(
         "{0} partial offers of this wallet still hold funds, and deleting its data would delete          the terms that are needed to get them back. Cancel those offers first."
     )]
@@ -432,6 +438,8 @@ impl Error {
             | Self::InvalidKey
             | Self::WalletExists(..)
             | Self::KeyInUse(..)
+            | Self::KeyUsedByVault(..)
+            | Self::VaultNetwork
             | Self::PartialOffersHoldFunds(..)
             | Self::PartialOfferCheck(..)
             | Self::KeyConflict(..)

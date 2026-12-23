@@ -1259,7 +1259,7 @@ mod tests {
             alice.wallet.db.clone(),
             alice.wallet.shared_db.clone(),
             alice.wallet.fingerprint,
-            alice.wallet.kind,
+            alice.wallet.kind.clone(),
             alice.wallet.genesis_challenge,
             alice.wallet.agg_sig_constants,
             Some(external),

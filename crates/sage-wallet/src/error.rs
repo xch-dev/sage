@@ -122,6 +122,12 @@ pub enum WalletError {
     #[error("Watch-only wallets can't create or sign transactions")]
     WatchOnly,
 
+    #[error("Sage doesn't have the keys to sign for this vault")]
+    ViewOnlyVault,
+
+    #[error("This wallet isn't a vault")]
+    NotVault,
+
     #[error("Missing secret key")]
     UnknownPublicKey,
 
@@ -266,6 +272,8 @@ impl WalletError {
             | Self::InsufficientDerivations
             | Self::DerivationsNotSupported
             | Self::WatchOnly
+            | Self::ViewOnlyVault
+            | Self::NotVault
             | Self::UnknownPublicKey
             | Self::AggSigUnsafe
             | Self::MissingXchCoin(..)

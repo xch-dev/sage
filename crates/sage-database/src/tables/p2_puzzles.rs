@@ -6,7 +6,8 @@ use chia_wallet_sdk::{
 use sqlx::{SqliteExecutor, query};
 
 use crate::{
-    Convert, Database, DatabaseError, DatabaseTx, PartialOfferP2, Result, partial_offer_p2,
+    Convert, Database, DatabaseError, DatabaseTx, PartialOfferP2, Result, VaultReservedP2,
+    partial_offer_p2, vault_address_nonce, vault_reserved_p2,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,6 +20,10 @@ pub enum P2PuzzleKind {
     External,
     /// The 1-of-2 puzzle of a partial offer coin.
     PartialOffer,
+    /// One of a vault's addresses.
+    Vault,
+    /// The puzzle of coins that a vault has reserved for an offer.
+    VaultReserved,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +36,13 @@ pub enum P2Puzzle {
     External,
     /// A partial offer coin, which the maker can claw back.
     PartialOffer(PartialOfferP2),
+    /// One of a vault's addresses, which are told apart by a nonce. Its coins are spent by a message
+    /// from the vault.
+    Vault {
+        nonce: u32,
+    },
+    /// A coin that a vault has reserved for an offer, which the vault can take back.
+    VaultReserved(VaultReservedP2),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,6 +138,12 @@ impl Database {
             P2PuzzleKind::External => Ok(P2Puzzle::External),
             P2PuzzleKind::PartialOffer => Ok(P2Puzzle::PartialOffer(
                 partial_offer_p2(&self.pool, puzzle_hash).await?,
+            )),
+            P2PuzzleKind::Vault => Ok(P2Puzzle::Vault {
+                nonce: vault_address_nonce(&self.pool, puzzle_hash).await?,
+            }),
+            P2PuzzleKind::VaultReserved => Ok(P2Puzzle::VaultReserved(
+                vault_reserved_p2(&self.pool, puzzle_hash).await?,
             )),
         }
     }
@@ -237,7 +255,7 @@ impl DatabaseTx<'_> {
 }
 
 async fn custody_p2_puzzle_hashes(conn: impl SqliteExecutor<'_>) -> Result<Vec<Bytes32>> {
-    query!("SELECT hash FROM p2_puzzles WHERE kind IN (0, 3, 4)")
+    query!("SELECT hash FROM p2_puzzles WHERE kind IN (0, 3, 4, 6)")
         .fetch_all(conn)
         .await?
         .into_iter()
@@ -272,7 +290,7 @@ async fn is_custody_p2_puzzle_hash(
     let puzzle_hash = puzzle_hash.as_ref();
 
     Ok(query!(
-        "SELECT COUNT(*) AS count FROM p2_puzzles WHERE hash = ? AND kind IN (0, 3, 4)",
+        "SELECT COUNT(*) AS count FROM p2_puzzles WHERE hash = ? AND kind IN (0, 3, 4, 6)",
         puzzle_hash
     )
     .fetch_one(conn)
@@ -543,7 +561,7 @@ async fn external_p2_puzzle_hashes(conn: impl SqliteExecutor<'_>) -> Result<Vec<
 }
 
 async fn unsynced_custody_p2_puzzle_hashes(conn: impl SqliteExecutor<'_>) -> Result<Vec<Bytes32>> {
-    query!("SELECT hash FROM p2_puzzles WHERE kind IN (0, 3, 4) AND is_synced = FALSE")
+    query!("SELECT hash FROM p2_puzzles WHERE kind IN (0, 3, 4, 6) AND is_synced = FALSE")
         .fetch_all(conn)
         .await?
         .into_iter()
@@ -623,6 +641,8 @@ async fn p2_puzzle_kind(
         3 => P2PuzzleKind::Arbor,
         4 => P2PuzzleKind::External,
         5 => P2PuzzleKind::PartialOffer,
+        6 => P2PuzzleKind::Vault,
+        7 => P2PuzzleKind::VaultReserved,
         _ => return Err(DatabaseError::InvalidEnumVariant),
     })
 }

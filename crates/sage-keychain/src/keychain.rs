@@ -44,10 +44,10 @@ impl Keychain {
         codec::encode(&self.keys)
     }
 
-    /// Prepare a replacement keychain without removing the live key until persistence succeeds.
-    pub fn to_bytes_without(&self, fingerprint: u32) -> Result<Vec<u8>, KeychainError> {
+    /// Prepare a replacement keychain without removing the live keys until persistence succeeds.
+    pub fn to_bytes_without(&self, fingerprints: &[u32]) -> Result<Vec<u8>, KeychainError> {
         let mut keys = self.keys.iter().collect::<HashMap<_, _>>();
-        keys.remove(&fingerprint);
+        keys.retain(|fingerprint, _| !fingerprints.contains(fingerprint));
         codec::encode(&keys)
     }
 
@@ -299,7 +299,7 @@ mod tests {
             Some(secret_key.to_bytes())
         );
 
-        let remaining = Keychain::from_bytes(&keychain.to_bytes_without(mnemonic_fingerprint)?)?;
+        let remaining = Keychain::from_bytes(&keychain.to_bytes_without(&[mnemonic_fingerprint])?)?;
         assert_eq!(
             remaining.fingerprints().collect::<Vec<_>>(),
             [secret_key_fingerprint]

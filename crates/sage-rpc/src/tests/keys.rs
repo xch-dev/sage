@@ -76,7 +76,11 @@ async fn adds_and_deletes_keys_without_wallets() -> Result<()> {
         "{error}"
     );
 
-    app.delete_key(DeleteKey { fingerprint }).await?;
+    app.delete_key(DeleteKey {
+        fingerprint,
+        delete_vault_key: false,
+    })
+    .await?;
     assert!(app.get_keys(GetKeys {}).await?.keys.is_empty());
 
     Ok(())
@@ -96,7 +100,10 @@ async fn wallet_keys_follow_their_wallets() -> Result<()> {
 
     // The key can't be removed while the wallet uses it.
     let error = app
-        .delete_key(DeleteKey { fingerprint })
+        .delete_key(DeleteKey {
+            fingerprint,
+            delete_vault_key: false,
+        })
         .await
         .expect_err("the key is in use");
     assert!(error.to_string().contains("used by a wallet"), "{error}");
@@ -110,7 +117,10 @@ async fn wallet_keys_follow_their_wallets() -> Result<()> {
     assert!(app.get_keys(GetKeys {}).await?.keys.is_empty());
 
     let error = app
-        .delete_key(DeleteKey { fingerprint })
+        .delete_key(DeleteKey {
+            fingerprint,
+            delete_vault_key: false,
+        })
         .await
         .expect_err("the key is gone");
     assert!(error.to_string().contains("Unknown fingerprint"), "{error}");

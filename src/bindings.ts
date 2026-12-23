@@ -1318,7 +1318,12 @@ export type DeleteKey = {
 /**
  * Key fingerprint
  */
-fingerprint: number }
+fingerprint: number; 
+/**
+ * Whether to remove the key even though a vault uses it. Without another copy of the key, the
+ * vault may not be possible to use or recover anymore
+ */
+delete_vault_key?: boolean }
 /**
  * Response for key removal
  */
@@ -2974,7 +2979,12 @@ public_key: string;
 /**
  * Whether the keychain holds the secret key, rather than only the public key
  */
-has_secrets: boolean }
+has_secrets: boolean; 
+/**
+ * The fingerprints of the wallets that use the key. A BLS wallet has the same fingerprint as
+ * its key, and vaults have their own
+ */
+used_by: number[] }
 /**
  * The kind of a key in the keychain
  */
@@ -4683,6 +4693,22 @@ export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: s
 export type UserSageAppSource = { kind: "zip" } | { kind: "url"; app_url: SageAppUrl }
 export type UserSageAppView = { common: SageAppCommonView; source: UserSageAppSource; pendingUpdate?: UserSageAppPendingUpdateView | null }
 /**
+ * A key that Sage has for a vault, whose secret is in the keychain.
+ */
+export type VaultKey = { 
+/**
+ * The entry in the keychain.
+ */
+fingerprint: number; 
+/**
+ * The key as it is in the vault. It can't always be told from the keychain without the secret.
+ */
+public_key: string; 
+/**
+ * Set if the vault's key is derived from the one in the keychain, rather than the same.
+ */
+derivation_index?: number | null }
+/**
  * View coin spends without signing
  */
 export type ViewCoinSpends = { 
@@ -4733,7 +4759,11 @@ export type Wallet =
 /**
  * The p2 puzzle hashes being watched. The first one is the wallet's receive address.
  */
-{ type: "watch"; p2_puzzle_hashes: string[] }) & { name: string; fingerprint: number; network?: string | null; delta_sync: boolean | null; emoji?: string | null; change_address?: string | null }
+{ type: "watch"; p2_puzzle_hashes: string[] } | 
+/**
+ * A vault only exists on one network, so its wallet's `network` is always set.
+ */
+{ type: "vault"; launcher_id: string; keys: VaultKey[] }) & { name: string; fingerprint: number; network?: string | null; delta_sync: boolean | null; emoji?: string | null; change_address?: string | null }
 export type WalletDefaults = { delta_sync: boolean; 
 /**
  * How many seconds after a transaction is created that it can no longer be confirmed, or 0
@@ -4757,7 +4787,24 @@ export type WalletKind =
 /**
  * The addresses being watched. The first one is the receive address
  */
-addresses: string[] } }
+addresses: string[] } } | 
+/**
+ * A vault, whose keys can be changed without changing its address. The keys that Sage has for
+ * it are separate entries in the keychain
+ */
+{ vault: { 
+/**
+ * The vault ID, which starts with `vault1`
+ */
+vault_id: string; 
+/**
+ * The hex encoded launcher ID, which is the same thing as the vault ID
+ */
+launcher_id: string; 
+/**
+ * The fingerprints of the keys that Sage has for the vault
+ */
+keys: number[] } }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.

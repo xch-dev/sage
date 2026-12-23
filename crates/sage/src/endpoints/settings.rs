@@ -11,7 +11,7 @@ use sage_api::{
     SetSelectedTheme, SetSelectedThemeResponse, SetTargetPeers, SetTargetPeersResponse,
     SetTransactionExpiration, SetTransactionExpirationResponse,
 };
-use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, TESTNET11};
+use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, TESTNET11, WalletKind};
 use sage_wallet::SyncCommand;
 use tracing::Level;
 
@@ -125,6 +125,10 @@ impl Sage {
             .iter_mut()
             .find(|w| w.fingerprint == req.fingerprint)
             .ok_or(Error::UnknownFingerprint)?;
+
+        if matches!(config.kind, WalletKind::Vault { .. }) && config.network != req.name {
+            return Err(Error::VaultNetwork);
+        }
 
         config.network = req.name;
 

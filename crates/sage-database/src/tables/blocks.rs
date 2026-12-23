@@ -26,7 +26,9 @@ impl Database {
     pub async fn latest_coin_height(&self) -> Result<u32> {
         let height: i64 = sqlx::query_scalar!(
             r#"SELECT MAX(COALESCE((SELECT MAX(created_height) FROM coins), 0),
-                        COALESCE((SELECT MAX(spent_height) FROM coins), 0)) AS "height!: i64""#,
+                        COALESCE((SELECT MAX(spent_height) FROM coins), 0),
+                        COALESCE((SELECT MAX(created_height) FROM vault_coins), 0),
+                        COALESCE((SELECT MAX(spent_height) FROM vault_coins), 0)) AS "height!: i64""#,
         )
         .fetch_one(&self.pool)
         .await?;
@@ -77,6 +79,10 @@ async fn unsynced_blocks(conn: impl SqliteExecutor<'_>, limit: u32) -> Result<Ve
         UNION
         SELECT spent_height AS height FROM coins
         INNER JOIN blocks ON blocks.height = coins.spent_height
+        WHERE blocks.timestamp IS NULL
+        UNION
+        SELECT created_height AS height FROM vault_coins
+        INNER JOIN blocks ON blocks.height = vault_coins.created_height
         WHERE blocks.timestamp IS NULL
         ORDER BY height DESC
         LIMIT ?

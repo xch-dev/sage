@@ -38,6 +38,7 @@ mod wallet_kind;
 mod xch;
 
 pub use coin_management::*;
+pub use derivations::*;
 pub use memos::*;
 pub use multi_send::*;
 pub use nfts::*;
@@ -143,11 +144,17 @@ impl Wallet {
         Ok(Some(now.saturating_add(expiration)))
     }
 
+    /// The vault that this wallet is.
+    pub fn launcher_id(&self) -> Result<Bytes32, WalletError> {
+        self.kind.launcher_id().ok_or(WalletError::NotVault)
+    }
+
     /// Watch wallets don't know the puzzle reveals of their coins, so they can't spend them.
     fn ensure_spendable(&self) -> Result<(), WalletError> {
         match self.kind {
             WalletKind::Bls { .. } => Ok(()),
             WalletKind::Watch => Err(WalletError::WatchOnly),
+            WalletKind::Vault { .. } => Err(WalletError::ViewOnlyVault),
         }
     }
 
@@ -559,6 +566,9 @@ impl Wallet {
                                 ),
                             )?,
                         P2Puzzle::External => return Err(WalletError::WatchOnly),
+                        P2Puzzle::Vault { .. } | P2Puzzle::VaultReserved(..) => {
+                            return Err(WalletError::ViewOnlyVault);
+                        }
                         P2Puzzle::PartialOffer(partial_offer) => {
                             // The maker's own puzzle is one of the two leaves of a partial
                             // offer coin, which is how what's left of it is clawed back.

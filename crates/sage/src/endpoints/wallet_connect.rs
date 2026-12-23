@@ -4,7 +4,7 @@ use chia_wallet_sdk::{
         bls::{master_to_wallet_hardened, master_to_wallet_unhardened, sign},
         puzzle_types::{DeriveSynthetic, Proof},
     },
-    driver::{P2DelegatedConditionsLayer, P2OneOfManyLayer},
+    driver::{P2ConditionsOrSingleton, P2DelegatedConditionsLayer, P2OneOfManyLayer, P2Singleton},
     prelude::*,
     types::MerkleTree,
 };
@@ -114,6 +114,23 @@ impl Sage {
                     .root(),
                 )
                 .construct_puzzle(&mut ctx)?,
+                P2Puzzle::Vault { nonce } => {
+                    // Only the solution depends on the vault's current coin and what it signs.
+                    let nothing = Spend::new(NodePtr::NIL, NodePtr::NIL);
+                    P2Singleton::new(wallet.launcher_id()?, nonce as usize)
+                        .spend(&mut ctx, Bytes32::default(), 1, nothing)?
+                        .puzzle
+                }
+                P2Puzzle::VaultReserved(reserved) => {
+                    let nothing = Spend::new(NodePtr::NIL, NodePtr::NIL);
+                    P2ConditionsOrSingleton::new(
+                        wallet.launcher_id()?,
+                        reserved.nonce as usize,
+                        reserved.fixed_conditions_hash,
+                    )
+                    .p2_singleton_spend(&mut ctx, Bytes32::default(), 1, nothing)?
+                    .puzzle
+                }
                 P2Puzzle::External => return Err(WalletError::WatchOnly.into()),
             };
 

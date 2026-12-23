@@ -11,6 +11,9 @@ pub struct KeyInfo {
     pub public_key: String,
     /// Whether the keychain holds the secret key, rather than only the public key
     pub has_secrets: bool,
+    /// The fingerprints of the wallets that use the key. A BLS wallet has the same fingerprint as
+    /// its key, and vaults have their own
+    pub used_by: Vec<u32>,
 }
 
 /// The kind of a key in the keychain

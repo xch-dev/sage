@@ -5,6 +5,8 @@ use sage_api::Amount;
 
 use crate::{Error, Result};
 
+const VAULT_ID_PREFIX: &str = "vault";
+
 pub fn parse_asset_id(input: String) -> Result<Bytes32> {
     let asset_id: [u8; 32] = hex::decode(&input)?
         .try_into()
@@ -47,6 +49,10 @@ pub fn parse_nft_id(input: String) -> Result<Bytes32> {
     }
 
     Ok(address.puzzle_hash)
+}
+
+pub fn encode_vault_id(launcher_id: Bytes32) -> Result<String> {
+    Ok(Address::new(launcher_id, VAULT_ID_PREFIX.to_string()).encode()?)
 }
 
 pub fn parse_option_id(input: String) -> Result<Bytes32> {

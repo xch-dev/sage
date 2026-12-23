@@ -32,10 +32,10 @@ use sage_api::{
 };
 use sage_config::{Wallet, WalletKind as ConfigWalletKind};
 use sage_database::{Database, Derivation};
-use sage_wallet::{SyncCommand, WalletKind};
+use sage_wallet::{SyncCommand, WalletKind, vault_p2_puzzle_hash};
 use sqlx::{Connection, SqliteConnection, query, query_scalar, sqlite::SqliteConnectOptions};
 
-use crate::{Error, Result, Sage, assign_fingerprint, watch_p2_puzzles};
+use crate::{Error, Result, Sage, assign_fingerprint, encode_vault_id, watch_p2_puzzles};
 
 impl Sage {
     pub async fn login(&mut self, req: Login) -> Result<LoginResponse> {
@@ -85,6 +85,7 @@ impl Sage {
 
         if req.delete_coins {
             query!("DELETE FROM coins").execute(&pool).await?;
+            query("DELETE FROM vault_coins").execute(&pool).await?;
         }
 
         if req.delete_assets {
@@ -167,7 +168,7 @@ impl Sage {
         // A wallet whose key is missing from the keychain, such as after restoring an older
         // `keys.bin`, is hidden from the wallet list. Importing its key again restores it.
         let restoring = match self.wallet_entry(fingerprint).map(|wallet| &wallet.kind) {
-            Some(ConfigWalletKind::Watch { .. }) => {
+            Some(ConfigWalletKind::Watch { .. } | ConfigWalletKind::Vault { .. }) => {
                 return Err(Error::FingerprintCollision(fingerprint));
             }
             Some(ConfigWalletKind::Bls) if self.keychain.contains(fingerprint) => {
@@ -308,23 +309,30 @@ impl Sage {
             self.logout(Logout {}).await?;
         }
 
-        let owns_key = self
+        let used_keys = self
             .wallet_entry(req.fingerprint)
-            .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls));
+            .map_or_else(Vec::new, |wallet| match &wallet.kind {
+                ConfigWalletKind::Bls => vec![req.fingerprint],
+                ConfigWalletKind::Watch { .. } => Vec::new(),
+                ConfigWalletKind::Vault { keys, .. } => {
+                    keys.iter().map(|key| key.fingerprint).collect()
+                }
+            });
         let original = self.wallet_config.clone();
         self.wallet_config
             .wallets
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
-        let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
-        if let Err(error) =
-            self.persist_wallet_deletion(req.fingerprint, remove_key, &original, &path)
-        {
+        let removed_keys: Vec<u32> = used_keys
+            .into_iter()
+            .filter(|&fingerprint| req.delete_keys && !self.is_key_used(fingerprint))
+            .collect();
+        if let Err(error) = self.persist_wallet_deletion(&removed_keys, &original, &path) {
             self.wallet_config = original;
             return Err(error);
         }
-        if remove_key {
-            self.keychain.remove(req.fingerprint);
+        for fingerprint in removed_keys {
+            self.keychain.remove(fingerprint);
         }
         Ok(DeleteWalletResponse {})
     }
@@ -435,6 +443,10 @@ impl Sage {
             kind: KeyKind::Bls,
             public_key: hex::encode(master_pk.to_bytes()),
             has_secrets: self.keychain.has_secret_key(fingerprint),
+            used_by: self
+                .wallets_using_key(fingerprint)
+                .map(|wallet| wallet.fingerprint)
+                .collect(),
         }))
     }
 
@@ -471,6 +483,11 @@ impl Sage {
                         .collect::<Result<_>>()?,
                 }
             }
+            ConfigWalletKind::Vault { launcher_id, keys } => ApiWalletKind::Vault {
+                vault_id: encode_vault_id(*launcher_id)?,
+                launcher_id: hex::encode(launcher_id),
+                keys: keys.iter().map(|key| key.fingerprint).collect(),
+            },
         };
 
         Ok(Some(WalletInfo {
@@ -589,7 +606,9 @@ impl Sage {
 
         match &mut wallet.kind {
             ConfigWalletKind::Watch { p2_puzzle_hashes } => Ok(p2_puzzle_hashes),
-            ConfigWalletKind::Bls => Err(Error::NotWatchWallet(fingerprint)),
+            ConfigWalletKind::Bls | ConfigWalletKind::Vault { .. } => {
+                Err(Error::NotWatchWallet(fingerprint))
+            }
         }
     }
 
@@ -717,11 +736,18 @@ impl Sage {
         })
     }
 
-    /// Removes a key from the keychain. A key that a wallet uses can only be removed along with
-    /// the wallet, since the wallet can't be used without it.
+    /// Removes a key from the keychain. A key that a BLS wallet uses can only be removed along with
+    /// the wallet, since the wallet can't be used without it. A vault can have other keys, so its
+    /// keys can be removed if the caller asks for it.
     pub fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
-        if self.is_key_used(req.fingerprint) {
-            return Err(Error::KeyInUse(req.fingerprint));
+        for wallet in self.wallets_using_key(req.fingerprint) {
+            if !matches!(wallet.kind, ConfigWalletKind::Vault { .. }) {
+                return Err(Error::KeyInUse(req.fingerprint));
+            }
+
+            if !req.delete_vault_key {
+                return Err(Error::KeyUsedByVault(req.fingerprint, wallet.name.clone()));
+            }
         }
 
         if !self.keychain.remove(req.fingerprint) {
@@ -729,6 +755,15 @@ impl Sage {
         }
 
         self.save_keychain()?;
+
+        // The vaults open without the key either way, so it doesn't matter if this isn't saved.
+        for wallet in &mut self.wallet_config.wallets {
+            if let ConfigWalletKind::Vault { keys, .. } = &mut wallet.kind {
+                keys.retain(|key| key.fingerprint != req.fingerprint);
+            }
+        }
+
+        self.save_config()?;
 
         Ok(DeleteKeyResponse {})
     }
@@ -748,15 +783,28 @@ impl Sage {
 
         // Watch wallets don't make change, so a change address doesn't replace their first
         // watched address.
-        let WalletKind::Bls { intermediate_pk } = kind else {
-            let p2_puzzle_hash = self
-                .watched_p2_puzzle_hashes(req.fingerprint)
-                .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())
-                .ok_or(Error::NoWatchAddresses)?;
+        let intermediate_pk = match kind {
+            WalletKind::Bls { intermediate_pk } => intermediate_pk,
+            WalletKind::Watch => {
+                let p2_puzzle_hash = self
+                    .watched_p2_puzzle_hashes(req.fingerprint)
+                    .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())
+                    .ok_or(Error::NoWatchAddresses)?;
 
-            return Ok(GetWalletAddressResponse {
-                address: Address::new(p2_puzzle_hash, prefix).encode()?,
-            });
+                return Ok(GetWalletAddressResponse {
+                    address: Address::new(p2_puzzle_hash, prefix).encode()?,
+                });
+            }
+            WalletKind::Vault { launcher_id, .. } => {
+                // Another network could have a different vault with this address, or none at all.
+                if self.wallet_network_id(req.fingerprint) != req.network_id {
+                    return Err(Error::VaultNetwork);
+                }
+
+                return Ok(GetWalletAddressResponse {
+                    address: Address::new(vault_p2_puzzle_hash(launcher_id, 0), prefix).encode()?,
+                });
+            }
         };
 
         // Return the change_address override directly if one is configured
