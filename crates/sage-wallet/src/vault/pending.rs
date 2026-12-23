@@ -5,14 +5,15 @@
 //! again. If its coins were freed, the user could make the same payment again with other coins, and
 //! then both would go through.
 //!
-//! So Sage saves what it submits for a vault, and doesn't use its coins for anything else until it
+//! So Sage saves what it signs for a vault, and doesn't use its coins for anything else until it
 //! can't be confirmed anymore. That's once one of them was spent, or it expired, far enough in the
 //! past. Until then, it submits the transaction that was signed again, rather than another one like
 //! it. That's still the case if the transaction was in a block that a reorg took away, or if the
 //! wallet was resynced in between.
 //!
-//! Only transactions that Sage submitted are kept like this. Somebody who takes the vault's offer
-//! spends it too, but that's up to them.
+//! Something that's signed for a connected app is saved too, but it's up to the app to submit it.
+//! And somebody who takes the vault's offer spends it as well, but that's up to them. The offer
+//! already keeps its coins.
 
 #[cfg(test)]
 mod tests;
@@ -23,15 +24,16 @@ use chia_wallet_sdk::{
     chia::puzzle_types::singleton::{SingletonArgs, SingletonSolution},
     clvm_traits::FromClvm,
     clvmr::{Allocator, NodePtr},
-    driver::{Layer, Puzzle, SingletonLayer},
+    driver::{Layer, Puzzle, SingletonLayer, decode_offer},
     prelude::*,
     types::run_puzzle,
 };
+use indexmap::IndexSet;
 use sage_database::{VaultHistory, VaultTransaction};
 
 use crate::{
     Transaction, VAULT_MESSAGE_MODE, Wallet, WalletError, WalletPeer, insert_transaction,
-    insert_vault_transaction, is_fully_signed, is_placeholder_spend,
+    insert_vault_transaction, is_fully_signed,
 };
 
 /// How deep a block has to be before it's treated as final.
@@ -42,7 +44,7 @@ pub const VAULT_FINAL_BLOCKS: u32 = 32;
 const MAX_TIMESTAMP_ATTEMPTS: u32 = 10;
 
 /// The spend of the vault in a pending transaction.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PendingVaultSpend {
     pub index: usize,
     pub coin: Coin,
@@ -50,6 +52,9 @@ pub struct PendingVaultSpend {
     /// Whether it can spend a newer coin of the vault instead, without signing it again.
     pub is_movable: bool,
     pub expires_at: Option<u64>,
+    /// The coins that it approves the spends of, and how. It can't be confirmed unless they're all
+    /// spent that way. Any other spends which come with it can be left out or changed.
+    pub approvals: Vec<(Bytes32, Bytes)>,
 }
 
 /// What can be done with a pending transaction at the moment.
@@ -172,26 +177,40 @@ fn parse_vault_spend(
         })
         .min();
 
+    let mut approvals = Vec::new();
+
+    for condition in &conditions {
+        if let Condition::SendMessage(message) = condition
+            && message.mode == VAULT_MESSAGE_MODE
+            && let [coin_id] = message.data.as_slice()
+        {
+            approvals.push((
+                Bytes32::from_clvm(&allocator, *coin_id)?,
+                message.message.clone(),
+            ));
+        }
+    }
+
     Ok(Some(PendingVaultSpend {
         index,
         coin: spend.coin,
         inner_puzzle_hash,
         is_movable,
         expires_at,
+        approvals,
     }))
 }
 
 impl Wallet {
     /// Whether a transaction has to be saved before it's submitted.
-    pub fn is_vault_transaction(&self, spend_bundle: &SpendBundle) -> Result<bool, WalletError> {
-        let Some(launcher_id) = self.kind.launcher_id() else {
-            return Ok(false);
-        };
-
-        Ok(
-            submitted_vault_transaction(launcher_id, spend_bundle, &self.agg_sig_constants)?
-                .is_some(),
-        )
+    pub async fn is_vault_transaction(
+        &self,
+        spend_bundle: &SpendBundle,
+    ) -> Result<bool, WalletError> {
+        Ok(self
+            .submitted_vault_transaction(spend_bundle)
+            .await?
+            .is_some())
     }
 
     /// Saves a transaction for the transaction queue to submit, and returns the coin IDs to
@@ -201,10 +220,7 @@ impl Wallet {
         peer: &WalletPeer,
         spend_bundle: SpendBundle,
     ) -> Result<Vec<Bytes32>, WalletError> {
-        if let Some(launcher_id) = self.kind.launcher_id()
-            && let Some(transaction) =
-                submitted_vault_transaction(launcher_id, &spend_bundle, &self.agg_sig_constants)?
-        {
+        if let Some(transaction) = self.submitted_vault_transaction(&spend_bundle).await? {
             return insert_vault_transaction(&self.db, peer, self.genesis_challenge, transaction)
                 .await;
         }
@@ -219,32 +235,136 @@ impl Wallet {
         )
         .await
     }
+
+    /// Keeps the coins of something that the vault signed and this wallet doesn't submit, such as
+    /// for a connected app. Whoever has it can submit it, or add any signatures that it still needs.
+    pub async fn hold_signed_transaction(
+        &self,
+        spend_bundle: &SpendBundle,
+    ) -> Result<(), WalletError> {
+        let Some(launcher_id) = self.kind.launcher_id() else {
+            return Ok(());
+        };
+
+        let Some(transaction) = vault_transaction(launcher_id, spend_bundle, false)? else {
+            return Ok(());
+        };
+
+        let mut tx = self.db.tx().await?;
+        tx.insert_vault_transaction(&transaction).await?;
+        tx.commit().await?;
+
+        Ok(())
+    }
+
+    /// What has to be saved about a transaction that's in the mempool, if it's one that the vault
+    /// signed. It may have been submitted by a connected app or on another device.
+    pub(crate) async fn discovered_vault_transaction(
+        &self,
+        spend_bundle: &SpendBundle,
+    ) -> Result<Option<VaultTransaction>, WalletError> {
+        let Some(launcher_id) = self.kind.launcher_id() else {
+            return Ok(None);
+        };
+
+        let Some(vault_spend) = PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends)
+        else {
+            return Ok(None);
+        };
+
+        // Anyone can sign for a puzzle that they made up, so it has to be one that the vault had.
+        let is_known = self
+            .db
+            .vault_history(launcher_id)
+            .await?
+            .coins
+            .iter()
+            .any(|coin| coin.inner_puzzle_hash == Some(vault_spend.inner_puzzle_hash));
+
+        if !is_known {
+            return Ok(None);
+        }
+
+        self.submitted_vault_transaction(spend_bundle).await
+    }
+
+    /// What has to be saved about a transaction that's submitted, if it could be confirmed long
+    /// after that. Until all of its signatures are there, it can't be.
+    async fn submitted_vault_transaction(
+        &self,
+        spend_bundle: &SpendBundle,
+    ) -> Result<Option<VaultTransaction>, WalletError> {
+        let Some(launcher_id) = self.kind.launcher_id() else {
+            return Ok(None);
+        };
+
+        let Some(transaction) = vault_transaction(launcher_id, spend_bundle, true)? else {
+            return Ok(None);
+        };
+
+        if !is_fully_signed(
+            &spend_bundle.coin_spends,
+            &spend_bundle.aggregated_signature,
+            &self.agg_sig_constants,
+        )? || self
+            .is_own_offer(launcher_id, &spend_bundle.coin_spends)
+            .await?
+        {
+            return Ok(None);
+        }
+
+        Ok(Some(transaction))
+    }
+
+    /// Whether a transaction takes one of the vault's own offers. The offer already keeps its coins,
+    /// and if this transaction fails, somebody else can still take it.
+    async fn is_own_offer(
+        &self,
+        launcher_id: Bytes32,
+        coin_spends: &[CoinSpend],
+    ) -> Result<bool, WalletError> {
+        let Some(vault_spend) = PendingVaultSpend::find(launcher_id, coin_spends) else {
+            return Ok(false);
+        };
+
+        for row in self.db.offers(None).await? {
+            let offer = decode_offer(&row.encoded_offer)?;
+
+            let is_same = PendingVaultSpend::find(launcher_id, &offer.coin_spends).is_some_and(
+                |offer_spend| {
+                    offer_spend.inner_puzzle_hash == vault_spend.inner_puzzle_hash
+                        && offer_spend.expires_at == vault_spend.expires_at
+                        && offer_spend.approvals == vault_spend.approvals
+                },
+            );
+
+            if is_same {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
 }
 
-/// What has to be saved about a transaction that's about to be submitted, if it could be confirmed
-/// long after that. Without an expiration, nothing would ever free its coins.
-pub fn submitted_vault_transaction(
+/// What has to be saved about something that the vault signed. Without an expiration, nothing would
+/// ever free its coins.
+fn vault_transaction(
     launcher_id: Bytes32,
     spend_bundle: &SpendBundle,
-    agg_sig_constants: &AggSigConstants,
+    is_submitted: bool,
 ) -> Result<Option<VaultTransaction>, WalletError> {
     let coin_spends = &spend_bundle.coin_spends;
 
     let Some(expiration_timestamp) =
-        PendingVaultSpend::find(launcher_id, coin_spends).and_then(|pending| pending.expires_at)
+        PendingVaultSpend::find(launcher_id, coin_spends).and_then(|spend| spend.expires_at)
     else {
         return Ok(None);
     };
 
     let coin_ids = vault_transaction_coin_ids(launcher_id, coin_spends)?;
 
-    if coin_ids.is_empty()
-        || !is_fully_signed(
-            coin_spends,
-            &spend_bundle.aggregated_signature,
-            agg_sig_constants,
-        )?
-    {
+    if coin_ids.is_empty() {
         return Ok(None);
     }
 
@@ -253,30 +373,61 @@ pub fn submitted_vault_transaction(
         spend_bundle: spend_bundle.clone(),
         expiration_timestamp,
         coin_ids,
+        is_submitted,
     }))
 }
 
-/// The coins that a transaction spends and doesn't create itself, other than the vault. Those have
-/// to be there for it to be confirmed, while the vault can move on.
+/// The coins that have to be there for a transaction to be confirmed, while the vault can move on.
+/// Those are the ones that the vault approves the spends of, unless they come from each other.
+///
+/// Others don't count, even though the transaction has them now. Once one of those is spent, the
+/// rest could still be confirmed without it.
 pub fn vault_transaction_coin_ids(
     launcher_id: Bytes32,
     coin_spends: &[CoinSpend],
 ) -> Result<Vec<Bytes32>, WalletError> {
-    let created: HashSet<Bytes32> = Transaction::from_coin_spends(coin_spends.to_vec())?
-        .inputs
-        .into_iter()
-        .flat_map(|input| input.outputs)
-        .map(|output| output.coin.coin_id())
-        .collect();
+    let mut approved = IndexSet::new();
+    let mut tied = HashSet::new();
 
-    Ok(coin_spends
-        .iter()
-        .filter(|&spend| {
-            !is_placeholder_spend(spend)
-                && !created.contains(&spend.coin.coin_id())
-                && PendingVaultSpend::find(launcher_id, slice::from_ref(spend)).is_none()
-        })
-        .map(|spend| spend.coin.coin_id())
+    // The vault can be spent more than once, such as when its keys change.
+    for (index, spend) in coin_spends.iter().enumerate() {
+        if let Some(vault_spend) = parse_vault_spend(launcher_id, index, spend).ok().flatten() {
+            tied.insert(vault_spend.coin.coin_id());
+            approved.extend(
+                vault_spend
+                    .approvals
+                    .into_iter()
+                    .map(|(coin_id, _)| coin_id),
+            );
+        }
+    }
+
+    tied.extend(&approved);
+
+    // What comes from those coins can't be there before they're spent.
+    let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?.inputs;
+    let mut created = HashSet::new();
+
+    loop {
+        let count = created.len();
+
+        for input in &inputs {
+            if tied.contains(&input.coin_spend.coin.coin_id()) {
+                let coin_ids = input.outputs.iter().map(|output| output.coin.coin_id());
+                created.extend(coin_ids);
+            }
+        }
+
+        if created.len() == count {
+            break;
+        }
+
+        tied.extend(&created);
+    }
+
+    Ok(approved
+        .into_iter()
+        .filter(|coin_id| !created.contains(coin_id))
         .collect())
 }
 

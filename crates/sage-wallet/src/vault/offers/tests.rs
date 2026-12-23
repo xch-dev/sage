@@ -1,6 +1,7 @@
 mod forged;
 mod partial;
 mod reserved;
+mod take_backs;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,10 +12,10 @@ use test_log::test;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    Expected, Offered, PendingVaultSpend, Requested, RequestedCat, TakenOffer, TestWallet,
-    VaultOfferMode, WalletError, change, config, create, fast_forward, fund, key, open_vault,
-    record, sign_for_vault, snapshot, start, touch, transact_for_vault, wait_for_balance,
-    wait_for_sync, wait_for_vault,
+    Expected, Offered, PendingVaultSpend, Requested, RequestedCat, TakenOffer, TestVault,
+    TestWallet, VaultOfferMode, WalletError, change, config, create, fast_forward, fund, key,
+    open_vault, record, sign_for_vault, snapshot, start, touch, transact_for_vault,
+    wait_for_balance, wait_for_sync, wait_for_vault,
 };
 
 pub fn now() -> u64 {
@@ -214,6 +215,27 @@ pub async fn wait_for_cat(
 ) -> anyhow::Result<()> {
     let db = &wallet.wallet.db;
     wait_until(async || Ok(db.selectable_cat_balance(asset_id).await? == balance)).await
+}
+
+/// Opens a vault whose biggest coin was sent to it with a take-back that's over. It's the one that's picked automatically, and has two ways to be spent.
+pub async fn open_with_take_back(
+    alice: &mut TestWallet,
+) -> anyhow::Result<(TestVault, TestWallet)> {
+    let (vault, mut wallet) = open_vault(alice, &[100]).await?;
+    let until = wallet.new_block_with_current_time().await? + 3;
+    let coin_spends = alice
+        .wallet
+        .send_xch(vec![(wallet.puzzle_hash, 500)], 0, Vec::new(), Some(until))
+        .await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(alice).await?;
+
+    while wallet.new_block_with_current_time().await? <= until {
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    wait_for_balance(&mut wallet, 600).await?;
+    Ok((vault, wallet))
 }
 
 async fn mode(wallet: &TestWallet) -> anyhow::Result<Option<VaultOfferMode>> {

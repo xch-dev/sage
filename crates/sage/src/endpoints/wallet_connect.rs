@@ -301,7 +301,7 @@ impl Sage {
 
         // What a vault signed can still be confirmed after a peer turns it down, so it's saved
         // whatever happens.
-        let is_vault_transaction = wallet.is_vault_transaction(&spend_bundle)?;
+        let is_vault_transaction = wallet.is_vault_transaction(&spend_bundle).await?;
 
         if is_vault_transaction {
             self.submit_unchecked(spend_bundle.clone(), &spends).await?;

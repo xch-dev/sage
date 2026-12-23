@@ -3,15 +3,17 @@ use sqlx::Row;
 
 use crate::{Convert, Database, DatabaseTx, Result};
 
-/// A transaction that this wallet submitted for the vault, which could still be confirmed.
+/// A transaction that the vault signed, which could still be confirmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultTransaction {
     pub hash: Bytes32,
     /// It's as it was signed, though the vault may have moved on to a newer coin since.
     pub spend_bundle: SpendBundle,
     pub expiration_timestamp: u64,
-    /// The coins that it spends, other than the vault itself.
+    /// The coins that the vault approved the spends of.
     pub coin_ids: Vec<Bytes32>,
+    /// Whether it's this wallet that submits it, rather than whoever asked for it to be signed.
+    pub is_submitted: bool,
 }
 
 impl Database {
@@ -20,7 +22,9 @@ impl Database {
 
         let rows = sqlx::query(
             "
-            SELECT id, hash, spend_bundle, expiration_timestamp FROM vault_transactions ORDER BY id
+            SELECT id, hash, spend_bundle, expiration_timestamp, is_submitted
+            FROM vault_transactions
+            ORDER BY id
             ",
         )
         .fetch_all(&self.pool)
@@ -42,15 +46,17 @@ impl Database {
                 spend_bundle: SpendBundle::from_bytes(row.get("spend_bundle"))?,
                 expiration_timestamp: row.get::<i64, _>("expiration_timestamp").try_into()?,
                 coin_ids,
+                is_submitted: row.get("is_submitted"),
             });
         }
 
         Ok(transactions)
     }
 
+    /// Whether this wallet submits a transaction for the vault until it can't be confirmed anymore.
     pub async fn is_vault_transaction(&self, hash: Bytes32) -> Result<bool> {
         Ok(
-            sqlx::query("SELECT 1 FROM vault_transactions WHERE hash = ?")
+            sqlx::query("SELECT 1 FROM vault_transactions WHERE hash = ? AND is_submitted")
                 .bind(hash.as_ref())
                 .fetch_optional(&self.pool)
                 .await?
@@ -61,6 +67,14 @@ impl Database {
 
 impl DatabaseTx<'_> {
     pub async fn insert_vault_transaction(&mut self, transaction: &VaultTransaction) -> Result<()> {
+        // Once it was submitted, signing it again doesn't change that.
+        let is_submitted = transaction.is_submitted
+            || sqlx::query("SELECT 1 FROM vault_transactions WHERE hash = ? AND is_submitted")
+                .bind(transaction.hash.as_ref())
+                .fetch_optional(&mut *self.tx)
+                .await?
+                .is_some();
+
         self.delete_vault_transaction(transaction.hash).await?;
 
         // An offer can be made to last for longer than what fits.
@@ -68,14 +82,15 @@ impl DatabaseTx<'_> {
 
         let id: i64 = sqlx::query(
             "
-            INSERT INTO vault_transactions (hash, spend_bundle, expiration_timestamp)
-            VALUES (?, ?, ?)
+            INSERT INTO vault_transactions (hash, spend_bundle, expiration_timestamp, is_submitted)
+            VALUES (?, ?, ?, ?)
             RETURNING id
             ",
         )
         .bind(transaction.hash.as_ref())
         .bind(transaction.spend_bundle.to_bytes()?)
         .bind(expiration)
+        .bind(is_submitted)
         .fetch_one(&mut *self.tx)
         .await?
         .get("id");

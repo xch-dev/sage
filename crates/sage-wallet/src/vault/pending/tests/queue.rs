@@ -13,8 +13,8 @@ use tokio::{
 };
 
 use crate::{
-    SyncCommand, SyncEvent, TransactionQueue, announce, open_vault, reorg, snapshot,
-    wait_for_balance,
+    SyncCommand, SyncEvent, TransactionQueue, VAULT_MESSAGE_MODE, announce, open_vault, push,
+    reorg, snapshot, spend_everyday_side, vault_transaction_coin_ids, wait_for_balance,
 };
 
 use super::*;
@@ -123,6 +123,128 @@ async fn test_confirmed_transaction_isnt_reported_as_expired() -> anyhow::Result
             assert!(db.vault_transactions().await?.is_empty());
         }
     }
+
+    Ok(())
+}
+
+/// A coin that comes with a transaction can be spent on its own, and another one can take its place.
+/// So that doesn't tell anything about what the vault signed.
+#[test(tokio::test)]
+async fn test_other_coins_dont_free_what_the_vault_signed() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[1000]).await?;
+    let coin = wallet.wallet.db.selectable_xch_coins().await?[0];
+    let launcher_id = wallet.wallet.launcher_id()?;
+
+    // Anyone can spend this one, and pays the vault with it.
+    let mut ctx = SpendContext::new();
+    let puzzle = ctx.alloc(&1)?;
+    let other = alice
+        .sim
+        .lock()
+        .await
+        .new_coin(ctx.tree_hash(puzzle).into(), 1);
+    let conditions = Conditions::new().create_coin(wallet.puzzle_hash, 1, Memos::None);
+    let solution = ctx.alloc(&conditions)?;
+    ctx.spend(other, Spend::new(puzzle, solution))?;
+    let payment = ctx.take();
+
+    let mut bundle = pay_with(&wallet, coin).await?;
+    bundle.coin_spends.extend(payment.clone());
+    assert_eq!(
+        vault_transaction_coin_ids(launcher_id, &bundle.coin_spends)?,
+        vec![coin.coin_id()]
+    );
+
+    // It doesn't matter either if one of them is what makes the vault's coin.
+    let parent = Coin::new(Bytes32::new([3; 32]), ctx.tree_hash(puzzle).into(), 1000);
+    let conditions = Conditions::new().create_coin(wallet.puzzle_hash, 1000, Memos::None);
+    let solution = ctx.alloc(&conditions)?;
+    ctx.spend(parent, Spend::new(puzzle, solution))?;
+    let mut coin_spends = ctx.take();
+    let child = Coin::new(parent.coin_id(), wallet.puzzle_hash, 1000);
+    let coin_id = ctx.alloc(&child.coin_id())?;
+    let delegated = ctx.delegated_spend(
+        Conditions::new()
+            .create_coin(vault.inner_puzzle_hash(), 1, Memos::None)
+            .send_message(VAULT_MESSAGE_MODE, Bytes::default(), vec![coin_id]),
+    )?;
+    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
+    vault.vault.spend(&mut ctx, &spend)?;
+    coin_spends.extend(ctx.take());
+    assert_eq!(
+        vault_transaction_coin_ids(launcher_id, &coin_spends)?,
+        vec![child.coin_id()]
+    );
+
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+    push(&alice, payment, &[]).await?;
+    wait_for_balance(&mut wallet, 1).await?;
+
+    mine(&alice, VAULT_FINAL_BLOCKS + 1).await?;
+    let mut events = run_queue(&wallet, &alice).await?;
+    assert!(events.try_recv().is_err());
+    assert_eq!(wallet.wallet.db.vault_transactions().await?.len(), 1);
+    assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, 1);
+
+    Ok(())
+}
+
+/// What's signed for somebody else is theirs to submit. Its coins are kept for as long as they can.
+#[test(tokio::test)]
+async fn test_signed_transaction_is_held_until_it_expires() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_, wallet) = open_vault(&alice, &[1000, 1000]).await?;
+    wallet.wallet.set_transaction_expiration(8);
+
+    let db = &wallet.wallet.db;
+    let coin = db.selectable_xch_coins().await?[0];
+    let bundle = pay_with(&wallet, coin).await?;
+    let hash = bundle.name();
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+
+    let mut events = run_queue(&wallet, &alice).await?;
+    assert!(events.try_recv().is_err());
+    assert!(db.mempool_items().await?.is_empty());
+    assert!(!db.is_vault_transaction(hash).await?);
+    assert_eq!(db.selectable_xch_balance().await?, 1000);
+    assert!(
+        alice
+            .sim
+            .lock()
+            .await
+            .unspent_coins(TARGET, false)
+            .is_empty()
+    );
+
+    sleep(Duration::from_secs(9)).await;
+    mine(&alice, VAULT_FINAL_BLOCKS + 1).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    alice.state.lock().await.set_block_timestamp(now);
+    run_queue(&wallet, &alice).await?;
+    assert!(db.vault_transactions().await?.is_empty());
+    assert_eq!(db.selectable_xch_balance().await?, 2000);
+
+    Ok(())
+}
+
+/// Signing something again after it was submitted doesn't mean that it's not submitted anymore.
+#[test(tokio::test)]
+async fn test_submitted_transaction_stays_submitted() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_, wallet) = open_vault(&alice, &[1000]).await?;
+    let db = &wallet.wallet.db;
+    let coin = db.selectable_xch_coins().await?[0];
+    let bundle = pay_with(&wallet, coin).await?;
+    let hash = bundle.name();
+
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+    assert!(!db.is_vault_transaction(hash).await?);
+    wallet.push_bundle(bundle.clone()).await?;
+    assert!(db.is_vault_transaction(hash).await?);
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+    assert!(db.is_vault_transaction(hash).await?);
+    assert_eq!(db.vault_transactions().await?.len(), 1);
 
     Ok(())
 }

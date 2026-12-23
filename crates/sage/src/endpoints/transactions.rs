@@ -668,8 +668,11 @@ impl Sage {
             .into_iter()
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
+        let wallet = self.wallet()?;
+        let spends = wallet.lock_spends().await;
         let origin = self.spend_origin(&coin_spends);
         let mut spend_bundle = self.sign_from(coin_spends, req.partial, origin).await?;
+        let is_signed = spend_bundle.aggregated_signature != Signature::default();
 
         if let Some(signature) = req.aggregated_signature {
             let existing = parse_signature(signature)?;
@@ -687,9 +690,12 @@ impl Sage {
 
         let json_bundle = json_bundle(&spend_bundle);
 
+        // Whoever gets the signature can submit it, now or later.
+        if is_signed && (req.partial || !req.auto_submit) {
+            wallet.hold_signed_transaction(&spend_bundle).await?;
+        }
+
         if req.auto_submit {
-            let wallet = self.wallet()?;
-            let spends = wallet.lock_spends().await;
             self.submit(spend_bundle, &spends).await?;
         }
 

@@ -138,9 +138,12 @@ CREATE TABLE vault_operations (
 );
 
 /*
- * Transactions that this wallet submitted for the vault, along with the coins that they spend,
- * other than the vault itself. What a vault signs stays valid until it expires, so anyone who has
- * seen it can submit it again, even after a peer turned it down or a reorg took it out of a block.
+ * Transactions that the vault signed, along with the coins that it approved the spends of. What a
+ * vault signs stays valid until it expires, so anyone who has seen it can submit it again, even
+ * after a peer turned it down or a reorg took it out of a block.
+ *
+ * If is_submitted isn't set, it was only given to whoever asked for it, such as a connected app.
+ * That's up to them to submit, so this wallet doesn't.
  *
  * So unlike mempool_items, these are kept until a coin that they spend was spent in a block that's
  * final, or until a block that's final is past the expiration. Until then, the coins aren't used
@@ -150,7 +153,8 @@ CREATE TABLE vault_transactions (
   id INTEGER NOT NULL PRIMARY KEY,
   hash BLOB NOT NULL UNIQUE,
   spend_bundle BLOB NOT NULL,
-  expiration_timestamp INTEGER NOT NULL
+  expiration_timestamp INTEGER NOT NULL,
+  is_submitted BOOLEAN NOT NULL
 );
 
 CREATE TABLE vault_transaction_coins (

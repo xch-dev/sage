@@ -1,23 +1,28 @@
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
-    driver::{Clawback as ClawbackV1, ClawbackV2, PartialOfferAsset, PartialOfferInfo},
+    driver::{
+        Clawback as ClawbackV1, ClawbackV2, Layer, P2OneOfManyLayer, PartialOfferAsset,
+        PartialOfferInfo,
+    },
     prelude::*,
-    puzzles::SINGLETON_LAUNCHER_HASH,
+    puzzles::{AUGMENTED_CONDITION_HASH, SINGLETON_LAUNCHER_HASH},
+    types::puzzles::AugmentedConditionArgs,
 };
 use sage_database::{
     NftUpdaterKindExt, ParsedNftMetadata, SerializePrimitive, SerializedDidInfo, SerializedNftInfo,
 };
 use tracing::{debug_span, warn};
 
-use crate::{CoinKind, WalletError, parse_published_partial_offer};
+use crate::{WalletError, parse_published_partial_offer};
 
 /// The terms that the spend which made a partial offer published. Anyone can write some that are
 /// true for a coin, with an offer that nobody would want to have made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublishedPartialOffer {
     pub info: PartialOfferInfo,
-    /// Whose spend it was, which has to be the maker's own to mean anything.
-    pub publisher_p2_puzzle_hash: Bytes32,
+    /// The puzzle that decided what the spend does, which has to be the maker's own for the terms to
+    /// mean anything.
+    pub authorizing_puzzle_hash: Bytes32,
 }
 
 #[derive(Debug, Clone)]
@@ -79,9 +84,9 @@ pub enum ChildKind {
         address: Bytes32,
         /// What the coin can do without the vault.
         fixed_conditions: Program,
-        /// Whose spend made the coin. Anyone can make one that the vault can take back, but as
-        /// long as it hasn't, the coin can also do whatever they decided.
-        parent_p2_puzzle_hash: Bytes32,
+        /// The puzzle that decided to make the coin, if it's known. Anyone can make one that the
+        /// vault can take back, but as long as it hasn't, the coin can also do whatever they decided.
+        authorizing_puzzle_hash: Option<Bytes32>,
     },
 }
 
@@ -198,10 +203,12 @@ impl ChildKind {
                 parent_solution,
                 *p2_puzzle_hash,
             )
+            && let Some(authorizing_puzzle_hash) =
+                authorizing_puzzle_hash(allocator, parent_coin, parent_puzzle, parent_solution)?
         {
             *published = Some(PublishedPartialOffer {
                 info,
-                publisher_p2_puzzle_hash: p2_puzzle_hash_of(allocator, parent_coin, parent_puzzle)?,
+                authorizing_puzzle_hash,
             });
         }
 
@@ -214,7 +221,12 @@ impl ChildKind {
                 p2_puzzle_hash,
                 address,
                 fixed_conditions,
-                parent_p2_puzzle_hash: p2_puzzle_hash_of(allocator, parent_coin, parent_puzzle)?,
+                authorizing_puzzle_hash: authorizing_puzzle_hash(
+                    allocator,
+                    parent_coin,
+                    parent_puzzle,
+                    parent_solution,
+                )?,
             });
         }
 
@@ -617,22 +629,69 @@ fn parse_partial_offer_memos(
         .filter(|(maker_puzzle_hash, _)| *maker_puzzle_hash != p2_puzzle_hash)
 }
 
-/// Finds the terms of a partial offer in the conditions of the spend that made it.
-/// The p2 puzzle hash that a coin was spent with, which for XCH is its puzzle hash.
-fn p2_puzzle_hash_of(
+/// The p2 puzzle of a spend and its solution, without the layers of the asset around it. It's
+/// [`None`] if a DID was recovered, which doesn't use it.
+pub(crate) fn p2_spend(
     allocator: &Allocator,
     coin: Coin,
     puzzle: Puzzle,
-) -> Result<Bytes32, WalletError> {
-    Ok(match CoinKind::from_puzzle_cached(allocator, puzzle)? {
-        CoinKind::Launcher | CoinKind::Unknown => coin.puzzle_hash,
-        CoinKind::Cat { info } => info.p2_puzzle_hash,
-        CoinKind::Did { info, .. } => info.p2_puzzle_hash,
-        CoinKind::Nft { info, .. } => info.p2_puzzle_hash,
-        CoinKind::Option { info, .. } => info.p2_puzzle_hash,
-    })
+    solution: NodePtr,
+) -> Result<Option<(Puzzle, NodePtr)>, WalletError> {
+    if let Some(cat) = Cat::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((cat.p2_puzzle, cat.p2_solution)));
+    }
+
+    if let Some((_, puzzle, solution)) = Nft::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((puzzle, solution)));
+    }
+
+    if let Some((_, spend)) = Did::parse(allocator, coin, puzzle, solution)? {
+        return Ok(spend);
+    }
+
+    if let Some((_, puzzle, solution)) = OptionContract::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((puzzle, solution)));
+    }
+
+    Ok(Some((puzzle, solution)))
 }
 
+/// The hash of the puzzle that decided what a spend does, which is what somebody had to sign for or
+/// approve. It's the p2 puzzle, or one inside of it if the coin could be spent in more than one way,
+/// such as one that was sent with a take-back. The p2 puzzle wouldn't say which way it was.
+fn authorizing_puzzle_hash(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+) -> Result<Option<Bytes32>, WalletError> {
+    let Some((puzzle, solution)) = p2_spend(allocator, coin, puzzle, solution)? else {
+        return Ok(None);
+    };
+
+    if P2OneOfManyLayer::parse_puzzle(allocator, puzzle)?.is_none() {
+        return Ok(Some(puzzle.curried_puzzle_hash().into()));
+    }
+
+    let path = P2OneOfManyLayer::parse_solution(allocator, solution)?.puzzle;
+    let Some(path) = Puzzle::parse(allocator, path)
+        .as_curried()
+        .filter(|path| path.mod_hash == AUGMENTED_CONDITION_HASH.into())
+    else {
+        return Ok(None);
+    };
+
+    // Anything other than a deadline would be something that the puzzle inside didn't decide.
+    let args = AugmentedConditionArgs::<NodePtr, Puzzle>::from_clvm(allocator, path.args)?;
+    let is_deadline = matches!(
+        args.condition,
+        Condition::AssertSecondsAbsolute(_) | Condition::AssertBeforeSecondsAbsolute(_)
+    );
+
+    Ok(is_deadline.then(|| args.inner_puzzle.curried_puzzle_hash().into()))
+}
+
+/// Finds the terms of a partial offer in the conditions of the spend that made it.
 fn find_published_partial_offer(
     allocator: &mut Allocator,
     parent_puzzle: Puzzle,

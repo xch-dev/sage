@@ -71,6 +71,34 @@ async fn pay(app: &TestApp, coin: Coin, auto_submit: bool) -> Result<SpendBundle
         .spend_bundle)
 }
 
+/// Submits something the way that a connected app does, and returns the status.
+pub async fn submit_from_app(app: &TestApp, signed: SpendBundleJson) -> Result<u8> {
+    Ok(app
+        .sage
+        .read()
+        .await
+        .send_transaction_immediately(wallet_connect::SendTransactionImmediately {
+            spend_bundle: wallet_connect::SpendBundle {
+                coin_spends: signed
+                    .coin_spends
+                    .into_iter()
+                    .map(|spend| wallet_connect::CoinSpend {
+                        coin: wallet_connect::Coin {
+                            parent_coin_info: spend.coin.parent_coin_info,
+                            puzzle_hash: spend.coin.puzzle_hash,
+                            amount: spend.coin.amount,
+                        },
+                        puzzle_reveal: spend.puzzle_reveal,
+                        solution: spend.solution,
+                    })
+                    .collect(),
+                aggregated_signature: signed.aggregated_signature,
+            },
+        })
+        .await?
+        .status)
+}
+
 async fn selectable_balance(app: &TestApp) -> Result<Amount> {
     Ok(app
         .get_sync_status(GetSyncStatus {})
@@ -138,34 +166,16 @@ async fn test_app_submission_is_kept_after_it_was_turned_down() -> Result<()> {
     let (app, _, coins) = setup().await?;
     let signed = pay(&app, coins[0], false).await?;
 
+    // The app could submit it at any time, so its coin isn't used for anything else.
+    assert_eq!(selectable_balance(&app).await?, Amount::u64(1000));
+    assert_eq!(pending_count(&app).await?, 0);
+
     // The vault moves on first, so the peer turns it down.
     pay(&app, coins[1], true).await?;
-    wait_until_confirmed(&app, 1000).await?;
+    wait_until_confirmed(&app, 0).await?;
 
-    let response = app
-        .sage
-        .read()
-        .await
-        .send_transaction_immediately(wallet_connect::SendTransactionImmediately {
-            spend_bundle: wallet_connect::SpendBundle {
-                coin_spends: signed
-                    .coin_spends
-                    .into_iter()
-                    .map(|spend| wallet_connect::CoinSpend {
-                        coin: wallet_connect::Coin {
-                            parent_coin_info: spend.coin.parent_coin_info,
-                            puzzle_hash: spend.coin.puzzle_hash,
-                            amount: spend.coin.amount,
-                        },
-                        puzzle_reveal: spend.puzzle_reveal,
-                        solution: spend.solution,
-                    })
-                    .collect(),
-                aggregated_signature: signed.aggregated_signature,
-            },
-        })
-        .await?;
-    assert_eq!(response.status, 3);
+    assert_eq!(submit_from_app(&app, signed).await?, 3);
+    assert_eq!(pending_count(&app).await?, 1);
     assert_eq!(selectable_balance(&app).await?, Amount::u64(0));
 
     // Sage submits it again with the vault's newest coin.

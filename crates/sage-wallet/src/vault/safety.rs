@@ -162,6 +162,9 @@ pub enum VaultSafetyError {
     #[error("nothing makes sure that the vault gets everything that it's shown to")]
     UncertainPayment,
 
+    #[error("whoever submits it could change who gets what the vault sends")]
+    UncertainRecipient,
+
     #[error("Sage can't tell everything that it does ({0})")]
     Unverifiable(String),
 }

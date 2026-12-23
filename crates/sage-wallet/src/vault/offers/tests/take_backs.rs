@@ -1,0 +1,249 @@
+//! Coins that can be spent in more than one way, and which way the vault used.
+
+use std::time::Duration;
+
+use chia_wallet_sdk::{
+    chia::puzzle_types::nft::NftMetadata, driver::PartialOfferAsset, prelude::*,
+};
+use indexmap::indexmap;
+use test_log::test;
+use tokio::time::sleep;
+
+use crate::{
+    ChildKind, Offered, PartialOfferRequest, PreSplitOffer, WalletNftMint, WalletOptionMint, key,
+    open_vault, sign_for_vault, transact_for_vault, wait_for_balance, wait_for_sync,
+};
+
+use super::{TestWallet, issue, now, open_with_take_back, requested_cat, wait_until};
+
+fn xch(amount: u64) -> Offered {
+    Offered {
+        xch: amount,
+        ..Default::default()
+    }
+}
+
+/// Sets coins aside for an offer.
+async fn reserve(
+    wallet: &mut TestWallet,
+    offered: Offered,
+    asset_id: Bytes32,
+) -> anyhow::Result<(SpendBundle, Vec<CoinSpend>)> {
+    let PreSplitOffer {
+        offer,
+        split_coin_spends,
+    } = wallet
+        .wallet
+        .make_reserved_offer(
+            offered,
+            requested_cat(asset_id, 100),
+            None,
+            0,
+            &wallet.agg_sig,
+        )
+        .await?;
+    let split = split_coin_spends.expect("reserved coins");
+    transact_for_vault(wallet, split.clone(), &[key(1).sk]).await?;
+    wait_for_sync(wallet).await?;
+    Ok((offer, split))
+}
+
+/// The coins are still the vault's own if they were made by one that somebody could've taken back.
+#[test(tokio::test)]
+async fn test_reserve_after_a_take_back_is_over() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (vault, mut wallet) = open_with_take_back(&mut alice).await?;
+
+    let (offer, _) = reserve(&mut wallet, xch(450), asset_id).await?;
+    let mut other = alice.vault(vault.launcher_id(), vec![key(1).pk]).await?;
+    wait_for_sync(&mut other).await?;
+
+    for test in [&wallet, &other] {
+        let db = &test.wallet.db;
+        wait_until(async || Ok(db.vault_reserved_coins().await?.len() == 1)).await?;
+        assert!(!test.wallet.cancel_offer(offer.clone(), 0).await?.is_empty());
+    }
+
+    let coin_spends = wallet.wallet.cancel_offer(offer, 0).await?;
+    transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_balance(&mut wallet, 600).await?;
+
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn test_partial_offer_after_a_take_back_is_over() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (vault, mut wallet) = open_with_take_back(&mut alice).await?;
+
+    let made = wallet
+        .wallet
+        .make_partial_offer(PartialOfferRequest {
+            offered_asset_id: None,
+            offered_amount: 450,
+            requested_asset: PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash: None,
+            },
+            requested_amount: 200,
+            min_requested_amount: Some(10),
+            expires_at: Some(now() + 1000),
+            required_fee: None,
+            fee: 0,
+            selected_coin_ids: Vec::new(),
+        })
+        .await?;
+    let coin_id = made.partial_offer.coin.coin_id();
+    transact_for_vault(&wallet, made.coin_spends, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    // Neither of them saved it, so they only know what's on chain.
+    let mut other = alice.vault(vault.launcher_id(), vec![key(1).pk]).await?;
+    wait_for_sync(&mut other).await?;
+
+    for test in [&wallet, &other] {
+        let db = &test.wallet.db;
+        wait_until(async || {
+            let offer = db.partial_offer(coin_id).await?;
+            Ok(offer.is_some_and(|offer| offer.info.is_some()))
+        })
+        .await?;
+        test.wallet
+            .cancel_offers(Vec::new(), vec![coin_id], 0, Vec::new())
+            .await?;
+    }
+
+    Ok(())
+}
+
+/// The same goes for what comes back from an option that wasn't exercised in time.
+#[test(tokio::test)]
+async fn test_reserve_after_an_option_expired() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_, mut wallet) = open_vault(&alice, &[600]).await?;
+    let expires_at = wallet.new_block_with_current_time().await? + 5;
+
+    let (coin_spends, _) = wallet
+        .wallet
+        .mint_option(
+            WalletOptionMint {
+                expiration_seconds: expires_at,
+                underlying_type: OptionType::Xch { amount: 500 },
+                strike_type: OptionType::Cat {
+                    asset_id,
+                    amount: 100,
+                },
+            },
+            0,
+        )
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    while wallet.new_block_with_current_time().await? <= expires_at {
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let db = &wallet.wallet.db;
+    wait_until(async || Ok(db.selectable_xch_balance().await? >= 500)).await?;
+    reserve(&mut wallet, xch(450), asset_id).await?;
+
+    let db = &wallet.wallet.db;
+    wait_until(async || Ok(db.vault_reserved_coins().await?.len() == 1)).await?;
+
+    Ok(())
+}
+
+/// A handle pays whoever has its NFT, but what's sent to a reserved coin can't be found again.
+#[test(tokio::test)]
+async fn test_reserved_nft_isnt_paid() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_, mut wallet) = open_vault(&alice, &[1000]).await?;
+    let keys = [key(1).sk];
+
+    let (coin_spends, did) = wallet.wallet.create_did(0).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+    let mint = WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: None,
+        royalty_puzzle_hash: None,
+        royalty_basis_points: 0,
+    };
+    let (coin_spends, nfts) = wallet
+        .wallet
+        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint])
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let offered = Offered {
+        nfts: vec![nfts[0].info.launcher_id],
+        ..Default::default()
+    };
+    let (_, split) = reserve(&mut wallet, offered, asset_id).await?;
+    let coin_id = wallet.wallet.db.vault_reserved_coins().await?[0].coin_id;
+
+    // This is how a handle's NFT is looked up.
+    let mut kinds = Vec::new();
+    for spend in split {
+        kinds.extend(ChildKind::parse_children(
+            spend.coin,
+            &spend.puzzle_reveal,
+            &spend.solution,
+        )?);
+    }
+    let kind = kinds
+        .into_iter()
+        .find_map(|(coin, kind)| (coin.coin_id() == coin_id).then_some(kind));
+    assert!(matches!(kind, Some(ChildKind::VaultReserved { .. })));
+
+    Ok(())
+}
+
+/// Coins that are already on their way back are left out when the rest is taken back.
+#[test(tokio::test)]
+async fn test_cancel_while_taking_back() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_, mut wallet) = open_vault(&alice, &[1000]).await?;
+    let keys = [key(1).sk];
+
+    let (coin_spends, own) = wallet.wallet.issue_cat(500, 0, None).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let offered = Offered {
+        xch: 200,
+        cats: indexmap! { own => 100 },
+        ..Default::default()
+    };
+    let (offer, _) = reserve(&mut wallet, offered, asset_id).await?;
+
+    let reserved = wallet.wallet.db.vault_reserved_coins().await?;
+    let [first, second] = reserved.as_slice() else {
+        panic!("expected two coins");
+    };
+    let coin_spends = wallet
+        .wallet
+        .take_back_reserved_coins(vec![first.coin_id], 0)
+        .await?;
+    let bundle = sign_for_vault(&wallet, coin_spends, &keys).await?;
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+
+    let coin_ids: Vec<_> = wallet
+        .wallet
+        .cancel_offer(offer, 0)
+        .await?
+        .iter()
+        .map(|spend| spend.coin.coin_id())
+        .collect();
+    assert!(!coin_ids.contains(&first.coin_id));
+    assert!(coin_ids.contains(&second.coin_id));
+
+    Ok(())
+}
