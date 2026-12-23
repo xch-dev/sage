@@ -182,6 +182,9 @@ pub enum DatabaseError {
     #[error("Public key not found for puzzle hash")]
     PublicKeyNotFound,
 
+    #[error("Vault address not found")]
+    VaultAddressNotFound,
+
     #[error("The layout of the vault is missing its recovery side or target")]
     VaultConfigNotFound,
 

@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use chia_wallet_sdk::{
     driver::{Clawback as ClawbackV1, ClawbackV2, OptionType, OptionUnderlying},
     prelude::*,
@@ -45,9 +47,21 @@ pub enum P2Puzzle {
     VaultReserved(VaultReservedP2),
 }
 
+/// What spends the coins at one of the wallet's own addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Custody {
+    PublicKey(PublicKey),
+    /// The vault that the wallet is for, at the address with this nonce.
+    Vault {
+        nonce: u32,
+    },
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Clawback {
-    pub public_key: Option<PublicKey>,
+    /// Whichever of the sender and receiver can spend it now, if that's this wallet. For version 1
+    /// it's always the sender, who can still claw it back after the receiver can claim it.
+    pub custody: Option<Custody>,
     pub sender_puzzle_hash: Bytes32,
     pub receiver_puzzle_hash: Bytes32,
     pub seconds: u64,
@@ -56,7 +70,7 @@ pub struct Clawback {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Underlying {
-    pub public_key: PublicKey,
+    pub custody: Custody,
     pub launcher_id: Bytes32,
     pub creator_puzzle_hash: Bytes32,
     pub seconds: u64,
@@ -83,6 +97,11 @@ impl Database {
         public_key(&self.pool, p2_puzzle_hash).await
     }
 
+    /// What spends the coins at one of the wallet's own addresses, or `None` if it isn't one.
+    pub async fn custody(&self, p2_puzzle_hash: Bytes32) -> Result<Option<Custody>> {
+        custody(&self.pool, p2_puzzle_hash).await
+    }
+
     pub async fn custody_p2_puzzle_hashes(&self) -> Result<Vec<Bytes32>> {
         custody_p2_puzzle_hashes(&self.pool).await
     }
@@ -105,7 +124,21 @@ impl Database {
                 Ok(P2Puzzle::PublicKey(key))
             }
             P2PuzzleKind::Clawback => {
-                Ok(P2Puzzle::Clawback(clawback(&self.pool, puzzle_hash).await?))
+                let mut clawback = clawback(&self.pool, puzzle_hash).await?;
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+
+                let owner = if clawback.version == 2 && now >= clawback.seconds {
+                    clawback.receiver_puzzle_hash
+                } else {
+                    clawback.sender_puzzle_hash
+                };
+
+                clawback.custody = custody(&self.pool, owner).await?;
+
+                Ok(P2Puzzle::Clawback(clawback))
             }
             P2PuzzleKind::Option => {
                 let launcher_id = underlying_launcher_id(&self.pool, puzzle_hash).await?;
@@ -114,13 +147,13 @@ impl Database {
                     .await?
                     .ok_or(DatabaseError::OptionUnderlyingNotFound)?;
 
-                let Some(key) = public_key(&self.pool, underlying.creator_puzzle_hash).await?
+                let Some(custody) = custody(&self.pool, underlying.creator_puzzle_hash).await?
                 else {
                     return Err(DatabaseError::PublicKeyNotFound);
                 };
 
                 Ok(P2Puzzle::Option(Underlying {
-                    public_key: key,
+                    custody,
                     launcher_id,
                     creator_puzzle_hash: underlying.creator_puzzle_hash,
                     seconds: underlying.seconds,
@@ -140,7 +173,9 @@ impl Database {
                 partial_offer_p2(&self.pool, puzzle_hash).await?,
             )),
             P2PuzzleKind::Vault => Ok(P2Puzzle::Vault {
-                nonce: vault_address_nonce(&self.pool, puzzle_hash).await?,
+                nonce: vault_address_nonce(&self.pool, puzzle_hash)
+                    .await?
+                    .ok_or(DatabaseError::VaultAddressNotFound)?,
             }),
             P2PuzzleKind::VaultReserved => Ok(P2Puzzle::VaultReserved(
                 vault_reserved_p2(&self.pool, puzzle_hash).await?,
@@ -668,30 +703,27 @@ async fn public_key(
     row.map(|row| row.key.convert()).transpose()
 }
 
+async fn custody(
+    conn: impl SqliteExecutor<'_> + Copy,
+    p2_puzzle_hash: Bytes32,
+) -> Result<Option<Custody>> {
+    if let Some(public_key) = public_key(conn, p2_puzzle_hash).await? {
+        return Ok(Some(Custody::PublicKey(public_key)));
+    }
+
+    Ok(vault_address_nonce(conn, p2_puzzle_hash)
+        .await?
+        .map(|nonce| Custody::Vault { nonce }))
+}
+
 async fn clawback(conn: impl SqliteExecutor<'_>, p2_puzzle_hash: Bytes32) -> Result<Clawback> {
     let p2_puzzle_hash = p2_puzzle_hash.as_ref();
 
-    // V2: key follows absolute custody switch. V1: always sender key (claim loads receiver separately).
     let row = query!(
         "
-        SELECT key AS 'key?', sender_puzzle_hash, receiver_puzzle_hash, expiration_seconds, version
+        SELECT sender_puzzle_hash, receiver_puzzle_hash, expiration_seconds, version
         FROM p2_puzzles
         INNER JOIN clawbacks ON clawbacks.p2_puzzle_id = p2_puzzles.id
-        LEFT JOIN public_keys ON public_keys.p2_puzzle_id IN (
-            SELECT id FROM p2_puzzles
-            WHERE (
-                clawbacks.version = 2
-                AND (
-                    (hash = clawbacks.sender_puzzle_hash AND unixepoch() < clawbacks.expiration_seconds)
-                    OR (hash = clawbacks.receiver_puzzle_hash AND unixepoch() >= clawbacks.expiration_seconds)
-                )
-            )
-            OR (
-                clawbacks.version = 1
-                AND hash = clawbacks.sender_puzzle_hash
-            )
-            LIMIT 1
-        )
         WHERE p2_puzzles.hash = ?
         ",
         p2_puzzle_hash
@@ -700,7 +732,7 @@ async fn clawback(conn: impl SqliteExecutor<'_>, p2_puzzle_hash: Bytes32) -> Res
     .await?;
 
     Ok(Clawback {
-        public_key: row.key.convert()?,
+        custody: None,
         sender_puzzle_hash: row.sender_puzzle_hash.convert()?,
         receiver_puzzle_hash: row.receiver_puzzle_hash.convert()?,
         seconds: row.expiration_seconds.convert()?,

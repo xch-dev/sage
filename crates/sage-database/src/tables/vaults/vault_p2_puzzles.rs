@@ -153,7 +153,7 @@ async fn vault_address_count(conn: impl SqliteExecutor<'_>) -> Result<u32> {
 pub(crate) async fn vault_address_nonce(
     conn: impl SqliteExecutor<'_>,
     p2_puzzle_hash: Bytes32,
-) -> Result<u32> {
+) -> Result<Option<u32>> {
     sqlx::query(
         "
         SELECT nonce FROM p2_singletons
@@ -162,10 +162,10 @@ pub(crate) async fn vault_address_nonce(
         ",
     )
     .bind(p2_puzzle_hash.as_ref())
-    .fetch_one(conn)
+    .fetch_optional(conn)
     .await?
-    .get::<i64, _>("nonce")
-    .convert()
+    .map(|row| row.get::<i64, _>("nonce").convert())
+    .transpose()
 }
 
 pub(crate) async fn vault_reserved_p2(

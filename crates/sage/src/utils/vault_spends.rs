@@ -1,22 +1,69 @@
 use chia_wallet_sdk::prelude::*;
+use indexmap::IndexSet;
 use sage_config::VaultKey;
 use sage_wallet::{
-    KeychainVaultSigner, VaultAction, VaultCheck, VaultStatus, Wallet, WalletError,
+    KeychainVaultSigner, VaultAction, VaultCheck, Wallet, WalletError, WalletKind, is_fully_signed,
     sign_vault_spends, vault_transaction_hash,
 };
 
 use crate::{Error, Result, Sage, derive_vault_key};
 
+/// How many transactions that were made but not signed yet are remembered.
+const MAX_PREPARED_SPENDS: usize = 100;
+
 /// Who made a transaction, which decides how much of it has to be checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpendOrigin {
     Sage,
-    /// It came in through the API, so it could do anything. That includes transactions which Sage
-    /// made earlier, since they can't be told apart.
+    /// It came in through the API, so it could do anything.
     Request,
 }
 
+/// The transactions that Sage made for a vault and returned to be confirmed, by
+/// [`vault_transaction_hash`]. If one comes back without any changes, it's still Sage's own.
+#[derive(Debug, Default)]
+pub struct PreparedVaultSpends(IndexSet<Bytes32>);
+
+impl PreparedVaultSpends {
+    pub fn insert(&mut self, hash: Bytes32) {
+        self.0.shift_remove(&hash);
+        self.0.insert(hash);
+
+        while self.0.len() > MAX_PREPARED_SPENDS {
+            self.0.shift_remove_index(0);
+        }
+    }
+
+    pub fn contains(&self, hash: Bytes32) -> bool {
+        self.0.contains(&hash)
+    }
+}
+
 impl Sage {
+    /// Remembers that Sage made a transaction, which is going to be signed later.
+    pub(crate) fn remember_vault_spends(&self, wallet: &Wallet, coin_spends: &[CoinSpend]) {
+        if matches!(wallet.kind, WalletKind::Vault { .. }) {
+            self.prepared_vault_spends
+                .lock()
+                .expect("prepared vault spends lock poisoned")
+                .insert(vault_transaction_hash(coin_spends));
+        }
+    }
+
+    /// Tells whether Sage made a transaction that it's asked to sign.
+    pub(crate) fn spend_origin(&self, coin_spends: &[CoinSpend]) -> SpendOrigin {
+        if self
+            .prepared_vault_spends
+            .lock()
+            .expect("prepared vault spends lock poisoned")
+            .contains(vault_transaction_hash(coin_spends))
+        {
+            SpendOrigin::Sage
+        } else {
+            SpendOrigin::Request
+        }
+    }
+
     /// Checks a transaction that uses what the open vault has, and signs it.
     pub(crate) async fn sign_vault_transaction(
         &self,
@@ -31,10 +78,8 @@ impl Sage {
             .map(|key| Ok(PublicKey::from_bytes(&key.public_key.to_bytes())?))
             .collect::<Result<Vec<_>>>()?;
 
-        let mut tx = wallet.db.read_tx().await?;
-        let status = VaultStatus::load(&mut tx, launcher_id).await?;
-        let address_count = tx.vault_address_count().await?;
-        drop(tx);
+        let status = wallet.vault_status().await?;
+        let address_count = wallet.db.read_tx().await?.vault_address_count().await?;
 
         if !status.can_sign_with(&public_keys) {
             return Err(WalletError::ViewOnlyVault.into());
@@ -50,6 +95,14 @@ impl Sage {
                 can_last_forever: false,
             },
         };
+
+        // Anyone could make a transaction like this, such as one that finishes a take-back. Nothing
+        // that belongs to the vault can be spent without it.
+        if !check.has_vault_spend(&coin_spends)
+            && is_fully_signed(&coin_spends, &Signature::default(), &agg_sig_constants)?
+        {
+            return Ok(SpendBundle::new(coin_spends, Signature::default()));
+        }
 
         let confirmed_hash = vault_transaction_hash(&coin_spends);
         let checked = match origin {
@@ -88,5 +141,24 @@ impl Sage {
             Some(index) => derive_vault_key(&master_sk, index),
             None => master_sk,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_prepared_spends_are_bounded() {
+        let mut prepared = PreparedVaultSpends::default();
+        let hash = |index: usize| Bytes32::new([u8::try_from(index).expect("small"); 32]);
+
+        for index in 0..=MAX_PREPARED_SPENDS {
+            prepared.insert(hash(index));
+        }
+
+        assert!(!prepared.contains(hash(0)));
+        assert!(prepared.contains(hash(1)));
+        assert!(prepared.contains(hash(MAX_PREPARED_SPENDS)));
     }
 }

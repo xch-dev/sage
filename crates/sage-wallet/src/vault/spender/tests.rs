@@ -1,3 +1,5 @@
+mod assets;
+
 use chia_wallet_sdk::prelude::*;
 use test_log::test;
 

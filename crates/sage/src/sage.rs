@@ -42,7 +42,7 @@ use tracing_subscriber::{
     EnvFilter, Layer, Registry, filter::filter_fn, fmt, layer::SubscriberExt,
 };
 
-use crate::{DataDirLock, Error, PendingHandleSends, Result, peers::Peers};
+use crate::{DataDirLock, Error, PendingHandleSends, PreparedVaultSpends, Result, peers::Peers};
 
 static LOGGING_SETUP: Once = Once::new();
 
@@ -65,6 +65,7 @@ pub struct Sage {
     pub http_client: reqwest::Client,
     /// The handle recipients of transactions which haven't been submitted yet.
     pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    pub prepared_vault_spends: Arc<std::sync::Mutex<PreparedVaultSpends>>,
     /// The vaults that were found most recently, by network and launcher, so that importing one
     /// doesn't look all of it up again.
     pub vault_previews: Arc<std::sync::Mutex<VaultPreviews>>,
@@ -92,6 +93,7 @@ impl Sage {
             test,
             http_client: reqwest::Client::new(),
             pending_handle_sends: Arc::default(),
+            prepared_vault_spends: Arc::default(),
             vault_previews: Arc::default(),
             fee_estimator: None,
             writable: false,

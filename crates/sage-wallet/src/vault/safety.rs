@@ -292,7 +292,7 @@ impl VaultCheck<'_> {
             let coin_id = point.coin.coin_id();
 
             let spend = *spends.get(&coin_id).ok_or_else(|| {
-                if coin_spends.iter().any(|spend| self.is_vault_spend(spend)) {
+                if self.has_vault_spend(&coin_spends) {
                     VaultSafetyError::NotCurrent
                 } else {
                     VaultSafetyError::NoVaultSpend
@@ -925,7 +925,11 @@ impl VaultCheck<'_> {
         Ok(requests)
     }
 
-    /// Whether a coin is this vault's, no matter how old it is.
+    /// Whether any of the vault's coins are spent, no matter how old they are.
+    pub fn has_vault_spend(&self, coin_spends: &[CoinSpend]) -> bool {
+        coin_spends.iter().any(|spend| self.is_vault_spend(spend))
+    }
+
     fn is_vault_spend(&self, spend: &CoinSpend) -> bool {
         let mut allocator = Allocator::new();
 
