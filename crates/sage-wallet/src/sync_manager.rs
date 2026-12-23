@@ -202,30 +202,7 @@ impl SyncManager {
         while let Ok(command) = self.command_receiver.try_recv() {
             match command {
                 SyncCommand::SwitchWallet { wallet, delta_sync } => {
-                    let previous_fingerprint =
-                        self.wallet.as_ref().map(|wallet| wallet.fingerprint);
-                    let fingerprint = wallet.as_ref().map(|wallet| wallet.fingerprint);
-
-                    self.clear_subscriptions().await;
-                    self.abort_wallet_tasks();
-
-                    // Queued subscriptions belong to the previous wallet. Syncing them under the
-                    // new one would put its coin states in the wrong database.
-                    self.pending_coin_subscriptions.clear();
-                    self.pending_puzzle_subscriptions.clear();
-
-                    self.wallet = wallet;
-                    self.options.delta_sync = delta_sync;
-
-                    // The delay after a local error was for the previous wallet.
-                    self.retry_sync_at = None;
-
-                    if previous_fingerprint != fingerprint {
-                        let _ = self
-                            .event_sender
-                            .send(SyncEvent::WalletChanged { fingerprint })
-                            .await;
-                    }
+                    self.switch_wallet(wallet, delta_sync).await;
                 }
                 SyncCommand::SwitchNetwork(network) => {
                     let is_different_network = self.network.network_id() != network.network_id()
@@ -239,7 +216,7 @@ impl SyncManager {
 
                     if is_different_network {
                         self.state.lock().await.reset();
-                        self.abort_wallet_tasks();
+                        self.abort_wallet_tasks().await;
                         self.retry_sync_at = None;
                         let _ = self
                             .event_sender
@@ -287,6 +264,33 @@ impl SyncManager {
                     self.set_mempool_discovery(mempool_discovery);
                 }
             }
+        }
+    }
+
+    async fn switch_wallet(&mut self, wallet: Option<Arc<Wallet>>, delta_sync: bool) {
+        let previous_fingerprint = self.wallet.as_ref().map(|wallet| wallet.fingerprint);
+        let fingerprint = wallet.as_ref().map(|wallet| wallet.fingerprint);
+
+        // The sync has to end first, since it would keep subscribing otherwise.
+        self.abort_wallet_tasks().await;
+        self.clear_subscriptions().await;
+
+        // Queued subscriptions belong to the previous wallet. Syncing them under the
+        // new one would put its coin states in the wrong database.
+        self.pending_coin_subscriptions.clear();
+        self.pending_puzzle_subscriptions.clear();
+
+        self.wallet = wallet;
+        self.options.delta_sync = delta_sync;
+
+        // The delay after a local error was for the previous wallet.
+        self.retry_sync_at = None;
+
+        if previous_fingerprint != fingerprint {
+            let _ = self
+                .event_sender
+                .send(SyncEvent::WalletChanged { fingerprint })
+                .await;
         }
     }
 
@@ -582,11 +586,12 @@ impl SyncManager {
         )));
     }
 
-    fn abort_wallet_tasks(&mut self) {
+    async fn abort_wallet_tasks(&mut self) {
         if let InitialWalletSync::Syncing { task, .. } =
             std::mem::take(&mut self.initial_wallet_sync)
         {
             task.abort();
+            task.await.ok();
         }
         if let Some(task) = self.puzzle_lookup_task.take() {
             task.abort();
@@ -1210,7 +1215,8 @@ mod tests {
                     delta_sync: false,
                 })
                 .await?;
-            // Long enough for the wallet to start syncing, but not to finish.
+            // Some of these stop the sync partway. The last one has to, so that it's still
+            // going to finish below.
             sleep(Duration::from_millis(300 + round * 67 % 300)).await;
             while events.try_recv().is_ok() {}
             assert_eq!(
@@ -1226,6 +1232,40 @@ mod tests {
         .await?;
 
         task.abort();
+        Ok(())
+    }
+
+    /// The sync must not keep subscribing while the wallet's subscriptions are being cleared,
+    /// since what's left would stay on the connection for the next wallet.
+    #[tokio::test]
+    async fn switching_wallets_mid_sync_clears_every_subscription() -> anyhow::Result<()> {
+        let alice = TestWallet::new(100).await?;
+        let (mut manager, _sender, _events) = manager_with_events(None);
+
+        let (peer, receiver) = slow_peer(&alice.sim).await?;
+        assert!(
+            manager
+                .try_add_peer(peer.clone(), receiver, true, false)
+                .await
+        );
+
+        // The sync has two batches of puzzle hashes to subscribe to, and these stop it at each.
+        for delay in [50, 150] {
+            manager
+                .switch_wallet(Some(alice.wallet.clone()), false)
+                .await;
+            manager.update().await;
+            sleep(Duration::from_millis(delay)).await;
+            assert!(matches!(
+                &manager.initial_wallet_sync,
+                InitialWalletSync::Syncing { task, .. } if !task.is_finished()
+            ));
+            manager.switch_wallet(None, false).await;
+
+            // The peer replies with everything that was still subscribed.
+            let removed = peer.remove_puzzle_subscriptions(None).await?;
+            assert_eq!(removed.puzzle_hashes, [], "stopped after {delay} ms");
+        }
         Ok(())
     }
 
