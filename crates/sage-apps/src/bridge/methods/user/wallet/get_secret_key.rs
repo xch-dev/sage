@@ -95,10 +95,7 @@ fn approved_fingerprint(
     };
 
     if active_fingerprint != fingerprint {
-        return Err(BridgeMethodHandleError::new(
-            "wallet_changed",
-            "Active wallet changed since the approval was requested",
-        ));
+        return Err(BridgeMethodHandleError::wallet_changed());
     }
 
     Ok(fingerprint)

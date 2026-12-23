@@ -6,16 +6,16 @@ use tokio::time::timeout;
 
 use crate::{
     AppState, AppsHostState, BRIDGE_APPROVAL_TIMEOUT_MS, BridgeApprovalsChangedEvent,
-    BridgeCapability, BridgeContext, BridgeMethod, BridgeMethodCapability, BridgeOrigin,
-    BridgeRegistry, BridgeRegistryKind, BridgeTools, MAX_PENDING_APPROVALS_PER_APP,
+    BridgeCapability, BridgeContext, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
+    BridgeOrigin, BridgeRegistry, BridgeRegistryKind, BridgeTools, MAX_PENDING_APPROVALS_PER_APP,
     PendingBridgeApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
     RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp,
-    SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin, bridge_subscription,
-    comms_debug, emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
-    ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
-    get_user_capability_definition, list_pending_approvals, resolve_app,
-    start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
-    take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    SystemBridgeCapability, UserBridgeCapability, active_wallet_fingerprint, assert_bridge_origin,
+    bridge_subscription, comms_debug, emit_bridge_response_to_app,
+    emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
+    ensure_approval_expiry_loop, get_system_capability_definition, get_user_capability_definition,
+    list_pending_approvals, resolve_app, start_bridge_approval_runtime, subscribe_bridge,
+    sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -185,6 +185,7 @@ async fn process_shared(
                 app_handle,
                 app_state,
                 host_state: &app_handle.state::<AppsHostState>(),
+                approved_fingerprint: None,
             },
             request,
         )
@@ -242,6 +243,7 @@ async fn execute_bridge_request(
                 app_handle,
                 app_state,
                 host_state: &app_handle.state::<AppsHostState>(),
+                approved_fingerprint: None,
             },
             request,
         )
@@ -273,23 +275,29 @@ async fn execute_approved_bridge_request(
         return response;
     }
 
-    if wallet_binding_violated(app_state, pending, method).await {
-        return RustBridgeResponse::error(
-            &pending.request.id,
-            "wallet_changed",
-            "Active wallet changed since the approval was requested",
-        );
+    let approved_fingerprint = match bound_fingerprint(pending, method) {
+        Ok(fingerprint) => fingerprint,
+        Err(err) => return RustBridgeResponse::error(&pending.request.id, err.code, err.message),
+    };
+
+    let tools = BridgeTools {
+        app_handle,
+        app_state,
+        host_state: &app_handle.state::<AppsHostState>(),
+        approved_fingerprint,
+    };
+
+    // The method checks this again under the lock it acts with. Checking here as well means one
+    // that forgets to still can't run long after a switch.
+    if let Err(err) = tools.lock_wallet().await {
+        return RustBridgeResponse::error(&pending.request.id, err.code, err.message);
     }
 
     let result = method
         .handle_approved(
             &pending.approval,
             BridgeContext { app: &origin.app },
-            BridgeTools {
-                app_handle,
-                app_state,
-                host_state: &app_handle.state::<AppsHostState>(),
-            },
+            tools,
             &pending.request,
             response,
         )
@@ -316,29 +324,21 @@ fn bridge_handle_result_to_response(
     }
 }
 
-async fn active_wallet_fingerprint(app_state: &State<'_, AppState>) -> Option<u32> {
-    app_state
-        .read()
-        .await
-        .wallet()
-        .map(|wallet| wallet.fingerprint)
-        .ok()
-}
-
-async fn wallet_binding_violated(
-    app_state: &State<'_, AppState>,
+/// The wallet that must be active to run an approved request, which the method checks when it locks
+/// the wallet. `None` means the approval isn't bound to one.
+fn bound_fingerprint(
     pending: &PendingBridgeApproval,
     method: &dyn BridgeMethod,
-) -> bool {
+) -> Result<Option<u32>, BridgeMethodHandleError> {
     if !method.binds_approval_to_wallet() {
-        return false;
+        return Ok(None);
     }
 
-    let Some(approved_fingerprint) = pending.approved_fingerprint else {
-        return true;
-    };
-
-    active_wallet_fingerprint(app_state).await != Some(approved_fingerprint)
+    // Without a wallet when the approval was requested, no wallet is covered by it.
+    pending
+        .approved_fingerprint
+        .map(Some)
+        .ok_or_else(BridgeMethodHandleError::wallet_changed)
 }
 
 /// Asks the user to approve a request.
@@ -356,7 +356,7 @@ async fn request_approval(
     subscribed: bool,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
-    let approved_fingerprint = active_wallet_fingerprint(app_state).await;
+    let approved_fingerprint = active_wallet_fingerprint(&*app_state.read().await);
     let (waiting_request, answer) = if subscribed {
         (None, None)
     } else {
