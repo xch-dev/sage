@@ -76,6 +76,8 @@ pub struct Wallet {
     /// Held from when coins are selected for a transaction or offer until it's recorded, so
     /// that coin selection never picks a coin another request is about to spend or lock.
     spend_lock: Mutex<()>,
+    /// Held while the vault's own coin is followed on chain, so that it's only done once at a time.
+    pub(crate) vault_follow_lock: Mutex<()>,
 }
 
 impl Wallet {
@@ -99,6 +101,7 @@ impl Wallet {
             transaction_expiration: AtomicU64::new(0),
             offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
+            vault_follow_lock: Mutex::new(()),
         }
     }
 

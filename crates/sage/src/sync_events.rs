@@ -26,6 +26,7 @@ pub fn api_sync_event(event: SyncEvent) -> Option<ApiEvent> {
         SyncEvent::CoinsUpdated
         | SyncEvent::TransactionUpdated { .. }
         | SyncEvent::OfferUpdated { .. } => ApiEvent::CoinState,
+        SyncEvent::VaultUpdated => ApiEvent::Vault,
         SyncEvent::PuzzleBatchSynced => ApiEvent::PuzzleBatchSynced,
         SyncEvent::CatInfo => ApiEvent::CatInfo,
         SyncEvent::DidInfo => ApiEvent::DidInfo,
@@ -41,6 +42,7 @@ pub fn api_sync_event(event: SyncEvent) -> Option<ApiEvent> {
 enum RefreshEvent {
     Derivation,
     CoinState,
+    Vault,
     PuzzleBatchSynced,
     CatInfo,
     DidInfo,
@@ -54,6 +56,7 @@ impl RefreshEvent {
         match event {
             ApiEvent::Derivation => Some(Self::Derivation),
             ApiEvent::CoinState => Some(Self::CoinState),
+            ApiEvent::Vault => Some(Self::Vault),
             ApiEvent::PuzzleBatchSynced => Some(Self::PuzzleBatchSynced),
             ApiEvent::CatInfo => Some(Self::CatInfo),
             ApiEvent::DidInfo => Some(Self::DidInfo),
@@ -69,6 +72,7 @@ impl RefreshEvent {
         match self {
             Self::Derivation => ApiEvent::Derivation,
             Self::CoinState => ApiEvent::CoinState,
+            Self::Vault => ApiEvent::Vault,
             Self::PuzzleBatchSynced => ApiEvent::PuzzleBatchSynced,
             Self::CatInfo => ApiEvent::CatInfo,
             Self::DidInfo => ApiEvent::DidInfo,
@@ -171,6 +175,7 @@ mod tests {
                 },
                 Some(json!({ "type": "coin_state" })),
             ),
+            (SyncEvent::VaultUpdated, Some(json!({ "type": "vault" }))),
             (
                 SyncEvent::PuzzleBatchSynced,
                 Some(json!({ "type": "puzzle_batch_synced" })),
@@ -204,6 +209,7 @@ mod tests {
         for refresh in [
             RefreshEvent::Derivation,
             RefreshEvent::CoinState,
+            RefreshEvent::Vault,
             RefreshEvent::PuzzleBatchSynced,
             RefreshEvent::CatInfo,
             RefreshEvent::DidInfo,

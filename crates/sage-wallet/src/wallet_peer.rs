@@ -83,6 +83,9 @@ pub struct WalletPeer {
     requests: Arc<Requests>,
     pending_coin_states: HashMap<Bytes32, CoinState>,
     pending_coin_spends: HashMap<Bytes32, CoinSpend>,
+    /// Coins that the peer leaves out of its replies, as a faulty or dishonest one could.
+    #[cfg(test)]
+    hidden_coins: Vec<Bytes32>,
 }
 
 impl WalletPeer {
@@ -100,7 +103,24 @@ impl WalletPeer {
             }),
             pending_coin_states: HashMap::new(),
             pending_coin_spends: HashMap::new(),
+            #[cfg(test)]
+            hidden_coins: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn hiding(&self, hidden_coins: Vec<Bytes32>) -> Self {
+        Self {
+            hidden_coins,
+            ..self.clone()
+        }
+    }
+
+    #[cfg(test)]
+    fn without_hidden(&self, mut coin_states: Vec<CoinState>) -> Vec<CoinState> {
+        coin_states.retain(|state| !self.hidden_coins.contains(&state.coin.coin_id()));
+        coin_states
     }
 
     #[must_use]
@@ -114,6 +134,8 @@ impl WalletPeer {
             requests: self.requests.clone(),
             pending_coin_states,
             pending_coin_spends,
+            #[cfg(test)]
+            hidden_coins: self.hidden_coins.clone(),
         }
     }
 
@@ -261,7 +283,7 @@ impl WalletPeer {
             return Ok(Some(*coin_state));
         }
 
-        Ok(self
+        let coin_states = self
             .request_coin_state(
                 Duration::from_secs(5),
                 vec![coin_id],
@@ -271,9 +293,12 @@ impl WalletPeer {
             )
             .await?
             .map_err(|_| WalletError::PeerMisbehaved)?
-            .coin_states
-            .into_iter()
-            .next())
+            .coin_states;
+
+        #[cfg(test)]
+        let coin_states = self.without_hidden(coin_states);
+
+        Ok(coin_states.into_iter().next())
     }
 
     pub async fn fetch_coins(
@@ -480,6 +505,10 @@ impl WalletPeer {
                 RejectStateReason::Reorg => WalletError::Reorg,
             })?;
 
+        #[cfg(test)]
+        return Ok(self.without_hidden(response.coin_states));
+
+        #[cfg(not(test))]
         Ok(response.coin_states)
     }
 

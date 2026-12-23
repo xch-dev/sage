@@ -659,6 +659,10 @@ impl SyncManager {
                                 &self.event_sender,
                             )
                             .await?;
+
+                            if wallet.follow_vault(&peer, Some(fork)).await? {
+                                self.event_sender.send(SyncEvent::VaultUpdated).await.ok();
+                            }
                         }
                     }
                 }
@@ -682,16 +686,20 @@ impl SyncManager {
                         .filter(|item| item.spent_height.is_none())
                         .count();
 
+                    // A reorg can only be noticed if the vault's coins stay subscribed to.
+                    let mut vault_coin_ids = HashSet::new();
+                    for item in &message.items {
+                        if wallet.is_vault_coin(item.coin).await? {
+                            vault_coin_ids.insert(item.coin.coin_id());
+                        }
+                    }
+
                     let spent_coin_ids = message
                         .items
                         .iter()
-                        .filter_map(|item| {
-                            if item.spent_height.is_some() {
-                                Some(item.coin.coin_id())
-                            } else {
-                                None
-                            }
-                        })
+                        .filter(|item| item.spent_height.is_some())
+                        .map(|item| item.coin.coin_id())
+                        .filter(|coin_id| !vault_coin_ids.contains(coin_id))
                         .collect_vec();
 
                     let spent_count = spent_coin_ids.len();
@@ -722,6 +730,21 @@ impl SyncManager {
                         &self.command_sender,
                     )
                     .await?;
+
+                    if !vault_coin_ids.is_empty() {
+                        let peer = self
+                            .state
+                            .lock()
+                            .await
+                            .peer(ip)
+                            .map(|info| info.peer.clone());
+
+                        if let Some(peer) = peer
+                            && wallet.follow_vault(&peer, None).await?
+                        {
+                            self.event_sender.send(SyncEvent::VaultUpdated).await.ok();
+                        }
+                    }
 
                     info!(
                         "Received {} unspent coins, {} spent coins, and synced to peak {} with header hash {}",

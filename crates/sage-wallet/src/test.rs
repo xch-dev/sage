@@ -37,6 +37,7 @@ use tracing::debug;
 use crate::{
     MempoolSource, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts,
     Transaction, Wallet, WalletError, WalletKind, WalletPeer, insert_transaction, run_conditions,
+    vault_p2_puzzle_hash,
 };
 
 /// A spend of a coin whose puzzle outputs the given conditions, for transactions that a
@@ -124,30 +125,12 @@ impl TestWallet {
         key_index: u32,
         options: SyncOptions,
     ) -> anyhow::Result<Self> {
-        let db_index = {
-            let mut lock = INDEX.lock().await;
-            let index = *lock;
-            *lock += 1;
-            index
-        };
-        let pool =
-            SqlitePool::connect(&format!("file:testdb{db_index}?mode=memory&cache=shared")).await?;
-        migrate!("../../migrations").run(&pool).await?;
-        let db = Database::new(pool.clone());
-        db.run_rust_migrations("TXCH".to_string()).await?;
-
-        let shared_pool = SqlitePool::connect(&format!(
-            "file:testshareddb{db_index}?mode=memory&cache=shared"
-        ))
-        .await?;
-        migrate!("../../migrations").run(&shared_pool).await?;
-        let shared_db = SharedDatabase::new(shared_pool);
+        let (pool, db, shared_db) = test_databases().await?;
 
         let sk = BlsPair::default().sk.derive_unhardened(key_index);
         let pk = sk.public_key();
         let fingerprint = pk.get_fingerprint();
         let intermediate_pk = master_to_wallet_unhardened_intermediate(&pk);
-        let genesis_challenge = TESTNET11_CONSTANTS.genesis_challenge;
 
         let intermediate_hardened_sk = master_to_wallet_hardened_intermediate(&sk);
 
@@ -185,13 +168,75 @@ impl TestWallet {
             sim.lock().await.new_coin(puzzle_hash.into(), balance);
         }
 
+        let mut test = Self::connect(
+            sim,
+            pool,
+            db,
+            shared_db,
+            fingerprint,
+            WalletKind::Bls { intermediate_pk },
+            sk,
+            [puzzle_hash.into(), hardened_puzzle_hash.into()],
+            key_index,
+            options,
+        )
+        .await?;
+
+        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+        assert_eq!(
+            test.wallet.db.xch_balance().await?,
+            balance as u128 + existing_balance
+        );
+
+        Ok(test)
+    }
+
+    /// Opens a vault as a wallet on the same simulator, with the keys that Sage has for it.
+    pub async fn vault(&self, launcher_id: Bytes32, keys: Vec<PublicKey>) -> anyhow::Result<Self> {
+        let (pool, db, shared_db) = test_databases().await?;
+        let puzzle_hash = vault_p2_puzzle_hash(launcher_id, 0);
+
+        let mut test = Self::connect(
+            self.sim.clone(),
+            pool,
+            db,
+            shared_db,
+            self.index + 1000,
+            WalletKind::Vault { launcher_id, keys },
+            self.master_sk.clone(),
+            [puzzle_hash, puzzle_hash],
+            self.index + 1000,
+            self.options,
+        )
+        .await?;
+
+        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+
+        Ok(test)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect(
+        sim: Arc<PeerSimulator>,
+        pool: SqlitePool,
+        db: Database,
+        shared_db: SharedDatabase,
+        fingerprint: u32,
+        kind: WalletKind,
+        master_sk: SecretKey,
+        [puzzle_hash, hardened_puzzle_hash]: [Bytes32; 2],
+        index: u32,
+        options: SyncOptions,
+    ) -> anyhow::Result<Self> {
         let state = Arc::new(Mutex::new(PeerState::default()));
         let wallet = Arc::new(Wallet::new(
             db,
             shared_db,
             fingerprint,
-            WalletKind::Bls { intermediate_pk },
-            genesis_challenge,
+            kind,
+            TESTNET11_CONSTANTS.genesis_challenge,
             AggSigConstants::new(TESTNET11_CONSTANTS.agg_sig_me_additional_data),
             None,
         ));
@@ -217,31 +262,22 @@ impl TestWallet {
 
         tokio::spawn(sync_manager.sync());
 
-        let mut test = TestWallet {
+        Ok(TestWallet {
             sim,
             agg_sig: AggSigConstants::new(TESTNET11_CONSTANTS.agg_sig_me_additional_data),
             peer,
             pool,
             wallet,
-            master_sk: sk,
-            puzzle_hash: puzzle_hash.into(),
-            hardened_puzzle_hash: hardened_puzzle_hash.into(),
+            master_sk,
+            puzzle_hash,
+            hardened_puzzle_hash,
             sender,
             events,
-            index: key_index,
+            index,
             state,
             options,
             mempool,
-        };
-
-        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
-            .await;
-        assert_eq!(
-            test.wallet.db.xch_balance().await?,
-            balance as u128 + existing_balance
-        );
-
-        Ok(test)
+        })
     }
 
     pub async fn resync(&mut self) -> anyhow::Result<()> {
@@ -333,6 +369,29 @@ impl TestWallet {
         sim.create_block();
         Ok(timestamp)
     }
+}
+
+/// Empty in-memory databases for a wallet, and the one that it shares with others.
+async fn test_databases() -> anyhow::Result<(SqlitePool, Database, SharedDatabase)> {
+    let index = {
+        let mut lock = INDEX.lock().await;
+        let index = *lock;
+        *lock += 1;
+        index
+    };
+
+    let pool = SqlitePool::connect(&format!("file:testdb{index}?mode=memory&cache=shared")).await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool.clone());
+    db.run_rust_migrations("TXCH".to_string()).await?;
+
+    let shared_pool = SqlitePool::connect(&format!(
+        "file:testshareddb{index}?mode=memory&cache=shared"
+    ))
+    .await?;
+    migrate!("../../migrations").run(&shared_pool).await?;
+
+    Ok((pool, db, SharedDatabase::new(shared_pool)))
 }
 
 pub fn default_test_options() -> SyncOptions {
