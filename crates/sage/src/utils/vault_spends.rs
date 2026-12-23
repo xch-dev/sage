@@ -3,8 +3,8 @@ use indexmap::IndexSet;
 use sage_config::VaultKey;
 use sage_database::VaultSigners;
 use sage_wallet::{
-    KeychainVaultSigner, VaultAction, VaultCheck, Wallet, WalletError, WalletKind, is_fully_signed,
-    sign_vault_spends, vault_transaction_hash,
+    CheckedVaultSpends, KeychainVaultSigner, VaultAction, VaultCheck, Wallet, WalletError,
+    WalletKind, is_fully_signed, sign_vault_spends, vault_transaction_hash,
 };
 
 use crate::{Error, Result, Sage, derive_vault_key, unix_time};
@@ -20,6 +20,14 @@ pub(crate) enum SpendOrigin {
     LastingOffer,
     /// It came in through the API, so it could do anything.
     Request,
+}
+
+/// A transaction that the open vault doesn't refuse.
+#[derive(Debug, Clone)]
+pub(crate) enum VaultTransactionCheck {
+    Checked(CheckedVaultSpends),
+    /// It doesn't need the vault, and it's complete without any signature.
+    NothingToSign(Vec<CoinSpend>),
 }
 
 /// The transactions that Sage made for a vault and returned to be confirmed, by
@@ -77,6 +85,50 @@ impl Sage {
         origin: SpendOrigin,
         offer: &[CoinSpend],
     ) -> Result<SpendBundle> {
+        let confirmed_hash = vault_transaction_hash(&coin_spends);
+        let (_launcher_id, keys) = self.open_vault(wallet)?;
+
+        let checked = match self
+            .check_vault_transaction(wallet, coin_spends, origin, offer)
+            .await?
+        {
+            VaultTransactionCheck::Checked(checked) => checked,
+            VaultTransactionCheck::NothingToSign(coin_spends) => {
+                return Ok(SpendBundle::new(coin_spends, Signature::default()));
+            }
+        };
+
+        let secret_keys = keys
+            .iter()
+            .map(|key| Ok((key, PublicKey::from_bytes(&key.public_key.to_bytes())?)))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(_, public_key)| {
+                checked
+                    .requests()
+                    .iter()
+                    .any(|request| request.public_key == *public_key)
+            })
+            .map(|(key, _)| self.vault_secret_key(key))
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(sign_vault_spends(
+            &KeychainVaultSigner::new(secret_keys),
+            checked,
+            confirmed_hash,
+            partial,
+        )
+        .await?)
+    }
+
+    /// Checks whether the open vault would sign a transaction. Nothing is signed or saved.
+    pub(crate) async fn check_vault_transaction(
+        &self,
+        wallet: &Wallet,
+        coin_spends: Vec<CoinSpend>,
+        origin: SpendOrigin,
+        offer: &[CoinSpend],
+    ) -> Result<VaultTransactionCheck> {
         let (launcher_id, keys) = self.open_vault(wallet)?;
         let public_keys = keys
             .iter()
@@ -111,40 +163,19 @@ impl Sage {
         if !check.has_vault_spend(&coin_spends)
             && is_fully_signed(&coin_spends, &Signature::default(), &agg_sig_constants)?
         {
-            return Ok(SpendBundle::new(coin_spends, Signature::default()));
+            return Ok(VaultTransactionCheck::NothingToSign(coin_spends));
         }
 
         wallet.ensure_insists_on_new(&coin_spends, offer).await?;
 
-        let confirmed_hash = vault_transaction_hash(&coin_spends);
-        let checked = match origin {
+        Ok(VaultTransactionCheck::Checked(match origin {
             SpendOrigin::Sage | SpendOrigin::LastingOffer => check.check(coin_spends)?,
             SpendOrigin::Request => {
                 check
                     .check_request(coin_spends, 0..address_count, unix_time())?
                     .0
             }
-        };
-
-        let secret_keys = keys
-            .iter()
-            .zip(&public_keys)
-            .filter(|(_, public_key)| {
-                checked
-                    .requests()
-                    .iter()
-                    .any(|request| request.public_key == **public_key)
-            })
-            .map(|(key, _)| self.vault_secret_key(key))
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(sign_vault_spends(
-            &KeychainVaultSigner::new(secret_keys),
-            checked,
-            confirmed_hash,
-            partial,
-        )
-        .await?)
+        }))
     }
 
     /// The secrets of whichever of the keys can sign for one of these sides of a vault.

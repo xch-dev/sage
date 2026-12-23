@@ -5,8 +5,8 @@ use chia_wallet_sdk::{driver::decode_offer, utils::Address};
 use sage_api::{
     Amount, CancelOffer, CoinJson, CoinSpendJson, DeleteOffer, GetOffer, GetReservedCoins,
     GetSyncStatus, GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse, MakePartialOffer,
-    OfferAmount, OfferRecord, OfferRecordStatus, SendXch, SignCoinSpends, SpendBundleJson,
-    TakeBackReservedCoins, TakeOffer, VaultOfferMode,
+    OfferAmount, OfferRecord, OfferRecordStatus, OutputPurpose, SendXch, SignCoinSpends,
+    SpendBundleJson, TakeBackReservedCoins, TakeOffer, VaultOfferMode, ViewCoinSpends,
 };
 use sage_database::VaultConfig;
 use sage_wallet::{SyncEvent, vault_p2_puzzle_hash};
@@ -288,6 +288,23 @@ async fn test_normal_vault_offer() -> Result<()> {
     assert_eq!(record.status, OfferRecordStatus::Active);
     assert_eq!(record.summary.expiration_timestamp, None);
     assert!(!record.reserved_coins);
+
+    // Nobody has taken it yet, so it isn't known who gets what it offers.
+    let purposes = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: spent_by_offer(&made.offer)?.coin_spends,
+            for_signing: false,
+        })
+        .await?
+        .summary
+        .inputs
+        .into_iter()
+        .flat_map(|input| input.outputs)
+        .map(|output| (output.receiving, output.purpose))
+        .collect::<Vec<_>>();
+    assert!(purposes.contains(&(false, Some(OutputPurpose::Trade))));
+    assert!(purposes.contains(&(true, None)));
+    assert_eq!(purposes.len(), 2);
 
     // The vault can't take its own offer, since it can only be spent once in a transaction.
     let error = take(&app, &made.offer).await.unwrap_err();

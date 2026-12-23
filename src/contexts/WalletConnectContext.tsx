@@ -21,10 +21,7 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
-import {
-  OfferRevocationWarning,
-  revocationAddress,
-} from '@/components/RevocableWarning';
+import { OfferRevocationWarning } from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -39,14 +36,13 @@ import {
 import { LoadingButton } from '@/components/ui/loading-button';
 import { FeeAmountInput } from '@/components/ui/masked-input';
 import { Switch } from '@/components/ui/switch';
-import { usePromptTurn } from '@/contexts/PromptTurnContext';
+import { useVault } from '@/contexts/VaultContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
-import { useAddressPrefix } from '@/hooks/useAddressHandles';
 import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
-import { requestAttention } from '@/lib/attention';
+import { useVaultOfferExpiry } from '@/hooks/useVaultOfferExpiry';
 import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import { formatFungibleAmount } from '@/lib/transactionSummary';
@@ -65,12 +61,13 @@ import {
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
-import { hasUnknownTerms } from '@/walletconnect/commands/offers';
+import { signedCoinSpends } from '@/walletconnect/commands/chip0002';
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
 import { OFFERS_PAGE } from '@/walletconnect/limits';
 import { useRejectExpiredRequests } from '@/walletconnect/useRejectExpiredRequests';
+import { assertVaultCanAnswer } from '@/walletconnect/vaultRequests';
 import {
   approveChiaNamespace,
   ChiaNamespaceApproval,
@@ -86,6 +83,8 @@ import {
 } from '@/walletconnect/sessions';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
+import { platform } from '@tauri-apps/plugin-os';
 import SignClient from '@walletconnect/sign-client';
 import { SessionTypes, SignClientTypes } from '@walletconnect/types';
 import BigNumber from 'bignumber.js';
@@ -126,6 +125,22 @@ interface JsonRpcError {
   data?: string;
 }
 
+/**
+ * Asks the desktop window for attention, for a prompt the user should see. It
+ * isn't awaited, so that a failure can't become the answer to a prompt which
+ * is already showing.
+ */
+function requestAttention() {
+  const os = platform();
+  if (os === 'macos' || os === 'windows' || os === 'linux') {
+    getCurrentWindow()
+      .requestUserAttention(UserAttentionType.Critical)
+      .catch((error) =>
+        console.warn('Failed to request window attention:', error),
+      );
+  }
+}
+
 /** The account of the wallet and network active in Sage now, if any. */
 async function activeAccount(): Promise<string | null> {
   const [{ wallet }, network] = await Promise.all([
@@ -137,7 +152,7 @@ async function activeAccount(): Promise<string | null> {
 }
 
 export function WalletConnectProvider({ children }: { children: ReactNode }) {
-  const { isReadOnly } = useWallet();
+  const { isReadOnly, isVault } = useWallet();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
@@ -376,6 +391,24 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             return;
           }
 
+          if (isVault) {
+            try {
+              await assertVaultCanAnswer(method, parsedParams);
+            } catch (error) {
+              // Nothing else tells the user why nothing happened.
+              const response = requestError(error);
+              addError({ kind: 'walletconnect', reason: response.message });
+              await respondWithError(request, response);
+              return;
+            }
+
+            // Others could have been queued in the meantime.
+            if (!canQueueRequest(pendingRef.current, request.topic)) {
+              await respondWithError(request, TOO_MANY_PENDING_REQUESTS_ERROR);
+              return;
+            }
+          }
+
           const wasEmpty = pendingRef.current.length === 0;
           updatePending((pending) => [...pending, request]);
 
@@ -425,6 +458,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   }, [
     signClient,
     handleAndRespond,
+    isVault,
     isForActiveWallet,
     respondWithError,
     updatePending,
@@ -597,18 +631,12 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const promptId = pendingProposal?.proposal.id ?? pendingRequests[0]?.id;
-  const hasTurn = usePromptTurn(
-    'walletconnect',
-    promptId === undefined ? null : String(promptId),
-  );
-
   return (
     <WalletConnectContext.Provider
       value={{ pair, sessions, disconnect, connecting }}
     >
       {children}
-      {!hasTurn ? null : pendingProposal ? (
+      {pendingProposal ? (
         <ProposalDialog
           pending={pendingProposal}
           approve={approveProposal}
@@ -756,37 +784,34 @@ function EditableFee({
 
 function SignCoinSpendsDialog({
   params,
-  onReadyChange,
 }: CommandDialogProps<'chip0002_signCoinSpends'>) {
   const [summary, setSummary] = useState<TransactionSummary | null>(null);
+  const { isVault } = useWallet();
   const { addError } = useErrors();
 
-  const isLoaded = summary !== null;
-
   useEffect(() => {
-    onReadyChange?.(isLoaded);
-  }, [isLoaded, onReadyChange]);
-
-  useEffect(() => {
-    const coinSpends =
-      params.coinSpends?.map((coinSpend) => ({
-        coin: {
-          parent_coin_info: coinSpend.coin.parent_coin_info,
-          puzzle_hash: coinSpend.coin.puzzle_hash,
-          amount: coinSpend.coin.amount.toString(),
-        },
-        puzzle_reveal: coinSpend.puzzle_reveal,
-        solution: coinSpend.solution,
-      })) ?? [];
-
     commands
-      .viewCoinSpends({ coin_spends: coinSpends })
+      .viewCoinSpends({
+        coin_spends: signedCoinSpends({ coinSpends: params.coinSpends ?? [] }),
+        for_signing: true,
+      })
       .then((data) => setSummary(data.summary))
       .catch(addError);
   }, [params, addError]);
 
   return summary ? (
-    <TransactionReview summary={summary} source='external' />
+    <div className='space-y-4'>
+      <TransactionReview summary={summary} source='external' />
+      {isVault && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>
+            The site decides when to submit this. Until it&apos;s confirmed or
+            expires, the vault&apos;s coins in it can&apos;t be used for
+            anything else.
+          </Trans>
+        </p>
+      )}
+    </div>
   ) : (
     <div className='p-4 text-center'>Loading transaction summary...</div>
   );
@@ -1010,6 +1035,7 @@ function CreatePartialOfferDialog({
   const xchPrecision = walletState.sync.unit.precision;
   const { offerAsset, requestAsset } = params;
   const { addError } = useErrors();
+  const expiry = useVaultOfferExpiry(params.expiresAt, onParamsChange);
 
   // When the site doesn't say whether the requested CAT is revocable, the
   // wallet uses what it knows about the CAT. That's looked up before the
@@ -1018,7 +1044,10 @@ function CreatePartialOfferDialog({
   const requestedAssetId = requestAsset?.assetId;
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
   const prefix = useAddressPrefix();
-  const [knownAddress, setKnownAddress] = useState<string | null>(null);
+  const [knownAddress, setRevocationAddress] = useState<string | null>(null);
+  const takeBackAddress = givenHiddenPuzzleHash
+    ? revocationAddress(givenHiddenPuzzleHash, prefix)
+    : knownAddress;
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1030,7 +1059,7 @@ function CreatePartialOfferDialog({
       .then(({ token }) => {
         const address = token?.revocation_address ?? null;
 
-        setKnownAddress(address);
+        setRevocationAddress(address);
 
         if (address) {
           onParamsChange?.({
@@ -1076,11 +1105,7 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </Alert>
-      <OfferRevocationWarning
-        address={knownAddress}
-        hiddenPuzzleHash={givenHiddenPuzzleHash}
-        prefix={prefix}
-      />
+      {takeBackAddress && <OfferRevocationWarning address={takeBackAddress} />}
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
@@ -1116,7 +1141,10 @@ function CreatePartialOfferDialog({
           </div>
         </div>
       )}
-      <OfferExpiry expiresAt={params.expiresAt} />
+      <OfferExpiry
+        expiresAt={expiry.expiresAt}
+        isVaultDefault={expiry.isDefault}
+      />
     </div>
   );
 }
@@ -1153,76 +1181,30 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
 function CreateOfferDialog({
   params,
   onParamsChange,
-  onReadyChange,
 }: CommandDialogProps<'chia_createOffer'>) {
   const walletState = useWalletState();
-  const prefix = useAddressPrefix();
-  const { addError } = useErrors();
-  const { requestAssets } = params;
-  // The requested assets once the wallet has looked up the ones it has to.
-  const [knownAssets, setKnownAssets] = useState(requestAssets);
-  const revocableAssets =
-    knownAssets?.filter((asset) => asset.hiddenPuzzleHash) ?? [];
-
-  // As for partial offers, what the wallet knows about the requested CATs is
-  // made part of the request, so that the terms which are shown are signed.
-  useEffect(() => {
-    if (!requestAssets?.some(hasUnknownTerms)) return;
-
-    onReadyChange?.(false);
-
-    Promise.all(
-      requestAssets.map(async (asset) => {
-        if (!hasUnknownTerms(asset)) return asset;
-
-        const { token } = await commands.getToken({ asset_id: asset.assetId });
-        const address = token?.revocation_address;
-
-        return address
-          ? { ...asset, hiddenPuzzleHash: puzzleHash(address) }
-          : asset;
-      }),
-    )
-      .then((assets) => {
-        if (assets.some((asset, i) => asset !== requestAssets[i])) {
-          onParamsChange?.({ requestAssets: assets });
-        }
-
-        setKnownAssets(assets);
-
-        onReadyChange?.(true);
-      })
-      .catch(addError);
-  }, [requestAssets, onParamsChange, onReadyChange, addError]);
+  const { vault } = useVault();
+  const expiry = useVaultOfferExpiry(params.expiresAt, onParamsChange);
+  // Check if any requested assets are revocable
+  const hasRevocableAssets = params.requestAssets?.some(
+    (asset) => asset.hiddenPuzzleHash,
+  );
 
   return (
     <div className='space-y-4 p-4'>
-      {revocableAssets.length > 0 && (
+      {hasRevocableAssets && (
         <div className='rounded-lg bg-amber-50 dark:bg-amber-950 p-4 border border-amber-200 dark:border-amber-800'>
           <div className='flex items-start gap-3'>
             <AlertTriangleIcon className='h-5 w-5 text-amber-500 mt-0.5' />
             <div>
               <h4 className='font-medium text-amber-800 dark:text-amber-200'>
-                <Trans>Warning: Revocable Assets</Trans>
+                Warning: Revocable Assets
               </h4>
               <p className='text-sm text-amber-700 dark:text-amber-300 mt-1'>
-                <Trans>
-                  These assets can be taken back at any time, even after you
-                  receive them. Usually only the issuer can do that, but check
-                  that you trust whoever has the address for each one.
-                </Trans>
+                One or more assets being requested are revocable. These assets
+                can be revoked by their issuer at any time. Please verify the
+                validity of these assets before proceeding.
               </p>
-              {revocableAssets.map((asset) => (
-                <div
-                  key={asset.assetId}
-                  className='mt-2 break-all font-mono text-xs text-amber-700 dark:text-amber-300'
-                >
-                  <div>{asset.assetId}</div>
-                  <div>
-                    {revocationAddress(asset.hiddenPuzzleHash ?? '', prefix)}
-                  </div>
-                </div>
-              ))}
             </div>
           </div>
         </div>
@@ -1265,7 +1247,18 @@ function CreateOfferDialog({
           ))}
         </ul>
       </div>
-      <OfferExpiry expiresAt={params.expiresAt} />
+      {vault?.offer_mode && vault.offer_mode !== 'normal' && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>
+            This vault first moves what you offer into coins that are only for
+            this offer. It can&apos;t be taken until that&apos;s confirmed.
+          </Trans>
+        </p>
+      )}
+      <OfferExpiry
+        expiresAt={expiry.expiresAt}
+        isVaultDefault={expiry.isDefault}
+      />
     </div>
   );
 }
@@ -1706,7 +1699,7 @@ interface ProposalDialogProps {
  * will connect to and the methods it asked for.
  */
 function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
-  const { wallet } = useWallet();
+  const { wallet, isVault } = useWallet();
   const { proposal, approval } = pending;
   const metadata = proposal.params.proposer.metadata;
   const verified = proposal.verifyContext?.verified;
@@ -1779,6 +1772,11 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
                 networks, it can&apos;t reach the other one.
               </Trans>
             </div>
+            {isVault && (
+              <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
+                <Trans>Some apps don&apos;t support vaults yet.</Trans>
+              </p>
+            )}
           </div>
 
           <div>
@@ -1844,6 +1842,11 @@ function RequestDialog({
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
   const { wallet } = useWallet();
+  const changeParams = useCallback(
+    (overrides: Record<string, unknown>) =>
+      setParamOverrides((previous) => ({ ...previous, ...overrides })),
+    [],
+  );
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
   const commandInfo = walletConnectCommands[method];
@@ -1942,7 +1945,7 @@ function RequestDialog({
             <CommandComponent
               params={parsedParams ?? {}}
               feeMojos={hasFee ? feeOverride : undefined}
-              onParamsChange={setParamOverrides}
+              onParamsChange={changeParams}
               onReadyChange={setIsReady}
             />
           )}

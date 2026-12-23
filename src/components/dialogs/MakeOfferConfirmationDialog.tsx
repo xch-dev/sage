@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { useWallet } from '@/contexts/WalletContext';
 import { useFeeRates } from '@/hooks/useFeeRates';
 import {
   autoFeeAtRate,
@@ -21,10 +22,16 @@ import {
   formatRate,
   isAutoFee,
 } from '@/lib/fees';
+import { expirationTimestamp } from '@/lib/expiration';
 import { marketplaces } from '@/lib/marketplaces';
 import { isMutableNft, mutableNftLabel } from '@/lib/nftUpdater';
 import { requestsValue } from '@/lib/offerUpload';
-import { emptyNftRecord, getAssetDisplayName, puzzleHash } from '@/lib/utils';
+import {
+  emptyNftRecord,
+  formatTimestamp,
+  getAssetDisplayName,
+  puzzleHash,
+} from '@/lib/utils';
 import { Assets, OfferState, TokenAmount } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -41,7 +48,7 @@ interface MakeOfferConfirmationDialogProps {
    * Called with the split fee to pay. An automatic one is at the rate shown, rather than
    * whatever the tier's rate is by the time the offer is made.
    */
-  onConfirm: (preSplitFee: string | null, reviewed: OfferState) => void;
+  onConfirm: (preSplitFee: string | null) => void;
   offerState: OfferState;
   splitNftOffers: boolean;
   fee: string;
@@ -56,53 +63,10 @@ interface TokenWithName extends TokenAmount {
   precision?: number;
 }
 
-// Each visit reviews its own snapshot, even when the same offer is reopened.
-function useReviewTokens(tokens: TokenAmount[], open: boolean) {
-  const request = useMemo(() => ({ tokens, open }), [tokens, open]);
-  const [result, setResult] = useState<{
-    request: typeof request;
-    rows: TokenWithName[];
-  }>();
-  useEffect(() => {
-    if (!request.open || !request.tokens.length) return;
-    let active = true;
-    async function lookup({
-      asset_id,
-      amount,
-    }: TokenAmount): Promise<TokenWithName> {
-      const { token } = await commands
-        .getToken({ asset_id })
-        .catch(() => ({ token: null }));
-      return {
-        asset_id,
-        amount,
-        displayName: getAssetDisplayName(
-          token?.name ?? null,
-          token?.ticker ?? null,
-          'token',
-        ),
-        iconUrl: token?.icon_url ?? null,
-        precision: token?.precision ?? 3,
-        revocationAddress: token?.revocation_address,
-      };
-    }
-    void Promise.all(request.tokens.map(lookup)).then((rows) => {
-      if (active) setResult({ request, rows });
-    });
-    return () => {
-      active = false;
-    };
-  }, [request]);
-  if (tokens.length === 0) return [];
-  return result?.request === request ? result.rows : null;
-}
-
 function AssetDisplay({
-  tokensWithNames,
   assets,
   type,
 }: {
-  tokensWithNames: TokenWithName[] | null;
   assets: Assets;
   type: 'offered' | 'requested';
 }) {
@@ -114,6 +78,9 @@ function AssetDisplay({
     [],
   );
   const [loadingOptions, setLoadingOptions] = useState(false);
+  const [tokensWithNames, setTokensWithNames] = useState<TokenWithName[]>([]);
+  const [loadingTokens, setLoadingTokens] = useState(false);
+
   // Create a stable reference for IDs to prevent infinite re-renders
   const nftIds = useMemo(() => {
     if (!assets.nfts || assets.nfts.length === 0) return [];
@@ -124,6 +91,81 @@ function AssetDisplay({
     if (!assets.options || assets.options.length === 0) return [];
     return assets.options.filter((id) => id && typeof id === 'string');
   }, [assets.options]);
+
+  useEffect(() => {
+    const fetchTokenNames = async () => {
+      if (assets.tokens.length === 0) {
+        setTokensWithNames([]);
+        return;
+      }
+      setLoadingTokens(true);
+
+      try {
+        const tokensWithNamesPromises = assets.tokens.map(
+          async ({ asset_id: assetId, amount }) => {
+            try {
+              const tokenResponse = await commands.getToken({
+                asset_id: assetId,
+              });
+              const token = tokenResponse.token;
+              if (token) {
+                return {
+                  asset_id: assetId,
+                  amount,
+                  displayName: getAssetDisplayName(
+                    token.name,
+                    token.ticker,
+                    'token',
+                  ),
+                  iconUrl: token.icon_url,
+                  revocationAddress: token.revocation_address,
+                  precision: token.precision,
+                };
+              } else {
+                return {
+                  asset_id: assetId,
+                  amount,
+                  displayName: getAssetDisplayName(null, null, 'token'),
+                  iconUrl: null,
+                  precision: 3,
+                };
+              }
+            } catch (error) {
+              console.error(
+                `Failed to fetch token info for ${assetId}:`,
+                error,
+              );
+              return {
+                asset_id: assetId,
+                amount,
+                displayName: getAssetDisplayName(null, null, 'token'),
+                iconUrl: null,
+                precision: 3,
+              };
+            }
+          },
+        );
+
+        const tokensWithNamesResults = await Promise.all(
+          tokensWithNamesPromises,
+        );
+        setTokensWithNames(tokensWithNamesResults);
+      } catch (error) {
+        console.error('Error fetching token names:', error);
+        // Fallback to original tokens without names
+        setTokensWithNames(
+          assets.tokens.map((token) => ({
+            ...token,
+            displayName: getAssetDisplayName(null, null, 'token'),
+            iconUrl: null,
+          })),
+        );
+      }
+      setLoadingTokens(false);
+    };
+
+    fetchTokenNames();
+  }, [assets.tokens]);
 
   useEffect(() => {
     let cancelled = false;
@@ -220,7 +262,7 @@ function AssetDisplay({
             <Trans>Tokens</Trans>
           </h4>
           <ScrollArea className='max-h-32'>
-            {tokensWithNames === null ? (
+            {loadingTokens ? (
               <p className='text-sm text-muted-foreground'>
                 <Trans>Loading token details...</Trans>
               </p>
@@ -249,11 +291,7 @@ function AssetDisplay({
                         ? token.displayName ||
                           `${token.asset_id.slice(0, 8)}...`
                         : t`Chia`}
-                      {token.revocationAddress && (
-                        <OfferRevocationWarning
-                          address={token.revocationAddress}
-                        />
-                      )}
+                      {token.revocationAddress && <OfferRevocationWarning address={token.revocationAddress} />}
                     </span>
                   </li>
                 ))}
@@ -403,8 +441,7 @@ export function MakeOfferConfirmationDialog({
   enabledMarketplaces,
   setEnabledMarketplaces,
 }: MakeOfferConfirmationDialogProps) {
-  const offered = useReviewTokens(offerState.offered.tokens, open);
-  const requested = useReviewTokens(offerState.requested.tokens, open);
+  const { isVault } = useWallet();
   const [xchToken, setXchToken] = useState<TokenRecord | null>(null);
   const feeRates = useFeeRates();
   // An automatic split fee is calculated when the offer is made, at this rate.
@@ -437,19 +474,10 @@ export function MakeOfferConfirmationDialog({
   }, [open]);
 
   const handleConfirm = () => {
-    if (!requested || !offered) return;
-    const tokens = requested.map(({ asset_id, amount, revocationAddress }) => ({
-      asset_id,
-      amount,
-      ...(asset_id && revocationAddress
-        ? { hidden_puzzle_hash: puzzleHash(revocationAddress) }
-        : {}),
-    }));
     onConfirm(
       splitFeeTier !== null && shownSplitFeeRate !== null
         ? autoFeeAtRate(shownSplitFeeRate)
         : preSplitFee,
-      { ...offerState, requested: { ...offerState.requested, tokens } },
     );
     onOpenChange(false);
   };
@@ -510,11 +538,7 @@ export function MakeOfferConfirmationDialog({
               <h3 className='text-md font-semibold mb-2'>
                 <Trans>You Are Offering</Trans>
               </h3>
-              <AssetDisplay
-                tokensWithNames={offered}
-                assets={offerState.offered}
-                type='offered'
-              />
+              <AssetDisplay assets={offerState.offered} type='offered' />
             </div>
             <div>
               <h3 className='text-md font-semibold mb-2'>
@@ -610,6 +634,36 @@ export function MakeOfferConfirmationDialog({
             </div>
           )}
 
+          <div>
+            <h3 className='text-md font-semibold mb-1'>
+              <Trans>Expiration</Trans>
+            </h3>
+            {offerState.expiration ? (
+              <p className='text-sm'>
+                {formatTimestamp(
+                  expirationTimestamp(offerState.expiration),
+                  'medium',
+                  'short',
+                )}
+              </p>
+            ) : (
+              <p className='text-sm'>
+                <Trans>Never expires</Trans>
+              </p>
+            )}
+            {isVault &&
+              !offerState.expiration &&
+              !offerState.partial &&
+              preSplitFee === null && (
+                <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
+                  <Trans>
+                    Until you cancel it, anyone who has this offer can hold up a
+                    recovery of the vault by taking it.
+                  </Trans>
+                </p>
+              )}
+          </div>
+
           {offerState.partial && (
             <div>
               <h3 className='text-md font-semibold mb-1'>
@@ -623,24 +677,36 @@ export function MakeOfferConfirmationDialog({
                   it returns what&apos;s left to your wallet.
                 </Trans>
               </p>
-              <p className='mt-1 text-xs text-muted-foreground'>
-                <Trans>
-                  Keep a copy of the offer once it&apos;s made. Until its first
-                  fill, your recovery phrase alone can&apos;t get the locked
-                  amount back: a restored wallet finds the offer on chain, but
-                  needs the offer to be imported before it can cancel it.
-                </Trans>
-              </p>
+              {/* A vault puts the terms on chain too. */}
+              {!isVault && (
+                <p className='mt-1 text-xs text-muted-foreground'>
+                  <Trans>
+                    Keep a copy of the offer once it&apos;s made. Until its
+                    first fill, your recovery phrase alone can&apos;t get the
+                    locked amount back: a restored wallet finds the offer on
+                    chain, but needs the offer to be imported before it can
+                    cancel it.
+                  </Trans>
+                </p>
+              )}
             </div>
           )}
 
           {preSplitFee !== null && (
             <div>
               <h3 className='text-md font-semibold mb-1'>
-                <Trans>Pre-split Coins</Trans>
+                {isVault ? (
+                  <Trans>Reserved Coins</Trans>
+                ) : (
+                  <Trans>Pre-split Coins</Trans>
+                )}
               </h3>
               <p className='text-sm'>
-                <Trans>Split Fee:</Trans>{' '}
+                {isVault ? (
+                  <Trans>Fee to reserve them:</Trans>
+                ) : (
+                  <Trans>Split Fee:</Trans>
+                )}{' '}
                 {isAutoFee(preSplitFee) ? (
                   shownSplitFeeRate !== null ? (
                     <Trans>Automatic, {shownSplitFeeRate} mojos per cost</Trans>
@@ -665,13 +731,22 @@ export function MakeOfferConfirmationDialog({
                 )}
               </p>
               <p className='text-xs text-muted-foreground'>
-                <Trans>
-                  If the coins you&apos;re offering add up to more than the
-                  offered amounts, they will first be split into coins of the
-                  exact amounts, so the rest of your balance stays spendable.
-                  The offer stays pending, and won&apos;t be uploaded to
-                  marketplaces, until that transaction is confirmed.
-                </Trans>
+                {isVault ? (
+                  <Trans>
+                    What you&apos;re offering is first moved into coins that are
+                    only for this offer. The offer stays pending, and won&apos;t
+                    be uploaded to marketplaces, until that transaction is
+                    confirmed. Only cancelling it gives the coins back.
+                  </Trans>
+                ) : (
+                  <Trans>
+                    If the coins you&apos;re offering add up to more than the
+                    offered amounts, they will first be split into coins of the
+                    exact amounts, so the rest of your balance stays spendable.
+                    The offer stays pending, and won&apos;t be uploaded to
+                    marketplaces, until that transaction is confirmed.
+                  </Trans>
+                )}
               </p>
             </div>
           )}
@@ -729,7 +804,7 @@ export function MakeOfferConfirmationDialog({
           <Button variant='outline' onClick={() => onOpenChange(false)}>
             <Trans>Cancel</Trans>
           </Button>
-          <Button disabled={!requested || !offered} onClick={handleConfirm}>
+          <Button onClick={handleConfirm}>
             <Trans>Confirm & Create</Trans>
           </Button>
         </DialogFooter>
