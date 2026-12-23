@@ -35,6 +35,9 @@ recovery state
   keys and passkeys are recognized, but Sage can't sign with them.
 - An everyday key can come from an existing wallet's seed phrase. It's derived from the master key with
   the hardened path `m/12381'/8444'/12'/index'`, so the vault never uses the wallet's own key.
+- If the keychain has an everyday key of a vault, or a wallet that it's derived from (the first few
+  indexes), Sage links it to the vault by itself, also when it's added later. `add_vault_key` is for
+  keys that aren't in the keychain yet.
 - The finish step needs no signature. Everything about it is fixed when the recovery starts, so
   whoever finishes it can only do what was planned.
 - Everything a vault owns is at a P2 singleton address, which depends only on the vault ID and a

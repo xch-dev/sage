@@ -43,8 +43,8 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    DataDirLock, EnteredRecoveryKeys, Error, PendingHandleSends, PreparedVaultSpends, Result,
-    VaultKeySearch, peers::Peers,
+    ClosedVaultKeySearch, DataDirLock, EnteredRecoveryKeys, Error, PendingHandleSends,
+    PreparedVaultSpends, Result, VaultKeySearch, peers::Peers,
 };
 
 static LOGGING_SETUP: Once = Once::new();
@@ -77,6 +77,8 @@ pub struct Sage {
     pub entered_recovery_keys: Arc<std::sync::Mutex<EnteredRecoveryKeys>>,
     /// What the keychain was last searched for, which doesn't have to be done again.
     pub vault_key_search: Arc<std::sync::Mutex<Option<VaultKeySearch>>>,
+    /// When the vaults that aren't open were last linked to their keys.
+    pub linked_closed_vaults: Option<ClosedVaultKeySearch>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -105,6 +107,7 @@ impl Sage {
             vault_previews: Arc::default(),
             entered_recovery_keys: Arc::default(),
             vault_key_search: Arc::default(),
+            linked_closed_vaults: None,
             fee_estimator: None,
             writable: false,
             data_dir_lock: None,

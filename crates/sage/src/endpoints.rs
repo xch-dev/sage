@@ -18,6 +18,6 @@ mod xchandles;
 pub use offers::MakeOfferRoyalties;
 pub use vault_operations::run_vault_operations;
 pub use vault_recovery::EnteredRecoveryKeys;
-pub use vaults::VaultKeySearch;
+pub use vaults::{ClosedVaultKeySearch, VaultKeySearch};
 
 pub(crate) use vault_operations::MadeVaultOperation;

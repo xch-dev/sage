@@ -10,7 +10,8 @@ mod utils;
 mod wallet_support;
 
 pub use endpoints::{
-    EnteredRecoveryKeys, MakeOfferRoyalties, VaultKeySearch, run_vault_operations,
+    ClosedVaultKeySearch, EnteredRecoveryKeys, MakeOfferRoyalties, VaultKeySearch,
+    run_vault_operations,
 };
 pub use error::*;
 pub use sage::*;
