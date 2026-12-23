@@ -533,7 +533,7 @@ mod tests {
     use std::time::Duration;
 
     use chia_wallet_sdk::{
-        driver::{HashedPtr, Launcher},
+        driver::{HashedPtr, Launcher, OptionLauncher, OptionLauncherInfo, OptionType},
         prelude::*,
         test::{BlsPair, sign_transaction},
     };
@@ -584,6 +584,38 @@ mod tests {
         let _did = did.transfer(&mut ctx, &layer, alice.puzzle_hash, Conditions::new())?;
         push(alice, ctx.take()).await?;
         Ok(did.info.launcher_id)
+    }
+
+    async fn send_option(alice: &TestWallet, seconds: u64) -> anyhow::Result<Bytes32> {
+        let layer = payer_layer();
+        let coin = payer_coin(alice, 1).await;
+        let underlying_parent = payer_coin(alice, 500).await;
+        let mut ctx = SpendContext::new();
+        let launcher = OptionLauncher::new(
+            &mut ctx,
+            coin.coin_id(),
+            OptionLauncherInfo::new(
+                layer.tree_hash().into(),
+                alice.puzzle_hash,
+                seconds,
+                500,
+                OptionType::Xch { amount: 5 },
+            ),
+            1,
+        )?;
+        let p2_puzzle_hash = launcher.p2_puzzle_hash();
+        layer.spend(
+            &mut ctx,
+            underlying_parent,
+            Conditions::new().create_coin(p2_puzzle_hash, 500, Memos::None),
+        )?;
+        let underlying = Coin::new(underlying_parent.coin_id(), p2_puzzle_hash, 500);
+        let (mint, option) = launcher
+            .with_underlying(underlying.coin_id())
+            .mint(&mut ctx)?;
+        layer.spend(&mut ctx, coin, mint)?;
+        push(alice, ctx.take()).await?;
+        Ok(option.info.launcher_id)
     }
 
     /// Waits until the puzzle queue has nothing left to do.
@@ -652,6 +684,24 @@ mod tests {
             wait_for_did(&alice, launcher_id).await?;
         }
         wait_until_synced(&alice).await?;
+
+        Ok(())
+    }
+
+    /// The database can't store when this one expires.
+    #[test(tokio::test)]
+    async fn test_option_with_distant_expiration() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+
+        let unsupported = send_option(&alice, u64::MAX).await?;
+        let supported = send_option(&alice, i64::MAX as u64).await?;
+        let did = send_did(&alice, 1).await?;
+
+        wait_for_did(&alice, did).await?;
+        wait_until_synced(&alice).await?;
+
+        assert!(alice.wallet.db.option(unsupported).await?.is_none());
+        assert!(alice.wallet.db.option(supported).await?.is_some());
 
         Ok(())
     }

@@ -182,6 +182,14 @@ fn parse_fill(
         return Ok(None);
     }
 
+    // The database can't store a later expiration than this, so it's not a supported offer.
+    if info
+        .expiration
+        .is_some_and(|expiration| i64::try_from(expiration).is_err())
+    {
+        return Ok(None);
+    }
+
     let offered_amount = partial_offer.offered_amount(requested_amount)?;
     let child = partial_offer.child(requested_amount);
 
@@ -467,7 +475,10 @@ mod tests {
     use chia_wallet_sdk::chia::protocol::{Message, NewPeakWallet, ProtocolMessageTypes};
     use sage_database::OfferStatus;
     use test_log::test;
-    use tokio::{sync::mpsc, time::sleep};
+    use tokio::{
+        sync::mpsc,
+        time::{sleep, timeout},
+    };
 
     use crate::{
         SyncCommand, SyncEvent, TakenOffer, TestWallet, incremental_sync, rewind_partial_offer,
@@ -1058,6 +1069,58 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    /// The database can't store when this one expires.
+    #[test(tokio::test)]
+    async fn test_partial_offer_with_distant_expiration() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let mut bob = alice.next(2000).await?;
+        let requested = issue(&mut bob, TestAsset::Cat).await?;
+
+        let info = PartialOfferInfo::from_amounts(
+            PartialOfferAsset::Xch,
+            requested,
+            alice.puzzle_hash,
+            NonZeroU64::new(200).expect("nonzero"),
+            NonZeroU64::new(100).expect("nonzero"),
+        )
+        .with_expiration(u64::MAX);
+
+        let mut ctx = SpendContext::new();
+        let memos = info.creation_memos(&mut ctx)?;
+        bob.wallet
+            .spend(
+                &mut ctx,
+                Vec::new(),
+                &[Action::send(Id::Xch, info.p2_puzzle_hash(), 200, memos)],
+            )
+            .await?;
+        let coin_spends = ctx.take();
+        let bundle = PartialOfferBundle::from_maker_spend_bundle(
+            &mut ctx,
+            SpendBundle::new(coin_spends.clone(), Signature::default()),
+            info,
+        )?;
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+
+        fill(&mut bob, bundle.partial_offer(), 50).await?;
+
+        timeout(Duration::from_secs(10), async {
+            while alice
+                .wallet
+                .db
+                .cat_balance(asset_id(requested).expect("CAT"))
+                .await?
+                != 50
+                || !alice.wallet.db.unsynced_coins(100).await?.is_empty()
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await?
     }
 
     #[test(tokio::test)]
