@@ -24,7 +24,7 @@ impl Sage {
 
         if matches!(wallet.kind, WalletKind::Vault { .. }) {
             return self
-                .sign_vault_transaction(&wallet, coin_spends, partial, origin)
+                .sign_vault_transaction(&wallet, coin_spends, partial, origin, &[])
                 .await;
         }
 

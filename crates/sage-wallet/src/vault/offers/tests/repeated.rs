@@ -64,7 +64,7 @@ async fn trade(
 }
 
 async fn is_repeated(wallet: &TestWallet, coin_spends: &[CoinSpend]) -> anyhow::Result<bool> {
-    match wallet.wallet.ensure_insists_on_new(coin_spends).await {
+    match wallet.wallet.ensure_insists_on_new(coin_spends, &[]).await {
         Ok(()) => Ok(false),
         Err(WalletError::VaultSafety(VaultSafetyError::RepeatedPayment)) => Ok(true),
         Err(error) => Err(error.into()),
@@ -554,5 +554,92 @@ async fn test_payment_with_an_odd_spend_is_kept() -> anyhow::Result<()> {
 
     let kept = wallet.wallet.discovered_vault_transaction(&signed).await?;
     assert!(kept.is_some());
+    Ok(())
+}
+
+/// Bidding on an NFT with royalties again, or buying it for the same price, only pays them once.
+#[test(tokio::test)]
+async fn test_bid_twice_with_reserved_coins() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[2000, 2000, 3000]).await?;
+    let mut allocator = Allocator::new();
+    let metadata = NftMetadata::default().to_clvm(&mut allocator)?;
+    let nft = NftOfferInfo {
+        metadata: node_to_bytes(&allocator, metadata)?.into(),
+        metadata_updater_puzzle_hash: NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        royalty_puzzle_hash: CREATOR,
+        royalty_basis_points: 1000,
+    };
+    let requested = Requested {
+        nfts: indexmap! { Bytes32::new([3; 32]) => nft },
+        ..Default::default()
+    };
+    let offered = Offered {
+        xch: 1000,
+        ..Default::default()
+    };
+
+    for count in 1..=2 {
+        let made = wallet
+            .wallet
+            .make_reserved_offer(
+                offered.clone(),
+                requested.clone(),
+                Some(now() + 600),
+                0,
+                &wallet.agg_sig,
+            )
+            .await?;
+        let split = made.split_coin_spends.expect("reserved coins");
+        wallet
+            .wallet
+            .ensure_insists_on_new(&split, &made.offer.coin_spends)
+            .await?;
+
+        transact_for_vault(&wallet, split, &[key(1).sk]).await?;
+        wait_for_sync(&mut wallet).await?;
+        let db = wallet.wallet.db.clone();
+        super::wait_until(async || Ok(db.vault_reserved_coins().await?.len() == count)).await?;
+        save(&wallet, &made.offer, OfferStatus::Pending).await?;
+
+        // Both the coins and what made them count, but the offer says what they're for.
+        let other = wallet
+            .wallet
+            .make_offer(offered.clone(), requested.clone(), Some(now() + 1200))
+            .await?;
+        assert!(!is_repeated(&wallet, &other.coin_spends).await?);
+
+        // The NFT itself can still only be paid for once.
+        let vault = TestVault {
+            vault: wallet
+                .wallet
+                .vault_status()
+                .await?
+                .vault(vault.launcher_id())?,
+            layout: vault.layout.clone(),
+        };
+        let (assertion, _) = requested_payment(&made.offer)?;
+        assert!(is_repeated(&wallet, &trade(&vault, &wallet, assertion).await?).await?);
+    }
+
+    Ok(())
+}
+
+/// This device's clock could be ahead of the blocks, so an offer that it says is expired can still
+/// be taken.
+#[test(tokio::test)]
+async fn test_payment_of_an_offer_that_expired_only_here() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (vault, wallet) = open_vault(&alice, &[300, 1000]).await?;
+    let (offer, offer_id) = make_normal(&wallet, 300, asset_id).await?;
+    let (assertion, _) = requested_payment(&offer)?;
+    let coin_spends = trade(&vault, &wallet, assertion).await?;
+
+    let mut tx = wallet.wallet.db.tx().await?;
+    tx.update_offer_status(offer_id, OfferStatus::Expired)
+        .await?;
+    tx.commit().await?;
+    assert!(is_repeated(&wallet, &coin_spends).await?);
     Ok(())
 }
