@@ -3,6 +3,7 @@ mod nft_metadata;
 mod serialized_primitives;
 mod tables;
 mod utils;
+mod vault_layout;
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ pub use maintenance::*;
 pub use nft_metadata::*;
 pub use serialized_primitives::*;
 pub use tables::*;
+pub use vault_layout::*;
 
 pub(crate) use utils::*;
 
