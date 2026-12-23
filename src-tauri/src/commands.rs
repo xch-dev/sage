@@ -9,7 +9,7 @@ use sage_api::{wallet_connect::*, *};
 use sage_api_macro::impl_endpoints_tauri;
 #[cfg(not(mobile))]
 use sage_apps::ensure_initial_sandbox_run;
-use sage_config::{NetworkConfig, Wallet, WalletDefaults};
+use sage_config::{NetworkConfig, RpcAccess, Wallet, WalletDefaults};
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
 use tauri::{AppHandle, State, command};
@@ -164,6 +164,19 @@ pub async fn get_rpc_port(state: State<'_, AppState>) -> Result<u16> {
 #[specta]
 pub async fn set_rpc_port(state: State<'_, AppState>, port: u16) -> Result<()> {
     state.write().await.set_rpc_port(port)?;
+    Ok(())
+}
+
+#[command]
+#[specta]
+pub async fn get_rpc_access(state: State<'_, AppState>) -> Result<RpcAccess> {
+    Ok(state.read().await.config.rpc.access)
+}
+
+#[command]
+#[specta]
+pub async fn set_rpc_access(state: State<'_, AppState>, access: RpcAccess) -> Result<()> {
+    state.write().await.set_rpc_access(access)?;
     Ok(())
 }
 

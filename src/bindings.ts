@@ -443,6 +443,12 @@ async getRpcPort() : Promise<number> {
 async setRpcPort(port: number) : Promise<null> {
     return await TAURI_INVOKE("set_rpc_port", { port });
 },
+async getRpcAccess() : Promise<RpcAccess> {
+    return await TAURI_INVOKE("get_rpc_access");
+},
+async setRpcAccess(access: RpcAccess) : Promise<null> {
+    return await TAURI_INVOKE("set_rpc_access", { access });
+},
 async getLogLevel() : Promise<string> {
     return await TAURI_INVOKE("get_log_level");
 },
@@ -3886,6 +3892,14 @@ export type ResyncCatResponse = Record<string, never>
  * Response from resynchronizing the wallet
  */
 export type ResyncResponse = Record<string, never>
+/**
+ * What clients with the RPC server's certificate can do.
+ */
+export type RpcAccess = "full" | 
+/**
+ * Read the wallet and build unsigned transactions.
+ */
+"prepare_only" | "read_only"
 /**
  * Whether the app's RPC server is running.
  */
