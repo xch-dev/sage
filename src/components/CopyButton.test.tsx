@@ -28,6 +28,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  // The announcement outlives the button.
+  vi.runAllTimers();
   vi.useRealTimers();
 });
 

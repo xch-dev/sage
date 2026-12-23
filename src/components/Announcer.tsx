@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { create } from 'zustand';
 
 const ANNOUNCEMENT_MS = 2000;
@@ -8,9 +7,16 @@ const useAnnouncement = create<{ id: number; text: string }>(() => ({
   text: '',
 }));
 
+let clearing: ReturnType<typeof setTimeout> | undefined;
+
 /** Has screen readers say something that only changes how a control looks, such as "Copied". */
 export function announce(text: string) {
   useAnnouncement.setState(({ id }) => ({ id: id + 1, text }));
+  clearTimeout(clearing);
+  clearing = setTimeout(
+    () => useAnnouncement.setState({ text: '' }),
+    ANNOUNCEMENT_MS,
+  );
 }
 
 /**
@@ -19,15 +25,6 @@ export function announce(text: string) {
  */
 export function Announcer() {
   const { id, text } = useAnnouncement();
-
-  useEffect(() => {
-    if (!text) return;
-    const timer = setTimeout(
-      () => useAnnouncement.setState({ text: '' }),
-      ANNOUNCEMENT_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [id, text]);
 
   return (
     <div className='fixed top-0 left-0'>

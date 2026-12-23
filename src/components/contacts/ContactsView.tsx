@@ -553,7 +553,7 @@ function ContactRow({
           <div className='min-w-0 flex-1 text-xs'>
             {contact.kind === 'handle' && (
               <span className='text-muted-foreground'>
-                <Trans>Last verified address</Trans>{' '}
+                <Trans>Last Verified Address</Trans>{' '}
               </span>
             )}
             <span className='font-mono break-all'>{contact.address}</span>

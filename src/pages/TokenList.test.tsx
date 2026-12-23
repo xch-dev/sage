@@ -193,6 +193,6 @@ it('changes what the list shows from its menu', async () => {
     exportTokens.mock.calls[0][0].map(({ name }: { name: string }) => name),
   ).toEqual(names());
 
-  await choose(/^Switch to grid/);
+  await choose(/^Switch to Grid/);
   expect(screen.getByText('Grid')).toBeTruthy();
 });
