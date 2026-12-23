@@ -13,6 +13,7 @@ mod recipients;
 mod spends;
 mod text;
 mod time;
+mod vault_spends;
 mod vaults;
 
 pub use coin_selection::*;
@@ -27,6 +28,7 @@ pub use offer_summary::*;
 pub use parse::*;
 pub use recipients::*;
 pub use time::*;
+pub(crate) use vault_spends::*;
 pub use vaults::*;
 
 pub(crate) use text::*;
