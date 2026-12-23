@@ -205,7 +205,7 @@ export function ContactPicker({ onSelect }: ContactPickerProps) {
               </CommandGroup>
             )}
             {otherHandles.length > 0 && (
-              <CommandGroup heading={t`Resolved handles`}>
+              <CommandGroup heading={t`Resolved Handles`}>
                 {otherHandles.map((record) => (
                   <CommandItem
                     key={`handle-${record.handle}`}

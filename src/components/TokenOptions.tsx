@@ -105,8 +105,8 @@ export function TokenOptions({
               <LayoutGrid className='mr-2 h-4 w-4' aria-hidden='true' />
             )}
             {viewMode === 'grid'
-              ? t`Switch to list view`
-              : t`Switch to grid view`}
+              ? t`Switch to List View`
+              : t`Switch to Grid View`}
           </DropdownMenuItem>
           <DropdownMenuItem
             className='cursor-pointer'
@@ -158,7 +158,7 @@ export function TokenOptions({
           </DropdownMenuItem>
           <DropdownMenuItem className='cursor-pointer' onClick={onExport}>
             <Download className='mr-2 h-4 w-4' aria-hidden='true' />
-            {t`Export tokens`}
+            {t`Export Tokens`}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

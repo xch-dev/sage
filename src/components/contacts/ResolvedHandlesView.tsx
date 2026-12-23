@@ -215,7 +215,7 @@ function HandleRow({
       <div className='flex items-center gap-2'>
         <div className='min-w-0 flex-1 text-xs'>
           <span className='text-muted-foreground'>
-            <Trans>Last verified address</Trans>{' '}
+            <Trans>Last Verified Address</Trans>{' '}
           </span>
           <span className='font-mono break-all'>{record.address}</span>
         </div>
