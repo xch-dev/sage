@@ -452,26 +452,18 @@ pub async fn fast_forward(
     Ok(spend_bundle)
 }
 
-/// Pays somebody through a coin that anyone can spend. The vault insists on the payment, so that it's
-/// the only thing which can happen to the coin.
-pub fn pay_through_settlement(
+/// Spends one of the vault's coins with these conditions, which the vault approves.
+pub fn spend_vault_coin(
+    ctx: &mut SpendContext,
     vault: &TestVault,
     coin: Coin,
-    payment: &NotarizedPayment,
+    conditions: Conditions,
     expires_at: u64,
-) -> anyhow::Result<Vec<CoinSpend>> {
-    let mut ctx = SpendContext::new();
-    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
-    let assertion = payment_assertion(settlement, tree_hash_notarized_payment(&ctx, payment));
-
-    let inner_spend = ctx.delegated_spend(
-        Conditions::new()
-            .create_coin(settlement, coin.amount, Memos::None)
-            .with(assertion),
-    )?;
+) -> anyhow::Result<()> {
+    let inner_spend = ctx.delegated_spend(conditions)?;
     let approved: Bytes32 = ctx.tree_hash(inner_spend.puzzle).into();
     let spend = P2Singleton::new(vault.launcher_id(), 0).spend(
-        &mut ctx,
+        ctx,
         vault.inner_puzzle_hash(),
         vault.vault.coin.amount,
         inner_spend,
@@ -485,8 +477,26 @@ pub fn pay_through_settlement(
             .send_message(VAULT_MESSAGE_MODE, approved.to_vec().into(), vec![coin_id])
             .assert_before_seconds_absolute(expires_at),
     )?;
-    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
-    vault.vault.spend(&mut ctx, &spend)?;
+    let spend = spend_everyday_side(ctx, &vault.layout, delegated, &[key(1).pk])?;
+    vault.vault.spend(ctx, &spend)?;
+    Ok(())
+}
+
+/// Pays somebody through a coin that anyone can spend. The vault insists on the payment, so that it's
+/// the only thing which can happen to the coin.
+pub fn pay_through_settlement(
+    vault: &TestVault,
+    coin: Coin,
+    payment: &NotarizedPayment,
+    expires_at: u64,
+) -> anyhow::Result<Vec<CoinSpend>> {
+    let mut ctx = SpendContext::new();
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let assertion = payment_assertion(settlement, tree_hash_notarized_payment(&ctx, payment));
+    let conditions = Conditions::new()
+        .create_coin(settlement, coin.amount, Memos::None)
+        .with(assertion);
+    spend_vault_coin(&mut ctx, vault, coin, conditions, expires_at)?;
 
     let mut coin_spends = ctx.take();
     coin_spends.push(SettlementLayer.construct_coin_spend(
