@@ -242,14 +242,25 @@ impl Insisted {
         insisted.announcements = &insisted.announcements - &made;
 
         for spend in coin_spends {
-            let payments = parse_payments(spend, &insisted.announcements)?;
-            insisted
-                .nfts
-                .extend(payments.iter().filter_map(|payment| payment.nft));
-            insisted.payments.extend(payments);
+            insisted.add_payments(parse_payments(spend)?.iter());
         }
 
         Ok(insisted)
+    }
+
+    /// Adds what's known about the payments, which is only used for those that it insists on.
+    fn add_payments<'a>(&mut self, payments: impl IntoIterator<Item = &'a InsistedPayment>) {
+        for payment in payments {
+            if self.announcements.contains(&payment.announcement)
+                && !self
+                    .payments
+                    .iter()
+                    .any(|known| known.announcement == payment.announcement)
+            {
+                self.nfts.extend(payment.nft);
+                self.payments.push(payment.clone());
+            }
+        }
     }
 
     /// Whether any of the payments could also fill a partial offer.
@@ -327,12 +338,9 @@ fn expires_at(conditions: &Program) -> Result<Option<u64>, WalletError> {
         .min())
 }
 
-/// The payments of a spend that are among the announcements. Others can add any kind of spend to a
-/// transaction, so one that can't be understood only means that it isn't one of these.
-fn parse_payments(
-    spend: &CoinSpend,
-    announcements: &HashSet<Announcement>,
-) -> Result<Vec<InsistedPayment>, WalletError> {
+/// The payments of a spend. Others can add any kind of spend to a transaction, so one that can't be
+/// understood only means that it doesn't have any.
+fn parse_payments(spend: &CoinSpend) -> Result<Vec<InsistedPayment>, WalletError> {
     let mut allocator = Allocator::new();
     let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
     let puzzle = Puzzle::parse(&allocator, puzzle);
@@ -365,19 +373,18 @@ fn parse_payments(
         .map(|payment| {
             let hash = tree_hash_notarized_payment(&allocator, &payment);
             let assertion = payment_assertion(spend.coin.puzzle_hash, hash);
-            (Announcement::Puzzle(assertion.announcement_id), payment)
-        })
-        .filter(|(announcement, _)| announcements.contains(announcement))
-        .map(|(announcement, payment)| InsistedPayment {
-            announcement,
-            settlement_puzzle_hash: spend.coin.puzzle_hash,
-            nft,
-            nonce: payment.nonce,
-            recipients: payment
-                .payments
-                .iter()
-                .map(|payment| (payment.puzzle_hash, payment.amount))
-                .collect(),
+
+            InsistedPayment {
+                announcement: Announcement::Puzzle(assertion.announcement_id),
+                settlement_puzzle_hash: spend.coin.puzzle_hash,
+                nft,
+                nonce: payment.nonce,
+                recipients: payment
+                    .payments
+                    .iter()
+                    .map(|payment| (payment.puzzle_hash, payment.amount))
+                    .collect(),
+            }
         })
         .collect())
 }
@@ -429,12 +436,19 @@ impl Wallet {
 
     /// Checks that nothing else which the vault signed insists on the same thing, such as a payment
     /// for what it gives away. Both could be put into one block, where it would only happen once.
+    ///
+    /// If this reserves coins for an offer, only `offer` says what that asks for.
     pub async fn ensure_insists_on_new(
         &self,
         coin_spends: &[CoinSpend],
+        offer: &[CoinSpend],
     ) -> Result<(), WalletError> {
         let launcher_id = self.launcher_id()?;
-        let insisted = Insisted::find(launcher_id, coin_spends)?;
+        let mut insisted = Insisted::find(launcher_id, coin_spends)?;
+
+        for spend in offer {
+            insisted.add_payments(&parse_payments(spend)?);
+        }
 
         if insisted.announcements.is_empty() && insisted.partial_offers.is_empty() {
             return Ok(());
@@ -485,10 +499,29 @@ impl Wallet {
             .map(|transaction| transaction.spend_bundle.coin_spends)
             .collect();
 
+        // The transaction that reserves an offer's coins doesn't say what it asks for, and neither do
+        // the coins.
+        let mut payments = Vec::new();
+
         for row in self.db.offers(None).await? {
-            if !matches!(row.status, OfferStatus::Completed | OfferStatus::Expired) {
-                coin_spends.push(decode_offer(&row.encoded_offer)?.coin_spends);
+            // It's marked as expired as soon as this device's clock says so.
+            let is_over = match (row.status, row.expiration_timestamp) {
+                (OfferStatus::Completed, _) => true,
+                (OfferStatus::Expired, Some(expires_at)) => self.is_over(expires_at).await?,
+                _ => false,
+            };
+
+            if is_over {
+                continue;
             }
+
+            let offer = decode_offer(&row.encoded_offer)?.coin_spends;
+
+            for spend in offer.iter().filter(|spend| is_placeholder_spend(spend)) {
+                payments.extend(parse_payments(spend)?);
+            }
+
+            coin_spends.push(offer);
         }
 
         let mut already = Vec::new();
@@ -509,6 +542,7 @@ impl Wallet {
             }
 
             let mut insisted = Insisted::find(launcher_id, &coin_spends)?;
+            insisted.add_payments(&payments);
 
             if vault_spend.is_none() {
                 // Others could add anything to an offer before it's imported.
@@ -549,13 +583,15 @@ impl Wallet {
                 continue;
             }
 
-            already.push(Insisted {
+            let mut insisted = Insisted {
                 announcements: asserted_announcements(&fixed_conditions)?
                     .into_iter()
                     .collect(),
                 coin_ids: HashSet::from([coin_id]),
                 ..Default::default()
-            });
+            };
+            insisted.add_payments(&payments);
+            already.push(insisted);
         }
 
         let origins = self.db.partial_offer_origins().await?;

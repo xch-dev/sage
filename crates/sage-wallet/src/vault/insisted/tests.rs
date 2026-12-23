@@ -46,18 +46,23 @@ async fn test_a_payment_only_counts_once() -> anyhow::Result<()> {
 
     let signed = sign_for_vault(&test, pay(coins[0], 1)?, &[key(1).sk]).await?;
     test.wallet
-        .ensure_insists_on_new(&signed.coin_spends)
+        .ensure_insists_on_new(&signed.coin_spends, &[])
         .await?;
     test.wallet.hold_signed_transaction(&signed).await?;
 
-    assert_repeated(&test.wallet.ensure_insists_on_new(&pay(coins[1], 1)?).await);
+    assert_repeated(
+        &test
+            .wallet
+            .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
+            .await,
+    );
     test.wallet
-        .ensure_insists_on_new(&pay(coins[1], 2)?)
+        .ensure_insists_on_new(&pay(coins[1], 2)?, &[])
         .await?;
 
     // Only one of these can happen.
     test.wallet
-        .ensure_insists_on_new(&pay(coins[0], 1)?)
+        .ensure_insists_on_new(&pay(coins[0], 1)?, &[])
         .await?;
 
     // It's the same if it's an offer.
@@ -74,7 +79,12 @@ async fn test_a_payment_only_counts_once() -> anyhow::Result<()> {
     })
     .await?;
     tx.commit().await?;
-    assert_repeated(&test.wallet.ensure_insists_on_new(&pay(coins[1], 1)?).await);
+    assert_repeated(
+        &test
+            .wallet
+            .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
+            .await,
+    );
 
     // Once it has been paid, that payment can't count for anything else.
     alice.sim.lock().await.new_transaction(signed)?;
@@ -82,7 +92,7 @@ async fn test_a_payment_only_counts_once() -> anyhow::Result<()> {
     tx.mark_coin_spent(coins[0].coin_id(), 1).await?;
     tx.commit().await?;
     test.wallet
-        .ensure_insists_on_new(&pay(coins[1], 1)?)
+        .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
         .await?;
 
     Ok(())

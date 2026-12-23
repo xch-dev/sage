@@ -67,13 +67,15 @@ impl Sage {
         }
     }
 
-    /// Checks a transaction that uses what the open vault has, and signs it.
+    /// Checks a transaction that uses what the open vault has, and signs it. If it reserves coins for
+    /// an offer, `offer` says what that asks for.
     pub(crate) async fn sign_vault_transaction(
         &self,
         wallet: &Wallet,
         coin_spends: Vec<CoinSpend>,
         partial: bool,
         origin: SpendOrigin,
+        offer: &[CoinSpend],
     ) -> Result<SpendBundle> {
         let (launcher_id, keys) = self.open_vault(wallet)?;
         let public_keys = keys
@@ -112,7 +114,7 @@ impl Sage {
             return Ok(SpendBundle::new(coin_spends, Signature::default()));
         }
 
-        wallet.ensure_insists_on_new(&coin_spends).await?;
+        wallet.ensure_insists_on_new(&coin_spends, offer).await?;
 
         let confirmed_hash = vault_transaction_hash(&coin_spends);
         let checked = match origin {

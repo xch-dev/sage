@@ -204,7 +204,13 @@ impl Sage {
         let encoded_offer = encode_offer(&offer)?;
 
         let pre_split_transaction_id = if let Some(coin_spends) = split_coin_spends {
-            let split = self.sign(coin_spends, false).await?;
+            let split = if reserve_coins {
+                let origin = SpendOrigin::Sage;
+                self.sign_vault_transaction(&wallet, coin_spends, false, origin, &offer.coin_spends)
+                    .await?
+            } else {
+                self.sign(coin_spends, false).await?
+            };
             let transaction_id = split.name();
 
             // The offer has to be saved to keep the split coins from being spent on something
