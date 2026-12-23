@@ -304,10 +304,11 @@ impl Wallet {
             split_coin_spends = Some(coin_spends);
         }
 
+        let nonce = Offer::nonce(self.source_coin_ids(&mut ctx, &spends).await?);
         let requested_payments = offer_requested_payments(
             &mut ctx,
             &requested,
-            Offer::nonce(spends.non_settlement_coin_ids()),
+            nonce,
             offered.p2_puzzle_hash.unwrap_or(change_puzzle_hash),
             &mut asset_info,
         )?;

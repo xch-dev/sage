@@ -257,7 +257,11 @@ async fn ask_vault_address_owner(
         .fetch_puzzle_solution(coin.coin_id(), spent_height)
         .await?;
 
-    Ok(match parse_vault_address(&puzzle_reveal)? {
+    let mut allocator = Allocator::new();
+    let puzzle = puzzle_reveal.to_clvm(&mut allocator)?;
+    let puzzle = Puzzle::parse(&allocator, puzzle);
+
+    Ok(match parse_vault_address(&allocator, puzzle) {
         Some(p2_singleton) if p2_singleton.tree_hash() == p2_puzzle_hash.into() => {
             VaultAddressOwner::Vault {
                 launcher_id: p2_singleton.launcher_id,
@@ -269,43 +273,24 @@ async fn ask_vault_address_owner(
 }
 
 /// Reads the puzzle of a vault's address.
-fn parse_vault_address(puzzle: &Program) -> Result<Option<P2Singleton>, WalletError> {
-    let mut allocator = Allocator::new();
-    let puzzle = puzzle.to_clvm(&mut allocator)?;
-    let puzzle = Puzzle::parse(&allocator, puzzle);
-
-    let Some(index) = puzzle
+pub(crate) fn parse_vault_address(allocator: &Allocator, puzzle: Puzzle) -> Option<P2Singleton> {
+    let index = puzzle
         .as_curried()
-        .filter(|puzzle| puzzle.mod_hash == INDEX_WRAPPER_HASH)
-    else {
-        return Ok(None);
-    };
-    let Ok(index) = IndexWrapperArgs::<usize, NodePtr>::from_clvm(&allocator, index.args) else {
-        return Ok(None);
-    };
+        .filter(|puzzle| puzzle.mod_hash == INDEX_WRAPPER_HASH)?;
+    let index = IndexWrapperArgs::<usize, NodePtr>::from_clvm(allocator, index.args).ok()?;
 
-    let Some(feeder) = Puzzle::parse(&allocator, index.inner_puzzle).as_curried() else {
-        return Ok(None);
-    };
-    let Ok(feeder) = DelegatedPuzzleFeederArgs::<NodePtr>::from_clvm(&allocator, feeder.args)
-    else {
-        return Ok(None);
-    };
+    let feeder = Puzzle::parse(allocator, index.inner_puzzle).as_curried()?;
+    let feeder = DelegatedPuzzleFeederArgs::<NodePtr>::from_clvm(allocator, feeder.args).ok()?;
 
-    let Some(member) = Puzzle::parse(&allocator, feeder.inner_puzzle)
+    let member = Puzzle::parse(allocator, feeder.inner_puzzle)
         .as_curried()
-        .filter(|member| member.mod_hash == SingletonMember::mod_hash())
-    else {
-        return Ok(None);
-    };
-    let Ok(member) = SingletonMember::from_clvm(&allocator, member.args) else {
-        return Ok(None);
-    };
+        .filter(|member| member.mod_hash == SingletonMember::mod_hash())?;
+    let member = SingletonMember::from_clvm(allocator, member.args).ok()?;
 
     let p2_singleton = P2Singleton::new(member.singleton_struct.launcher_id, index.nonce);
 
     // Other puzzles can have the same parts, but only this one has nothing else in it.
-    Ok((p2_singleton.tree_hash() == puzzle.curried_puzzle_hash()).then_some(p2_singleton))
+    (p2_singleton.tree_hash() == puzzle.curried_puzzle_hash()).then_some(p2_singleton)
 }
 
 /// A vault's history from its launcher to its newest coin, before it's a wallet.

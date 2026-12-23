@@ -1,4 +1,5 @@
 mod requests;
+mod shared;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,

@@ -2,7 +2,7 @@ use std::mem;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::{ArbitrageSide, Delta, FungibleSpend},
+    driver::{Delta, FungibleSpend, OptionInfo, SpendableAsset},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     utils::CoinSelectionError,
@@ -11,7 +11,7 @@ use indexmap::IndexSet;
 use sage_database::CoinKind;
 
 use crate::{
-    WalletError, receive_actions,
+    WalletError,
     wallet::memos::{Hint, calculate_memos},
 };
 
@@ -52,25 +52,6 @@ impl OptionExercise {
         for &cat in &self.settlement_cats {
             spends.add(cat);
         }
-    }
-
-    /// What the settlement coins hold, including the melted options if that's XCH as well.
-    fn received(&self) -> ArbitrageSide {
-        let mut received = ArbitrageSide::default();
-
-        for coin in &self.settlement_coins {
-            received.xch += u128::from(coin.amount);
-        }
-
-        if !self.settlement_coins.is_empty() {
-            received.xch += u128::from(OPTION_AMOUNT) * self.options.len() as u128;
-        }
-
-        for cat in &self.settlement_cats {
-            *received.cats.entry(cat.info.asset_id).or_default() += u128::from(cat.coin.amount);
-        }
-
-        received
     }
 }
 
@@ -186,14 +167,11 @@ impl Wallet {
 
         let exercise = self.prepare_exercise(&mut ctx, option_ids).await?;
 
-        let mut actions = exercise.actions(fee);
+        let actions = exercise.actions(fee);
 
         let mut spends = self.prepare_spends(&mut ctx, vec![], &actions).await?;
 
         exercise.add_settlements(&mut spends);
-
-        let receive = receive_actions(&mut ctx, &spends, &actions, &exercise.received())?;
-        actions.extend(receive);
 
         let deltas = spends.apply(&mut ctx, &actions)?;
         self.complete_spends(&mut ctx, &deltas, spends).await?;
@@ -231,7 +209,8 @@ impl Wallet {
         let mut spends = self.prepare_spends_for_selection(&mut ctx, &[]).await?;
 
         for &option in &exercise.options {
-            spends.add(option);
+            self.add_to_spends(&mut spends, &SpendableAsset::Option(option))
+                .await?;
         }
 
         exercise.add_settlements(&mut spends);
@@ -250,33 +229,15 @@ impl Wallet {
         self.select_spends(&mut ctx, &mut spends, &[Action::fee(fee)])
             .await?;
 
-        // What's received in the strike asset is spent again below, so that can still pay the fee.
-        let received_fee = if exercise.strike_ids.contains(&Id::Xch) {
-            0
-        } else {
-            fee
-        };
-        let receive = receive_actions(
-            &mut ctx,
-            &spends,
-            &exercise.actions(received_fee),
-            &exercise.received(),
-        )?;
-        let actions = [exercise.actions(fee), receive].concat();
+        let mut deltas = spends.apply(&mut ctx, &exercise.actions(fee))?;
 
-        let mut deltas = spends.apply(&mut ctx, &actions)?;
+        // The strike payments are spent as part of the transaction, rather than being received
+        for coin in mem::take(&mut spends.outputs.xch) {
+            *deltas.update(Id::Xch) += Delta::new(coin.amount, 0);
+            spends.xch.items.push(FungibleSpend::new(coin, true));
+        }
 
-        // The strike payments are spent as part of the transaction, rather than being received.
-        for &id in &exercise.strike_ids {
-            if id == Id::Xch {
-                for coin in mem::take(&mut spends.outputs.xch) {
-                    *deltas.update(id) += Delta::new(coin.amount, 0);
-                    spends.xch.items.push(FungibleSpend::new(coin, true));
-                }
-                continue;
-            }
-
-            let cats = spends.outputs.cats.shift_remove(&id).unwrap_or_default();
+        for (id, cats) in mem::take(&mut spends.outputs.cats) {
             let cat_spends = spends.cats.entry(id).or_default();
 
             for cat in cats {
@@ -320,6 +281,7 @@ impl Wallet {
         option_ids: Vec<Bytes32>,
     ) -> Result<OptionExercise, WalletError> {
         let mut exercise = OptionExercise::default();
+        let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // An option can only be spent once, so repeated ids are ignored
         let option_ids: IndexSet<Bytes32> = option_ids.into_iter().collect();
@@ -337,9 +299,16 @@ impl Wallet {
                 .await?
                 .ok_or(WalletError::MissingOption(option_id))?;
 
+            let used = self
+                .usable_asset(&SpendableAsset::Option(option), change_puzzle_hash)
+                .await?;
+            let used = OptionInfo {
+                p2_puzzle_hash: used.p2_puzzle_hash(),
+                ..option.info
+            };
             let underlying_spend = underlying.exercise_spend(
                 ctx,
-                option.info.inner_puzzle_hash().into(),
+                used.inner_puzzle_hash().into(),
                 option.coin.amount,
             )?;
 

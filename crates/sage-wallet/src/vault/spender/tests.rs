@@ -1,5 +1,6 @@
 mod assets;
 mod markers;
+mod shared;
 
 use chia_wallet_sdk::prelude::*;
 use test_log::test;
