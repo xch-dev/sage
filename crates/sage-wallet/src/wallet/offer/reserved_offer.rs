@@ -18,8 +18,8 @@ use rand::random;
 use sage_database::DeserializePrimitive;
 
 use crate::{
-    Offered, PreSplitOffer, Requested, VAULT_RESERVED_NONCE, Wallet, WalletError,
-    sign_with_secret_keys, vault_p2_puzzle_hash,
+    ChildKind, Offered, PreSplitOffer, Requested, VAULT_RESERVED_NONCE, Wallet, WalletError,
+    sign_with_secret_keys, vault_p2_puzzle_hash, verify_vault_reserved,
 };
 
 use super::make_offer::{offer_actions, offer_requested_payments, update_offered_nfts};
@@ -157,6 +157,8 @@ impl Wallet {
         let deltas = spends.apply(&mut ctx, &reserve_actions)?;
         let outputs = self.complete_spends(&mut ctx, &deltas, spends).await?;
         let reserve_coin_spends = ctx.take();
+        self.check_reserved_coins(launcher_id, &reserve_coin_spends, coins.len())
+            .await?;
 
         // Now that the coins are known, the offer can be made.
         let mut spends = Spends::new(change_puzzle_hash);
@@ -211,6 +213,45 @@ impl Wallet {
             offer: offer.to_spend_bundle(&mut ctx)?,
             split_coin_spends: Some(reserve_coin_spends),
         })
+    }
+
+    /// Makes sure that the coins will be recognized as the vault's own once they're on chain. If they
+    /// weren't, there would be no way to take them back.
+    async fn check_reserved_coins(
+        &self,
+        launcher_id: Bytes32,
+        coin_spends: &[CoinSpend],
+        expected: usize,
+    ) -> Result<(), WalletError> {
+        let mut found = 0;
+
+        for spend in coin_spends {
+            for (_, kind) in
+                ChildKind::parse_children(spend.coin, &spend.puzzle_reveal, &spend.solution)?
+            {
+                if let ChildKind::VaultReserved {
+                    p2_puzzle_hash,
+                    fixed_conditions,
+                    authorizing_puzzle_hash: Some(authorizing_puzzle_hash),
+                    ..
+                } = kind
+                    && self
+                        .db
+                        .is_custody_p2_puzzle_hash(authorizing_puzzle_hash)
+                        .await?
+                    && verify_vault_reserved(launcher_id, p2_puzzle_hash, &fixed_conditions)?
+                        .is_some()
+                {
+                    found += 1;
+                }
+            }
+        }
+
+        if found == expected {
+            Ok(())
+        } else {
+            Err(WalletError::UnsupportedReservedOffer)
+        }
     }
 
     /// Spends of coins like the ones that will be reserved, with the exact amounts.

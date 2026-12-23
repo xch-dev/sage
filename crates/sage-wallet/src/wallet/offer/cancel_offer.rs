@@ -45,13 +45,20 @@ impl Wallet {
                 .map(|coin_spend| coin_spend.coin.coin_id())
                 .collect();
             let heights = self.db.coin_heights_by_ids(&coin_ids).await?;
+            let is_reserved = self.kind.launcher_id().is_some_and(|launcher_id| {
+                PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends).is_none()
+            });
 
             for coin_id in coin_ids {
-                // Some of the coins that a vault reserved may have been taken back already.
                 if heights
                     .get(&coin_id)
                     .is_some_and(|heights| heights.spent_height.is_some())
                 {
+                    continue;
+                }
+
+                // Some of the coins that a vault reserved may be on their way back already.
+                if is_reserved && !self.db.are_coins_spendable(&[coin_id]).await? {
                     continue;
                 }
 
@@ -67,10 +74,6 @@ impl Wallet {
             if coins.is_empty() {
                 return Err(WalletError::UncancellableOffer);
             }
-
-            let is_reserved = self.kind.launcher_id().is_some_and(|launcher_id| {
-                PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends).is_none()
-            });
 
             if !is_reserved {
                 coins.truncate(1);

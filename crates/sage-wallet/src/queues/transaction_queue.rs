@@ -310,8 +310,9 @@ impl TransactionQueue {
                 .all(|coin_state| coin_state.spent_height.is_some()))
     }
 
-    /// Checks on the vault's transactions that aren't pending, since they were in a block or the
-    /// wallet was resynced. A reorg can take them out of the block, and then they're pending again.
+    /// Checks on the vault's transactions that aren't pending, since they were in a block, the
+    /// wallet was resynced, or it doesn't submit them. A reorg can take them out of the block, and
+    /// then they're pending again.
     async fn check_vault_transactions(&mut self, launcher_id: Bytes32) -> Result<(), WalletError> {
         if self.vault_check_countdown > 0 {
             self.vault_check_countdown -= 1;
@@ -399,8 +400,9 @@ impl TransactionQueue {
             return Ok(());
         }
 
-        // A reorg took one of its coins away, which can still come back.
-        if coin_states.len() < count {
+        // It's up to somebody else to submit it, or a reorg took one of its coins away, which can
+        // still come back.
+        if !transaction.is_submitted || coin_states.len() < count {
             return Ok(());
         }
 

@@ -57,6 +57,9 @@ pub enum XchandlesError {
     #[error("The resolved singleton {0} is in a clawback and has no settled owner")]
     ResolvedSingletonInClawback(Bytes32),
 
+    #[error("The singleton {0} that the handle resolves to is reserved for an offer")]
+    ResolvedSingletonReserved(Bytes32),
+
     #[error(
         "The resolved singleton {0} hasn't been transferred since it was launched, so its \
         owner can't be verified"
@@ -98,6 +101,7 @@ impl XchandlesError {
             | Self::ResolvedSingletonMelted(..)
             | Self::InvalidResolvedSingleton(..)
             | Self::ResolvedSingletonInClawback(..)
+            | Self::ResolvedSingletonReserved(..)
             | Self::ResolvedSingletonUnspentEve(..)
             | Self::ResolvedSingletonMovedTooOften(..) => false,
         }
@@ -116,6 +120,7 @@ impl XchandlesError {
             | Self::ResolvedSingletonMelted(..)
             | Self::InvalidResolvedSingleton(..)
             | Self::ResolvedSingletonInClawback(..)
+            | Self::ResolvedSingletonReserved(..)
             | Self::ResolvedSingletonUnspentEve(..)
             | Self::ResolvedSingletonMovedTooOften(..) => true,
             Self::InvalidHandle(..)

@@ -310,12 +310,15 @@ pub async fn insert_puzzle(
             p2_puzzle_hash,
             address,
             fixed_conditions,
-            parent_p2_puzzle_hash,
+            authorizing_puzzle_hash,
         } => {
+            let is_own = match authorizing_puzzle_hash {
+                Some(puzzle_hash) => tx.is_custody_p2_puzzle_hash(puzzle_hash).await?,
+                None => false,
+            };
+
             let reserved = match tx.vault_launcher_id().await? {
-                Some(launcher_id)
-                    if tx.is_custody_p2_puzzle_hash(parent_p2_puzzle_hash).await? =>
-                {
+                Some(launcher_id) if is_own => {
                     verify_vault_reserved(launcher_id, p2_puzzle_hash, &fixed_conditions)?
                 }
                 _ => None,
@@ -408,7 +411,7 @@ async fn insert_partial_offer_coin(
     let published_info = match published {
         Some(published)
             if tx
-                .is_custody_p2_puzzle_hash(published.publisher_p2_puzzle_hash)
+                .is_custody_p2_puzzle_hash(published.authorizing_puzzle_hash)
                 .await? =>
         {
             Some(published.info)
@@ -1105,6 +1108,8 @@ pub async fn restore_vault_transaction(
 /// inserting it then would reset the heights of its confirmed coins. That's checked in the same
 /// database transaction as the insert, so a coin state update that confirms it either comes
 /// first and is seen here, or comes after and confirms the inserted item.
+///
+/// If the vault signed it, `vault_transaction` keeps its coins until it's final.
 pub async fn insert_discovered_transaction(
     db: &Database,
     peer: &WalletPeer,
@@ -1112,6 +1117,7 @@ pub async fn insert_discovered_transaction(
     transaction_id: Bytes32,
     transaction: Transaction,
     aggregated_signature: Signature,
+    vault_transaction: Option<&VaultTransaction>,
 ) -> Result<Option<Vec<Bytes32>>, WalletError> {
     let prepared = prepare_transaction(peer, genesis_challenge, transaction).await?;
 
@@ -1119,6 +1125,10 @@ pub async fn insert_discovered_transaction(
 
     if is_confirmed(&mut tx, &prepared.transaction).await? {
         return Ok(None);
+    }
+
+    if let Some(vault_transaction) = vault_transaction {
+        tx.insert_vault_transaction(vault_transaction).await?;
     }
 
     let subscriptions =

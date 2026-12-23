@@ -2,8 +2,8 @@
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
-    driver::VaultTransaction,
-    puzzles::SETTLEMENT_PAYMENT_HASH,
+    driver::{NftMint, VaultTransaction},
+    puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
     types::{payment_assertion, tree_hash_notarized_payment},
 };
 
@@ -191,6 +191,141 @@ fn test_requests_cant_show_uncertain_payments() -> anyhow::Result<()> {
     assert_refused(
         request(&test, coin_spends),
         &VaultSafetyError::UncertainPayment,
+    );
+
+    Ok(())
+}
+
+/// Whoever submits a transaction can change who gets what's in a coin that anyone can spend. So it
+/// can't be shown as a payment to somebody, unless the vault gets something for it.
+#[test]
+fn test_requests_cant_show_replaceable_recipients() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 1000);
+    let between = Coin::new(coin.coin_id(), SETTLEMENT_PAYMENT_HASH.into(), 1000);
+
+    let payment = |to| {
+        NotarizedPayment::new(
+            Bytes32::default(),
+            vec![Payment::new(to, 1000, Memos::None)],
+        )
+    };
+    let pay = |ctx: &mut SpendContext, coin, to| {
+        SettlementLayer.construct_coin_spend(
+            ctx,
+            coin,
+            SettlementPaymentsSolution::new(vec![payment(to)]),
+        )
+    };
+
+    let conditions =
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None);
+    let approval = test.use_coin(&mut ctx, coin, conditions.clone())?;
+    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    coin_spends.push(pay(&mut ctx, between, THIEF)?);
+    assert_refused(
+        request(&test, coin_spends),
+        &VaultSafetyError::UncertainRecipient,
+    );
+
+    // It's fine if the vault insists on that payment, or on being paid itself.
+    let incoming = test.sim.new_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000);
+
+    for insists_on in [THIEF, address] {
+        let assertion = payment_assertion(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &payment(insists_on)),
+        );
+        let approval = test.use_coin(&mut ctx, coin, conditions.clone().with(assertion))?;
+        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        coin_spends.push(pay(&mut ctx, between, THIEF)?);
+
+        if insists_on == address {
+            coin_spends.push(pay(&mut ctx, incoming, address)?);
+        }
+
+        request(&test, coin_spends)?;
+    }
+
+    Ok(())
+}
+
+/// In a trade, only what's offered is up for grabs, and not any other coins that the vault creates.
+#[test]
+fn test_trades_cant_show_other_replaceable_recipients() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 1000);
+    let incoming = test.sim.new_coin(SETTLEMENT_PAYMENT_HASH.into(), 5000);
+
+    let payment = NotarizedPayment::new(
+        Bytes32::default(),
+        vec![Payment::new(address, 5000, Memos::None)],
+    );
+    let assertion = payment_assertion(
+        SETTLEMENT_PAYMENT_HASH.into(),
+        tree_hash_notarized_payment(&ctx, &payment),
+    );
+
+    // Anyone can decide what this puzzle does.
+    let puzzle = ctx.alloc(&1)?;
+    let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+    let approval = test.use_coin(
+        &mut ctx,
+        coin,
+        Conditions::new()
+            .create_coin(puzzle_hash, 1000, Memos::None)
+            .with(assertion),
+    )?;
+    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    coin_spends.push(SettlementLayer.construct_coin_spend(
+        &mut ctx,
+        incoming,
+        SettlementPaymentsSolution::new(vec![payment]),
+    )?);
+    let solution = ctx.alloc(&Conditions::new().create_coin(THIEF, 1000, Memos::None))?;
+    let created = Coin::new(coin.coin_id(), puzzle_hash, 1000);
+    ctx.spend(created, Spend::new(puzzle, solution))?;
+    coin_spends.extend(ctx.take());
+    assert_refused(
+        request(&test, coin_spends),
+        &VaultSafetyError::UncertainRecipient,
+    );
+
+    Ok(())
+}
+
+/// Minting an NFT spends coins that the vault doesn't approve, but which can't do anything else.
+#[test]
+fn test_requests_can_mint_nfts() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 1);
+
+    for to in [address, THIEF] {
+        let metadata = ctx.alloc_hashed(&())?;
+        let (conditions, _) = Launcher::new(coin.coin_id(), 1)
+            .mint_nft(&mut ctx, &NftMint::new(metadata, to, 300, None))?;
+        let approval = test.use_coin(&mut ctx, coin, conditions)?;
+        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        request(&test, coin_spends)?;
+    }
+
+    // Without the launcher's announcement, somebody else could mint a different one.
+    let metadata = ctx.alloc_hashed(&())?;
+    let (_, nft) = Launcher::new(coin.coin_id(), 1)
+        .mint_nft(&mut ctx, &NftMint::new(metadata, address, 300, None))?;
+    let conditions = Conditions::new().create_coin(SINGLETON_LAUNCHER_HASH.into(), 1, Memos::None);
+    let approval = test.use_coin(&mut ctx, coin, conditions)?;
+    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    assert_eq!(nft.info.p2_puzzle_hash, address);
+    assert_refused(
+        request(&test, coin_spends),
+        &VaultSafetyError::UncertainRecipient,
     );
 
     Ok(())

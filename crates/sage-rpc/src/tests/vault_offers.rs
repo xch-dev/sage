@@ -1,17 +1,19 @@
 //! Offers of a vault, made, taken, listed and cancelled through the same endpoints as others.
 
 use anyhow::Result;
-use chia_wallet_sdk::utils::Address;
+use chia_wallet_sdk::{driver::decode_offer, utils::Address};
 use sage_api::{
-    Amount, CancelOffer, GetOffer, GetReservedCoins, GetSyncStatus, GetVault, ImportOffer, Login,
-    MakeOffer, MakeOfferResponse, MakePartialOffer, OfferAmount, OfferRecord, OfferRecordStatus,
-    SendXch, SignCoinSpends, TakeBackReservedCoins, TakeOffer, VaultOfferMode,
+    Amount, CancelOffer, CoinJson, CoinSpendJson, GetOffer, GetReservedCoins, GetSyncStatus,
+    GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse, MakePartialOffer, OfferAmount,
+    OfferRecord, OfferRecordStatus, SendXch, SignCoinSpends, SpendBundleJson,
+    TakeBackReservedCoins, TakeOffer, VaultOfferMode,
 };
 use sage_database::VaultConfig;
 use sage_wallet::{SyncEvent, vault_p2_puzzle_hash};
 use tokio::time::sleep;
 
 use super::{
+    vault_transactions::submit_from_app,
     vaults::{
         WAIT, connected_app, create_vault, import, mnemonic, secret_key, unix_time, vault_id,
         wait_until_confirmed,
@@ -378,6 +380,111 @@ async fn test_partial_vault_offer() -> Result<()> {
     .await?;
     wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
     wait_until_confirmed(&app, 2900).await?;
+
+    Ok(())
+}
+
+/// Nobody else took the offer yet, so submitting it by itself doesn't do anything. It's still just an
+/// offer after that.
+#[tokio::test]
+async fn test_app_submits_an_open_vault_offer() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    use_vault(&app).await?;
+    wait_until_confirmed(&app, 2900).await?;
+    let made = make(&app, Some(unix_time()? + 10_000), None).await?;
+    let balance = app
+        .get_sync_status(GetSyncStatus {})
+        .await?
+        .selectable_balance;
+
+    let bundle = decode_offer(&made.offer)?;
+    let coin_spends = bundle
+        .coin_spends
+        .iter()
+        .filter(|spend| spend.coin.parent_coin_info != Bytes32::default())
+        .map(|spend| CoinSpendJson {
+            coin: CoinJson {
+                parent_coin_info: hex::encode(spend.coin.parent_coin_info),
+                puzzle_hash: hex::encode(spend.coin.puzzle_hash),
+                amount: Amount::u64(spend.coin.amount),
+            },
+            puzzle_reveal: hex::encode(&spend.puzzle_reveal),
+            solution: hex::encode(&spend.solution),
+        })
+        .collect();
+    let aggregated_signature = hex::encode(bundle.aggregated_signature.to_bytes());
+    submit_from_app(
+        &app,
+        SpendBundleJson {
+            coin_spends,
+            aggregated_signature,
+        },
+    )
+    .await?;
+
+    // That's only what the vault was used for before.
+    let kept = app
+        .sage
+        .read()
+        .await
+        .wallet()?
+        .db
+        .vault_transactions()
+        .await?;
+    assert_eq!(kept.len(), 1);
+
+    app.cancel_offer(CancelOffer {
+        offer_id: made.offer_id.clone(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        coin_ids: None,
+        fee_per_cost: None,
+    })
+    .await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
+    assert_ne!(balance, Amount::u64(2900));
+    wait_for_balance(&app, 2900).await?;
+
+    Ok(())
+}
+
+/// A vault that takes an offer can hand over the signed transaction without submitting it. What it
+/// pays with isn't used for anything else.
+#[tokio::test]
+async fn test_unsubmitted_taking_holds_its_coins() -> Result<()> {
+    let (app, vault, bob) = setup().await?;
+    app.login(Login { fingerprint: bob }).await?;
+    wait_until_confirmed(&app, 10_000).await?;
+    let made = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![xch(500)],
+            offered_assets: vec![xch(200)],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: Some(unix_time()? + 10_000),
+            never_expires: None,
+            auto_import: true,
+            coin_ids: None,
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+            reserve_coins: None,
+        })
+        .await?;
+
+    app.login(Login { fingerprint: vault }).await?;
+    wait_until_confirmed(&app, 3000).await?;
+    app.take_offer(TakeOffer {
+        offer: made.offer,
+        fee: Amount::u64(0),
+        auto_submit: false,
+        fee_per_cost: None,
+        amount: None,
+    })
+    .await?;
+
+    let status = app.get_sync_status(GetSyncStatus {}).await?;
+    assert_ne!(status.selectable_balance, Amount::u64(3000));
 
     Ok(())
 }

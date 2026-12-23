@@ -191,6 +191,7 @@ async fn discover_mempool_item(
         return Ok(false);
     }
 
+    let vault_transaction = wallet.discovered_vault_transaction(&spend_bundle).await?;
     let transaction = Transaction::from_coin_spends(spend_bundle.coin_spends)?;
 
     // Checked first, since inserting fetches puzzle information for the outputs from the peer.
@@ -220,6 +221,7 @@ async fn discover_mempool_item(
         transaction_id,
         transaction,
         spend_bundle.aggregated_signature,
+        vault_transaction.as_ref(),
     )
     .await?
     else {
@@ -232,7 +234,8 @@ async fn discover_mempool_item(
         .expect("final removals lock")
         .contains(&transaction_id);
 
-    if removed {
+    // If the vault signed it, it can still be confirmed, so the transaction queue submits it again.
+    if removed && vault_transaction.is_none() {
         debug!("Mempool item {transaction_id} left the mempool while it was being fetched");
 
         remove_failed_transaction(&wallet.db, transaction_id).await?;
@@ -277,6 +280,7 @@ async fn is_known_vault_transaction(
         .vault_transactions()
         .await?
         .iter()
+        .filter(|transaction| transaction.is_submitted)
         .any(|transaction| {
             is_same_vault_transaction(
                 launcher_id,
@@ -366,15 +370,19 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use chia_traits::Streamable;
-    use chia_wallet_sdk::chia::protocol::{MempoolItemsAdded, Message, ProtocolMessageTypes};
-    use sage_database::VaultCoin;
+    use chia_wallet_sdk::{
+        chia::protocol::{MempoolItemsAdded, Message, ProtocolMessageTypes},
+        driver::encode_offer,
+        test::sign_transaction,
+    };
+    use sage_database::{OfferRow, OfferStatus, VaultCoin, VaultLayout};
     use test_log::test;
     use tokio::time::timeout;
 
     use crate::{
         FakeMempool, Offered, PendingVaultAction, PendingVaultSpend, Requested, RequestedCat,
-        SyncEvent, TestWallet, WalletPeer, change, config, create, fund, key, open_vault,
-        sign_for_vault, start, wait_for_sync, wait_for_vault,
+        SyncEvent, TestWallet, VAULT_MESSAGE_MODE, WalletPeer, change, config, create, fund, key,
+        open_vault, sign_for_vault, spend_everyday_side, start, wait_for_sync, wait_for_vault,
     };
 
     use super::*;
@@ -392,6 +400,23 @@ mod tests {
                 false,
             )
             .await?)
+    }
+
+    /// Saves an offer without locking its coins.
+    async fn save_offer(test: &TestWallet, offer: &SpendBundle) -> anyhow::Result<()> {
+        let mut tx = test.wallet.db.tx().await?;
+        tx.insert_offer(OfferRow {
+            offer_id: offer.name(),
+            encoded_offer: encode_offer(offer)?,
+            expiration_height: None,
+            expiration_timestamp: None,
+            fee: 0,
+            status: OfferStatus::Active,
+            inserted_timestamp: 0,
+        })
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// A signed spend bundle sending `from`'s XCH to `to`, which isn't submitted.
@@ -956,6 +981,78 @@ mod tests {
         Ok(())
     }
 
+    /// A connected app can submit what the vault signed for it by itself. It can still be confirmed
+    /// after it leaves the mempool, no matter who submitted it.
+    #[test(tokio::test)]
+    async fn a_vault_transaction_is_kept_when_somebody_else_submitted_it() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let (_, test) = open_vault(&alice, &[1000, 1000]).await?;
+        let db = &test.wallet.db;
+        let coin = db.selectable_xch_coins().await?[0];
+        let coin_spends = test
+            .wallet
+            .send_xch_with_coins(
+                vec![(Bytes32::new([9; 32]), 1000)],
+                0,
+                vec![],
+                None,
+                vec![coin.coin_id()],
+            )
+            .await?;
+        let signed = sign_for_vault(&test, coin_spends, &[key(1).sk]).await?;
+        let transaction_id = signed.name();
+
+        // It's kept either way, whether or not it was signed on this device.
+        let discovery = Discovery::serving(&test, vec![signed.clone()]).await;
+        discovery.run(&test, &[transaction_id]).await?;
+        assert!(db.is_vault_transaction(transaction_id).await?);
+
+        discovery
+            .remove(&test, transaction_id, MempoolRemoveReason::Conflict)
+            .await?;
+        assert_eq!(db.mempool_items().await?.len(), 1);
+        assert_eq!(db.selectable_xch_balance().await?, 1000);
+
+        Ok(())
+    }
+
+    /// Anyone can sign for a puzzle that they made up, which doesn't say anything about the vault.
+    #[test(tokio::test)]
+    async fn a_made_up_vault_transaction_isnt_kept() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let (vault, test) = open_vault(&alice, &[1000]).await?;
+        let coin = test.wallet.db.selectable_xch_coins().await?[0];
+        let made_up = vault.child(VaultLayout::Active(config(5, 6)));
+
+        for (vault, secret_key, is_kept) in [(vault, 1, true), (made_up, 5, false)] {
+            let mut ctx = SpendContext::new();
+            let coin_id = ctx.alloc(&coin.coin_id())?;
+            let delegated = ctx.delegated_spend(
+                Conditions::new()
+                    .create_coin(vault.inner_puzzle_hash(), 1, Memos::None)
+                    .send_message(VAULT_MESSAGE_MODE, Bytes::default(), vec![coin_id])
+                    .assert_before_seconds_absolute(u64::MAX),
+            )?;
+            let secret_key = key(secret_key).sk;
+            let spend = spend_everyday_side(
+                &mut ctx,
+                &vault.layout,
+                delegated,
+                &[secret_key.public_key()],
+            )?;
+            vault.vault.spend(&mut ctx, &spend)?;
+            let coin_spends = ctx.take();
+            let signature = sign_transaction(&coin_spends, &[secret_key])?;
+            let transaction = test
+                .wallet
+                .discovered_vault_transaction(&SpendBundle::new(coin_spends, signature))
+                .await?;
+            assert_eq!(transaction.is_some(), is_kept);
+        }
+
+        Ok(())
+    }
+
     /// Somebody else can take a vault's offer and then use their coins for something else. That's
     /// not a transaction that the vault submitted, so its coins are free again right away.
     #[test(tokio::test)]
@@ -986,6 +1083,7 @@ mod tests {
             )
             .await?;
         let offer = sign_for_vault(&test, offer.coin_spends, &[key(1).sk]).await?;
+        save_offer(&test, &offer).await?;
         let taken = alice.wallet.take_offer(offer, 0).await?;
         let signed = alice
             .wallet
@@ -1023,6 +1121,8 @@ mod tests {
             assert!(test.wallet.db.mempool_items().await?.is_empty());
             assert_eq!(test.wallet.db.selectable_xch_balance().await?, 500);
         }
+
+        assert!(test.wallet.db.vault_transactions().await?.is_empty());
 
         Ok(())
     }

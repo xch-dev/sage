@@ -469,6 +469,10 @@ impl Sage {
 
         if auto_submit {
             self.submit_unchecked(spend_bundle.clone(), spends).await?;
+        } else {
+            self.wallet()?
+                .hold_signed_transaction(&spend_bundle)
+                .await?;
         }
 
         let json_bundle = json_bundle(&spend_bundle);

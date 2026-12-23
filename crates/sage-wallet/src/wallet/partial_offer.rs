@@ -13,7 +13,7 @@ use chia_wallet_sdk::{
 };
 use sage_database::{OfferStatus, PartialOfferRow};
 
-use crate::{ChildKind, Wallet, WalletError, WalletPeer};
+use crate::{ChildKind, PublishedPartialOffer, Wallet, WalletError, WalletPeer};
 
 /// The most fills that are followed when looking for the latest coin of a partial offer.
 const MAX_PARTIAL_OFFER_FILLS: usize = 10_000;
@@ -349,27 +349,28 @@ fn publish_with_asset(spends: &mut Spends, id: Id, conditions: &Conditions) {
     }
 }
 
-/// Whether the terms can be found again, the same way as when the offer is found on chain.
-fn is_partial_offer_published(
+/// Finds the terms that a vault publishes, the same way as when the offer is found on chain.
+fn published_partial_offer(
     coin_spends: &[CoinSpend],
     partial_offer: &PartialOffer,
-) -> Result<bool, WalletError> {
+) -> Result<Option<PublishedPartialOffer>, WalletError> {
     let coin = partial_offer.coin;
 
     let Some(parent) = coin_spends
         .iter()
         .find(|spend| spend.coin.coin_id() == coin.parent_coin_info)
     else {
-        return Ok(false);
+        return Ok(None);
     };
 
     let kind = ChildKind::from_parent(parent.coin, &parent.puzzle_reveal, &parent.solution, coin)?;
 
-    Ok(matches!(
-        kind,
-        ChildKind::PartialOffer { published: Some(published), .. }
-            if published.info == partial_offer.info
-    ))
+    Ok(match kind {
+        ChildKind::PartialOffer { published, .. } => {
+            published.filter(|published| published.info == partial_offer.info)
+        }
+        _ => None,
+    })
 }
 
 impl Wallet {
@@ -499,10 +500,21 @@ impl Wallet {
 
         let partial_offer = *bundle.partial_offer();
 
-        if is_published && !is_partial_offer_published(&coin_spends, &partial_offer)? {
-            return Err(WalletError::InvalidPartialOffer(
-                "its terms wouldn't be on chain, so a recovered vault couldn't cancel it",
-            ));
+        if is_published {
+            let is_found = match published_partial_offer(&coin_spends, &partial_offer)? {
+                Some(published) => {
+                    self.db
+                        .is_custody_p2_puzzle_hash(published.authorizing_puzzle_hash)
+                        .await?
+                }
+                None => false,
+            };
+
+            if !is_found {
+                return Err(WalletError::InvalidPartialOffer(
+                    "its terms wouldn't be on chain, so a recovered vault couldn't cancel it",
+                ));
+            }
         }
 
         Ok(MadePartialOffer {
