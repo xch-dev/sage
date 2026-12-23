@@ -1,0 +1,513 @@
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use chia_wallet_sdk::{chia::protocol::Bytes48, prelude::*};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use itertools::Itertools;
+use sage_api::{
+    AddVaultKey, AddVaultKeyResponse, Amount, FindVaults, FindVaultsResponse, FoundVault, GetVault,
+    GetVaultRecoveryKit, GetVaultRecoveryKitResponse, GetVaultResponse, ImportVault,
+    ImportVaultResponse, VaultKeyRole,
+};
+use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
+use sage_database::{Database, VaultConfig, VaultLayout};
+use sage_wallet::{
+    MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, VaultStatus, Wallet,
+    WalletError, WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner,
+    find_vault_markers, write_vault_kit,
+};
+
+use crate::{
+    Error, ParsedKey, Result, Sage, VaultFacts, assign_fingerprint, find_derived_vault_keys,
+    parse_key, parse_vault_id, vault_bls_keys, vault_info, vault_key_role,
+};
+
+/// How long to read the markers of a recovery key for. Anyone can add to them.
+const MARKER_TIME_LIMIT: Duration = Duration::from_secs(30);
+
+/// How many vaults to look up at once, when a recovery key has several.
+const CONCURRENT_LOOKUPS: usize = 4;
+
+/// Vault layouts by inner puzzle hash.
+type HashedConfigs = Vec<(Bytes32, VaultConfig)>;
+
+/// What a search for vaults leads to.
+struct VaultSearch {
+    launcher_ids: Vec<Bytes32>,
+    configs: HashedConfigs,
+    /// The key that was searched with.
+    key: Option<PublicKey>,
+    is_complete: bool,
+}
+
+impl VaultSearch {
+    fn single(launcher_id: Bytes32) -> Self {
+        Self {
+            launcher_ids: vec![launcher_id],
+            configs: Vec::new(),
+            key: None,
+            is_complete: true,
+        }
+    }
+}
+
+impl Sage {
+    pub async fn find_vaults(&self, req: FindVaults) -> Result<FindVaultsResponse> {
+        let query = req.query.trim();
+        let genesis_challenge = self.network().genesis_challenge;
+        let peers = self.vault_lookup_peers().await?;
+        let search = self.search_vaults(query, &peers).await?;
+
+        let previews: Vec<(Bytes32, Option<VaultPreview>)> =
+            stream::iter(search.launcher_ids.iter().copied())
+                .map(|launcher_id| {
+                    let (peers, configs) = (&peers, &search.configs);
+                    async move {
+                        find_vault(peers, launcher_id, configs, genesis_challenge)
+                            .await
+                            .map(|preview| (launcher_id, preview))
+                    }
+                })
+                .buffered(CONCURRENT_LOOKUPS)
+                .try_collect()
+                .await?;
+
+        let mut vaults = Vec::new();
+        let mut known = HashMap::new();
+
+        for (launcher_id, preview) in previews {
+            let Some(preview) = preview else {
+                // A recovery key can sign a marker for anything, but any other search is only for
+                // this vault.
+                if search.key.is_some() {
+                    continue;
+                }
+                return Err(Error::MissingVault(launcher_id));
+            };
+
+            // The simulator can't tell when its blocks were made.
+            let dates = if self.test {
+                VaultDates::default()
+            } else {
+                fetch_vault_dates(&peers, &preview.trace).await
+            };
+
+            if let Some(vault) = self.found_vault(&preview, dates, search.key)? {
+                vaults.push(vault);
+            }
+
+            known.insert((genesis_challenge, launcher_id), Arc::new(preview));
+        }
+
+        *self
+            .vault_previews
+            .lock()
+            .expect("vault previews lock poisoned") = known;
+
+        Ok(FindVaultsResponse {
+            vaults,
+            is_complete: search.is_complete,
+        })
+    }
+
+    async fn search_vaults(&self, query: &str, peers: &[WalletPeer]) -> Result<VaultSearch> {
+        let genesis_challenge = self.network().genesis_challenge;
+
+        if query.starts_with('{') {
+            let kit = VaultKit::parse(query)?;
+
+            return Ok(VaultSearch {
+                configs: kit.hashed_configs(),
+                ..VaultSearch::single(kit.launcher_id)
+            });
+        }
+
+        if query.split_whitespace().nth(1).is_some() {
+            let key = parse_key(query)?.master_pk;
+            let markers =
+                find_vault_markers(peers, key, genesis_challenge, MARKER_TIME_LIMIT).await?;
+
+            return Ok(VaultSearch {
+                launcher_ids: markers.launcher_ids,
+                configs: Vec::new(),
+                key: Some(key),
+                is_complete: markers.is_complete,
+            });
+        }
+
+        if self.is_valid_address(query) {
+            let p2_puzzle_hash = self.parse_address(query.to_string())?;
+
+            return match find_vault_address_owner(peers, p2_puzzle_hash, genesis_challenge).await? {
+                VaultAddressOwner::Vault { launcher_id, .. } => {
+                    Ok(VaultSearch::single(launcher_id))
+                }
+                VaultAddressOwner::Unknown => Err(Error::UnusedVaultAddress),
+                VaultAddressOwner::NotVault => Err(Error::NotVaultAddress),
+            };
+        }
+
+        Ok(VaultSearch::single(parse_vault_id(query.to_string())?))
+    }
+
+    /// Describes a vault, unless the key that it was searched with has nothing to do with it.
+    fn found_vault(
+        &self,
+        preview: &VaultPreview,
+        dates: VaultDates,
+        key: Option<PublicKey>,
+    ) -> Result<Option<FoundVault>> {
+        let trace = &preview.trace;
+        let (config, layout) = (trace.config(), trace.layout());
+
+        let key_role = key.map(|key| match vault_key_role(config, layout, key) {
+            VaultKeyRole::None if trace.has_had_recovery_key(key) => VaultKeyRole::FormerRecovery,
+            role => role,
+        });
+
+        if key_role == Some(VaultKeyRole::None) && layout.is_some() {
+            return Ok(None);
+        }
+
+        let keys = self.find_vault_keys(&vault_bls_keys(config, layout))?;
+        let info = vault_info(
+            VaultFacts {
+                launcher_id: trace.launcher_id,
+                is_synced: true,
+                is_melted: trace.is_melted,
+                is_recovering: trace.recovery().is_some(),
+                layout,
+                config,
+                coin_timestamp: dates.last_used,
+            },
+            &keys,
+        )?;
+
+        Ok(Some(FoundVault {
+            vault_id: info.vault_id,
+            launcher_id: info.launcher_id,
+            state: info.state,
+            setup: info.setup,
+            recovery: info.recovery,
+            balance: Amount::u128(preview.balance),
+            created_at: dates.created,
+            last_used_at: dates.last_used,
+            key_role,
+            fingerprint: self
+                .vault_wallet(trace.launcher_id)
+                .map(|wallet| wallet.fingerprint),
+        }))
+    }
+
+    pub async fn import_vault(&mut self, req: ImportVault) -> Result<ImportVaultResponse> {
+        let launcher_id = parse_vault_id(req.vault_id)?;
+
+        if let Some(existing) = self.vault_wallet(launcher_id) {
+            return Err(Error::WalletExists(existing.fingerprint));
+        }
+
+        let kit = req
+            .recovery_kit
+            .map(|kit| VaultKit::parse(&kit))
+            .transpose()?;
+
+        if kit
+            .as_ref()
+            .is_some_and(|kit| kit.launcher_id != launcher_id)
+        {
+            return Err(Error::OtherVaultKit);
+        }
+
+        let key = req.key.map(|key| parse_signing_key(&key)).transpose()?;
+        let preview = self.vault_preview(launcher_id, kit.as_ref()).await?;
+        let (config, layout) = (preview.trace.config(), preview.trace.layout());
+
+        if let Some(key) = &key {
+            check_vault_key(config, layout, key.master_pk)?;
+        }
+
+        let fingerprint = assign_fingerprint(&launcher_id, |fingerprint| {
+            self.fingerprint_taken(fingerprint)
+                || key
+                    .as_ref()
+                    .is_some_and(|key| key.master_pk.get_fingerprint() == fingerprint)
+        })
+        .ok_or(Error::NoFreeFingerprint)?;
+
+        if let Some(key) = &key {
+            self.store_key(
+                &key.master_pk,
+                key.master_sk.as_ref(),
+                key.mnemonic.as_ref(),
+                true,
+            )?;
+            self.save_keychain()?;
+        }
+
+        let keys = self.find_vault_keys(&vault_bls_keys(config, layout))?;
+
+        // Nothing about the vault makes sense on another network.
+        let network = self.network().name.clone();
+
+        self.wallet_config.wallets.push(WalletEntry {
+            name: req.name,
+            fingerprint,
+            emoji: req.emoji,
+            network: Some(network),
+            kind: ConfigWalletKind::Vault { launcher_id, keys },
+            ..Default::default()
+        });
+
+        if req.login {
+            self.config.global.fingerprint = Some(fingerprint);
+        }
+
+        self.save_config()?;
+
+        let db = Database::new(self.connect_to_database(fingerprint).await?);
+        let mut tx = db.tx().await?;
+        preview.trace.insert(&mut tx).await?;
+        tx.commit().await?;
+
+        if req.login {
+            self.switch_wallet().await?;
+        }
+
+        Ok(ImportVaultResponse { fingerprint })
+    }
+
+    pub async fn get_vault(&self, _req: GetVault) -> Result<GetVaultResponse> {
+        let wallet = self.wallet()?;
+        let (launcher_id, keys) = self.open_vault(&wallet)?;
+        let status = vault_status(&wallet, launcher_id).await?;
+
+        Ok(GetVaultResponse {
+            vault: vault_info(
+                VaultFacts {
+                    launcher_id,
+                    is_synced: status.history.current().is_some(),
+                    is_melted: status.history.is_melted(),
+                    is_recovering: status.recovery.is_some(),
+                    layout: status.layout.as_ref(),
+                    config: status.config.as_ref(),
+                    coin_timestamp: status
+                        .history
+                        .current()
+                        .and_then(|current| current.created_timestamp),
+                },
+                &keys,
+            )?,
+        })
+    }
+
+    pub async fn add_vault_key(&mut self, req: AddVaultKey) -> Result<AddVaultKeyResponse> {
+        let wallet = self.wallet()?;
+        let (launcher_id, _keys) = self.open_vault(&wallet)?;
+        let key = parse_signing_key(&req.key)?;
+
+        let status = vault_status(&wallet, launcher_id).await?;
+        let role = check_vault_key(
+            status.config.as_ref(),
+            status.layout.as_ref(),
+            key.master_pk,
+        )?;
+
+        self.store_key(
+            &key.master_pk,
+            key.master_sk.as_ref(),
+            key.mnemonic.as_ref(),
+            true,
+        )?;
+        self.save_keychain()?;
+
+        let fingerprint = key.master_pk.get_fingerprint();
+        let public_key = Bytes48::new(key.master_pk.to_bytes());
+
+        if let Some(ConfigWalletKind::Vault { keys, .. }) = self
+            .wallet_config
+            .wallets
+            .iter_mut()
+            .find(|entry| entry.fingerprint == wallet.fingerprint)
+            .map(|entry| &mut entry.kind)
+        {
+            keys.retain(|key| key.public_key != public_key);
+            keys.push(VaultKey {
+                fingerprint,
+                public_key,
+                derivation_index: None,
+            });
+        }
+
+        self.save_config()?;
+
+        // The open wallet has to know which keys it can sign with.
+        self.switch_wallet().await?;
+
+        Ok(AddVaultKeyResponse { fingerprint, role })
+    }
+
+    pub async fn get_vault_recovery_kit(
+        &self,
+        _req: GetVaultRecoveryKit,
+    ) -> Result<GetVaultRecoveryKitResponse> {
+        let wallet = self.wallet()?;
+        let (launcher_id, _keys) = self.open_vault(&wallet)?;
+        let config = vault_status(&wallet, launcher_id)
+            .await?
+            .config
+            .ok_or(Error::UnknownVaultSetup)?;
+
+        Ok(GetVaultRecoveryKitResponse {
+            recovery_kit: write_vault_kit(launcher_id, &config)?,
+        })
+    }
+
+    async fn vault_lookup_peers(&self) -> Result<Vec<WalletPeer>> {
+        let peers = self
+            .peer_state
+            .lock()
+            .await
+            .peers_by_peak()
+            .take(MAX_PEER_ATTEMPTS)
+            .cloned()
+            .collect_vec();
+
+        if peers.is_empty() {
+            return Err(WalletError::NoPeers.into());
+        }
+
+        Ok(peers)
+    }
+
+    /// Looks a vault up on chain, unless that has just been done. It doesn't have to be up to date,
+    /// since syncing the wallet checks all of it again.
+    async fn vault_preview(
+        &self,
+        launcher_id: Bytes32,
+        kit: Option<&VaultKit>,
+    ) -> Result<Arc<VaultPreview>> {
+        let genesis_challenge = self.network().genesis_challenge;
+        let known = self
+            .vault_previews
+            .lock()
+            .expect("vault previews lock poisoned")
+            .get(&(genesis_challenge, launcher_id))
+            .cloned();
+
+        if let Some(preview) = known
+            && (kit.is_none() || preview.trace.config().is_some())
+        {
+            return Ok(preview);
+        }
+
+        let configs = kit.map_or_default(VaultKit::hashed_configs);
+        let peers = self.vault_lookup_peers().await?;
+
+        find_vault(&peers, launcher_id, &configs, genesis_challenge)
+            .await?
+            .map(Arc::new)
+            .ok_or(Error::MissingVault(launcher_id))
+    }
+
+    /// The wallet of a vault, if it has one.
+    pub(crate) fn vault_wallet(&self, launcher_id: Bytes32) -> Option<&WalletEntry> {
+        self.wallet_config.wallets.iter().find(|wallet| {
+            matches!(wallet.kind, ConfigWalletKind::Vault { launcher_id: other, .. } if other == launcher_id)
+        })
+    }
+
+    /// The launcher ID of the open vault, and the keys that Sage can sign for it with.
+    pub(crate) fn open_vault(&self, wallet: &Wallet) -> Result<(Bytes32, Vec<VaultKey>)> {
+        let Some(ConfigWalletKind::Vault { launcher_id, keys }) = self
+            .wallet_entry(wallet.fingerprint)
+            .map(|wallet| &wallet.kind)
+        else {
+            return Err(Error::NotVaultWallet);
+        };
+
+        let keys = keys
+            .iter()
+            .filter(|key| self.keychain.has_secret_key(key.fingerprint))
+            .copied()
+            .collect();
+
+        Ok((*launcher_id, keys))
+    }
+
+    /// Finds which of a vault's keys the keychain can sign with, including ones that are derived
+    /// from a wallet's key.
+    fn find_vault_keys(&self, public_keys: &[PublicKey]) -> Result<Vec<VaultKey>> {
+        let mut found = Vec::new();
+        let mut missing = public_keys.to_vec();
+        let fingerprints = self
+            .keychain
+            .fingerprints()
+            .filter(|&fingerprint| self.keychain.has_secret_key(fingerprint))
+            .sorted_unstable()
+            .collect_vec();
+
+        for &fingerprint in &fingerprints {
+            if let Some(public_key) = self.keychain.extract_public_key(fingerprint)?
+                && let Some(index) = missing.iter().position(|key| *key == public_key)
+            {
+                missing.remove(index);
+                found.push(VaultKey {
+                    fingerprint,
+                    public_key: Bytes48::new(public_key.to_bytes()),
+                    derivation_index: None,
+                });
+            }
+        }
+
+        // Reading a secret takes a while, so it's only done if there's something left to find.
+        for fingerprint in fingerprints {
+            if missing.is_empty() {
+                break;
+            }
+
+            let (_mnemonic, Some(master_sk)) = self.keychain.extract_secrets(fingerprint, b"")?
+            else {
+                continue;
+            };
+
+            for (index, public_key) in find_derived_vault_keys(&master_sk, &missing) {
+                missing.retain(|key| *key != public_key);
+                found.push(VaultKey {
+                    fingerprint,
+                    public_key: Bytes48::new(public_key.to_bytes()),
+                    derivation_index: Some(index),
+                });
+            }
+        }
+
+        Ok(found)
+    }
+}
+
+async fn vault_status(wallet: &Wallet, launcher_id: Bytes32) -> Result<VaultStatus> {
+    let mut tx = wallet.db.read_tx().await?;
+    Ok(VaultStatus::load(&mut tx, launcher_id).await?)
+}
+
+/// Parses a key that has to be able to sign.
+fn parse_signing_key(key: &str) -> Result<ParsedKey> {
+    let key = parse_key(key.trim())?;
+
+    if key.master_sk.is_none() {
+        return Err(Error::VaultKeyWithoutSecret);
+    }
+
+    Ok(key)
+}
+
+/// Makes sure that a key is one of a vault's, before it's saved as one.
+fn check_vault_key(
+    config: Option<&VaultConfig>,
+    layout: Option<&VaultLayout>,
+    key: PublicKey,
+) -> Result<VaultKeyRole> {
+    match vault_key_role(config, layout, key) {
+        VaultKeyRole::None if config.is_none() => Err(Error::UnknownVaultSetup),
+        VaultKeyRole::None => Err(Error::NotVaultKey),
+        role => Ok(role),
+    }
+}

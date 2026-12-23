@@ -32,6 +32,21 @@ async importWallet(req: ImportWallet) : Promise<ImportWalletResponse> {
 async importWatchWallet(req: ImportWatchWallet) : Promise<ImportWatchWalletResponse> {
     return await TAURI_INVOKE("import_watch_wallet", { req });
 },
+async findVaults(req: FindVaults) : Promise<FindVaultsResponse> {
+    return await TAURI_INVOKE("find_vaults", { req });
+},
+async importVault(req: ImportVault) : Promise<ImportVaultResponse> {
+    return await TAURI_INVOKE("import_vault", { req });
+},
+async getVault(req: GetVault) : Promise<GetVaultResponse> {
+    return await TAURI_INVOKE("get_vault", { req });
+},
+async addVaultKey(req: AddVaultKey) : Promise<AddVaultKeyResponse> {
+    return await TAURI_INVOKE("add_vault_key", { req });
+},
+async getVaultRecoveryKit(req: GetVaultRecoveryKit) : Promise<GetVaultRecoveryKitResponse> {
+    return await TAURI_INVOKE("get_vault_recovery_kit", { req });
+},
 async addWatchAddresses(req: AddWatchAddresses) : Promise<AddWatchAddressesResponse> {
     return await TAURI_INVOKE("add_watch_addresses", { req });
 },
@@ -641,6 +656,26 @@ export type AddPeer = {
  * IP address of the peer, which is connected to on the network's default port
  */
 ip: string }
+/**
+ * Add one of a vault's keys to Sage
+ */
+export type AddVaultKey = { 
+/**
+ * The key's words, or its hex encoded secret key
+ */
+key: string }
+/**
+ * Response with the key that was added
+ */
+export type AddVaultKeyResponse = { 
+/**
+ * The key's fingerprint in the keychain
+ */
+fingerprint: number; 
+/**
+ * Which of the vault's keys it is
+ */
+role: VaultKeyRole }
 /**
  * Watch more addresses in a watch wallet
  */
@@ -1510,6 +1545,64 @@ fee_per_cost?: number | null;
  * Whether to automatically submit the transaction
  */
 auto_submit?: boolean }
+/**
+ * Find vaults on chain, to import them
+ */
+export type FindVaults = { 
+/**
+ * Recovery words, a vault ID, a hex encoded launcher ID, an address, or the contents of a
+ * recovery kit
+ */
+query: string }
+/**
+ * Response with the vaults that were found
+ */
+export type FindVaultsResponse = { 
+/**
+ * The vaults, oldest marker first if they were found by recovery words
+ */
+vaults: FoundVault[]; 
+/**
+ * Whether everything that could lead to a vault was checked. If not, there may be more of them
+ */
+is_complete: boolean }
+/**
+ * A vault on chain, which may not be a wallet yet
+ */
+export type FoundVault = { 
+/**
+ * The vault ID, which starts with `vault1`
+ */
+vault_id: string; 
+/**
+ * The hex encoded launcher ID, which is the same thing as the vault ID
+ */
+launcher_id: string; state: VaultState; 
+/**
+ * How the vault is set up, or was before a recovery that's still running. It's `null` if Sage
+ * doesn't recognize it
+ */
+setup: VaultSetup | null; recovery: VaultRecoveryInfo | null; 
+/**
+ * The XCH at the vault's first addresses. Other assets aren't counted
+ */
+balance: Amount; 
+/**
+ * When the vault was created, as a unix timestamp
+ */
+created_at: number | null; 
+/**
+ * When the vault was last used, as a unix timestamp
+ */
+last_used_at: number | null; 
+/**
+ * Which key was searched with, if it was a key
+ */
+key_role: VaultKeyRole | null; 
+/**
+ * The fingerprint of the vault's wallet, if it has been imported already
+ */
+fingerprint: number | null }
 /**
  * Generate a new mnemonic phrase for wallet creation
  */
@@ -2482,6 +2575,26 @@ export type GetUserThemesResponse = {
  */
 themes: string[] }
 /**
+ * Get the vault of the open wallet
+ */
+export type GetVault = Record<string, never>
+/**
+ * Get the open vault's recovery kit
+ */
+export type GetVaultRecoveryKit = Record<string, never>
+/**
+ * Response with the recovery kit
+ */
+export type GetVaultRecoveryKitResponse = { 
+/**
+ * The contents of the file, as JSON
+ */
+recovery_kit: string }
+/**
+ * Response with the open vault
+ */
+export type GetVaultResponse = { vault: VaultInfo }
+/**
  * Get the wallet version
  */
 export type GetVersion = Record<string, never>
@@ -2825,6 +2938,44 @@ export type ImportOfferResponse = {
  * ID of the imported offer
  */
 offer_id: string }
+/**
+ * Import an existing vault as a wallet
+ */
+export type ImportVault = { 
+/**
+ * Display name for the wallet
+ */
+name: string; 
+/**
+ * The vault ID, or the hex encoded launcher ID
+ */
+vault_id: string; 
+/**
+ * The contents of a recovery kit, which is only needed if Sage doesn't recognize how the vault
+ * is set up without it. It's ignored if the vault's keys have changed since it was saved
+ */
+recovery_kit?: string | null; 
+/**
+ * The words, or hex encoded secret key, of one of the vault's keys, to add to the keychain
+ */
+key?: string | null; 
+/**
+ * Whether to automatically login after import
+ */
+login?: boolean; 
+/**
+ * Optional emoji identifier
+ */
+emoji?: string | null }
+/**
+ * Response with the imported vault's fingerprint
+ */
+export type ImportVaultResponse = { 
+/**
+ * Fingerprint assigned to the wallet. It's derived from the vault ID, since a vault has no key
+ * of its own
+ */
+fingerprint: number }
 /**
  * Import a BLS wallet from a key
  */
@@ -4697,6 +4848,23 @@ export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: s
 export type UserSageAppSource = { kind: "zip" } | { kind: "url"; app_url: SageAppUrl }
 export type UserSageAppView = { common: SageAppCommonView; source: UserSageAppSource; pendingUpdate?: UserSageAppPendingUpdateView | null }
 /**
+ * The vault of an open wallet
+ */
+export type VaultInfo = { 
+/**
+ * The vault ID, which starts with `vault1`
+ */
+vault_id: string; 
+/**
+ * The hex encoded launcher ID, which is the same thing as the vault ID
+ */
+launcher_id: string; state: VaultState; 
+/**
+ * How the vault is set up, or was before a recovery that's still running. It's `null` if Sage
+ * doesn't recognize it
+ */
+setup: VaultSetup | null; recovery: VaultRecoveryInfo | null }
+/**
  * A key that Sage has for a vault, whose secret is in the keychain.
  */
 export type VaultKey = { 
@@ -4712,6 +4880,126 @@ public_key: string;
  * Set if the vault's key is derived from the one in the keychain, rather than the same.
  */
 derivation_index?: number | null }
+/**
+ * The keys on one side of a vault
+ */
+export type VaultKeyGroup = { keys: VaultKeyInfo[]; 
+/**
+ * How many of the keys have to sign
+ */
+threshold: number; 
+/**
+ * Whether Sage has enough of the keys to sign
+ */
+can_sign: boolean }
+/**
+ * A key in a vault
+ */
+export type VaultKeyInfo = { kind: VaultKeyKind; 
+/**
+ * The hex encoded public key, or the vault ID of another vault
+ */
+key: string; 
+/**
+ * Whether signatures stay valid when the vault is used for something else in the meantime,
+ * which lets offers and other pending transactions exist side by side
+ */
+is_puzzle_signed: boolean; 
+/**
+ * The fingerprint of the keychain entry that Sage signs with, if it has this key
+ */
+fingerprint: number | null }
+/**
+ * The kind of a key in a vault
+ */
+export type VaultKeyKind = 
+/**
+ * The only kind of key that Sage can sign with
+ */
+"bls" | 
+/**
+ * A key in a phone's or computer's secure hardware
+ */
+"secp_25_6r_1" | 
+/**
+ * A key like those of Bitcoin and Ethereum wallets
+ */
+"secp_25_6k_1" | "passkey" | 
+/**
+ * Another vault
+ */
+"vault"
+/**
+ * Which of a vault's keys a key is
+ */
+export type VaultKeyRole = "everyday" | "recovery" | 
+/**
+ * It's still the recovery key, but a recovery is running that replaces it
+ */
+"replaced_recovery" | 
+/**
+ * It was the recovery key once, but no longer recovers the vault
+ */
+"former_recovery" | 
+/**
+ * It isn't in the vault as far as Sage can tell. That isn't certain if how the vault is set up
+ * is unknown
+ */
+"none"
+/**
+ * A recovery that has started, but not finished yet
+ */
+export type VaultRecoveryInfo = { 
+/**
+ * When it started, as the unix timestamp of its block
+ */
+started_at: number | null; 
+/**
+ * From when on it can be finished, as a unix timestamp
+ */
+finishes_at: number | null; 
+/**
+ * How the vault will be set up once it's finished, or `null` if whoever started it left out
+ * what it leads to
+ */
+target: VaultSetup | null; 
+/**
+ * Whether finishing it can only do what was decided when it started. If not, whoever finishes
+ * it can add to that without a signature. It's `false` if `target` is unknown
+ */
+is_sealed: boolean }
+/**
+ * How a vault is set up
+ */
+export type VaultSetup = { 
+/**
+ * The keys that send, trade and change keys
+ */
+everyday: VaultKeyGroup; 
+/**
+ * The keys that can replace the everyday keys if they're lost, after the recovery wait
+ */
+recovery: VaultKeyGroup; 
+/**
+ * How long a recovery takes, in seconds
+ */
+recovery_wait: number }
+/**
+ * What a vault is doing on chain
+ */
+export type VaultState = 
+/**
+ * The vault isn't known to be on chain yet, or hasn't been synced
+ */
+"not_synced" | "active" | 
+/**
+ * The recovery key has started to replace the vault's keys. The everyday key can still stop it
+ */
+"recovering" | 
+/**
+ * The vault was ended for good, so nothing at its addresses can be spent anymore
+ */
+"closed"
 /**
  * View coin spends without signing
  */

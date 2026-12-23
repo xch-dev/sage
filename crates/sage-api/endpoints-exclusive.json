@@ -4,6 +4,8 @@
   "resync",
   "import_wallet",
   "import_watch_wallet",
+  "import_vault",
+  "add_vault_key",
   "add_watch_addresses",
   "remove_watch_addresses",
   "delete_wallet",

@@ -1,0 +1,278 @@
+use chia_wallet_sdk::prelude::*;
+use sage_api::{
+    VaultInfo, VaultKeyGroup, VaultKeyInfo, VaultKeyKind, VaultKeyRole, VaultRecoveryInfo,
+    VaultSetup, VaultState,
+};
+use sage_config::VaultKey;
+use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultSigners};
+
+use crate::{Result, encode_vault_id};
+
+/// The path of the vault keys that are derived from a wallet's master key. Every step is hardened,
+/// since a vault's keys end up on chain, and an unhardened one would lead to the wallet's addresses.
+const VAULT_KEY_PATH: [u32; 3] = [12381, 8444, 12];
+
+/// How many keys of each wallet are tried when looking for a vault's keys.
+const VAULT_KEY_SEARCH_COUNT: u32 = 20;
+
+/// An everyday key for a vault that's backed up by a wallet's words, without being the wallet's key.
+pub fn derive_vault_key(master_sk: &SecretKey, index: u32) -> SecretKey {
+    VAULT_KEY_PATH
+        .into_iter()
+        .chain([index])
+        .fold(master_sk.clone(), |key, step| key.derive_hardened(step))
+}
+
+/// Finds the derivation index of whichever of the keys comes from this master key.
+pub fn find_derived_vault_keys(
+    master_sk: &SecretKey,
+    public_keys: &[PublicKey],
+) -> Vec<(u32, PublicKey)> {
+    (0..VAULT_KEY_SEARCH_COUNT)
+        .map(|index| (index, derive_vault_key(master_sk, index).public_key()))
+        .filter(|(_, key)| public_keys.contains(key))
+        .collect()
+}
+
+/// Every BLS key that could sign for a vault, now or once a running recovery finishes.
+pub fn vault_bls_keys(
+    config: Option<&VaultConfig>,
+    layout: Option<&VaultLayout>,
+) -> Vec<PublicKey> {
+    let mut keys = Vec::new();
+
+    if let Some(config) = config {
+        keys.extend(config.everyday.bls_keys());
+        keys.extend(config.recovery.bls_keys());
+    }
+
+    if let Some(VaultLayout::Recovering(recovery)) = layout {
+        keys.extend(recovery.everyday.bls_keys());
+        keys.extend(recovery.target.everyday.bls_keys());
+        keys.extend(recovery.target.recovery.bls_keys());
+    }
+
+    keys.sort_unstable_by_key(PublicKey::to_bytes);
+    keys.dedup();
+    keys
+}
+
+/// What a key can do in a vault. A key that was only in it before isn't told apart from any other.
+pub fn vault_key_role(
+    config: Option<&VaultConfig>,
+    layout: Option<&VaultLayout>,
+    key: PublicKey,
+) -> VaultKeyRole {
+    let is_in = |signers: &VaultSigners| signers.bls_keys().any(|other| other == key);
+    let target = match layout {
+        Some(VaultLayout::Recovering(recovery)) => Some(&recovery.target),
+        _ => None,
+    };
+
+    if config.is_some_and(|config| is_in(&config.everyday))
+        || layout.is_some_and(|layout| is_in(layout.everyday()))
+        || target.is_some_and(|target| is_in(&target.everyday))
+    {
+        VaultKeyRole::Everyday
+    } else if target.is_some_and(|target| is_in(&target.recovery)) {
+        VaultKeyRole::Recovery
+    } else if config.is_some_and(|config| is_in(&config.recovery)) {
+        if target.is_some() {
+            VaultKeyRole::ReplacedRecovery
+        } else {
+            VaultKeyRole::Recovery
+        }
+    } else {
+        VaultKeyRole::None
+    }
+}
+
+fn vault_key_group(signers: &VaultSigners, keys: &[VaultKey]) -> Result<VaultKeyGroup> {
+    let mut infos = Vec::new();
+    let mut available = Vec::new();
+
+    for member in &signers.members {
+        let (kind, key, fingerprint) = match *member {
+            VaultMember::Bls { public_key, .. } => {
+                let fingerprint = keys
+                    .iter()
+                    .find(|key| key.public_key.to_bytes() == public_key.to_bytes())
+                    .map(|key| key.fingerprint);
+
+                if fingerprint.is_some() {
+                    available.push(public_key);
+                }
+
+                (
+                    VaultKeyKind::Bls,
+                    hex::encode(public_key.to_bytes()),
+                    fingerprint,
+                )
+            }
+            VaultMember::Secp256r1 { public_key, .. } => (
+                VaultKeyKind::Secp256r1,
+                hex::encode(public_key.to_bytes()),
+                None,
+            ),
+            VaultMember::Secp256k1 { public_key, .. } => (
+                VaultKeyKind::Secp256k1,
+                hex::encode(public_key.to_bytes()),
+                None,
+            ),
+            VaultMember::Passkey { public_key, .. } => (
+                VaultKeyKind::Passkey,
+                hex::encode(public_key.to_bytes()),
+                None,
+            ),
+            VaultMember::Singleton { launcher_id, .. } => {
+                (VaultKeyKind::Vault, encode_vault_id(launcher_id)?, None)
+            }
+        };
+
+        infos.push(VaultKeyInfo {
+            kind,
+            key,
+            is_puzzle_signed: member.is_puzzle_signed(),
+            fingerprint,
+        });
+    }
+
+    Ok(VaultKeyGroup {
+        keys: infos,
+        threshold: signers.threshold.try_into()?,
+        can_sign: signers.can_sign_with(&available),
+    })
+}
+
+pub fn vault_setup(config: &VaultConfig, keys: &[VaultKey]) -> Result<VaultSetup> {
+    Ok(VaultSetup {
+        everyday: vault_key_group(&config.everyday, keys)?,
+        recovery: vault_key_group(&config.recovery, keys)?,
+        recovery_wait: config.wait,
+    })
+}
+
+/// What's known about a vault on chain, however it was found out.
+#[derive(Debug, Clone, Copy)]
+pub struct VaultFacts<'a> {
+    pub launcher_id: Bytes32,
+    pub is_synced: bool,
+    pub is_melted: bool,
+    /// Whether a recovery is running, even if what it leads to isn't known.
+    pub is_recovering: bool,
+    pub layout: Option<&'a VaultLayout>,
+    /// The layout that the vault has, or had before the recovery.
+    pub config: Option<&'a VaultConfig>,
+    /// When the newest coin was created.
+    pub coin_timestamp: Option<u64>,
+}
+
+pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo> {
+    let state = if facts.is_melted {
+        VaultState::Closed
+    } else if !facts.is_synced {
+        VaultState::NotSynced
+    } else if facts.is_recovering {
+        VaultState::Recovering
+    } else {
+        VaultState::Active
+    };
+
+    let recovery = if state == VaultState::Recovering {
+        let known = match facts.layout {
+            Some(VaultLayout::Recovering(recovery)) => Some(recovery),
+            _ => None,
+        };
+        let wait = known
+            .map(|recovery| recovery.wait)
+            .or(facts.config.map(|config| config.wait));
+
+        Some(VaultRecoveryInfo {
+            started_at: facts.coin_timestamp,
+            finishes_at: facts
+                .coin_timestamp
+                .zip(wait)
+                .and_then(|(started_at, wait)| started_at.checked_add(wait)),
+            target: known
+                .map(|recovery| vault_setup(&recovery.target, keys))
+                .transpose()?,
+            is_sealed: known.is_some_and(|recovery| recovery.is_sealed),
+        })
+    } else {
+        None
+    };
+
+    Ok(VaultInfo {
+        vault_id: encode_vault_id(facts.launcher_id)?,
+        launcher_id: hex::encode(facts.launcher_id),
+        state,
+        setup: facts
+            .config
+            .map(|config| vault_setup(config, keys))
+            .transpose()?,
+        recovery,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use bip39::Mnemonic;
+
+    use super::*;
+
+    /// Keys that are already in vaults have to be found again, so neither the path nor how it's
+    /// derived can change once vaults use it.
+    #[test]
+    fn test_derived_vault_keys() -> Result<()> {
+        let mnemonic = Mnemonic::from_entropy(&[7; 32])?;
+        let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
+
+        let keys = [0, 3].map(|index| derive_vault_key(&master_sk, index).public_key());
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[0], master_sk.public_key());
+
+        assert_eq!(
+            find_derived_vault_keys(&master_sk, &keys),
+            [(0, keys[0]), (3, keys[1])]
+        );
+        assert_eq!(
+            find_derived_vault_keys(&master_sk, &[master_sk.public_key()]),
+            []
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_key_roles_during_a_recovery() {
+        let key = |byte: u8| SecretKey::from_seed(&[byte; 32]).public_key();
+        let config = VaultConfig::new(key(1), key(2), 60);
+        let role = |layout, byte| vault_key_role(Some(&config), Some(layout), key(byte));
+
+        let active = VaultLayout::Active(config.clone());
+        assert_eq!(role(&active, 1), VaultKeyRole::Everyday);
+        assert_eq!(role(&active, 2), VaultKeyRole::Recovery);
+        assert_eq!(role(&active, 3), VaultKeyRole::None);
+
+        let recovering = |target| {
+            VaultLayout::Recovering(Box::new(sage_database::VaultRecoveryConfig {
+                everyday: config.everyday.clone(),
+                wait: config.wait,
+                version: config.version,
+                target,
+                amount: 1,
+                is_sealed: true,
+            }))
+        };
+
+        // The recovery key usually stays the same.
+        let layout = recovering(VaultConfig::new(key(3), key(2), 60));
+        assert_eq!(role(&layout, 1), VaultKeyRole::Everyday);
+        assert_eq!(role(&layout, 2), VaultKeyRole::Recovery);
+        assert_eq!(role(&layout, 3), VaultKeyRole::Everyday);
+
+        let layout = recovering(VaultConfig::new(key(3), key(4), 60));
+        assert_eq!(role(&layout, 2), VaultKeyRole::ReplacedRecovery);
+        assert_eq!(role(&layout, 4), VaultKeyRole::Recovery);
+    }
+}

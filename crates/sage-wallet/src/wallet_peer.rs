@@ -530,6 +530,61 @@ impl WalletPeer {
         })
     }
 
+    /// Looks up every coin with one of the puzzle hashes, without subscribing to them.
+    pub async fn fetch_coins_by_puzzle_hash(
+        &self,
+        puzzle_hashes: Vec<Bytes32>,
+        filters: CoinStateFilters,
+        genesis_challenge: Bytes32,
+    ) -> Result<Vec<CoinState>, WalletError> {
+        let mut coin_states = HashMap::new();
+        let mut previous_height = None;
+        let mut header_hash = genesis_challenge;
+
+        // Peers only send so many at once, and expect to be asked for the rest.
+        loop {
+            let response = self
+                .request_fallible::<RespondPuzzleState, RejectPuzzleState, _>(
+                    Duration::from_secs(45),
+                    RequestPuzzleState::new(
+                        puzzle_hashes.clone(),
+                        previous_height,
+                        header_hash,
+                        filters.clone(),
+                        false,
+                    ),
+                )
+                .await?
+                .map_err(|error| match error.reason {
+                    RejectStateReason::Reorg => WalletError::Reorg,
+                    RejectStateReason::ExceededSubscriptionLimit => WalletError::PeerMisbehaved,
+                })?;
+
+            for state in response.coin_states {
+                coin_states.insert(state.coin.coin_id(), state);
+            }
+
+            if response.is_finished {
+                break;
+            }
+
+            // It would never end otherwise.
+            if previous_height.is_some_and(|previous| response.height <= previous) {
+                return Err(WalletError::PeerMisbehaved);
+            }
+
+            previous_height = Some(response.height);
+            header_hash = response.header_hash;
+        }
+
+        let coin_states = coin_states.into_values().collect();
+
+        #[cfg(test)]
+        let coin_states = self.without_hidden(coin_states);
+
+        Ok(coin_states)
+    }
+
     /// Looks up the unspent coins with a puzzle hash, without subscribing to it. Also returns
     /// whether the peer sent all of them, since it may only send the first batch.
     pub async fn fetch_unspent_coins_by_puzzle_hash(

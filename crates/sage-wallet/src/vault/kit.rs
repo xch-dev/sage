@@ -77,13 +77,21 @@ impl VaultKit {
     /// Finds the layout the kit describes that has this inner puzzle hash. There's none if the
     /// vault's keys have changed since the kit was saved, or if the kit leaves some of them out.
     pub fn find_config(&self, inner_puzzle_hash: Bytes32) -> Option<VaultConfig> {
-        self.configs().find(|config| {
-            vault_hashes(config)
-                .is_ok_and(|hashes| hashes.inner_puzzle_hash == inner_puzzle_hash.into())
-        })
+        self.hashed_configs()
+            .into_iter()
+            .find_map(|(hash, config)| (hash == inner_puzzle_hash).then_some(config))
     }
 
-    /// Every layout that the kit could mean.
+    /// Every layout that the kit could mean, by the inner puzzle hash that it has.
+    pub fn hashed_configs(&self) -> Vec<(Bytes32, VaultConfig)> {
+        self.configs()
+            .filter_map(|config| {
+                let hash = vault_hashes(&config).ok()?.inner_puzzle_hash.into();
+                Some((hash, config))
+            })
+            .collect()
+    }
+
     fn configs(&self) -> impl Iterator<Item = VaultConfig> + '_ {
         let everyday_keys = self.everyday.bls_keys().count();
         let bls_keys = everyday_keys + self.recovery.bls_keys().count();

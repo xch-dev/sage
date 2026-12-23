@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -25,7 +25,7 @@ use sage_database::{Database, SharedDatabase};
 use sage_keychain::Keychain;
 use sage_wallet::{
     INITIAL_VAULT_ADDRESSES, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts,
-    Wallet, WalletError, WalletKind,
+    VaultPreview, Wallet, WalletError, WalletKind,
 };
 use serde::de::DeserializeOwned;
 use sqlx::{
@@ -46,6 +46,9 @@ use crate::{DataDirLock, Error, PendingHandleSends, Result, peers::Peers};
 
 static LOGGING_SETUP: Once = Once::new();
 
+/// Vaults that were found on chain, by genesis challenge and launcher ID.
+type VaultPreviews = HashMap<(Bytes32, Bytes32), Arc<VaultPreview>>;
+
 #[derive(Debug)]
 pub struct Sage {
     pub path: PathBuf,
@@ -62,6 +65,9 @@ pub struct Sage {
     pub http_client: reqwest::Client,
     /// The handle recipients of transactions which haven't been submitted yet.
     pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    /// The vaults that were found most recently, by network and launcher, so that importing one
+    /// doesn't look all of it up again.
+    pub vault_previews: Arc<std::sync::Mutex<VaultPreviews>>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -86,6 +92,7 @@ impl Sage {
             test,
             http_client: reqwest::Client::new(),
             pending_handle_sends: Arc::default(),
+            vault_previews: Arc::default(),
             fee_estimator: None,
             writable: false,
             data_dir_lock: None,

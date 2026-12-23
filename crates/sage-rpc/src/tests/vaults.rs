@@ -1,0 +1,378 @@
+use anyhow::{Result, bail};
+use chia_wallet_sdk::{
+    prelude::*,
+    test::{BlsPair, sign_transaction},
+    utils::Address,
+};
+use sage_api::{
+    AddVaultKey, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit, GetWalletAddress,
+    ImportVault, VaultKeyKind, VaultKeyRole, VaultState, WalletKind,
+};
+use sage_database::VaultConfig;
+use sage_wallet::{SyncEvent, VaultMarker, build_vault, vault_p2_puzzle_hash};
+
+use super::*;
+
+const WAIT: u64 = 43200;
+
+fn mnemonic(seed: u8) -> Mnemonic {
+    Mnemonic::from_entropy(&[seed; 32]).expect("valid entropy")
+}
+
+fn secret_key(seed: u8) -> SecretKey {
+    SecretKey::from_seed(&mnemonic(seed).to_seed(""))
+}
+
+fn vault_id(launcher_id: Bytes32) -> String {
+    Address::new(launcher_id, "vault".to_string())
+        .encode()
+        .expect("valid address")
+}
+
+/// Creates a vault that Sage knows nothing about, and a marker for each of the recovery keys.
+async fn create_vault(
+    app: &TestApp,
+    config: &VaultConfig,
+    recovery_keys: &[&SecretKey],
+) -> Result<Bytes32> {
+    let payer = BlsPair::new(99);
+    let mut sim = app.sim.lock().await;
+    let coin = sim.new_coin(StandardLayer::new(payer.pk).tree_hash().into(), 1);
+
+    let mut ctx = SpendContext::new();
+    let built = build_vault(&mut ctx, config)?;
+    let (mut conditions, vault) = Launcher::new(coin.coin_id(), 1).mint_vault(
+        &mut ctx,
+        built.hashes.inner_puzzle_hash,
+        built.memos,
+    )?;
+
+    for recovery_key in recovery_keys {
+        let marker = VaultMarker::sign(
+            recovery_key,
+            TESTNET11_CONSTANTS.genesis_challenge,
+            vault.info.launcher_id,
+        );
+        conditions = conditions.with(marker.create_coin(&mut ctx)?);
+    }
+
+    StandardLayer::new(payer.pk).spend(&mut ctx, coin, conditions)?;
+
+    let coin_spends = ctx.take();
+    let signature = sign_transaction(&coin_spends, &[payer.sk])?;
+    sim.new_transaction(SpendBundle::new(coin_spends, signature))?;
+
+    Ok(vault.info.launcher_id)
+}
+
+/// An app that has connected to the simulator, even though no wallet is open.
+async fn connected_app() -> Result<TestApp> {
+    let app = TestApp::new().await?;
+
+    timeout(Duration::from_secs(10), async {
+        while app.get_peers(GetPeers {}).await?.peers.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(app)
+    })
+    .await?
+}
+
+async fn find(app: &TestApp, query: impl Into<String>) -> Result<Vec<FoundVault>> {
+    let response = app
+        .find_vaults(FindVaults {
+            query: query.into(),
+        })
+        .await?;
+    assert!(response.is_complete);
+    Ok(response.vaults)
+}
+
+fn import(vault_id: String, key: Option<Mnemonic>) -> ImportVault {
+    ImportVault {
+        name: "Vault".to_string(),
+        vault_id,
+        recovery_kit: None,
+        key: key.map(|key| key.to_string()),
+        login: true,
+        emoji: None,
+    }
+}
+
+fn expect_error<T>(result: Result<T>, message: &str) -> Result<()> {
+    match result {
+        Ok(_) => bail!("expected an error with \"{message}\""),
+        Err(error) if error.to_string().contains(message) => Ok(()),
+        Err(error) => bail!("expected an error with \"{message}\", got: {error}"),
+    }
+}
+
+#[tokio::test]
+async fn test_recovery_words_find_their_vaults() -> Result<()> {
+    let app = connected_app().await?;
+    let recovery = secret_key(2);
+    let config = |everyday| {
+        VaultConfig::new(
+            secret_key(everyday).public_key(),
+            recovery.public_key(),
+            WAIT,
+        )
+    };
+
+    assert_eq!(find(&app, mnemonic(2).to_string()).await?, []);
+
+    let first = create_vault(&app, &config(1), &[&recovery]).await?;
+    let second = create_vault(&app, &config(3), &[&recovery]).await?;
+
+    // Its marker says that these words recover it, but its layout doesn't.
+    let other = VaultConfig::new(secret_key(1).public_key(), secret_key(4).public_key(), WAIT);
+    create_vault(&app, &other, &[&recovery]).await?;
+
+    app.sim
+        .lock()
+        .await
+        .new_coin(vault_p2_puzzle_hash(first, 3), 500);
+
+    // Typing the words in another way doesn't matter.
+    let vaults = find(&app, format!("  {}\n", mnemonic(2))).await?;
+    assert_eq!(vaults.len(), 2);
+
+    assert_eq!(vaults[0].vault_id, vault_id(first));
+    assert_eq!(vaults[0].launcher_id, hex::encode(first));
+    assert_eq!(vaults[0].state, VaultState::Active);
+    assert_eq!(vaults[0].balance.to_u64(), Some(500));
+    assert_eq!(vaults[0].key_role, Some(VaultKeyRole::Recovery));
+    assert_eq!(vaults[0].fingerprint, None);
+
+    let setup = vaults[0].setup.as_ref().expect("setup");
+    assert_eq!(setup.recovery_wait, WAIT);
+    assert_eq!(setup.everyday.threshold, 1);
+    assert_eq!(setup.everyday.keys[0].kind, VaultKeyKind::Bls);
+    assert!(setup.everyday.keys[0].is_puzzle_signed);
+    assert!(!setup.everyday.can_sign);
+
+    assert_eq!(vaults[1].vault_id, vault_id(second));
+    assert_eq!(vaults[1].balance.to_u64(), Some(0));
+
+    // Searching doesn't save the words.
+    assert!(app.get_keys(GetKeys {}).await?.keys.is_empty());
+
+    // The everyday key's words aren't what finds a vault.
+    assert_eq!(find(&app, mnemonic(1).to_string()).await?, []);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_find_vault_by_id_address_and_kit() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+
+    for query in [
+        vault_id(launcher_id),
+        hex::encode(launcher_id),
+        format!("0x{launcher_id}"),
+        sage_wallet::write_vault_kit(launcher_id, &config)?,
+    ] {
+        let vaults = find(&app, query).await?;
+        assert_eq!(vaults.len(), 1);
+        assert_eq!(vaults[0].vault_id, vault_id(launcher_id));
+        assert_eq!(vaults[0].key_role, None);
+        assert!(vaults[0].setup.is_some());
+    }
+
+    let address = |puzzle_hash| Address::new(puzzle_hash, "txch".to_string()).encode();
+    expect_error(
+        find(&app, address(vault_p2_puzzle_hash(launcher_id, 0))?).await,
+        "Nothing has been spent from this address",
+    )?;
+    expect_error(
+        find(&app, vault_id(Bytes32::new([1; 32]))).await,
+        "There's no vault",
+    )?;
+    expect_error(find(&app, "nonsense").await, "Invalid vault ID")?;
+    expect_error(find(&app, "{}").await, "isn't a recovery kit")?;
+
+    // Once it's a wallet, it can be opened instead.
+    let fingerprint = app
+        .import_vault(import(vault_id(launcher_id), None))
+        .await?
+        .fingerprint;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+    let vaults = find(&app, vault_id(launcher_id)).await?;
+    assert_eq!(vaults[0].fingerprint, Some(fingerprint));
+    expect_error(
+        app.import_vault(import(vault_id(launcher_id), None)).await,
+        "already exists",
+    )?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_import_vault_and_add_its_keys() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+
+    // A key that isn't the vault's is refused before anything is saved.
+    expect_error(
+        app.import_vault(import(vault_id(launcher_id), Some(mnemonic(3))))
+            .await,
+        "isn't one of the vault's keys",
+    )?;
+    assert!(app.get_keys(GetKeys {}).await?.keys.is_empty());
+
+    let fingerprint = app
+        .import_vault(import(hex::encode(launcher_id), None))
+        .await?
+        .fingerprint;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+
+    let wallet = app
+        .get_wallet(GetWallet { fingerprint: None })
+        .await?
+        .wallet
+        .expect("the vault should be open");
+    assert_eq!(wallet.fingerprint, fingerprint);
+    assert_eq!(
+        wallet.kind,
+        WalletKind::Vault {
+            vault_id: vault_id(launcher_id),
+            launcher_id: hex::encode(launcher_id),
+            keys: Vec::new()
+        }
+    );
+
+    let vault = app.get_vault(GetVault {}).await?.vault;
+    assert_eq!(vault.state, VaultState::Active);
+    assert_eq!(vault.recovery, None);
+    let setup = vault.setup.expect("setup");
+    assert!(!setup.everyday.can_sign);
+    assert!(!setup.recovery.can_sign);
+
+    // Its keys can be added one by one, but nothing else can.
+    expect_error(
+        app.add_vault_key(AddVaultKey {
+            key: mnemonic(3).to_string(),
+        })
+        .await,
+        "isn't one of the vault's keys",
+    )?;
+    expect_error(
+        app.add_vault_key(AddVaultKey {
+            key: hex::encode(secret_key(1).public_key().to_bytes()),
+        })
+        .await,
+        "words or secret key are needed",
+    )?;
+
+    for (seed, role) in [(1, VaultKeyRole::Everyday), (2, VaultKeyRole::Recovery)] {
+        let added = app
+            .add_vault_key(AddVaultKey {
+                key: mnemonic(seed).to_string(),
+            })
+            .await?;
+        assert_eq!(added.role, role);
+        assert_eq!(
+            added.fingerprint,
+            secret_key(seed).public_key().get_fingerprint()
+        );
+    }
+
+    let setup = app
+        .get_vault(GetVault {})
+        .await?
+        .vault
+        .setup
+        .expect("setup");
+    assert!(setup.everyday.can_sign);
+    assert!(setup.recovery.can_sign);
+
+    // The address is the same whichever keys Sage has.
+    assert_eq!(
+        app.get_wallet_address(GetWalletAddress {
+            fingerprint,
+            network_id: "testnet11".to_string(),
+        })
+        .await?
+        .address,
+        Address::new(vault_p2_puzzle_hash(launcher_id, 0), "txch".to_string()).encode()?
+    );
+
+    // The recovery kit leads back to the same vault.
+    let kit = app
+        .get_vault_recovery_kit(GetVaultRecoveryKit {})
+        .await?
+        .recovery_kit;
+    assert_eq!(find(&app, kit).await?[0].setup, Some(setup));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_import_uses_keys_that_sage_has() -> Result<()> {
+    let mut app = connected_app().await?;
+
+    // The everyday key is derived from a wallet, and the recovery key has been typed in.
+    let fingerprint = app
+        .import_wallet(ImportWallet {
+            name: "Alice".to_string(),
+            key: mnemonic(1).to_string(),
+            derivation_index: 0,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: true,
+            emoji: None,
+        })
+        .await?
+        .fingerprint;
+
+    let everyday = [12381, 8444, 12, 4]
+        .into_iter()
+        .fold(secret_key(1), |key, index| key.derive_hardened(index));
+    let config = VaultConfig::new(everyday.public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+
+    app.import_vault(import(vault_id(launcher_id), Some(mnemonic(2))))
+        .await?;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+
+    let setup = app
+        .get_vault(GetVault {})
+        .await?
+        .vault
+        .setup
+        .expect("setup");
+    assert_eq!(setup.everyday.keys[0].fingerprint, Some(fingerprint));
+    assert!(setup.everyday.can_sign);
+    assert!(setup.recovery.can_sign);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_vault_endpoints_need_a_vault() -> Result<()> {
+    let mut app = connected_app().await?;
+    app.setup_bls(0).await?;
+
+    expect_error(app.get_vault(GetVault {}).await, "isn't a vault")?;
+    expect_error(
+        app.get_vault_recovery_kit(GetVaultRecoveryKit {}).await,
+        "isn't a vault",
+    )?;
+    expect_error(
+        app.add_vault_key(AddVaultKey {
+            key: mnemonic(1).to_string(),
+        })
+        .await,
+        "isn't a vault",
+    )?;
+
+    Ok(())
+}

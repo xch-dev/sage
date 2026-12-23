@@ -17,7 +17,7 @@ use sage_api::{ErrorKind, HandleErrorCode, RecipientError};
 use sage_assets::UriError;
 use sage_database::DatabaseError;
 use sage_keychain::KeychainError;
-use sage_wallet::{SyncCommand, WalletError, XchandlesApiError, XchandlesError};
+use sage_wallet::{SyncCommand, VaultKitError, WalletError, XchandlesApiError, XchandlesError};
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 use tokio::{sync::mpsc::error::SendError, time::error::Elapsed};
@@ -124,6 +124,38 @@ pub enum Error {
 
     #[error("Key {0} is used by the vault \"{1}\", which may not be possible to use without it")]
     KeyUsedByVault(u32, String),
+
+    #[error(transparent)]
+    VaultKit(#[from] VaultKitError),
+
+    #[error("Invalid vault ID: {0}")]
+    InvalidVaultId(String),
+
+    #[error("There's no vault with the launcher ID {0} on this network")]
+    MissingVault(Bytes32),
+
+    #[error(
+        "Nothing has been spent from this address, so there's no way to tell which vault it belongs to"
+    )]
+    UnusedVaultAddress,
+
+    #[error("This address doesn't belong to a vault")]
+    NotVaultAddress,
+
+    #[error("This recovery kit is for another vault")]
+    OtherVaultKit,
+
+    #[error("This key isn't one of the vault's keys")]
+    NotVaultKey,
+
+    #[error("A public key can't sign for a vault, so its words or secret key are needed")]
+    VaultKeyWithoutSecret,
+
+    #[error("Sage doesn't recognize how this vault is set up")]
+    UnknownVaultSetup,
+
+    #[error("The open wallet isn't a vault")]
+    NotVaultWallet,
 
     #[error("A vault only exists on the network that it was created on")]
     VaultNetwork,
@@ -432,7 +464,9 @@ impl Error {
             | Self::MissingNft(..)
             | Self::MissingOption(..)
             | Self::MissingOffer(..)
-            | Self::MissingContact(..) => ErrorKind::NotFound,
+            | Self::MissingContact(..)
+            | Self::MissingVault(..)
+            | Self::UnusedVaultAddress => ErrorKind::NotFound,
             Self::Bls(..)
             | Self::Hex(..)
             | Self::InvalidKey
@@ -440,6 +474,14 @@ impl Error {
             | Self::KeyInUse(..)
             | Self::KeyUsedByVault(..)
             | Self::VaultNetwork
+            | Self::VaultKit(..)
+            | Self::InvalidVaultId(..)
+            | Self::NotVaultAddress
+            | Self::OtherVaultKit
+            | Self::NotVaultKey
+            | Self::VaultKeyWithoutSecret
+            | Self::UnknownVaultSetup
+            | Self::NotVaultWallet
             | Self::PartialOffersHoldFunds(..)
             | Self::PartialOfferCheck(..)
             | Self::KeyConflict(..)

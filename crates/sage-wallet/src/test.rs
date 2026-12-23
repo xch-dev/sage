@@ -372,7 +372,7 @@ impl TestWallet {
 }
 
 /// Empty in-memory databases for a wallet, and the one that it shares with others.
-async fn test_databases() -> anyhow::Result<(SqlitePool, Database, SharedDatabase)> {
+pub async fn test_databases() -> anyhow::Result<(SqlitePool, Database, SharedDatabase)> {
     let index = {
         let mut lock = INDEX.lock().await;
         let index = *lock;
