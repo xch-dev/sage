@@ -57,6 +57,21 @@ pub(crate) fn is_plain_address(request: &Value) -> bool {
         .is_some_and(|address| !address.trim().starts_with('@'))
 }
 
+/// Whether any part of a request could be an `@handle`. Memos are free text, so they don't count,
+/// but any other field does, including ones added later.
+pub(crate) fn names_handle(request: &Value) -> bool {
+    match request {
+        Value::String(text) => text.trim().starts_with('@'),
+        Value::Array(values) => values.iter().any(names_handle),
+        Value::Object(fields) => fields.iter().any(|(key, value)| match key.as_str() {
+            "memos" => false,
+            "confirmed_handles" => value.as_array().is_none_or(|handles| !handles.is_empty()),
+            _ => names_handle(value),
+        }),
+        _ => false,
+    }
+}
+
 fn hide_history(record: &mut HandleRecord) {
     record.previous_address = None;
     record.last_sent_address = None;
@@ -232,6 +247,27 @@ mod tests {
             json!("auto_submit"),
         ] {
             assert!(check(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn handles_are_found_anywhere_but_memos() {
+        for request in [
+            json!({"address": "@alice"}),
+            json!({"address": " @alice"}),
+            json!({"addresses": ["xch1a", "@alice"]}),
+            json!({"payments": [{"address": "xch1a"}, {"address": "@alice"}]}),
+            json!({"address": "xch1a", "confirmed_handles": [{"handle": "alice"}]}),
+            json!({"address": "xch1a", "confirmed_handles": null}),
+        ] {
+            assert!(names_handle(&request), "{request}");
+        }
+        for request in [
+            json!({"address": "xch1a", "memos": ["@alice"], "confirmed_handles": []}),
+            json!({"payments": [{"address": "xch1a", "memos": ["@alice"]}]}),
+            json!({"coin_ids": ["ab"], "fee": 0}),
+        ] {
+            assert!(!names_handle(&request), "{request}");
         }
     }
 

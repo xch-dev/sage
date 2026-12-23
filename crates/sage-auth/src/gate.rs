@@ -937,12 +937,20 @@ mod tests {
                 assert_eq!(refusal(result).code(), "permission_denied", "{operation}");
             }
 
-            // Submitting still needs approval if the caller may also send.
+            let to_handle = || SendXch {
+                address: "@alice".to_string(),
+                ..send_xch()
+            };
+            let result = session(&sage, prepare.clone()).send_xch(to_handle()).await;
+            assert_eq!(refusal(result).code(), "permission_denied");
+
+            // Submitting or using a handle still needs approval if the caller may also send.
             let mut both = prepare;
             both.capabilities.insert(Capability::WalletSendXch);
             let result = session(&sage, both.clone()).send_xch(send_xch()).await;
             assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
-            approval_request(session(&sage, both).send_xch(submit()).await);
+            approval_request(session(&sage, both.clone()).send_xch(submit()).await);
+            approval_request(session(&sage, both).send_xch(to_handle()).await);
         })
         .await;
     }

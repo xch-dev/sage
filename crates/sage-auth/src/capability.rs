@@ -104,7 +104,7 @@ capabilities! {
     WalletSendTransaction, "wallet.send_transaction", "Broadcast wallet transactions", "Submit an already signed spend bundle to the Chia network.", false, true;
     WalletGetSecretKey, "wallet.get_secret_key", "Read wallet secret key", "Read wallet secrets, including the mnemonic or private key when available.", true, false;
     WalletSendXchAutoSubmit, "wallet.send_xch_auto_submit", "Automatic XCH send", "Submit XCH transactions without asking for approval each time.", false, false;
-    WalletPrepareTransactions, "wallet.prepare_transactions", "Prepare transactions", "Build unsigned sends, coin, asset and offer cancellation transactions, without signing or submitting them. Sending to a handle looks it up with the XCHandles API.", false, true;
+    WalletPrepareTransactions, "wallet.prepare_transactions", "Prepare transactions", "Build unsigned sends, coin, asset and offer cancellation transactions, without signing or submitting them. Recipients must be addresses, not handles.", false, true;
 }
 
 impl Capability {

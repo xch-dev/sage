@@ -10,7 +10,7 @@ use crate::{
     filter_wallets, hide_handle_history_add, hide_handle_history_contact,
     hide_handle_history_contacts, hide_handle_history_get, hide_handle_history_import,
     hide_handle_history_lookup, hide_handle_history_resolve, hide_handle_history_update,
-    is_plain_address,
+    is_plain_address, names_handle,
 };
 use WalletRule::{Active, List, Target};
 
@@ -101,11 +101,14 @@ impl Policy {
         self
     }
 
-    /// Whether the caller may run this request because it only prepares a transaction.
+    /// Whether the caller may run this request because it only prepares a transaction. Handles are
+    /// left out: they reveal past addresses, take up space in the list of handles to check again
+    /// before submitting, and may need the user to confirm a change.
     pub fn prepares(&self, caller: &Caller, request: &Value) -> bool {
         self.preparable
             && caller.capabilities.contains(&WalletPrepareTransactions)
             && request.get("auto_submit") == Some(&Value::Bool(false))
+            && !names_handle(request)
     }
 
     const fn check(mut self, check: Check) -> Self {

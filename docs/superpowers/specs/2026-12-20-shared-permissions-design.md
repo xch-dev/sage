@@ -140,6 +140,10 @@ without approval, because the result is unsigned. With `auto_submit` on, the ope
 approval are needed as usual. There is no set for signing without submitting: a signed transaction can be
 submitted through any node, so signing always needs approval.
 
+Preparing only accepts plain addresses, not handles. Sending to a handle returns its previous addresses,
+takes up one of the 64 places Sage has for handles to check again before submitting, and may need the user
+to confirm that the handle changed.
+
 Preparable operations are `send_xch` and the ones under `wallet.send_assets`, `wallet.manage_coins`,
 `wallet.manage_assets` and `wallet.cancel_offers`. Offers aren't, because they come back signed. Neither
 is minting, including through `create_transaction`: it can save asset records or fetch web addresses the
