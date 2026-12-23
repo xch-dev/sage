@@ -520,3 +520,80 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
 
     Ok(())
 }
+
+/// Sending from a vault works the same as from any other wallet.
+#[tokio::test]
+async fn test_send_from_a_vault() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+    let address = vault_p2_puzzle_hash(launcher_id, 0);
+
+    {
+        let mut sim = app.sim.lock().await;
+        for amount in [1000, 2000] {
+            sim.new_coin(address, amount);
+        }
+    }
+
+    app.import_vault(import(vault_id(launcher_id), Some(mnemonic(1))))
+        .await?;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+
+    let send = |amount: u64, auto_submit: bool| SendXch {
+        address: Address::new(Bytes32::new([1; 32]), "txch".to_string())
+            .encode()
+            .expect("valid address"),
+        amount: Amount::u64(amount),
+        fee: Amount::u64(10),
+        fee_per_cost: None,
+        deduct_fee: false,
+        coin_ids: None,
+        memos: Vec::new(),
+        clawback: None,
+        confirmed_handles: Vec::new(),
+        auto_submit,
+    };
+
+    // The app shows it first, and then asks to sign the same coin spends. That's checked like
+    // anything else that comes in through the API.
+    let response = app.send_xch(send(500, false)).await?;
+    assert_eq!(response.coin_spends.len(), 2);
+    assert_eq!(response.summary.fee, Amount::u64(10));
+    assert_eq!(
+        response.summary.inputs.len(),
+        1,
+        "the vault's own coin shouldn't be shown"
+    );
+
+    app.sign_coin_spends(SignCoinSpends {
+        coin_spends: response.coin_spends,
+        aggregated_signature: None,
+        auto_submit: true,
+        partial: false,
+    })
+    .await?;
+
+    // Another can be made before the first is confirmed.
+    app.send_xch(send(700, true)).await?;
+
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let status = app.get_sync_status(GetSyncStatus {}).await?;
+            let pending = app
+                .get_pending_transactions(GetPendingTransactions {})
+                .await?
+                .transactions;
+
+            if pending.is_empty() && status.selectable_balance == Amount::u64(3000 - 1200 - 20) {
+                return Result::<()>::Ok(());
+            }
+
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+
+    Ok(())
+}

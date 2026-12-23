@@ -18,8 +18,9 @@ use sage_database::{VaultConfig, VaultLayout, VaultRecoveryConfig};
 use tokio::time::timeout;
 
 use crate::{
-    SyncCommand, SyncEvent, TestWallet, build_vault, spend_everyday_side, spend_finish_side,
-    spend_recovery_side, vault_layout_hashes,
+    KeychainVaultSigner, SyncCommand, SyncEvent, TestWallet, VaultAction, VaultCheck, VaultStatus,
+    build_vault, sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side,
+    vault_layout_hashes, vault_transaction_hash,
 };
 
 pub const WAIT: u64 = 60;
@@ -267,4 +268,106 @@ pub async fn announce(test: &TestWallet, fork: u32) -> anyhow::Result<()> {
         .await?;
 
     Ok(())
+}
+
+/// Puts coins at the vault's address, and waits until the wallet has them.
+pub async fn fund(wallet: &mut TestWallet, amounts: &[u64]) -> anyhow::Result<()> {
+    let puzzle_hash = wallet.puzzle_hash;
+    let mut expected = wallet.wallet.db.xch_balance().await?;
+
+    // The simulator only announces coins that come from a transaction.
+    for &amount in amounts {
+        expected += u128::from(amount);
+        let payer = key(1000);
+        let layer = StandardLayer::new(payer.pk);
+        let coin = wallet
+            .sim
+            .lock()
+            .await
+            .new_coin(layer.tree_hash().into(), amount);
+
+        let mut ctx = SpendContext::new();
+        layer.spend(
+            &mut ctx,
+            coin,
+            Conditions::new().create_coin(puzzle_hash, amount, Memos::None),
+        )?;
+        push(wallet, ctx.take(), &[payer.sk]).await?;
+    }
+
+    wait_for_balance(wallet, expected).await
+}
+
+/// Waits until the wallet has exactly this much, with nothing pending. A vault also has to have
+/// caught up with its own coin, which is followed separately from the coins that it has.
+pub async fn wait_for_balance(wallet: &mut TestWallet, balance: u128) -> anyhow::Result<()> {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let db = &wallet.wallet.db;
+            let is_synced = match wallet.wallet.kind.launcher_id() {
+                Some(launcher_id) => {
+                    let history = db.vault_history(launcher_id).await?;
+                    let sim = wallet.sim.lock().await;
+                    history.current().is_some_and(|current| {
+                        sim.coin_state(current.coin.coin_id())
+                            .is_some_and(|state| state.spent_height.is_none())
+                    })
+                }
+                None => true,
+            };
+
+            if is_synced
+                && db.mempool_items().await?.is_empty()
+                && db.selectable_xch_balance().await? == balance
+            {
+                return Ok(());
+            }
+
+            wallet.consume_until(|_| true).await;
+        }
+    })
+    .await?
+}
+
+/// Signs what the vault's wallet made, the way that Sage does.
+pub async fn sign_for_vault(
+    wallet: &TestWallet,
+    coin_spends: Vec<CoinSpend>,
+    keys: &[SecretKey],
+) -> anyhow::Result<SpendBundle> {
+    let launcher_id = wallet.wallet.launcher_id()?;
+    let mut tx = wallet.wallet.db.read_tx().await?;
+    let status = VaultStatus::load(&mut tx, launcher_id).await?;
+    drop(tx);
+
+    let public_keys: Vec<PublicKey> = keys.iter().map(SecretKey::public_key).collect();
+    let hash = vault_transaction_hash(&coin_spends);
+    let checked = VaultCheck {
+        launcher_id,
+        status: &status,
+        keys: &public_keys,
+        agg_sig_constants: &wallet.agg_sig,
+        action: VaultAction::Spend {
+            can_last_forever: false,
+        },
+    }
+    .check(coin_spends)?;
+
+    Ok(sign_vault_spends(
+        &KeychainVaultSigner::new(keys.to_vec()),
+        checked,
+        hash,
+        false,
+    )
+    .await?)
+}
+
+/// Signs and submits what the vault's wallet made.
+pub async fn transact_for_vault(
+    wallet: &TestWallet,
+    coin_spends: Vec<CoinSpend>,
+    keys: &[SecretKey],
+) -> anyhow::Result<()> {
+    let spend_bundle = sign_for_vault(wallet, coin_spends, keys).await?;
+    wallet.push_bundle(spend_bundle).await
 }
