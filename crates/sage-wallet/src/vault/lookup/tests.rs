@@ -287,7 +287,7 @@ async fn test_saved_trace_matches_what_sync_finds() -> anyhow::Result<()> {
         .vault_history(created.launcher_id())
         .await?;
 
-    let (_pool, db, _shared) = test_databases().await?;
+    let (_folder, _pool, db, _shared) = test_databases().await?;
     let mut tx = db.tx().await?;
     trace(&test, &started).await?.insert(&mut tx).await?;
     tx.commit().await?;
@@ -374,7 +374,7 @@ async fn test_address_owner_is_known_once_it_spends() -> anyhow::Result<()> {
     );
 
     // Saving the layout under its own hash is what lets it be found again.
-    let (_pool, db, _shared) = test_databases().await?;
+    let (_folder, _pool, db, _shared) = test_databases().await?;
     let mut tx = db.tx().await?;
     assert_eq!(
         insert_vault_layout(&mut tx, &vault.layout, VaultConfigSource::Kit).await?,

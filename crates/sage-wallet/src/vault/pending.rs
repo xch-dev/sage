@@ -36,9 +36,9 @@ const MAX_TIMESTAMP_ATTEMPTS: u32 = 10;
 /// The spend of the vault in a pending transaction.
 #[derive(Debug, Clone, Copy)]
 pub struct PendingVaultSpend {
-    index: usize,
-    coin: Coin,
-    inner_puzzle_hash: Bytes32,
+    pub index: usize,
+    pub coin: Coin,
+    pub inner_puzzle_hash: Bytes32,
     /// Whether it can spend a newer coin of the vault instead, without signing it again.
     pub is_movable: bool,
     pub expires_at: Option<u64>,

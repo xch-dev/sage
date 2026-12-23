@@ -61,6 +61,14 @@ pub struct MakeOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub pre_split_fee_per_cost: Option<f64>,
+    /// Only for vaults. Whether to first set coins of the exact amounts aside for the offer, in a
+    /// transaction paying `pre_split_fee`. Such an offer doesn't depend on the vault, so it can
+    /// still be taken after the vault's keys are changed. If this isn't set, coins are only set
+    /// aside if using the vault for something else would cancel the offer otherwise. A vault that
+    /// hasn't been used since its keys were set always does it.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub reserve_coins: Option<bool>,
 }
 
 /// Asset amount in an offer
@@ -91,8 +99,11 @@ pub struct MakeOfferResponse {
     pub offer: String,
     /// Offer ID
     pub offer_id: String,
-    /// The ID of the transaction splitting the offer's coins, if they had to be split. The
-    /// offer is pending until it's confirmed.
+    /// Whether a vault set coins aside for the offer
+    #[serde(default)]
+    pub reserved_coins: bool,
+    /// The ID of the transaction splitting the offer's coins or setting them aside, if they had
+    /// to be. The offer is pending until it's confirmed.
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub pre_split_transaction_id: Option<String>,
 }

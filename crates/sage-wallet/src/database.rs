@@ -17,7 +17,7 @@ use tracing::{error, warn};
 
 use crate::{
     ChildKind, OptionContext, PartialOfferSpend, PuzzleContext, Transaction, WalletError,
-    WalletPeer, compute_nft_info, encode_partial_offer_coin,
+    WalletPeer, compute_nft_info, encode_partial_offer_coin, verify_vault_reserved,
 };
 
 /// Whether any of the custody p2 puzzle hashes of a coin of this kind belong to the wallet.
@@ -284,6 +284,7 @@ pub async fn insert_puzzle(
             maker_puzzle_hash,
             requested_asset,
             info,
+            published_info,
         } => {
             if underlying_p2_puzzle_hash.is_some() {
                 warn!("Deleting underlying coin {coin_id} because partial offers are unsupported");
@@ -299,8 +300,49 @@ pub async fn insert_puzzle(
                 maker_puzzle_hash,
                 requested_asset,
                 info,
+                published_info,
             )
             .await;
+        }
+        ChildKind::VaultReserved {
+            asset,
+            p2_puzzle_hash,
+            address,
+            fixed_conditions,
+        } => {
+            if underlying_p2_puzzle_hash.is_some() {
+                warn!("Deleting underlying coin {coin_id} because reserved coins are unsupported");
+                tx.delete_coin(coin_id).await?;
+                return Ok(false);
+            }
+
+            let reserved = match tx.vault_launcher_id().await? {
+                Some(launcher_id) => {
+                    verify_vault_reserved(launcher_id, p2_puzzle_hash, &fixed_conditions)?
+                }
+                None => None,
+            };
+
+            // The memos mean nothing if they aren't true, so then the coin is what it would be
+            // without them.
+            let Some(reserved) = reserved.filter(|_| address != p2_puzzle_hash) else {
+                if !validate_wallet_coin(tx, coin_id, &asset).await? {
+                    return Ok(false);
+                }
+
+                return Box::pin(insert_puzzle(tx, coin_state, *asset, context, None)).await;
+            };
+
+            tx.insert_vault_reserved_p2_puzzle(p2_puzzle_hash, reserved, &fixed_conditions)
+                .await?;
+
+            if matches!(*asset, ChildKind::Unknown) {
+                tx.update_coin(coin_id, Bytes32::default(), p2_puzzle_hash)
+                    .await?;
+                return Ok(true);
+            }
+
+            return Box::pin(insert_puzzle(tx, coin_state, *asset, context, None)).await;
         }
     }
 
@@ -332,6 +374,7 @@ fn open_partial_offer_status(info: Option<&PartialOfferInfo>, timestamp: u64) ->
 /// Either way, the coin only gets its p2 puzzle, which is what counts it in the wallet's
 /// balance and lets it be clawed back, once the offer's terms are known and produce its
 /// puzzle hash. Until then the memos are all there is, and anyone can write those.
+#[allow(clippy::too_many_arguments)]
 async fn insert_partial_offer_coin(
     tx: &mut DatabaseTx<'_>,
     coin_state: CoinState,
@@ -340,6 +383,7 @@ async fn insert_partial_offer_coin(
     maker_puzzle_hash: Bytes32,
     requested_asset: PartialOfferAsset,
     info: Option<PartialOfferInfo>,
+    published_info: Option<PartialOfferInfo>,
 ) -> Result<bool, WalletError> {
     let coin = coin_state.coin;
     let coin_id = coin.coin_id();
@@ -360,6 +404,15 @@ async fn insert_partial_offer_coin(
     };
 
     let asset_hash = cat.map_or(Bytes32::default(), |(cat, _)| cat.asset_id);
+
+    // These come from the chain as well, but they're only right if they produce the coin, and say
+    // the same thing as the memos.
+    let published_info = published_info.filter(|info| {
+        info.puzzle_hash() == coin.puzzle_hash
+            && info.maker_puzzle_hash == maker_puzzle_hash
+            && info.offered_asset == offered_asset
+            && info.requested_asset == requested_asset
+    });
 
     let row = tx.partial_offer_for_coin(coin_id).await?;
 
@@ -387,18 +440,27 @@ async fn insert_partial_offer_coin(
             requested_asset,
             maker_puzzle_hash,
             initial_amount: coin.amount,
-            info: None,
+            info: published_info,
             status: if coin_state.created_height.is_some() {
-                OfferStatus::Active
+                open_partial_offer_status(published_info.as_ref(), unix_time()?)
             } else {
                 OfferStatus::Pending
             },
-            encoded_offer: None,
+            encoded_offer: published_info
+                .map(|info| {
+                    let lineage_proof = cat.map(|(_, lineage_proof)| lineage_proof);
+                    encode_partial_offer_coin(PartialOffer::new(coin, lineage_proof, info))
+                })
+                .transpose()?,
             inserted_timestamp: unix_time()?,
         })
         .await?;
 
-        // The p2 puzzle isn't known yet, so this only sets the asset.
+        // If the terms aren't known, neither is the p2 puzzle, and this only sets the asset.
+        if let Some(info) = &published_info {
+            tx.insert_partial_offer_p2_puzzle(info).await?;
+        }
+
         tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
 
         return Ok(true);

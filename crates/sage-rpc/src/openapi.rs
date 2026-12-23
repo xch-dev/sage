@@ -178,6 +178,8 @@ pub fn generate_openapi() -> OpenApi {
         .schema_from::<sage_api::VaultKeyInfo>()
         .schema_from::<sage_api::VaultKeyKind>()
         .schema_from::<sage_api::VaultKeyRole>()
+        .schema_from::<sage_api::VaultOfferMode>()
+        .schema_from::<sage_api::ReservedCoin>()
         .schema_from::<sage_api::NftData>()
         .schema_from::<sage_api::NftSpecialUseType>()
         .schema_from::<sage_api::NftUpdaterKind>()

@@ -13,10 +13,21 @@ pub struct VaultReservedP2 {
     pub fixed_conditions_hash: Bytes32,
 }
 
+/// A coin that a vault has reserved for an offer, and hasn't been used yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultReservedCoinRow {
+    pub coin_id: Bytes32,
+    pub amount: u64,
+    pub asset_hash: Bytes32,
+    /// The offer that it's for, if the wallet has it.
+    pub offer_id: Option<Bytes32>,
+}
+
 /// An address of the vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaultAddressRow {
     pub p2_puzzle_hash: Bytes32,
+    pub launcher_id: Bytes32,
     pub nonce: u32,
 }
 
@@ -24,7 +35,7 @@ impl Database {
     pub async fn vault_addresses(&self, limit: u32, offset: u32) -> Result<Vec<VaultAddressRow>> {
         sqlx::query(
             "
-            SELECT hash, nonce FROM p2_singletons
+            SELECT hash, launcher_id, nonce FROM p2_singletons
             INNER JOIN p2_puzzles ON p2_puzzles.id = p2_singletons.p2_puzzle_id
             ORDER BY nonce LIMIT ? OFFSET ?
             ",
@@ -37,6 +48,7 @@ impl Database {
         .map(|row| {
             Ok(VaultAddressRow {
                 p2_puzzle_hash: row.get::<Vec<u8>, _>("hash").convert()?,
+                launcher_id: row.get::<Vec<u8>, _>("launcher_id").convert()?,
                 nonce: row.get::<i64, _>("nonce").convert()?,
             })
         })
@@ -46,6 +58,36 @@ impl Database {
     /// The address nonces are always used in order, so this is also the next one.
     pub async fn vault_address_count(&self) -> Result<u32> {
         vault_address_count(&self.pool).await
+    }
+
+    /// The coins that are reserved, except for those that are being spent already.
+    pub async fn vault_reserved_coins(&self) -> Result<Vec<VaultReservedCoinRow>> {
+        sqlx::query(
+            "
+            SELECT coin_hash, amount, asset_hash, (
+                SELECT offers.hash FROM offers
+                INNER JOIN offer_coins ON offer_coins.offer_id = offers.id
+                WHERE offer_coins.coin_id = wallet_coins.coin_id
+                LIMIT 1
+            ) AS reserved_for
+            FROM wallet_coins
+            WHERE p2_puzzle_kind = 7 AND created_height IS NOT NULL AND spent_height IS NULL
+            AND mempool_item_hash IS NULL
+            ORDER BY created_height, coin_hash
+            ",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(VaultReservedCoinRow {
+                coin_id: row.get::<Vec<u8>, _>("coin_hash").convert()?,
+                amount: row.get::<Vec<u8>, _>("amount").convert()?,
+                asset_hash: row.get::<Vec<u8>, _>("asset_hash").convert()?,
+                offer_id: row.get::<Option<Vec<u8>>, _>("reserved_for").convert()?,
+            })
+        })
+        .collect()
     }
 
     /// The fixed conditions of reserved coins, which taking the offer runs.
@@ -68,6 +110,16 @@ impl Database {
 }
 
 impl DatabaseTx<'_> {
+    /// The vault that the wallet is for. Its addresses are saved before anything is synced, so this
+    /// is known even if the vault itself hasn't been found yet.
+    pub async fn vault_launcher_id(&mut self) -> Result<Option<Bytes32>> {
+        sqlx::query("SELECT launcher_id FROM p2_singletons LIMIT 1")
+            .fetch_optional(&mut *self.tx)
+            .await?
+            .map(|row| row.get::<Vec<u8>, _>("launcher_id").convert())
+            .transpose()
+    }
+
     pub async fn vault_address_count(&mut self) -> Result<u32> {
         vault_address_count(&mut *self.tx).await
     }
@@ -96,11 +148,12 @@ impl DatabaseTx<'_> {
 
         sqlx::query(
             "
-            INSERT OR IGNORE INTO p2_singletons (p2_puzzle_id, nonce)
-            VALUES ((SELECT id FROM p2_puzzles WHERE hash = ? AND kind = 6), ?)
+            INSERT OR IGNORE INTO p2_singletons (p2_puzzle_id, launcher_id, nonce)
+            VALUES ((SELECT id FROM p2_puzzles WHERE hash = ? AND kind = 6), ?, ?)
             ",
         )
         .bind(address.p2_puzzle_hash.as_ref())
+        .bind(address.launcher_id.as_ref())
         .bind(address.nonce)
         .execute(&mut *self.tx)
         .await?;

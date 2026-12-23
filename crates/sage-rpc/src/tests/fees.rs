@@ -227,6 +227,7 @@ async fn make_offer(app: &mut TestApp, maker_fee: u64) -> Result<String> {
             coin_ids: None,
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer)
@@ -373,6 +374,7 @@ async fn pre_split_transaction_is_priced() -> Result<()> {
             coin_ids: None,
             pre_split_fee: Some(Amount::u64(0)),
             pre_split_fee_per_cost: Some(5.0),
+            reserve_coins: None,
         })
         .await?;
     assert!(response.pre_split_transaction_id.is_some());

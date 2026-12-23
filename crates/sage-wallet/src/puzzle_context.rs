@@ -31,7 +31,7 @@ impl PuzzleContext {
         genesis_challenge: Bytes32,
         kind: &ChildKind,
     ) -> Result<Self, WalletError> {
-        match kind {
+        match kind.asset() {
             ChildKind::Nft { info, .. } => {
                 let minter_hash =
                     fetch_minter_hash(peer, genesis_challenge, info.launcher_id).await?;

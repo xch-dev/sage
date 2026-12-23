@@ -88,6 +88,34 @@ impl Wallet {
     }
 }
 
+/// Signs a transaction with keys that aren't a wallet's, which have to be the only ones it needs.
+pub(crate) fn sign_with_secret_keys(
+    coin_spends: Vec<CoinSpend>,
+    agg_sig_constants: &AggSigConstants,
+    secret_keys: &[SecretKey],
+) -> Result<SpendBundle, WalletError> {
+    let secret_keys: HashMap<PublicKey, &SecretKey> = secret_keys
+        .iter()
+        .map(|secret_key| (secret_key.public_key(), secret_key))
+        .collect();
+
+    let mut aggregated_signature = Signature::default();
+
+    for required in required_signatures(&coin_spends, agg_sig_constants)? {
+        let RequiredSignature::Bls(required) = required else {
+            return Err(WalletError::UnknownPublicKey);
+        };
+
+        let secret_key = secret_keys
+            .get(&required.public_key)
+            .ok_or(WalletError::UnknownPublicKey)?;
+
+        aggregated_signature += &sign(secret_key, required.message());
+    }
+
+    Ok(SpendBundle::new(coin_spends, aggregated_signature))
+}
+
 /// Whether this is an `AGG_SIG_UNSAFE` signature, which Sage refuses to produce with its keys.
 ///
 /// `AGG_SIG_UNSAFE` signs its message as is, without the coin or network data the other

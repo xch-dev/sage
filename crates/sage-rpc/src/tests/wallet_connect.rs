@@ -112,6 +112,7 @@ async fn asset_balance_leaves_offered_coins_out_of_spendable() -> Result<()> {
         coin_ids: None,
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
+        reserve_coins: None,
     })
     .await?;
 

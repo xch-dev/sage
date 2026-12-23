@@ -10,6 +10,8 @@
   "get_vault": true,
   "add_vault_key": true,
   "get_vault_recovery_kit": true,
+  "get_reserved_coins": true,
+  "take_back_reserved_coins": true,
   "add_watch_addresses": true,
   "remove_watch_addresses": true,
   "delete_wallet": true,

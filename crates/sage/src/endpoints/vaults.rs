@@ -4,9 +4,10 @@ use chia_wallet_sdk::{chia::protocol::Bytes48, prelude::*};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use itertools::Itertools;
 use sage_api::{
-    AddVaultKey, AddVaultKeyResponse, Amount, FindVaults, FindVaultsResponse, FoundVault, GetVault,
-    GetVaultRecoveryKit, GetVaultRecoveryKitResponse, GetVaultResponse, ImportVault,
-    ImportVaultResponse, VaultKeyRole,
+    AddVaultKey, AddVaultKeyResponse, Amount, FindVaults, FindVaultsResponse, FoundVault,
+    GetReservedCoins, GetReservedCoinsResponse, GetVault, GetVaultRecoveryKit,
+    GetVaultRecoveryKitResponse, GetVaultResponse, ImportVault, ImportVaultResponse, ReservedCoin,
+    TakeBackReservedCoins, TransactionResponse, VaultInfo, VaultKeyRole, VaultOfferMode,
 };
 use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
 use sage_database::{Database, VaultConfig, VaultLayout};
@@ -17,8 +18,9 @@ use sage_wallet::{
 };
 
 use crate::{
-    Error, ParsedKey, Result, Sage, VaultFacts, assign_fingerprint, find_derived_vault_keys,
-    parse_key, parse_vault_id, vault_bls_keys, vault_info, vault_key_role,
+    Error, ParsedKey, Result, Sage, VaultFacts, assign_fingerprint, build_with_fee,
+    find_derived_vault_keys, parse_amount, parse_coin_ids, parse_key, parse_vault_id,
+    vault_bls_keys, vault_info, vault_key_role,
 };
 
 /// How long to read the markers of a recovery key for. Anyone can add to them.
@@ -280,23 +282,76 @@ impl Sage {
         let (launcher_id, keys) = self.open_vault(&wallet)?;
         let status = vault_status(&wallet, launcher_id).await?;
 
+        let info = vault_info(
+            VaultFacts {
+                launcher_id,
+                is_synced: status.history.current().is_some(),
+                is_melted: status.history.is_melted(),
+                is_recovering: status.recovery.is_some(),
+                layout: status.layout.as_ref(),
+                config: status.config.as_ref(),
+                coin_timestamp: status
+                    .history
+                    .current()
+                    .and_then(|current| current.created_timestamp),
+            },
+            &keys,
+        )?;
+
         Ok(GetVaultResponse {
-            vault: vault_info(
-                VaultFacts {
-                    launcher_id,
-                    is_synced: status.history.current().is_some(),
-                    is_melted: status.history.is_melted(),
-                    is_recovering: status.recovery.is_some(),
-                    layout: status.layout.as_ref(),
-                    config: status.config.as_ref(),
-                    coin_timestamp: status
-                        .history
-                        .current()
-                        .and_then(|current| current.created_timestamp),
-                },
-                &keys,
-            )?,
+            vault: VaultInfo {
+                offer_mode: status.offer_mode().map(|mode| match mode {
+                    sage_wallet::VaultOfferMode::Normal => VaultOfferMode::Normal,
+                    sage_wallet::VaultOfferMode::CoinSigned => VaultOfferMode::CoinSigned,
+                    sage_wallet::VaultOfferMode::NotUsedYet => VaultOfferMode::NotUsedYet,
+                }),
+                ..info
+            },
         })
+    }
+
+    pub async fn get_reserved_coins(
+        &self,
+        _req: GetReservedCoins,
+    ) -> Result<GetReservedCoinsResponse> {
+        let wallet = self.wallet()?;
+        wallet.launcher_id()?;
+
+        let mut coins = Vec::new();
+
+        for row in wallet.db.vault_reserved_coins().await? {
+            let asset = wallet
+                .db
+                .asset(row.asset_hash)
+                .await?
+                .ok_or(WalletError::MissingAsset(row.asset_hash))?;
+
+            coins.push(ReservedCoin {
+                coin_id: hex::encode(row.coin_id),
+                asset: self.encode_asset(asset)?,
+                amount: Amount::u64(row.amount),
+                offer_id: row.offer_id.map(hex::encode),
+            });
+        }
+
+        Ok(GetReservedCoinsResponse { coins })
+    }
+
+    pub async fn take_back_reserved_coins(
+        &self,
+        req: TakeBackReservedCoins,
+    ) -> Result<TransactionResponse> {
+        let wallet = self.wallet()?;
+        let spends = wallet.lock_spends().await;
+        let coin_ids = parse_coin_ids(req.coin_ids)?;
+        let fee = parse_amount(req.fee)?;
+
+        wallet.launcher_id()?;
+
+        let coin_spends = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
+            .take_back_reserved_coins(coin_ids.clone(), fee)
+            .await?);
+        self.transact(coin_spends, req.auto_submit, &spends).await
     }
 
     pub async fn add_vault_key(&mut self, req: AddVaultKey) -> Result<AddVaultKeyResponse> {

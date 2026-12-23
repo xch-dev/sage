@@ -360,9 +360,11 @@ async fn test_vault_p2_puzzles() -> anyhow::Result<()> {
 
     let mut tx = db.tx().await?;
     assert_eq!(tx.vault_address_count().await?, 0);
+    assert_eq!(tx.vault_launcher_id().await?, None);
     for nonce in 0..3u32 {
         tx.insert_vault_address(VaultAddressRow {
             p2_puzzle_hash: hash(u8::try_from(nonce)?),
+            launcher_id: hash(40),
             nonce,
         })
         .await?;
@@ -370,6 +372,7 @@ async fn test_vault_p2_puzzles() -> anyhow::Result<()> {
     tx.insert_vault_reserved_p2_puzzle(hash(8), reserved, &conditions)
         .await?;
     assert_eq!(tx.vault_address_count().await?, 3);
+    assert_eq!(tx.vault_launcher_id().await?, Some(hash(40)));
     assert_eq!(tx.max_used_vault_nonce().await?, None);
 
     let coin = Coin::new(hash(30), hash(1), 5);

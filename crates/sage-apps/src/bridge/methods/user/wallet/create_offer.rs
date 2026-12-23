@@ -381,6 +381,7 @@ impl ValidatedOffer {
             // A fixed fee, so the approval shows exactly what the split may cost.
             pre_split_fee: self.pre_split_fee.map(Amount::Number),
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         }
     }
 }
@@ -896,6 +897,7 @@ mod tests {
     #[test]
     fn result_carries_the_split_transaction() {
         let response = |pre_split_transaction_id: Option<&str>| MakeOfferResponse {
+            reserved_coins: false,
             offer: "offer1".to_string(),
             offer_id: "id".to_string(),
             pre_split_transaction_id: pre_split_transaction_id.map(ToString::to_string),

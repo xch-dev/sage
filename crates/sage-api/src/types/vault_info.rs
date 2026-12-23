@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Amount;
+use crate::{Amount, Asset};
 
 /// What a vault is doing on chain
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +135,35 @@ pub struct FoundVault {
     pub fingerprint: Option<u32>,
 }
 
+/// How a vault makes offers
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultOfferMode {
+    /// Like any other wallet
+    Normal,
+    /// Using the vault for something else would cancel a normal offer, because of the kind of key
+    /// it has. So coins are set aside for offers, unless a normal one is asked for
+    CoinSigned,
+    /// The vault hasn't been used since its keys were set. Until it is, coins are always set aside
+    /// for offers
+    NotUsedYet,
+}
+
+/// A coin that a vault has set aside for an offer
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReservedCoin {
+    pub coin_id: String,
+    pub asset: Asset,
+    pub amount: Amount,
+    /// The offer that it's for. It's `null` if this wallet doesn't have the offer, such as after the
+    /// vault was imported on another device, but somebody else may still be able to take it
+    pub offer_id: Option<String>,
+}
+
 /// The vault of an open wallet
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
@@ -149,4 +178,6 @@ pub struct VaultInfo {
     /// doesn't recognize it
     pub setup: Option<VaultSetup>,
     pub recovery: Option<VaultRecoveryInfo>,
+    /// How the vault makes offers. It's `null` if it can't at the moment
+    pub offer_mode: Option<VaultOfferMode>,
 }

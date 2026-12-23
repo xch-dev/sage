@@ -254,7 +254,15 @@ impl Sage {
             offer_status = OfferStatus::Expired;
         }
 
-        let settlement = OfferSettlement::new(&offer);
+        let settlement = OfferSettlement::new(
+            &offer,
+            &status
+                .cancellable_coins
+                .iter()
+                .filter(|(_, is_movable)| **is_movable)
+                .map(|(coin_id, _)| *coin_id)
+                .collect(),
+        );
 
         let coin_ids = status
             .cancellable_coins

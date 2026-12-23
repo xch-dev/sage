@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{FoundVault, VaultInfo, VaultKeyRole};
+use crate::{Amount, FoundVault, ReservedCoin, TransactionResponse, VaultInfo, VaultKeyRole};
 
 fn yes() -> bool {
     true
@@ -103,6 +103,59 @@ pub struct GetVault {}
 pub struct GetVaultResponse {
     pub vault: VaultInfo,
 }
+
+/// Get the coins that the open vault has set aside for offers
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "List the coins that the open vault has set aside for offers and that haven't been used yet, including those of offers that this wallet doesn't have."
+    )
+)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetReservedCoins {}
+
+/// Response with the reserved coins
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetReservedCoinsResponse {
+    pub coins: Vec<ReservedCoin>,
+}
+
+/// Take back coins that the open vault has set aside for offers
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Take back coins that the open vault has set aside for offers. This cancels every offer that spends any of them.",
+        response_type = "TransactionResponse"
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TakeBackReservedCoins {
+    /// The coins to take back
+    pub coin_ids: Vec<String>,
+    /// Transaction fee
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to automatically submit the transaction
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+pub type TakeBackReservedCoinsResponse = TransactionResponse;
 
 /// Add one of a vault's keys to Sage
 #[cfg_attr(

@@ -125,6 +125,18 @@ pub enum WalletError {
     #[error("Sage doesn't have the keys to sign for this vault")]
     ViewOnlyVault,
 
+    #[error("Only vaults can reserve coins for an offer")]
+    CannotReserveCoins,
+
+    #[error("This offer can't be made with reserved coins")]
+    UnsupportedReservedOffer,
+
+    #[error("This vault's key can't sign an offer along with splitting coins for it")]
+    CannotSplitVaultOffer,
+
+    #[error("A vault can't take its own offer. Cancel the offer instead")]
+    OwnVaultOffer,
+
     #[error("The coin with ID {0} isn't the launcher of a vault")]
     InvalidVault(Bytes32),
 
@@ -282,6 +294,10 @@ impl WalletError {
             | Self::DerivationsNotSupported
             | Self::WatchOnly
             | Self::ViewOnlyVault
+            | Self::CannotReserveCoins
+            | Self::UnsupportedReservedOffer
+            | Self::CannotSplitVaultOffer
+            | Self::OwnVaultOffer
             | Self::NotVault
             | Self::InvalidVault(..)
             | Self::VaultLayout(..)

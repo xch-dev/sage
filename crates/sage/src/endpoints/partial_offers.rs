@@ -463,6 +463,7 @@ impl Sage {
             status: encode_offer_status(row.status),
             creation_timestamp: row.inserted_timestamp,
             summary,
+            reserved_coins: false,
         })
     }
 

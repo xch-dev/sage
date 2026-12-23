@@ -8,7 +8,10 @@ use chia_wallet_sdk::{
 };
 use sqlx::{AssertSqlSafe, Row, SqliteExecutor, sqlite::SqliteRow};
 
-use crate::{Convert, Database, DatabaseError, DatabaseTx, OfferStatus, Result, offer_status};
+use crate::{
+    Convert, Custody, Database, DatabaseError, DatabaseTx, OfferStatus, Result, custody,
+    offer_status,
+};
 
 /// A CHIP-0052 partial offer that the wallet made, or found on chain with the wallet as its maker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +52,8 @@ pub struct PartialOfferFillRow {
 /// The p2 puzzle of a partial offer coin, which the maker can spend to claw the coin back.
 #[derive(Debug, Clone, Copy)]
 pub struct PartialOfferP2 {
-    /// The key of the maker's puzzle, if it belongs to this wallet.
-    pub public_key: Option<PublicKey>,
+    /// What spends the maker's puzzle, if it belongs to this wallet.
+    pub custody: Option<Custody>,
     pub partial_puzzle_hash: Bytes32,
     pub maker_puzzle_hash: Bytes32,
 }
@@ -628,16 +631,14 @@ impl DatabaseTx<'_> {
 }
 
 pub(crate) async fn partial_offer_p2(
-    conn: impl SqliteExecutor<'_>,
+    conn: impl SqliteExecutor<'_> + Copy,
     p2_puzzle_hash: Bytes32,
 ) -> Result<PartialOfferP2> {
     let row = sqlx::query(
         "
-        SELECT partial_puzzle_hash, maker_puzzle_hash, public_keys.key
+        SELECT partial_puzzle_hash, maker_puzzle_hash
         FROM p2_puzzles
         INNER JOIN p2_partial_offers ON p2_partial_offers.p2_puzzle_id = p2_puzzles.id
-        LEFT JOIN p2_puzzles AS maker ON maker.hash = p2_partial_offers.maker_puzzle_hash
-        LEFT JOIN public_keys ON public_keys.p2_puzzle_id = maker.id
         WHERE p2_puzzles.hash = ?
         ",
     )
@@ -645,10 +646,12 @@ pub(crate) async fn partial_offer_p2(
     .fetch_one(conn)
     .await?;
 
+    let maker_puzzle_hash: Bytes32 = row.get::<Vec<u8>, _>("maker_puzzle_hash").convert()?;
+
     Ok(PartialOfferP2 {
-        public_key: row.get::<Option<Vec<u8>>, _>("key").convert()?,
+        custody: custody(conn, maker_puzzle_hash).await?,
         partial_puzzle_hash: row.get::<Vec<u8>, _>("partial_puzzle_hash").convert()?,
-        maker_puzzle_hash: row.get::<Vec<u8>, _>("maker_puzzle_hash").convert()?,
+        maker_puzzle_hash,
     })
 }
 

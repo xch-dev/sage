@@ -144,6 +144,7 @@ CREATE TABLE vault_operations (
 CREATE TABLE p2_singletons (
   id INTEGER NOT NULL PRIMARY KEY,
   p2_puzzle_id INTEGER NOT NULL UNIQUE,
+  launcher_id BLOB NOT NULL,
   nonce INTEGER NOT NULL UNIQUE,
   FOREIGN KEY (p2_puzzle_id) REFERENCES p2_puzzles(id) ON DELETE CASCADE
 );

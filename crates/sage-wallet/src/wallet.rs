@@ -643,16 +643,24 @@ impl Wallet {
                             coin_id,
                             spend.finish(),
                         )?,
-                        P2Puzzle::VaultReserved(..) => return Err(WalletError::ViewOnlyVault),
+                        P2Puzzle::VaultReserved(reserved) => vault
+                            .as_deref_mut()
+                            .ok_or(DriverError::MissingKey)?
+                            .spend_reserved_coin(ctx, coin_id, *reserved, spend.finish())?,
                         P2Puzzle::PartialOffer(partial_offer) => {
                             // The maker's own puzzle is one of the two leaves of a partial
                             // offer coin, which is how what's left of it is clawed back.
-                            let Some(public_key) = partial_offer.public_key else {
+                            let Some(custody) = partial_offer.custody else {
                                 return Err(DriverError::MissingKey.into());
                             };
 
-                            let spend = StandardLayer::new(public_key)
-                                .spend_with_conditions(ctx, spend.finish())?;
+                            let spend = spend_custody(
+                                ctx,
+                                vault.as_deref_mut(),
+                                custody,
+                                coin_id,
+                                spend.finish(),
+                            )?;
 
                             let merkle_tree = MerkleTree::new(&[
                                 partial_offer.partial_puzzle_hash,

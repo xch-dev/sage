@@ -961,6 +961,7 @@ impl SyncManager {
                 let task = tokio::spawn(
                     OfferQueue::new(
                         wallet.db.clone(),
+                        wallet.kind.launcher_id(),
                         wallet.genesis_challenge,
                         self.state.clone(),
                         self.event_sender.clone(),

@@ -47,6 +47,12 @@ async addVaultKey(req: AddVaultKey) : Promise<AddVaultKeyResponse> {
 async getVaultRecoveryKit(req: GetVaultRecoveryKit) : Promise<GetVaultRecoveryKitResponse> {
     return await TAURI_INVOKE("get_vault_recovery_kit", { req });
 },
+async getReservedCoins(req: GetReservedCoins) : Promise<GetReservedCoinsResponse> {
+    return await TAURI_INVOKE("get_reserved_coins", { req });
+},
+async takeBackReservedCoins(req: TakeBackReservedCoins) : Promise<TransactionResponse> {
+    return await TAURI_INVOKE("take_back_reserved_coins", { req });
+},
 async addWatchAddresses(req: AddWatchAddresses) : Promise<AddWatchAddressesResponse> {
     return await TAURI_INVOKE("add_watch_addresses", { req });
 },
@@ -2392,6 +2398,14 @@ export type GetPendingTransactionsResponse = {
  */
 transactions: PendingTransactionRecord[] }
 /**
+ * Get the coins that the open vault has set aside for offers
+ */
+export type GetReservedCoins = Record<string, never>
+/**
+ * Response with the reserved coins
+ */
+export type GetReservedCoinsResponse = { coins: ReservedCoin[] }
+/**
  * Get wallet secret key
  */
 export type GetSecretKey = { 
@@ -3266,7 +3280,15 @@ pre_split_fee?: Amount | null;
  * the least it pays. The offer's own fee is always `fee`, since an offer's cost isn't
  * known until it's taken.
  */
-pre_split_fee_per_cost?: number | null }
+pre_split_fee_per_cost?: number | null; 
+/**
+ * Only for vaults. Whether to first set coins of the exact amounts aside for the offer, in a
+ * transaction paying `pre_split_fee`. Such an offer doesn't depend on the vault, so it can
+ * still be taken after the vault's keys are changed. If this isn't set, coins are only set
+ * aside if using the vault for something else would cancel the offer otherwise. A vault that
+ * hasn't been used since its keys were set always does it.
+ */
+reserve_coins?: boolean | null }
 /**
  * Response with created offer
  */
@@ -3280,8 +3302,12 @@ offer: string;
  */
 offer_id: string; 
 /**
- * The ID of the transaction splitting the offer's coins, if they had to be split. The
- * offer is pending until it's confirmed.
+ * Whether a vault set coins aside for the offer
+ */
+reserved_coins?: boolean; 
+/**
+ * The ID of the transaction splitting the offer's coins or setting them aside, if they had
+ * to be. The offer is pending until it's confirmed.
  */
 pre_split_transaction_id: string | null }
 /**
@@ -3672,7 +3698,12 @@ offer: string;
 /**
  * Whether the offer is taken all at once, or can be filled in parts.
  */
-kind?: OfferKind; status: OfferRecordStatus; creation_timestamp: number; summary: OfferSummary }
+kind?: OfferKind; status: OfferRecordStatus; creation_timestamp: number; summary: OfferSummary; 
+/**
+ * Whether a vault has set coins aside for the offer. They stay there if the offer expires,
+ * until it's cancelled
+ */
+reserved_coins?: boolean }
 export type OfferRecordStatus = "pending" | "active" | "completed" | "cancelled" | "expired"
 /**
  * Offer list sort column
@@ -3983,6 +4014,15 @@ name: string }
  */
 export type RenameWalletResponse = Record<string, never>
 export type ReorderTaskbarRuntimesParams = { windowLabel: string; appIds: string[] }
+/**
+ * A coin that a vault has set aside for an offer
+ */
+export type ReservedCoin = { coin_id: string; asset: Asset; amount: Amount; 
+/**
+ * The offer that it's for. It's `null` if this wallet doesn't have the offer, such as after the
+ * vault was imported on another device, but somebody else may still be able to take it
+ */
+offer_id: string | null }
 /**
  * Resolve an XCHandles handle to an address
  */
@@ -4544,6 +4584,28 @@ export type SystemBridgeCapability = "runtime_manager.list_runtimes" | "runtime_
 export type SystemKillRuntimeResult = { ok: boolean; appId: string }
 export type SystemSageAppView = { common: SageAppCommonView; systemGrantedPermissions: SageGrantedSystemPermissionsView }
 /**
+ * Take back coins that the open vault has set aside for offers
+ */
+export type TakeBackReservedCoins = { 
+/**
+ * The coins to take back
+ */
+coin_ids: string[]; 
+/**
+ * Transaction fee
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to automatically submit the transaction
+ */
+auto_submit?: boolean }
+/**
  * Accept an offer
  */
 export type TakeOffer = { 
@@ -4863,7 +4925,11 @@ launcher_id: string; state: VaultState;
  * How the vault is set up, or was before a recovery that's still running. It's `null` if Sage
  * doesn't recognize it
  */
-setup: VaultSetup | null; recovery: VaultRecoveryInfo | null }
+setup: VaultSetup | null; recovery: VaultRecoveryInfo | null; 
+/**
+ * How the vault makes offers. It's `null` if it can't at the moment
+ */
+offer_mode: VaultOfferMode | null }
 /**
  * A key that Sage has for a vault, whose secret is in the keychain.
  */
@@ -4946,6 +5012,24 @@ export type VaultKeyRole = "everyday" | "recovery" |
  * is unknown
  */
 "none"
+/**
+ * How a vault makes offers
+ */
+export type VaultOfferMode = 
+/**
+ * Like any other wallet
+ */
+"normal" | 
+/**
+ * Using the vault for something else would cancel a normal offer, because of the kind of key
+ * it has. So coins are set aside for offers, unless a normal one is asked for
+ */
+"coin_signed" | 
+/**
+ * The vault hasn't been used since its keys were set. Until it is, coins are always set aside
+ * for offers
+ */
+"not_used_yet"
 /**
  * A recovery that has started, but not finished yet
  */

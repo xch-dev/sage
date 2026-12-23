@@ -4,23 +4,14 @@ use chia_wallet_sdk::prelude::*;
 use test_log::test;
 
 use crate::{
-    TestVault, TestWallet, VaultSafetyError, WalletError, assert_before_seconds, change, config,
-    create, fund, key, sign_for_vault, start, transact_for_vault, wait_for_balance, wait_for_vault,
+    TestWallet, VaultSafetyError, WalletError, assert_before_seconds, change, config, key,
+    open_vault, sign_for_vault, start, transact_for_vault, wait_for_balance, wait_for_vault,
 };
-
-/// A vault with everyday key 1 and recovery key 2, opened as a wallet with its everyday key.
-async fn open(test: &TestWallet, amounts: &[u64]) -> anyhow::Result<(TestVault, TestWallet)> {
-    let vault = create(test, config(1, 2), true).await?;
-    let mut wallet = test.vault(vault.launcher_id(), vec![key(1).pk]).await?;
-    wait_for_vault(&mut wallet, &vault).await?;
-    fund(&mut wallet, amounts).await?;
-    Ok((vault, wallet))
-}
 
 #[test(tokio::test)]
 async fn test_send_combine_and_split() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000, 500]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000, 500]).await?;
     let keys = [key(1).sk];
 
     // It takes both coins, and the change comes back to the vault.
@@ -60,7 +51,7 @@ async fn test_send_combine_and_split() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_several_sends_at_once() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000, 1000, 1000]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000, 1000, 1000]).await?;
     let keys = [key(1).sk];
 
     for amount in [600, 700, 800] {
@@ -80,7 +71,7 @@ async fn test_several_sends_at_once() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_everything_expires() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (_vault, wallet) = open(&alice, &[1000]).await?;
+    let (_vault, wallet) = open_vault(&alice, &[1000]).await?;
 
     // There's no limit in general, but there always is for a vault.
     for (setting, expected) in [(0, 3600), (600, 600)] {
@@ -103,7 +94,7 @@ async fn test_everything_expires() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_vault_that_cannot_be_used() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[1000]).await?;
     let send = |wallet: &TestWallet| {
         let wallet = wallet.wallet.clone();
         let puzzle_hash = alice.puzzle_hash;
@@ -143,7 +134,7 @@ async fn test_vault_that_cannot_be_used() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_send_waits_out_a_recovery() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(0).await?;
-    let (vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[1000]).await?;
 
     let coin_spends = wallet
         .wallet

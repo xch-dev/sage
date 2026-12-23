@@ -13,11 +13,9 @@ use test_log::test;
 use tokio::time::sleep;
 
 use crate::{
-    TestWallet, WalletNftMint, WalletOptionMint, key, transact_for_vault, wait_for_balance,
-    wait_for_sync,
+    TestWallet, WalletNftMint, WalletOptionMint, key, open_vault, transact_for_vault,
+    wait_for_balance, wait_for_sync,
 };
-
-use super::open;
 
 async fn transact(wallet: &mut TestWallet, coin_spends: Vec<CoinSpend>) -> anyhow::Result<()> {
     transact_for_vault(wallet, coin_spends, &[key(1).sk]).await?;
@@ -42,7 +40,7 @@ async fn wait_until(test: &TestWallet, timestamp: u64) -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_tokens() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
 
     let (coin_spends, asset_id) = wallet.wallet.issue_cat(500, 10, None).await?;
     transact(&mut wallet, coin_spends).await?;
@@ -103,7 +101,7 @@ async fn test_tokens() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_revocable_token() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
 
     let hidden_puzzle_hash = wallet.puzzle_hash;
     let (coin_spends, asset_id) = wallet
@@ -135,7 +133,7 @@ async fn test_revocable_token() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_dids_and_nfts() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
 
     let (coin_spends, did) = wallet.wallet.create_did(10).await?;
     let did_id = did.info.launcher_id;
@@ -222,7 +220,7 @@ async fn test_dids_and_nfts() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_options() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
 
     let (coin_spends, asset_id) = wallet.wallet.issue_cat(300, 0, None).await?;
     transact(&mut wallet, coin_spends).await?;
@@ -301,7 +299,7 @@ async fn test_options() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_take_back() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[1000]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
 
     let (coin_spends, asset_id) = wallet.wallet.issue_cat(500, 0, None).await?;
     transact(&mut wallet, coin_spends).await?;
@@ -364,7 +362,7 @@ async fn test_take_back() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_receive_take_backs() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1000).await?;
-    let (_vault, mut wallet) = open(&alice, &[100]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[100]).await?;
 
     let until = wallet.new_block_with_current_time().await? + 3;
 
@@ -412,7 +410,7 @@ async fn test_receive_take_backs() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_claim_old_take_back() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (_vault, mut wallet) = open(&alice, &[100]).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[100]).await?;
 
     let payer = key(1000);
     let layer = StandardLayer::new(payer.pk);

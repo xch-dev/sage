@@ -9,7 +9,7 @@ use sage_database::{
 };
 use tracing::{debug_span, warn};
 
-use crate::WalletError;
+use crate::{WalletError, parse_published_partial_offer};
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -55,6 +55,21 @@ pub enum ChildKind {
         requested_asset: PartialOfferAsset,
         /// The terms, which are only known for a coin that was recreated by a fill.
         info: Option<PartialOfferInfo>,
+        /// The terms that the transaction which made the offer published, if they produce the
+        /// coin. Vaults do this, so that the funds can be taken back without a saved offer.
+        published_info: Option<PartialOfferInfo>,
+    },
+    /// A coin that claims to be reserved for an offer by a vault, which could be any vault. The
+    /// memos that say so can be written by anyone, so they have to be checked with
+    /// [`verify_vault_reserved`] first.
+    VaultReserved {
+        /// What the coin would be without the memos, which is [`Self::Unknown`] for XCH.
+        asset: Box<ChildKind>,
+        p2_puzzle_hash: Bytes32,
+        /// The address of the vault that can take the coin back.
+        address: Bytes32,
+        /// What the coin can do without the vault.
+        fixed_conditions: Program,
     },
 }
 
@@ -151,6 +166,71 @@ impl ChildKind {
         create_coin: CreateCoin<NodePtr>,
         clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
     ) -> Result<Self, WalletError> {
+        let mut kind = Self::from_parent_puzzle(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            create_coin,
+            clawbacks_v1,
+        )?;
+
+        if let Self::PartialOffer {
+            p2_puzzle_hash,
+            published_info,
+            ..
+        } = &mut kind
+        {
+            *published_info = find_published_partial_offer(
+                allocator,
+                parent_puzzle,
+                parent_solution,
+                *p2_puzzle_hash,
+            );
+        }
+
+        if let Some(p2_puzzle_hash) = kind.reservable_p2_puzzle_hash(create_coin.puzzle_hash)
+            && let Some((address, fixed_conditions)) =
+                parse_vault_reserved_memos(allocator, &create_coin, p2_puzzle_hash)
+        {
+            return Ok(Self::VaultReserved {
+                asset: Box::new(kind),
+                p2_puzzle_hash,
+                address,
+                fixed_conditions,
+            });
+        }
+
+        Ok(kind)
+    }
+
+    /// The p2 puzzle hash of a coin that a vault could have reserved for an offer.
+    fn reservable_p2_puzzle_hash(&self, puzzle_hash: Bytes32) -> Option<Bytes32> {
+        match self {
+            Self::Unknown => Some(puzzle_hash),
+            Self::Cat { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
+            Self::Nft { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
+            Self::Option { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
+            _ => None,
+        }
+    }
+
+    /// What the coin is, whether or not a vault has reserved it for an offer.
+    pub fn asset(&self) -> &Self {
+        match self {
+            Self::VaultReserved { asset, .. } => asset,
+            _ => self,
+        }
+    }
+
+    fn from_parent_puzzle(
+        allocator: &mut Allocator,
+        parent_coin: Coin,
+        parent_puzzle: Puzzle,
+        parent_solution: NodePtr,
+        create_coin: CreateCoin<NodePtr>,
+        clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
+    ) -> Result<Self, WalletError> {
         let coin = Coin::new(
             parent_coin.coin_id(),
             create_coin.puzzle_hash,
@@ -196,6 +276,7 @@ impl ChildKind {
                         maker_puzzle_hash,
                         requested_asset,
                         info: None,
+                        published_info: None,
                     });
                 }
 
@@ -378,6 +459,7 @@ impl ChildKind {
                 maker_puzzle_hash,
                 requested_asset,
                 info: None,
+                published_info: None,
             });
         }
 
@@ -414,6 +496,12 @@ impl ChildKind {
             Self::PartialOffer {
                 maker_puzzle_hash, ..
             } => vec![*maker_puzzle_hash],
+            // It may be an ordinary coin of this wallet whose memos say something else.
+            Self::VaultReserved { asset, address, .. } => {
+                let mut p2_puzzle_hashes = asset.custody_p2_puzzle_hashes();
+                p2_puzzle_hashes.push(*address);
+                p2_puzzle_hashes
+            }
             Self::Cat {
                 info: CatInfo { p2_puzzle_hash, .. },
                 clawback,
@@ -446,7 +534,8 @@ impl ChildKind {
             Self::ClawbackV1 { info } => Some(info.receiver_puzzle_hash),
             // The funds are locked in the offer coin rather than received by the maker, who can
             // only get them back by clawing the coin back.
-            Self::PartialOffer { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
+            Self::PartialOffer { p2_puzzle_hash, .. }
+            | Self::VaultReserved { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
             Self::Cat { info, clawback, .. } => clawback
                 .map_or(Some(info.p2_puzzle_hash), |clawback| {
                     Some(clawback.receiver_puzzle_hash)
@@ -476,6 +565,7 @@ impl ChildKind {
                 | Self::Nft { .. }
                 | Self::Option { .. }
                 | Self::PartialOffer { .. }
+                | Self::VaultReserved { .. }
         )
     }
 }
@@ -489,6 +579,51 @@ fn parse_partial_offer_memos(
 ) -> Option<(Bytes32, PartialOfferAsset)> {
     PartialOfferInfo::parse_creation_memos(allocator, create_coin.memos)
         .filter(|(maker_puzzle_hash, _)| *maker_puzzle_hash != p2_puzzle_hash)
+}
+
+/// Finds the terms of a partial offer in the conditions of the spend that made it.
+fn find_published_partial_offer(
+    allocator: &mut Allocator,
+    parent_puzzle: Puzzle,
+    parent_solution: NodePtr,
+    p2_puzzle_hash: Bytes32,
+) -> Option<PartialOfferInfo> {
+    let output = run_puzzle(allocator, parent_puzzle.ptr(), parent_solution).ok()?;
+
+    Vec::<Condition>::from_clvm(allocator, output)
+        .ok()?
+        .into_iter()
+        .filter_map(Condition::into_remark)
+        .filter_map(|remark| parse_published_partial_offer(allocator, remark.rest))
+        .find(|info| info.p2_puzzle_hash() == p2_puzzle_hash)
+}
+
+/// Reads the memos of a coin that a vault reserved for an offer, which are the vault's address and
+/// what the coin can do without the vault. A coin that was sent to the address itself isn't one.
+fn parse_vault_reserved_memos(
+    allocator: &Allocator,
+    create_coin: &CreateCoin<NodePtr>,
+    p2_puzzle_hash: Bytes32,
+) -> Option<(Bytes32, Program)> {
+    let Memos::Some(memos) = create_coin.memos else {
+        return None;
+    };
+
+    let (address, (conditions, _)) =
+        <(Bytes32, (NodePtr, NodePtr))>::from_clvm(allocator, memos).ok()?;
+
+    let parsed = Vec::<Condition>::from_clvm(allocator, conditions).ok()?;
+
+    if address == p2_puzzle_hash
+        || parsed.is_empty()
+        || parsed
+            .iter()
+            .any(|condition| matches!(condition, Condition::Other(..)))
+    {
+        return None;
+    }
+
+    Some((address, Program::from_clvm(allocator, conditions).ok()?))
 }
 
 fn parse_clawback_unchecked(

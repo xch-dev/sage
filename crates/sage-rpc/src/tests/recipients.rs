@@ -458,6 +458,7 @@ async fn test_offer_with_pending_handle_transfer() -> Result<()> {
             confirmed_handles: vec![],
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer;
@@ -555,6 +556,7 @@ async fn test_offer_nft_named_like_a_handle_is_not_a_claim() -> Result<()> {
             confirmed_handles: vec![],
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer;

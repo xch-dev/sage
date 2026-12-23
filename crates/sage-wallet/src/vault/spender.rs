@@ -6,10 +6,10 @@ mod tests;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,
-    driver::{P2Singleton, Vault, VaultInfo},
+    driver::{P2ConditionsOrSingleton, P2Singleton, Vault, VaultInfo},
     prelude::*,
 };
-use sage_database::VaultLayout;
+use sage_database::{VaultLayout, VaultReservedP2};
 
 use crate::{VAULT_MESSAGE_MODE, VaultSafetyError, VaultStatus, WalletError, spend_everyday_side};
 
@@ -85,6 +85,32 @@ impl VaultSpender {
                 delegated,
             )?,
         )
+    }
+
+    /// Like [`Self::spend_coin`], but for a coin that the vault has reserved for an offer.
+    pub fn spend_reserved_coin(
+        &mut self,
+        ctx: &mut SpendContext,
+        coin_id: Bytes32,
+        reserved: VaultReservedP2,
+        conditions: Conditions,
+    ) -> Result<Spend, WalletError> {
+        let delegated = ctx.delegated_spend(conditions)?;
+
+        self.approvals
+            .push((coin_id, ctx.tree_hash(delegated.puzzle).into()));
+
+        Ok(P2ConditionsOrSingleton::new(
+            self.vault.info.launcher_id,
+            reserved.nonce as usize,
+            reserved.fixed_conditions_hash,
+        )
+        .p2_singleton_spend(
+            ctx,
+            self.vault.info.custody_hash.into(),
+            self.vault.coin.amount,
+            delegated,
+        )?)
     }
 
     /// Spends the vault to approve everything that needs it, unless nothing does.

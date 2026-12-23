@@ -6,14 +6,14 @@ use std::{
 use chia_wallet_sdk::{
     clvm_utils::tree_hash_from_bytes,
     driver::{
-        PartialOffer, PartialOfferAsset, PartialOfferBundle, PartialOfferInfo,
+        PartialOffer, PartialOfferAsset, PartialOfferBundle, PartialOfferInfo, SpendKind,
         decode_partial_offer, encode_partial_offer,
     },
     prelude::*,
 };
 use sage_database::{OfferStatus, PartialOfferRow};
 
-use crate::{Wallet, WalletError, WalletPeer};
+use crate::{ChildKind, Wallet, WalletError, WalletPeer};
 
 /// The most fills that are followed when looking for the latest coin of a partial offer.
 const MAX_PARTIAL_OFFER_FILLS: usize = 10_000;
@@ -123,6 +123,45 @@ pub fn decode_partial_offer_coin(encoded_offer: &str) -> Result<PartialOffer, Wa
     let mut allocator = Allocator::new();
     let bundle = PartialOfferBundle::from_spend_bundle(&mut allocator, &spend_bundle)?;
     Ok(*bundle.partial_offer())
+}
+
+/// Marks a `REMARK` condition which has the terms of a partial offer.
+const PUBLISHED_PARTIAL_OFFER: &str = "partial_offer";
+
+/// The condition that publishes the terms of a partial offer, along with the transaction that makes
+/// it. Its coin's memos have a fixed format that other wallets rely on, so they can't be there.
+fn publish_partial_offer(
+    ctx: &mut SpendContext,
+    info: &PartialOfferInfo,
+) -> Result<Conditions, WalletError> {
+    let hint = info.alloc_hint(ctx, None)?;
+    let rest = ctx.alloc(&(PUBLISHED_PARTIAL_OFFER, (hint, ())))?;
+    Ok(Conditions::new().remark(rest))
+}
+
+/// Reads the terms that [`publish_partial_offer`] publishes. Anyone can publish anything, so they
+/// only mean something if they produce the coin that they're for.
+pub(crate) fn parse_published_partial_offer(
+    allocator: &Allocator,
+    rest: NodePtr,
+) -> Option<PartialOfferInfo> {
+    let (tag, (hint, ())) = <(String, (NodePtr, ()))>::from_clvm(allocator, rest).ok()?;
+
+    if tag != PUBLISHED_PARTIAL_OFFER {
+        return None;
+    }
+
+    let (info, _) = PartialOfferInfo::parse_hint(allocator, hint).ok()?;
+
+    // The database stores timestamps as an i64.
+    if info
+        .expiration
+        .is_some_and(|expiration| i64::try_from(expiration).is_err())
+    {
+        return None;
+    }
+
+    Some(info)
 }
 
 /// Parses the spend of a coin of a partial offer that the wallet tracks.
@@ -285,6 +324,53 @@ pub async fn resolve_partial_offer(
     Err(WalletError::TooManyPartialOfferFills)
 }
 
+/// Adds the conditions to every coin of the asset, since any of them can end up making the offer.
+fn publish_with_asset(spends: &mut Spends, id: Id, conditions: &Conditions) {
+    let kinds: Vec<&mut SpendKind> = match id {
+        Id::Xch => spends
+            .xch
+            .items
+            .iter_mut()
+            .map(|item| &mut item.kind)
+            .collect(),
+        _ => spends
+            .cats
+            .get_mut(&id)
+            .into_iter()
+            .flat_map(|cats| &mut cats.items)
+            .map(|item| &mut item.kind)
+            .collect(),
+    };
+
+    for kind in kinds {
+        if let SpendKind::Conditions(spend) = kind {
+            spend.add_conditions(conditions.clone());
+        }
+    }
+}
+
+/// Whether the terms can be found again, the same way as when the offer is found on chain.
+fn is_partial_offer_published(
+    coin_spends: &[CoinSpend],
+    partial_offer: &PartialOffer,
+) -> Result<bool, WalletError> {
+    let coin = partial_offer.coin;
+
+    let Some(parent) = coin_spends
+        .iter()
+        .find(|spend| spend.coin.coin_id() == coin.parent_coin_info)
+    else {
+        return Ok(false);
+    };
+
+    let kind = ChildKind::from_parent(parent.coin, &parent.puzzle_reveal, &parent.solution, coin)?;
+
+    Ok(matches!(
+        kind,
+        ChildKind::PartialOffer { published_info: Some(info), .. } if info == partial_offer.info
+    ))
+}
+
 impl Wallet {
     /// Builds the transaction that locks the offered asset in a new partial offer coin, with
     /// an address of this wallet as the maker.
@@ -379,15 +465,26 @@ impl Wallet {
         let memos = info.creation_memos(&mut ctx)?;
         let id = request.offered_asset_id.map_or(Id::Xch, Id::Existing);
 
-        self.spend(
-            &mut ctx,
-            request.selected_coin_ids,
-            &[
-                Action::fee(request.fee),
-                Action::send(id, info.p2_puzzle_hash(), request.offered_amount, memos),
-            ],
-        )
-        .await?;
+        let actions = [
+            Action::fee(request.fee),
+            Action::send(id, info.p2_puzzle_hash(), request.offered_amount, memos),
+        ];
+
+        let mut spends = self
+            .prepare_spends(&mut ctx, request.selected_coin_ids, &actions)
+            .await?;
+
+        // A vault can be recovered from the chain alone, so everything that's needed to take its
+        // funds back has to be there. Whichever coin the offer is made from says so.
+        let is_published = self.kind.launcher_id().is_some();
+
+        if is_published {
+            let published = publish_partial_offer(&mut ctx, &info)?;
+            publish_with_asset(&mut spends, id, &published);
+        }
+
+        let deltas = spends.apply(&mut ctx, &actions)?;
+        self.complete_spends(&mut ctx, &deltas, spends).await?;
 
         let coin_spends = ctx.take();
 
@@ -399,9 +496,17 @@ impl Wallet {
             info,
         )?;
 
+        let partial_offer = *bundle.partial_offer();
+
+        if is_published && !is_partial_offer_published(&coin_spends, &partial_offer)? {
+            return Err(WalletError::InvalidPartialOffer(
+                "its terms wouldn't be on chain, so a recovered vault couldn't cancel it",
+            ));
+        }
+
         Ok(MadePartialOffer {
             coin_spends,
-            partial_offer: *bundle.partial_offer(),
+            partial_offer,
         })
     }
 

@@ -48,6 +48,8 @@ macro_rules! sage_commands {
             commands::get_vault,
             commands::add_vault_key,
             commands::get_vault_recovery_kit,
+            commands::get_reserved_coins,
+            commands::take_back_reserved_coins,
             commands::add_watch_addresses,
             commands::remove_watch_addresses,
             commands::delete_wallet,

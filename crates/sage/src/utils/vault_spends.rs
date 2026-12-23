@@ -15,6 +15,8 @@ const MAX_PREPARED_SPENDS: usize = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpendOrigin {
     Sage,
+    /// It's an offer that Sage made, and it was chosen not to expire.
+    LastingOffer,
     /// It came in through the API, so it could do anything.
     Request,
 }
@@ -92,7 +94,7 @@ impl Sage {
             keys: &public_keys,
             agg_sig_constants: &agg_sig_constants,
             action: VaultAction::Spend {
-                can_last_forever: false,
+                can_last_forever: origin == SpendOrigin::LastingOffer,
             },
         };
 
@@ -106,7 +108,7 @@ impl Sage {
 
         let confirmed_hash = vault_transaction_hash(&coin_spends);
         let checked = match origin {
-            SpendOrigin::Sage => check.check(coin_spends)?,
+            SpendOrigin::Sage | SpendOrigin::LastingOffer => check.check(coin_spends)?,
             SpendOrigin::Request => check.check_request(coin_spends, 0..address_count)?.0,
         };
 

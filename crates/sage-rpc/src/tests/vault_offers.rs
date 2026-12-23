@@ -1,0 +1,361 @@
+//! Offers of a vault, made, taken, listed and cancelled through the same endpoints as others.
+
+use anyhow::Result;
+use chia_wallet_sdk::utils::Address;
+use sage_api::{
+    Amount, CancelOffer, GetOffer, GetReservedCoins, GetSyncStatus, GetVault, ImportOffer, Login,
+    MakeOffer, MakeOfferResponse, MakePartialOffer, OfferAmount, OfferRecord, OfferRecordStatus,
+    SendXch, SignCoinSpends, TakeBackReservedCoins, TakeOffer, VaultOfferMode,
+};
+use sage_database::VaultConfig;
+use sage_wallet::{SyncEvent, vault_p2_puzzle_hash};
+use tokio::time::sleep;
+
+use super::{
+    vaults::{
+        WAIT, connected_app, create_vault, import, mnemonic, secret_key, unix_time, vault_id,
+        wait_until_confirmed,
+    },
+    *,
+};
+
+/// An app with a vault that nobody has used yet, which is open, and a wallet that can take its
+/// offers. Returns their fingerprints.
+async fn setup() -> Result<(TestApp, u32, u32)> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+
+    {
+        let mut sim = app.sim.lock().await;
+        for amount in [1000, 2000] {
+            sim.new_coin(vault_p2_puzzle_hash(launcher_id, 0), amount);
+        }
+    }
+
+    // This also announces the blocks before it.
+    let bob = app.setup_bls(10_000).await?;
+    let vault = app
+        .import_vault(import(vault_id(launcher_id), Some(mnemonic(1))))
+        .await?
+        .fingerprint;
+    wait_until_confirmed(&app, 3000).await?;
+
+    Ok((app, vault, bob))
+}
+
+fn xch(amount: u64) -> OfferAmount {
+    OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    }
+}
+
+/// Offers 500 for 200.
+async fn make(
+    app: &TestApp,
+    expires_at_second: Option<u64>,
+    reserve_coins: Option<bool>,
+) -> Result<MakeOfferResponse> {
+    app.make_offer(MakeOffer {
+        confirmed_handles: Vec::new(),
+        requested_assets: vec![xch(200)],
+        offered_assets: vec![xch(500)],
+        fee: Amount::u64(0),
+        receive_address: None,
+        expires_at_second,
+        auto_import: true,
+        coin_ids: None,
+        pre_split_fee: None,
+        pre_split_fee_per_cost: None,
+        reserve_coins,
+    })
+    .await
+}
+
+async fn offer(app: &TestApp, offer_id: &str) -> Result<OfferRecord> {
+    Ok(app
+        .get_offer(GetOffer {
+            offer_id: offer_id.to_string(),
+        })
+        .await?
+        .offer)
+}
+
+async fn wait_for_status(app: &TestApp, offer_id: &str, status: OfferRecordStatus) -> Result<()> {
+    timeout(Duration::from_secs(30), async {
+        while offer(app, offer_id).await?.status != status {
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    })
+    .await?
+}
+
+async fn wait_for_balance(app: &TestApp, balance: u64) -> Result<()> {
+    timeout(Duration::from_secs(30), async {
+        while app
+            .get_sync_status(GetSyncStatus {})
+            .await?
+            .selectable_balance
+            != Amount::u64(balance)
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    })
+    .await?
+}
+
+async fn take(app: &TestApp, offer: &str) -> Result<()> {
+    app.take_offer(TakeOffer {
+        offer: offer.to_string(),
+        amount: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    Ok(())
+}
+
+async fn offer_mode(app: &TestApp) -> Result<Option<VaultOfferMode>> {
+    Ok(app.get_vault(GetVault {}).await?.vault.offer_mode)
+}
+
+/// Sends 100 without a fee.
+async fn use_vault(app: &TestApp) -> Result<()> {
+    app.send_xch(SendXch {
+        address: Address::new(Bytes32::new([1; 32]), "txch".to_string()).encode()?,
+        amount: Amount::u64(100),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        deduct_fee: false,
+        coin_ids: None,
+        memos: Vec::new(),
+        clawback: None,
+        confirmed_handles: Vec::new(),
+        auto_submit: true,
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_reserved_vault_offer() -> Result<()> {
+    let (app, vault, bob) = setup().await?;
+
+    // A vault's first spend can't be moved, so its offers reserve their coins until then.
+    assert_eq!(offer_mode(&app).await?, Some(VaultOfferMode::NotUsedYet));
+    let made = make(&app, Some(unix_time()? + 3600), None).await?;
+    assert!(made.reserved_coins);
+    assert!(made.pre_split_transaction_id.is_some());
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+    assert!(offer(&app, &made.offer_id).await?.reserved_coins);
+    wait_until_confirmed(&app, 2500).await?;
+
+    let coins = app.get_reserved_coins(GetReservedCoins {}).await?.coins;
+    assert_eq!(coins.len(), 1);
+    assert_eq!(coins[0].amount, Amount::u64(500));
+    assert_eq!(coins[0].offer_id.as_ref(), Some(&made.offer_id));
+
+    // Using the vault doesn't get in the way.
+    use_vault(&app).await?;
+    wait_until_confirmed(&app, 2400).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    take(&app, &made.offer).await?;
+    wait_until_confirmed(&app, 10_300).await?;
+
+    app.login(Login { fingerprint: vault }).await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Completed).await?;
+    wait_for_balance(&app, 2600).await?;
+    let coins = app.get_reserved_coins(GetReservedCoins {}).await?.coins;
+    assert!(coins.is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_normal_vault_offer() -> Result<()> {
+    let (app, vault, bob) = setup().await?;
+    use_vault(&app).await?;
+    wait_until_confirmed(&app, 2900).await?;
+    assert_eq!(offer_mode(&app).await?, Some(VaultOfferMode::Normal));
+
+    // It only has to expire if the user wants it to.
+    let made = make(&app, None, None).await?;
+    assert!(!made.reserved_coins);
+    assert!(made.pre_split_transaction_id.is_none());
+    let record = offer(&app, &made.offer_id).await?;
+    assert_eq!(record.status, OfferRecordStatus::Active);
+    assert!(!record.reserved_coins);
+
+    // The vault can't take its own offer, since it can only be spent once in a transaction.
+    let error = take(&app, &made.offer).await.unwrap_err();
+    assert!(error.to_string().contains("its own offer"), "{error}");
+
+    app.cancel_offer(CancelOffer {
+        offer_id: made.offer_id.clone(),
+        fee: Amount::u64(10),
+        auto_submit: true,
+        coin_ids: None,
+        fee_per_cost: None,
+    })
+    .await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
+    wait_until_confirmed(&app, 2890).await?;
+
+    let made = make(&app, Some(unix_time()? + 3600), Some(false)).await?;
+    app.login(Login { fingerprint: bob }).await?;
+    take(&app, &made.offer).await?;
+    wait_until_confirmed(&app, 10_300).await?;
+
+    app.login(Login { fingerprint: vault }).await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Completed).await?;
+    wait_for_balance(&app, 2590).await?;
+
+    Ok(())
+}
+
+/// The coins of an offer can be found and taken back even without the offer.
+#[tokio::test]
+async fn test_take_back_reserved_coins() -> Result<()> {
+    let (app, _vault, _bob) = setup().await?;
+    let made = make(&app, None, Some(true)).await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+    wait_until_confirmed(&app, 2500).await?;
+
+    let coins = app.get_reserved_coins(GetReservedCoins {}).await?.coins;
+    let coin_ids: Vec<String> = coins.into_iter().map(|coin| coin.coin_id).collect();
+    let take_back = |coin_ids: Vec<String>| TakeBackReservedCoins {
+        coin_ids,
+        fee: Amount::u64(5),
+        fee_per_cost: None,
+        auto_submit: false,
+    };
+
+    let other = hex::encode([7; 32]);
+    app.take_back_reserved_coins(take_back(vec![other]))
+        .await
+        .unwrap_err();
+
+    let response = app
+        .take_back_reserved_coins(take_back(coin_ids.clone()))
+        .await?;
+    assert_eq!(response.summary.fee, Amount::u64(5));
+    assert!(
+        response
+            .summary
+            .inputs
+            .iter()
+            .any(|input| input.coin_id == coin_ids[0])
+    );
+
+    app.sign_coin_spends(SignCoinSpends {
+        coin_spends: response.coin_spends,
+        aggregated_signature: None,
+        auto_submit: true,
+        partial: false,
+    })
+    .await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
+    wait_until_confirmed(&app, 2995).await?;
+    let coins = app.get_reserved_coins(GetReservedCoins {}).await?.coins;
+    assert!(coins.is_empty());
+
+    // It's still possible to look at it again.
+    app.import_offer(ImportOffer {
+        offer: made.offer.clone(),
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_vault_offer() -> Result<()> {
+    let (mut app, vault, bob) = setup().await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.issue_cat(IssueCat {
+        name: "Partial".to_string(),
+        ticker: "PRT".to_string(),
+        amount: Amount::u64(1000),
+        revocable: false,
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.consume_until(|event| matches!(event, SyncEvent::CoinsUpdated))
+        .await;
+    wait_until_confirmed(&app, 9000).await?;
+    let asset_id = app.get_cats(GetCats {}).await?.cats[0]
+        .asset_id
+        .clone()
+        .expect("an asset ID");
+
+    app.login(Login { fingerprint: vault }).await?;
+    let made = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: xch(400),
+            requested_asset: OfferAmount {
+                asset_id: Some(asset_id.clone()),
+                hidden_puzzle_hash: None,
+                amount: Amount::u64(200),
+            },
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: Some(unix_time()? + 3600),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    wait_until_confirmed(&app, 2600).await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.take_offer(TakeOffer {
+        offer: made.offer.clone(),
+        amount: Some(Amount::u64(50)),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    wait_until_confirmed(&app, 9100).await?;
+
+    app.login(Login { fingerprint: vault }).await?;
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let token = app
+                .get_token(GetToken {
+                    asset_id: Some(asset_id.clone()),
+                })
+                .await?
+                .token;
+
+            if token.is_some_and(|token| token.balance == Amount::u64(50)) {
+                return anyhow::Ok(());
+            }
+
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    app.cancel_offer(CancelOffer {
+        offer_id: made.offer_id.clone(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        coin_ids: None,
+        fee_per_cost: None,
+    })
+    .await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
+    wait_until_confirmed(&app, 2900).await?;
+
+    Ok(())
+}

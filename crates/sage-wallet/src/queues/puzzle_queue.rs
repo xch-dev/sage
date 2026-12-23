@@ -46,7 +46,7 @@ impl PuzzleQueue {
 
     pub async fn start(mut self, delay: Duration) -> Result<(), WalletError> {
         loop {
-            self.process_batch().await?;
+            Box::pin(self.process_batch()).await?;
             sleep(delay).await;
         }
     }
@@ -423,6 +423,7 @@ async fn fetch_puzzles(
                     maker_puzzle_hash: info.maker_puzzle_hash,
                     requested_asset: info.requested_asset,
                     info: Some(*info),
+                    published_info: None,
                 };
 
                 children.retain(|(coin, _)| *coin != child.coin);

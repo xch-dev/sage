@@ -68,6 +68,7 @@ impl Wallet {
 
             tx.insert_vault_address(VaultAddressRow {
                 p2_puzzle_hash,
+                launcher_id,
                 nonce,
             })
             .await?;
