@@ -2,7 +2,13 @@
 
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AddressCard } from './AddressCard';
 
@@ -24,9 +30,13 @@ vi.mock('qr-code-styling', () => ({
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it('copies the address it shows, and draws its QR code once', async () => {
+  vi.useFakeTimers();
   writeText.mockResolvedValue(undefined);
   render(
     <I18nProvider i18n={i18n}>
@@ -37,7 +47,10 @@ it('copies the address it shows, and draws its QR code once', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: 'Copy address' }));
 
-  expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
+  await act(async () => undefined);
+  expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy();
   expect(writeText).toHaveBeenCalledWith('txch1mine');
+  act(() => vi.advanceTimersByTime(2000));
+  expect(screen.getByRole('button', { name: 'Copy address' })).toBeTruthy();
   expect(drawn.mock.calls).toEqual([['txch1mine']]);
 });

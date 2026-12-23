@@ -30,6 +30,7 @@ const host = vi.hoisted(() => ({
   wallet: {} as Record<string, unknown>,
   contacts: [] as { name: string; kind: string; resolution?: unknown }[],
   writeText: vi.fn(),
+  promptIfEnabled: vi.fn(),
   price: 0,
   sync: (): void => undefined,
 }));
@@ -47,11 +48,17 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('react-toastify', () => ({ toast: { success: vi.fn() } }));
 vi.mock('@/state', async () => {
-  const { useReducer } = await import('react');
+  const { useEffect, useReducer } = await import('react');
+  const updates = new Set<() => void>();
+  host.sync = () => updates.forEach((update) => update());
   return {
     useWalletState: () => {
-      // Like the real one, every update makes a new unit.
-      [, host.sync] = useReducer((updates: number) => updates + 1, 0);
+      // Like the real one, every update reaches every component and makes a new unit.
+      const [, update] = useReducer((count: number) => count + 1, 0);
+      useEffect(() => {
+        updates.add(update);
+        return () => void updates.delete(update);
+      }, []);
       return { sync: { unit: { ticker: 'TXCH', precision: 12 } } };
     },
   };
@@ -60,7 +67,7 @@ vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: host.addError }),
 }));
 vi.mock('@/hooks/useBiometric', () => ({
-  useBiometric: () => ({ promptIfEnabled: async () => true }),
+  useBiometric: () => ({ promptIfEnabled: host.promptIfEnabled }),
 }));
 vi.mock('@/hooks/usePrices', () => ({
   usePrices: () => ({
@@ -168,6 +175,7 @@ beforeEach(() => {
     isReadOnly: false,
     allowUnsigned: false,
   };
+  host.promptIfEnabled.mockResolvedValue(true);
   host.contacts = [];
   host.price = 0;
   host.getToken.mockResolvedValue({ token: { balance: '10000000000000' } });
@@ -433,6 +441,37 @@ describe('ConfirmationDialog', () => {
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
   });
 
+  it('signs the raw data without submitting it, and only once', async () => {
+    host.signCoinSpends.mockResolvedValue({
+      spend_bundle: { aggregated_signature: 'signed' },
+    });
+    host.submitTransaction.mockResolvedValue({});
+    confirm();
+    fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
+
+    host.promptIfEnabled.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign Transaction' }));
+    await act(async () => undefined);
+    expect(host.signCoinSpends).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign Transaction' }));
+    expect(await screen.findByRole('button', { name: 'Signed' })).toBeTruthy();
+    expect(
+      screen.getByRole('region', { name: 'Raw data (JSON)' }).textContent,
+    ).toContain('"aggregated_signature": "signed"');
+    expect(host.submitTransaction).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(host.submitTransaction).toHaveBeenCalled());
+    expect(host.submitTransaction).toHaveBeenCalledWith({
+      spend_bundle: {
+        coin_spends: COIN_SPENDS,
+        aggregated_signature: 'signed',
+      },
+    });
+    expect(host.signCoinSpends).toHaveBeenCalledOnce();
+  });
+
   it('gives a cold wallet the raw data up front, and nothing to submit', () => {
     host.wallet = { ...host.wallet, isReadOnly: true, allowUnsigned: true };
     confirm();
@@ -527,6 +566,19 @@ describe('TransactionReview', () => {
     expect(screen.getByText(status)).toBeTruthy();
     expect(screen.getByText(ALICE)).toBeTruthy();
     expect(screen.getByText('Last updated at height 9')).toBeTruthy();
+  });
+
+  it("doesn't say nothing is spent when it only spends coins Sage doesn't know", () => {
+    show(
+      <TransactionReview
+        summary={summary({ inputs: [spend('x', null, [])] })}
+        source='external'
+      />,
+    );
+    expect(
+      screen.getByText('None that Sage recognizes as yours.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('No coins being spent.')).toBeNull();
   });
 
   it("lists the coins of someone else's transaction, and doesn't say this wallet pays", () => {

@@ -1,4 +1,9 @@
-import { Asset, OfferRecord, TransactionCoinRecord } from '@/bindings';
+import {
+  Asset,
+  OfferRecord,
+  PartialOfferSummary,
+  TransactionCoinRecord,
+} from '@/bindings';
 import BigNumber from 'bignumber.js';
 
 export interface AssetChange {
@@ -84,10 +89,8 @@ function isExternal(coin: TransactionCoinRecord) {
 
 /**
  * The coins that the given partial offers were locked in: the first one, the ones that were filled,
- * and the one that holds what's left. The last coin of an offer that was partly filled and then
- * cancelled isn't in its record, so that's found from the fill that made it, if `transactions` has
- * it. Unverified offers are left out, like in the wallet's balance, since anyone can make a coin that
- * claims to be one of its offers.
+ * and the one that holds what's left. Unverified offers are left out, like in the wallet's balance,
+ * since anyone can make a coin that claims to be one of its offers.
  */
 export function partialOfferCoinIds(
   offers: OfferRecord[],
@@ -96,23 +99,44 @@ export function partialOfferCoinIds(
   const ids = new Set<string>();
 
   for (const { offer_id, summary } of offers) {
-    if (!summary.partial?.is_verified) continue;
+    const { partial } = summary;
+    if (!partial?.is_verified) continue;
 
     // A partial offer's ID is the ID of its first coin.
     ids.add(offer_id);
-    if (summary.partial.coin_id) ids.add(summary.partial.coin_id);
-    for (const fill of summary.partial.fills) ids.add(fill.coin_id);
-  }
+    for (const fill of partial.fills) ids.add(fill.coin_id);
 
-  for (const { spent, created } of transactions) {
-    for (const { asset } of spent.filter((coin) => ids.has(coin.coin_id))) {
-      for (const coin of created) {
-        if (isExternal(coin) && coin.asset.asset_id === asset.asset_id) {
-          ids.add(coin.coin_id);
-        }
-      }
-    }
+    const last = partial.coin_id ?? cancelledCoinId(partial, transactions);
+    if (last) ids.add(last);
   }
 
   return ids;
+}
+
+/**
+ * The last coin of an offer that was partly filled and then cancelled. It isn't in the offer's
+ * record, but the last fill made it with exactly what was left.
+ */
+function cancelledCoinId(
+  { fills, total_offered_amount, filled_offered_amount }: PartialOfferSummary,
+  transactions: TransactionCoins[],
+): string | undefined {
+  const left = BigNumber(total_offered_amount).minus(filled_offered_amount);
+  if (fills.length === 0 || left.isZero()) return undefined;
+
+  const filledId = fills[fills.length - 1].coin_id;
+
+  for (const { spent, created } of transactions) {
+    const filled = spent.find((coin) => coin.coin_id === filledId);
+    if (!filled) continue;
+
+    return created.find(
+      (coin) =>
+        isExternal(coin) &&
+        coin.asset.asset_id === filled.asset.asset_id &&
+        left.eq(coin.amount),
+    )?.coin_id;
+  }
+
+  return undefined;
 }

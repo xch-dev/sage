@@ -37,6 +37,7 @@ vi.mock('@/bindings', () => ({
         token('a', 'Dollar', 5),
         token('b', 'Mystery', 7),
         token('hidden', 'Spam', 9, false),
+        token('empty', 'Empty', 0),
       ],
     }),
   },
@@ -67,6 +68,9 @@ vi.mock('@/components/RecentActivity', () => ({ RecentActivity: () => null }));
 vi.mock('@/components/TokenGridView', () => ({
   TokenGridView: () => <div>Grid</div>,
 }));
+
+const { exportTokens } = vi.hoisted(() => ({ exportTokens: vi.fn() }));
+vi.mock('@/lib/exportTokens', () => ({ exportTokens }));
 
 i18n.loadAndActivate({ locale: 'en-US', messages: {} });
 
@@ -156,4 +160,39 @@ it.each([
   await screen.findAllByRole('listitem');
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title);
   Object.assign(access, { isReadOnly: false, isWatchOnly: false });
+});
+
+it('changes what the list shows from its menu', async () => {
+  mount();
+  await screen.findAllByRole('listitem');
+  const names = () =>
+    screen
+      .getAllByRole('listitem')
+      .map(
+        (row) => /TXCH|Dollar|Mystery|Spam|Empty/.exec(row.textContent)?.[0],
+      );
+  const choose = async (name: RegExp) => {
+    fireEvent.keyDown(screen.getByRole('button', { name: 'View options' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name }));
+  };
+  expect(names()).toEqual(['TXCH', 'Dollar', 'Mystery']);
+
+  await choose(/^Reveal Hidden/);
+  expect(names()).toEqual(['TXCH', 'Dollar', 'Mystery', 'Spam']);
+
+  await choose(/^Show Zero Balance/);
+  expect(names()).toEqual(['TXCH', 'Dollar', 'Empty', 'Mystery', 'Spam']);
+
+  await choose(/^Sort by Balance/);
+  expect(names()).toEqual(['TXCH', 'Dollar', 'Mystery', 'Empty', 'Spam']);
+
+  await choose(/^Export/);
+  expect(
+    exportTokens.mock.calls[0][0].map(({ name }: { name: string }) => name),
+  ).toEqual(names());
+
+  await choose(/^Switch to grid/);
+  expect(screen.getByText('Grid')).toBeTruthy();
 });
