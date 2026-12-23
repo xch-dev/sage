@@ -685,6 +685,14 @@ describe('WalletConnectProvider proposals', () => {
     expect(screen.queryByText('Connect to a Site')).toBeNull();
   });
 
+  it('says when a site has no name that can be seen', async () => {
+    await renderProvider();
+    const prop = proposal();
+    prop.params.proposer.metadata.name = '\u200b\u3164';
+    await emit('session_proposal', prop);
+    expect(await screen.findByText('Unnamed site')).toBeTruthy();
+  });
+
   it('rejects a second proposal while the first is shown', async () => {
     await renderProvider();
     const first = proposal();

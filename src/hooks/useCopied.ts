@@ -5,25 +5,31 @@ import { useRef, useState } from 'react';
 
 const COPIED_MS = 2000;
 
-/** Copies text, with `copied` saying so for a moment once that has worked. */
+/**
+ * Copies `text`, with `copied` saying so for a moment once that has worked. It stops saying so when
+ * `text` changes, since the new text isn't what was copied.
+ */
 export function useCopied(
+  text: string,
   copyText: (text: string) => Promise<void> = writeText,
 ) {
   const { addError } = useErrors();
-  const [copied, setCopied] = useState(false);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const copy = async (text: string) => {
+  const copy = async () => {
+    clearTimeout(timer.current);
     try {
       await copyText(text);
     } catch (error) {
+      setCopiedText(null);
       addError(toCustomError(error));
       return;
     }
-    setCopied(true);
+    setCopiedText(text);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+    timer.current = setTimeout(() => setCopiedText(null), COPIED_MS);
   };
 
-  return { copied, copy };
+  return { copied: copiedText === text, copy };
 }

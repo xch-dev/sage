@@ -1,3 +1,4 @@
+import { CopyButton } from '@/components/CopyButton';
 import { commands, OfferRecordStatus, OfferSummary } from '@/bindings';
 import { Assets } from '@/components/Assets';
 import { MarketplaceCard } from '@/components/MarketplaceCard';
@@ -7,7 +8,6 @@ import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
 import { cn, formatTimestamp, fromMojos } from '@/lib/utils';
-import { useCopied } from '@/hooks/useCopied';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
@@ -18,8 +18,6 @@ import { platform } from '@tauri-apps/plugin-os';
 import {
   Calendar,
   Clock,
-  Copy,
-  CopyCheckIcon,
   HandCoinsIcon,
   InfoIcon,
   Share,
@@ -57,7 +55,6 @@ export function OfferCard({
   compact = false,
 }: OfferCardProps) {
   const walletState = useWalletState();
-  const { copied, copy } = useCopied();
   const { isTestnet } = useNetwork();
   // State to track which CATs are present in the wallet
   const [catPresence, setCatPresence] = useState<CatPresence>({});
@@ -117,21 +114,11 @@ export function OfferCard({
             {offer && (
               <div className='flex items-center gap-2'>
                 {!isMobile && (
-                  <button
-                    type='button'
-                    onClick={() => copy(offer)}
-                    className='flex items-center gap-2 px-3 py-1.5 rounded-md border hover:bg-accent w-fit'
-                    title={copied ? t`Copied` : t`Copy offer`}
-                  >
-                    {copied ? (
-                      <CopyCheckIcon
-                        className='h-4 w-4 text-emerald-500'
-                        aria-hidden='true'
-                      />
-                    ) : (
-                      <Copy className='h-4 w-4' aria-hidden='true' />
-                    )}
-                  </button>
+                  <CopyButton
+                    value={offer}
+                    className='h-auto w-fit px-3 py-1.5'
+                    aria-label={t`Copy offer`}
+                  />
                 )}
                 {isMobile && (
                   <button

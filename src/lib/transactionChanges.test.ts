@@ -180,31 +180,36 @@ describe('partialOfferCoinIds', () => {
     expect(ids.size).toBe(0);
   });
 
-  it('finds the last coin of a cancelled offer from the fill that made it', () => {
+  it('finds the last coin of a cancelled offer from the last fill', () => {
     const first = coin('cat', 300, 'external');
-    const last = coin('cat', 200, 'external');
+    const second = coin('cat', 200, 'external');
+    const last = coin('cat', 100, 'external');
     const cancelled = offer(first.coin_id, {
       coin_id: null,
-      fills: [{ coin_id: first.coin_id }],
+      fills: [{ coin_id: first.coin_id }, { coin_id: second.coin_id }],
       total_offered_amount: 300,
-      filled_offered_amount: 100,
+      filled_offered_amount: 200,
     });
-    const fill = {
+    const firstFill = {
       spent: [first],
+      created: [coin('cat', 100), second],
+    };
+    const lastFill = {
+      spent: [second],
       // Coins that aren't what's left of the offer, such as a fake one or a send in the same block.
       created: [
         coin('cat', 999, 'external'),
-        coin(null, 200, 'external'),
-        coin('cat', 200),
+        coin(null, 100, 'external'),
+        coin('cat', 100),
         last,
       ],
     };
     const cancel = {
       spent: [last],
-      created: [coin('cat', 200), coin('cat', 50, 'external')],
+      created: [coin('cat', 100), coin('cat', 50, 'external')],
     };
 
-    const ids = partialOfferCoinIds([cancelled], [cancel, fill]);
-    expect([...ids]).toEqual([first.coin_id, last.coin_id]);
+    const ids = partialOfferCoinIds([cancelled], [cancel, lastFill, firstFill]);
+    expect([...ids]).toEqual([first.coin_id, second.coin_id, last.coin_id]);
   });
 });

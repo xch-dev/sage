@@ -1,7 +1,8 @@
 import { useCopied } from '@/hooks/useCopied';
 import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
 import { CopyCheckIcon, CopyIcon } from 'lucide-react';
-import { Button } from './ui/button';
+import { Button, ButtonProps } from './ui/button';
 
 interface CopyButtonProps {
   value: string;
@@ -15,16 +16,18 @@ export function CopyButton({
   className,
   'aria-label': ariaLabel,
 }: CopyButtonProps) {
-  const { copied, copy } = useCopied();
+  const { copied, copy } = useCopied(value);
+  const label = copied ? t`Copied` : (ariaLabel ?? t`Copy ${value}`);
 
   return (
     <Button
+      type='button'
       size='icon'
       variant='outline'
-      onClick={() => copy(value)}
+      onClick={copy}
       className={className}
-      aria-label={copied ? t`Copied` : (ariaLabel ?? t`Copy ${value}`)}
-      title={copied ? t`Copied` : t`Copy ${value}`}
+      aria-label={label}
+      title={label}
     >
       {copied ? (
         <CopyCheckIcon
@@ -37,6 +40,31 @@ export function CopyButton({
           aria-hidden='true'
         />
       )}
+    </Button>
+  );
+}
+
+interface CopyTextButtonProps extends Omit<ButtonProps, 'value' | 'onClick'> {
+  value: string;
+  copyText?: (text: string) => Promise<void>;
+}
+
+/** A `CopyButton` with words on it, which say "Copied" for a moment. */
+export function CopyTextButton({
+  value,
+  copyText,
+  children,
+  ...props
+}: CopyTextButtonProps) {
+  const { copied, copy } = useCopied(value, copyText);
+  const Icon = copied ? CopyCheckIcon : CopyIcon;
+
+  return (
+    <Button type='button' {...props} onClick={copy}>
+      <Icon className='mr-1.5 h-4 w-4' aria-hidden='true' />
+      <span aria-live='polite'>
+        {copied ? <Trans>Copied</Trans> : children}
+      </span>
     </Button>
   );
 }

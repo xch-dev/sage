@@ -60,3 +60,20 @@ it("shows the error when it can't copy", async () => {
   expect(addError).toHaveBeenCalledOnce();
   expect(label()).toBe('Copy abc');
 });
+
+it('only says it copied the value that it copied', async () => {
+  const { rerender } = render(<CopyButton value='abc' />);
+  await press();
+  expect(label()).toBe('Copied');
+
+  rerender(<CopyButton value='def' />);
+  expect(label()).toBe('Copy def');
+});
+
+it("stops saying it copied when copying again doesn't work", async () => {
+  render(<CopyButton value='abc' />);
+  await press();
+  writeText.mockRejectedValue(new Error('No clipboard'));
+  await press();
+  expect(label()).toBe('Copy abc');
+});

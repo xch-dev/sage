@@ -1,3 +1,4 @@
+import { siteName } from '@/walletconnect/siteName';
 import {
   commands,
   OfferHandleNft,
@@ -1659,7 +1660,7 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
               <Trans>Site</Trans>
             </div>
             <div className='text-sm text-muted-foreground wrap-break-word'>
-              {metadata.name || <Trans>Unnamed site</Trans>}
+              {siteName(metadata) ?? <Trans>Unnamed site</Trans>}
             </div>
             <div className='text-sm text-muted-foreground font-mono break-all'>
               {metadata.url}
@@ -1761,10 +1762,7 @@ function RequestDialog({
   const commandInfo = walletConnectCommands[method];
   const peerMetadata = signClient?.session.get(request.topic)?.peer.metadata;
 
-  // The site picks its name, which mustn't be able to hide or reorder the text around it.
-  const siteName =
-    (peerMetadata?.name ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim() ||
-    t`An unnamed site`;
+  const site = siteName(peerMetadata) ?? t`An unnamed site`;
   const walletName = wallet?.name ?? t`your wallet`;
 
   // The component is selected by `method`, so its params always match `parsedParams`.
@@ -1829,7 +1827,7 @@ function RequestDialog({
           {peerMetadata && (
             <p className='text-sm wrap-anywhere'>
               <Trans>
-                <bdi className='font-bold'>{siteName}</bdi> is asking{' '}
+                <bdi className='font-bold'>{site}</bdi> is asking{' '}
                 <bdi className='font-bold'>{walletName}</bdi> to approve this.
               </Trans>
             </p>

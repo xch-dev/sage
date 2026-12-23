@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import { Amount, Asset, OptionRecord } from '@/bindings';
 import { AssetIcon } from '@/components/AssetIcon';
 import { NumberFormat } from '@/components/NumberFormat';
@@ -20,7 +21,6 @@ import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { InfoCircledIcon } from '@radix-ui/react-icons';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   AlertCircle,
   Copy,
@@ -164,17 +164,14 @@ export function OptionCard({ option, actionHandlers }: OptionCardProps) {
                   </DropdownMenuItem>
                 )}
 
-                <DropdownMenuItem
+                <CopyMenuItem
                   className='cursor-pointer'
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    writeText(option.launcher_id);
-                    toast.success(t`Option ID copied to clipboard`);
-                  }}
+                  value={option.launcher_id}
+                  message={t`Option ID copied to clipboard`}
                 >
                   <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
                   <Trans>Copy ID</Trans>
-                </DropdownMenuItem>
+                </CopyMenuItem>
 
                 <DropdownMenuItem
                   className='cursor-pointer'

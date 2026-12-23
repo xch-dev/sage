@@ -1,6 +1,6 @@
+import { CopyButton } from '@/components/CopyButton';
 import { OfferSummary } from '@/bindings';
 import StyledQRCode from '@/components/StyledQrCode';
-import { useCopied } from '@/hooks/useCopied';
 import { getOfferHash } from '@/lib/offerUpload';
 import { OfferState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
@@ -8,7 +8,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
-import { Copy, CopyCheckIcon, ExternalLink, Share } from 'lucide-react';
+import { ExternalLink, Share } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 
@@ -47,7 +47,6 @@ export function MarketplaceCard({
 }: MarketplaceCardProps) {
   const [isOnMarketplace, setIsOnMarketplace] = useState<boolean | null>(null);
   const [offerHash, setOfferHash] = useState<string>('');
-  const { copied, copy } = useCopied();
   const isMobile = platform() === 'ios' || platform() === 'android';
   const marketplaceName = marketplace.name;
 
@@ -152,25 +151,12 @@ export function MarketplaceCard({
           </button>
         )}
 
-        {isOnMarketplace && !isMobile && (
-          <button
-            type='button'
-            onClick={() =>
-              offerHash &&
-              copy(marketplace.getMarketplaceLink(offerHash, isTestnet))
-            }
-            className='flex items-center gap-2 px-3 py-1.5 rounded-md border hover:bg-accent w-fit'
-            title={copied ? t`Copied` : t`Copy marketplace link`}
-          >
-            {copied ? (
-              <CopyCheckIcon
-                className='h-4 w-4 text-emerald-500'
-                aria-hidden='true'
-              />
-            ) : (
-              <Copy className='h-4 w-4' aria-hidden='true' />
-            )}
-          </button>
+        {isOnMarketplace && offerHash && !isMobile && (
+          <CopyButton
+            value={marketplace.getMarketplaceLink(offerHash, isTestnet)}
+            className='h-auto w-fit px-3 py-1.5'
+            aria-label={t`Copy marketplace link`}
+          />
         )}
       </div>
 

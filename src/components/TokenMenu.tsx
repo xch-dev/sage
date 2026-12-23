@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -83,26 +84,22 @@ export function TokenMenu({
               <ExternalLink className='mr-2 h-4 w-4' aria-hidden='true' />
               <Trans>View on dexie</Trans>
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => {
-                navigator.clipboard.writeText(assetId);
-                toast.success(t`Asset ID copied to clipboard`);
-              }}
+            <CopyMenuItem
+              value={assetId}
+              message={t`Asset ID copied to clipboard`}
             >
               <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
               <Trans>Copy Asset ID</Trans>
-            </DropdownMenuItem>
+            </CopyMenuItem>
           </>
         )}
-        <DropdownMenuItem
-          onClick={() => {
-            navigator.clipboard.writeText(balance.toString());
-            toast.success(t`Balance copied to clipboard`);
-          }}
+        <CopyMenuItem
+          value={balance.toString()}
+          message={t`Balance copied to clipboard`}
         >
           <CoinsIcon className='mr-2 h-4 w-4' aria-hidden='true' />
           <Trans>Copy Balance</Trans>
-        </DropdownMenuItem>
+        </CopyMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

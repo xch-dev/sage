@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import { DataTableColumnDef } from '@/components/ui/data-table';
 import { OptionRecord } from '@/bindings';
 import { AssetIcon } from '@/components/AssetIcon';
@@ -12,7 +13,6 @@ import { OptionActionHandlers } from '@/hooks/useOptionActions';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   AlertCircle,
   Copy,
@@ -25,7 +25,6 @@ import {
   Undo2,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { toast } from 'react-toastify';
 import { NumberFormat } from './NumberFormat';
 
 export const columns = (
@@ -228,15 +227,13 @@ export const columns = (
               </>
             )}
 
-            <DropdownMenuItem
-              onClick={() => {
-                writeText(option.launcher_id);
-                toast.success(t`Option ID copied to clipboard`);
-              }}
+            <CopyMenuItem
+              value={option.launcher_id}
+              message={t`Option ID copied to clipboard`}
             >
               <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
               <Trans>Copy ID</Trans>
-            </DropdownMenuItem>
+            </CopyMenuItem>
 
             {actionHandlers?.onToggleVisibility && (
               <DropdownMenuItem

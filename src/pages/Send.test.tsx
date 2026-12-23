@@ -393,7 +393,12 @@ it('keeps the take-back window after trying a send to several people', async () 
   const bulk = screen.getByLabelText('Send in Bulk (Airdrop)');
   fireEvent.click(bulk);
   expect(screen.queryByLabelText(/^Days/)).toBeNull();
-  fireEvent.click(bulk);
+  showMore();
+  expect(
+    screen.getByRole('button', { name: 'More options, using: bulk send' }),
+  ).toBeTruthy();
+  showMore();
+  fireEvent.click(screen.getByLabelText('Send in Bulk (Airdrop)'));
   fireEvent.click(review());
 
   await waitFor(() => expect(host.sendXch).toHaveBeenCalledOnce());

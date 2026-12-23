@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import {
   commands,
   events,
@@ -17,7 +18,6 @@ import { useWallet } from '@/contexts/WalletContext';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   Copy,
   EyeIcon,
@@ -580,20 +580,17 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                   </span>
                 </DropdownMenuItem>
 
-                <DropdownMenuItem
+                <CopyMenuItem
                   className='cursor-pointer'
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    writeText(nft.launcher_id);
-                    toast.success(t`NFT ID copied to clipboard`);
-                  }}
+                  value={nft.launcher_id}
+                  message={t`NFT ID copied to clipboard`}
                   aria-label={t`Copy NFT ID to clipboard`}
                 >
                   <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
                   <span>
                     <Trans>Copy ID</Trans>
                   </span>
-                </DropdownMenuItem>
+                </CopyMenuItem>
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
