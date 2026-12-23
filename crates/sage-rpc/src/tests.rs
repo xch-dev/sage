@@ -3,6 +3,7 @@ mod fees;
 mod keys;
 mod locking;
 mod partial_offers;
+mod paths;
 mod recipients;
 mod rpc_server;
 mod spend_lock;
