@@ -154,8 +154,11 @@ pub enum Error {
     #[error("Sage doesn't recognize how this vault is set up")]
     UnknownVaultSetup,
 
-    #[error("The open wallet isn't a vault")]
-    NotVaultWallet,
+    #[error("A vault's addresses don't have public keys. Sign by address instead")]
+    VaultPublicKeys,
+
+    #[error("A vault's change always returns to the vault")]
+    VaultChangeAddress,
 
     #[error("A vault only exists on the network that it was created on")]
     VaultNetwork,
@@ -481,7 +484,8 @@ impl Error {
             | Self::NotVaultKey
             | Self::VaultKeyWithoutSecret
             | Self::UnknownVaultSetup
-            | Self::NotVaultWallet
+            | Self::VaultPublicKeys
+            | Self::VaultChangeAddress
             | Self::PartialOffersHoldFunds(..)
             | Self::PartialOfferCheck(..)
             | Self::KeyConflict(..)

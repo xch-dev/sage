@@ -23,8 +23,8 @@ use sage_wallet::{Status, WalletError, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Error, Result, Sage, parse_asset_id, parse_coin_id, parse_did_id, parse_hash, parse_nft_id,
-    parse_program, parse_public_key, parse_signature, parse_signature_message,
+    Error, Result, Sage, WalletAccess, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
+    parse_nft_id, parse_program, parse_public_key, parse_signature, parse_signature_message,
 };
 
 impl Sage {
@@ -198,8 +198,11 @@ impl Sage {
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
 
-        // A watch wallet can't sign for its coins, so none of them can be spent.
-        let (spendable, spendable_coin_count) = if self.is_watch_only() {
+        // Without the keys to sign for its coins, none of them can be spent.
+        let (spendable, spendable_coin_count) = if matches!(
+            self.wallet_access().await?,
+            Some(WalletAccess::Watch | WalletAccess::ViewOnlyVault)
+        ) {
             (0, 0)
         } else {
             (balance.selectable, balance.selectable_coin_count)

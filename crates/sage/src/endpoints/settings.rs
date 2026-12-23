@@ -210,6 +210,11 @@ impl Sage {
         else {
             return Err(Error::UnknownFingerprint);
         };
+
+        if req.change_address.is_some() && matches!(wallet_config.kind, WalletKind::Vault { .. }) {
+            return Err(Error::VaultChangeAddress);
+        }
+
         wallet_config.change_address = req.change_address;
         self.save_config()?;
         self.switch_wallet().await?;

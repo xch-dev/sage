@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
 };
 use sage_api::{
     AddVaultKey, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit, GetWalletAddress,
-    ImportVault, VaultKeyKind, VaultKeyRole, VaultState, WalletKind,
+    ImportVault, SetChangeAddress, VaultKeyKind, VaultKeyRole, VaultState, WalletKind,
 };
 use sage_database::VaultConfig;
 use sage_wallet::{SyncEvent, VaultMarker, build_vault, vault_p2_puzzle_hash};
@@ -373,6 +373,70 @@ async fn test_vault_endpoints_need_a_vault() -> Result<()> {
         .await,
         "isn't a vault",
     )?;
+
+    Ok(())
+}
+
+/// What an endpoint does is decided by one table, before anything else happens.
+#[tokio::test]
+async fn test_view_only_vault_refuses_to_sign() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+
+    // The recovery key can't spend from the vault either.
+    let fingerprint = app
+        .import_vault(import(vault_id(launcher_id), Some(mnemonic(2))))
+        .await?
+        .fingerprint;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+
+    let refusal = "doesn't have the keys to sign for this vault";
+    let address =
+        Address::new(vault_p2_puzzle_hash(launcher_id, 0), "txch".to_string()).encode()?;
+
+    expect_error(
+        app.send_xch(SendXch {
+            address: address.clone(),
+            amount: Amount::u64(1),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            deduct_fee: false,
+            coin_ids: None,
+            memos: Vec::new(),
+            clawback: None,
+            confirmed_handles: Vec::new(),
+            auto_submit: false,
+        })
+        .await,
+        refusal,
+    )?;
+    expect_error(
+        app.sign_coin_spends(SignCoinSpends {
+            coin_spends: Vec::new(),
+            aggregated_signature: None,
+            auto_submit: false,
+            partial: false,
+        })
+        .await,
+        refusal,
+    )?;
+
+    // Change always returns to the vault.
+    expect_error(
+        app.set_change_address(SetChangeAddress {
+            fingerprint,
+            change_address: Some(address),
+        })
+        .await,
+        "always returns to the vault",
+    )?;
+    app.set_change_address(SetChangeAddress {
+        fingerprint,
+        change_address: None,
+    })
+    .await?;
 
     Ok(())
 }

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use sage::WalletAccess;
 use tauri::{AppHandle, Manager, State, Webview};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -170,12 +171,31 @@ async fn process_shared(
         }
     }
 
-    if method.requires_signing() && app_state.read().await.is_watch_only() {
-        return Ok(RustBridgeInvokeResult::error(
-            &request.id,
-            "watch_only",
-            "Watch-only wallets can't create or sign transactions",
-        ));
+    if method.requires_signing() {
+        let access = app_state
+            .read()
+            .await
+            .wallet_access()
+            .await
+            .map_err(|error| error.to_string())?;
+
+        let refusal = match access {
+            Some(WalletAccess::Watch) => Some((
+                "watch_only",
+                "Watch-only wallets can't create or sign transactions",
+            )),
+            Some(WalletAccess::ViewOnlyVault) => Some((
+                "view_only_vault",
+                "This vault's everyday keys aren't in Sage, so it can't sign",
+            )),
+            // A wallet with only a public key can still create a transaction for the app to use.
+            Some(WalletAccess::SeedPhrase | WalletAccess::PublicKey | WalletAccess::Vault)
+            | None => None,
+        };
+
+        if let Some((code, message)) = refusal {
+            return Ok(RustBridgeInvokeResult::error(&request.id, code, message));
+        }
     }
 
     match method

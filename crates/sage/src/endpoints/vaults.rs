@@ -421,7 +421,7 @@ impl Sage {
             .wallet_entry(wallet.fingerprint)
             .map(|wallet| &wallet.kind)
         else {
-            return Err(Error::NotVaultWallet);
+            return Err(WalletError::NotVault.into());
         };
 
         let keys = keys
