@@ -64,8 +64,9 @@ export function WalletSettings({ fingerprint }: { fingerprint: number }) {
   const { wallet: activeWallet, setWallet: setActiveWallet } = useWallet();
 
   const [wallet, setWallet] = useState<Wallet | null>(null);
-  // Watch wallets only know their addresses, so they have no change address.
-  const { isWatchOnly } = useWallet();
+  // Watch wallets only know their addresses, so they have no change address. A vault's change goes
+  // back to the vault, which only exists on one network.
+  const { isWatchOnly, isVault } = useWallet();
   const [localName, setLocalName] = useState<string>('');
   const [localChangeAddress, setLocalChangeAddress] = useState('');
   const [networks, setNetworks] = useState<Network[]>([]);
@@ -220,54 +221,56 @@ export function WalletSettings({ fingerprint }: { fingerprint: number }) {
         }
       />
 
-      <SettingItem
-        label={t`Override Network`}
-        description={
-          wallet?.network || !defaultNetwork
-            ? t`Override the default network for this wallet`
-            : t`Using the default network (${defaultNetwork})`
-        }
-        control={
-          <Switch
-            checked={!!wallet?.network}
-            onCheckedChange={(checked) => {
-              if (checked) {
-                addNetworkOverride();
-              } else {
-                setNetworkOverride(null);
-              }
-            }}
-          />
-        }
-      >
-        {!!wallet?.network && (
-          <div className='mt-3'>
-            <Select
-              value={wallet?.network}
-              onValueChange={(name) => {
-                setNetworkOverride(name);
+      {!isVault && (
+        <SettingItem
+          label={t`Override Network`}
+          description={
+            wallet?.network || !defaultNetwork
+              ? t`Override the default network for this wallet`
+              : t`Using the default network (${defaultNetwork})`
+          }
+          control={
+            <Switch
+              checked={!!wallet?.network}
+              onCheckedChange={(checked) => {
+                if (checked) {
+                  addNetworkOverride();
+                } else {
+                  setNetworkOverride(null);
+                }
               }}
-            >
-              <SelectTrigger
-                id='network'
-                aria-label='Select network'
-                className='w-[140px]'
+            />
+          }
+        >
+          {!!wallet?.network && (
+            <div className='mt-3'>
+              <Select
+                value={wallet?.network}
+                onValueChange={(name) => {
+                  setNetworkOverride(name);
+                }}
               >
-                <SelectValue placeholder={<Trans>Select network</Trans>} />
-              </SelectTrigger>
-              <SelectContent>
-                {networks.map((network) => (
-                  <SelectItem key={network.name} value={network.name}>
-                    {network.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-      </SettingItem>
+                <SelectTrigger
+                  id='network'
+                  aria-label='Select network'
+                  className='w-[140px]'
+                >
+                  <SelectValue placeholder={<Trans>Select network</Trans>} />
+                </SelectTrigger>
+                <SelectContent>
+                  {networks.map((network) => (
+                    <SelectItem key={network.name} value={network.name}>
+                      {network.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+        </SettingItem>
+      )}
 
-      {!isWatchOnly && (
+      {!isWatchOnly && !isVault && (
         <SettingItem
           label={t`Change Address`}
           description={t`Set a specific address to send change to`}
@@ -308,8 +311,8 @@ export function WalletSyncSettings({ fingerprint }: { fingerprint: number }) {
   const [key, setKey] = useState<KeyInfo | null>(null);
   // Holds the wallet's Delta Sync override.
   const [wallet, setWallet] = useState<Wallet | null>(null);
-  // Watch wallets only know their addresses, so they have no derivations.
-  const { isWatchOnly } = useWallet();
+  // Watch wallets only know their addresses, and vaults don't derive theirs from a key.
+  const { isWatchOnly, isVault } = useWallet();
   const [deriveOpen, setDeriveOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [resyncOpen, setResyncOpen] = useState(false);
@@ -463,7 +466,7 @@ export function WalletSyncSettings({ fingerprint }: { fingerprint: number }) {
         />
       </SettingsSection>
 
-      {!isWatchOnly && (
+      {!isWatchOnly && !isVault && (
         <SettingsSection title={t`Addresses`}>
           <SettingItem
             label={t`Derivation Index`}

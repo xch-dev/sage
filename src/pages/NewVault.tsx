@@ -7,13 +7,13 @@ import SafeAreaView from '@/components/SafeAreaView';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
+import { RaiseFeeDialog } from '@/components/vaults/RaiseFeeDialog';
 import { RecoveryKit } from '@/components/vaults/RecoveryKit';
 import { VaultFeeDialog } from '@/components/vaults/VaultFeeDialog';
 import { useVault } from '@/contexts/VaultContext';
 import { useWallet } from '@/contexts/WalletContext';
-import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
-import { toCustomError } from '@/lib/errors';
+import { useVaultSubmit } from '@/hooks/useVaultSubmit';
 import { isCreatingVault } from '@/lib/vaults';
 import {
   logoutAndUpdateState,
@@ -88,7 +88,6 @@ function Progress({
 }
 
 function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
-  const { refreshVault } = useVault();
   const [isSlow, setIsSlow] = useState(false);
   const [dialog, setDialog] = useState<'raise' | 'cancel' | null>(null);
 
@@ -139,21 +138,14 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
         </AlertDescription>
       </Alert>
       {dialog === 'raise' && (
-        <VaultFeeDialog
-          open
-          onOpenChange={close}
-          title={<Trans>Raise Fee</Trans>}
+        <RaiseFeeDialog
           description={
             <Trans>
               This replaces the transaction with one that pays more. The vault
               and its address stay the same.
             </Trans>
           }
-          submitLabel={<Trans>Raise Fee</Trans>}
-          request={(fee, auto_submit) =>
-            commands.raiseVaultOperationFee({ ...fee, auto_submit })
-          }
-          onDone={refreshVault}
+          onClose={close}
         />
       )}
       {dialog === 'cancel' && (
@@ -208,8 +200,7 @@ function CancelDialog({
 
   return (
     <VaultFeeDialog
-      open
-      onOpenChange={onClose}
+      onClose={onClose}
       title={title}
       description={
         <Trans>
@@ -231,26 +222,18 @@ function Failed() {
   const navigate = useNavigate();
   const { wallet } = useWallet();
   const { addError } = useErrors();
-  const { promptIfEnabled } = useBiometric();
-  const [pending, setPending] = useState(false);
+  const { pending, submit } = useVaultSubmit(addError);
 
-  const remove = async () => {
-    if (!wallet || !(await promptIfEnabled())) return;
-    setPending(true);
-
-    try {
+  const remove = () =>
+    submit(async () => {
+      if (!wallet) return;
       await commands.deleteWallet({
         fingerprint: wallet.fingerprint,
         delete_keys: false,
       });
       await logoutAndUpdateState();
       navigate('/');
-    } catch (error) {
-      addError(toCustomError(error));
-    } finally {
-      setPending(false);
-    }
-  };
+    });
 
   return (
     <Panel
@@ -263,9 +246,9 @@ function Failed() {
     >
       <p className='text-sm text-muted-foreground'>
         <Trans>
-          Nothing was lost. The wallet that would have paid spent its coins on
-          something else first. Sage keeps the keys that you made for this
-          vault, and you can create another one.
+          Nothing was lost. The coins that would have paid for it are back in
+          your wallet, or were used for something else first. Sage keeps the
+          keys that you made for this vault, and you can create another one.
         </Trans>
       </p>
       <ActionBar>

@@ -19,15 +19,20 @@ import { useVault } from '@/contexts/VaultContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
-import { hasEverydayKeys, isPossibleKey, saveRecoveryKit } from '@/lib/vaults';
+import {
+  countMissingKeys,
+  hasEverydayKeys,
+  isPossibleKey,
+  saveRecoveryKit,
+} from '@/lib/vaults';
 import { cleanKey } from '@/lib/walletKey';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Check, Clock, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { PropsWithChildren, ReactNode, useState } from 'react';
 import { useLocalStorage } from 'usehooks-ts';
-import { VaultFeeDialog } from './VaultFeeDialog';
-import { WordsField } from './WordsField';
+import { RaiseFeeDialog } from './RaiseFeeDialog';
+import { RecoveryWordsFields } from './RecoveryWordsFields';
 
 /** How something that Sage does to the open vault is going, and what can be done about it. */
 export function OperationNotice({ vault }: { vault: VaultInfo }) {
@@ -43,7 +48,7 @@ export function OperationNotice({ vault }: { vault: VaultInfo }) {
         <Waiting operation={operation} />
       );
     case 'needs_key':
-      return <NeedsKey />;
+      return <NeedsKey vault={vault} />;
     case 'cancelling':
       return <Cancelling />;
     case 'confirming':
@@ -77,7 +82,6 @@ const Actions = ({ children }: PropsWithChildren) => (
 );
 
 function Pending({ operation }: { operation: VaultOperationInfo }) {
-  const { refreshVault } = useVault();
   const [isRaising, setIsRaising] = useState(false);
   const { error, kind } = operation;
 
@@ -113,21 +117,14 @@ function Pending({ operation }: { operation: VaultOperationInfo }) {
         <CancelButton />
       </Actions>
       {isRaising && (
-        <VaultFeeDialog
-          open
-          onOpenChange={setIsRaising}
-          title={<Trans>Raise Fee</Trans>}
+        <RaiseFeeDialog
           description={
             <Trans>
               This replaces the transaction with one that pays more, and does
               the same.
             </Trans>
           }
-          submitLabel={<Trans>Raise Fee</Trans>}
-          request={(fee, auto_submit) =>
-            commands.raiseVaultOperationFee({ ...fee, auto_submit })
-          }
-          onDone={refreshVault}
+          onClose={() => setIsRaising(false)}
         />
       )}
     </Notice>
@@ -175,9 +172,12 @@ function Waiting({ operation }: { operation: VaultOperationInfo }) {
   );
 }
 
-function NeedsKey() {
+function NeedsKey({ vault: { setup } }: { vault: VaultInfo }) {
   const { refreshVault } = useVault();
-  const [words, setWords] = useState('');
+  const count = setup ? countMissingKeys(setup.recovery) : 1;
+  const [words, setWords] = useState<string[]>(() =>
+    Array.from({ length: count }, () => ''),
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -188,9 +188,9 @@ function NeedsKey() {
 
     try {
       await commands.continueVaultRecovery({
-        recovery_keys: [cleanKey(words)],
+        recovery_keys: words.map(cleanKey),
       });
-      setWords('');
+      setWords(words.map(() => ''));
       await refreshVault();
     } catch (error) {
       setError(toCustomError(error).reason);
@@ -212,18 +212,13 @@ function NeedsKey() {
             signed again. Sage didn&apos;t keep a copy of the words.
           </Trans>
         </p>
-        <WordsField
-          label={<Trans>Recovery Words</Trans>}
-          value={words}
-          onChange={setWords}
-          error={error}
-        />
+        <RecoveryWordsFields words={words} onChange={setWords} error={error} />
         <Actions>
           <LoadingButton
             type='submit'
             loading={pending}
             loadingText={t`Signing`}
-            disabled={!isPossibleKey(words)}
+            disabled={!words.every(isPossibleKey)}
           >
             <Trans>Continue</Trans>
           </LoadingButton>
@@ -331,13 +326,12 @@ function SaveNewKit() {
 
 function Failed({
   vaultId,
-  operation: { kind, target },
+  operation: { kind, started_at },
 }: {
   vaultId: string;
   operation: VaultOperationInfo;
 }) {
-  const keys = target?.everyday.keys.map(({ key }) => key).join();
-  const id = `${vaultId} ${kind} ${keys}`;
+  const id = `${vaultId} ${kind} ${started_at}`;
   const [dismissed, setDismissed] = useLocalStorage<string | null>(
     'dismissedVaultFailure',
     null,

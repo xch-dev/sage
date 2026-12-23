@@ -144,8 +144,9 @@ describe('MakeOfferConfirmationDialog for a vault', () => {
     expect(screen.queryByText('Pre-split Coins')).toBeNull();
   });
 
-  it("doesn't mention recoveries to other wallets", () => {
+  it("doesn't mention recoveries or the expiration to other wallets", () => {
     renderDialog(null);
+    expect(screen.queryByText('Expiration')).toBeNull();
     expect(screen.queryByText(/can hold up a recovery/)).toBeNull();
   });
 });

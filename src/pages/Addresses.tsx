@@ -47,7 +47,7 @@ export default function Addresses() {
       : 'receive';
 
   const { addError } = useErrors();
-  const { isWatchOnly } = useWallet();
+  const { isWatchOnly, isVault } = useWallet();
   const walletState = useWalletState();
   const ticker = walletState.sync.unit.ticker;
   const [hardened, setHardened] = useState(false);
@@ -105,7 +105,7 @@ export default function Addresses() {
   return (
     <>
       <Header title={title} alwaysShowChildren>
-        {tab === 'receive' && !isWatchOnly && (
+        {tab === 'receive' && !isWatchOnly && !isVault && (
           <Button variant='outline' onClick={() => openSignMessage('')}>
             <SignatureIcon className='h-4 w-4 mr-2' aria-hidden='true' />
             <Trans>Sign Message</Trans>
@@ -137,7 +137,7 @@ export default function Addresses() {
             <Card>
               <CardHeader>
                 <CardTitle className='text-lg font-medium'>
-                  {isWatchOnly ? (
+                  {isWatchOnly || isVault ? (
                     <Trans>Receive Address</Trans>
                   ) : (
                     <Trans>Fresh Address</Trans>
@@ -148,6 +148,11 @@ export default function Addresses() {
                     <Trans>
                       The first address this wallet watches. Funds sent here
                       can&apos;t be spent from Sage.
+                    </Trans>
+                  ) : isVault ? (
+                    <Trans>
+                      A vault&apos;s address never changes, even when its keys
+                      do.
                     </Trans>
                   ) : (
                     <Trans>
@@ -233,16 +238,18 @@ export default function Addresses() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className='flex items-center gap-2 mb-4'>
-                    <label htmlFor='hardened'>
-                      <Trans>Show Hardened Addresses</Trans>
-                    </label>
-                    <Switch
-                      id='hardened'
-                      checked={hardened}
-                      onCheckedChange={(value) => setHardened(value)}
-                    />
-                  </div>
+                  {!isVault && (
+                    <div className='flex items-center gap-2 mb-4'>
+                      <label htmlFor='hardened'>
+                        <Trans>Show Hardened Addresses</Trans>
+                      </label>
+                      <Switch
+                        id='hardened'
+                        checked={hardened}
+                        onCheckedChange={(value) => setHardened(value)}
+                      />
+                    </div>
+                  )}
 
                   <AddressList
                     derivations={derivations}
@@ -250,7 +257,7 @@ export default function Addresses() {
                     totalPages={pageCount}
                     setCurrentPage={setCurrentPage}
                     totalDerivations={totalDerivations}
-                    onSignMessage={openSignMessage}
+                    onSignMessage={isVault ? undefined : openSignMessage}
                   />
                 </CardContent>
               </Card>

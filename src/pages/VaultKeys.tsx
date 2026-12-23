@@ -126,9 +126,19 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
         {vault.can_be_found === false && (
           <p className='text-sm text-muted-foreground'>
             <Trans>
-              These words alone can&apos;t find this vault yet, so you need the
-              kit too. Sage takes care of that the next time you send something.
-            </Trans>
+              The recovery words alone can&apos;t find this vault yet, so you
+              need the kit too.
+            </Trans>{' '}
+            {setup?.recovery.can_sign ? (
+              <Trans>
+                Sage takes care of that the next time you send something.
+              </Trans>
+            ) : (
+              <Trans>
+                If you add the recovery key, Sage takes care of that the next
+                time you send something.
+              </Trans>
+            )}
           </p>
         )}
       </Panel>

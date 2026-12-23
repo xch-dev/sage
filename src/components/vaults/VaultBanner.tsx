@@ -52,17 +52,26 @@ function vaultStatus(
             isUrgent: true,
           };
     case 'active':
-      if (!hasEverydayKeys(vault)) {
-        return {
-          message: t`View-only vault. Add its everyday key to send from here.`,
-          icon: Eye,
-        };
+      if (isChangingVault(vault)) {
+        return { message: changeMessage(vault), icon: Clock };
       }
-      return isChangingVault(vault)
-        ? {
-            message: t`Something is being changed about this vault. You can send again in a moment.`,
-            icon: Clock,
-          }
-        : null;
+      return hasEverydayKeys(vault)
+        ? null
+        : {
+            message: t`View-only vault. Add its everyday key to send from here.`,
+            icon: Eye,
+          };
   }
+}
+
+function changeMessage({ operation }: VaultInfo): string {
+  if (operation?.state === 'needs_key') {
+    return t`The recovery needs your recovery words again. Open the wallet page to enter them.`;
+  }
+  if (operation?.kind === 'start_recovery') {
+    return t`The recovery is starting. You can receive, but not send.`;
+  }
+  return operation?.state === 'waiting'
+    ? t`The keys change once everything that you sent before is done. You can't send until then.`
+    : t`The keys are being changed. You can send again in a moment.`;
 }

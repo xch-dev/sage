@@ -364,6 +364,50 @@ it('notices recovery words in the ordinary import', async () => {
   await screen.findByText('You have its recovery key');
 });
 
+async function importWords() {
+  renderPage('/import');
+  const [key, name] = screen.getAllByRole('textbox');
+  fireEvent.change(key, { target: { value: words } });
+  fireEvent.change(name, { target: { value: 'Wallet' } });
+  await waitFor(() => expect(isDisabled('Add Wallet')).toBe(false));
+  fireEvent.click(button('Add Wallet'));
+  await waitFor(() => expect(mocks.findVaults).toHaveBeenCalled());
+}
+
+it("doesn't add anything after the user leaves the ordinary import", async () => {
+  const answer = { vaults: [], is_complete: true };
+  mocks.findVaults.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return answer;
+  });
+  await importWords();
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(mocks.importWallet).not.toHaveBeenCalled();
+});
+
+it("doesn't wait long for whether words recover a vault", async () => {
+  const setTimeout = vi.spyOn(globalThis, 'setTimeout');
+  mocks.findVaults.mockReturnValue(new Promise(() => undefined));
+  mocks.importWallet.mockResolvedValue({});
+  await importWords();
+  const limit = setTimeout.mock.calls.find(([, delay]) => delay === 10_000);
+  setTimeout.mockRestore();
+  expect(mocks.importWallet).not.toHaveBeenCalled();
+  limit?.[0]();
+  await screen.findByText(/^\/wallet/);
+});
+
+it('adds words that used to recover a vault as a wallet', async () => {
+  mocks.findVaults.mockResolvedValue({
+    vaults: [found({ key_role: 'former_recovery' })],
+    is_complete: true,
+  });
+  mocks.importWallet.mockResolvedValue({});
+  await importWords();
+  await screen.findByText(/^\/wallet/);
+});
+
 it('adds an ordinary wallet even if it is offline', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   mocks.findVaults.mockRejectedValue({ kind: 'wallet', reason: 'No peers' });
@@ -391,6 +435,7 @@ const creation = (
     confirmations: 0,
     required_confirmations: 32,
     error: null,
+    started_at: 1,
     ...operation,
   },
 });
