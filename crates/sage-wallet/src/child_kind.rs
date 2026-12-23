@@ -439,6 +439,34 @@ impl ChildKind {
         }
     }
 
+    /// The p2 puzzle hash of the coin itself, without the layers of the asset around it. It's
+    /// [`None`] if there aren't any, since it's just the coin's puzzle hash.
+    pub fn p2_puzzle_hash(&self) -> Option<Bytes32> {
+        match self {
+            Self::Launcher | Self::Unknown | Self::Clawback { .. } | Self::ClawbackV1 { .. } => {
+                None
+            }
+            Self::PartialOffer { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
+            Self::Cat { info, .. } => Some(info.p2_puzzle_hash),
+            Self::Did { info, .. } => Some(info.p2_puzzle_hash),
+            Self::Nft { info, .. } => Some(info.p2_puzzle_hash),
+            Self::Option { info, .. } => Some(info.p2_puzzle_hash),
+        }
+    }
+
+    /// Who can still take the coin back, if it's a clawback.
+    pub fn clawback_sender_puzzle_hash(&self) -> Option<Bytes32> {
+        match self {
+            Self::Launcher | Self::Unknown | Self::PartialOffer { .. } => None,
+            Self::Clawback { info } => Some(info.sender_puzzle_hash),
+            Self::ClawbackV1 { info } => Some(info.sender_puzzle_hash),
+            Self::Cat { clawback, .. }
+            | Self::Did { clawback, .. }
+            | Self::Nft { clawback, .. }
+            | Self::Option { clawback, .. } => clawback.map(|clawback| clawback.sender_puzzle_hash),
+        }
+    }
+
     pub fn receiver_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
         match self {
             Self::Launcher | Self::Unknown => None,
@@ -528,6 +556,33 @@ pub fn clawback_from_memo_unchecked(
     };
 
     Some(clawback)
+}
+
+/// The p2 puzzle of a spend and its solution, without the layers of the asset around it. It's
+/// [`None`] if a DID was recovered, which doesn't use it.
+pub(crate) fn p2_spend(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+) -> Result<Option<(Puzzle, NodePtr)>, WalletError> {
+    if let Some(cat) = Cat::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((cat.p2_puzzle, cat.p2_solution)));
+    }
+
+    if let Some((_, puzzle, solution)) = Nft::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((puzzle, solution)));
+    }
+
+    if let Some((_, spend)) = Did::parse(allocator, coin, puzzle, solution)? {
+        return Ok(spend);
+    }
+
+    if let Some((_, puzzle, solution)) = OptionContract::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((puzzle, solution)));
+    }
+
+    Ok(Some((puzzle, solution)))
 }
 
 #[cfg(test)]

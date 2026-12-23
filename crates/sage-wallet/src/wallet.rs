@@ -36,6 +36,7 @@ mod options;
 mod partial_offer;
 #[cfg(test)]
 mod selected_singleton_tests;
+mod signed_coins;
 mod signing;
 mod wallet_kind;
 mod xch;
@@ -47,6 +48,7 @@ pub use nfts::*;
 pub use offer::*;
 pub use options::*;
 pub use partial_offer::*;
+pub use signed_coins::*;
 pub use signing::*;
 pub use wallet_kind::*;
 
@@ -78,6 +80,8 @@ pub struct Wallet {
     /// Held from when coins are selected for a transaction or offer until it's recorded, so
     /// that coin selection never picks a coin another request is about to spend or lock.
     spend_lock: Mutex<()>,
+    /// What each transaction that was signed needed signatures for.
+    signed_transactions: Mutex<Vec<SignatureCounts>>,
 }
 
 impl Wallet {
@@ -101,6 +105,7 @@ impl Wallet {
             transaction_expiration: AtomicU64::new(0),
             offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
+            signed_transactions: Mutex::new(Vec::new()),
         }
     }
 

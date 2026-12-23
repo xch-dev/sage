@@ -24,6 +24,14 @@ impl Wallet {
         master_sk: SecretKey,
         partial: bool,
     ) -> Result<SpendBundle, WalletError> {
+        let signed = self
+            .find_signed_coins(
+                &spend_bundle.coin_spends,
+                agg_sig_constants,
+                Some(master_sk.public_key()),
+            )
+            .await?;
+
         let required_signatures =
             required_signatures(&spend_bundle.coin_spends, agg_sig_constants)?;
 
@@ -81,6 +89,8 @@ impl Wallet {
             aggregated_signature += &sign(&sk, required.message());
         }
 
+        self.remember_signatures(signed).await?;
+
         Ok(SpendBundle::new(
             spend_bundle.coin_spends,
             aggregated_signature,
@@ -137,7 +147,15 @@ fn required_signatures(
 
 #[cfg(test)]
 mod tests {
-    use chia_wallet_sdk::chia::bls::master_to_wallet_unhardened;
+    use chia_wallet_sdk::{
+        chia::{
+            bls::master_to_wallet_unhardened,
+            puzzle_types::{LineageProof, standard::StandardArgs},
+        },
+        clvm_traits::{clvm_list, clvm_quote},
+        driver::{CatSpend, ClawbackV2, P2DelegatedConditionsLayer},
+        types::puzzles::P2DelegatedConditionsSolution,
+    };
     use test_log::test;
 
     use crate::{TestWallet, quoted_spend};
@@ -236,6 +254,528 @@ mod tests {
             sign_spend(&alice, coin_spend, false).await,
             Err(WalletError::UnknownPublicKey)
         ));
+
+        Ok(())
+    }
+
+    /// A spend of one of the wallet's coins with any delegated puzzle.
+    fn delegated_spend(
+        alice: &TestWallet,
+        ctx: &mut SpendContext,
+        delegated_puzzle: NodePtr,
+        delegated_solution: NodePtr,
+    ) -> anyhow::Result<CoinSpend> {
+        let spend = StandardLayer::new(synthetic_key(alice).public_key())
+            .delegated_inner_spend(ctx, Spend::new(delegated_puzzle, delegated_solution))?;
+        let coin = Coin::new(Bytes32::new([1; 32]), alice.puzzle_hash, 1000);
+
+        Ok(CoinSpend::new(
+            coin,
+            ctx.serialize(&spend.puzzle)?,
+            ctx.serialize(&spend.solution)?,
+        ))
+    }
+
+    /// The solution of the delegated puzzle isn't signed, so it can't decide anything.
+    #[test(tokio::test)]
+    async fn test_refuse_unsigned_solution() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let mut ctx = SpendContext::new();
+
+        let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+        let conditions = ctx.alloc(&conditions)?;
+        let puzzle = ctx.alloc(&1)?;
+
+        // Other puzzles for the same key don't change that.
+        let public_key = synthetic_key(&alice).public_key();
+        let other = P2DelegatedConditionsLayer::new(public_key).construct_puzzle(&mut ctx)?;
+        let with_other = ctx.alloc(&(clvm_list!(1, other), conditions))?;
+
+        for solution in [conditions, with_other] {
+            let coin_spend = delegated_spend(&alice, &mut ctx, puzzle, solution)?;
+            let coin_id = coin_spend.coin.coin_id();
+
+            for partial in [false, true] {
+                let result = sign_spend(&alice, coin_spend.clone(), partial).await;
+                assert!(
+                    matches!(result, Err(WalletError::UnfixedSpend(id)) if id == coin_id),
+                    "{result:?}"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Conditions have to do what they seem to.
+    #[test(tokio::test)]
+    async fn test_refuse_unusual_conditions() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let mut ctx = SpendContext::new();
+
+        let opcode = ctx.new_atom(&[0, 51])?;
+        let condition = (opcode, (alice.puzzle_hash, (1000, ())));
+        let puzzle = ctx.alloc(&clvm_quote!([condition]))?;
+        let coin_spend = delegated_spend(&alice, &mut ctx, puzzle, NodePtr::NIL)?;
+
+        let result = sign_spend(&alice, coin_spend, false).await;
+        assert!(
+            matches!(result, Err(WalletError::UnfixedSpend(_))),
+            "{result:?}"
+        );
+
+        Ok(())
+    }
+
+    /// The coins of a transaction have to be spent together, whatever else is signed.
+    #[test(tokio::test)]
+    async fn test_refuse_some_of_the_signatures() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let public_key = synthetic_key(&alice).public_key();
+        let mut ctx = SpendContext::new();
+        let mut coin_spends = Vec::new();
+
+        for parent in 1..=4 {
+            let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+            let layer = StandardLayer::new(public_key);
+            let coin = Coin::new(Bytes32::new([parent; 32]), alice.puzzle_hash, 1000);
+            layer.spend(&mut ctx, coin, conditions)?;
+            coin_spends.extend(ctx.take());
+        }
+
+        // These aren't the wallet's coins, even though they need its signature.
+        for (parent, count) in [(5, 1), (5, 2), (6, 1), (6, 2)] {
+            let message = Bytes::from(vec![7; 32]);
+            let conditions = (0..count).fold(Conditions::new(), |conditions, _| {
+                conditions.agg_sig_me(public_key, message.clone())
+            });
+            let puzzle = ctx.alloc(&1)?;
+            let solution = ctx.alloc(&conditions)?;
+            let puzzle_hash = ctx.tree_hash(puzzle).into();
+            let coin = Coin::new(Bytes32::new([parent; 32]), puzzle_hash, 1);
+            ctx.spend(coin, Spend::new(puzzle, solution))?;
+            coin_spends.extend(ctx.take());
+        }
+
+        let sign = async |indices: &[usize]| {
+            let coin_spends = indices.iter().map(|&index| coin_spends[index].clone());
+            alice
+                .wallet
+                .sign_transaction(
+                    SpendBundle::new(coin_spends.collect(), Signature::default()),
+                    &alice.agg_sig,
+                    alice.master_sk.clone(),
+                    false,
+                )
+                .await
+        };
+
+        let view = async |indices: &[usize]| {
+            let coin_spends: Vec<_> = indices
+                .iter()
+                .map(|&index| coin_spends[index].clone())
+                .collect();
+            alice
+                .wallet
+                .find_signed_coins(&coin_spends, &alice.agg_sig, None)
+                .await
+        };
+
+        // Nothing is signed yet.
+        view(&[0]).await?;
+
+        // The same coins can be signed again, and so can others that only overlap.
+        sign(&[0, 1]).await?;
+        sign(&[1, 0]).await?;
+        sign(&[1, 2, 4]).await?;
+
+        // After each of these, there would be a transaction without a signature of its own.
+        for indices in [
+            &[0][..],
+            &[0, 1, 2],
+            &[0, 2],
+            &[0, 3],
+            &[1, 2, 5],
+            &[0, 1, 4],
+            &[1, 5],
+            &[1, 7],
+        ] {
+            let result = sign(indices).await;
+            assert!(
+                matches!(result, Err(WalletError::PartlySigned)),
+                "{indices:?} {result:?}"
+            );
+            let result = view(indices).await;
+            assert!(
+                matches!(result, Err(WalletError::PartlySigned)),
+                "{indices:?} {result:?}"
+            );
+        }
+
+        sign(&[1, 6]).await?;
+
+        // Nothing is remembered about what was refused.
+        sign(&[3]).await?;
+
+        Ok(())
+    }
+
+    /// This also matters for coins that others can spend, since they're shown with what they do.
+    #[test(tokio::test)]
+    async fn test_refuse_some_of_the_shared_coins() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let layer = StandardLayer::new(synthetic_key(&alice).public_key());
+        let other = Bytes32::new([9; 32]);
+        let mut ctx = SpendContext::new();
+
+        for amount in [1, 2] {
+            let info = CatInfo::new(other, Some(other), alice.puzzle_hash);
+            let parent = CatInfo::new(other, None, other);
+            let parent = Coin::new(other, parent.puzzle_hash().into(), amount);
+            let coin = Coin::new(parent.coin_id(), info.puzzle_hash().into(), amount);
+            let proof = LineageProof {
+                parent_parent_coin_info: other,
+                parent_inner_puzzle_hash: other,
+                parent_amount: amount,
+            };
+            let conditions = Conditions::new().create_coin(alice.puzzle_hash, amount, Memos::None);
+            let spend = layer.spend_with_conditions(&mut ctx, conditions)?;
+            let cat = Cat::new(coin, Some(proof), info);
+            Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+        }
+
+        let coin_spends = ctx.take();
+        let signed = alice
+            .wallet
+            .find_signed_coins(&coin_spends, &alice.agg_sig, None)
+            .await?;
+        assert_eq!(signed.shared.len(), 2);
+
+        let both = SpendBundle::new(coin_spends.clone(), Signature::default());
+        alice
+            .wallet
+            .sign_transaction(both, &alice.agg_sig, alice.master_sk.clone(), false)
+            .await?;
+        let result = sign_spend(&alice, coin_spends[0].clone(), false).await;
+        assert!(
+            matches!(result, Err(WalletError::PartlySigned)),
+            "{result:?}"
+        );
+
+        Ok(())
+    }
+
+    /// How a coin is understood can depend on a part of its solution that isn't signed.
+    #[test(tokio::test)]
+    async fn test_refuse_some_of_the_open_coins() -> anyhow::Result<()> {
+        for is_open_first in [true, false] {
+            let alice = TestWallet::new(0).await?;
+            let public_key = synthetic_key(&alice).public_key();
+            let mut ctx = SpendContext::new();
+
+            let puzzle = P2DelegatedConditionsLayer::new(public_key).construct_puzzle(&mut ctx)?;
+            let puzzle_hash = ctx.tree_hash(puzzle).into();
+            let coin = Coin::new(Bytes32::new([1; 32]), puzzle_hash, 1);
+            let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1, Memos::None);
+            let conditions = ctx.alloc(&conditions)?;
+
+            for solution in [
+                ctx.alloc(&[conditions])?,
+                ctx.alloc(&[conditions, NodePtr::NIL])?,
+            ] {
+                ctx.spend(coin, Spend::new(puzzle, solution))?;
+            }
+
+            let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+            let own = Coin::new(Bytes32::new([2; 32]), alice.puzzle_hash, 1000);
+            StandardLayer::new(public_key).spend(&mut ctx, own, conditions)?;
+
+            let [fixed, open, own] = ctx.take().try_into().expect("three spends");
+            let find = async |coin_spends: &[CoinSpend]| {
+                alice
+                    .wallet
+                    .find_signed_coins(coin_spends, &alice.agg_sig, None)
+                    .await
+            };
+            assert_eq!(find(std::slice::from_ref(&fixed)).await?.fixed.len(), 1);
+            assert_eq!(find(std::slice::from_ref(&open)).await?.open.len(), 1);
+
+            let mut requests = [vec![open], vec![fixed, own]];
+            if !is_open_first {
+                requests.reverse();
+            }
+            let [first, second] = requests;
+
+            let first = SpendBundle::new(first, Signature::default());
+            alice
+                .wallet
+                .sign_transaction(first, &alice.agg_sig, alice.master_sk.clone(), true)
+                .await?;
+            let result = find(&second).await;
+            assert!(
+                matches!(result, Err(WalletError::PartlySigned)),
+                "{result:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Another signature could be for conditions that aren't the ones in the transaction.
+    #[test(tokio::test)]
+    async fn test_refuse_signature_for_other_conditions() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let public_key = synthetic_key(&alice).public_key();
+        let mut ctx = SpendContext::new();
+
+        let other = Conditions::new().create_coin(Bytes32::new([9; 32]), 1000, Memos::None);
+        let other = ctx.delegated_spend(other)?.puzzle;
+        let message = ctx.tree_hash(other).to_vec().into();
+        let conditions = Conditions::new()
+            .create_coin(alice.puzzle_hash, 1000, Memos::None)
+            .with(AggSigMe::new(public_key, message));
+        let spend = ctx.delegated_spend(conditions)?;
+        let coin_spend = delegated_spend(&alice, &mut ctx, spend.puzzle, spend.solution)?;
+
+        let result = sign_spend(&alice, coin_spend, false).await;
+        assert!(
+            matches!(result, Err(WalletError::UnfixedSpend(_))),
+            "{result:?}"
+        );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_refuse_repeated_coin() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let mut ctx = SpendContext::new();
+        let mut coin_spends = Vec::new();
+
+        for puzzle_hash in [alice.puzzle_hash, Bytes32::new([9; 32])] {
+            let conditions = Conditions::new().create_coin(puzzle_hash, 1000, Memos::None);
+            let spend = ctx.delegated_spend(conditions)?;
+            coin_spends.push(delegated_spend(
+                &alice,
+                &mut ctx,
+                spend.puzzle,
+                spend.solution,
+            )?);
+        }
+
+        let result = alice
+            .wallet
+            .sign_transaction(
+                SpendBundle::new(coin_spends, Signature::default()),
+                &alice.agg_sig,
+                alice.master_sk.clone(),
+                false,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(WalletError::RepeatedCoin(_))),
+            "{result:?}"
+        );
+
+        Ok(())
+    }
+
+    /// A spent coin can't be signed for again.
+    #[test(tokio::test)]
+    async fn test_refuse_spent_coin() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let coin_spends = alice
+            .wallet
+            .send_xch(vec![(alice.puzzle_hash, 600)], 0, Vec::new(), None)
+            .await?;
+        let spent = coin_spends[0].coin.coin_id();
+        let find = async |alice: &TestWallet, coin_spends: &[CoinSpend]| {
+            alice
+                .wallet
+                .find_signed_coins(coin_spends, &alice.agg_sig, None)
+                .await
+        };
+        find(&alice, &coin_spends).await?;
+
+        alice.transact(coin_spends.clone()).await?;
+        alice.wait_for_coins().await;
+
+        assert!(matches!(
+            find(&alice, &coin_spends).await,
+            Err(WalletError::SpentCoin(coin_id)) if coin_id == spent
+        ));
+
+        Ok(())
+    }
+
+    /// Apps have puzzles of their own, which can use the wallet's keys in other ways.
+    #[test(tokio::test)]
+    async fn test_sign_custom_puzzle() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let public_key = synthetic_key(&alice).public_key();
+        let coin_spend = quoted_spend(
+            Bytes32::new([1; 32]),
+            1,
+            Conditions::new().with(AggSigMe::new(public_key, vec![7; 32].into())),
+        )?;
+
+        let signed = alice
+            .wallet
+            .find_signed_coins(std::slice::from_ref(&coin_spend), &alice.agg_sig, None)
+            .await?;
+        assert!(signed.fixed.is_empty());
+        assert_eq!(signed.open.len(), 1);
+
+        let spend_bundle = sign_spend(&alice, coin_spend, false).await?;
+        assert_ne!(spend_bundle.aggregated_signature, Signature::default());
+
+        Ok(())
+    }
+
+    /// Another puzzle can include the wallet's puzzle and what's signed without using them.
+    #[test(tokio::test)]
+    async fn test_custom_puzzle_with_wallet_puzzle() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let public_key = synthetic_key(&alice).public_key();
+        let mut ctx = SpendContext::new();
+
+        let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+        let conditions = ctx.alloc(&conditions)?;
+        let quoted = ctx.alloc(&clvm_quote!(conditions))?;
+        let message = ctx.tree_hash(quoted).to_vec().into();
+        let agg_sig = ctx.alloc(&AggSigMe::new(public_key, message))?;
+        let standard = ctx.curry(StandardArgs::new(public_key))?;
+        let remark = ctx.alloc(&(1, (standard, (quoted, ()))))?;
+
+        // The solution is the rest of the output.
+        let puzzle = ctx.alloc(&clvm_list!(4, clvm_quote!(agg_sig), 1))?;
+        let puzzle_hash = ctx.tree_hash(puzzle).into();
+        let solution = ctx.alloc(&(remark, conditions))?;
+        let spend = Spend::new(puzzle, solution);
+        let coin = Coin::new(Bytes32::new([1; 32]), puzzle_hash, 1000);
+        ctx.spend(coin, spend)?;
+
+        // The sender of a clawback can have any puzzle, even if the wallet knows the clawback.
+        let clawback = ClawbackV2::new(puzzle_hash, alice.puzzle_hash, 1 << 40, 1000, false);
+        let mut tx = alice.wallet.db.tx().await?;
+        tx.insert_clawback_p2_puzzle(clawback).await?;
+        tx.commit().await?;
+        let clawback_spend = clawback.sender_spend(&mut ctx, spend)?;
+        let coin = Coin::new(Bytes32::new([1; 32]), clawback.tree_hash().into(), 1000);
+        ctx.spend(coin, clawback_spend)?;
+
+        // So can the issuer of a revocable token.
+        let id = Bytes32::new([1; 32]);
+        let parent = Coin::new(id, CatInfo::new(id, None, id).puzzle_hash().into(), 1000);
+        let lineage_proof = LineageProof {
+            parent_parent_coin_info: id,
+            parent_inner_puzzle_hash: id,
+            parent_amount: 1000,
+        };
+        let info = CatInfo::new(id, Some(puzzle_hash), alice.puzzle_hash);
+        let coin = Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1000);
+        let cat = Cat::new(coin, Some(lineage_proof), info);
+        Cat::spend_all(&mut ctx, &[CatSpend::revoke(cat, spend)])?;
+
+        let signed = alice
+            .wallet
+            .find_signed_coins(&ctx.take(), &alice.agg_sig, None)
+            .await?;
+        assert!(signed.fixed.is_empty());
+        assert_eq!(signed.open.len(), 3);
+
+        Ok(())
+    }
+
+    /// The other side of a clawback can spend it too, no matter what the wallet signs.
+    #[test(tokio::test)]
+    async fn test_sign_clawback_sender() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let mut ctx = SpendContext::new();
+
+        let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+        let spend = StandardLayer::new(synthetic_key(&alice).public_key())
+            .spend_with_conditions(&mut ctx, conditions)?;
+        let other = Bytes32::new([9; 32]);
+        let clawback = ClawbackV2::new(alice.puzzle_hash, other, 1 << 40, 1000, false);
+        let spend = clawback.sender_spend(&mut ctx, spend)?;
+        let coin = Coin::new(other, clawback.tree_hash().into(), 1000);
+        ctx.spend(coin, spend)?;
+        let coin_spend = ctx.take().remove(0);
+
+        let signed = alice
+            .wallet
+            .find_signed_coins(std::slice::from_ref(&coin_spend), &alice.agg_sig, None)
+            .await?;
+        assert_eq!(signed.open.len(), 1);
+        sign_spend(&alice, coin_spend, false).await?;
+
+        Ok(())
+    }
+
+    /// Signatures that couldn't be used for the coin in another way are fine.
+    #[test(tokio::test)]
+    async fn test_sign_other_messages() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let public_key = synthetic_key(&alice).public_key();
+        let mut ctx = SpendContext::new();
+
+        let conditions = Conditions::new()
+            .create_coin(alice.puzzle_hash, 1000, Memos::None)
+            .agg_sig_me(public_key, b"hello".to_vec().into())
+            .agg_sig_puzzle(public_key, vec![7; 32].into());
+        let spend = ctx.delegated_spend(conditions)?;
+        let coin_spend = delegated_spend(&alice, &mut ctx, spend.puzzle, spend.solution)?;
+
+        let signed = alice
+            .wallet
+            .find_signed_coins(std::slice::from_ref(&coin_spend), &alice.agg_sig, None)
+            .await?;
+        assert_eq!(signed.fixed.len(), 1);
+        sign_spend(&alice, coin_spend, false).await?;
+
+        Ok(())
+    }
+
+    /// These coins use the master key, and the conditions aren't quoted.
+    #[test(tokio::test)]
+    async fn test_sign_arbor() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let master_pk = alice.master_sk.public_key();
+        let mut ctx = SpendContext::new();
+
+        let layer = P2DelegatedConditionsLayer::new(master_pk);
+        let puzzle = layer.construct_puzzle(&mut ctx)?;
+        let puzzle_hash = ctx.tree_hash(puzzle).into();
+        let mut tx = alice.wallet.db.tx().await?;
+        tx.insert_arbor_p2_puzzle(master_pk).await?;
+        tx.commit().await?;
+
+        let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+        let solution = layer.construct_solution(
+            &mut ctx,
+            P2DelegatedConditionsSolution::new(conditions.into_iter().collect()),
+        )?;
+        let coin = Coin::new(Bytes32::new([1; 32]), puzzle_hash, 1000);
+        ctx.spend(coin, Spend::new(puzzle, solution))?;
+        let coin_spend = ctx.take().remove(0);
+
+        let signed = alice
+            .wallet
+            .find_signed_coins(
+                std::slice::from_ref(&coin_spend),
+                &alice.agg_sig,
+                Some(master_pk),
+            )
+            .await?;
+        assert!(signed.fixed.contains(&coin.coin_id()));
+
+        let spend_bundle = sign_spend(&alice, coin_spend, false).await?;
+        assert!(is_fully_signed(
+            &spend_bundle.coin_spends,
+            &spend_bundle.aggregated_signature,
+            &alice.agg_sig
+        )?);
 
         Ok(())
     }
