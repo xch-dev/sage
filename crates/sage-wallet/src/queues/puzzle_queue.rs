@@ -533,10 +533,12 @@ mod tests {
     use std::time::Duration;
 
     use chia_wallet_sdk::{
-        driver::{HashedPtr, Launcher, OptionLauncher, OptionLauncherInfo, OptionType},
+        chia::puzzle_types::nft::NftMetadata,
+        driver::{HashedPtr, Launcher, NftMint, OptionLauncher, OptionLauncherInfo, OptionType},
         prelude::*,
         test::{BlsPair, sign_transaction},
     };
+    use sage_database::{NftFilter, NftSortMode};
     use test_log::test;
     use tokio::time::{sleep, timeout};
 
@@ -584,6 +586,18 @@ mod tests {
         let _did = did.transfer(&mut ctx, &layer, alice.puzzle_hash, Conditions::new())?;
         push(alice, ctx.take()).await?;
         Ok(did.info.launcher_id)
+    }
+
+    async fn send_nft(alice: &TestWallet, metadata: NftMetadata) -> anyhow::Result<Bytes32> {
+        let layer = payer_layer();
+        let coin = payer_coin(alice, 1).await;
+        let mut ctx = SpendContext::new();
+        let metadata = ctx.alloc_hashed(&metadata)?;
+        let mint = NftMint::new(metadata, alice.puzzle_hash, 0, None);
+        let (mint_nft, nft) = Launcher::new(coin.coin_id(), 1).mint_nft(&mut ctx, &mint)?;
+        layer.spend(&mut ctx, coin, mint_nft)?;
+        push(alice, ctx.take()).await?;
+        Ok(nft.info.launcher_id)
     }
 
     async fn send_option(alice: &TestWallet, seconds: u64) -> anyhow::Result<Bytes32> {
@@ -702,6 +716,73 @@ mod tests {
 
         assert!(alice.wallet.db.option(unsupported).await?.is_none());
         assert!(alice.wallet.db.option(supported).await?.is_some());
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_did_with_many_verifications() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+
+        let launcher_id = send_did(&alice, u64::MAX).await?;
+        wait_for_did(&alice, launcher_id).await?;
+
+        let did = alice
+            .wallet
+            .db
+            .did(launcher_id)
+            .await?
+            .expect("missing DID");
+        assert_eq!(did.info.num_verifications_required, u64::MAX);
+        let dids = alice.wallet.db.owned_dids().await?;
+        assert_eq!(dids[0].did_info.num_verifications_required, u64::MAX);
+
+        // The number is part of the puzzle, so the DID can only be spent if it's exactly the same.
+        let coin_spends = alice
+            .wallet
+            .transfer_dids(vec![launcher_id], Bytes32::new([9; 32]), 0, None)
+            .await?;
+        alice.transact(coin_spends).await?;
+
+        timeout(Duration::from_secs(10), async {
+            while alice.wallet.db.did(launcher_id).await?.is_some() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await?
+    }
+
+    #[test(tokio::test)]
+    async fn test_nft_with_large_edition() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+
+        let launcher_id = send_nft(
+            &alice,
+            NftMetadata {
+                edition_number: u64::MAX,
+                edition_total: u64::MAX,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let did = send_did(&alice, 1).await?;
+
+        wait_for_did(&alice, did).await?;
+        wait_until_synced(&alice).await?;
+
+        assert!(alice.wallet.db.nft(launcher_id).await?.is_some());
+        let row = alice.wallet.db.wallet_nft(launcher_id).await?;
+        assert_eq!(
+            row.expect("missing NFT").nft_info.edition_number,
+            Some(u64::MAX)
+        );
+        let (nfts, _) = alice
+            .wallet
+            .db
+            .owned_nfts(NftFilter::default(), NftSortMode::Name, true, 10, 0)
+            .await?;
+        assert_eq!(nfts[0].nft_info.edition_number, Some(u64::MAX));
 
         Ok(())
     }
