@@ -1,13 +1,28 @@
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use chia_traits::Streamable;
 use chia_wallet_sdk::{
     chia::protocol::{
-        CoinStateFilters, RejectStateReason, RequestBlockHeader, RespondBlockHeader, RespondPeers,
-        RespondPuzzleState, TransactionAck,
+        ChiaProtocolMessage, CoinStateFilters, Message, RejectCoinState, RejectPuzzleSolution,
+        RejectPuzzleState, RejectStateReason, RequestBlockHeader, RequestChildren,
+        RequestCoinState, RequestPeers, RequestPuzzleSolution, RequestPuzzleState,
+        RequestRemoveCoinSubscriptions, RequestRemovePuzzleSubscriptions, RespondBlockHeader,
+        RespondChildren, RespondCoinState, RespondPeers, RespondPuzzleSolution, RespondPuzzleState,
+        RespondRemoveCoinSubscriptions, RespondRemovePuzzleSubscriptions, SendTransaction,
+        TransactionAck,
     },
+    client::{ClientError, PeerOptions, RateLimiter, V2_RATE_LIMITS},
     prelude::*,
 };
-use tokio::time::timeout;
+use tokio::{
+    sync::watch,
+    time::{sleep, timeout},
+};
 use tracing::warn;
 
 use crate::WalletError;
@@ -48,9 +63,24 @@ pub async fn fetch_coins_from_peers(
     Err(last_error)
 }
 
+/// How long the reply to a request that was sent can take, even if nothing waits for it anymore.
+const LATE_REPLY_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// What the clones of a [`WalletPeer`] share.
+#[derive(Debug)]
+struct Requests {
+    /// Mirrors the client's own rate limiter, which can't be checked from outside, so that a
+    /// request normally only starts once it can be sent right away. That relies on peers being
+    /// connected with the default [`PeerOptions`].
+    rate_limiter: Mutex<RateLimiter>,
+    /// Closes when the last clone is dropped. Nothing is ever sent on it.
+    peer_dropped: watch::Sender<()>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WalletPeer {
     peer: Peer,
+    requests: Arc<Requests>,
     pending_coin_states: HashMap<Bytes32, CoinState>,
     pending_coin_spends: HashMap<Bytes32, CoinSpend>,
 }
@@ -59,6 +89,15 @@ impl WalletPeer {
     pub fn new(peer: Peer) -> Self {
         Self {
             peer,
+            requests: Arc::new(Requests {
+                rate_limiter: Mutex::new(RateLimiter::new(
+                    false,
+                    60,
+                    PeerOptions::default().rate_limit_factor,
+                    V2_RATE_LIMITS.clone(),
+                )),
+                peer_dropped: watch::Sender::new(()),
+            }),
             pending_coin_states: HashMap::new(),
             pending_coin_spends: HashMap::new(),
         }
@@ -72,6 +111,7 @@ impl WalletPeer {
     ) -> Self {
         Self {
             peer: self.peer.clone(),
+            requests: self.requests.clone(),
             pending_coin_states,
             pending_coin_spends,
         }
@@ -81,29 +121,135 @@ impl WalletPeer {
         self.peer.socket_addr()
     }
 
+    /// Sends a request, and gives up waiting for the reply after `duration`.
+    ///
+    /// The client reuses the ID of a request as soon as it's dropped, but the peer still replies
+    /// to it, and the connection closes when a reply doesn't belong to any request. So once a
+    /// request is sent, it runs until its reply arrives or [`LATE_REPLY_TIMEOUT`] passes, even if
+    /// the caller stops waiting, such as when another wallet is opened. That ends early if the
+    /// peer itself is dropped, since the connection only closes once nothing uses it.
+    async fn request<T, B, F>(
+        &self,
+        duration: Duration,
+        body: B,
+        send: impl FnOnce(Peer, B) -> F,
+    ) -> Result<T, WalletError>
+    where
+        T: Send + 'static,
+        B: Streamable + ChiaProtocolMessage,
+        F: Future<Output = Result<T, ClientError>> + Send + 'static,
+    {
+        timeout(duration, async {
+            // Requests that are abandoned before this is done are never sent.
+            self.wait_for_rate_limit(&body).await?;
+
+            let reply = send(self.peer.clone(), body);
+            let mut peer_dropped = self.requests.peer_dropped.subscribe();
+
+            let reply = tokio::spawn(async move {
+                tokio::select! {
+                    reply = timeout(LATE_REPLY_TIMEOUT, reply) => Ok(reply??),
+                    // The caller borrows the peer, so nothing is waiting for this.
+                    _ = peer_dropped.changed() => Err(WalletError::NoPeers),
+                }
+            });
+
+            reply.await?
+        })
+        .await?
+    }
+
+    /// Waits until the client can send a request without exceeding the peer's rate limits.
+    async fn wait_for_rate_limit<B>(&self, body: &B) -> Result<(), WalletError>
+    where
+        B: Streamable + ChiaProtocolMessage,
+    {
+        let message = Message {
+            msg_type: B::msg_type(),
+            id: None,
+            data: body.to_bytes().map_err(ClientError::from)?.into(),
+        };
+
+        while !self
+            .requests
+            .rate_limiter
+            .lock()
+            .expect("rate limiter lock")
+            .handle_message(&message)
+        {
+            sleep(Duration::from_secs(1)).await;
+        }
+
+        Ok(())
+    }
+
+    /// Sends a request that's answered with either `T` or the rejection `E`.
+    async fn request_fallible<T, E, B>(
+        &self,
+        duration: Duration,
+        body: B,
+    ) -> Result<Result<T, E>, WalletError>
+    where
+        T: Streamable + ChiaProtocolMessage + Send + 'static,
+        E: Streamable + ChiaProtocolMessage + Send + 'static,
+        B: Streamable + ChiaProtocolMessage + Send + 'static,
+    {
+        self.request(duration, body, |peer, body| async move {
+            peer.request_fallible(body).await
+        })
+        .await
+    }
+
+    /// Sends a request that's always answered with `T`.
+    async fn request_infallible<T, B>(&self, duration: Duration, body: B) -> Result<T, WalletError>
+    where
+        T: Streamable + ChiaProtocolMessage + Send + 'static,
+        B: Streamable + ChiaProtocolMessage + Send + 'static,
+    {
+        self.request(duration, body, |peer, body| async move {
+            peer.request_infallible(body).await
+        })
+        .await
+    }
+
+    /// Requests the state of coins, and checks that the reply is only about those.
+    async fn request_coin_state(
+        &self,
+        duration: Duration,
+        coin_ids: Vec<Bytes32>,
+        previous_height: Option<u32>,
+        header_hash: Bytes32,
+        subscribe: bool,
+    ) -> Result<Result<RespondCoinState, RejectCoinState>, WalletError> {
+        let requested: HashSet<Bytes32> = coin_ids.iter().copied().collect();
+
+        let response = self
+            .request_fallible::<RespondCoinState, _, _>(
+                duration,
+                RequestCoinState::new(coin_ids, previous_height, header_hash, subscribe),
+            )
+            .await?;
+
+        if let Ok(response) = &response
+            && !response
+                .coin_states
+                .iter()
+                .all(|state| requested.contains(&state.coin.coin_id()))
+        {
+            return Err(WalletError::PeerMisbehaved);
+        }
+
+        Ok(response)
+    }
+
     pub async fn fetch_coin(
         &self,
         coin_id: Bytes32,
         genesis_challenge: Bytes32,
     ) -> Result<CoinState, WalletError> {
-        if let Some(coin_state) = self.pending_coin_states.get(&coin_id) {
-            return Ok(*coin_state);
-        }
-
-        let Some(coin_state) = timeout(
-            Duration::from_secs(5),
-            self.peer
-                .request_coin_state(vec![coin_id], None, genesis_challenge, false),
-        )
-        .await??
-        .map_err(|_| WalletError::PeerMisbehaved)?
-        .coin_states
-        .into_iter()
-        .next() else {
-            return Err(WalletError::MissingCoin(coin_id));
-        };
-
-        Ok(coin_state)
+        self.fetch_optional_coin(coin_id, genesis_challenge)
+            .await?
+            .ok_or(WalletError::MissingCoin(coin_id))
     }
 
     pub async fn fetch_optional_coin(
@@ -115,16 +261,19 @@ impl WalletPeer {
             return Ok(Some(*coin_state));
         }
 
-        Ok(timeout(
-            Duration::from_secs(5),
-            self.peer
-                .request_coin_state(vec![coin_id], None, genesis_challenge, false),
-        )
-        .await??
-        .map_err(|_| WalletError::PeerMisbehaved)?
-        .coin_states
-        .into_iter()
-        .next())
+        Ok(self
+            .request_coin_state(
+                Duration::from_secs(5),
+                vec![coin_id],
+                None,
+                genesis_challenge,
+                false,
+            )
+            .await?
+            .map_err(|_| WalletError::PeerMisbehaved)?
+            .coin_states
+            .into_iter()
+            .next())
     }
 
     pub async fn fetch_coins(
@@ -153,14 +302,11 @@ impl WalletPeer {
             }
         }
 
-        let peer_coins = timeout(
-            duration,
-            self.peer
-                .request_coin_state(unknown_coin_ids, None, genesis_challenge, false),
-        )
-        .await??
-        .map_err(|_| WalletError::PeerMisbehaved)?
-        .coin_states;
+        let peer_coins = self
+            .request_coin_state(duration, unknown_coin_ids, None, genesis_challenge, false)
+            .await?
+            .map_err(|_| WalletError::PeerMisbehaved)?
+            .coin_states;
 
         for coin_state in peer_coins {
             coin_states.insert(coin_state.coin.coin_id(), coin_state);
@@ -189,12 +335,18 @@ impl WalletPeer {
             ));
         }
 
-        let response = timeout(
-            Duration::from_secs(15),
-            self.peer.request_puzzle_and_solution(coin_id, spent_height),
-        )
-        .await??
-        .map_err(|_| WalletError::MissingSpend(coin_id))?;
+        let response = self
+            .request_fallible::<RespondPuzzleSolution, RejectPuzzleSolution, _>(
+                Duration::from_secs(15),
+                RequestPuzzleSolution::new(coin_id, spent_height),
+            )
+            .await?
+            .map_err(|_| WalletError::MissingSpend(coin_id))?
+            .response;
+
+        if response.coin_name != coin_id {
+            return Err(WalletError::PeerMisbehaved);
+        }
 
         Ok((response.puzzle, response.solution))
     }
@@ -253,45 +405,57 @@ impl WalletPeer {
             return Ok(Some(*child));
         }
 
-        Ok(
-            timeout(Duration::from_secs(5), self.peer.request_children(coin_id))
-                .await??
-                .coin_states
-                .into_iter()
-                .find(|child| child.coin.amount % 2 == 1),
-        )
+        let children = self
+            .request_infallible::<RespondChildren, _>(
+                Duration::from_secs(5),
+                RequestChildren::new(coin_id),
+            )
+            .await?
+            .coin_states;
+
+        if children
+            .iter()
+            .any(|child| child.coin.parent_coin_info != coin_id)
+        {
+            return Err(WalletError::PeerMisbehaved);
+        }
+
+        Ok(children
+            .into_iter()
+            .find(|child| child.coin.amount % 2 == 1))
     }
 
     pub async fn send_transaction(
         &self,
         spend_bundle: SpendBundle,
     ) -> Result<TransactionAck, WalletError> {
-        Ok(timeout(
-            Duration::from_secs(15),
-            self.peer.send_transaction(spend_bundle),
-        )
-        .await??)
+        self.request_infallible(Duration::from_secs(15), SendTransaction::new(spend_bundle))
+            .await
     }
 
     pub async fn unsubscribe(&self) -> Result<(), WalletError> {
-        timeout(
+        self.request_infallible::<RespondRemovePuzzleSubscriptions, _>(
             Duration::from_secs(10),
-            self.peer.remove_puzzle_subscriptions(None),
+            RequestRemovePuzzleSubscriptions::new(None),
         )
-        .await??;
-        timeout(
+        .await?;
+        self.request_infallible::<RespondRemoveCoinSubscriptions, _>(
             Duration::from_secs(10),
-            self.peer.remove_coin_subscriptions(None),
+            RequestRemoveCoinSubscriptions::new(None),
         )
-        .await??;
+        .await?;
 
         Ok(())
     }
 
     pub async fn request_peers(&self) -> Result<RespondPeers, WalletError> {
-        Ok(timeout(Duration::from_secs(15), self.peer.request_peers())
+        match self
+            .request_infallible(Duration::from_secs(15), RequestPeers::new())
             .await
-            .unwrap_or_else(|_| Ok(RespondPeers::new(Vec::new())))?)
+        {
+            Err(WalletError::Elapsed(..)) => Ok(RespondPeers::new(Vec::new())),
+            result => result,
+        }
     }
 
     pub async fn subscribe_coins(
@@ -300,16 +464,21 @@ impl WalletPeer {
         previous_height: Option<u32>,
         header_hash: Bytes32,
     ) -> Result<Vec<CoinState>, WalletError> {
-        let response = timeout(
-            Duration::from_secs(15),
-            self.peer
-                .request_coin_state(coin_ids, previous_height, header_hash, true),
-        )
-        .await??
-        .map_err(|error| match error.reason {
-            RejectStateReason::ExceededSubscriptionLimit => WalletError::SubscriptionLimitReached,
-            RejectStateReason::Reorg => WalletError::Reorg,
-        })?;
+        let response = self
+            .request_coin_state(
+                Duration::from_secs(15),
+                coin_ids,
+                previous_height,
+                header_hash,
+                true,
+            )
+            .await?
+            .map_err(|error| match error.reason {
+                RejectStateReason::ExceededSubscriptionLimit => {
+                    WalletError::SubscriptionLimitReached
+                }
+                RejectStateReason::Reorg => WalletError::Reorg,
+            })?;
 
         Ok(response.coin_states)
     }
@@ -321,17 +490,11 @@ impl WalletPeer {
         header_hash: Bytes32,
         filters: CoinStateFilters,
     ) -> Result<RespondPuzzleState, WalletError> {
-        timeout(
+        self.request_fallible::<_, RejectPuzzleState, _>(
             Duration::from_secs(45),
-            self.peer.request_puzzle_state(
-                puzzle_hashes,
-                previous_height,
-                header_hash,
-                filters,
-                true,
-            ),
+            RequestPuzzleState::new(puzzle_hashes, previous_height, header_hash, filters, true),
         )
-        .await??
+        .await?
         .map_err(|error| match error.reason {
             RejectStateReason::ExceededSubscriptionLimit => WalletError::SubscriptionLimitReached,
             RejectStateReason::Reorg => WalletError::Reorg,
@@ -345,18 +508,19 @@ impl WalletPeer {
         puzzle_hash: Bytes32,
         genesis_challenge: Bytes32,
     ) -> Result<(Vec<CoinState>, bool), WalletError> {
-        let response = timeout(
-            Duration::from_secs(10),
-            self.peer.request_puzzle_state(
-                vec![puzzle_hash],
-                None,
-                genesis_challenge,
-                CoinStateFilters::new(false, true, false, 0),
-                false,
-            ),
-        )
-        .await??
-        .map_err(|_| WalletError::PeerMisbehaved)?;
+        let response = self
+            .request_fallible::<RespondPuzzleState, RejectPuzzleState, _>(
+                Duration::from_secs(10),
+                RequestPuzzleState::new(
+                    vec![puzzle_hash],
+                    None,
+                    genesis_challenge,
+                    CoinStateFilters::new(false, true, false, 0),
+                    false,
+                ),
+            )
+            .await?
+            .map_err(|_| WalletError::PeerMisbehaved)?;
 
         let coin_states = response
             .coin_states
@@ -368,11 +532,11 @@ impl WalletPeer {
     }
 
     pub async fn unsubscribe_coins(&self, coin_ids: Vec<Bytes32>) -> Result<(), WalletError> {
-        timeout(
+        self.request_infallible::<RespondRemoveCoinSubscriptions, _>(
             Duration::from_secs(10),
-            self.peer.remove_coin_subscriptions(Some(coin_ids)),
+            RequestRemoveCoinSubscriptions::new(Some(coin_ids)),
         )
-        .await??;
+        .await?;
 
         Ok(())
     }
@@ -395,13 +559,13 @@ impl WalletPeer {
         &self,
         height: u32,
     ) -> Result<(Bytes32, Option<u64>), WalletError> {
-        let header_block = timeout(
-            Duration::from_secs(5),
-            self.peer
-                .request_infallible::<RespondBlockHeader, _>(RequestBlockHeader::new(height)),
-        )
-        .await??
-        .header_block;
+        let header_block = self
+            .request_infallible::<RespondBlockHeader, _>(
+                Duration::from_secs(5),
+                RequestBlockHeader::new(height),
+            )
+            .await?
+            .header_block;
 
         let timestamp = header_block
             .foliage_transaction_block
@@ -414,15 +578,315 @@ impl WalletPeer {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::{fmt::Debug, net::Ipv4Addr, time::Instant};
 
-    use chia_wallet_sdk::test::PeerSimulator;
+    use anyhow::Context;
+    use chia_wallet_sdk::{
+        chia::protocol::{ProtocolMessageTypes, PuzzleSolutionResponse},
+        test::PeerSimulator,
+    };
+    use futures_util::{SinkExt, StreamExt, future::join_all};
+    use tokio::{
+        net::{TcpListener, TcpStream},
+        task::JoinSet,
+    };
+    use tokio_tungstenite::{WebSocketStream, accept_async, connect_async};
 
     use crate::unresponsive_peer;
 
     use super::*;
 
     const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(500);
+
+    /// Connects to a node that the test plays itself, and returns its end of the connection.
+    async fn connect_to_test() -> anyhow::Result<(WalletPeer, WebSocketStream<TcpStream>)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let url = format!("ws://{}", listener.local_addr()?);
+
+        let (client, node) = tokio::join!(connect_async(url), async {
+            anyhow::Ok(accept_async(listener.accept().await?.0).await?)
+        });
+        let (peer, _receiver) = Peer::from_websocket(client?.0, PeerOptions::default())?;
+
+        Ok((WalletPeer::new(peer), node?))
+    }
+
+    async fn next_request(node: &mut WebSocketStream<TcpStream>) -> anyhow::Result<Message> {
+        let message = node.next().await.context("disconnected")??;
+        Ok(Message::from_bytes(&message.into_data())?)
+    }
+
+    async fn reply<T>(
+        node: &mut WebSocketStream<TcpStream>,
+        request: &Message,
+        body: &T,
+    ) -> anyhow::Result<()>
+    where
+        T: Streamable + ChiaProtocolMessage,
+    {
+        let message = Message {
+            msg_type: T::msg_type(),
+            id: request.id,
+            data: body.to_bytes()?.into(),
+        };
+        node.send(message.to_bytes()?.into()).await?;
+        Ok(())
+    }
+
+    async fn answer_next<T>(node: &mut WebSocketStream<TcpStream>, body: &T) -> anyhow::Result<()>
+    where
+        T: Streamable + ChiaProtocolMessage,
+    {
+        let request = next_request(node).await?;
+        reply(node, &request, body).await
+    }
+
+    fn coin_state(parent_coin_info: Bytes32, amount: u64) -> CoinState {
+        let coin = Coin::new(parent_coin_info, Bytes32::default(), amount);
+        CoinState::new(coin, None, Some(1))
+    }
+
+    /// Switching wallets stops everything that's still waiting for a reply. The replies still
+    /// arrive, which must not affect the next request or close the connection.
+    #[tokio::test]
+    async fn abandoned_requests_keep_the_connection_open() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let genesis = sim.config().genesis_challenge;
+        let id = Bytes32::default();
+
+        let mut lock = sim.lock().await;
+        let coin_id = lock.new_coin(id, 1).coin_id();
+
+        let mut abandoned = JoinSet::new();
+        macro_rules! abandon {
+            ( $( $method:ident ( $( $arg:expr ),* ) ),* $(,)? ) => { $( {
+                let peer = peer.clone();
+                abandoned.spawn(async move { peer.$method($( $arg ),*).await.is_ok() });
+            } )* };
+        }
+        abandon!(
+            fetch_coin(id, genesis),
+            fetch_optional_coin(id, genesis),
+            fetch_coins(vec![id], genesis),
+            fetch_puzzle_solution(id, 1),
+            try_fetch_singleton_child(id),
+            send_transaction(SpendBundle::new(Vec::new(), Signature::default())),
+            unsubscribe(),
+            request_peers(),
+            subscribe_coins(vec![id], None, genesis),
+            subscribe_puzzles(
+                vec![id],
+                None,
+                genesis,
+                CoinStateFilters::new(true, true, true, 0)
+            ),
+            fetch_unspent_coins_by_puzzle_hash(id, genesis),
+            unsubscribe_coins(vec![id]),
+        );
+
+        // The simulator can't answer until it's unlocked.
+        sleep(Duration::from_millis(200)).await;
+        assert!(abandoned.try_join_next().is_none());
+        abandoned.shutdown().await;
+
+        let next = tokio::spawn({
+            let peer = peer.clone();
+            async move { peer.fetch_coin(coin_id, genesis).await }
+        });
+        sleep(Duration::from_millis(100)).await;
+        drop(lock);
+
+        assert_eq!(next.await??.coin.coin_id(), coin_id);
+
+        // By now every late reply has arrived, since the simulator answers in order.
+        assert_eq!(
+            peer.fetch_coin(coin_id, genesis).await?.coin.coin_id(),
+            coin_id
+        );
+        Ok(())
+    }
+
+    /// The same goes for a request that the wallet stopped waiting for because it took too long.
+    #[tokio::test]
+    async fn late_replies_keep_the_connection_open() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+        let genesis = Bytes32::default();
+        let (first, second) = (coin_state(genesis, 1), coin_state(genesis, 2));
+
+        let result = peer
+            .fetch_coins_within(vec![first.coin.coin_id()], genesis, ATTEMPT_TIMEOUT)
+            .await;
+        assert!(matches!(result, Err(WalletError::Elapsed(..))));
+        let late = next_request(&mut node).await?;
+
+        // The late reply arrives while the next request is waiting for its own.
+        let reply_late = RespondCoinState::new(vec![], vec![first]);
+        let reply_next = RespondCoinState::new(vec![], vec![second]);
+        let (found, sent) = tokio::join!(peer.fetch_coin(second.coin.coin_id(), genesis), async {
+            let next = next_request(&mut node).await?;
+            reply(&mut node, &late, &reply_late).await?;
+            reply(&mut node, &next, &reply_next).await
+        });
+        sent?;
+        assert_eq!(found?, second);
+
+        let (found, sent) = tokio::join!(
+            peer.fetch_coin(second.coin.coin_id(), genesis),
+            answer_next(&mut node, &reply_next)
+        );
+        sent?;
+        assert_eq!(found?, second);
+        Ok(())
+    }
+
+    /// Sage disconnects from a peer by dropping it, even if it still owes replies.
+    #[tokio::test]
+    async fn abandoned_requests_do_not_keep_a_dropped_peer_connected() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+
+        assert!(
+            timeout(ATTEMPT_TIMEOUT, peer.request_peers())
+                .await
+                .is_err()
+        );
+        next_request(&mut node).await?;
+        assert_eq!(peer.requests.peer_dropped.receiver_count(), 1);
+        drop(peer);
+
+        let closed = timeout(Duration::from_secs(5), node.next()).await?;
+        assert!(!matches!(closed, Some(Ok(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn requests_abandoned_at_the_rate_limit_are_never_sent() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+        let limiter = |factor| RateLimiter::new(false, 60, factor, V2_RATE_LIMITS.clone());
+
+        *peer.requests.rate_limiter.lock().unwrap() = limiter(0.0);
+        assert!(
+            timeout(ATTEMPT_TIMEOUT, peer.unsubscribe_coins(Vec::new()))
+                .await
+                .is_err()
+        );
+        assert_eq!(peer.requests.peer_dropped.receiver_count(), 0);
+
+        // It would have been tried again by now.
+        *peer.requests.rate_limiter.lock().unwrap() = limiter(1.0);
+        sleep(Duration::from_secs(1)).await;
+
+        timeout(ATTEMPT_TIMEOUT, peer.request_peers()).await.ok();
+        assert_eq!(
+            next_request(&mut node).await?.msg_type,
+            ProtocolMessageTypes::RequestPeers
+        );
+        Ok(())
+    }
+
+    /// If the client allowed fewer requests than this does, the rest would wait in the client,
+    /// which still sends them after they're abandoned.
+    #[tokio::test]
+    async fn the_rate_limit_matches_the_client() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+
+        // Only 6 of these are allowed each minute.
+        let requests = (0..8).map(|_| timeout(ATTEMPT_TIMEOUT, peer.request_peers()));
+        for result in join_all(requests).await {
+            assert!(result.is_err());
+        }
+
+        let mut received = 0;
+        while let Ok(request) = timeout(ATTEMPT_TIMEOUT, next_request(&mut node)).await {
+            request?;
+            received += 1;
+        }
+        assert!(received >= 6);
+        assert_eq!(peer.requests.peer_dropped.receiver_count(), received);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn abandoned_requests_end_if_the_peer_never_replies() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+
+        timeout(ATTEMPT_TIMEOUT, peer.request_peers()).await.ok();
+        next_request(&mut node).await?;
+
+        tokio::time::pause();
+        tokio::time::advance(LATE_REPLY_TIMEOUT / 2).await;
+        sleep(Duration::from_millis(1)).await;
+        assert_eq!(peer.requests.peer_dropped.receiver_count(), 1);
+
+        tokio::time::advance(LATE_REPLY_TIMEOUT / 2).await;
+        sleep(Duration::from_millis(1)).await;
+        assert_eq!(peer.requests.peer_dropped.receiver_count(), 0);
+        Ok(())
+    }
+
+    /// Checks that the reply was used if it matches the request, and is the peer's fault if not.
+    fn check<T: Debug + PartialEq>(found: Result<T, WalletError>, expected: &T, matches: bool) {
+        if matches {
+            assert_eq!(&found.unwrap(), expected);
+        } else {
+            assert!(matches!(found, Err(WalletError::PeerMisbehaved)));
+        }
+    }
+
+    #[tokio::test]
+    async fn coin_replies_are_matched_to_the_request() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+        let genesis = Bytes32::default();
+        let parent = Bytes32::new([1; 32]);
+        let (other, state) = (coin_state(genesis, 1), coin_state(parent, 1));
+        let coin_id = state.coin.coin_id();
+
+        for (replied, matches) in [
+            (vec![state], true),
+            (vec![other], false),
+            (vec![state, other], false),
+        ] {
+            let coin_states = RespondCoinState::new(vec![coin_id], replied.clone());
+            let (found, sent) = tokio::join!(
+                peer.fetch_optional_coin(coin_id, genesis),
+                answer_next(&mut node, &coin_states)
+            );
+            sent?;
+            check(found, &Some(state), matches);
+
+            let (found, sent) = tokio::join!(
+                peer.fetch_coins(vec![coin_id], genesis),
+                answer_next(&mut node, &coin_states)
+            );
+            sent?;
+            check(found, &vec![state], matches);
+
+            let children = RespondChildren::new(replied);
+            let (found, sent) = tokio::join!(
+                peer.try_fetch_singleton_child(parent),
+                answer_next(&mut node, &children)
+            );
+            sent?;
+            check(found, &Some(state), matches);
+        }
+
+        let program = Program::default();
+        for (coin_name, matches) in [(coin_id, true), (parent, false)] {
+            let spend = RespondPuzzleSolution::new(PuzzleSolutionResponse::new(
+                coin_name,
+                1,
+                program.clone(),
+                program.clone(),
+            ));
+            let (found, sent) = tokio::join!(
+                peer.fetch_puzzle_solution(coin_id, 1),
+                answer_next(&mut node, &spend)
+            );
+            sent?;
+            check(found, &(program.clone(), program.clone()), matches);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn fetch_coins_from_peers_skips_unresponsive_peer() -> anyhow::Result<()> {

@@ -1130,7 +1130,8 @@ mod tests {
     use sage_config::TESTNET11;
 
     use crate::{
-        FakeMempool, TestWallet, WalletPeer, closed_peer, default_test_options, unresponsive_peer,
+        FakeMempool, TestWallet, WalletPeer, closed_peer, default_test_options, slow_peer,
+        unresponsive_peer,
     };
 
     use super::{wallet_sync::MAX_PEAK_FALLBACKS, *};
@@ -1184,6 +1185,47 @@ mod tests {
         assert!(manager.pending_coin_subscriptions.is_empty());
         assert!(manager.pending_puzzle_subscriptions.is_empty());
 
+        Ok(())
+    }
+
+    /// A slow peer still owes replies to the wallet that was open before, which must not cost
+    /// the wallet its connection.
+    #[tokio::test]
+    async fn switching_wallets_quickly_keeps_slow_peers_connected() -> anyhow::Result<()> {
+        let alice = TestWallet::new(100).await?;
+        let bob = alice.next(200).await?;
+        let (mut manager, sender, mut events) = manager_with_events(None);
+        manager.options.timeouts.sync_delay = Duration::from_millis(1);
+        let state = manager.state.clone();
+
+        let (peer, receiver) = slow_peer(&alice.sim).await?;
+        assert!(manager.try_add_peer(peer, receiver, true, false).await);
+        let task = tokio::spawn(manager.sync());
+
+        for round in 0..10 {
+            let test = if round % 2 == 0 { &alice } else { &bob };
+            sender
+                .send(SyncCommand::SwitchWallet {
+                    wallet: Some(test.wallet.clone()),
+                    delta_sync: false,
+                })
+                .await?;
+            // Long enough for the wallet to start syncing, but not to finish.
+            sleep(Duration::from_millis(300 + round * 67 % 300)).await;
+            while events.try_recv().is_ok() {}
+            assert_eq!(
+                state.lock().await.peer_count(),
+                1,
+                "disconnected after {round} switches"
+            );
+        }
+
+        timeout(Duration::from_secs(10), async {
+            while !matches!(events.recv().await, Some(SyncEvent::Subscribed)) {}
+        })
+        .await?;
+
+        task.abort();
         Ok(())
     }
 
