@@ -354,7 +354,7 @@ function ChangeForm({
                 ending={offers.ending.length}
                 takeable={takeable.length}
                 stuck={offers.stuck.length}
-                hasLeftovers={offers.hasLeftovers}
+                hasUnknown={offers.hasUnknown}
                 cancels={cancelsOffers}
                 onCancelsChange={setCancelsOffers}
                 cost={
@@ -437,7 +437,7 @@ function OpenOffers({
   ending,
   takeable,
   stuck,
-  hasLeftovers,
+  hasUnknown,
   cancels,
   onCancelsChange,
   cost,
@@ -446,14 +446,14 @@ function OpenOffers({
   ending: number;
   takeable: number;
   stuck: number;
-  hasLeftovers: boolean;
+  hasUnknown: boolean;
   cancels: boolean;
   onCancelsChange: (cancels: boolean) => void;
   cost: ReactNode;
   error: string | null;
 }) {
   const count = ending + takeable + stuck;
-  if (count === 0 && !hasLeftovers) return null;
+  if (count === 0 && !hasUnknown) return null;
 
   return (
     <Alert>
@@ -527,12 +527,12 @@ function OpenOffers({
             />
           </p>
         )}
-        {hasLeftovers && (
+        {hasUnknown && (
           <p>
             <Trans>
               The Offers page lists coins that are set aside for offers which
-              are over or which this wallet doesn&apos;t have. Take them back
-              there, or somebody may still be able to take those offers.
+              this wallet doesn&apos;t have. Take them back there, or somebody
+              may still be able to take those offers.
             </Trans>
           </p>
         )}

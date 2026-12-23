@@ -213,7 +213,7 @@ it('only creates a vault for the fee that was shown', async () => {
     recovery_threshold: 1,
     save_recovery_keys: true,
     recovery_wait: 43200,
-    payer: null,
+    payer: payer.fingerprint,
     fee: '600000000',
     fee_per_cost: null,
     auto_submit: true,
@@ -324,6 +324,28 @@ it("doesn't call it missing if the network didn't answer everything", async () =
   find('vault1abc');
   await screen.findByText("Sage couldn't check everything");
   expect(screen.queryByText('No vault was found')).toBeNull();
+});
+
+it("says what to try if an ID or address doesn't lead to a vault", async () => {
+  mocks.findVaults.mockRejectedValue({ kind: 'not_found', reason: 'None' });
+  renderPage('/import/vault');
+  find('vault1abc');
+  await screen.findByText('No vault was found');
+  find('txch1abc');
+  await screen.findByText("Can't find it by address");
+  expect(mocks.addError).not.toHaveBeenCalled();
+});
+
+it("doesn't promise what a key can't do during a recovery", async () => {
+  mocks.findVaults.mockResolvedValue({
+    vaults: [found({ key_role: 'recovery', state: 'recovering' })],
+    is_complete: true,
+  });
+  renderPage('/import/vault');
+  find(words);
+  await screen.findByText('You have its recovery key');
+  screen.getByText('Sage keeps these words on this device.');
+  expect(screen.queryByText(/recover it to a new everyday key/)).toBeNull();
 });
 
 it('adds a key that was entered for a vault found by its ID', async () => {

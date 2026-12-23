@@ -12,8 +12,9 @@ interface OpenOffers {
   takeable: OfferRecord[];
   /** Takeable ones that can't be cancelled yet, such as while their coins are being set aside. */
   stuck: OfferRecord[];
-  /** Whether coins are set aside for offers that aren't listed. */
-  hasLeftovers: boolean;
+  /** Whether coins are set aside for offers that this wallet doesn't have, which somebody may still
+   *  be able to take. */
+  hasUnknown: boolean;
 }
 
 const isTakeable = (offer: OfferRecord) =>
@@ -40,7 +41,7 @@ export function useOpenVaultOffers(): OpenOffers | null {
           ending: offers.filter((offer) => !isTakeable(offer)),
           takeable: takeable.filter(canCancelOffer),
           stuck: takeable.filter((offer) => !canCancelOffer(offer)),
-          hasLeftovers: leftovers.length > 0,
+          hasUnknown: leftovers.some((coin) => coin.isTakeable),
         });
       })
       .catch((error) => addError(toCustomError(error)));

@@ -105,10 +105,7 @@ function RecoveryForm({
   const isEverydayKey = payment.cost.errorKind === 'vault_everyday_key';
 
   const isStillTakeable =
-    offers !== null &&
-    (offers.takeable.length > 0 ||
-      offers.stuck.length > 0 ||
-      offers.hasLeftovers);
+    offers !== null && (offers.takeable.length > 0 || offers.stuck.length > 0);
 
   const start = () =>
     submit(async () => {
@@ -165,6 +162,16 @@ function RecoveryForm({
               Coins are set aside for some of this vault&apos;s offers. Somebody
               can still take those offers during the recovery and after it,
               until you cancel them.
+            </Trans>
+          </p>
+        )}
+        {offers?.hasUnknown && (
+          <p className='tone-warning rounded-md border px-3 py-2 text-sm'>
+            <Trans>
+              Coins are set aside for offers that this wallet doesn&apos;t have.
+              Somebody may still be able to take those offers, until you take
+              the coins back on the Offers page. That has to wait until the
+              recovery is finished.
             </Trans>
           </p>
         )}

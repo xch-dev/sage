@@ -1,6 +1,9 @@
 //! What the transaction queue does with a vault's transactions.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    net::IpAddr,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use chia_wallet_sdk::chia::{
     protocol::{CoinStateUpdate, Message, ProtocolMessageTypes},
@@ -13,9 +16,9 @@ use tokio::{
 };
 
 use crate::{
-    SyncCommand, SyncEvent, TransactionQueue, VAULT_MESSAGE_MODE, add_peer_elsewhere, announce,
-    open_vault, push, reorg, snapshot, spend_everyday_side, vault_transaction_coin_ids,
-    wait_for_balance,
+    SyncCommand, SyncEvent, TransactionQueue, VAULT_MESSAGE_MODE, WAIT, add_peer_elsewhere,
+    announce, config, finish, open_vault, push, reorg, snapshot, spend_everyday_side, start,
+    vault_transaction_coin_ids, wait_for_balance,
 };
 
 use super::*;
@@ -354,5 +357,75 @@ async fn test_transaction_is_kept_across_a_reorg() -> anyhow::Result<()> {
     assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, 1000);
     assert_eq!(alice.sim.lock().await.unspent_coins(TARGET, false).len(), 1);
 
+    Ok(())
+}
+
+/// A node that the user added can stay connected while it's still syncing. It says that nothing is
+/// final, which shouldn't keep everybody else from saying so.
+#[test(tokio::test)]
+async fn test_peer_that_lags_behind_is_not_asked() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_, wallet) = open_vault(&alice, &[1000]).await?;
+    wallet.wallet.set_transaction_expiration(2);
+    let db = &wallet.wallet.db;
+    let coin = db.selectable_xch_coins().await?[0];
+    let bundle = pay_with(&wallet, coin).await?;
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+    sleep(Duration::from_secs(3)).await;
+    mine(&alice, VAULT_FINAL_BLOCKS + 5).await?;
+
+    let height = alice.sim.lock().await.height();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let lagging = IpAddr::from([10, 0, 0, 9]);
+    {
+        let mut state = alice.state.lock().await;
+        let peer = state.acquire_peer().expect("a peer");
+        state.set_block_timestamp(now);
+        for (ip, peak, timestamp) in [
+            (IpAddr::from([10, 0, 0, 5]), height, now),
+            (lagging, height, now - 86400),
+        ] {
+            state.add_peer_at(ip, peer.with_block_timestamp(timestamp));
+            state.update_peak(ip, peak, Bytes32::default());
+        }
+    }
+
+    // It counts for as long as it's up to date.
+    run_queue(&wallet, &alice).await?;
+    assert_eq!(db.vault_transactions().await?.len(), 1);
+
+    let mut state = alice.state.lock().await;
+    state.update_peak(lagging, height - 4, Bytes32::default());
+    drop(state);
+    run_queue(&wallet, &alice).await?;
+    assert!(db.vault_transactions().await?.is_empty());
+    Ok(())
+}
+
+/// The keys are replaced once a recovery is finished, even if it started long ago. Until that's
+/// final, a reorg could undo it, and the recovery could still be stopped.
+#[test(tokio::test)]
+async fn test_transaction_is_kept_until_a_finished_recovery_is_final() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[1000]).await?;
+    wallet.wallet.set_transaction_expiration(100_000);
+    let db = wallet.wallet.db.clone();
+    let coin = db.selectable_xch_coins().await?[0];
+    let bundle = pay_with(&wallet, coin).await?;
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+
+    let started = start(&alice, &vault, 2, config(3, 2)).await?;
+    wait_for_vault(&mut wallet, &started).await?;
+    alice.sim.lock().await.pass_time(WAIT);
+    mine(&alice, VAULT_FINAL_BLOCKS).await?;
+    let finished = finish(&alice, &started).await?;
+    wait_for_vault(&mut wallet, &finished).await?;
+
+    run_queue(&wallet, &alice).await?;
+    assert_eq!(db.vault_transactions().await?.len(), 1);
+
+    mine(&alice, VAULT_FINAL_BLOCKS).await?;
+    run_queue(&wallet, &alice).await?;
+    assert!(db.vault_transactions().await?.is_empty());
     Ok(())
 }

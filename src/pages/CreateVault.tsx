@@ -79,6 +79,7 @@ export default function CreateVault() {
   const waitText = formatWait(wait ?? 0);
 
   const request = (
+    payer: number | null,
     fee: FeeParams,
     auto_submit: boolean,
   ): CreateVaultRequest => ({
@@ -98,14 +99,17 @@ export default function CreateVault() {
   const cost = useVaultCost(
     fee,
     step === REVIEW_STEP ? String(payer) : null,
-    (fee) => commands.createVault(request(fee, false)),
+    (fee) => commands.createVault(request(payer, fee, false)),
   );
 
   const create = async () => {
     if (!cost.cost || !(await promptIfEnabled())) return;
     // Exactly what was shown is paid, or nothing happens.
     const fee = { fee: cost.cost.fee.toString(), fee_per_cost: null };
-    addWallet(commands.createVault(request(fee, true)), '/vault/new');
+    addWallet(
+      commands.createVault(request(cost.cost.payer.fingerprint, fee, true)),
+      '/vault/new',
+    );
   };
 
   if (payers?.length === 0) {

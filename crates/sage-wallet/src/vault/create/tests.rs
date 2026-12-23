@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use chia_wallet_sdk::{prelude::*, signer::AggSigConstants};
 use sage_database::{
@@ -11,9 +11,9 @@ use tokio::time::{sleep, timeout};
 use crate::{
     Expected, KeychainVaultSigner, NewVault, PendingVaultSpend, TestWallet, VAULT_FINAL_BLOCKS,
     VaultAction, VaultCheck, VaultCreation, VaultMarker, VaultStatus, WalletError, announce,
-    config, find_vault_markers, fund, insert_vault_layout, key, mine, open_vault, operation,
-    record, reorg, sign_vault_spends, snapshot, transact_for_vault, vault_payment_coin_id,
-    vault_transaction_hash, wait_for_balance, wait_for_operation,
+    closed_peer, config, find_vault_markers, fund, insert_vault_layout, key, mine, open_vault,
+    operation, record, reorg, sign_vault_spends, snapshot, transact_for_vault,
+    vault_payment_coin_id, vault_transaction_hash, wait_for_balance, wait_for_operation,
 };
 
 fn genesis_challenge() -> Bytes32 {
@@ -224,6 +224,36 @@ async fn test_coin_is_used_for_something_else() -> anyhow::Result<()> {
 
     mine(&vault, VAULT_FINAL_BLOCKS).await?;
     wait_for_operation(&vault, |row| row.is_some_and(|row| row.is_failed)).await
+}
+
+/// Sage doesn't keep the vault's keys after that, so one peer's word isn't enough if others are
+/// connected.
+#[test(tokio::test)]
+async fn test_one_answer_does_not_end_a_creation() -> anyhow::Result<()> {
+    let alice = TestWallet::new(1000).await?;
+    let config = config(1, 2);
+    let (creation, bundle) = make(&alice, &config, 0, &[]).await?;
+    let vault = open(&alice, &config, &creation, &bundle).await?;
+    let is_confirmed =
+        |row: Option<&VaultOperationRow>| row.is_some_and(|row| row.confirmed_height.is_some());
+    wait_for_operation(&vault, is_confirmed).await?;
+
+    let others = [IpAddr::from([10, 0, 0, 5]), IpAddr::from([10, 0, 0, 6])];
+    for ip in others {
+        let peer = closed_peer().await?;
+        let mut state = vault.state.lock().await;
+        let (height, _) = state.peak().expect("a peak");
+        state.add_peer_at(ip, peer);
+        state.update_peak(ip, height + VAULT_FINAL_BLOCKS, Bytes32::default());
+    }
+    mine(&vault, VAULT_FINAL_BLOCKS).await?;
+    sleep(Duration::from_secs(3)).await;
+    assert!(is_confirmed(operation(&vault).await?.as_ref()));
+
+    for ip in others {
+        vault.state.lock().await.remove_peer(ip);
+    }
+    wait_for_operation(&vault, |row| row.is_none()).await
 }
 
 #[test(tokio::test)]

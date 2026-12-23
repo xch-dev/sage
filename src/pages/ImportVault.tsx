@@ -83,8 +83,14 @@ export default function ImportVault() {
       if (id !== searchId.current) return;
       setResult({ query, vaults, isComplete: is_complete });
       if (vaults.length === 1 && is_complete) setSelected(vaults[0]);
-    } catch (error) {
-      if (id === searchId.current) addError(toCustomError(error));
+    } catch (cause) {
+      if (id !== searchId.current) return;
+      const error = toCustomError(cause);
+      if (error.kind === 'not_found') {
+        setResult({ query, vaults: [], isComplete: true });
+      } else {
+        addError(error);
+      }
     } finally {
       if (id === searchId.current) setIsSearching(false);
     }
@@ -561,6 +567,7 @@ function FoundVaultForm({
             canSign={canSign}
             threshold={setup?.everyday.threshold ?? 1}
             isKept={isQueryKey}
+            isUsable={vault.state === 'active'}
           />
         ) : (
           vault.state !== 'closed' && (
@@ -620,6 +627,7 @@ function KeyRoleNote({
   canSign,
   threshold,
   isKept,
+  isUsable,
 }: {
   role: VaultKeyRole | null;
   canSign: boolean;
@@ -627,7 +635,11 @@ function KeyRoleNote({
   threshold: number;
   /** Whether adding the vault saves the words that it was found with. */
   isKept: boolean;
+  /** Whether the key can do anything right away, which it can't while the vault is being recovered. */
+  isUsable: boolean;
 }) {
+  if (!isUsable && !isKept) return null;
+
   return (
     <Alert>
       <Info className='h-4 w-4' />
@@ -641,7 +653,7 @@ function KeyRoleNote({
         )}
       </AlertTitle>
       <AlertDescription>
-        {canSign ? (
+        {!isUsable ? null : canSign ? (
           <Trans>You can send from it as soon as it&apos;s added.</Trans>
         ) : role === 'everyday' ? (
           <Trans>

@@ -201,11 +201,14 @@ it('keeps the keys of a deleted vault unless asked, and warns about removing the
   const { confirm } = await openDelete('vault');
   const dialog = screen.getByRole('dialog');
   expect(dialog.textContent).toContain("The vault itself isn't closed");
+  expect(dialog.textContent).toContain('vault1a');
+  screen.getByRole('button', { name: 'Copy Vault ID' });
   expect(dialog.textContent).not.toContain('mnemonic');
   const keys = screen.getByRole('switch');
   expect(keys.getAttribute('aria-checked')).toBe('false');
   fireEvent.click(keys);
-  expect(dialog.textContent).toContain('Without a backup of them');
+  expect(dialog.textContent).toContain('That includes the recovery words');
+  expect(dialog.textContent).toContain('nobody can get back into the vault');
   fireEvent.click(keys);
   fireEvent.click(confirm);
   await waitFor(() =>

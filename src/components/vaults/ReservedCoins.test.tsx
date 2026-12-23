@@ -75,6 +75,7 @@ it("lists what can't be got back through an offer", async () => {
     coin('b', 'over', 2),
     coin('c', 'over', 3),
     coin('d', null, 4),
+    coin('e', 'deleted', 5),
   ];
   host.offers = [
     { offer_id: 'open', status: 'active' },
@@ -88,9 +89,9 @@ it("lists what can't be got back through an offer", async () => {
   // It's cancelled like any other offer.
   expect(screen.queryByText('1 XCH')).toBeNull();
   // Coins of the same offer are taken back together.
-  expect(screen.getAllByRole('button', { name: 'Take Back' })).toHaveLength(2);
-  expect(screen.getByText('The offer is over.')).toBeTruthy();
-  expect(screen.getByText(/doesn't have the offer/)).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'Take Back' })).toHaveLength(3);
+  expect(screen.getAllByText('The offer is over.')).toHaveLength(1);
+  expect(screen.getAllByText(/doesn't have the offer/)).toHaveLength(2);
 });
 
 it('shows nothing if there are none', async () => {

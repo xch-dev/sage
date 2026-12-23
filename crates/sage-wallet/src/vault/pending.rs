@@ -153,23 +153,31 @@ impl PendingVaultSpend {
         Ok(PendingVaultAction::Submit(coin_spends))
     }
 
-    /// The last coin of the vault that had the keys which signed it, if they were replaced long enough
-    /// ago for that to be final. Sage never gives a vault back the exact keys that it had before.
+    /// The last coin of the vault from before its newest change, if that change is final and the keys
+    /// which signed this were replaced. Sage never gives a vault back the exact keys that it had
+    /// before, but a recovery can still be stopped if a reorg undoes how it was finished.
     pub fn replaced_coin_id(&self, status: &VaultStatus, peak_height: u32) -> Option<Bytes32> {
         if !is_vault_offer_over(self, status) {
             return None;
         }
 
-        status
-            .history
-            .coins
-            .iter()
-            .rfind(|coin| coin.inner_puzzle_hash == Some(self.inner_puzzle_hash))
-            .filter(|coin| {
-                coin.spent_height
-                    .is_some_and(|height| is_final(height, peak_height))
-            })
-            .map(|coin| coin.coin.coin_id())
+        let history = &status.history;
+
+        if !history.has_had(self.inner_puzzle_hash) {
+            return None;
+        }
+
+        let last = if history.is_melted() {
+            history.tip()
+        } else {
+            history.replaced()
+        };
+
+        last.filter(|coin| {
+            coin.spent_height
+                .is_some_and(|height| is_final(height, peak_height))
+        })
+        .map(|coin| coin.coin.coin_id())
     }
 }
 
