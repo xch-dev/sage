@@ -18,6 +18,7 @@ use chia_wallet_sdk::{
     },
 };
 use indexmap::IndexMap;
+use rand::RngExt;
 use sage_database::{
     AssetKind, CoinKind, Database, DeserializePrimitive, P2Puzzle, SharedDatabase,
 };
@@ -456,9 +457,12 @@ impl Wallet {
         &self,
         ctx: &mut SpendContext,
         deltas: &Deltas,
-        spends: Spends,
+        mut spends: Spends,
     ) -> Result<Outputs, WalletError> {
         self.ensure_spendable()?;
+
+        let remark = version_remark(ctx)?;
+        spends.conditions.optional = spends.conditions.optional.with(remark);
 
         let mut p2_puzzles = IndexMap::new();
 
@@ -608,6 +612,12 @@ impl Wallet {
 
         Ok(spends.spend(ctx, coin_spends)?)
     }
+}
+
+/// Makes what's signed different for every version of a transaction, even for the same coins.
+fn version_remark(ctx: &mut SpendContext) -> Result<Remark<NodePtr>, WalletError> {
+    let version = Bytes32::new(rand::rng().random());
+    Ok(Remark::new(ctx.alloc(&[version])?))
 }
 
 /// Selects coins of `asset` covering `amount`, saying what was short if they can't.

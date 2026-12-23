@@ -12,7 +12,7 @@ use crate::{
     wallet::memos::{Hint, calculate_memos},
 };
 
-use super::Wallet;
+use super::{Wallet, version_remark};
 
 /// Loads a confirmed, unspent clawback coin and its clawback info, checking that it has the expected version.
 async fn unspent_clawback(
@@ -183,7 +183,7 @@ impl Wallet {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
         // Without a fee, the claim is the whole transaction, so it carries the expiration.
-        let mut conditions = Conditions::new();
+        let mut conditions = Conditions::new().with(version_remark(&mut ctx)?);
 
         if let Some(expires_at) = self.transaction_expires_at()? {
             conditions = conditions.assert_before_seconds_absolute(expires_at);
@@ -841,6 +841,56 @@ mod tests {
         bob.wait_for_coins().await;
 
         assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1000);
+
+        Ok(())
+    }
+
+    /// Claiming the same coins in another way has to work even if they were already signed.
+    #[test(tokio::test)]
+    async fn test_clawback_v1_claim_again() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let mut bob = alice.next(100).await?;
+
+        alice.new_block_with_current_time().await?;
+
+        let timelock = 1;
+        let mut clawback_ids = Vec::new();
+
+        for _ in 0..2 {
+            let (clawback_id, _, inclusion_ts) =
+                create_v1_clawback(&alice, bob.puzzle_hash, 500, timelock).await?;
+            alice.wait_for_coins().await;
+            bob.wait_for_puzzles().await;
+            seed_created_timestamp(&bob, clawback_id, inclusion_ts).await?;
+            clawback_ids.push(clawback_id);
+        }
+
+        sleep(Duration::from_secs(timelock + 1)).await;
+        bob.new_block_with_current_time().await?;
+
+        bob.wallet.set_transaction_expiration(0);
+        for (coin_ids, fee) in [
+            (&clawback_ids[..1], 0),
+            (&clawback_ids[..1], 10),
+            (&clawback_ids[1..], 0),
+            (&clawback_ids[..], 0),
+        ] {
+            let coin_spends = bob.wallet.claim_clawback(coin_ids.to_vec(), fee).await?;
+            bob.wallet
+                .sign_transaction(
+                    SpendBundle::new(coin_spends, Signature::default()),
+                    &bob.agg_sig,
+                    bob.master_sk.clone(),
+                    false,
+                )
+                .await?;
+        }
+
+        let coin_spends = bob.wallet.claim_clawback(clawback_ids, 10).await?;
+        assert_eq!(coin_spends.len(), 3);
+        bob.transact(coin_spends).await?;
+        bob.wait_for_coins().await;
+        assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1090);
 
         Ok(())
     }

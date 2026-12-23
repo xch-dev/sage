@@ -1405,6 +1405,57 @@ mod tests {
         Ok(())
     }
 
+    /// Whoever has several versions of an offer can only take one of them as it is.
+    #[test(tokio::test)]
+    async fn test_offer_versions() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1500).await?;
+        let (coin_spends, asset_id) = alice.wallet.issue_cat(500, 0, None).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+        alice.wallet.set_transaction_expiration(0);
+
+        for (cat, xch) in [(100, 100), (200, 100), (100, 200), (200, 200), (100, 100)] {
+            let offered = Offered {
+                xch,
+                cats: indexmap! { asset_id => cat },
+                ..Default::default()
+            };
+            let requested = Requested {
+                cats: indexmap! { Bytes32::default() => RequestedCat {
+                    amount: 400,
+                    hidden_puzzle_hash: None,
+                } },
+                ..Default::default()
+            };
+            let offer = alice.wallet.make_offer(offered, requested, None).await?;
+            let sent = alice
+                .wallet
+                .send_cat(
+                    asset_id,
+                    vec![(alice.puzzle_hash, cat)],
+                    xch,
+                    true,
+                    vec![],
+                    None,
+                )
+                .await?;
+
+            for coin_spends in [offer.coin_spends, sent] {
+                alice
+                    .wallet
+                    .sign_transaction(
+                        SpendBundle::new(coin_spends, Signature::default()),
+                        &alice.agg_sig,
+                        alice.master_sk.clone(),
+                        false,
+                    )
+                    .await?;
+            }
+        }
+
+        Ok(())
+    }
+
     #[test(tokio::test)]
     async fn test_take_offer_excludes_inputs() -> anyhow::Result<()> {
         let alice = TestWallet::new(1000).await?;
