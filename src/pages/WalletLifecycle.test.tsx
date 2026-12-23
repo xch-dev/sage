@@ -3,6 +3,7 @@
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,10 +13,12 @@ import {
 } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SENSITIVE_CLIPBOARD_TIMEOUT_MS } from '@/lib/clipboard';
 import CreateWallet from './CreateWallet';
 import { WalletSettings } from './settings/WalletSettings';
 
 const {
+  host,
   addError,
   importWallet,
   logoutAndUpdateState,
@@ -24,6 +27,7 @@ const {
   generateMnemonic,
   words,
 } = vi.hoisted(() => ({
+  host: { clipboard: '' },
   // Not a real phrase.
   words: (count: number) =>
     Array.from({ length: count }, (_, i) => `word${i + 1}`).join(' '),
@@ -48,8 +52,10 @@ vi.mock('@/bindings', () => ({
   },
 }));
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
-  writeText: async () => undefined,
-  readText: async () => '',
+  writeText: async (text: string) => {
+    host.clipboard = text;
+  },
+  readText: async () => host.clipboard,
 }));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({ addError }) }));
 vi.mock('@/hooks/useScannerOrClipboard', () => ({
@@ -183,6 +189,23 @@ it('makes the wallet from the words that replaced the first ones', async () => {
   expect(importWallet).toHaveBeenCalledWith(
     expect.objectContaining({ key: other }),
   );
+});
+
+it('clears the copied seed phrase from the clipboard after a while', async () => {
+  renderPage('/create');
+  await createUpToCheck();
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await act(async () => undefined);
+    expect(host.clipboard).toBe(words(24));
+    await act(() =>
+      vi.advanceTimersByTimeAsync(SENSITIVE_CLIPBOARD_TIMEOUT_MS),
+    );
+    expect(host.clipboard).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("doesn't say that different words are copied too", async () => {

@@ -1,6 +1,6 @@
+import { CopyTextButton } from '@/components/CopyButton';
 import { commands, SpendBundleJson, TransactionSummary } from '@/bindings';
 import { useBiometric } from '@/hooks/useBiometric';
-import { useCopied } from '@/hooks/useCopied';
 import { useErrors } from '@/hooks/useErrors';
 import {
   isUnsigned,
@@ -10,13 +10,7 @@ import {
 } from '@/lib/spendBundle';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import {
-  AlertCircleIcon,
-  CheckCircleIcon,
-  CopyCheckIcon,
-  CopyIcon,
-  PenLineIcon,
-} from 'lucide-react';
+import { AlertCircleIcon, CheckCircleIcon, PenLineIcon } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'react-toastify';
 import { ActionBar } from '../PageLayout';
@@ -47,7 +41,6 @@ export function ImportSpendBundleDialog({
   onSubmitted,
 }: ImportSpendBundleDialogProps) {
   const { addError } = useErrors();
-  const { copied, copy } = useCopied();
   const { promptIfEnabled } = useBiometric();
 
   const [input, setInput] = useState('');
@@ -285,22 +278,13 @@ export function ImportSpendBundleDialog({
               >
                 <Trans>Back</Trans>
               </Button>
-              <Button
+              <CopyTextButton
                 variant='outline'
-                onClick={() =>
-                  spendBundle && copy(stringifySpendBundle(spendBundle))
-                }
+                value={stringifySpendBundle(spendBundle)}
                 disabled={pending !== null}
               >
-                {copied ? (
-                  <CopyCheckIcon className='h-4 w-4 mr-1' aria-hidden='true' />
-                ) : (
-                  <CopyIcon className='h-4 w-4 mr-1' aria-hidden='true' />
-                )}
-                <span aria-live='polite'>
-                  {copied ? <Trans>Copied</Trans> : <Trans>Copy</Trans>}
-                </span>
-              </Button>
+                <Trans>Copy</Trans>
+              </CopyTextButton>
               <ReadOnlyButton
                 variant='outline'
                 requiresSigning

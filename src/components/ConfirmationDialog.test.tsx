@@ -199,6 +199,7 @@ describe('ConfirmationDialog', () => {
     expect(screen.getByText('10 mojos per cost')).toBeTruthy();
     // 10 less the 2.5 that's sent and the fee.
     expect(await screen.findByText('7.4999 TXCH')).toBeTruthy();
+    expect(screen.getByText('Remaining Balance')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -458,11 +459,15 @@ describe('ConfirmationDialog', () => {
     await act(async () => undefined);
     expect(host.signCoinSpends).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Sign Transaction' }));
     expect(await screen.findByRole('button', { name: 'Signed' })).toBeTruthy();
     expect(
       screen.getByRole('region', { name: 'Raw Data (JSON)' }).textContent,
     ).toContain('"aggregated_signature": "signed"');
+    // The unsigned data was copied, not what's shown now.
+    expect(screen.getByRole('button', { name: 'Copy JSON' })).toBeTruthy();
     expect(host.submitTransaction).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));

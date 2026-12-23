@@ -1,3 +1,4 @@
+import { CopyTextButton } from '@/components/CopyButton';
 import Header from '@/components/Header';
 import MnemonicDisplay from '@/components/MnemonicDisplay';
 import {
@@ -28,13 +29,12 @@ import {
   WalletNameValues,
 } from '@/components/WalletNameField';
 import { useAddWallet } from '@/hooks/useAddWallet';
-import { useCopied } from '@/hooks/useCopied';
 import { useErrors } from '@/hooks/useErrors';
 import { copySensitiveText } from '@/lib/clipboard';
 import { cleanKey, pickWordsToCheck } from '@/lib/walletKey';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { CopyCheckIcon, CopyIcon, RefreshCwIcon } from 'lucide-react';
+import { RefreshCwIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -264,8 +264,16 @@ function WordsPanel({
           >
             <RefreshCwIcon className='h-4 w-4' aria-hidden='true' />
           </Button>
-          {/* Different words haven't been copied yet. */}
-          <CopyWordsButton key={mnemonic} mnemonic={mnemonic} />
+          <CopyTextButton
+            variant='ghost'
+            size='sm'
+            className='h-9'
+            value={mnemonic}
+            copyText={copySensitiveText}
+            disabled={!mnemonic}
+          >
+            <Trans>Copy</Trans>
+          </CopyTextButton>
         </div>
       }
     >
@@ -313,8 +321,9 @@ function CheckBackup({
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const wrongWord = positions.find(isWrong);
+    const isRight = byWords ? wrongWord === undefined : !isPhraseWrong;
 
-    if (byWords ? wrongWord === undefined : !isPhraseWrong) {
+    if (isRight) {
       onDone();
       return;
     }
@@ -322,7 +331,7 @@ function CheckBackup({
     setShowMistakes(true);
     document
       .getElementById(
-        byWords && wrongWord !== undefined ? wordId(wrongWord) : phraseId,
+        wrongWord !== undefined && byWords ? wordId(wrongWord) : phraseId,
       )
       ?.focus();
   };
@@ -468,29 +477,5 @@ function CheckField({
         </p>
       )}
     </div>
-  );
-}
-
-function CopyWordsButton({ mnemonic }: { mnemonic: string }) {
-  const { copied, copy } = useCopied(copySensitiveText);
-
-  return (
-    <Button
-      type='button'
-      variant='ghost'
-      size='sm'
-      className='h-9'
-      onClick={() => copy(mnemonic)}
-      disabled={!mnemonic}
-    >
-      {copied ? (
-        <CopyCheckIcon className='mr-1.5 h-4 w-4' aria-hidden='true' />
-      ) : (
-        <CopyIcon className='mr-1.5 h-4 w-4' aria-hidden='true' />
-      )}
-      <span aria-live='polite'>
-        {copied ? <Trans>Copied</Trans> : <Trans>Copy</Trans>}
-      </span>
-    </Button>
   );
 }

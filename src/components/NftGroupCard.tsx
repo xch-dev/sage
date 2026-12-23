@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import {
   DidRecord,
   NftCollectionRecord,
@@ -14,7 +15,6 @@ import { mintGardenCollectionUrl, mintGardenDidUrl } from '@/lib/urls';
 //import { getMintGardenProfile } from '@/lib/marketplaces';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   Copy,
@@ -376,26 +376,23 @@ export function NftGroupCard({
                 </DropdownMenuItem>
               )}
 
-              <DropdownMenuItem
+              <CopyMenuItem
                 className='cursor-pointer'
-                onClick={(e) => {
-                  e.stopPropagation();
-                  writeText(cardId);
-                  toast.success(
-                    isCollection
-                      ? t`Collection ID copied to clipboard`
-                      : groupMode === NftGroupMode.OwnerDid
-                        ? t`Profile ID copied to clipboard`
-                        : t`Minter ID copied to clipboard`,
-                  );
-                }}
+                value={cardId}
+                message={
+                  isCollection
+                    ? t`Collection ID copied to clipboard`
+                    : groupMode === NftGroupMode.OwnerDid
+                      ? t`Profile ID copied to clipboard`
+                      : t`Minter ID copied to clipboard`
+                }
                 aria-label={t`Copy ${cardName} ID to clipboard`}
               >
                 <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
                 <span>
                   <Trans>Copy ID</Trans>
                 </span>
-              </DropdownMenuItem>
+              </CopyMenuItem>
               {offersEnabled && (
                 <>
                   <DropdownMenuSeparator />

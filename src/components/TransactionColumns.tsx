@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import { DataTableColumnDef } from '@/components/ui/data-table';
 import { AssetKind } from '@/bindings';
 import { Button } from '@/components/ui/button';
@@ -5,7 +6,6 @@ import { DataTableColumnHeader } from '@/components/ui/data-table-column-header'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { formatAddress, formatTimestamp } from '@/lib/utils';
@@ -13,7 +13,6 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Copy, MoreHorizontal, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { toast } from 'react-toastify';
 import { AddressLabels } from './AddressLabels';
 import { AmountCell } from './AmountCell';
 import { AssetIcon } from './AssetIcon';
@@ -164,24 +163,20 @@ export const columns: DataTableColumnDef<FlattenedTransaction>[] = [
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align='end'>
-            <DropdownMenuItem
-              onClick={() => {
-                navigator.clipboard.writeText(txCoin.amount ?? '');
-                toast.success(t`Amount copied to clipboard`);
-              }}
+            <CopyMenuItem
+              value={txCoin.amount ?? ''}
+              message={t`Amount copied to clipboard`}
             >
               <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
               <Trans>Copy Amount</Trans>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => {
-                navigator.clipboard.writeText(txCoin.address ?? '');
-                toast.success(t`Address copied to clipboard`);
-              }}
+            </CopyMenuItem>
+            <CopyMenuItem
+              value={txCoin.address ?? ''}
+              message={t`Address copied to clipboard`}
             >
               <Wallet className='mr-2 h-4 w-4' aria-hidden='true' />
               <Trans>Copy Address</Trans>
-            </DropdownMenuItem>
+            </CopyMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       );
