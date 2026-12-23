@@ -7,6 +7,15 @@ import {
   SwitchRow,
 } from '@/components/PageLayout';
 import SafeAreaView from '@/components/SafeAreaView';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Form,
   FormControl,
@@ -32,6 +41,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import * as z from 'zod';
 import { commands } from '../bindings';
 import Container from '../components/Container';
+import type { ImportVaultLocationState } from './ImportVault';
 
 const MAX_ADDRESSES = 200_000;
 
@@ -39,6 +49,8 @@ export default function ImportWallet() {
   const navigate = useNavigate();
 
   const { addWallet, pending } = useAddWallet();
+  const [isChecking, setIsChecking] = useState(false);
+  const [isVaultFound, setIsVaultFound] = useState(false);
 
   const [hardened, setHardened] = useState(true);
   const [unhardened, setUnhardened] = useState(true);
@@ -63,7 +75,19 @@ export default function ImportWallet() {
 
   const recognized = recognizeKey(form.watch('key'));
 
-  const submit = (values: z.infer<typeof formSchema>) => {
+  const submit = async (values: z.infer<typeof formSchema>) => {
+    setIsChecking(true);
+    const isVaultKey = await recoversVault(values.key);
+    setIsChecking(false);
+
+    if (isVaultKey) {
+      setIsVaultFound(true);
+    } else {
+      add(values);
+    }
+  };
+
+  const add = (values: z.infer<typeof formSchema>) => {
     addWallet(
       commands.importWallet({
         name: values.name,
@@ -156,8 +180,8 @@ export default function ImportWallet() {
               <ActionBar>
                 <LoadingButton
                   type='submit'
-                  loading={pending}
-                  loadingText={t`Adding`}
+                  loading={pending || isChecking}
+                  loadingText={isChecking ? t`Checking` : t`Adding`}
                   disabled={!form.formState.isValid}
                 >
                   <Trans>Add Wallet</Trans>
@@ -167,8 +191,64 @@ export default function ImportWallet() {
           </form>
         </Form>
       </Container>
+
+      <Dialog open={isVaultFound} onOpenChange={setIsVaultFound}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              <Trans>These words recover a vault</Trans>
+            </DialogTitle>
+            <DialogDescription>
+              <Trans>
+                They&apos;re a vault&apos;s recovery key. As a wallet of their
+                own, they most likely have nothing on them.
+              </Trans>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className='gap-2'>
+            <Button
+              variant='outline'
+              onClick={() => {
+                setIsVaultFound(false);
+                add(form.getValues());
+              }}
+            >
+              <Trans>Add as a wallet anyway</Trans>
+            </Button>
+            <Button
+              onClick={() => {
+                const { key, name, emoji } = form.getValues();
+                navigate('/import/vault', {
+                  state: {
+                    query: cleanKey(key),
+                    name: { name, emoji },
+                  } satisfies ImportVaultLocationState,
+                });
+              }}
+            >
+              <Trans>Add the vault</Trans>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </SafeAreaView>
   );
+}
+
+/** Whether these words are a vault's recovery key. Without a connection, that can't be told. */
+async function recoversVault(key: string): Promise<boolean> {
+  const recognized = recognizeKey(key);
+  if (recognized?.type !== 'seed_phrase' || recognized.words !== 24) {
+    return false;
+  }
+
+  try {
+    const { vaults } = await commands.findVaults({ query: cleanKey(key) });
+    return vaults.length > 0;
+  } catch (error) {
+    console.error('Failed to check whether the words recover a vault', error);
+    return false;
+  }
 }
 
 function isImportable(recognized: RecognizedKey | null): boolean {

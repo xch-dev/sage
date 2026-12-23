@@ -6,14 +6,14 @@ import { fetchState } from '@/state';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-/** Waits for a wallet to be added, then opens it. */
+/** Waits for a wallet to be added, then opens it at `path`. */
 export function useAddWallet() {
   const navigate = useNavigate();
   const { addError } = useErrors();
   const { setWallet } = useWallet();
   const [pending, setPending] = useState(false);
 
-  const addWallet = async (request: Promise<unknown>) => {
+  const addWallet = async (request: Promise<unknown>, path = '/wallet') => {
     setPending(true);
 
     try {
@@ -21,7 +21,7 @@ export function useAddWallet() {
       await fetchState();
       const { wallet } = await commands.getWallet({});
       setWallet(wallet);
-      navigate('/wallet');
+      navigate(path);
     } catch (error) {
       addError(toCustomError(error));
     } finally {

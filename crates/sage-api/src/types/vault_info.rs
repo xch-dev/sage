@@ -26,8 +26,10 @@ pub enum VaultKeyKind {
     /// The only kind of key that Sage can sign with
     Bls,
     /// A key in a phone's or computer's secure hardware
+    #[serde(rename = "secp256r1")]
     Secp256r1,
     /// A key like those of Bitcoin and Ethereum wallets
+    #[serde(rename = "secp256k1")]
     Secp256k1,
     Passkey,
     /// Another vault

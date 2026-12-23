@@ -5416,11 +5416,11 @@ export type VaultKeyKind =
 /**
  * A key in a phone's or computer's secure hardware
  */
-"secp_25_6r_1" | 
+"secp256r1" | 
 /**
  * A key like those of Bitcoin and Ethereum wallets
  */
-"secp_25_6k_1" | "passkey" | 
+"secp256k1" | "passkey" | 
 /**
  * Another vault
  */
