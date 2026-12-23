@@ -26,7 +26,7 @@ export function ReadOnlyButton({
   disabledTooltip,
   ...props
 }: ButtonProps) {
-  const { isReadOnly, isTransactionDisabled } = useWallet();
+  const { isReadOnly, isTransactionDisabled, isVault } = useWallet();
   const disabled = requiresSigning ? isReadOnly : isTransactionDisabled;
 
   if (disabled) {
@@ -45,7 +45,9 @@ export function ReadOnlyButton({
         </TooltipTrigger>
         <TooltipContent>
           {disabledTooltip ??
-            (requiresSigning ? (
+            (isVault ? (
+              <Trans>This vault can&apos;t send right now</Trans>
+            ) : requiresSigning ? (
               <Trans>Cold wallets cannot sign offers</Trans>
             ) : (
               <Trans>Not available for read-only wallets</Trans>

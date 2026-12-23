@@ -3,6 +3,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useWallet } from '@/contexts/WalletContext';
 import { useUpdates } from '@/contexts/UpdateContext';
 import { useLogout } from '@/hooks/useLogout';
 import { usePeers } from '@/hooks/usePeers';
@@ -20,6 +21,7 @@ import {
   FilePenLine,
   Handshake,
   Images,
+  KeyRound,
   LogOut,
   MonitorCheck,
   MonitorCog,
@@ -35,6 +37,7 @@ interface NavProps {
 
 export function TopNav({ isCollapsed }: NavProps) {
   const className = isCollapsed ? 'h-5 w-5' : 'h-4 w-4';
+  const { isVault } = useWallet();
 
   const isIos = platform() === 'ios';
   const isMobile = platform() === 'android' || isIos;
@@ -106,6 +109,15 @@ export function TopNav({ isCollapsed }: NavProps) {
       >
         <ArrowDownUp className={className} />
       </NavLink>
+      {isVault && (
+        <NavLink
+          url={'/keys'}
+          isCollapsed={isCollapsed}
+          message={<Trans>Keys &amp; recovery</Trans>}
+        >
+          <KeyRound className={className} aria-hidden='true' />
+        </NavLink>
+      )}
       {!isMobile && (
         <NavLink
           url={'/apps'}

@@ -1,11 +1,13 @@
 import { commands, events, VaultInfo } from '@/bindings';
-import { useWallet } from '@/contexts/WalletContext';
+import { useWallet, WalletContext } from '@/contexts/WalletContext';
+import { canUseVault } from '@/lib/vaults';
 import {
   createContext,
   PropsWithChildren,
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from 'react';
 
@@ -24,8 +26,11 @@ const VaultContext = createContext<VaultContextType>({
 /** Blocks and the recovery wait go by without an event. */
 const REFRESH_INTERVAL = 10_000;
 
+/** Keeps track of the open vault. What it's doing decides whether it can send, which is why this has
+ *  to be inside of `WalletProvider`. */
 export function VaultProvider({ children }: PropsWithChildren) {
-  const { wallet, isVault } = useWallet();
+  const walletContext = useWallet();
+  const { wallet, isVault } = walletContext;
   const fingerprint = isVault && wallet ? wallet.fingerprint : null;
   const [loaded, setLoaded] = useState<{
     fingerprint: number;
@@ -44,7 +49,10 @@ export function VaultProvider({ children }: PropsWithChildren) {
     }
   }, [fingerprint]);
 
-  const vault = loaded?.fingerprint === fingerprint ? loaded.vault : null;
+  const vault =
+    fingerprint !== null && loaded?.fingerprint === fingerprint
+      ? loaded.vault
+      : null;
   const isBusy = Boolean(vault?.operation ?? vault?.recovery);
 
   useEffect(() => {
@@ -71,9 +79,27 @@ export function VaultProvider({ children }: PropsWithChildren) {
     return () => clearInterval(interval);
   }, [isBusy, refreshVault]);
 
+  const vaultContext = useMemo(
+    () => ({ vault, refreshVault }),
+    [vault, refreshVault],
+  );
+  const isDisabled = vault && !canUseVault(vault);
+
   return (
-    <VaultContext.Provider value={{ vault, refreshVault }}>
-      {children}
+    <VaultContext.Provider value={vaultContext}>
+      <WalletContext.Provider
+        value={
+          isDisabled === null
+            ? walletContext
+            : {
+                ...walletContext,
+                isReadOnly: isDisabled,
+                isTransactionDisabled: isDisabled,
+              }
+        }
+      >
+        {children}
+      </WalletContext.Provider>
     </VaultContext.Provider>
   );
 }

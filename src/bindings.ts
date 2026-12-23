@@ -1661,7 +1661,11 @@ export type ErrorKind = "wallet" | "api" | "not_found" | "unauthorized" | "inter
 /**
  * One or more recipients couldn't be used. See the attached recipient errors.
  */
-"recipient" | "already_running"
+"recipient" | "already_running" | 
+/**
+ * The words that were entered to recover a vault are its everyday key, which can still be used.
+ */
+"vault_everyday_key"
 /**
  * Exercise options
  */

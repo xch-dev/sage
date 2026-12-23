@@ -8,6 +8,9 @@ export const HOUR = 60 * 60;
 /** Long enough to notice a recovery that somebody else started, and stop it. */
 export const DEFAULT_RECOVERY_WAIT_HOURS = 12;
 
+/** A year. */
+export const MAX_RECOVERY_WAIT_HOURS = 365 * 24;
+
 /** How long a recovery takes, such as "12 hours". */
 export function formatWait(seconds: number): string {
   const minutes = Math.ceil(seconds / 60);
@@ -23,10 +26,12 @@ export function formatWait(seconds: number): string {
     : t`${hours} h ${rest} min`;
 }
 
-/** The recovery wait that was entered, in seconds, or `null` if it's too short or isn't a number. */
+/** The recovery wait that was entered, in seconds, or `null` if it's too short, too long or isn't a
+ *  number. */
 export function parseWait(hours: string): number | null {
   const value = Number(hours);
-  if (hours.trim() === '' || !Number.isFinite(value) || value < 1) return null;
+  if (hours.trim() === '' || !Number.isFinite(value)) return null;
+  if (value < 1 || value > MAX_RECOVERY_WAIT_HOURS) return null;
   return Math.round(value * HOUR);
 }
 
@@ -103,4 +108,46 @@ export async function saveRecoveryKit(name: string): Promise<boolean> {
   const { recovery_kit } = await commands.getVaultRecoveryKit({});
   const fileName = t`${name} recovery kit`.replace(/[\\/:*?"<>|]/g, ' ');
   return exportText(recovery_kit, fileName.trim(), ExportType.JSON);
+}
+
+/** Whether Sage has enough of the vault's everyday keys to sign with them. */
+export function hasEverydayKeys(vault: VaultInfo): boolean {
+  return vault.setup?.everyday.can_sign ?? false;
+}
+
+/** Whether the vault can send right now. It can't while it's being recovered or changed. */
+export function canUseVault(vault: VaultInfo): boolean {
+  return (
+    vault.state === 'active' &&
+    hasEverydayKeys(vault) &&
+    !isChangingVault(vault)
+  );
+}
+
+/** Whether something is being done to the vault that isn't in a block yet. */
+export function isChangingVault(vault: VaultInfo): boolean {
+  switch (vault.operation?.state) {
+    case 'pending':
+    case 'waiting':
+    case 'needs_key':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Shortens a public key, so that two of them can be told apart. */
+export function shortKey(key: string): string {
+  return key.length > 12 ? `${key.slice(0, 4)}…${key.slice(-4)}` : key;
+}
+
+/** Whether these words or this secret key could be one of a vault's keys. */
+export function isPossibleKey(input: string): boolean {
+  const type = recognizeKey(input)?.type;
+  return type === 'seed_phrase' || type === 'private_key';
+}
+
+/** How long is left until a time in seconds, such as "11 h 42 min", or `null` if it's over. */
+export function timeLeft(until: number, now: number): string | null {
+  return until > now ? formatWait(until - now) : null;
 }

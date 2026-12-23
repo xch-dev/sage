@@ -61,14 +61,7 @@ function Creation({ operation }: { operation: VaultOperationInfo }) {
     case 'failed':
       return <Failed />;
     case 'cancelling':
-      return (
-        <Progress title={<Trans>Giving up on this vault</Trans>}>
-          <Trans>
-            The coins that would have paid for it are going back to your wallet.
-            Until that&apos;s final, the vault could still be created.
-          </Trans>
-        </Progress>
-      );
+      return <Cancelling />;
     default:
       return <Pending operation={operation} />;
   }
@@ -164,26 +157,73 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
         />
       )}
       {dialog === 'cancel' && (
-        <VaultFeeDialog
-          open
-          onOpenChange={close}
+        <CancelDialog
           title={<Trans>Give up on this vault?</Trans>}
-          description={
-            <Trans>
-              The coins that would pay for it go back to your wallet, which
-              takes another transaction. If the vault is created first, you keep
-              it.
-            </Trans>
-          }
           submitLabel={<Trans>Give up</Trans>}
-          isDestructive
-          request={(fee, auto_submit) =>
-            commands.cancelVaultOperation({ ...fee, auto_submit })
-          }
-          onDone={refreshVault}
+          onClose={close}
         />
       )}
     </>
+  );
+}
+
+function Cancelling() {
+  const [isOpen, setIsOpen] = useState(false);
+
+  return (
+    <>
+      <Progress title={<Trans>Giving up on this vault</Trans>}>
+        <Trans>
+          The coins that would have paid for it are going back to your wallet.
+          Until that&apos;s final, the vault could still be created.
+        </Trans>
+      </Progress>
+      <ActionBar>
+        <Button variant='outline' onClick={() => setIsOpen(true)}>
+          <Trans>Raise the fee</Trans>
+        </Button>
+      </ActionBar>
+      {isOpen && (
+        <CancelDialog
+          title={<Trans>Raise the fee</Trans>}
+          submitLabel={<Trans>Raise the fee</Trans>}
+          onClose={() => setIsOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** Takes back the coins that would pay for the vault. Doing it again pays a higher fee. */
+function CancelDialog({
+  title,
+  submitLabel,
+  onClose,
+}: {
+  title: React.ReactNode;
+  submitLabel: React.ReactNode;
+  onClose: () => void;
+}) {
+  const { refreshVault } = useVault();
+
+  return (
+    <VaultFeeDialog
+      open
+      onOpenChange={onClose}
+      title={title}
+      description={
+        <Trans>
+          The coins that would pay for it go back to your wallet, which takes
+          another transaction. If the vault is created first, you keep it.
+        </Trans>
+      }
+      submitLabel={submitLabel}
+      isDestructive
+      request={(fee, auto_submit) =>
+        commands.cancelVaultOperation({ ...fee, auto_submit })
+      }
+      onDone={refreshVault}
+    />
   );
 }
 

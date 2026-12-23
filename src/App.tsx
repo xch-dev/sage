@@ -36,6 +36,7 @@ import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
 import AddWallet from './pages/AddWallet';
 import CollectionMetaData from './pages/CollectionMetaData';
+import { ChangeVaultKeys } from './pages/ChangeVaultKeys';
 import CreateProfile from './pages/CreateProfile';
 import CreateVault from './pages/CreateVault';
 import CreateWallet from './pages/CreateWallet';
@@ -57,6 +58,8 @@ import Option from './pages/Option';
 import { OptionList } from './pages/OptionList';
 import PeerList from './pages/PeerList';
 import QRScanner from './pages/QrScanner';
+import { RecoverVault } from './pages/RecoverVault';
+import { ReplaceRecoveryKey } from './pages/ReplaceRecoveryKey';
 import { SavedOffer } from './pages/SavedOffer';
 import Send from './pages/Send';
 import Settings from './pages/Settings';
@@ -65,6 +68,7 @@ import Token from './pages/Token';
 import { TokenList } from './pages/TokenList';
 import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
+import { VaultKeys } from './pages/VaultKeys';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
 import { Announcer } from '@/components/Announcer';
@@ -156,6 +160,12 @@ const router = createHashRouter(
         <Route path='make' element={<MakeOffer />} />
         <Route path='view/:offer' element={<Offer />} />
         <Route path='view_saved/:offer_id' element={<SavedOffer />} />
+      </Route>
+      <Route path='/keys' element={<Wallet />}>
+        <Route path='' element={<VaultKeys />} />
+        <Route path='change' element={<ChangeVaultKeys />} />
+        <Route path='recover' element={<RecoverVault />} />
+        <Route path='replace-recovery' element={<ReplaceRecoveryKey />} />
       </Route>
       <Route path='/apps' element={<Wallet />}>
         <Route

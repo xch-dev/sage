@@ -17,4 +17,6 @@ pub enum ErrorKind {
     /// One or more recipients couldn't be used. See the attached recipient errors.
     Recipient,
     AlreadyRunning,
+    /// The words that were entered to recover a vault are its everyday key, which can still be used.
+    VaultEverydayKey,
 }

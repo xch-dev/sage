@@ -1,4 +1,5 @@
 import { Amount, VaultPayer } from '@/bindings';
+import { CustomError } from '@/contexts/ErrorContext';
 import { useNetworkUnit } from '@/hooks/useNetworkUnit';
 import { toCustomError } from '@/lib/errors';
 import { FeeParams, feeParams, isAutoFee, isValidAutoFee } from '@/lib/fees';
@@ -11,6 +12,7 @@ export interface VaultCost<T> {
   /** `null` until it's known for what's entered right now. */
   cost: T | null;
   error: string | null;
+  errorKind: CustomError['kind'] | null;
 }
 
 /**
@@ -40,12 +42,16 @@ export function useVaultCost<
     const timeout = setTimeout(() => {
       feeParams(fee, precision)
         .then((params) => latestRequest.current(params))
-        .then((cost) => ({ key: fullKey, cost, error: null }))
-        .catch((error) => ({
+        .then((cost) => ({
           key: fullKey,
-          cost: null,
-          error: toCustomError(error).reason,
+          cost,
+          error: null,
+          errorKind: null,
         }))
+        .catch((error) => {
+          const { reason, kind } = toCustomError(error);
+          return { key: fullKey, cost: null, error: reason, errorKind: kind };
+        })
         .then((result) => {
           if (!isCancelled) setResult(result);
         });
@@ -58,6 +64,6 @@ export function useVaultCost<
   }, [fullKey, fee, precision]);
 
   return result?.key === fullKey && result
-    ? { cost: result.cost, error: result.error }
-    : { cost: null, error: null };
+    ? result
+    : { cost: null, error: null, errorKind: null };
 }

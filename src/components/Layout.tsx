@@ -17,6 +17,7 @@ import { useTheme } from 'theme-o-rama';
 import { useLocalStorage } from 'usehooks-ts';
 import { BottomNav, TopNav } from './Nav';
 import { Banner } from './Banner';
+import { VaultBanner } from './vaults/VaultBanner';
 import { WalletSwitcher } from './WalletSwitcher';
 
 function WalletTransitionWrapper({
@@ -53,12 +54,8 @@ function WalletTransitionWrapper({
               aria-label={t`Watch-only wallet`}
               icon={<Eye className='h-3 w-3 shrink-0' aria-hidden='true' />}
             />
-          ) : isVault && isReadOnly ? (
-            <Banner
-              message={t`View-only vault — add its everyday key to spend from here`}
-              aria-label={t`View-only vault`}
-              icon={<Eye className='h-3 w-3 shrink-0' aria-hidden='true' />}
-            />
+          ) : isVault ? (
+            <VaultBanner />
           ) : (
             isReadOnly && (
               <Banner

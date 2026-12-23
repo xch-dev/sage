@@ -20,13 +20,12 @@ import {
   NEW_EVERYDAY_KEY,
 } from '@/components/vaults/EverydayKeysField';
 import { RecoveryWaitField } from '@/components/vaults/RecoveryWaitField';
-import { RecoveryWordsPanel } from '@/components/vaults/RecoveryWordsPanel';
+import { RecoveryWordsSteps } from '@/components/vaults/RecoveryWordsPanel';
 import { UnitAmount, VaultCostPanel } from '@/components/vaults/VaultCostPanel';
 import {
   WalletNameField,
   WalletNameValues,
 } from '@/components/WalletNameField';
-import { CheckWords } from '@/components/WordsBackup';
 import { useAddWallet } from '@/hooks/useAddWallet';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
@@ -205,31 +204,18 @@ export default function CreateVault() {
           </form>
         </Form>
       )}
-      {step === WORDS_STEP && (
-        <>
-          <RecoveryWordsPanel
-            ref={headingRef}
-            mnemonic={mnemonic}
-            onRegenerate={regenerate}
-            isSaved={saveWords}
-            onSavedChange={setSaveWords}
-          />
-          <ActionBar>
-            <Button variant='outline' onClick={() => setStep(NAME_STEP)}>
-              <Trans>Back</Trans>
-            </Button>
-            <Button disabled={!mnemonic} onClick={() => setStep(CHECK_STEP)}>
-              <Trans>I wrote them down</Trans>
-            </Button>
-          </ActionBar>
-        </>
-      )}
-      {step === CHECK_STEP && (
-        <CheckWords
-          headingRef={headingRef}
+      {(step === WORDS_STEP || step === CHECK_STEP) && (
+        <RecoveryWordsSteps
+          ref={headingRef}
+          isChecking={step === CHECK_STEP}
+          onCheckingChange={(isChecking) =>
+            setStep(isChecking ? CHECK_STEP : WORDS_STEP)
+          }
           mnemonic={mnemonic}
-          submitLabel={<Trans>Continue</Trans>}
-          onBack={() => setStep(WORDS_STEP)}
+          onRegenerate={regenerate}
+          isSaved={saveWords}
+          onSavedChange={setSaveWords}
+          onBack={() => setStep(NAME_STEP)}
           onDone={() => setStep(REVIEW_STEP)}
         />
       )}

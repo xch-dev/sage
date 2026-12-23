@@ -39,7 +39,10 @@ const THIS_VAULT = 'vault';
 interface VaultCostPanelProps {
   fee: string;
   onFeeChange: (fee: string) => void;
-  cost: VaultCost<{ fee: Amount; payer: VaultPayer | null }>;
+  cost: Pick<
+    VaultCost<{ fee: Amount; payer: VaultPayer | null }>,
+    'cost' | 'error'
+  >;
   /** The wallets that can pay, if it isn't clear already who does. */
   payers?: VaultPayer[];
   /** Whether the vault can pay with its own coins, which it does unless a wallet is picked. */

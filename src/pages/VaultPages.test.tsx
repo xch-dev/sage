@@ -250,7 +250,7 @@ it('warns about a short recovery wait, and refuses one under an hour', async () 
   expect(isDisabled('Continue')).toBe(false);
 
   fireEvent.change(wait, { target: { value: '0.5' } });
-  expect(screen.getByRole('alert').textContent).toContain('at least an hour');
+  expect(screen.getByRole('alert').textContent).toContain('between an hour');
   expect(isDisabled('Continue')).toBe(true);
 });
 

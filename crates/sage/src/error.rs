@@ -573,6 +573,7 @@ impl Error {
             | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
+            Self::EverydayKeyForRecovery => ErrorKind::VaultEverydayKey,
             Self::UnknownFingerprint
             | Self::UnknownNetwork
             | Self::MissingCoin(..)
@@ -617,7 +618,6 @@ impl Error {
             | Self::VaultAlreadyChanging
             | Self::KeyOfChangingVault(..)
             | Self::NotRecoveryKey
-            | Self::EverydayKeyForRecovery
             | Self::NotEnoughRecoveryKeys { .. }
             | Self::VaultNotRecovering
             | Self::RecoveryWaitNotOver
