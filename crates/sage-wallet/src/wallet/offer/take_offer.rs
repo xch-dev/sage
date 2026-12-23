@@ -5,7 +5,7 @@ use chia_wallet_sdk::{
 };
 use itertools::Itertools;
 
-use crate::{Wallet, WalletError, check_usual_conditions};
+use crate::{PendingVaultSpend, Wallet, WalletError};
 
 #[derive(Debug)]
 pub struct TakenOffer {
@@ -95,6 +95,13 @@ impl Wallet {
         offer: Offer,
         fee_actions: Vec<Action>,
     ) -> Result<TakenOffer, WalletError> {
+        // The vault can only be spent once in a transaction.
+        if self.kind.launcher_id().is_some_and(|launcher_id| {
+            PendingVaultSpend::find(launcher_id, &offer.spend_bundle().coin_spends).is_some()
+        }) {
+            return Err(WalletError::OwnVaultOffer);
+        }
+
         let arbitrage = offer.arbitrage();
 
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
@@ -160,69 +167,4 @@ impl Wallet {
             spend_bundle: SpendBundle::new(ctx.take(), Signature::default()),
         })
     }
-}
-
-/// Receives what the settlement coins give with payments that only this transaction asks for, since
-/// the nonce is made from the wallet's own coins.
-pub(crate) fn receive_actions(
-    ctx: &mut SpendContext,
-    spends: &Spends,
-    actions: &[Action],
-    received: &ArbitrageSide,
-) -> Result<Vec<Action>, WalletError> {
-    let coin_ids = spends.non_settlement_coin_ids();
-
-    if coin_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let puzzle_hash = spends.change_puzzle_hash;
-    let hint = ctx.hint(puzzle_hash)?;
-    let mut payments = Vec::new();
-
-    for &launcher_id in &received.nfts {
-        let id = Id::Existing(launcher_id);
-        let nft = spends
-            .nfts
-            .get(&id)
-            .ok_or(WalletError::MissingNft(launcher_id))?;
-        payments.push((id, nft.last()?.asset.coin.amount, hint));
-    }
-
-    for &launcher_id in &received.options {
-        let id = Id::Existing(launcher_id);
-        let option = spends
-            .options
-            .get(&id)
-            .ok_or(WalletError::MissingOption(launcher_id))?;
-        payments.push((id, option.last()?.asset.coin.amount, hint));
-    }
-
-    // Some of it might be used up, such as for the fee.
-    let deltas = Deltas::from_actions(actions);
-    let left_over = |id: Id, selected: u128, amount: u128| {
-        let delta = deltas.get(&id).copied().unwrap_or_default();
-        coin_amount(amount.min((selected + delta.input).saturating_sub(delta.output)))
-    };
-
-    for (&asset_id, &amount) in &received.cats {
-        let id = Id::Existing(asset_id);
-        if let Some(cats) = spends.cats.get(&id) {
-            payments.push((id, left_over(id, cats.selected_amount(), amount)?, hint));
-        }
-    }
-
-    let xch = left_over(Id::Xch, spends.xch.selected_amount(), received.xch)?;
-    payments.push((Id::Xch, xch, Memos::None));
-
-    let nonce = Offer::nonce(coin_ids);
-
-    Ok(payments
-        .into_iter()
-        .filter(|&(_, amount, _)| amount > 0)
-        .map(|(id, amount, memos)| {
-            let payment = Payment::new(puzzle_hash, amount, memos);
-            Action::settle(id, NotarizedPayment::new(nonce, vec![payment]))
-        })
-        .collect())
 }

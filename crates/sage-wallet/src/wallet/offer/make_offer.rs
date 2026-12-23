@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_database::{NftOfferInfo, OptionOfferInfo};
 
-use crate::{Wallet, WalletError};
+use crate::{VaultOfferMode, Wallet, WalletError};
 
 #[derive(Debug, Default, Clone)]
 pub struct Offered {
@@ -76,10 +76,163 @@ pub fn offer_royalty_amounts(
     Ok(calculate_royalty_amounts(&trade_prices, &royalties)?)
 }
 
+/// The actions that pay for an offer: its fee, what it offers, and the royalties on that. The
+/// royalties are also returned as payments.
+pub(super) fn offer_actions(
+    ctx: &mut SpendContext,
+    offered: &Offered,
+    requested: &Requested,
+) -> Result<(Vec<Action>, RequestedPayments), WalletError> {
+    let settle = |id, amount| Action::send(id, SETTLEMENT_PAYMENT_HASH.into(), amount, Memos::None);
+
+    let mut actions = vec![Action::fee(offered.fee)];
+
+    if offered.xch > 0 {
+        actions.push(settle(Id::Xch, offered.xch));
+    }
+
+    for (&asset_id, &amount) in &offered.cats {
+        actions.push(settle(Id::Existing(asset_id), amount));
+    }
+
+    for &launcher_id in offered.nfts.iter().chain(&offered.options) {
+        actions.push(settle(Id::Existing(launcher_id), 1));
+    }
+
+    let royalties = offer_royalties(requested);
+    let trade_prices = calculate_trade_price_amounts(&offered_amounts(offered), royalties.len());
+    let royalty_payments = calculate_royalty_payments(ctx, &trade_prices, &royalties)?;
+    actions.extend(royalty_payments.actions());
+
+    Ok((actions, royalty_payments))
+}
+
+/// What an offer asks for, paid to the puzzle hash. The nonce makes sure that a payment only counts
+/// for this offer.
+pub(super) fn offer_requested_payments(
+    ctx: &mut SpendContext,
+    requested: &Requested,
+    nonce: Bytes32,
+    p2_puzzle_hash: Bytes32,
+    asset_info: &mut AssetInfo,
+) -> Result<RequestedPayments, WalletError> {
+    let hint = ctx.hint(p2_puzzle_hash)?;
+    let payment =
+        |amount| NotarizedPayment::new(nonce, vec![Payment::new(p2_puzzle_hash, amount, hint)]);
+
+    let mut requested_payments = RequestedPayments::new();
+
+    if requested.xch > 0 {
+        requested_payments.xch.push(payment(requested.xch));
+    }
+
+    for (&asset_id, cat) in &requested.cats {
+        asset_info.insert_cat(asset_id, CatAssetInfo::new(cat.hidden_puzzle_hash))?;
+
+        requested_payments
+            .cats
+            .entry(asset_id)
+            .or_default()
+            .push(payment(cat.amount));
+    }
+
+    for (&launcher_id, nft) in &requested.nfts {
+        let metadata = ctx.alloc_hashed(&nft.metadata)?;
+
+        asset_info.insert_nft(
+            launcher_id,
+            NftAssetInfo::new(
+                metadata,
+                nft.metadata_updater_puzzle_hash,
+                nft.royalty_puzzle_hash,
+                nft.royalty_basis_points,
+            ),
+        )?;
+
+        requested_payments
+            .nfts
+            .entry(launcher_id)
+            .or_default()
+            .push(payment(1));
+    }
+
+    for (&launcher_id, option) in &requested.options {
+        asset_info.insert_option(
+            launcher_id,
+            OptionAssetInfo::new(
+                option.underlying_coin_hash,
+                option.underlying_delegated_puzzle_hash,
+            ),
+        )?;
+
+        requested_payments
+            .options
+            .entry(launcher_id)
+            .or_default()
+            .push(payment(1));
+    }
+
+    Ok(requested_payments)
+}
+
+/// Resets the DID of each NFT that's offered, and says what it's traded for, so that its royalty
+/// has to be paid.
+pub(super) fn update_offered_nfts(
+    spends: &Spends,
+    requested: &Requested,
+    asset_info: &AssetInfo,
+    actions: &mut Vec<Action>,
+) -> Result<(), WalletError> {
+    let mut nfts = Vec::new();
+
+    for nft in spends.nfts.values().rev() {
+        let nft = nft.last()?;
+
+        if nft.kind.is_conditions() {
+            nfts.push(nft.asset.info);
+        }
+    }
+
+    let requested_amounts = OfferAmounts {
+        xch: requested.xch.into(),
+        cats: requested
+            .cats
+            .iter()
+            .map(|(&asset_id, cat)| (asset_id, cat.amount.into()))
+            .collect(),
+    };
+
+    let royalty_nft_count = nfts
+        .iter()
+        .filter(|info| info.royalty_basis_points > 0)
+        .count();
+
+    let trade_prices = calculate_trade_prices(
+        &calculate_trade_price_amounts(&requested_amounts, royalty_nft_count),
+        asset_info,
+    )?;
+
+    for info in nfts {
+        actions.insert(
+            0,
+            Action::update_nft(
+                Id::Existing(info.launcher_id),
+                vec![],
+                Some(TransferNftById::new(
+                    None,
+                    payable_trade_prices(&trade_prices, info.royalty_basis_points),
+                )),
+            ),
+        );
+    }
+
+    Ok(())
+}
+
 /// An offer whose coins may first need to be split to the exact amounts it offers.
 #[derive(Debug, Clone)]
 pub struct PreSplitOffer {
-    /// The unsigned offer.
+    /// The offer, which isn't signed yet unless its coins are reserved.
     pub offer: SpendBundle,
     /// The unsigned coin spends that create the coins the offer spends, if the selected coins
     /// weren't already the exact amounts. The offer can't be taken until they're confirmed.
@@ -124,75 +277,8 @@ impl Wallet {
         let mut asset_info = AssetInfo::new();
 
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
+        let (mut actions, _royalties) = offer_actions(&mut ctx, &offered, &requested)?;
 
-        let offer_amounts = offered_amounts(&offered);
-
-        let requested_amounts = OfferAmounts {
-            xch: requested.xch.into(),
-            cats: requested
-                .cats
-                .iter()
-                .map(|(asset_id, cat)| {
-                    asset_info.insert_cat(*asset_id, CatAssetInfo::new(cat.hidden_puzzle_hash))?;
-                    Ok((*asset_id, cat.amount.into()))
-                })
-                .collect::<Result<_, WalletError>>()?,
-        };
-
-        let offer_royalties = offer_royalties(&requested);
-
-        let offer_trade_price_amounts =
-            calculate_trade_price_amounts(&offer_amounts, offer_royalties.len());
-
-        // Make payments
-        let mut actions = vec![Action::fee(offered.fee)];
-
-        if offered.xch > 0 {
-            actions.push(Action::send(
-                Id::Xch,
-                SETTLEMENT_PAYMENT_HASH.into(),
-                offered.xch,
-                Memos::None,
-            ));
-        }
-
-        for (asset_id, amount) in offered.cats {
-            actions.push(Action::send(
-                Id::Existing(asset_id),
-                SETTLEMENT_PAYMENT_HASH.into(),
-                amount,
-                Memos::None,
-            ));
-        }
-
-        for launcher_id in offered.nfts {
-            actions.push(Action::send(
-                Id::Existing(launcher_id),
-                SETTLEMENT_PAYMENT_HASH.into(),
-                1,
-                Memos::None,
-            ));
-        }
-
-        for launcher_id in offered.options {
-            actions.push(Action::send(
-                Id::Existing(launcher_id),
-                SETTLEMENT_PAYMENT_HASH.into(),
-                1,
-                Memos::None,
-            ));
-        }
-
-        // Pay royalties
-        let royalty_payments =
-            calculate_royalty_payments(&mut ctx, &offer_trade_price_amounts, &offer_royalties)?;
-        actions.extend(royalty_payments.actions());
-
-        // Pay requested payments
-        let p2_puzzle_hash = offered.p2_puzzle_hash.unwrap_or(change_puzzle_hash);
-        let hint = ctx.hint(p2_puzzle_hash)?;
-
-        // Add requested payments
         let mut spends = self
             .prepare_spends_for_selection(&mut ctx, &offered.selected_coin_ids)
             .await?;
@@ -203,6 +289,13 @@ impl Wallet {
         if let Some(split_fee) = split_fee
             && has_change(&spends, &Deltas::from_actions(&actions))
         {
+            // Splitting the coins uses the vault as well, which would cancel the offer.
+            if self.kind.launcher_id().is_some()
+                && self.vault_status().await?.offer_mode() != Some(VaultOfferMode::Normal)
+            {
+                return Err(WalletError::CannotSplitVaultOffer);
+            }
+
             let (coin_spends, pre_split_spends) = self
                 .pre_split_offer_coins(&mut ctx, spends, &actions, split_fee)
                 .await?;
@@ -211,109 +304,15 @@ impl Wallet {
             split_coin_spends = Some(coin_spends);
         }
 
-        let nonce = Offer::nonce(spends.non_settlement_coin_ids());
-
-        let mut requested_payments = RequestedPayments::new();
-
-        if requested.xch > 0 {
-            requested_payments.xch.push(NotarizedPayment::new(
-                nonce,
-                vec![Payment::new(p2_puzzle_hash, requested.xch, hint)],
-            ));
-        }
-
-        for (asset_id, cat) in requested.cats {
-            requested_payments
-                .cats
-                .entry(asset_id)
-                .or_default()
-                .push(NotarizedPayment::new(
-                    nonce,
-                    vec![Payment::new(p2_puzzle_hash, cat.amount, hint)],
-                ));
-        }
-
-        for (launcher_id, nft) in requested.nfts {
-            let metadata = ctx.alloc_hashed(&nft.metadata)?;
-
-            requested_payments
-                .nfts
-                .entry(launcher_id)
-                .or_default()
-                .push(NotarizedPayment::new(
-                    nonce,
-                    vec![Payment::new(p2_puzzle_hash, 1, hint)],
-                ));
-
-            asset_info.insert_nft(
-                launcher_id,
-                NftAssetInfo::new(
-                    metadata,
-                    nft.metadata_updater_puzzle_hash,
-                    nft.royalty_puzzle_hash,
-                    nft.royalty_basis_points,
-                ),
-            )?;
-        }
-
-        for (launcher_id, option) in requested.options {
-            requested_payments
-                .options
-                .entry(launcher_id)
-                .or_default()
-                .push(NotarizedPayment::new(
-                    nonce,
-                    vec![Payment::new(p2_puzzle_hash, 1, hint)],
-                ));
-
-            asset_info.insert_option(
-                launcher_id,
-                OptionAssetInfo::new(
-                    option.underlying_coin_hash,
-                    option.underlying_delegated_puzzle_hash,
-                ),
-            )?;
-        }
-
-        // Reset DIDs and reveal trade prices
-        let mut royalty_nft_count = 0;
-
-        for nft in spends.nfts.values().rev() {
-            let nft = nft.last()?;
-
-            if !nft.kind.is_conditions() {
-                continue;
-            }
-
-            if nft.asset.info.royalty_basis_points > 0 {
-                royalty_nft_count += 1;
-            }
-        }
-
-        let trade_prices = calculate_trade_prices(
-            &calculate_trade_price_amounts(&requested_amounts, royalty_nft_count),
-            &asset_info,
+        let requested_payments = offer_requested_payments(
+            &mut ctx,
+            &requested,
+            Offer::nonce(spends.non_settlement_coin_ids()),
+            offered.p2_puzzle_hash.unwrap_or(change_puzzle_hash),
+            &mut asset_info,
         )?;
 
-        for nft in spends.nfts.values().rev() {
-            let nft = nft.last()?;
-
-            if !nft.kind.is_conditions() {
-                continue;
-            }
-
-            actions.insert(
-                0,
-                Action::update_nft(
-                    Id::Existing(nft.asset.info.launcher_id),
-                    vec![],
-                    Some(TransferNftById::new(
-                        None,
-                        payable_trade_prices(&trade_prices, nft.asset.info.royalty_basis_points),
-                    )),
-                ),
-            );
-        }
+        update_offered_nfts(&spends, &requested, &asset_info, &mut actions)?;
 
         // Add requested payment assertions
         spends.conditions.required = spends

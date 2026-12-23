@@ -167,6 +167,7 @@ pub struct VaultFacts<'a> {
     pub coin_timestamp: Option<u64>,
 }
 
+/// Describes a vault, other than how it makes offers, which only matters if it's open.
 pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo> {
     let state = if facts.is_melted {
         VaultState::Closed
@@ -211,6 +212,7 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
             .map(|config| vault_setup(config, keys))
             .transpose()?,
         recovery,
+        offer_mode: None,
     })
 }
 

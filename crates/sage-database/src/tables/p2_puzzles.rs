@@ -703,7 +703,7 @@ async fn public_key(
     row.map(|row| row.key.convert()).transpose()
 }
 
-async fn custody(
+pub(crate) async fn custody(
     conn: impl SqliteExecutor<'_> + Copy,
     p2_puzzle_hash: Bytes32,
 ) -> Result<Option<Custody>> {

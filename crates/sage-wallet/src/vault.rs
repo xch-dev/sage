@@ -3,6 +3,9 @@ mod kit;
 mod layout;
 mod lookup;
 mod marker;
+#[cfg(test)]
+mod mempool_records;
+mod offers;
 mod pending;
 mod request;
 mod safety;
@@ -19,6 +22,9 @@ pub use kit::*;
 pub use layout::*;
 pub use lookup::*;
 pub use marker::*;
+#[cfg(test)]
+pub use mempool_records::*;
+pub use offers::*;
 pub use pending::*;
 pub use safety::*;
 pub use sides::*;

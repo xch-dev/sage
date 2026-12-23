@@ -5,8 +5,9 @@ use sage_database::{VaultConfig, VaultMember, VaultSigners};
 use test_log::test;
 
 use crate::{
-    PendingVaultAction, PendingVaultSpend, TestWallet, VAULT_FINAL_BLOCKS, config, create, fund,
-    is_final_after, is_same_vault_transaction, key, sign_for_vault, touch, wait_for_vault,
+    Expected, PendingVaultAction, PendingVaultSpend, TestWallet, VAULT_FINAL_BLOCKS, config,
+    create, fund, is_final_after, is_same_vault_transaction, key, record, sign_for_vault, touch,
+    wait_for_vault,
 };
 
 /// A send by a vault with everyday key 1, and whether it can move.
@@ -43,6 +44,8 @@ async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
     let spent_height = history.coins[1].spent_height.expect("spent");
 
     if !is_movable {
+        record(&alice, launcher_id, "moved", &bundle, Expected::Reject).await?;
+
         // It's over, but only once a reorg can't bring the vault coin back.
         let too_early = spent_height + VAULT_FINAL_BLOCKS - 1;
         assert_eq!(
@@ -73,7 +76,10 @@ async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
         sign_transaction(&moved_spends, &[key(1).sk])?,
         bundle.aggregated_signature
     );
+    // Nodes can't move a vault's first spend by themselves, but Sage can.
+    record(&alice, launcher_id, "first", &bundle, Expected::Reject).await?;
     let bundle = SpendBundle::new(moved_spends, bundle.aggregated_signature);
+    record(&alice, launcher_id, "moved", &bundle, Expected::Accept).await?;
     alice.sim.lock().await.new_transaction(bundle)?;
 
     Ok(())

@@ -22,7 +22,11 @@ use chia_wallet_sdk::{
 use futures_util::{StreamExt, future::BoxFuture, stream};
 use sage_config::TESTNET11;
 use sage_database::{Database, Derivation, SharedDatabase};
-use sqlx::{SqlitePool, migrate};
+use sqlx::{
+    SqlitePool, migrate,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+};
+use tempfile::TempDir;
 use tokio::{
     net::TcpListener,
     sync::{
@@ -72,14 +76,14 @@ pub fn assert_before_seconds(coin_spends: &[CoinSpend]) -> anyhow::Result<Vec<u6
     Ok(timestamps)
 }
 
-static INDEX: Mutex<u32> = Mutex::const_new(0);
-
 #[derive(Debug)]
 pub struct TestWallet {
     pub sim: Arc<PeerSimulator>,
     pub agg_sig: AggSigConstants,
     pub peer: Peer,
     pub pool: SqlitePool,
+    /// Where the wallet's databases are.
+    pub folder: TempDir,
     pub wallet: Arc<Wallet>,
     pub master_sk: SecretKey,
     pub puzzle_hash: Bytes32,
@@ -125,7 +129,7 @@ impl TestWallet {
         key_index: u32,
         options: SyncOptions,
     ) -> anyhow::Result<Self> {
-        let (pool, db, shared_db) = test_databases().await?;
+        let (folder, pool, db, shared_db) = test_databases().await?;
 
         let sk = BlsPair::default().sk.derive_unhardened(key_index);
         let pk = sk.public_key();
@@ -170,6 +174,7 @@ impl TestWallet {
 
         let mut test = Self::connect(
             sim,
+            folder,
             pool,
             db,
             shared_db,
@@ -194,11 +199,12 @@ impl TestWallet {
 
     /// Opens a vault as a wallet on the same simulator, with the keys that Sage has for it.
     pub async fn vault(&self, launcher_id: Bytes32, keys: Vec<PublicKey>) -> anyhow::Result<Self> {
-        let (pool, db, shared_db) = test_databases().await?;
+        let (folder, pool, db, shared_db) = test_databases().await?;
         let puzzle_hash = vault_p2_puzzle_hash(launcher_id, 0);
 
         let mut test = Self::connect(
             self.sim.clone(),
+            folder,
             pool,
             db,
             shared_db,
@@ -220,6 +226,7 @@ impl TestWallet {
     #[allow(clippy::too_many_arguments)]
     async fn connect(
         sim: Arc<PeerSimulator>,
+        folder: TempDir,
         pool: SqlitePool,
         db: Database,
         shared_db: SharedDatabase,
@@ -267,6 +274,7 @@ impl TestWallet {
             agg_sig: AggSigConstants::new(TESTNET11_CONSTANTS.agg_sig_me_additional_data),
             peer,
             pool,
+            folder,
             wallet,
             master_sk,
             puzzle_hash,
@@ -371,27 +379,33 @@ impl TestWallet {
     }
 }
 
-/// Empty in-memory databases for a wallet, and the one that it shares with others.
-pub async fn test_databases() -> anyhow::Result<(SqlitePool, Database, SharedDatabase)> {
-    let index = {
-        let mut lock = INDEX.lock().await;
-        let index = *lock;
-        *lock += 1;
-        index
-    };
+/// Empty databases for a wallet, and the one that it shares with others, in a folder that's removed
+/// once it's dropped. They're files like the app's, because connections to a database in memory lock
+/// each other out of tables, which fails with a deadlock instead of waiting.
+pub async fn test_databases() -> anyhow::Result<(TempDir, SqlitePool, Database, SharedDatabase)> {
+    let folder = tempfile::tempdir()?;
 
-    let pool = SqlitePool::connect(&format!("file:testdb{index}?mode=memory&cache=shared")).await?;
-    migrate!("../../migrations").run(&pool).await?;
+    let pool = test_pool(&folder, "wallet").await?;
     let db = Database::new(pool.clone());
     db.run_rust_migrations("TXCH".to_string()).await?;
 
-    let shared_pool = SqlitePool::connect(&format!(
-        "file:testshareddb{index}?mode=memory&cache=shared"
-    ))
-    .await?;
-    migrate!("../../migrations").run(&shared_pool).await?;
+    let shared_db = SharedDatabase::new(test_pool(&folder, "shared").await?);
 
-    Ok((pool, db, SharedDatabase::new(shared_pool)))
+    Ok((folder, pool, db, shared_db))
+}
+
+async fn test_pool(folder: &TempDir, name: &str) -> anyhow::Result<SqlitePool> {
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(folder.path().join(format!("{name}.sqlite")))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Off)
+            .busy_timeout(Duration::from_mins(1)),
+    )
+    .await?;
+    migrate!("../../migrations").run(&pool).await?;
+    Ok(pool)
 }
 
 pub fn default_test_options() -> SyncOptions {

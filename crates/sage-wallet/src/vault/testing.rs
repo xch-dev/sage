@@ -2,8 +2,10 @@
 
 use std::{slice, time::Duration};
 
+use anyhow::{Context, ensure};
 use chia_wallet_sdk::{
     chia::{
+        consensus::fast_forward::fast_forward_singleton,
         protocol::{Message, NewPeakWallet, ProtocolMessageTypes},
         puzzle_types::Memos,
         traits::Streamable,
@@ -18,9 +20,10 @@ use sage_database::{VaultConfig, VaultLayout, VaultRecoveryConfig};
 use tokio::time::timeout;
 
 use crate::{
-    KeychainVaultSigner, SyncCommand, SyncEvent, TestWallet, VaultAction, VaultCheck, VaultStatus,
-    build_vault, sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side,
-    vault_layout_hashes, vault_transaction_hash,
+    KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VaultAction,
+    VaultCheck, VaultStatus, build_vault, record_reuse, record_signed, sign_vault_spends,
+    spend_everyday_side, spend_finish_side, spend_recovery_side, vault_layout_hashes,
+    vault_transaction_hash,
 };
 
 pub const WAIT: u64 = 60;
@@ -307,9 +310,15 @@ pub async fn wait_for_balance(wallet: &mut TestWallet, balance: u128) -> anyhow:
             wallet.consume_until(|_| true).await;
         }
 
-        Ok(())
+        anyhow::Ok(())
     })
-    .await?
+    .await??;
+
+    if wallet.wallet.kind.launcher_id().is_some() {
+        record_reuse(wallet).await?;
+    }
+
+    Ok(())
 }
 
 /// Waits until everything that the wallet did is confirmed, and known.
@@ -319,9 +328,15 @@ pub async fn wait_for_sync(wallet: &mut TestWallet) -> anyhow::Result<()> {
             wallet.consume_until(|_| true).await;
         }
 
-        Ok(())
+        anyhow::Ok(())
     })
-    .await?
+    .await??;
+
+    if wallet.wallet.kind.launcher_id().is_some() {
+        record_reuse(wallet).await?;
+    }
+
+    Ok(())
 }
 
 /// Whether nothing is pending. A vault also has to have caught up with its own coin, which is
@@ -340,6 +355,19 @@ async fn is_synced(wallet: &TestWallet) -> anyhow::Result<bool> {
 
         if !is_current {
             return Ok(false);
+        }
+    } else {
+        // What a vault sent to it may not have been announced yet.
+        let sim = wallet.sim.lock().await;
+        let received = sim.unspent_coins(wallet.puzzle_hash, true);
+        drop(sim);
+
+        let mut tx = db.read_tx().await?;
+
+        for coin in received {
+            if !tx.is_known_coin(coin.coin_id()).await? {
+                return Ok(false);
+            }
         }
     }
 
@@ -386,5 +414,56 @@ pub async fn transact_for_vault(
     keys: &[SecretKey],
 ) -> anyhow::Result<()> {
     let spend_bundle = sign_for_vault(wallet, coin_spends, keys).await?;
+    record_signed(wallet, wallet.wallet.launcher_id()?, &spend_bundle).await?;
     wallet.push_bundle(spend_bundle).await
+}
+
+/// A vault with everyday key 1 and recovery key 2, opened as a wallet with its everyday key.
+pub async fn open_vault(
+    test: &TestWallet,
+    amounts: &[u64],
+) -> anyhow::Result<(TestVault, TestWallet)> {
+    let vault = create(test, config(1, 2), true).await?;
+    let mut wallet = test.vault(vault.launcher_id(), vec![key(1).pk]).await?;
+    wait_for_vault(&mut wallet, &vault).await?;
+    fund(&mut wallet, amounts).await?;
+    Ok((vault, wallet))
+}
+
+/// Moves a transaction's vault spend to the vault's newest coin with the function that nodes use,
+/// because the simulator that wallets connect to doesn't do it. Fails if nodes wouldn't move it.
+pub async fn fast_forward(
+    wallet: &TestWallet,
+    mut spend_bundle: SpendBundle,
+) -> anyhow::Result<SpendBundle> {
+    let launcher_id = wallet.wallet.launcher_id()?;
+    let history = wallet.wallet.db.vault_history(launcher_id).await?;
+    let current = history.current().context("no vault coin")?.coin;
+    let pending = PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends)
+        .context("no vault spend")?;
+
+    if pending.coin == current {
+        return Ok(spend_bundle);
+    }
+
+    ensure!(pending.is_movable, "it only works for one coin");
+
+    let parent = history
+        .coins
+        .iter()
+        .find(|row| row.coin.coin_id() == current.parent_coin_info)
+        .context("no parent")?
+        .coin;
+
+    let spend = &mut spend_bundle.coin_spends[pending.index];
+    let mut ctx = SpendContext::new();
+    let puzzle = ctx.alloc(&spend.puzzle_reveal)?;
+    let solution = ctx.alloc(&spend.solution)?;
+    let solution =
+        fast_forward_singleton(&mut ctx, puzzle, solution, &spend.coin, &current, &parent)?;
+
+    spend.solution = ctx.serialize(&solution)?;
+    spend.coin = current;
+
+    Ok(spend_bundle)
 }

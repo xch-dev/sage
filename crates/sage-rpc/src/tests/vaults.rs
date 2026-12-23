@@ -22,24 +22,24 @@ use sage_wallet::{
 
 use super::*;
 
-const WAIT: u64 = 43200;
+pub const WAIT: u64 = 43200;
 
-fn mnemonic(seed: u8) -> Mnemonic {
+pub fn mnemonic(seed: u8) -> Mnemonic {
     Mnemonic::from_entropy(&[seed; 32]).expect("valid entropy")
 }
 
-fn secret_key(seed: u8) -> SecretKey {
+pub fn secret_key(seed: u8) -> SecretKey {
     SecretKey::from_seed(&mnemonic(seed).to_seed(""))
 }
 
-fn vault_id(launcher_id: Bytes32) -> String {
+pub fn vault_id(launcher_id: Bytes32) -> String {
     Address::new(launcher_id, "vault".to_string())
         .encode()
         .expect("valid address")
 }
 
 /// Creates a vault that Sage knows nothing about, and a marker for each of the recovery keys.
-async fn create_vault(
+pub async fn create_vault(
     app: &TestApp,
     config: &VaultConfig,
     recovery_keys: &[&SecretKey],
@@ -75,7 +75,7 @@ async fn create_vault(
 }
 
 /// An app that has connected to the simulator, even though no wallet is open.
-async fn connected_app() -> Result<TestApp> {
+pub async fn connected_app() -> Result<TestApp> {
     let app = TestApp::new().await?;
 
     timeout(Duration::from_secs(10), async {
@@ -97,7 +97,7 @@ async fn find(app: &TestApp, query: impl Into<String>) -> Result<Vec<FoundVault>
     Ok(response.vaults)
 }
 
-fn import(vault_id: String, key: Option<Mnemonic>) -> ImportVault {
+pub fn import(vault_id: String, key: Option<Mnemonic>) -> ImportVault {
     ImportVault {
         name: "Vault".to_string(),
         vault_id,
@@ -106,6 +106,10 @@ fn import(vault_id: String, key: Option<Mnemonic>) -> ImportVault {
         login: true,
         emoji: None,
     }
+}
+
+pub fn unix_time() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
 fn expect_error<T>(result: Result<T>, message: &str) -> Result<()> {
@@ -603,7 +607,7 @@ async fn test_sign_what_sage_made_for_a_vault() -> Result<()> {
     app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
         .await;
 
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let now = unix_time()?;
     app.send_xch(SendXch {
         address: Address::new(Bytes32::new([1; 32]), "txch".to_string())
             .encode()
@@ -665,7 +669,7 @@ async fn test_sign_what_sage_made_for_a_vault() -> Result<()> {
 }
 
 /// Waits until nothing is pending, and the wallet has this much.
-async fn wait_until_confirmed(app: &TestApp, balance: u64) -> Result<()> {
+pub async fn wait_until_confirmed(app: &TestApp, balance: u64) -> Result<()> {
     timeout(Duration::from_secs(30), async {
         loop {
             let status = app.get_sync_status(GetSyncStatus {}).await?;
