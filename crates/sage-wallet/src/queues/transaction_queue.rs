@@ -13,8 +13,8 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    PeerState, PendingVaultAction, PendingVaultSpend, Status, SyncCommand, SyncEvent,
-    VAULT_FINAL_BLOCKS, VaultStatus, WalletError, WalletPeer, is_final_after,
+    PeerState, PendingVaultAction, PendingVaultSpend, Status, SyncCommand, SyncEvent, VaultStatus,
+    WalletError, WalletPeer, do_peers_agree, is_final, is_final_after, is_finally_spent,
     remove_failed_transaction, restore_vault_transaction, submit_to_peers,
     vault_transaction_coin_ids,
 };
@@ -186,38 +186,27 @@ impl TransactionQueue {
             return Ok(Some(spend_bundle));
         };
 
-        let (peer, peak) = {
+        let (peers, peak) = {
             let state = self.state.lock().await;
-            (state.acquire_peer(), state.peak())
+            (state.peers_with_heights(), state.peak())
         };
-        let (Some(peer), Some((peak_height, _))) = (peer, peak) else {
+        let Some((peak_height, _)) = peak else {
             return Ok(None);
         };
 
         if let Some(expires_at) = pending.expires_at
             && SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expires_at
         {
-            let block_timestamp = |height| peer.block_timestamp_if_transaction_block(height);
-
-            match is_final_after(block_timestamp, peak_height, expires_at).await {
-                Ok(true) => {
-                    if self
-                        .may_be_confirmed(launcher_id, &peer, &spend_bundle.coin_spends)
-                        .await
-                    {
-                        return Ok(None);
-                    }
-
-                    self.fail(
-                        transaction_id,
-                        Some(
-                            "The transaction expired before it was included in a block".to_string(),
-                        ),
-                    )
-                    .await?;
-                }
-                Ok(false) => {}
-                Err(error) => warn!("Failed to check whether a transaction expired: {error}"),
+            if is_expired(&peers, expires_at).await
+                && self
+                    .is_unconfirmed(launcher_id, &peers, &spend_bundle.coin_spends)
+                    .await
+            {
+                self.fail(
+                    transaction_id,
+                    Some("The transaction expired before it was included in a block".to_string()),
+                )
+                .await?;
             }
             return Ok(None);
         }
@@ -239,10 +228,18 @@ impl TransactionQueue {
             {
                 return Ok(None);
             }
-            PendingVaultAction::Wait | PendingVaultAction::Failed => {
-                if !self
-                    .may_be_confirmed(launcher_id, &peer, &spend_bundle.coin_spends)
-                    .await
+            PendingVaultAction::Wait | PendingVaultAction::Failed { .. } => {
+                let is_over = match action {
+                    PendingVaultAction::Failed { coin_id } => {
+                        self.is_gone(&peers, &[coin_id]).await
+                    }
+                    _ => true,
+                };
+
+                if is_over
+                    && self
+                        .is_unconfirmed(launcher_id, &peers, &spend_bundle.coin_spends)
+                        .await
                 {
                     self.fail(transaction_id, None).await?;
                 }
@@ -272,21 +269,32 @@ impl TransactionQueue {
         )))
     }
 
-    /// Whether a transaction that's over could have been confirmed, without the wallet knowing yet.
-    /// It may have happened while Sage was closed, and this can run before the coins are synced.
-    async fn may_be_confirmed(
+    /// Whether peers agree that a transaction which is over wasn't confirmed. The wallet may not know
+    /// yet if it was. It may have happened while Sage was closed, and this can run before the coins
+    /// are synced.
+    async fn is_unconfirmed(
         &self,
         launcher_id: Bytes32,
-        peer: &WalletPeer,
+        peers: &[(WalletPeer, u32)],
         coin_spends: &[CoinSpend],
     ) -> bool {
-        match self.is_spent(launcher_id, peer, coin_spends).await {
-            Ok(is_spent) => is_spent,
-            Err(error) => {
-                warn!("Failed to check whether a transaction was confirmed: {error}");
-                true
-            }
-        }
+        do_peers_agree(peers, |peer, _| async move {
+            Ok(!self.is_spent(launcher_id, &peer, coin_spends).await?)
+        })
+        .await
+    }
+
+    /// Whether peers agree that at least one of these coins was spent, and that it's final.
+    async fn is_gone(&self, peers: &[(WalletPeer, u32)], coin_ids: &[Bytes32]) -> bool {
+        do_peers_agree(peers, |peer, peak_height| async move {
+            let coins = peer
+                .fetch_coins(coin_ids.to_vec(), self.genesis_challenge)
+                .await?;
+            Ok(coins
+                .into_iter()
+                .any(|coin| is_finally_spent(Some(coin), peak_height)))
+        })
+        .await
     }
 
     /// Whether a peer says that every coin which the wallet has in a transaction was spent. Syncing
@@ -367,9 +375,13 @@ impl TransactionQueue {
         launcher_id: Bytes32,
         transaction: VaultTransaction,
     ) -> Result<(), WalletError> {
-        let (peer, peak) = {
+        let (peer, peers, peak) = {
             let state = self.state.lock().await;
-            (state.acquire_peer(), state.peak())
+            (
+                state.acquire_peer(),
+                state.peers_with_heights(),
+                state.peak(),
+            )
         };
         let (Some(peer), Some((peak_height, _))) = (peer, peak) else {
             return Ok(());
@@ -387,7 +399,9 @@ impl TransactionQueue {
             .min()
         {
             // Either it was confirmed, or something else was that uses one of its coins.
-            if peak_height >= spent_height.saturating_add(VAULT_FINAL_BLOCKS) {
+            if is_final(spent_height, peak_height)
+                && self.is_gone(&peers, &transaction.coin_ids).await
+            {
                 info!("The vault's transaction {transaction_id} is final");
                 self.forget_vault_transaction(transaction_id).await?;
             }
@@ -396,8 +410,10 @@ impl TransactionQueue {
 
         let status = VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?;
 
-        if PendingVaultSpend::find(launcher_id, &transaction.spend_bundle.coin_spends)
-            .is_some_and(|spend| spend.is_replaced(&status, peak_height))
+        if let Some(coin_id) =
+            PendingVaultSpend::find(launcher_id, &transaction.spend_bundle.coin_spends)
+                .and_then(|spend| spend.replaced_coin_id(&status, peak_height))
+            && self.is_gone(&peers, &[coin_id]).await
         {
             info!(
                 "The vault's transaction {transaction_id} was for keys that it doesn't have anymore"
@@ -406,11 +422,10 @@ impl TransactionQueue {
             return Ok(());
         }
 
-        let block_timestamp = |height| peer.block_timestamp_if_transaction_block(height);
         let expires_at = transaction.expiration_timestamp;
 
         if SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expires_at {
-            if is_final_after(block_timestamp, peak_height, expires_at).await? {
+            if is_expired(&peers, expires_at).await {
                 info!("The vault's transaction {transaction_id} expired");
                 self.forget_vault_transaction(transaction_id).await?;
             }
@@ -477,6 +492,15 @@ impl TransactionQueue {
 
         Ok(())
     }
+}
+
+/// Whether peers agree that nothing which had to be confirmed before then can be anymore.
+async fn is_expired(peers: &[(WalletPeer, u32)], expires_at: u64) -> bool {
+    do_peers_agree(peers, |peer, peak_height| async move {
+        let block_timestamp = |height| peer.block_timestamp_if_transaction_block(height);
+        is_final_after(block_timestamp, peak_height, expires_at).await
+    })
+    .await
 }
 
 /// Picks up to [`BATCH_SIZE`] of the due items. Items never attempted come first, in the

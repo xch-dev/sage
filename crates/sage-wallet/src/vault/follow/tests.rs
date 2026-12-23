@@ -317,6 +317,35 @@ async fn test_reorg_replaces_a_key_change() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Even if nothing said how far back the chain changed, everything that isn't final is checked again.
+#[test(tokio::test)]
+async fn test_unannounced_reorg() -> anyhow::Result<()> {
+    let test = TestWallet::new(0).await?;
+    let created = create(&test, config(1, 2), true).await?;
+    let chain = snapshot(&test).await?;
+    let wallet = test.vault(created.launcher_id(), Vec::new()).await?;
+    let peer = WalletPeer::new(test.peer.clone());
+
+    let changed = change(&test, &created, 1, config(3, 2), true).await?;
+    touch(&test, &changed, 3).await?;
+    wallet.wallet.follow_vault(&peer, None).await?;
+
+    *test.sim.lock().await = Simulator::deserialize(&chain)?;
+    assert!(wallet.wallet.follow_vault(&peer, None).await?);
+    let history = wallet
+        .wallet
+        .db
+        .vault_history(created.launcher_id())
+        .await?;
+    assert_eq!(history.coins.len(), 2);
+    assert_eq!(
+        history.current().map(|current| current.coin),
+        Some(created.vault.coin)
+    );
+
+    Ok(())
+}
+
 #[test(tokio::test)]
 async fn test_reorg_during_a_recovery() -> anyhow::Result<()> {
     let test = TestWallet::new(0).await?;

@@ -128,10 +128,6 @@ impl Database {
         vault_history(&self.pool, launcher_id).await
     }
 
-    pub async fn vault_coin(&self, coin_id: Bytes32) -> Result<Option<VaultCoin>> {
-        vault_coin(&self.pool, coin_id).await
-    }
-
     /// The vault's newest coin, and all that were created or spent from this height on. These are
     /// the ones that a reorg could still change.
     pub async fn recent_vault_coin_ids(&self, height: u32) -> Result<Vec<Bytes32>> {
@@ -142,10 +138,6 @@ impl Database {
 impl DatabaseTx<'_> {
     pub async fn vault_history(&mut self, launcher_id: Bytes32) -> Result<VaultHistory> {
         vault_history(&mut *self.tx, launcher_id).await
-    }
-
-    pub async fn vault_coin(&mut self, coin_id: Bytes32) -> Result<Option<VaultCoin>> {
-        vault_coin(&mut *self.tx, coin_id).await
     }
 
     /// Whether a coin is the vault itself. That includes the next one, before it's been followed.
@@ -263,22 +255,6 @@ async fn vault_history(
     .collect::<Result<_>>()?;
 
     Ok(VaultHistory::new(launcher_id, coins))
-}
-
-async fn vault_coin(conn: impl SqliteExecutor<'_>, coin_id: Bytes32) -> Result<Option<VaultCoin>> {
-    sqlx::query(
-        "
-        SELECT vault_coins.*, blocks.timestamp FROM vault_coins
-        LEFT JOIN blocks ON blocks.height = vault_coins.created_height
-        WHERE hash = ?
-        ",
-    )
-    .bind(coin_id.as_ref())
-    .fetch_optional(conn)
-    .await?
-    .as_ref()
-    .map(vault_coin_from_row)
-    .transpose()
 }
 
 async fn recent_vault_coin_ids(conn: impl SqliteExecutor<'_>, height: u32) -> Result<Vec<Bytes32>> {

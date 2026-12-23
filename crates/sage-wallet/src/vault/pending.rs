@@ -45,6 +45,11 @@ use crate::{
 /// How deep a block has to be before it's treated as final.
 pub const VAULT_FINAL_BLOCKS: u32 = 32;
 
+/// Whether what happened at a height is so deep that a reorg can't change it.
+pub fn is_final(height: u32, peak_height: u32) -> bool {
+    peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS)
+}
+
 /// How many blocks to go back to find one with a timestamp. Most of them have one, or are next to
 /// one that does.
 const MAX_TIMESTAMP_ATTEMPTS: u32 = 10;
@@ -72,8 +77,8 @@ pub enum PendingVaultAction {
     Submit(Vec<CoinSpend>),
     /// The vault isn't what it was when this was signed, but it could be again.
     Wait,
-    /// It was for a vault coin that's gone.
-    Failed,
+    /// It can't be confirmed anymore, since something else spent this vault coin.
+    Failed { coin_id: Bytes32 },
 }
 
 impl PendingVaultSpend {
@@ -101,8 +106,8 @@ impl PendingVaultSpend {
             return Ok(PendingVaultAction::Submit(coin_spends));
         }
 
-        if self.is_replaced(status, peak_height) {
-            return Ok(PendingVaultAction::Failed);
+        if let Some(coin_id) = self.replaced_coin_id(status, peak_height) {
+            return Ok(PendingVaultAction::Failed { coin_id });
         }
 
         if !self.is_movable {
@@ -111,10 +116,12 @@ impl PendingVaultSpend {
                 .iter()
                 .find(|coin| coin.coin == self.coin)
                 .and_then(|coin| coin.spent_height)
-                .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS));
+                .is_some_and(|height| is_final(height, peak_height));
 
             return Ok(if is_gone {
-                PendingVaultAction::Failed
+                PendingVaultAction::Failed {
+                    coin_id: self.coin.coin_id(),
+                }
             } else {
                 PendingVaultAction::Wait
             });
@@ -146,17 +153,23 @@ impl PendingVaultSpend {
         Ok(PendingVaultAction::Submit(coin_spends))
     }
 
-    /// Whether the keys that signed it were replaced long enough ago for that to be final. Sage never
-    /// gives a vault back the exact keys that it had before.
-    pub fn is_replaced(&self, status: &VaultStatus, peak_height: u32) -> bool {
-        is_vault_offer_over(self, status)
-            && status
-                .history
-                .coins
-                .iter()
-                .rfind(|coin| coin.inner_puzzle_hash == Some(self.inner_puzzle_hash))
-                .and_then(|coin| coin.spent_height)
-                .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS))
+    /// The last coin of the vault that had the keys which signed it, if they were replaced long enough
+    /// ago for that to be final. Sage never gives a vault back the exact keys that it had before.
+    pub fn replaced_coin_id(&self, status: &VaultStatus, peak_height: u32) -> Option<Bytes32> {
+        if !is_vault_offer_over(self, status) {
+            return None;
+        }
+
+        status
+            .history
+            .coins
+            .iter()
+            .rfind(|coin| coin.inner_puzzle_hash == Some(self.inner_puzzle_hash))
+            .filter(|coin| {
+                coin.spent_height
+                    .is_some_and(|height| is_final(height, peak_height))
+            })
+            .map(|coin| coin.coin.coin_id())
     }
 }
 

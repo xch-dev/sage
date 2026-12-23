@@ -17,12 +17,9 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use crate::{
-    VaultStatus, Wallet, WalletError, WalletPeer, is_vault_puzzle_hash, parse_vault_coin_spend,
-    vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
+    VAULT_FINAL_BLOCKS, VaultStatus, Wallet, WalletError, WalletPeer, is_vault_puzzle_hash,
+    parse_vault_coin_spend, vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
 };
-
-/// A reorg could still change anything newer than this.
-const REORG_BLOCKS: u32 = 32;
 
 /// How many times to start over when the chain changes while the vault is being followed.
 const MAX_ROUNDS: usize = 5;
@@ -133,7 +130,7 @@ impl Wallet {
             .and_then(|tip| tip.spent_height.or(tip.created_height))
             .unwrap_or_default();
         let recent_from = newest_height
-            .saturating_sub(REORG_BLOCKS)
+            .saturating_sub(VAULT_FINAL_BLOCKS)
             .min(recheck_from.unwrap_or(u32::MAX));
 
         let mut recent = self.db.recent_vault_coin_ids(recent_from).await?;

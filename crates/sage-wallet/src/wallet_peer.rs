@@ -26,7 +26,7 @@ use tokio::{
 };
 use tracing::warn;
 
-use crate::{VAULT_FINAL_BLOCKS, WalletError};
+use crate::{WalletError, is_final};
 
 /// How long a single peer has to answer a coin state request.
 pub const FETCH_COINS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -95,7 +95,7 @@ where
 /// Whether a coin was spent so long ago that a reorg can't change it.
 pub fn is_finally_spent(coin: Option<CoinState>, peak_height: u32) -> bool {
     coin.and_then(|coin| coin.spent_height)
-        .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS))
+        .is_some_and(|height| is_final(height, peak_height))
 }
 
 /// How far below the peak to look for a transaction block. They're usually only a few blocks apart.

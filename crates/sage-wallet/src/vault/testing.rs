@@ -1,6 +1,7 @@
 //! A vault that tests spend by hand, separately from what a wallet knows about it.
 
 use std::{
+    net::IpAddr,
     slice,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -21,7 +22,7 @@ use chia_wallet_sdk::{
     driver::{P2Singleton, Vault},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
-    test::{BlsPair, Simulator, sign_transaction},
+    test::{BlsPair, PeerSimulator, Simulator, sign_transaction},
     types::{payment_assertion, tree_hash_notarized_payment},
 };
 use sage_database::{
@@ -32,9 +33,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::{
     KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VAULT_MESSAGE_MODE,
-    VaultAction, VaultCheck, VaultMarker, build_vault, insert_vault_layout, record_reuse,
-    record_signed, sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side,
-    vault_layout_hashes, vault_transaction_hash,
+    VaultAction, VaultCheck, VaultMarker, WalletPeer, build_vault, insert_vault_layout,
+    record_reuse, record_signed, sign_vault_spends, spend_everyday_side, spend_finish_side,
+    spend_recovery_side, vault_layout_hashes, vault_transaction_hash,
 };
 
 pub const WAIT: u64 = 60;
@@ -627,6 +628,17 @@ pub async fn mine(test: &TestWallet, blocks: u32) -> anyhow::Result<()> {
     let peak = sim.height();
     drop(sim);
     announce(test, peak - 1).await
+}
+
+/// Connects a wallet to a peer on another chain, which doesn't know any of its coins.
+pub async fn add_peer_elsewhere(wallet: &TestWallet) -> anyhow::Result<IpAddr> {
+    let peer = PeerSimulator::new().await?.connect().await?;
+    let ip = IpAddr::from([10, 0, 0, 2]);
+    let mut state = wallet.state.lock().await;
+    let (height, _) = state.peak().expect("a peak");
+    state.add_peer_at(ip, WalletPeer::new(peer));
+    state.update_peak(ip, height - 1, Bytes32::default());
+    Ok(ip)
 }
 
 /// Signs something that changes the vault itself, the way that Sage does. The rest of it still has

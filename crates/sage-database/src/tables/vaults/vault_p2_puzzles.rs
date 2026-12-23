@@ -114,24 +114,6 @@ impl Database {
         })
         .collect()
     }
-
-    /// The fixed conditions of reserved coins, which taking the offer runs.
-    pub async fn vault_reserved_conditions(
-        &self,
-        p2_puzzle_hash: Bytes32,
-    ) -> Result<Option<Program>> {
-        Ok(sqlx::query(
-            "
-            SELECT fixed_conditions FROM p2_conditions_or_singletons
-            INNER JOIN p2_puzzles ON p2_puzzles.id = p2_conditions_or_singletons.p2_puzzle_id
-            WHERE hash = ?
-            ",
-        )
-        .bind(p2_puzzle_hash.as_ref())
-        .fetch_optional(&self.pool)
-        .await?
-        .map(|row| Program::from(row.get::<Vec<u8>, _>("fixed_conditions"))))
-    }
 }
 
 impl DatabaseTx<'_> {

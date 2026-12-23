@@ -431,10 +431,6 @@ async fn test_vault_p2_puzzles() -> anyhow::Result<()> {
         db.p2_puzzle(hash(8)).await?,
         P2Puzzle::VaultReserved(row) if row == reserved
     ));
-    assert_eq!(
-        db.vault_reserved_conditions(hash(8)).await?,
-        Some(conditions)
-    );
 
     // Its addresses are the wallet's own, but coins for an offer aren't at an address.
     assert!(db.is_custody_p2_puzzle_hash(hash(2)).await?);

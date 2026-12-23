@@ -13,9 +13,9 @@ use test_log::test;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    Expected, Offered, PendingVaultSpend, Requested, RequestedCat, TakenOffer, TestVault,
-    TestWallet, VaultOfferMode, WalletError, change, config, create, fast_forward, fund, key,
-    open_vault, record, sign_for_vault, snapshot, start, touch, transact_for_vault,
+    Expected, Offered, PendingVaultSpend, PreSplitOffer, Requested, RequestedCat, TakenOffer,
+    TestVault, TestWallet, VaultOfferMode, WalletError, change, config, create, fast_forward, fund,
+    key, open_vault, record, sign_for_vault, snapshot, start, touch, transact_for_vault,
     wait_for_balance, wait_for_sync, wait_for_vault,
 };
 
@@ -274,6 +274,50 @@ async fn test_normal_offer_outlives_other_uses() -> anyhow::Result<()> {
     wait_for_cat(&wallet, asset_id, 100).await?;
     assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, 99);
     assert_eq!(alice.wallet.db.selectable_cat_balance(asset_id).await?, 900);
+
+    Ok(())
+}
+
+/// Splitting the coins uses the vault after the offer was made for its coin, so the offer has to
+/// move along with it.
+#[test(tokio::test)]
+async fn test_normal_offer_with_split_coins() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[500]).await?;
+    use_once(&mut wallet, alice.puzzle_hash).await?;
+
+    let PreSplitOffer {
+        offer,
+        split_coin_spends,
+    } = wallet
+        .wallet
+        .make_pre_split_offer(
+            Offered {
+                xch: 200,
+                ..Default::default()
+            },
+            requested_cat(asset_id, 100),
+            Some(now() + 1000),
+            9,
+        )
+        .await?;
+    let split_coin_spends = split_coin_spends.expect("coins to split");
+    let offer = sign_for_vault(&wallet, offer.coin_spends, &[key(1).sk]).await?;
+
+    // Nobody can take it before its coins exist.
+    let taken = take(&alice, &offer).await?;
+    assert!(!is_accepted_after_moving(&alice, &wallet, taken.clone()).await?);
+
+    transact_for_vault(&wallet, split_coin_spends, &[key(1).sk]).await?;
+    wait_for_balance(&mut wallet, 490).await?;
+    let offer_id = save(&wallet, &offer, OfferStatus::Active).await?;
+    assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, 290);
+
+    submit(&alice, &wallet, taken).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Completed).await?;
+    wait_for_cat(&wallet, asset_id, 100).await?;
+    assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, 290);
 
     Ok(())
 }

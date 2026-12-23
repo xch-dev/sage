@@ -525,7 +525,11 @@ impl From<&ChildKind> for Asset {
             ChildKind::PartialOffer { cat: info, .. } => {
                 info.as_ref().map_or(Self::Xch, |(info, _)| cat(info))
             }
-            _ => Self::Xch,
+            ChildKind::Unknown
+            | ChildKind::Launcher
+            | ChildKind::Clawback { .. }
+            | ChildKind::ClawbackV1 { .. }
+            | ChildKind::VaultReserved { .. } => Self::Xch,
         }
     }
 }

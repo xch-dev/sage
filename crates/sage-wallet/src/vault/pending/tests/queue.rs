@@ -13,8 +13,9 @@ use tokio::{
 };
 
 use crate::{
-    SyncCommand, SyncEvent, TransactionQueue, VAULT_MESSAGE_MODE, announce, open_vault, push,
-    reorg, snapshot, spend_everyday_side, vault_transaction_coin_ids, wait_for_balance,
+    SyncCommand, SyncEvent, TransactionQueue, VAULT_MESSAGE_MODE, add_peer_elsewhere, announce,
+    open_vault, push, reorg, snapshot, spend_everyday_side, vault_transaction_coin_ids,
+    wait_for_balance,
 };
 
 use super::*;
@@ -224,6 +225,32 @@ async fn test_signed_transaction_is_held_until_it_expires() -> anyhow::Result<()
     run_queue(&wallet, &alice).await?;
     assert!(db.vault_transactions().await?.is_empty());
     assert_eq!(db.selectable_xch_balance().await?, 2000);
+
+    Ok(())
+}
+
+/// One wrong peer could otherwise free coins that are still promised to somebody.
+#[test(tokio::test)]
+async fn test_one_peer_cant_say_that_a_transaction_is_final() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_, wallet) = open_vault(&alice, &[1000]).await?;
+    let db = &wallet.wallet.db;
+    let coin = db.selectable_xch_coins().await?[0];
+    let bundle = pay_with(&wallet, coin).await?;
+    wallet.wallet.hold_signed_transaction(&bundle).await?;
+
+    alice.sim.lock().await.new_transaction(bundle)?;
+    mine(&alice, VAULT_FINAL_BLOCKS + 1).await?;
+
+    // This one is on another chain, where the coin was never spent.
+    let other = add_peer_elsewhere(&alice).await?;
+
+    run_queue(&wallet, &alice).await?;
+    assert_eq!(db.vault_transactions().await?.len(), 1);
+
+    alice.state.lock().await.remove_peer(other);
+    run_queue(&wallet, &alice).await?;
+    assert!(db.vault_transactions().await?.is_empty());
 
     Ok(())
 }
