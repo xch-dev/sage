@@ -58,7 +58,7 @@ impl Wallet {
                 }
 
                 // Some of the coins that a vault reserved may be on their way back already.
-                if is_reserved && !self.db.are_coins_spendable(&[coin_id]).await? {
+                if is_reserved && self.db.is_being_spent(coin_id).await? {
                     continue;
                 }
 

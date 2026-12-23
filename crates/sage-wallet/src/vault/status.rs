@@ -38,6 +38,20 @@ impl VaultStatus {
         }
     }
 
+    /// Whether the vault has this inner puzzle now, or would again if a running recovery is stopped.
+    pub fn can_have(&self, inner_puzzle_hash: Bytes32) -> bool {
+        let is_current = self
+            .history
+            .current()
+            .is_some_and(|current| current.inner_puzzle_hash == Some(inner_puzzle_hash));
+
+        is_current
+            || self.config.as_ref().is_some_and(|config| {
+                vault_hashes(config)
+                    .is_ok_and(|hashes| hashes.inner_puzzle_hash == inner_puzzle_hash.into())
+            })
+    }
+
     pub async fn load(tx: &mut DatabaseTx<'_>, launcher_id: Bytes32) -> Result<Self, WalletError> {
         let history = tx.vault_history(launcher_id).await?;
         let current = history

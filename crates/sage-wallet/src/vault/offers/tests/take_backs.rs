@@ -205,7 +205,8 @@ async fn test_reserved_nft_isnt_paid() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Coins that are already on their way back are left out when the rest is taken back.
+/// Coins that are already on their way back are left out when the rest is taken back. If that was
+/// only signed, and may never be submitted, it can't get in the way of cancelling the offer.
 #[test(tokio::test)]
 async fn test_cancel_while_taking_back() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1000).await?;
@@ -233,17 +234,30 @@ async fn test_cancel_while_taking_back() -> anyhow::Result<()> {
         .take_back_reserved_coins(vec![first.coin_id], 0)
         .await?;
     let bundle = sign_for_vault(&wallet, coin_spends, &keys).await?;
-    wallet.wallet.hold_signed_transaction(&bundle).await?;
+    let db = &wallet.wallet.db;
 
-    let coin_ids: Vec<_> = wallet
-        .wallet
-        .cancel_offer(offer, 0)
-        .await?
-        .iter()
-        .map(|spend| spend.coin.coin_id())
-        .collect();
-    assert!(!coin_ids.contains(&first.coin_id));
-    assert!(coin_ids.contains(&second.coin_id));
+    for is_submitted in [false, true] {
+        wallet.wallet.hold_signed_transaction(&bundle).await?;
+
+        if is_submitted {
+            let transactions = db.vault_transactions().await?;
+            let mut transaction = transactions.last().expect("it's held").clone();
+            transaction.is_submitted = true;
+            let mut tx = db.tx().await?;
+            tx.insert_vault_transaction(&transaction).await?;
+            tx.commit().await?;
+        }
+
+        let coin_ids: Vec<_> = wallet
+            .wallet
+            .cancel_offer(offer.clone(), 0)
+            .await?
+            .iter()
+            .map(|spend| spend.coin.coin_id())
+            .collect();
+        assert_eq!(coin_ids.contains(&first.coin_id), !is_submitted);
+        assert!(coin_ids.contains(&second.coin_id));
+    }
 
     Ok(())
 }

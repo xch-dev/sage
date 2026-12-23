@@ -146,6 +146,27 @@ impl Database {
         are_coins_spendable(&self.pool, coin_ids).await
     }
 
+    /// Whether a transaction that this wallet submits spends the coin. Something that was only
+    /// signed can still be replaced by spending the coin in another way.
+    pub async fn is_being_spent(&self, coin_id: Bytes32) -> Result<bool> {
+        Ok(sqlx::query(
+            "
+            SELECT 1 FROM mempool_coins
+            INNER JOIN coins ON coins.id = mempool_coins.coin_id
+            WHERE coins.hash = ?1 AND mempool_coins.is_input
+            UNION ALL
+            SELECT 1 FROM vault_transaction_coins
+            INNER JOIN vault_transactions
+                ON vault_transactions.id = vault_transaction_coins.vault_transaction_id
+            WHERE coin_hash = ?1 AND is_submitted
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
     /// Include creations above the checkpoint too. A spent coin tracked only by
     /// ID was excluded from subscriptions and may not have a wallet hint.
     pub async fn spends_after(&self, height: u32) -> Result<Vec<Bytes32>> {

@@ -204,7 +204,7 @@ impl ChildKind {
                 *p2_puzzle_hash,
             )
             && let Some(authorizing_puzzle_hash) =
-                authorizing_puzzle_hash(allocator, parent_coin, parent_puzzle, parent_solution)?
+                authorizing_puzzle_hash(allocator, parent_coin, parent_puzzle, parent_solution)
         {
             *published = Some(PublishedPartialOffer {
                 info,
@@ -212,7 +212,7 @@ impl ChildKind {
             });
         }
 
-        if let Some(p2_puzzle_hash) = kind.reservable_p2_puzzle_hash(create_coin.puzzle_hash)
+        if let Some(p2_puzzle_hash) = kind.offerable_p2_puzzle_hash(create_coin.puzzle_hash)
             && let Some((address, fixed_conditions)) =
                 parse_vault_reserved_memos(allocator, &create_coin, p2_puzzle_hash)
         {
@@ -226,7 +226,7 @@ impl ChildKind {
                     parent_coin,
                     parent_puzzle,
                     parent_solution,
-                )?,
+                ),
             });
         }
 
@@ -252,8 +252,8 @@ impl ChildKind {
         }
     }
 
-    /// The p2 puzzle hash of a coin that a vault could have reserved for an offer.
-    fn reservable_p2_puzzle_hash(&self, puzzle_hash: Bytes32) -> Option<Bytes32> {
+    /// The p2 puzzle hash of a coin that could be offered, unless it was sent with a take-back.
+    pub(crate) fn offerable_p2_puzzle_hash(&self, puzzle_hash: Bytes32) -> Option<Bytes32> {
         match self {
             Self::Unknown => Some(puzzle_hash),
             Self::Cat { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
@@ -659,36 +659,39 @@ pub(crate) fn p2_spend(
 /// The hash of the puzzle that decided what a spend does, which is what somebody had to sign for or
 /// approve. It's the p2 puzzle, or one inside of it if the coin could be spent in more than one way,
 /// such as one that was sent with a take-back. The p2 puzzle wouldn't say which way it was.
+///
+/// Anyone can make a spend that looks like one of these but isn't. That only means that it isn't
+/// known what decided it, rather than that the coins which come from it can't be synced.
 fn authorizing_puzzle_hash(
     allocator: &Allocator,
     coin: Coin,
     puzzle: Puzzle,
     solution: NodePtr,
-) -> Result<Option<Bytes32>, WalletError> {
-    let Some((puzzle, solution)) = p2_spend(allocator, coin, puzzle, solution)? else {
-        return Ok(None);
-    };
+) -> Option<Bytes32> {
+    let (puzzle, solution) = p2_spend(allocator, coin, puzzle, solution).ok()??;
 
-    if P2OneOfManyLayer::parse_puzzle(allocator, puzzle)?.is_none() {
-        return Ok(Some(puzzle.curried_puzzle_hash().into()));
+    if P2OneOfManyLayer::parse_puzzle(allocator, puzzle)
+        .ok()?
+        .is_none()
+    {
+        return Some(puzzle.curried_puzzle_hash().into());
     }
 
-    let path = P2OneOfManyLayer::parse_solution(allocator, solution)?.puzzle;
-    let Some(path) = Puzzle::parse(allocator, path)
+    let path = P2OneOfManyLayer::parse_solution(allocator, solution)
+        .ok()?
+        .puzzle;
+    let path = Puzzle::parse(allocator, path)
         .as_curried()
-        .filter(|path| path.mod_hash == AUGMENTED_CONDITION_HASH.into())
-    else {
-        return Ok(None);
-    };
+        .filter(|path| path.mod_hash == AUGMENTED_CONDITION_HASH.into())?;
 
     // Anything other than a deadline would be something that the puzzle inside didn't decide.
-    let args = AugmentedConditionArgs::<NodePtr, Puzzle>::from_clvm(allocator, path.args)?;
+    let args = AugmentedConditionArgs::<NodePtr, Puzzle>::from_clvm(allocator, path.args).ok()?;
     let is_deadline = matches!(
         args.condition,
         Condition::AssertSecondsAbsolute(_) | Condition::AssertBeforeSecondsAbsolute(_)
     );
 
-    Ok(is_deadline.then(|| args.inner_puzzle.curried_puzzle_hash().into()))
+    is_deadline.then(|| args.inner_puzzle.curried_puzzle_hash().into())
 }
 
 /// Finds the terms of a partial offer in the conditions of the spend that made it.

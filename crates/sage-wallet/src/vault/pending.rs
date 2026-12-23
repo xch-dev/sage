@@ -18,7 +18,11 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashSet, slice};
+use std::{
+    collections::HashSet,
+    slice,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::singleton::{SingletonArgs, SingletonSolution},
@@ -26,14 +30,15 @@ use chia_wallet_sdk::{
     clvmr::{Allocator, NodePtr},
     driver::{Layer, Puzzle, SingletonLayer, decode_offer},
     prelude::*,
+    puzzles::SETTLEMENT_PAYMENT_HASH,
     types::run_puzzle,
 };
 use indexmap::IndexSet;
 use sage_database::{VaultHistory, VaultTransaction};
 
 use crate::{
-    Transaction, VAULT_MESSAGE_MODE, Wallet, WalletError, WalletPeer, insert_transaction,
-    insert_vault_transaction, is_fully_signed,
+    MAX_REQUEST_DURATION, Transaction, VAULT_MESSAGE_MODE, VaultStatus, Wallet, WalletError,
+    WalletPeer, insert_transaction, insert_vault_transaction, is_fully_signed,
 };
 
 /// How deep a block has to be before it's treated as final.
@@ -51,6 +56,8 @@ pub struct PendingVaultSpend {
     pub inner_puzzle_hash: Bytes32,
     /// Whether it can spend a newer coin of the vault instead, without signing it again.
     pub is_movable: bool,
+    /// Whether the vault stays how it was.
+    pub is_unchanged: bool,
     pub expires_at: Option<u64>,
     /// The coins that it approves the spends of, and how. It can't be confirmed unless they're all
     /// spent that way. Any other spends which come with it can be left out or changed.
@@ -149,6 +156,13 @@ fn parse_vault_spend(
     };
 
     let inner_puzzle_hash: Bytes32 = singleton.inner_puzzle.curried_puzzle_hash().into();
+    let puzzle_hash: Bytes32 =
+        SingletonArgs::curry_tree_hash(launcher_id, inner_puzzle_hash.into()).into();
+
+    if spend.coin.puzzle_hash != puzzle_hash {
+        return Ok(None);
+    }
+
     let solution = spend.solution.to_clvm(&mut allocator)?;
     let inner_solution =
         SingletonLayer::<Puzzle>::parse_solution(&allocator, solution)?.inner_solution;
@@ -157,16 +171,18 @@ fn parse_vault_spend(
     let output = run_puzzle(&mut allocator, singleton.inner_puzzle.ptr(), inner_solution)?;
     let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
 
-    let puzzle_hash = SingletonArgs::curry_tree_hash(launcher_id, inner_puzzle_hash.into());
-
     let is_movable = conditions.iter().all(|condition| match condition {
         Condition::CreateCoin(coin) => {
             coin.amount == spend.coin.amount && coin.puzzle_hash == inner_puzzle_hash
         }
         Condition::SendMessage(message) => message.mode == VAULT_MESSAGE_MODE,
-        Condition::AssertMyPuzzleHash(condition) => condition.puzzle_hash == puzzle_hash.into(),
+        Condition::AssertMyPuzzleHash(condition) => condition.puzzle_hash == puzzle_hash,
         Condition::AggSigPuzzle(_) | Condition::AssertBeforeSecondsAbsolute(_) => true,
         _ => false,
+    });
+
+    let is_unchanged = conditions.iter().any(|condition| {
+        matches!(condition, Condition::CreateCoin(coin) if coin.puzzle_hash == inner_puzzle_hash)
     });
 
     let expires_at = conditions
@@ -196,6 +212,7 @@ fn parse_vault_spend(
         coin: spend.coin,
         inner_puzzle_hash,
         is_movable,
+        is_unchanged,
         expires_at,
         approvals,
     }))
@@ -263,6 +280,29 @@ impl Wallet {
         &self,
         spend_bundle: &SpendBundle,
     ) -> Result<Option<VaultTransaction>, WalletError> {
+        let Some(transaction) = self.submitted_vault_transaction(spend_bundle).await? else {
+            return Ok(None);
+        };
+
+        // Nothing should keep the coins for longer than what an app can ask for.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
+        if transaction.expiration_timestamp > now.saturating_add(MAX_REQUEST_DURATION)
+            || pays_into_trade(&transaction)?
+        {
+            return Ok(None);
+        }
+
+        Ok(Some(transaction))
+    }
+
+    /// What has to be saved about a transaction that's submitted, if it could be confirmed long
+    /// after that. Until all of its signatures are there, it can't be. It doesn't have to be one
+    /// that this wallet signed, since an app can ask to submit anything.
+    async fn submitted_vault_transaction(
+        &self,
+        spend_bundle: &SpendBundle,
+    ) -> Result<Option<VaultTransaction>, WalletError> {
         let Some(launcher_id) = self.kind.launcher_id() else {
             return Ok(None);
         };
@@ -272,31 +312,13 @@ impl Wallet {
             return Ok(None);
         };
 
-        // Anyone can sign for a puzzle that they made up, so it has to be one that the vault had.
-        let is_known = self
-            .db
-            .vault_history(launcher_id)
-            .await?
-            .coins
-            .iter()
-            .any(|coin| coin.inner_puzzle_hash == Some(vault_spend.inner_puzzle_hash));
+        // Anyone can sign for a puzzle that they made up, and whoever has a key that was replaced
+        // can still sign for the one that it was in. Neither can be confirmed.
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?;
 
-        if !is_known {
+        if !status.can_have(vault_spend.inner_puzzle_hash) {
             return Ok(None);
         }
-
-        self.submitted_vault_transaction(spend_bundle).await
-    }
-
-    /// What has to be saved about a transaction that's submitted, if it could be confirmed long
-    /// after that. Until all of its signatures are there, it can't be.
-    async fn submitted_vault_transaction(
-        &self,
-        spend_bundle: &SpendBundle,
-    ) -> Result<Option<VaultTransaction>, WalletError> {
-        let Some(launcher_id) = self.kind.launcher_id() else {
-            return Ok(None);
-        };
 
         let Some(transaction) = vault_transaction(launcher_id, spend_bundle, true)? else {
             return Ok(None);
@@ -347,8 +369,32 @@ impl Wallet {
     }
 }
 
+/// Whether the vault's coins are traded for something. If the other side falls through, so does the
+/// trade, and making it again can't pay for it twice. It could be the vault's own offer, which may
+/// have been made on another device.
+fn pays_into_trade(transaction: &VaultTransaction) -> Result<bool, WalletError> {
+    let inputs =
+        Transaction::from_coin_spends(transaction.spend_bundle.coin_spends.clone())?.inputs;
+
+    Ok(inputs
+        .iter()
+        .filter(|input| {
+            transaction
+                .coin_ids
+                .contains(&input.coin_spend.coin.coin_id())
+        })
+        .flat_map(|input| &input.outputs)
+        .any(|output| {
+            output
+                .kind
+                .offerable_p2_puzzle_hash(output.coin.puzzle_hash)
+                == Some(SETTLEMENT_PAYMENT_HASH.into())
+        }))
+}
+
 /// What has to be saved about something that the vault signed. Without an expiration, nothing would
-/// ever free its coins.
+/// ever free its coins. And changing the vault is only valid for one of its coins, so that's
+/// followed separately. It might not even need a signature.
 fn vault_transaction(
     launcher_id: Bytes32,
     spend_bundle: &SpendBundle,
@@ -356,8 +402,9 @@ fn vault_transaction(
 ) -> Result<Option<VaultTransaction>, WalletError> {
     let coin_spends = &spend_bundle.coin_spends;
 
-    let Some(expiration_timestamp) =
-        PendingVaultSpend::find(launcher_id, coin_spends).and_then(|spend| spend.expires_at)
+    let Some(expiration_timestamp) = PendingVaultSpend::find(launcher_id, coin_spends)
+        .filter(|spend| spend.is_unchanged)
+        .and_then(|spend| spend.expires_at)
     else {
         return Ok(None);
     };

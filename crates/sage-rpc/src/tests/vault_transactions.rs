@@ -2,13 +2,19 @@
 //! meantime. So Sage doesn't forget about it.
 
 use anyhow::Result;
-use chia_wallet_sdk::utils::Address;
+use chia_wallet_sdk::{
+    chia::puzzle_types::{LineageProof, Memos, Proof, singleton::SingletonSolution},
+    clvm_traits::clvm_quote,
+    clvmr::NodePtr,
+    driver::{Layer, SingletonLayer},
+    utils::Address,
+};
 use sage_api::{
     Amount, DeleteDatabase, DeleteWallet, GetPendingTransactions, GetSyncStatus, Resync, SendXch,
     SignCoinSpends, SpendBundleJson, wallet_connect,
 };
 use sage_database::VaultConfig;
-use sage_wallet::{SyncEvent, vault_p2_puzzle_hash};
+use sage_wallet::{SyncEvent, VAULT_MESSAGE_MODE, vault_p2_puzzle_hash};
 use tokio::time::{sleep, timeout};
 
 use super::{
@@ -214,6 +220,65 @@ async fn test_vault_cant_be_deleted_with_a_pending_transaction() -> Result<()> {
         .await
         .delete_wallet(delete_wallet())
         .await?;
+
+    Ok(())
+}
+
+/// Anyone can make up a spend that looks like the vault's. If a connected app submits one, it can't
+/// keep the vault's coins from being used.
+#[tokio::test]
+async fn test_app_cant_hold_coins_with_a_made_up_vault() -> Result<()> {
+    let (app, _, coins) = setup().await?;
+    let launcher_id = app
+        .sage
+        .read()
+        .await
+        .wallet()?
+        .kind
+        .launcher_id()
+        .expect("a vault");
+    assert_eq!(selectable_balance(&app).await?, Amount::u64(2000));
+
+    let mut ctx = SpendContext::new();
+    let mut conditions = Conditions::new()
+        .create_coin(Bytes32::new([8; 32]), 1, Memos::None)
+        .assert_before_seconds_absolute(u64::MAX);
+
+    for coin in &coins {
+        let coin_id = ctx.alloc(&coin.coin_id())?;
+        conditions = conditions.send_message(VAULT_MESSAGE_MODE, vec![1; 32].into(), vec![coin_id]);
+    }
+
+    let inner_puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+    let layer = SingletonLayer::new(launcher_id, inner_puzzle);
+    let puzzle = layer.construct_puzzle(&mut ctx)?;
+    let made_up = Coin::new(Bytes32::new([7; 32]), ctx.tree_hash(puzzle).into(), 1);
+    let solution = layer.construct_solution(
+        &mut ctx,
+        SingletonSolution {
+            lineage_proof: Proof::Lineage(LineageProof {
+                parent_parent_coin_info: Bytes32::default(),
+                parent_inner_puzzle_hash: Bytes32::default(),
+                parent_amount: 1,
+            }),
+            amount: 1,
+            inner_solution: NodePtr::NIL,
+        },
+    )?;
+    ctx.spend(made_up, Spend::new(puzzle, solution))?;
+
+    submit_from_app(
+        &app,
+        SpendBundleJson {
+            coin_spends: ctx.take().iter().map(json_spend).collect(),
+            aggregated_signature: hex::encode(Signature::default().to_bytes()),
+        },
+    )
+    .await?;
+
+    assert_eq!(selectable_balance(&app).await?, Amount::u64(2000));
+    assert_eq!(pending_count(&app).await?, 0);
+    pay(&app, coins[0], true).await?;
 
     Ok(())
 }
