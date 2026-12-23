@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -25,6 +26,10 @@ pub struct PuzzleQueue {
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
     command_sender: mpsc::Sender<SyncCommand>,
+    /// The batch that each coin last failed in. Others go first,
+    /// and then the ones that have waited the longest.
+    failed: HashMap<Bytes32, u64>,
+    batch: u64,
 }
 
 impl PuzzleQueue {
@@ -41,12 +46,14 @@ impl PuzzleQueue {
             state,
             sync_sender,
             command_sender,
+            failed: HashMap::new(),
+            batch: 0,
         }
     }
 
     pub async fn start(mut self, delay: Duration) -> Result<(), WalletError> {
         loop {
-            self.process_batch().await?;
+            Box::pin(self.process_batch()).await?;
             sleep(delay).await;
         }
     }
@@ -68,7 +75,7 @@ impl PuzzleQueue {
 
         let limit = peers.len() * self.batch_size_per_peer;
 
-        let coin_states = self.wallet.db.unsynced_coins(limit).await?;
+        let coin_states = self.next_coins(limit).await?;
 
         if coin_states.is_empty() {
             return Ok(());
@@ -141,157 +148,31 @@ impl PuzzleQueue {
         let mut send_events = false;
         let mut offer_updates: Vec<(Bytes32, OfferStatus)> = Vec::new();
 
-        while let Some((addr, root, synced_coins)) = futures.next().await {
-            match synced_coins {
-                Ok(FetchedPuzzles {
-                    synced_coins,
-                    partial_offer_spend,
-                    are_children_deferred,
-                }) => {
-                    let mut tx = self.wallet.db.tx().await?;
+        while let Some((addr, root, fetched)) = futures.next().await {
+            let root_id = root.coin_state.coin.coin_id();
 
-                    // The write lock orders this check against the replay transaction.
-                    // Leave stale lookups for the next batch, even for a same-height fork.
-                    if generation != self.wallet.offer_replay_generation.load(Ordering::Relaxed)
-                        || !tx.matches_coin_state(root.coin_state).await?
-                    {
-                        continue;
-                    }
+            let result = match fetched {
+                Ok(fetched) => self
+                    .save_coins(generation, root, fetched)
+                    .await
+                    .inspect_err(|error| warn!("Failed to save {root_id}: {error}")),
+                Err(error) => Err(error),
+            };
 
-                    // This comes before the coins are inserted, since the coin that a fill
-                    // recreates is only accepted once the fill is recorded.
-                    if let Some((row, spend)) = partial_offer_spend {
-                        let status =
-                            apply_partial_offer_spend(&mut tx, &row, root.coin_state, spend)
-                                .await?;
-                        offer_updates.push((row.offer_id, status));
-                        send_events = true;
-                    }
+            if result.is_ok() {
+                self.failed.remove(&root_id);
+            } else {
+                self.failed.insert(root_id, self.batch);
+            }
 
-                    if root.is_children_unsynced && !are_children_deferred {
-                        debug!(
-                            "Children have been synced for coin {}",
-                            root.coin_state.coin.coin_id()
-                        );
-                        tx.set_children_synced(root.coin_state.coin.coin_id())
-                            .await?;
-                        send_events = true;
-                    }
-
-                    for item in synced_coins {
-                        let coin_id = item.coin_state.coin.coin_id();
-                        let is_root = root.coin_state.coin.coin_id() == coin_id;
-
-                        // We want to skip children that we already know about
-                        if !is_root && tx.is_known_coin(coin_id).await? {
-                            debug!("Skipping child coin {coin_id} because it is already known");
-                            continue;
-                        }
-
-                        let is_custody_p2_puzzle_hash = tx
-                            .is_custody_p2_puzzle_hash(item.coin_state.coin.puzzle_hash)
-                            .await?;
-
-                        let Some(kind) = item.kind.filter(|_| !is_custody_p2_puzzle_hash) else {
-                            // A child at one of our own puzzle hashes isn't in the database yet,
-                            // but syncing that puzzle hash delivers it, so it's left for then.
-                            if !is_root {
-                                continue;
-                            }
-
-                            warn!(
-                                "Retroactively inserting XCH coin that should have already been synced: {coin_id}"
-                            );
-
-                            // This goes through the open transaction, which holds the write lock.
-                            tx.update_coin(
-                                coin_id,
-                                Bytes32::default(),
-                                item.coin_state.coin.puzzle_hash,
-                            )
-                            .await?;
-                            send_events = true;
-                            continue;
-                        };
-
-                        // We don't want to insert child coins that we don't own.
-                        let custody_p2_puzzle_hashes = kind.custody_p2_puzzle_hashes();
-
-                        let mut is_relevant = false;
-
-                        for custody_p2_puzzle_hash in custody_p2_puzzle_hashes {
-                            if tx.is_custody_p2_puzzle_hash(custody_p2_puzzle_hash).await? {
-                                is_relevant = true;
-                                break;
-                            }
-                        }
-
-                        if !is_relevant {
-                            if is_root {
-                                warn!(
-                                    "Deleting unexpected coin {coin_id} because it is not relevant to this wallet"
-                                );
-                                tx.delete_coin(coin_id).await?;
-                                send_events = true;
-                            } else {
-                                debug!(
-                                    "Skipping coin {coin_id} because it is not relevant to this wallet"
-                                );
-                            }
-                            continue;
-                        }
-
-                        if is_root {
-                            debug!("Synced puzzle for coin {coin_id}");
-                        } else {
-                            debug!("Found relevant child coin {coin_id} which wasn't synced");
-                        }
-
-                        send_events = true;
-
-                        if let Some(height) = item.coin_state.created_height {
-                            tx.insert_height(height).await?;
-                        }
-
-                        if let Some(height) = item.coin_state.spent_height {
-                            tx.insert_height(height).await?;
-                        }
-
-                        tx.insert_coin(item.coin_state).await?;
-
-                        let is_inserted = validate_wallet_coin(&mut tx, coin_id, &kind).await?
-                            && insert_puzzle(
-                                &mut tx,
-                                item.coin_state,
-                                kind.clone(),
-                                item.context.clone(),
-                                None,
-                            )
-                            .await?;
-
-                        if is_inserted {
-                            if kind.subscribe()
-                                && (item.coin_state.spent_height.is_none()
-                                    || !matches!(kind, ChildKind::PartialOffer { .. }))
-                            {
-                                subscriptions.push(coin_id);
-                            }
-
-                            if let PuzzleContext::Option(context) = item.context {
-                                subscriptions.push(context.underlying.coin.coin_id());
-                            }
-                        }
-                    }
-
-                    tx.commit().await?;
+            match result {
+                Ok(saved) => {
+                    send_events |= saved.has_changed;
+                    subscriptions.extend(saved.subscriptions);
+                    offer_updates.extend(saved.offer_update);
                 }
                 Err(error) => {
-                    debug!(
-                        "Failed to sync {} from peer {}: {}",
-                        root.coin_state.coin.coin_id(),
-                        addr,
-                        error
-                    );
+                    debug!("Failed to sync {} from peer {}: {}", root_id, addr, error);
 
                     if error.is_peer_fault() {
                         self.state.lock().await.ban(
@@ -327,6 +208,183 @@ impl PuzzleQueue {
 
         Ok(())
     }
+
+    /// Saves what was found out about a coin, or nothing at all if any of it can't be.
+    async fn save_coins(
+        &self,
+        generation: u64,
+        root: UnsyncedCoin,
+        fetched: FetchedPuzzles,
+    ) -> Result<SavedCoins, WalletError> {
+        let FetchedPuzzles {
+            synced_coins,
+            partial_offer_spend,
+            are_children_deferred,
+        } = fetched;
+        let mut saved = SavedCoins::default();
+        let mut tx = self.wallet.db.tx().await?;
+
+        // The write lock orders this check against the replay transaction.
+        // Leave stale lookups for the next batch, even for a same-height fork.
+        if generation != self.wallet.offer_replay_generation.load(Ordering::Relaxed)
+            || !tx.matches_coin_state(root.coin_state).await?
+        {
+            return Ok(SavedCoins::default());
+        }
+
+        // This comes before the coins are inserted, since the coin that a fill
+        // recreates is only accepted once the fill is recorded.
+        if let Some((row, spend)) = partial_offer_spend {
+            let status = apply_partial_offer_spend(&mut tx, &row, root.coin_state, spend).await?;
+            saved.offer_update = Some((row.offer_id, status));
+            saved.has_changed = true;
+        }
+
+        if root.is_children_unsynced && !are_children_deferred {
+            debug!(
+                "Children have been synced for coin {}",
+                root.coin_state.coin.coin_id()
+            );
+            tx.set_children_synced(root.coin_state.coin.coin_id())
+                .await?;
+            saved.has_changed = true;
+        }
+
+        for item in synced_coins {
+            let coin_id = item.coin_state.coin.coin_id();
+            let is_root = root.coin_state.coin.coin_id() == coin_id;
+
+            // We want to skip children that we already know about
+            if !is_root && tx.is_known_coin(coin_id).await? {
+                debug!("Skipping child coin {coin_id} because it is already known");
+                continue;
+            }
+
+            let is_custody_p2_puzzle_hash = tx
+                .is_custody_p2_puzzle_hash(item.coin_state.coin.puzzle_hash)
+                .await?;
+
+            let Some(kind) = item.kind.filter(|_| !is_custody_p2_puzzle_hash) else {
+                // A child at one of our own puzzle hashes isn't in the database yet,
+                // but syncing that puzzle hash delivers it, so it's left for then.
+                if !is_root {
+                    continue;
+                }
+
+                warn!(
+                    "Retroactively inserting XCH coin that should have already been synced: {coin_id}"
+                );
+
+                // This goes through the open transaction, which holds the write lock.
+                tx.update_coin(
+                    coin_id,
+                    Bytes32::default(),
+                    item.coin_state.coin.puzzle_hash,
+                )
+                .await?;
+                saved.has_changed = true;
+                continue;
+            };
+
+            // We don't want to insert child coins that we don't own.
+            let custody_p2_puzzle_hashes = kind.custody_p2_puzzle_hashes();
+
+            let mut is_relevant = false;
+
+            for custody_p2_puzzle_hash in custody_p2_puzzle_hashes {
+                if tx.is_custody_p2_puzzle_hash(custody_p2_puzzle_hash).await? {
+                    is_relevant = true;
+                    break;
+                }
+            }
+
+            if !is_relevant {
+                if is_root {
+                    warn!(
+                        "Deleting unexpected coin {coin_id} because it is not relevant to this wallet"
+                    );
+                    tx.delete_coin(coin_id).await?;
+                    saved.has_changed = true;
+                } else {
+                    debug!("Skipping coin {coin_id} because it is not relevant to this wallet");
+                }
+                continue;
+            }
+
+            if is_root {
+                debug!("Synced puzzle for coin {coin_id}");
+            } else {
+                debug!("Found relevant child coin {coin_id} which wasn't synced");
+            }
+
+            saved.has_changed = true;
+
+            if let Some(height) = item.coin_state.created_height {
+                tx.insert_height(height).await?;
+            }
+
+            if let Some(height) = item.coin_state.spent_height {
+                tx.insert_height(height).await?;
+            }
+
+            tx.insert_coin(item.coin_state).await?;
+
+            let is_inserted = validate_wallet_coin(&mut tx, coin_id, &kind).await?
+                && insert_puzzle(
+                    &mut tx,
+                    item.coin_state,
+                    kind.clone(),
+                    item.context.clone(),
+                    None,
+                )
+                .await?;
+
+            if is_inserted {
+                if kind.subscribe()
+                    && (item.coin_state.spent_height.is_none()
+                        || !matches!(kind, ChildKind::PartialOffer { .. }))
+                {
+                    saved.subscriptions.push(coin_id);
+                }
+
+                if let PuzzleContext::Option(context) = item.context {
+                    saved.subscriptions.push(context.underlying.coin.coin_id());
+                }
+            }
+        }
+
+        tx.commit().await?;
+
+        Ok(saved)
+    }
+
+    async fn next_coins(&mut self, limit: usize) -> Result<Vec<UnsyncedCoin>, WalletError> {
+        let count = limit.saturating_add(self.failed.len());
+        let mut coins = self.wallet.db.unsynced_coins(count).await?;
+
+        // If these are all of them, the rest of the ones that failed aren't there anymore.
+        if coins.len() < count {
+            let coin_ids: HashSet<Bytes32> = coins
+                .iter()
+                .map(|row| row.coin_state.coin.coin_id())
+                .collect();
+            self.failed.retain(|coin_id, _| coin_ids.contains(coin_id));
+        }
+
+        coins.sort_by_key(|row| self.failed.get(&row.coin_state.coin.coin_id()).copied());
+        coins.truncate(limit);
+        self.batch += 1;
+
+        Ok(coins)
+    }
+}
+
+/// What to do once a coin has been saved.
+#[derive(Debug, Default)]
+struct SavedCoins {
+    subscriptions: Vec<Bytes32>,
+    offer_update: Option<(Bytes32, OfferStatus)>,
+    has_changed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -468,4 +526,133 @@ async fn fetch_puzzles(
         partial_offer_spend,
         are_children_deferred,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use chia_wallet_sdk::{
+        driver::{HashedPtr, Launcher},
+        prelude::*,
+        test::{BlsPair, sign_transaction},
+    };
+    use test_log::test;
+    use tokio::time::{sleep, timeout};
+
+    use crate::TestWallet;
+
+    fn payer() -> BlsPair {
+        BlsPair::new(1000)
+    }
+
+    fn payer_layer() -> StandardLayer {
+        StandardLayer::new(payer().pk)
+    }
+
+    /// Makes a coin which belongs to somebody else.
+    async fn payer_coin(alice: &TestWallet, amount: u64) -> Coin {
+        let puzzle_hash = payer_layer().tree_hash().into();
+        alice.sim.lock().await.new_coin(puzzle_hash, amount)
+    }
+
+    async fn push(alice: &TestWallet, coin_spends: Vec<CoinSpend>) -> anyhow::Result<()> {
+        let signature = sign_transaction(&coin_spends, &[payer().sk])?;
+        let ack = alice
+            .peer
+            .send_transaction(SpendBundle::new(coin_spends, signature))
+            .await?;
+        anyhow::ensure!(ack.status == 1, "transaction failed: {:?}", ack.error);
+        Ok(())
+    }
+
+    async fn send_did(
+        alice: &TestWallet,
+        num_verifications_required: u64,
+    ) -> anyhow::Result<Bytes32> {
+        let layer = payer_layer();
+        let coin = payer_coin(alice, 1).await;
+        let mut ctx = SpendContext::new();
+        let (create, did) = Launcher::new(coin.coin_id(), 1).create_did(
+            &mut ctx,
+            None,
+            num_verifications_required,
+            HashedPtr::NIL,
+            &layer,
+        )?;
+        layer.spend(&mut ctx, coin, create)?;
+        let _did = did.transfer(&mut ctx, &layer, alice.puzzle_hash, Conditions::new())?;
+        push(alice, ctx.take()).await?;
+        Ok(did.info.launcher_id)
+    }
+
+    /// Waits until the puzzle queue has nothing left to do.
+    async fn wait_until_synced(alice: &TestWallet) -> anyhow::Result<()> {
+        timeout(Duration::from_secs(10), async {
+            while !alice.wallet.db.unsynced_coins(100).await?.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await?
+    }
+
+    async fn wait_for_did(alice: &TestWallet, launcher_id: Bytes32) -> anyhow::Result<()> {
+        timeout(Duration::from_secs(10), async {
+            while alice.wallet.db.did(launcher_id).await?.is_none() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await?
+    }
+
+    /// Coins that can't be saved are tried again later, without holding up the ones after them.
+    #[test(tokio::test)]
+    async fn test_failed_coins_do_not_block_others() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+
+        sqlx::raw_sql(
+            "
+            CREATE TRIGGER reject_dids BEFORE INSERT ON dids
+            WHEN NEW.num_verifications_required = 7
+            BEGIN SELECT RAISE(ABORT, 'rejected'); END;
+            CREATE TRIGGER reject_last_did BEFORE INSERT ON dids
+            WHEN NEW.num_verifications_required = 8
+            BEGIN SELECT RAISE(ABORT, 'rejected'); END
+            ",
+        )
+        .execute(&alice.pool)
+        .await?;
+
+        // This is more than fits in a batch.
+        let mut rejected = Vec::new();
+        for _ in 0..12 {
+            rejected.push(send_did(&alice, 7).await?);
+        }
+        let last = send_did(&alice, 8).await?;
+        let accepted = send_did(&alice, 1).await?;
+
+        wait_for_did(&alice, accepted).await?;
+
+        // Failing before doesn't keep a coin from being tried again, however many others fail.
+        sqlx::raw_sql("DROP TRIGGER reject_last_did")
+            .execute(&alice.pool)
+            .await?;
+        wait_for_did(&alice, last).await?;
+        for &launcher_id in &rejected {
+            assert!(alice.wallet.db.did(launcher_id).await?.is_none());
+        }
+
+        // Once they can be saved, they are.
+        sqlx::raw_sql("DROP TRIGGER reject_dids")
+            .execute(&alice.pool)
+            .await?;
+        for launcher_id in rejected {
+            wait_for_did(&alice, launcher_id).await?;
+        }
+        wait_until_synced(&alice).await?;
+
+        Ok(())
+    }
 }
