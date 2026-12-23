@@ -10,17 +10,15 @@ use sage_api::{
 };
 use sage_config::VaultKey;
 use sage_database::{
-    Database, VaultConfig, VaultConfigSource, VaultHistory, VaultLayout, VaultMember,
-    VaultOperation, VaultOperationKind, VaultOperationRow, VaultRecoveryOrigin, VaultRecoveryRow,
-    VaultSigners,
+    Database, VaultConfig, VaultConfigSource, VaultLayout, VaultMember, VaultOperation,
+    VaultOperationKind, VaultOperationRow, VaultRecoveryOrigin, VaultRecoveryRow, VaultSigners,
 };
 use sage_wallet::{
     KeychainVaultSigner, PendingVaultSpend, VAULT_FINAL_BLOCKS, VaultAction, VaultCheck,
     VaultMarker, VaultOperationStep, VaultPayment, VaultRecoveryFirstSpend, VaultRecoveryStart,
-    VaultReplacement, VaultSafetyError, VaultStatus, Wallet, WalletError, do_peers_agree,
-    insert_vault_layout, is_finally_spent, is_fully_signed, missing_vault_markers,
-    sign_vault_spends, vault_hashes, vault_layout_hashes, vault_operation_step,
-    vault_transaction_coin_ids, vault_transaction_hash,
+    VaultReplacement, VaultSafetyError, VaultStatus, Wallet, WalletError, insert_vault_layout,
+    is_fully_signed, missing_vault_markers, sign_vault_spends, vault_hashes, vault_layout_hashes,
+    vault_operation_step, vault_transaction_coin_ids, vault_transaction_hash,
 };
 use tokio::{
     sync::RwLock,
@@ -660,7 +658,8 @@ impl Sage {
         Ok(())
     }
 
-    /// The latest thing that Sage is doing to the open vault itself, unless that's final.
+    /// The latest thing that Sage is doing to the open vault itself, unless that's final. If there
+    /// are several, such as after a reorg, `pending_operation` goes by the latest one as well.
     pub(super) async fn vault_operation_info(
         &self,
         wallet: &Wallet,
@@ -763,30 +762,19 @@ impl Sage {
             return Ok(Vec::new());
         }
 
-        let current = status
+        // What the vault was before would still need them if a reorg brought it back.
+        if !status
             .history
             .current()
-            .and_then(|current| current.inner_puzzle_hash);
-        let replaced_height = status
-            .history
-            .coins
-            .iter()
-            .rfind(|coin| coin.inner_puzzle_hash != current)
-            .and_then(|coin| coin.spent_height);
-        let peak = self.peer_state.lock().await.peak();
-
-        let is_final = replaced_height
-            .zip(peak)
-            .is_some_and(|(height, (peak, _))| peak >= height.saturating_add(VAULT_FINAL_BLOCKS));
-
-        if !is_final {
+            .is_some_and(|current| current.is_settled)
+        {
             return Ok(Vec::new());
         }
 
         let used = vault_bls_keys(status.config.as_ref(), status.layout.as_ref());
 
         // A key that's derived from a wallet's doesn't take up any space of its own.
-        let former_keys = keys
+        Ok(keys
             .iter()
             .filter(|key| key.derivation_index.is_none())
             .filter(|key| {
@@ -795,48 +783,7 @@ impl Sage {
                     .any(|used| used.to_bytes() == key.public_key.to_bytes())
             })
             .map(|key| key.fingerprint)
-            .collect_vec();
-
-        // The user is about to delete them, so one peer's word isn't enough.
-        if former_keys.is_empty() || !self.is_vault_change_final(&status.history).await {
-            return Ok(Vec::new());
-        }
-
-        Ok(former_keys)
-    }
-
-    /// Whether every peer that answers has the vault's newest coin, and agrees that what the vault
-    /// was before is long gone.
-    async fn is_vault_change_final(&self, history: &VaultHistory) -> bool {
-        let Some(current) = history.current() else {
-            return false;
-        };
-        let Some(replaced) = history
-            .coins
-            .iter()
-            .rfind(|coin| coin.inner_puzzle_hash != current.inner_puzzle_hash)
-        else {
-            return false;
-        };
-        let ids = [replaced.coin.coin_id(), current.coin.coin_id()];
-        let genesis_challenge = self.network().genesis_challenge;
-        let peers = self.peer_state.lock().await.peers_with_heights();
-
-        do_peers_agree(&peers, |peer, peak_height| async move {
-            let coins = peer.fetch_coins(ids.to_vec(), genesis_challenge).await?;
-            let coin = |id| {
-                coins
-                    .iter()
-                    .find(|state| state.coin.coin_id() == id)
-                    .copied()
-            };
-
-            Ok(is_finally_spent(coin(ids[0]), peak_height)
-                && coin(ids[1]).is_some_and(|state| {
-                    state.created_height.is_some() && state.spent_height.is_none()
-                }))
-        })
-        .await
+            .collect())
     }
 }
 

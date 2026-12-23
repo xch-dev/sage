@@ -40,6 +40,8 @@ pub struct VaultOperationQueue {
     submit_at: HashMap<Bytes32, Instant>,
     /// The recovery whose start was looked up last, and when it can be looked up again.
     recovery_checked: Option<(u32, Instant)>,
+    /// When peers can be asked again whether what the vault was before is final.
+    settle_at: Option<Instant>,
 }
 
 /// How long to wait before asking again when a recovery started, for as long as it can't be finished.
@@ -77,6 +79,7 @@ impl VaultOperationQueue {
             has_block_times,
             submit_at: HashMap::new(),
             recovery_checked: None,
+            settle_at: None,
         }
     }
 
@@ -98,6 +101,68 @@ impl VaultOperationQueue {
 
         if self.has_block_times {
             self.check_recovery_time().await?;
+        }
+
+        self.settle_changes().await
+    }
+
+    /// Notes when nothing can bring back what the vault was before. The user can delete the old keys
+    /// from then on, so one peer's word isn't enough.
+    async fn settle_changes(&mut self) -> Result<(), WalletError> {
+        let now = Instant::now();
+
+        if self.settle_at.is_some_and(|settle_at| now < settle_at) {
+            return Ok(());
+        }
+
+        let history = self
+            .db
+            .read_tx()
+            .await?
+            .vault_history(self.launcher_id)
+            .await?;
+        let (Some(current), Some(replaced)) = (history.current(), history.replaced()) else {
+            return Ok(());
+        };
+        let (peers, peak) = {
+            let state = self.state.lock().await;
+            (state.peers_with_heights(), state.peak())
+        };
+        let is_deep = replaced
+            .spent_height
+            .zip(peak)
+            .is_some_and(|(height, (peak, _))| peak >= height.saturating_add(VAULT_FINAL_BLOCKS));
+
+        if current.is_settled || !is_deep {
+            return Ok(());
+        }
+
+        self.settle_at = Some(now + RETRY_INTERVAL);
+
+        let ids = [replaced.coin.coin_id(), current.coin.coin_id()];
+        let genesis_challenge = self.genesis_challenge;
+        let is_settled = do_peers_agree(&peers, |peer, peak_height| async move {
+            let coins = peer.fetch_coins(ids.to_vec(), genesis_challenge).await?;
+            let coin = |id| {
+                coins
+                    .iter()
+                    .find(|state| state.coin.coin_id() == id)
+                    .copied()
+            };
+
+            Ok(is_finally_spent(coin(ids[0]), peak_height)
+                && coin(ids[1]).is_some_and(|state| {
+                    state.created_height.is_some() && state.spent_height.is_none()
+                }))
+        })
+        .await;
+
+        if is_settled {
+            let mut tx = self.db.tx().await?;
+            tx.settle_vault_coin(ids[1]).await?;
+            tx.commit().await?;
+            self.settle_at = None;
+            self.sync_sender.send(SyncEvent::VaultUpdated).await.ok();
         }
 
         Ok(())

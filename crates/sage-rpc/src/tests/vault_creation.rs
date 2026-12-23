@@ -46,7 +46,7 @@ fn payer_key() -> SecretKey {
 }
 
 /// Imports a wallet that can pay for vaults, with a coin of each of the given amounts.
-async fn add_payer(app: &mut TestApp, amounts: &[u64]) -> Result<(u32, Vec<Coin>)> {
+pub async fn add_payer(app: &mut TestApp, amounts: &[u64]) -> Result<(u32, Vec<Coin>)> {
     let p2_puzzle_hash = StandardArgs::curry_tree_hash(payer_key().public_key()).into();
     let coins = {
         let mut sim = app.sim.lock().await;

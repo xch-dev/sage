@@ -17,9 +17,10 @@ use sage_database::{VaultConfig, VaultMember, VaultSigners};
 use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
 
 use super::{
+    vault_creation::add_payer,
     vault_keys::{
-        bury, delete, disconnect, has_state, last_operation, reconnect, update_peak, vault,
-        wait_for, wait_for_change,
+        bury, delete, disconnect, has_state, last_operation, new_everyday_key, reconnect,
+        update_peak, vault, wait_for, wait_for_change,
     },
     vault_transactions::{pay, setup},
     vaults::{WAIT, expect_error, import, mnemonic, secret_key, wait_until_confirmed},
@@ -229,7 +230,8 @@ async fn test_recover_a_vault() -> Result<()> {
     assert!(info.recovery.is_none());
     assert_eq!(info.setup, Some(target));
 
-    let info = wait_until_final(&app).await?;
+    wait_until_final(&app).await?;
+    let info = wait_for(&app, |info| !info.former_keys.is_empty()).await?;
     assert_eq!(info.former_keys, [old_key]);
     app.delete_key(delete(old_key)).await?;
     pay(&app, coins[0], true).await?;
@@ -263,8 +265,9 @@ async fn test_recover_with_typed_words() -> Result<()> {
     // Something that was signed before can still be confirmed first.
     let signed = pay(&app, coins[0], false).await?;
     let mut sage = app.sage.write().await;
-    sage.start_vault_recovery(start(Some(2))).await?;
+    // Nothing can be submitted while this is held.
     let mut sim = app.sim.lock().await;
+    sage.start_vault_recovery(start(Some(2))).await?;
     assert!(has_state(
         &sage.get_vault(GetVault {}).await?.vault,
         VaultOperationState::Pending
@@ -294,6 +297,67 @@ async fn test_recover_with_typed_words() -> Result<()> {
 
     // They aren't needed anymore, so they're forgotten.
     wait_until_forgotten(&app).await
+}
+
+/// They're only for the vault that was open when they were entered.
+#[tokio::test]
+async fn test_forget_typed_words_in_another_wallet() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[1000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    disconnect(&app).await;
+    app.start_vault_recovery(start(Some(2))).await?;
+
+    let count = async || {
+        let sage = app.sage.read().await;
+        sage.entered_recovery_keys
+            .lock()
+            .expect("lock poisoned")
+            .len()
+    };
+    assert_eq!(count().await, 1);
+    app.login(Login { fingerprint: payer }).await?;
+    assert_eq!(count().await, 0);
+    Ok(())
+}
+
+/// What a wallet pays for a change can't be spent once somebody starts a recovery, so stopping it
+/// can use the same coins.
+#[tokio::test]
+async fn test_stop_with_coins_held_for_a_change() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[1000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    let mut sage = app.sage.write().await;
+    // Nothing can be submitted without a peer, but the payment has to be looked up first.
+    sage.change_vault_keys(ChangeVaultKeys {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        ..new_everyday_key()
+    })
+    .await?;
+    sage.peer_state
+        .lock()
+        .await
+        .remove_peer(app.sim.socket_addr().ip());
+    drop(sage);
+    let target = VaultConfig::new(secret_key(7).public_key(), secret_key(2).public_key(), WAIT);
+    start_elsewhere(&app, target).await?;
+    reconnect(&app).await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+
+    app.stop_vault_recovery(StopVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(200),
+        ..stop(Some(5))
+    })
+    .await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
+    Ok(())
 }
 
 async fn wait_until_forgotten(app: &TestApp) -> Result<()> {
@@ -419,11 +483,24 @@ async fn test_recover_again_after_losing_the_device() -> Result<()> {
         app.finish_vault_recovery(finish()).await,
         "has to be confirmed",
     )?;
-    app.finish_vault_recovery(FinishVaultRecovery {
+
+    // Nobody has to sign it, so it never expires. There's nothing to wait for once it's cancelled.
+    let accepted = || FinishVaultRecovery {
         accept_unknown_keys: true,
         ..finish()
+    };
+    disconnect(&app).await;
+    app.finish_vault_recovery(accepted()).await?;
+    assert!(last_operation(&app).await?.expiration_timestamp.is_none());
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
     })
     .await?;
+    assert!(vault(&app).await?.operation.is_none());
+    reconnect(&app).await?;
+    app.finish_vault_recovery(accepted()).await?;
     let info = wait_for(&app, |info| {
         info.recovery.is_none() && has_state(info, VaultOperationState::Confirming)
     })
@@ -488,8 +565,9 @@ async fn test_cancel_a_recovery() -> Result<()> {
     let signed = pay(&app, coins[0], false).await?;
 
     let mut sage = app.sage.write().await;
-    sage.start_vault_recovery(start(Some(2))).await?;
+    // Nothing can be submitted while this is held.
     let mut sim = app.sim.lock().await;
+    sage.start_vault_recovery(start(Some(2))).await?;
 
     // The vault can't pay for this, and no wallet does.
     let raised = sage

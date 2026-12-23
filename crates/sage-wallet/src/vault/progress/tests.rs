@@ -26,6 +26,7 @@ fn history(configs: &[&VaultConfig]) -> VaultHistory {
         created_height: Some(1),
         spent_height: Some(1),
         is_melted: false,
+        is_settled: false,
         created_timestamp: None,
     }];
     let mut parent_id = LAUNCHER_ID;

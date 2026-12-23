@@ -2,9 +2,9 @@
 
 use anyhow::Result;
 use sage_api::{
-    Amount, CancelVaultOperation, ChangeVaultKeys, DeleteKey, DeleteWallet, FindVaults, GetKeys,
-    GetSyncStatus, GetVault, GetVaultRecoveryKit, NewVaultKey, RaiseVaultOperationFee, SendXch,
-    VaultInfo, VaultOperationState,
+    Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey, DeleteWallet,
+    FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, Logout, NewVaultKey,
+    RaiseVaultOperationFee, SendXch, VaultInfo, VaultOperationState,
 };
 use sage_database::VaultOperation;
 use sage_wallet::{VAULT_FINAL_BLOCKS, vault_p2_puzzle_hash};
@@ -31,7 +31,7 @@ fn request() -> ChangeVaultKeys {
     }
 }
 
-fn new_everyday_key() -> ChangeVaultKeys {
+pub fn new_everyday_key() -> ChangeVaultKeys {
     ChangeVaultKeys {
         everyday_keys: Some(vec![NewVaultKey::New]),
         ..request()
@@ -163,6 +163,57 @@ pub fn delete(fingerprint: u32) -> DeleteKey {
     }
 }
 
+/// Without the database, the vault would seem to have no use for the new key.
+#[tokio::test]
+async fn test_keep_database_during_a_change() -> Result<()> {
+    let (app, fingerprint, _) = setup().await?;
+    disconnect(&app).await;
+    app.change_vault_keys(new_everyday_key()).await?;
+    app.logout(Logout {}).await?;
+    let network = app.sage.read().await.network().name.clone();
+    let result = app
+        .delete_database(DeleteDatabase {
+            fingerprint,
+            network,
+            shared: false,
+        })
+        .await;
+    expect_error(result, "still changing")
+}
+
+/// There can be two of them if a reorg undoes the first one.
+#[tokio::test]
+async fn test_cancel_what_is_shown() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    disconnect(&app).await;
+    app.change_vault_keys(new_everyday_key()).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    let second = VaultOperation {
+        fee: 5,
+        ..last_operation(&app).await?
+    };
+    let mut tx = wallet.db.tx().await?;
+    tx.insert_vault_operation(&second).await?;
+    tx.commit().await?;
+
+    let shown = vault(&app).await?.operation.expect("it's pending");
+    assert_eq!(shown.fee, Amount::u64(5));
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+
+    let rows = wallet.db.vault_operations().await?;
+    let cancelled: Vec<_> = rows
+        .iter()
+        .map(|row| (row.operation.fee, row.is_cancelled))
+        .collect();
+    assert_eq!(cancelled, [(0, false), (5, true)]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_change_everyday_key() -> Result<()> {
     let (app, _, coins) = setup().await?;
@@ -207,8 +258,14 @@ async fn test_change_everyday_key() -> Result<()> {
     assert!(!matches!(status, Ok(1)), "{status:?}");
 
     bury(&app).await?;
-    let info = wait_for(&app, |info| info.operation.is_none()).await?;
+    let info = wait_for(&app, |info| !info.former_keys.is_empty()).await?;
     assert_eq!(info.former_keys, [old_key]);
+
+    // Peers were asked in the background, so one that doesn't answer can't hold this up.
+    let sim = app.sim.lock().await;
+    let info = timeout(Duration::from_secs(1), vault(&app)).await??;
+    assert_eq!(info.former_keys, [old_key]);
+    drop(sim);
     app.delete_key(delete(old_key)).await?;
     assert!(vault(&app).await?.former_keys.is_empty());
 
@@ -329,8 +386,9 @@ async fn test_change_is_signed_again() -> Result<()> {
     let signed = pay(&app, coins[0], false).await?;
 
     let mut sage = app.sage.write().await;
-    sage.change_vault_keys(new_everyday_key()).await?;
+    // Nothing can be submitted while this is held.
     let mut sim = app.sim.lock().await;
+    sage.change_vault_keys(new_everyday_key()).await?;
     let info = sage.get_vault(GetVault {}).await?.vault;
     assert!(has_state(&info, VaultOperationState::Pending));
     drop(sage);
@@ -358,12 +416,13 @@ async fn test_raise_the_fee_of_a_change_and_cancel_it() -> Result<()> {
     let signed = pay(&app, coins[0], false).await?;
 
     let mut sage = app.sage.write().await;
+    // Nothing can be submitted while this is held.
+    let mut sim = app.sim.lock().await;
     sage.change_vault_keys(ChangeVaultKeys {
         fee: Amount::u64(100),
         ..new_everyday_key()
     })
     .await?;
-    let mut sim = app.sim.lock().await;
 
     let raise = |fee| RaiseVaultOperationFee {
         fee: Amount::u64(fee),

@@ -8,6 +8,9 @@
  * is_melted is set when the coin's spend ended the vault. A coin that was spent without a child
  * here, and that isn't melted, hasn't been followed further yet.
  *
+ * is_settled is set once peers agree that the coin is there, and that whatever the vault was before
+ * it is final. From then on, nothing can bring back the keys that the vault had before.
+ *
  * Coins on both sides of a reorg can be here at once. created_height is NULL for the ones that
  * aren't on chain, which aren't part of the vault's history.
  */
@@ -21,6 +24,7 @@ CREATE TABLE vault_coins (
   created_height INTEGER,
   spent_height INTEGER,
   is_melted BOOLEAN NOT NULL DEFAULT FALSE,
+  is_settled BOOLEAN NOT NULL DEFAULT FALSE,
   FOREIGN KEY (created_height) REFERENCES blocks(height) ON DELETE CASCADE,
   FOREIGN KEY (spent_height) REFERENCES blocks(height) ON DELETE SET NULL
 );

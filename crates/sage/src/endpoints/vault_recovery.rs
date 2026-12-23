@@ -11,7 +11,10 @@ use sage_api::{
     StopVaultRecoveryResponse, VaultFinishOption, VaultRecoveryResponse,
 };
 use sage_config::VaultKey;
-use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultOperationKind, VaultSigners};
+use sage_database::{
+    Database, VaultConfig, VaultLayout, VaultMember, VaultOperationKind, VaultOperationRow,
+    VaultSigners,
+};
 use sage_wallet::{VaultMarker, VaultSafetyError, VaultStatus, Wallet, WalletError};
 
 use crate::{
@@ -19,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    vault_creation::pending_operation,
+    vault_creation::{lowest_replacement_fee, pending_operation, replacement_fee},
     vault_operations::{
         OperationPayment, PlannedOperation, ensure_not_changing, has_had, replace_signers,
         replaceable_config,
@@ -174,7 +177,7 @@ impl Sage {
         let _guard = wallet.lock_spends().await;
         let status = wallet.vault_status().await?;
         ensure_recovering(&status)?;
-        self.ensure_not_stopping(&wallet).await?;
+        let replaced = replaced_operation(&wallet.db).await?;
 
         let side = status.everyday_side().ok_or(Error::UnknownVaultSetup)?;
 
@@ -237,6 +240,19 @@ impl Sage {
             None => None,
         };
 
+        // Whatever the paying wallet still holds coins for spends the same coin of the vault, so it
+        // can't happen anymore once the recovery is stopped.
+        let coin_ids = match &payer {
+            Some(payer) => payer.db.held_coin_ids(launcher_id).await?,
+            None => Vec::new(),
+        };
+
+        // Nodes may already have what finishes the recovery, which they only replace for more.
+        // Stopping it is too important to insist on that if the user picked another fee.
+        let lowest_fee = replaced
+            .filter(|row| row.operation.kind == VaultOperationKind::FinishRecovery)
+            .map_or(0, |row| lowest_replacement_fee(row.operation.fee));
+
         let made = self
             .make_vault_operation(
                 &wallet,
@@ -244,9 +260,9 @@ impl Sage {
                 &plan,
                 OperationPayment {
                     payer: payer.as_deref(),
-                    fee: parse_amount(req.fee)?,
+                    fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
                     fee_per_cost: req.fee_per_cost,
-                    coin_ids: Vec::new(),
+                    coin_ids,
                 },
             )
             .await?;
@@ -473,7 +489,7 @@ impl Sage {
     }
 
     /// Forgets the recovery keys that were entered for any vault.
-    pub(super) fn forget_all_entered_keys(&self) {
+    pub(crate) fn forget_all_entered_keys(&self) {
         self.entered_recovery_keys
             .lock()
             .expect("entered recovery keys lock poisoned")
@@ -559,17 +575,18 @@ impl Sage {
 
         Ok(())
     }
+}
 
-    /// Stopping a recovery is urgent, so it takes the place of anything else that Sage was about to
-    /// do. None of that can be confirmed while the vault is being recovered, except for finishing it.
-    async fn ensure_not_stopping(&self, wallet: &Wallet) -> Result<()> {
-        match pending_operation(&wallet.db).await {
-            Ok(row) if row.operation.kind == VaultOperationKind::StopRecovery => {
-                Err(Error::VaultAlreadyChanging)
-            }
-            Ok(_) | Err(Error::VaultNotPending) => Ok(()),
-            Err(error) => Err(error),
+/// Stopping a recovery is urgent, so it takes the place of anything else that Sage was about to do.
+/// None of that can be confirmed while the vault is being recovered, except for finishing it.
+async fn replaced_operation(db: &Database) -> Result<Option<VaultOperationRow>> {
+    match pending_operation(db).await {
+        Ok(row) if row.operation.kind == VaultOperationKind::StopRecovery => {
+            Err(Error::VaultAlreadyChanging)
         }
+        Ok(row) => Ok(Some(row)),
+        Err(Error::VaultNotPending) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
