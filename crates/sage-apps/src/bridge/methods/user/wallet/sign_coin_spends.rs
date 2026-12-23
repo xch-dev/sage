@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use sage_api::{
-    Amount, Asset, AssetKind, CoinJson, CoinSpendJson, SignCoinSpends, SignCoinSpendsResponse,
-    TransactionInput, TransactionOutput, TransactionSummary, ViewCoinSpends,
+    Amount, Asset, AssetKind, CoinJson, CoinSpendJson, OutputPurpose, SignCoinSpends,
+    SignCoinSpendsResponse, TransactionInput, TransactionOutput, TransactionSummary,
+    ViewCoinSpends,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -103,6 +104,7 @@ impl WalletSignCoinSpendsParams {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            for_signing: true,
         }
     }
 }
@@ -167,6 +169,8 @@ pub struct WalletSignCoinSpendsApprovalOutput {
     pub address: String,
     pub receiving: bool,
     pub burning: bool,
+    /// What the coin is for, if it isn't simply sent to the address.
+    pub purpose: Option<OutputPurpose>,
 }
 
 impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
@@ -177,6 +181,7 @@ impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
             address: output.address,
             receiving: output.receiving,
             burning: output.burning,
+            purpose: output.purpose,
         }
     }
 }

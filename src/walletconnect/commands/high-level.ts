@@ -174,9 +174,15 @@ export async function handleSend(
 }
 
 export async function handleGetAddress(): Promise<Return<'chia_getAddress'>> {
-  return {
-    address: useWalletState.getState().sync.receive_address,
-  };
+  const address = useWalletState.getState().sync.receive_address;
+
+  if (!address) {
+    throw new Error(
+      "The vault doesn't have an address until its creation is confirmed",
+    );
+  }
+
+  return { address };
 }
 
 export async function handleSignMessageByAddress(

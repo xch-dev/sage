@@ -12,14 +12,23 @@ const sync = vi.hoisted(() => ({
   unit: { ticker: 'TXCH' },
 }));
 
+const host = vi.hoisted(() => ({ vault: null as unknown }));
+
 vi.mock('@/state', () => ({ useWalletState: () => ({ sync }) }));
 vi.mock('@/components/AddressCard', () => ({
   AddressCard: ({ address }: { address: string }) => <p>Card: {address}</p>,
 }));
+vi.mock('@/bindings', () => ({ commands: {}, events: {} }));
+vi.mock('@/contexts/VaultContext', () => ({
+  useVault: () => ({ vault: host.vault }),
+}));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  host.vault = null;
+});
 
 function open(address: string) {
   sync.receive_address = address;
@@ -47,3 +56,11 @@ it.each(['', 'Unknown'])(
     );
   },
 );
+
+it("says when a vault that's being created gets its address", () => {
+  host.vault = { operation: { kind: 'create', state: 'submitted' } };
+  open('');
+  expect(screen.getByRole('status').textContent).toBe(
+    'The vault gets its address once its creation is confirmed on the blockchain.',
+  );
+});

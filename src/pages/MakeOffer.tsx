@@ -9,6 +9,9 @@ import { MakeOfferConfirmationDialog } from '@/components/dialogs/MakeOfferConfi
 import { OfferCreationProgressDialog } from '@/components/dialogs/OfferCreationProgressDialog';
 import Header from '@/components/Header';
 import { ReadOnlyButton } from '@/components/ReadOnlyButton';
+import { ReserveCoinsCard } from '@/components/vaults/ReserveCoinsCard';
+import { useVault } from '@/contexts/VaultContext';
+import { useWallet } from '@/contexts/WalletContext';
 import { AssetSelector } from '@/components/selectors/AssetSelector';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -39,11 +42,21 @@ export function MakeOffer() {
   // Each separate NFT offer would split coins of its own, and the change from
   // one split can't be spent on the next offer until it's confirmed.
   const offeredNftCount = state.offered.nfts.filter((n) => n).length;
-  const isSplittingNftOffers = splitNftOffers && offeredNftCount > 1;
+  const { isVault } = useWallet();
+  const { vault } = useVault();
+  const offerMode = vault?.offer_mode ?? null;
+  // Making the second offer would cancel the first, unless their coins are set aside. That's one
+  // transaction for each, which has to be confirmed before the next.
+  const canSplitNftOffers =
+    offeredNftCount > 1 && (!isVault || offerMode === 'normal');
+  const isSplittingNftOffers = splitNftOffers && canSplitNftOffers;
   // A partial offer trades one token for another, and locks the exact amount on chain itself.
   const canBePartial = canBePartialOffer(state.offered, state.requested);
   const isPartial = (state.partial ?? false) && canBePartial;
-  const isPreSplitting = preSplit && !isSplittingNftOffers && !isPartial;
+  const isPreSplitting =
+    (preSplit || offerMode === 'not_used_yet') &&
+    !isSplittingNftOffers &&
+    !isPartial;
   const walletState = useWalletState();
   // The toggle stays on while the assets change, but only applies while they allow it.
   const offerState = { ...state, partial: isPartial };
@@ -241,6 +254,12 @@ export function MakeOffer() {
                   <Trans>
                     The offer closes automatically once the time runs out.
                   </Trans>
+                ) : isVault && !isPartial && !isPreSplitting ? (
+                  <Trans>
+                    The offer stays open until it&apos;s taken or you cancel it.
+                    While it&apos;s open, anyone who has it can hold up a
+                    recovery of this vault by taking it.
+                  </Trans>
                 ) : (
                   <Trans>
                     The offer stays open until it&apos;s taken or you cancel it.
@@ -350,7 +369,7 @@ export function MakeOffer() {
               )}
             </OfferSettingCard>
 
-            {offeredNftCount > 1 && (
+            {canSplitNftOffers && (
               <OfferSettingCard title={<Trans>NFT Offers</Trans>}>
                 <OfferChoice
                   label={t`NFT Offers`}
@@ -381,49 +400,73 @@ export function MakeOffer() {
               </OfferSettingCard>
             )}
 
-            <OfferSettingCard
-              title={<Trans>Split Coins First</Trans>}
-              description={
-                isPartial ? (
-                  <Trans>
-                    Not needed for a partial offer, which locks the exact amount
-                    on chain.
-                  </Trans>
-                ) : isSplittingNftOffers ? (
-                  <Trans>Not available when each NFT gets its own offer.</Trans>
-                ) : isPreSplitting ? (
-                  <Trans>
-                    Keeps the rest of your balance spendable. The offer is
-                    shared once the split is confirmed.
-                  </Trans>
-                ) : (
-                  <Trans>
-                    Without a split, the offer may lock up more of your balance
-                    than it needs.
-                  </Trans>
-                )
-              }
-              toggle={{
-                checked: isPreSplitting,
-                onCheckedChange: (checked) => setState({ preSplit: checked }),
-                disabled: isSplittingNftOffers || isPartial,
-              }}
-            >
-              <div className='flex max-w-xs flex-col gap-1.5'>
-                <Label htmlFor='pre-split-fee'>
-                  <Trans>Split Fee</Trans>
-                </Label>
-                <FeeAmountInput
-                  id='pre-split-fee'
-                  aria-label={t`Split Fee`}
-                  value={preSplitFee}
-                  onValueChange={(values, sourceInfo) => {
-                    if (sourceInfo?.source === 'prop') return;
-                    setState({ preSplitFee: values.value });
-                  }}
-                />
-              </div>
-            </OfferSettingCard>
+            {isVault ? (
+              <ReserveCoinsCard
+                offerMode={offerMode}
+                isReserving={isPreSplitting}
+                onReservingChange={(preSplit) => setState({ preSplit })}
+                isUnavailable={
+                  isPartial ? (
+                    <Trans>
+                      Not needed for a partial offer, which locks the exact
+                      amount on chain.
+                    </Trans>
+                  ) : isSplittingNftOffers ? (
+                    <Trans>
+                      Not available when each NFT gets its own offer.
+                    </Trans>
+                  ) : null
+                }
+                fee={preSplitFee}
+                onFeeChange={(preSplitFee) => setState({ preSplitFee })}
+              />
+            ) : (
+              <OfferSettingCard
+                title={<Trans>Split Coins First</Trans>}
+                description={
+                  isPartial ? (
+                    <Trans>
+                      Not needed for a partial offer, which locks the exact
+                      amount on chain.
+                    </Trans>
+                  ) : isSplittingNftOffers ? (
+                    <Trans>
+                      Not available when each NFT gets its own offer.
+                    </Trans>
+                  ) : isPreSplitting ? (
+                    <Trans>
+                      Keeps the rest of your balance spendable. The offer is
+                      shared once the split is confirmed.
+                    </Trans>
+                  ) : (
+                    <Trans>
+                      Without a split, the offer may lock up more of your
+                      balance than it needs.
+                    </Trans>
+                  )
+                }
+                toggle={{
+                  checked: isPreSplitting,
+                  onCheckedChange: (checked) => setState({ preSplit: checked }),
+                  disabled: isSplittingNftOffers || isPartial,
+                }}
+              >
+                <div className='flex max-w-xs flex-col gap-1.5'>
+                  <Label htmlFor='pre-split-fee'>
+                    <Trans>Split Fee</Trans>
+                  </Label>
+                  <FeeAmountInput
+                    id='pre-split-fee'
+                    aria-label={t`Split Fee`}
+                    value={preSplitFee}
+                    onValueChange={(values, sourceInfo) => {
+                      if (sourceInfo?.source === 'prop') return;
+                      setState({ preSplitFee: values.value });
+                    }}
+                  />
+                </div>
+              </OfferSettingCard>
+            )}
           </div>
         </div>
 
@@ -451,7 +494,7 @@ export function MakeOffer() {
           onOpenChange={setIsConfirmDialogOpen}
           onConfirm={handleConfirm}
           offerState={offerState}
-          splitNftOffers={splitNftOffers}
+          splitNftOffers={isSplittingNftOffers}
           fee={state.fee || '0'}
           preSplitFee={isPreSplitting ? preSplitFee : null}
           // Marketplaces don't take partial offers yet.
@@ -463,7 +506,7 @@ export function MakeOffer() {
           open={isProgressDialogOpen}
           onOpenChange={handleProgressDialogClose}
           offerState={offerState}
-          splitNftOffers={splitNftOffers}
+          splitNftOffers={isSplittingNftOffers}
           preSplitFee={confirmedPreSplitFee}
           enabledMarketplaces={isPartial ? undefined : enabledMarketplaces}
           clearOfferState={() => {

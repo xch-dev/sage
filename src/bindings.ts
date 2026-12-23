@@ -4042,6 +4042,19 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
 /**
+ * What a coin is for that a transaction creates, if it isn't simply sent to somebody
+ */
+export type OutputPurpose = 
+/**
+ * It's offered in a trade that the transaction doesn't complete. Whoever does that decides
+ * where it goes, so its address doesn't belong to anyone
+ */
+"trade" | 
+/**
+ * It's worth nothing, and lets one of the vault's recovery keys find the vault
+ */
+"vault_marker"
+/**
  * One fill of a partial offer
  */
 export type PartialOfferFill = { 
@@ -5044,7 +5057,11 @@ transaction_id: string }
 export type TokenRecord = { asset_id: string | null; name: string | null; ticker: string | null; precision: number; description: string | null; icon_url: string | null; visible: boolean; balance: Amount; selectable_balance: Amount; revocation_address: string | null }
 export type TransactionCoinRecord = { coin_id: string; amount: Amount; address: string | null; address_kind: AddressKind; asset: Asset }
 export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[] }
-export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean }
+export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean; 
+/**
+ * What the coin is for, if it isn't simply sent to the address
+ */
+purpose?: OutputPurpose | null }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
  * Standard transaction response
@@ -5633,7 +5650,12 @@ export type ViewCoinSpends = {
 /**
  * Coin spends to view
  */
-coin_spends: CoinSpendJson[] }
+coin_spends: CoinSpendJson[]; 
+/**
+ * Whether to fail if the open wallet is a vault that would refuse to sign them, such as before
+ * asking the user to approve a transaction from somebody else
+ */
+for_signing?: boolean }
 /**
  * Response with transaction summary
  */

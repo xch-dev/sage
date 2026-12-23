@@ -170,6 +170,8 @@ pub struct WalletCreateOfferApprovalSummary {
     pub fee: String,
     /// The fee for splitting the offered coins first, in mojos, if the offer splits them.
     pub pre_split_fee: Option<String>,
+    /// Whether a vault first moves what it offers into coins that are set aside for the offer.
+    pub reserves_coins: bool,
     pub expires_at_second: Option<u64>,
 }
 
@@ -186,6 +188,8 @@ struct ValidatedOffer {
     requested: Vec<ValidatedLeg>,
     fee: u64,
     pre_split_fee: Option<u64>,
+    /// Whether a vault sets coins aside for it.
+    reserves_coins: bool,
     expires_at_second: Option<u64>,
 }
 
@@ -315,6 +319,7 @@ fn validate_params(
             .map(WalletCreateOfferAmount::mojos)
             .transpose()?
             .unwrap_or(0),
+        reserves_coins: false,
         pre_split_fee: params
             .pre_split_fee
             .as_ref()
@@ -382,7 +387,7 @@ impl ValidatedOffer {
             // A fixed fee, so the approval shows exactly what the split may cost.
             pre_split_fee: self.pre_split_fee.map(Amount::Number),
             pre_split_fee_per_cost: None,
-            reserve_coins: None,
+            reserve_coins: self.reserves_coins.then_some(true),
         }
     }
 }
@@ -495,6 +500,7 @@ fn approval_summary(
         requested,
         fee: offer.fee.to_string(),
         pre_split_fee: offer.pre_split_fee.map(|fee| fee.to_string()),
+        reserves_coins: offer.reserves_coins,
         expires_at_second: offer.expires_at_second,
     }
 }
@@ -644,6 +650,13 @@ impl BridgeMethod for WalletCreateOffer {
             .await
             .offer_expiration(offer.expires_at_second, false)
             .map_err(|err| make_offer_error(self.name(), err))?;
+        offer.reserves_coins = tools
+            .app_state
+            .read()
+            .await
+            .reserves_offer_coins(None)
+            .await
+            .map_err(|err| make_offer_error(self.name(), err))?;
         // Requesting a royalty NFT makes the offer pay its royalty on top of the offered XCH and
         // CATs, so the approval shows those totals rather than the app's amounts alone.
         let royalties = offer_royalties(&tools, &offer).await?;
@@ -694,6 +707,7 @@ impl BridgeMethod for WalletCreateOffer {
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
         let mut offer = validate_params(&params, now_seconds())?;
         offer.expires_at_second = summary.expires_at_second;
+        offer.reserves_coins = summary.reserves_coins;
 
         let response = tools
             .lock_wallet()
@@ -1355,6 +1369,7 @@ mod tests {
             requested: Vec::new(),
             fee: "0".to_string(),
             pre_split_fee: None,
+            reserves_coins: false,
             expires_at_second: None,
         };
 
@@ -1389,6 +1404,7 @@ mod tests {
             requested: Vec::new(),
             fee: "0".to_string(),
             pre_split_fee: None,
+            reserves_coins: false,
             expires_at_second: None,
         };
         assert!(approved_royalties(&summary).is_err());

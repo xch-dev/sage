@@ -62,7 +62,13 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
-  wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
+  wallet: {
+    wallet: { name: 'Alice', fingerprint: 1 },
+    isReadOnly: false,
+    isVault: false,
+  },
+  vault: null as unknown,
+  viewCoinSpends: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   offer: { maker: [], taker: [], partial: null } as unknown,
   summary: null as unknown,
 }));
@@ -83,10 +89,11 @@ vi.mock('@/bindings', () => ({
             : { name: 'Alice', fingerprint: host.fingerprint },
       };
     },
+    getToken: async () => ({ token: null }),
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
     getOffer: async () => ({ offer: null }),
-    viewCoinSpends: async () => ({ summary: host.summary }),
+    viewCoinSpends: (args: unknown) => host.viewCoinSpends(args),
     lookupAddressContacts: async ({ addresses }: LookupAddressContacts) => ({
       results: addresses.map((address) => ({
         address,
@@ -108,6 +115,10 @@ vi.mock('@/walletconnect/handler', () => ({
 
 vi.mock('@/contexts/WalletContext', () => ({
   useWallet: () => host.wallet,
+}));
+
+vi.mock('@/contexts/VaultContext', () => ({
+  useVault: () => ({ vault: host.vault }),
 }));
 
 vi.mock('@/hooks/useErrors', () => ({
@@ -237,6 +248,11 @@ beforeEach(() => {
   host.fingerprint = 1;
   host.network = 'testnet';
   host.walletError = null;
+  host.wallet.isVault = false;
+  host.vault = null;
+  host.viewCoinSpends.mockImplementation(async () => ({
+    summary: host.summary,
+  }));
   host.offer = { maker: [], taker: [], partial: null };
   host.viewOffer.mockImplementation(async () => ({
     offer: host.offer,
@@ -669,6 +685,164 @@ describe('WalletConnectProvider transaction requests', () => {
     expect(screen.queryByText('You Send')).toBeNull();
     expect(screen.queryByText('From')).toBeNull();
     await openContact();
+  });
+});
+
+describe('WalletConnectProvider with a vault', () => {
+  const EMPTY_SUMMARY = {
+    fee: 0,
+    declared_fee: 0,
+    cost: null,
+    handles: [],
+    inputs: [],
+  };
+
+  beforeEach(() => {
+    host.wallet.isVault = true;
+    host.vault = { offer_mode: 'normal' };
+    host.summary = EMPTY_SUMMARY;
+  });
+
+  const spends = () =>
+    request('chip0002_signCoinSpends', {
+      coinSpends: [
+        {
+          coin: { parent_coin_info: 'aa', puzzle_hash: 'bb', amount: 1 },
+          puzzle_reveal: '01',
+          solution: '80',
+        },
+      ],
+    });
+
+  it("refuses to sign as a key that the vault doesn't have, without asking", async () => {
+    await renderProvider();
+    const req = signMessage();
+    await emit('session_request', req);
+
+    const message = expect.stringContaining('chia_signMessageByAddress');
+    expect(responses()).toEqual([
+      expect.objectContaining({
+        id: req.id,
+        error: expect.objectContaining({ message }),
+      }),
+    ]);
+    expect(host.addError).toHaveBeenCalledWith({
+      kind: 'walletconnect',
+      reason: message,
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses a transaction that the vault won't sign, without asking", async () => {
+    host.viewCoinSpends.mockRejectedValue({
+      kind: 'api',
+      reason: "It changes the vault's keys",
+    });
+    await renderProvider();
+    const req = spends();
+    await emit('session_request', req);
+
+    expect(host.viewCoinSpends).toHaveBeenCalledWith(
+      expect.objectContaining({ for_signing: true }),
+    );
+    expect(responses()).toEqual([
+      expect.objectContaining({
+        id: req.id,
+        error: expect.objectContaining({
+          message: "It changes the vault's keys",
+        }),
+      }),
+    ]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('asks about one that it can sign, and says what that ties up', async () => {
+    await renderProvider();
+    await emit('session_request', spends());
+
+    expect(
+      await screen.findByText(/The site decides when to submit this/),
+    ).toBeTruthy();
+    expect(responses()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'chia_createOffer',
+      { offerAssets: [], requestAssets: [{ assetId: '', amount: 5 }] },
+    ],
+    [
+      'chia_createPartialOffer',
+      {
+        offerAsset: { assetId: '', amount: 5 },
+        requestAsset: { assetId: 'a'.repeat(64), amount: 5 },
+        isRevocable: false,
+      },
+    ],
+  ])(
+    "gives %s the expiration it shows if the site didn't",
+    async (method, params) => {
+      const before = Math.floor(Date.now() / 1000);
+      await renderProvider();
+      await emit('session_request', request(method, params));
+
+      expect(
+        await screen.findByText(/The site didn't set an expiration/),
+      ).toBeTruthy();
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      await waitFor(() =>
+        expect((approve as HTMLButtonElement).disabled).toBe(false),
+      );
+      await act(async () => {
+        fireEvent.click(approve);
+      });
+
+      await waitFor(() => expect(host.handleCommand).toHaveBeenCalled());
+      const { expiresAt } = host.handleCommand.mock.calls[0][1] as {
+        expiresAt: number;
+      };
+      const week = 7 * 24 * 60 * 60;
+      expect(expiresAt - before).toBeGreaterThanOrEqual(week);
+      expect(expiresAt - before).toBeLessThan(week + 60);
+    },
+  );
+
+  it("keeps the site's own expiration", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', {
+        offerAssets: [],
+        requestAssets: [],
+        expiresAt: 4_000_000_000,
+      }),
+    );
+
+    await screen.findByText('Expires');
+    expect(screen.queryByText(/The site didn't set/)).toBeNull();
+  });
+
+  it('says so when an offer can only be taken later', async () => {
+    host.vault = { offer_mode: 'coin_signed' };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', { offerAssets: [], requestAssets: [] }),
+    );
+
+    expect(
+      await screen.findByText(/It can't be taken until that's confirmed/),
+    ).toBeTruthy();
+  });
+
+  it("warns about apps that don't support vaults before connecting", async () => {
+    await renderProvider();
+    await emit('session_proposal', proposal());
+
+    expect(
+      await screen.findByText("Some apps don't support vaults yet."),
+    ).toBeTruthy();
   });
 });
 

@@ -12,7 +12,7 @@ use chia_wallet_sdk::{
 use sage_api::{
     AddVaultKey, Combine, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit,
     GetWalletAddress, ImportVault, SetChangeAddress, VaultKeyKind, VaultKeyRole, VaultState,
-    WalletKind,
+    ViewCoinSpends, WalletKind,
 };
 use sage_database::{VaultConfig, VaultLayout};
 use sage_wallet::{
@@ -512,6 +512,11 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
         })
     };
 
+    let view = |request: SignCoinSpends, for_signing: bool| ViewCoinSpends {
+        coin_spends: request.coin_spends,
+        for_signing,
+    };
+
     let soon = unix_time()? + 1000;
     let other = VaultConfig::new(secret_key(3).public_key(), secret_key(2).public_key(), WAIT);
     let other_hash = vault_hashes(&other)?.inner_puzzle_hash.into();
@@ -528,6 +533,17 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
             .await,
         "it can be used for too long",
     )?;
+
+    // It's refused before the user is asked, but can still be looked at.
+    expect_error(
+        app.view_coin_spends(view(request(other_hash, Some(soon))?, true))
+            .await,
+        "it would change the vault's keys",
+    )?;
+    app.view_coin_spends(view(request(other_hash, Some(soon))?, false))
+        .await?;
+    app.view_coin_spends(view(request(custody_hash, Some(soon))?, true))
+        .await?;
 
     app.sign_coin_spends(request(custody_hash, Some(soon))?)
         .await?;

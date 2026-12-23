@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { useWallet } from '@/contexts/WalletContext';
 import { useFeeRates } from '@/hooks/useFeeRates';
 import {
   autoFeeAtRate,
@@ -20,9 +21,14 @@ import {
   formatRate,
   isAutoFee,
 } from '@/lib/fees';
+import { expirationTimestamp } from '@/lib/expiration';
 import { marketplaces } from '@/lib/marketplaces';
 import { isMutableNft, mutableNftLabel } from '@/lib/nftUpdater';
-import { emptyNftRecord, getAssetDisplayName } from '@/lib/utils';
+import {
+  emptyNftRecord,
+  formatTimestamp,
+  getAssetDisplayName,
+} from '@/lib/utils';
 import { Assets, OfferState, TokenAmount } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -430,6 +436,7 @@ export function MakeOfferConfirmationDialog({
   enabledMarketplaces,
   setEnabledMarketplaces,
 }: MakeOfferConfirmationDialogProps) {
+  const { isVault } = useWallet();
   const [xchToken, setXchToken] = useState<TokenRecord | null>(null);
   const feeRates = useFeeRates();
   // An automatic split fee is calculated when the offer is made, at this rate.
@@ -634,6 +641,36 @@ export function MakeOfferConfirmationDialog({
             </div>
           )}
 
+          <div>
+            <h3 className='text-md font-semibold mb-1'>
+              <Trans>Expiration</Trans>
+            </h3>
+            {offerState.expiration ? (
+              <p className='text-sm'>
+                {formatTimestamp(
+                  expirationTimestamp(offerState.expiration),
+                  'medium',
+                  'short',
+                )}
+              </p>
+            ) : (
+              <p className='text-sm'>
+                <Trans>Never expires</Trans>
+              </p>
+            )}
+            {isVault &&
+              !offerState.expiration &&
+              !offerState.partial &&
+              preSplitFee === null && (
+                <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
+                  <Trans>
+                    Until you cancel it, anyone who has this offer can hold up a
+                    recovery of the vault by taking it.
+                  </Trans>
+                </p>
+              )}
+          </div>
+
           {offerState.partial && (
             <div>
               <h3 className='text-md font-semibold mb-1'>
@@ -647,24 +684,36 @@ export function MakeOfferConfirmationDialog({
                   it returns what&apos;s left to your wallet.
                 </Trans>
               </p>
-              <p className='mt-1 text-xs text-muted-foreground'>
-                <Trans>
-                  Keep a copy of the offer once it&apos;s made. Until its first
-                  fill, your recovery phrase alone can&apos;t get the locked
-                  amount back: a restored wallet finds the offer on chain, but
-                  needs the offer to be imported before it can cancel it.
-                </Trans>
-              </p>
+              {/* A vault puts the terms on chain too. */}
+              {!isVault && (
+                <p className='mt-1 text-xs text-muted-foreground'>
+                  <Trans>
+                    Keep a copy of the offer once it&apos;s made. Until its
+                    first fill, your recovery phrase alone can&apos;t get the
+                    locked amount back: a restored wallet finds the offer on
+                    chain, but needs the offer to be imported before it can
+                    cancel it.
+                  </Trans>
+                </p>
+              )}
             </div>
           )}
 
           {preSplitFee !== null && (
             <div>
               <h3 className='text-md font-semibold mb-1'>
-                <Trans>Pre-split Coins</Trans>
+                {isVault ? (
+                  <Trans>Reserved Coins</Trans>
+                ) : (
+                  <Trans>Pre-split Coins</Trans>
+                )}
               </h3>
               <p className='text-sm'>
-                <Trans>Split Fee:</Trans>{' '}
+                {isVault ? (
+                  <Trans>Fee to reserve them:</Trans>
+                ) : (
+                  <Trans>Split Fee:</Trans>
+                )}{' '}
                 {isAutoFee(preSplitFee) ? (
                   shownSplitFeeRate !== null ? (
                     <Trans>Automatic, {shownSplitFeeRate} mojos per cost</Trans>
@@ -689,13 +738,22 @@ export function MakeOfferConfirmationDialog({
                 )}
               </p>
               <p className='text-xs text-muted-foreground'>
-                <Trans>
-                  If the coins you&apos;re offering add up to more than the
-                  offered amounts, they will first be split into coins of the
-                  exact amounts, so the rest of your balance stays spendable.
-                  The offer stays pending, and won&apos;t be uploaded to
-                  marketplaces, until that transaction is confirmed.
-                </Trans>
+                {isVault ? (
+                  <Trans>
+                    What you&apos;re offering is first moved into coins that are
+                    only for this offer. The offer stays pending, and won&apos;t
+                    be uploaded to marketplaces, until that transaction is
+                    confirmed. Only cancelling it gives the coins back.
+                  </Trans>
+                ) : (
+                  <Trans>
+                    If the coins you&apos;re offering add up to more than the
+                    offered amounts, they will first be split into coins of the
+                    exact amounts, so the rest of your balance stays spendable.
+                    The offer stays pending, and won&apos;t be uploaded to
+                    marketplaces, until that transaction is confirmed.
+                  </Trans>
+                )}
               </p>
             </div>
           )}

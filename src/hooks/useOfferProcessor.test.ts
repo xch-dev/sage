@@ -15,6 +15,9 @@ vi.mock('@/bindings', () => ({ commands: bindings }));
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: () => Promise.resolve(true) }),
 }));
+const wallet = vi.hoisted(() => ({ isVault: false }));
+
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => wallet }));
 vi.mock('@/state', () => ({
   useWalletState: () => ({ sync: { unit: { precision: 12 } } }),
 }));
@@ -28,6 +31,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  wallet.isVault = false;
 });
 
 const offerState: OfferState = {
@@ -75,6 +79,27 @@ async function makeOfferRequest(preSplitFee: string | null) {
 }
 
 describe('useOfferProcessor', () => {
+  it('says outright what a vault should do, instead of its defaults', async () => {
+    wallet.isVault = true;
+    expect(await makeOfferRequest(null)).toMatchObject({
+      never_expires: true,
+      reserve_coins: false,
+    });
+
+    bindings.makeOffer.mockClear();
+    expect(await makeOfferRequest('0.001')).toMatchObject({
+      never_expires: true,
+      reserve_coins: true,
+      pre_split_fee: '1000000000',
+    });
+  });
+
+  it("doesn't ask other wallets for what only vaults do", async () => {
+    const request = await makeOfferRequest(null);
+    expect(request).not.toHaveProperty('never_expires');
+    expect(request).not.toHaveProperty('reserve_coins');
+  });
+
   it("prices an automatic split fee at its tier's rate", async () => {
     const request = await makeOfferRequest('auto:standard');
     expect(request.pre_split_fee).toBe('0');

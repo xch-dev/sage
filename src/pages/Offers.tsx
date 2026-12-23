@@ -5,6 +5,7 @@ import Header from '@/components/Header';
 import { OfferOptions } from '@/components/OfferOptions';
 import { OfferRowCard } from '@/components/OfferRowCard';
 import { OffersMultiSelectActions } from '@/components/OffersMultiSelectActions';
+import { ReservedCoins } from '@/components/vaults/ReservedCoins';
 import { Pagination } from '@/components/Pagination';
 import { ReadOnlyButton } from '@/components/ReadOnlyButton';
 import { Button } from '@/components/ui/button';
@@ -300,6 +301,8 @@ export function Offers() {
             </span>
           </div>
         )}
+
+        <ReservedCoins />
 
         {/* Always mounted: useIntersectionObserver binds to this element once. */}
         <div ref={optionsRef} className={cn(showIntro && 'hidden')}>

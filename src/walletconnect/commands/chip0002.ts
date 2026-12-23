@@ -1,4 +1,4 @@
-import { commands } from '@/bindings';
+import { CoinSpendJson, commands } from '@/bindings';
 import { Params } from '../commands';
 import { HandlerContext } from '../handler';
 
@@ -55,6 +55,21 @@ export async function handleGetAssetBalance(
   };
 }
 
+/** The coin spends that a site wants signed, the way that the backend takes them. */
+export function signedCoinSpends(
+  params: Pick<Params<'chip0002_signCoinSpends'>, 'coinSpends'>,
+): CoinSpendJson[] {
+  return params.coinSpends.map((coinSpend) => ({
+    coin: {
+      parent_coin_info: coinSpend.coin.parent_coin_info,
+      puzzle_hash: coinSpend.coin.puzzle_hash,
+      amount: coinSpend.coin.amount.toString(),
+    },
+    puzzle_reveal: coinSpend.puzzle_reveal,
+    solution: coinSpend.solution,
+  }));
+}
+
 export async function handleSignCoinSpends(
   params: Params<'chip0002_signCoinSpends'>,
   context: HandlerContext,
@@ -64,17 +79,7 @@ export async function handleSignCoinSpends(
   }
 
   const data = await commands.signCoinSpends({
-    coin_spends: params.coinSpends.map((coinSpend) => {
-      return {
-        coin: {
-          parent_coin_info: coinSpend.coin.parent_coin_info,
-          puzzle_hash: coinSpend.coin.puzzle_hash,
-          amount: coinSpend.coin.amount.toString(),
-        },
-        puzzle_reveal: coinSpend.puzzle_reveal,
-        solution: coinSpend.solution,
-      };
-    }),
+    coin_spends: signedCoinSpends(params),
     partial: params.partialSign,
     auto_submit: false,
   });

@@ -17,7 +17,9 @@ use sage_api::{
 };
 use sage_assets::fetch_uris_without_hash;
 use sage_database::{Asset, AssetKind};
-use sage_wallet::{MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletNftMint, WalletOptionMint};
+use sage_wallet::{
+    MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletKind, WalletNftMint, WalletOptionMint,
+};
 use tokio::time::timeout;
 
 use crate::{
@@ -710,6 +712,16 @@ impl Sage {
             .into_iter()
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
+
+        if req.for_signing {
+            let wallet = self.wallet()?;
+
+            if matches!(wallet.kind, WalletKind::Vault { .. }) {
+                let origin = self.spend_origin(&coin_spends);
+                self.check_vault_transaction(&wallet, coin_spends.clone(), origin, &[])
+                    .await?;
+            }
+        }
 
         Ok(ViewCoinSpendsResponse {
             summary: self

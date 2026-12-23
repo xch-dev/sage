@@ -16,6 +16,8 @@ vi.mock('@/bindings', () => ({
     getToken: vi.fn().mockResolvedValue({ token: null }),
   },
 }));
+const wallet = vi.hoisted(() => ({ isVault: false }));
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => wallet }));
 vi.mock('theme-o-rama', () => ({
   useTheme: () => ({ currentTheme: null }),
 }));
@@ -33,6 +35,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   rates.current = null;
+  wallet.isVault = false;
 });
 
 const offerState: OfferState = {
@@ -124,5 +127,25 @@ describe('MakeOfferConfirmationDialog split fee', () => {
 
     confirm();
     expect(onConfirm).toHaveBeenCalledWith('0.0001');
+  });
+});
+
+describe('MakeOfferConfirmationDialog for a vault', () => {
+  it('warns about an offer that never expires, unless its coins are set aside', () => {
+    wallet.isVault = true;
+    renderDialog(null);
+    expect(screen.getByText('Never expires')).toBeTruthy();
+    expect(screen.getByText(/can hold up a recovery/)).toBeTruthy();
+
+    cleanup();
+    renderDialog('0.001');
+    expect(screen.queryByText(/can hold up a recovery/)).toBeNull();
+    expect(screen.getByText('Reserved Coins')).toBeTruthy();
+    expect(screen.queryByText('Pre-split Coins')).toBeNull();
+  });
+
+  it("doesn't mention recoveries to other wallets", () => {
+    renderDialog(null);
+    expect(screen.queryByText(/can hold up a recovery/)).toBeNull();
   });
 });

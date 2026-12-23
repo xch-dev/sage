@@ -55,6 +55,16 @@ vi.mock('@/components/ui/masked-input', () => ({
     ) => void;
   }) => <MockFeeInput {...props} />,
 }));
+const open = vi.hoisted(() => ({
+  isVault: false,
+  vault: null as { offer_mode: string } | null,
+}));
+vi.mock('@/contexts/WalletContext', () => ({
+  useWallet: () => ({ isVault: open.isVault }),
+}));
+vi.mock('@/contexts/VaultContext', () => ({
+  useVault: () => ({ vault: open.vault }),
+}));
 vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: vi.fn() }),
 }));
@@ -123,6 +133,8 @@ afterEach(() => {
   dialog.props = null;
   feeInputs.clear();
   localStorage.clear();
+  open.isVault = false;
+  open.vault = null;
 });
 
 function renderWithOfferedNfts(count: number | string[]) {
@@ -361,5 +373,62 @@ describe('MakeOffer settings', () => {
 
     fireEvent.click(toggle('Expiration'));
     expect(useOfferState.getState()?.expiration).toBeNull();
+  });
+});
+
+describe('MakeOffer for a vault', () => {
+  function openVault(offer_mode: string) {
+    open.isVault = true;
+    open.vault = { offer_mode };
+  }
+
+  const isReserving = () =>
+    toggle('Reserve exact coins first').getAttribute('aria-checked') === 'true';
+
+  it('leaves it to the user whether coins are set aside', () => {
+    openVault('normal');
+    renderWithOfferedNfts(1);
+    expect(screen.queryByText('Split coins first')).toBeNull();
+    expect(dialog.props?.preSplitFee).toBeNull();
+
+    fireEvent.click(toggle('Reserve exact coins first'));
+    expect(dialog.props?.preSplitFee).toBe('');
+  });
+
+  it('starts out with setting them aside if using the vault cancels offers', () => {
+    openVault('coin_signed');
+    renderPage();
+    expect(isReserving()).toBe(true);
+    expect(toggle('Reserve exact coins first').disabled).toBe(false);
+  });
+
+  it("always sets them aside if there's no other way", () => {
+    openVault('not_used_yet');
+    renderWithOfferedNfts(1);
+    expect(isReserving()).toBe(true);
+    expect(toggle('Reserve exact coins first').disabled).toBe(true);
+    expect(dialog.props?.preSplitFee).toBe('');
+  });
+
+  it("only offers NFTs separately if that doesn't cancel the first offer", () => {
+    openVault('normal');
+    renderWithOfferedNfts(2);
+    expect(screen.getByRole('group', { name: 'NFT offers' })).toBeTruthy();
+
+    cleanup();
+    openVault('coin_signed');
+    renderWithOfferedNfts(2);
+    expect(screen.queryByRole('group', { name: 'NFT offers' })).toBeNull();
+  });
+
+  it('expires in a week unless told otherwise', () => {
+    openVault('normal');
+    renderPage();
+    fireEvent.click(toggle('Reserve exact coins first'));
+    expect(useOfferState.getState()?.expiration).toEqual({
+      days: '7',
+      hours: '0',
+      minutes: '0',
+    });
   });
 });

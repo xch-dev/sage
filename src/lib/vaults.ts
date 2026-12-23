@@ -5,6 +5,9 @@ import { plural, t } from '@lingui/core/macro';
 
 export const HOUR = 60 * 60;
 
+/** Vault offers expire by default, since one that's taken can hold up a recovery. */
+export const VAULT_OFFER_DAYS = 7;
+
 /** Long enough to notice a recovery that somebody else started, and stop it. */
 export const DEFAULT_RECOVERY_WAIT_HOURS = 12;
 

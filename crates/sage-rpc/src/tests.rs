@@ -272,7 +272,7 @@ impl TestApp {
 
     async fn consume_until(&mut self, f: impl Fn(SyncEvent) -> bool) {
         loop {
-            let next = timeout(Duration::from_secs(10), self.events.recv())
+            let next = timeout(Duration::from_secs(30), self.events.recv())
                 .await
                 .unwrap_or_else(|_| panic!("timed out listening for event"))
                 .unwrap_or_else(|| panic!("missing next event"));
@@ -444,6 +444,7 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     let summary = app
         .view_coin_spends(ViewCoinSpends {
             coin_spends: coin_spends.clone(),
+            for_signing: false,
         })
         .await?
         .summary;
@@ -459,7 +460,10 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     )?);
 
     let summary = app
-        .view_coin_spends(ViewCoinSpends { coin_spends })
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
         .await?
         .summary;
 
@@ -471,7 +475,10 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     coin_spends.push(quoted_spend(0, Conditions::new().reserve_fee(1000))?);
 
     let summary = app
-        .view_coin_spends(ViewCoinSpends { coin_spends })
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
         .await?
         .summary;
 

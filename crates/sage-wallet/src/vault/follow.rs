@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use crate::{
     VaultStatus, Wallet, WalletError, WalletPeer, is_vault_puzzle_hash, parse_vault_coin_spend,
-    vault_hashes, vault_layout_hashes,
+    vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
 };
 
 /// A reorg could still change anything newer than this.
@@ -38,6 +38,22 @@ impl Wallet {
                 || self.db.read_tx().await?.is_vault_coin(coin).await?),
             None => Ok(false),
         }
+    }
+
+    /// Where the markers go which let the vault's recovery keys find it. There aren't any if the
+    /// wallet isn't a vault.
+    pub async fn vault_marker_puzzle_hashes(&self) -> Result<Vec<Bytes32>, WalletError> {
+        let Some(launcher_id) = self.kind.launcher_id() else {
+            return Ok(Vec::new());
+        };
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?;
+
+        Ok(status
+            .config
+            .iter()
+            .flat_map(|config| config.recovery.bls_keys())
+            .map(vault_marker_puzzle_hash)
+            .collect())
     }
 
     /// What the vault is doing. Whenever it's spent, its newest coin has to be looked up, which is

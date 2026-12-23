@@ -114,6 +114,12 @@ impl Sage {
         Ok(Some(unix_time() + VAULT_OFFER_DURATION))
     }
 
+    /// Whether making an offer first sets coins aside for it, given what was asked for. Only vaults
+    /// do that.
+    pub async fn reserves_offer_coins(&self, requested: Option<bool>) -> Result<bool> {
+        Ok(self.wallet()?.reserves_offer_coins(requested).await?)
+    }
+
     async fn make_offer_checked(
         &self,
         req: MakeOffer,

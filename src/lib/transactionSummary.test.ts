@@ -291,3 +291,31 @@ describe('groupSentAssets', () => {
     ]);
   });
 });
+
+describe('what outputs are for', () => {
+  function created(purpose: string, amount: number) {
+    const summary = {
+      fee: 0,
+      handles: [],
+      inputs: [
+        input('base', 10, [
+          { ...output('output', amount), receiving: false, purpose },
+        ]),
+      ],
+    } as unknown as TransactionSummary;
+    return calculateTransaction(xch, summary).created;
+  }
+
+  it("doesn't pass off a trade's address as somebody's", () => {
+    const [group] = groupSentAssets(created('trade', 5));
+    expect(group.recipients).toEqual(['Whoever completes the trade']);
+  });
+
+  it("doesn't say that a vault's marker is sent", () => {
+    const coins = created('vault_marker', 0);
+    expect(coins).toMatchObject([
+      { address: 'Lets your recovery key find this vault', isMarker: true },
+    ]);
+    expect(groupSentAssets(coins)).toEqual([]);
+  });
+});

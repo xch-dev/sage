@@ -9,9 +9,9 @@ use chia_wallet_sdk::{
 use sage_api::{
     AcknowledgeVaultRecovery, AddVaultKey, Amount, CancelVaultOperation, ChangeVaultKeys,
     ContinueVaultRecovery, DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys, GetVault,
-    GetVaultPayers, NewVaultKey, RaiseVaultOperationFee, StartVaultRecovery, StopVaultRecovery,
-    VaultFinishOption, VaultInfo, VaultKeyRole, VaultOperationKind, VaultOperationState,
-    VaultState,
+    GetVaultPayers, NewVaultKey, OutputPurpose, RaiseVaultOperationFee, StartVaultRecovery,
+    StopVaultRecovery, VaultFinishOption, VaultInfo, VaultKeyRole, VaultOperationKind,
+    VaultOperationState, VaultState, ViewCoinSpends,
 };
 use sage_database::{VaultConfig, VaultMember, VaultSigners};
 use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
@@ -332,17 +332,28 @@ async fn test_stop_with_coins_held_for_a_change() -> Result<()> {
     wait_for(&app, |info| info.setup.is_some()).await?;
 
     let mut sage = app.sage.write().await;
-    // Nothing can be submitted without a peer, but the payment has to be looked up first.
-    sage.change_vault_keys(ChangeVaultKeys {
+    let db = sage.wallet()?.db.clone();
+    let peers = sage.peer_state.clone();
+    let change = sage.change_vault_keys(ChangeVaultKeys {
         payer: Some(payer),
         fee: Amount::u64(100),
         ..new_everyday_key()
-    })
-    .await?;
-    sage.peer_state
-        .lock()
-        .await
-        .remove_peer(app.sim.socket_addr().ip());
+    });
+    // The payment has to be looked up first, but after that, nothing can be submitted.
+    let disconnect = async {
+        loop {
+            let mut peers = peers.lock().await;
+            if !db.vault_operations().await?.is_empty() {
+                peers.remove_peer(app.sim.socket_addr().ip());
+                return Ok::<_, anyhow::Error>(());
+            }
+            drop(peers);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let (change, disconnected) = tokio::join!(change, disconnect);
+    change?;
+    disconnected?;
     drop(sage);
     let target = VaultConfig::new(secret_key(7).public_key(), secret_key(2).public_key(), WAIT);
     start_elsewhere(&app, target).await?;
@@ -551,7 +562,23 @@ async fn test_missing_markers_are_added_later() -> Result<()> {
 
     // It's signed already, so it doesn't matter if the key is gone by the next transaction.
     app.delete_key(delete(recovery_key)).await?;
-    pay(&app, coins[0], true).await?;
+    let signed = pay(&app, coins[0], true).await?;
+
+    // It isn't something that's sent to anyone.
+    let purposes = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: signed.coin_spends,
+            for_signing: false,
+        })
+        .await?
+        .summary
+        .inputs
+        .into_iter()
+        .flat_map(|input| input.outputs)
+        .map(|output| output.purpose)
+        .collect::<Vec<_>>();
+    assert_eq!(purposes, [None, Some(OutputPurpose::VaultMarker)]);
+
     wait_until_confirmed(&app, 1000).await?;
     wait_for(&app, |info| info.can_be_found == Some(true)).await?;
     assert_eq!(count_found(&app, 2).await?, 1);

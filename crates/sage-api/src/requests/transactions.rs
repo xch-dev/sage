@@ -1025,6 +1025,11 @@ pub struct SignCoinSpendsResponse {
 pub struct ViewCoinSpends {
     /// Coin spends to view
     pub coin_spends: Vec<CoinSpendJson>,
+    /// Whether to fail if the open wallet is a vault that would refuse to sign them, such as before
+    /// asking the user to approve a transaction from somebody else
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub for_signing: bool,
 }
 
 /// Response with transaction summary

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
-    Amount, CoinJson, CoinSpendJson, HandleRecord, SpendBundleJson, TransactionInput,
-    TransactionOutput, TransactionSummary,
+    Amount, CoinJson, CoinSpendJson, HandleRecord, OutputPurpose, SpendBundleJson,
+    TransactionInput, TransactionOutput, TransactionSummary,
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
@@ -52,6 +52,10 @@ impl Sage {
             })
             .collect();
 
+        let marker_puzzle_hashes = wallet.vault_marker_puzzle_hashes().await?;
+        let is_marker =
+            |coin: Coin| coin.amount == 0 && marker_puzzle_hashes.contains(&coin.puzzle_hash);
+
         let mut inputs = Vec::with_capacity(transaction.inputs.len());
 
         for input in transaction.inputs {
@@ -60,9 +64,12 @@ impl Sage {
             // The vault itself is spent whenever something of it is. That's only worth showing if
             // it does more than that, which a different vault coin or another output would be.
             if wallet.is_vault_coin(coin).await?
-                && matches!(input.outputs.as_slice(), [output]
-                    if output.coin.puzzle_hash == coin.puzzle_hash
-                        && output.coin.amount == coin.amount)
+                && input
+                    .outputs
+                    .iter()
+                    .filter(|output| !is_marker(output.coin))
+                    .map(|output| (output.coin.puzzle_hash, output.coin.amount))
+                    .eq([(coin.puzzle_hash, coin.amount)])
             {
                 continue;
             }
@@ -145,12 +152,23 @@ impl Sage {
 
                 let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
 
+                let purpose = if is_marker(output.coin) {
+                    Some(OutputPurpose::VaultMarker)
+                } else if p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+                    && !input_coins.contains_key(&output.coin.coin_id())
+                {
+                    Some(OutputPurpose::Trade)
+                } else {
+                    None
+                };
+
                 outputs.push(TransactionOutput {
                     coin_id: hex::encode(output.coin.coin_id()),
                     amount: Amount::u64(output.coin.amount),
                     address,
                     receiving: wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
+                    purpose,
                 });
             }
 

@@ -20,6 +20,8 @@ export interface CreatedCoin {
   asset: Asset;
   /** Whether the output comes back to this wallet (change, or a self-send). */
   toSelf: boolean;
+  /** Whether it's worth nothing, and only there so that a recovery key can find the vault. */
+  isMarker: boolean;
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
   assetKey: string;
   /** Raw amount and display unit, for fungible assets (XCH and CATs) only. */
@@ -236,16 +238,15 @@ export function calculateTransaction(
 
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
+  const isMarker = output.purpose === 'vault_marker';
+  let address = output.address;
 
-  return {
-    coinId: output.coin_id,
-    address: output.burning
-      ? t`Permanently Burned`
-      : toSelf
-        ? t`You`
-        : output.address,
-    toSelf,
-  };
+  if (output.burning) address = t`Permanently Burned`;
+  else if (toSelf) address = t`You`;
+  else if (isMarker) address = t`Lets your recovery key find this vault`;
+  else if (output.purpose === 'trade') address = t`Whoever completes the trade`;
+
+  return { coinId: output.coin_id, address, toSelf, isMarker };
 }
 
 export function formatFungibleAmount({
@@ -285,7 +286,7 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
   >();
 
   for (const coin of created) {
-    if (coin.toSelf) continue;
+    if (coin.toSelf || coin.isMarker) continue;
 
     const group = groups.get(coin.assetKey);
 
