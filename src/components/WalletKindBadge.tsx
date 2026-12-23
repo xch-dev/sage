@@ -1,7 +1,7 @@
 import { Badge } from '@/components/ui/badge';
 import { WalletAccess } from '@/lib/walletKind';
 import { Trans } from '@lingui/react/macro';
-import { Eye, Landmark, Snowflake } from 'lucide-react';
+import { Eye, Snowflake, Vault } from 'lucide-react';
 
 /** Marks a vault, or a wallet that can't sign by itself. Other wallets with their keys here are the usual case and
  *  have no badge, and neither do wallets whose key is still loading. */
@@ -25,7 +25,7 @@ function WalletKind({ access }: { access: Exclude<WalletAccess, 'signing'> }) {
     case 'view_only_vault':
       return (
         <>
-          <Landmark className='h-3 w-3' aria-hidden='true' />
+          <Vault className='h-3 w-3' aria-hidden='true' />
           <Trans>Vault</Trans>
         </>
       );
