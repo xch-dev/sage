@@ -21,7 +21,7 @@ const TAGS: &[(&str, &str)] = &[
     ),
     (
         "Vaults",
-        "Find and import vaults, and see how the open vault is set up.",
+        "Create, find and import vaults, and see how the open vault is set up.",
     ),
     (
         "Addresses",
@@ -179,6 +179,11 @@ pub fn generate_openapi() -> OpenApi {
         .schema_from::<sage_api::VaultKeyKind>()
         .schema_from::<sage_api::VaultKeyRole>()
         .schema_from::<sage_api::VaultOfferMode>()
+        .schema_from::<sage_api::NewVaultKey>()
+        .schema_from::<sage_api::VaultPayer>()
+        .schema_from::<sage_api::VaultOperationKind>()
+        .schema_from::<sage_api::VaultOperationInfo>()
+        .schema_from::<sage_api::VaultOperationState>()
         .schema_from::<sage_api::ReservedCoin>()
         .schema_from::<sage_api::NftData>()
         .schema_from::<sage_api::NftSpecialUseType>()

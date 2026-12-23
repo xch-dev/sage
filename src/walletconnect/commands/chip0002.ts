@@ -22,7 +22,7 @@ export async function handleGetPublicKeys(
     hardened: params?.hardened ?? false,
   });
 
-  return data.derivations.map((derivation) => derivation.public_key);
+  return data.derivations.flatMap(({ public_key }) => public_key ?? []);
 }
 
 export async function handleFilterUnlockedCoins(

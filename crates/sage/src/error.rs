@@ -154,6 +154,54 @@ pub enum Error {
     #[error("Sage doesn't recognize how this vault is set up")]
     UnknownVaultSetup,
 
+    #[error("The recovery key of a vault has 24 words")]
+    RecoveryKeyWords,
+
+    #[error(
+        "These are the words of the wallet with the fingerprint {0}. A vault makes the public keys that it uses known to everyone, which would reveal the wallet's addresses, so it needs words of its own"
+    )]
+    VaultKeyIsWallet(u32),
+
+    #[error("A key can't be both an everyday key and a recovery key")]
+    SharedVaultKey,
+
+    #[error("The recovery wait has to be at least an hour")]
+    RecoveryWaitTooShort,
+
+    #[error("Wallet {0} can't pay for a vault. It has to be a seed phrase wallet on this network")]
+    CannotPayForVault(u32),
+
+    #[error("None of the wallets on this network can pay for a vault")]
+    NoVaultPayer,
+
+    #[error("Wallet {0} already has too many vault keys")]
+    TooManyVaultKeys(u32),
+
+    #[error(
+        "The coin that would create this vault was used for something else, so it can't be created anymore"
+    )]
+    VaultPaymentSpent,
+
+    #[error("This wallet's coins have changed since it was last synced. Open it, then try again")]
+    StaleVaultPayer,
+
+    #[error("This vault isn't waiting to be created")]
+    VaultNotPending,
+
+    #[error("The new fee has to be higher than the last one, which was {0} mojos")]
+    VaultFeeNotRaised(u64),
+
+    #[error("The vault doesn't exist until its creation is confirmed, so it has no address yet")]
+    VaultNotCreated,
+
+    #[error(
+        "This vault is still being created. Deleting it now could lose anything that's sent to it, so wait until that's final, or cancel its creation first"
+    )]
+    VaultBeingCreated,
+
+    #[error("Couldn't tell whether a vault is still being created: {0}")]
+    VaultCreationCheck(#[source] sqlx::Error),
+
     #[error("A vault's addresses don't have public keys. Sign by address instead")]
     VaultPublicKeys,
 
@@ -496,6 +544,20 @@ impl Error {
             | Self::NotVaultKey
             | Self::VaultKeyWithoutSecret
             | Self::UnknownVaultSetup
+            | Self::RecoveryKeyWords
+            | Self::VaultKeyIsWallet(..)
+            | Self::SharedVaultKey
+            | Self::RecoveryWaitTooShort
+            | Self::CannotPayForVault(..)
+            | Self::NoVaultPayer
+            | Self::TooManyVaultKeys(..)
+            | Self::VaultPaymentSpent
+            | Self::StaleVaultPayer
+            | Self::VaultNotPending
+            | Self::VaultFeeNotRaised(..)
+            | Self::VaultNotCreated
+            | Self::VaultBeingCreated
+            | Self::VaultCreationCheck(..)
             | Self::VaultPublicKeys
             | Self::VaultChangeAddress
             | Self::PartialOffersHoldFunds(..)

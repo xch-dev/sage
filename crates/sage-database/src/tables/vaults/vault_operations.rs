@@ -31,10 +31,37 @@ pub struct VaultOperation {
 pub struct VaultOperationRow {
     pub id: i64,
     pub operation: VaultOperation,
+    /// What's submitted instead, so that the operation can never happen.
+    pub cancel_spend_bundle: Option<SpendBundle>,
+    pub confirmed_height: Option<u32>,
+    /// Whether it can never happen anymore.
+    pub is_failed: bool,
+    /// Why it was turned down the last time that it was submitted.
+    pub error: Option<String>,
     pub inserted_timestamp: u64,
 }
 
+impl VaultOperationRow {
+    /// What has to be submitted.
+    pub fn spend_bundle(&self) -> &SpendBundle {
+        self.cancel_spend_bundle
+            .as_ref()
+            .unwrap_or(&self.operation.spend_bundle)
+    }
+}
+
 impl Database {
+    /// Whether this is the wallet of a vault that's yet to be created, or never will be.
+    pub async fn is_vault_missing(&self) -> Result<bool> {
+        Ok(sqlx::query(
+            "SELECT 1 FROM vault_operations WHERE kind = ? AND confirmed_height IS NULL",
+        )
+        .bind(VaultOperationKind::Create as u8)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
     pub async fn vault_operations(&self) -> Result<Vec<VaultOperationRow>> {
         vault_operations(&self.pool).await
     }
@@ -82,7 +109,8 @@ impl DatabaseTx<'_> {
     ) -> Result<()> {
         sqlx::query(
             "
-            UPDATE vault_operations SET spend_bundle = ?, fee = ?, expiration_timestamp = ?
+            UPDATE vault_operations SET
+                spend_bundle = ?, fee = ?, expiration_timestamp = ?, error = NULL
             WHERE id = ?
             ",
         )
@@ -94,6 +122,49 @@ impl DatabaseTx<'_> {
         .await?;
 
         Ok(())
+    }
+
+    /// Submits something else from now on, so that the operation can never happen.
+    pub async fn cancel_vault_operation(
+        &mut self,
+        id: i64,
+        cancel_spend_bundle: &SpendBundle,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE vault_operations SET cancel_spend_bundle = ?, error = NULL WHERE id = ?",
+        )
+        .bind(cancel_spend_bundle.to_bytes()?)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Records how the operation is doing, and returns whether anything about that is new.
+    pub async fn set_vault_operation_progress(
+        &mut self,
+        id: i64,
+        confirmed_height: Option<u32>,
+        is_failed: bool,
+        error: Option<&str>,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "
+            UPDATE vault_operations SET confirmed_height = ?1, is_failed = ?2, error = ?3
+            WHERE id = ?4 AND (
+                confirmed_height IS NOT ?1 OR is_failed IS NOT ?2 OR error IS NOT ?3
+            )
+            ",
+        )
+        .bind(confirmed_height)
+        .bind(is_failed)
+        .bind(error)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn delete_vault_operation(&mut self, id: i64) -> Result<()> {
@@ -135,6 +206,13 @@ fn vault_operation_from_row(row: &SqliteRow) -> Result<VaultOperationRow> {
                 .get::<Option<i64>, _>("expiration_timestamp")
                 .convert()?,
         },
+        cancel_spend_bundle: row
+            .get::<Option<&[u8]>, _>("cancel_spend_bundle")
+            .map(SpendBundle::from_bytes)
+            .transpose()?,
+        confirmed_height: row.get("confirmed_height"),
+        is_failed: row.get("is_failed"),
+        error: row.get("error"),
         inserted_timestamp: row.get::<i64, _>("inserted_timestamp").convert()?,
     })
 }

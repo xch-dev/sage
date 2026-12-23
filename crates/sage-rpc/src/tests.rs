@@ -6,6 +6,7 @@ mod partial_offers;
 mod recipients;
 mod rpc_server;
 mod spend_lock;
+mod vault_creation;
 mod vault_offers;
 mod vault_transactions;
 mod vaults;

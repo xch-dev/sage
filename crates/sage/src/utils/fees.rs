@@ -10,7 +10,7 @@ use chia_wallet_sdk::{
 };
 use sage_api::{FeeTier, FeeTierName};
 use sage_config::InheritedNetwork;
-use sage_wallet::{MadePartialOffer, PreSplitOffer, TakenOffer, coinset_client};
+use sage_wallet::{MadePartialOffer, PreSplitOffer, TakenOffer, VaultCreation, coinset_client};
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -91,6 +91,12 @@ impl PricedTransaction for MadePartialOffer {
     }
 }
 
+impl PricedTransaction for VaultCreation {
+    fn priced_coin_spends(&self) -> Cow<'_, [CoinSpend]> {
+        Cow::Borrowed(&self.coin_spends)
+    }
+}
+
 /// Only the transaction that splits an offer's coins is priced, since the offer's own cost
 /// isn't known until it's taken. If nothing needed splitting, there's nothing to pay for.
 impl PricedTransaction for PreSplitOffer {
@@ -128,6 +134,11 @@ impl CostRules {
         };
 
         Ok((cost, paid_fee(&conditions)?))
+    }
+
+    /// The fee that the coin spends pay.
+    pub(crate) fn fee(&self, coin_spends: &[CoinSpend]) -> Result<u64> {
+        self.price(coin_spends).map(|(_, fee)| fee)
     }
 
     /// The cost the mempool charges for the coin spends, or `None` if they aren't a complete

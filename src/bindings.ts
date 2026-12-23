@@ -35,6 +35,18 @@ async importWatchWallet(req: ImportWatchWallet) : Promise<ImportWatchWalletRespo
 async findVaults(req: FindVaults) : Promise<FindVaultsResponse> {
     return await TAURI_INVOKE("find_vaults", { req });
 },
+async getVaultPayers(req: GetVaultPayers) : Promise<GetVaultPayersResponse> {
+    return await TAURI_INVOKE("get_vault_payers", { req });
+},
+async createVault(req: CreateVault) : Promise<CreateVaultResponse> {
+    return await TAURI_INVOKE("create_vault", { req });
+},
+async raiseVaultOperationFee(req: RaiseVaultOperationFee) : Promise<RaiseVaultOperationFeeResponse> {
+    return await TAURI_INVOKE("raise_vault_operation_fee", { req });
+},
+async cancelVaultOperation(req: CancelVaultOperation) : Promise<CancelVaultOperationResponse> {
+    return await TAURI_INVOKE("cancel_vault_operation", { req });
+},
 async importVault(req: ImportVault) : Promise<ImportVaultResponse> {
     return await TAURI_INVOKE("import_vault", { req });
 },
@@ -1063,6 +1075,32 @@ fee_per_cost?: number | null;
  */
 auto_submit?: boolean }
 /**
+ * Cancel what Sage is doing to a vault
+ */
+export type CancelVaultOperation = { 
+/**
+ * Transaction fee
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to submit the transaction. If not, only the fee is returned
+ */
+auto_submit?: boolean }
+/**
+ * Response with the fee for cancelling
+ */
+export type CancelVaultOperationResponse = { 
+/**
+ * The transaction fee
+ */
+fee: Amount }
+/**
  * Validate and check an address
  */
 export type CheckAddress = { 
@@ -1324,6 +1362,83 @@ auto_submit?: boolean;
  */
 confirmed_handles?: HandleConfirmation[] }
 /**
+ * Create a vault
+ */
+export type CreateVault = { 
+/**
+ * Display name for the wallet
+ */
+name: string; 
+/**
+ * The everyday keys. By default, Sage makes a new one
+ */
+everyday_keys?: NewVaultKey[]; 
+/**
+ * How many of the everyday keys have to sign
+ */
+everyday_threshold?: number; 
+/**
+ * The 24 words of each recovery key. They can't be the words of a wallet, since the vault makes
+ * their public key known to everyone
+ */
+recovery_keys: string[]; 
+/**
+ * How many of the recovery keys have to sign
+ */
+recovery_threshold?: number; 
+/**
+ * Whether to keep the recovery keys in the keychain. If not, they aren't saved anywhere
+ */
+save_recovery_keys?: boolean; 
+/**
+ * How long a recovery takes, in seconds, which is at least an hour. The everyday key can stop a
+ * recovery during that time
+ */
+recovery_wait?: number; 
+/**
+ * The fingerprint of the wallet that pays. By default, it's the one with the largest balance
+ */
+payer?: number | null; 
+/**
+ * Transaction fee
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to create the vault. If not, nothing is saved, and only the fee and the wallet that
+ * would pay are returned
+ */
+auto_submit?: boolean; 
+/**
+ * Optional emoji identifier
+ */
+emoji?: string | null }
+/**
+ * Response with what the vault costs, and its fingerprint
+ */
+export type CreateVaultResponse = { 
+/**
+ * The transaction fee
+ */
+fee: Amount; 
+/**
+ * What the vault itself is worth, which it keeps for good
+ */
+amount: Amount; 
+/**
+ * The wallet that pays
+ */
+payer: VaultPayer; 
+/**
+ * Fingerprint assigned to the wallet. It's `null` if the vault wasn't created
+ */
+fingerprint: number | null }
+/**
  * Delete a contact from the address book
  */
 export type DeleteContact = { id: number }
@@ -1407,7 +1522,11 @@ delete_keys?: boolean }
  * Response for wallet deletion
  */
 export type DeleteWalletResponse = Record<string, never>
-export type DerivationRecord = { index: number; public_key: string; address: string }
+export type DerivationRecord = { index: number; 
+/**
+ * The hex encoded public key. It's `null` for a vault, whose addresses don't have one
+ */
+public_key: string | null; address: string }
 export type DidRecord = { launcher_id: string; name: string | null; visible: boolean; coin_id: string; address: string; amount: Amount; recovery_hash: string | null; 
 /**
  * How many recovery DIDs must approve a recovery
@@ -2475,7 +2594,8 @@ synced_coins: number;
  */
 total_coins: number; 
 /**
- * Current receive address
+ * Current receive address. It's empty if the wallet is a vault whose creation isn't confirmed,
+ * since anything that's sent to a vault that never comes to exist is lost
  */
 receive_address: string; 
 /**
@@ -2592,6 +2712,18 @@ themes: string[] }
  * Get the vault of the open wallet
  */
 export type GetVault = Record<string, never>
+/**
+ * List the wallets that can pay for a vault
+ */
+export type GetVaultPayers = Record<string, never>
+/**
+ * Response with the wallets that can pay
+ */
+export type GetVaultPayersResponse = { 
+/**
+ * The wallets, with the largest balance first
+ */
+payers: VaultPayer[] }
 /**
  * Get the open vault's recovery kit
  */
@@ -3499,6 +3631,19 @@ kind: NftUriKind;
  * The URI to add
  */
 uri: string }
+/**
+ * An everyday key for a vault that's about to be created
+ */
+export type NewVaultKey = 
+/**
+ * A new key with its own words, which are kept in the keychain
+ */
+{ kind: "new" } | 
+/**
+ * A key that's derived from a wallet's secret key, so the wallet's words back it up. The
+ * wallet's own key isn't used, since a vault's keys are public
+ */
+{ kind: "wallet"; fingerprint: number }
 export type NftCollectionRecord = { collection_id: string; did_id: string; metadata_collection_id: string; visible: boolean; name: string | null; icon: string | null; banner: string | null; description: string | null }
 export type NftData = { blob: string | null; mime_type: string | null; hash_matches: boolean; metadata_json: string | null; metadata_hash_matches: boolean }
 /**
@@ -3913,6 +4058,32 @@ pages_vacuumed: number;
  * Number of WAL pages checkpointed
  */
 wal_pages_checkpointed: number }
+/**
+ * Raise the fee of what Sage is doing to a vault
+ */
+export type RaiseVaultOperationFee = { 
+/**
+ * The new transaction fee, which has to be higher than it was
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to submit the transaction. If not, only the fee is returned
+ */
+auto_submit?: boolean }
+/**
+ * Response with the new fee
+ */
+export type RaiseVaultOperationFeeResponse = { 
+/**
+ * The transaction fee
+ */
+fee: Amount }
 /**
  * A recipient which couldn't be used, so the transaction wasn't created
  */
@@ -4935,7 +5106,11 @@ setup: VaultSetup | null; recovery: VaultRecoveryInfo | null;
 /**
  * How the vault makes offers. It's `null` if it can't at the moment
  */
-offer_mode: VaultOfferMode | null }
+offer_mode: VaultOfferMode | null; 
+/**
+ * What Sage is doing to the vault itself, such as creating it, until that's final
+ */
+operation: VaultOperationInfo | null }
 /**
  * A key that Sage has for a vault, whose secret is in the keychain.
  */
@@ -5036,6 +5211,62 @@ export type VaultOfferMode =
  * for offers
  */
 "not_used_yet"
+/**
+ * Something that Sage does to a vault, until it's final
+ */
+export type VaultOperationInfo = { kind: VaultOperationKind; state: VaultOperationState; 
+/**
+ * The transaction fee
+ */
+fee: Amount; 
+/**
+ * The fingerprint of the wallet that pays for it, or `null` if the vault does
+ */
+payer: number | null; 
+/**
+ * How many blocks deep it is
+ */
+confirmations: number; 
+/**
+ * How many blocks deep it has to be to be final
+ */
+required_confirmations: number; 
+/**
+ * Why nodes turned it down the last time that it was submitted
+ */
+error: string | null }
+/**
+ * Something that decides who controls a vault
+ */
+export type VaultOperationKind = "create" | "change_keys" | "start_recovery" | "stop_recovery" | "finish_recovery"
+/**
+ * How far an operation has come
+ */
+export type VaultOperationState = 
+/**
+ * It isn't in a block yet. Sage keeps submitting it
+ */
+"pending" | 
+/**
+ * It's in a block, but a reorg could still undo that. If it does, Sage submits it again
+ */
+"confirming" | 
+/**
+ * The user cancelled it, but it could still happen until something else rules it out
+ */
+"cancelling" | 
+/**
+ * Something else ruled it out, so it never will happen
+ */
+"failed"
+/**
+ * A wallet that can pay for a vault
+ */
+export type VaultPayer = { fingerprint: number; name: string; emoji: string | null; 
+/**
+ * The XCH that it can spend, as of when it was last synced
+ */
+balance: Amount }
 /**
  * A recovery that has started, but not finished yet
  */

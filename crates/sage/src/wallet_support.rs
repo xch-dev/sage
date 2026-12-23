@@ -136,6 +136,8 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         | "import_wallet"
         | "import_watch_wallet"
         | "find_vaults"
+        | "get_vault_payers"
+        | "create_vault"
         | "import_vault"
         | "delete_wallet"
         | "delete_database"
@@ -263,7 +265,12 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
             watch: Refused(Refusal::WatchOnly),
         },
 
-        "get_vault" | "add_vault_key" | "get_vault_recovery_kit" | "get_reserved_coins" => VAULT,
+        "get_vault"
+        | "raise_vault_operation_fee"
+        | "cancel_vault_operation"
+        | "add_vault_key"
+        | "get_vault_recovery_kit"
+        | "get_reserved_coins" => VAULT,
 
         "take_back_reserved_coins" => EndpointSupport::PerWallet {
             seed_phrase: Refused(Refusal::NotVault),

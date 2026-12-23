@@ -307,7 +307,14 @@ fn test_member_order_does_not_matter() -> anyhow::Result<()> {
     reversed.everyday.members.reverse();
     reversed.recovery.members.reverse();
 
+    // The chain has them in an order of its own, so the config that's read from it has to be equal.
+    assert_ne!(config.everyday.members, reversed.everyday.members);
+    assert_eq!(config, reversed);
+
+    reversed.everyday.members[0] = reversed.everyday.members[1];
     assert_ne!(config, reversed);
+    reversed.everyday = config.everyday.clone();
+
     assert_eq!(
         build(&VaultLayout::Active(config))?,
         build(&VaultLayout::Active(reversed))?

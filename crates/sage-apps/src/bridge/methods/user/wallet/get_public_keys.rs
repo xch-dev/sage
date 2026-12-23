@@ -44,7 +44,7 @@ impl From<GetDerivationsResponse> for WalletGetPublicKeysResult {
             response
                 .derivations
                 .into_iter()
-                .map(|derivation| derivation.public_key)
+                .filter_map(|derivation| derivation.public_key)
                 .collect(),
         )
     }

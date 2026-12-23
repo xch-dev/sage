@@ -1,9 +1,25 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Amount, FoundVault, ReservedCoin, TransactionResponse, VaultInfo, VaultKeyRole};
+use crate::{
+    Amount, FoundVault, NewVaultKey, ReservedCoin, TransactionResponse, VaultInfo, VaultKeyRole,
+    VaultPayer,
+};
 
 fn yes() -> bool {
     true
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn one_new_key() -> Vec<NewVaultKey> {
+    vec![NewVaultKey::New]
+}
+
+/// Long enough to notice a recovery that somebody else started, and stop it.
+fn default_recovery_wait() -> u64 {
+    12 * 60 * 60
 }
 
 /// Find vaults on chain, to import them
@@ -33,6 +49,177 @@ pub struct FindVaultsResponse {
     pub vaults: Vec<FoundVault>,
     /// Whether everything that could lead to a vault was checked. If not, there may be more of them
     pub is_complete: bool,
+}
+
+/// List the wallets that can pay for a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "List the wallets that can pay for a new vault, or for the recovery of one. A vault can't pay for its own creation. Only the seed phrase wallets on the current network that Sage can sign for are included."
+    )
+)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetVaultPayers {}
+
+/// Response with the wallets that can pay
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetVaultPayersResponse {
+    /// The wallets, with the largest balance first
+    pub payers: Vec<VaultPayer>,
+}
+
+/// Create a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Create a vault with an everyday key, which is what Sage signs with, and a recovery key, which can replace the everyday key if it's lost. Another wallet pays for it. The vault's address can't be seen until the vault is confirmed, since anything that's sent to a vault that never comes to exist is lost. Logs into the vault. Needs a connected peer."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CreateVault {
+    /// Display name for the wallet
+    pub name: String,
+    /// The everyday keys. By default, Sage makes a new one
+    #[serde(default = "one_new_key")]
+    pub everyday_keys: Vec<NewVaultKey>,
+    /// How many of the everyday keys have to sign
+    #[serde(default = "one")]
+    #[cfg_attr(feature = "openapi", schema(default = 1))]
+    pub everyday_threshold: u32,
+    /// The 24 words of each recovery key. They can't be the words of a wallet, since the vault makes
+    /// their public key known to everyone
+    pub recovery_keys: Vec<String>,
+    /// How many of the recovery keys have to sign
+    #[serde(default = "one")]
+    #[cfg_attr(feature = "openapi", schema(default = 1))]
+    pub recovery_threshold: u32,
+    /// Whether to keep the recovery keys in the keychain. If not, they aren't saved anywhere
+    #[serde(default = "yes")]
+    #[cfg_attr(feature = "openapi", schema(default = true))]
+    pub save_recovery_keys: bool,
+    /// How long a recovery takes, in seconds, which is at least an hour. The everyday key can stop a
+    /// recovery during that time
+    #[serde(default = "default_recovery_wait")]
+    #[cfg_attr(feature = "openapi", schema(default = 43200))]
+    pub recovery_wait: u64,
+    /// The fingerprint of the wallet that pays. By default, it's the one with the largest balance
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub payer: Option<u32>,
+    /// Transaction fee
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to create the vault. If not, nothing is saved, and only the fee and the wallet that
+    /// would pay are returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+    /// Optional emoji identifier
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub emoji: Option<String>,
+}
+
+/// Response with what the vault costs, and its fingerprint
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CreateVaultResponse {
+    /// The transaction fee
+    pub fee: Amount,
+    /// What the vault itself is worth, which it keeps for good
+    pub amount: Amount,
+    /// The wallet that pays
+    pub payer: VaultPayer,
+    /// Fingerprint assigned to the wallet. It's `null` if the vault wasn't created
+    pub fingerprint: Option<u32>,
+}
+
+/// Raise the fee of what Sage is doing to a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Replace the transaction that creates the open vault with one that has a higher fee. The vault stays the same. It's refused once that's confirmed."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RaiseVaultOperationFee {
+    /// The new transaction fee, which has to be higher than it was
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to submit the transaction. If not, only the fee is returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+/// Response with the new fee
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RaiseVaultOperationFeeResponse {
+    /// The transaction fee
+    pub fee: Amount,
+}
+
+/// Cancel what Sage is doing to a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Cancel the creation of the open vault, by returning the coin that would create it to the wallet that pays. It's refused once the vault is confirmed. The vault can still end up being created if nodes already have its transaction. Its wallet can only be deleted once it's certain which of them happened."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CancelVaultOperation {
+    /// Transaction fee
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to submit the transaction. If not, only the fee is returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+/// Response with the fee for cancelling
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CancelVaultOperationResponse {
+    /// The transaction fee
+    pub fee: Amount,
 }
 
 /// Import an existing vault as a wallet

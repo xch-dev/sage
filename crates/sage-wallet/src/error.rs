@@ -137,6 +137,12 @@ pub enum WalletError {
     #[error("A vault can't take its own offer. Cancel the offer instead")]
     OwnVaultOffer,
 
+    #[error("The coin with ID {0} is held for a vault that this wallet is paying for")]
+    HeldCoin(Bytes32),
+
+    #[error("This wallet can't pay for a new vault")]
+    CannotPayForVault,
+
     #[error("The coin with ID {0} isn't the launcher of a vault")]
     InvalidVault(Bytes32),
 
@@ -304,6 +310,8 @@ impl WalletError {
             | Self::UnsupportedReservedOffer
             | Self::CannotSplitVaultOffer
             | Self::OwnVaultOffer
+            | Self::HeldCoin(..)
+            | Self::CannotPayForVault
             | Self::NotVault
             | Self::InvalidVault(..)
             | Self::VaultLayout(..)

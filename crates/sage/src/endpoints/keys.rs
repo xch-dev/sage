@@ -272,6 +272,7 @@ impl Sage {
 
             ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
             ensure_no_vault_transactions(slice::from_ref(&database)).await?;
+            ensure_no_unfinished_vaults(slice::from_ref(&database)).await?;
 
             // Delete the specific SQLite file for this network
             remove_sqlite_database(&database)?;
@@ -301,6 +302,7 @@ impl Sage {
 
             ensure_no_locked_partial_offers(&databases).await?;
             ensure_no_vault_transactions(&databases).await?;
+            ensure_no_unfinished_vaults(&databases).await?;
         }
 
         // A failed switch can leave the loaded wallet different from the selection.
@@ -805,6 +807,12 @@ impl Sage {
                     return Err(Error::VaultNetwork);
                 }
 
+                let pool = self.connect_to_database(req.fingerprint).await?;
+
+                if Database::new(pool).is_vault_missing().await? {
+                    return Err(Error::VaultNotCreated);
+                }
+
                 return Ok(GetWalletAddressResponse {
                     address: Address::new(vault_p2_puzzle_hash(launcher_id, 0), prefix).encode()?,
                 });
@@ -902,24 +910,16 @@ fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
 /// A database from before partial offers has none. But one that can't be read might have
 /// some, so that fails too rather than letting the only copy of the terms be deleted.
 async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
-    let mut count = 0;
-
-    for path in databases {
-        if !path.try_exists()? {
-            continue;
-        }
-
-        let options = SqliteConnectOptions::new().filename(path).read_only(true);
-
-        let mut connection = SqliteConnection::connect_with(&options)
-            .await
-            .map_err(Error::PartialOfferCheck)?;
-
-        let result = count_locked_partial_offers(&mut connection).await;
-        connection.close().await.ok();
-
-        count += result.map_err(Error::PartialOfferCheck)?;
-    }
+    let count = count_rows(
+        databases,
+        "partial_offers",
+        "
+        SELECT COUNT(*) FROM partial_offers
+        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .await
+    .map_err(Error::PartialOfferCheck)?;
 
     if count > 0 {
         return Err(Error::PartialOffersHoldFunds(count));
@@ -928,67 +928,12 @@ async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-async fn count_locked_partial_offers(
-    connection: &mut SqliteConnection,
-) -> std::result::Result<i64, sqlx::Error> {
-    let has_partial_offers: i64 = query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_offers'",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-
-    if has_partial_offers == 0 {
-        return Ok(0);
-    }
-
-    query_scalar(
-        "
-        SELECT COUNT(*) FROM partial_offers
-        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
-        ",
-    )
-    .fetch_one(connection)
-    .await
-}
-
 /// Fails if a vault submitted a transaction that could still be confirmed. If the vault was imported
 /// again, it wouldn't know about it, so the user could make the same payment twice.
 async fn ensure_no_vault_transactions(databases: &[PathBuf]) -> Result<()> {
-    for path in databases {
-        if !path.try_exists()? {
-            continue;
-        }
-
-        let options = SqliteConnectOptions::new().filename(path).read_only(true);
-        let mut connection = SqliteConnection::connect_with(&options)
-            .await
-            .map_err(Error::VaultTransactionCheck)?;
-        let result = count_vault_transactions(&mut connection).await;
-        connection.close().await.ok();
-
-        if result.map_err(Error::VaultTransactionCheck)? > 0 {
-            return Err(Error::PendingVaultTransaction);
-        }
-    }
-
-    Ok(())
-}
-
-/// How many of the vault's transactions could still be confirmed for the first time.
-async fn count_vault_transactions(
-    connection: &mut SqliteConnection,
-) -> std::result::Result<i64, sqlx::Error> {
-    let has_transactions: i64 = query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vault_transactions'",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-
-    if has_transactions == 0 {
-        return Ok(0);
-    }
-
-    query_scalar(
+    let count = count_rows(
+        databases,
+        "vault_transactions",
         "
         SELECT COUNT(*) FROM vault_transactions
         WHERE expiration_timestamp > unixepoch()
@@ -1000,8 +945,76 @@ async fn count_vault_transactions(
           )
         ",
     )
-    .fetch_one(connection)
     .await
+    .map_err(Error::VaultTransactionCheck)?;
+
+    if count > 0 {
+        return Err(Error::PendingVaultTransaction);
+    }
+
+    Ok(())
+}
+
+/// Fails if any of the wallet databases is for a vault whose creation could still go either way.
+/// What's needed to create it again after a reorg is saved nowhere else.
+async fn ensure_no_unfinished_vaults(databases: &[PathBuf]) -> Result<()> {
+    // Create = 0
+    let count = count_rows(
+        databases,
+        "vault_operations",
+        "SELECT COUNT(*) FROM vault_operations WHERE kind = 0 AND is_failed = FALSE",
+    )
+    .await
+    .map_err(Error::VaultCreationCheck)?;
+
+    if count > 0 {
+        return Err(Error::VaultBeingCreated);
+    }
+
+    Ok(())
+}
+
+/// Adds up what the query counts in each of the wallet databases, which aren't opened otherwise. A
+/// database from before the table existed has none.
+async fn count_rows(
+    databases: &[PathBuf],
+    table: &str,
+    count: &'static str,
+) -> std::result::Result<i64, sqlx::Error> {
+    let mut total = 0;
+
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let mut connection = SqliteConnection::connect_with(&options).await?;
+        let result = count_table_rows(&mut connection, table, count).await;
+        connection.close().await.ok();
+
+        total += result?;
+    }
+
+    Ok(total)
+}
+
+async fn count_table_rows(
+    connection: &mut SqliteConnection,
+    table: &str,
+    count: &'static str,
+) -> std::result::Result<i64, sqlx::Error> {
+    let tables: i64 =
+        query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .bind(table)
+            .fetch_one(&mut *connection)
+            .await?;
+
+    if tables == 0 {
+        return Ok(0);
+    }
+
+    query_scalar(count).fetch_one(connection).await
 }
 
 fn remove_sqlite_database(path: &Path) -> Result<()> {

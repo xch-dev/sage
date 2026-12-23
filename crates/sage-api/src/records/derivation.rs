@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DerivationRecord {
     pub index: u32,
-    pub public_key: String,
+    /// The hex encoded public key. It's `null` for a vault, whose addresses don't have one
+    pub public_key: Option<String>,
     pub address: String,
 }

@@ -18,6 +18,16 @@ pub struct VaultStatus {
 }
 
 impl VaultStatus {
+    /// A vault that isn't on chain, such as one that's about to be created.
+    pub fn missing() -> Self {
+        Self {
+            history: VaultHistory::default(),
+            layout: None,
+            recovery: None,
+            config: None,
+        }
+    }
+
     /// Whether the keys are enough to spend the vault as it is now.
     pub fn can_sign_with(&self, keys: &[PublicKey]) -> bool {
         match (&self.layout, &self.config) {

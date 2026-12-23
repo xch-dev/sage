@@ -137,7 +137,7 @@ impl Sage {
         .await?)
     }
 
-    fn vault_secret_key(&self, key: &VaultKey) -> Result<SecretKey> {
+    pub(crate) fn vault_secret_key(&self, key: &VaultKey) -> Result<SecretKey> {
         let (_mnemonic, Some(master_sk)) = self.keychain.extract_secrets(key.fingerprint, b"")?
         else {
             return Err(Error::NoSigningKey);

@@ -344,6 +344,7 @@ impl Sage {
                         puzzle_delay: Duration::from_millis(100),
                         transaction_delay: Duration::from_millis(100),
                         offer_delay: Duration::from_millis(100),
+                        vault_operation_delay: Duration::from_millis(100),
                         ..Default::default()
                     }
                 } else {
@@ -392,46 +393,9 @@ impl Sage {
         };
 
         self.switch_network().await?;
-        let kind = self.wallet_kind(fingerprint)?;
-
-        let pool = self.connect_to_database(fingerprint).await?;
-        let db = Database::new(pool);
-
-        db.run_rust_migrations(self.network().ticker.clone())
-            .await?;
-
-        // `wallets.toml` defines what a watch wallet watches, so the database follows it before
-        // syncing. Sync subscribes to every watched puzzle hash in the database.
-        if let Some(p2_puzzle_hashes) = self.watched_p2_puzzle_hashes(fingerprint) {
-            watch_p2_puzzles(&db, p2_puzzle_hashes).await?;
-        }
-
-        let shared_db = self.connect_to_shared_database(fingerprint).await?;
 
         let wallet_config = self.wallet_config().cloned().unwrap_or_default();
-
-        let wallet = Arc::new(Wallet::new(
-            db.clone(),
-            shared_db,
-            fingerprint,
-            kind,
-            self.network().genesis_challenge,
-            AggSigConstants::new(self.network().agg_sig_me()),
-            wallet_config
-                .change_address
-                .as_ref()
-                .map(|address| Address::decode(address))
-                .transpose()?
-                .map(|address| address.puzzle_hash),
-        ));
-
-        if wallet.kind.launcher_id().is_some() {
-            let mut tx = db.tx().await?;
-            wallet
-                .insert_vault_addresses(&mut tx, INITIAL_VAULT_ADDRESSES)
-                .await?;
-            tx.commit().await?;
-        }
+        let wallet = Arc::new(self.load_wallet(fingerprint).await?);
 
         wallet.set_transaction_expiration(self.wallet_config.defaults.transaction_expiration());
 
@@ -449,6 +413,55 @@ impl Sage {
             .await?;
 
         Ok(())
+    }
+
+    /// Opens a wallet's database, and gets it ready to be used. The wallet has to be on the current
+    /// network. It isn't synced unless it's the one that's switched to.
+    pub(crate) async fn load_wallet(&self, fingerprint: u32) -> Result<Wallet> {
+        let kind = self.wallet_kind(fingerprint)?;
+
+        let pool = self.connect_to_database(fingerprint).await?;
+        let db = Database::new(pool);
+
+        db.run_rust_migrations(self.network().ticker.clone())
+            .await?;
+
+        // `wallets.toml` defines what a watch wallet watches, so the database follows it before
+        // syncing. Sync subscribes to every watched puzzle hash in the database.
+        if let Some(p2_puzzle_hashes) = self.watched_p2_puzzle_hashes(fingerprint) {
+            watch_p2_puzzles(&db, p2_puzzle_hashes).await?;
+        }
+
+        let shared_db = self.connect_to_shared_database(fingerprint).await?;
+
+        let change_address = self
+            .wallet_entry(fingerprint)
+            .and_then(|wallet| wallet.change_address.as_ref())
+            .map(|address| Address::decode(address))
+            .transpose()?
+            .map(|address| address.puzzle_hash);
+
+        let wallet = Wallet::new(
+            db.clone(),
+            shared_db,
+            fingerprint,
+            kind,
+            self.network().genesis_challenge,
+            AggSigConstants::new(self.network().agg_sig_me()),
+            change_address,
+        );
+
+        if wallet.kind.launcher_id().is_some() {
+            let mut tx = db.tx().await?;
+            wallet
+                .insert_vault_addresses(&mut tx, INITIAL_VAULT_ADDRESSES)
+                .await?;
+            tx.commit().await?;
+        }
+
+        self.release_held_coins(&db).await?;
+
+        Ok(wallet)
     }
 
     pub async fn setup_peers(&mut self) -> Result<()> {

@@ -97,8 +97,12 @@ impl Sage {
                 .ok_or(Error::NoWatchAddresses)?,
         };
 
-        let receive_address =
-            Address::new(receive_p2_puzzle_hash, self.network().prefix()).encode()?;
+        // Anything that's sent to a vault that never comes to exist is lost.
+        let receive_address = if wallet.db.is_vault_missing().await? {
+            String::new()
+        } else {
+            Address::new(receive_p2_puzzle_hash, self.network().prefix()).encode()?
+        };
 
         let database_size = self
             .wallet_db_path(wallet.fingerprint)
@@ -147,6 +151,39 @@ impl Sage {
     pub async fn get_derivations(&self, req: GetDerivations) -> Result<GetDerivationsResponse> {
         let wallet = self.wallet()?;
 
+        if wallet.db.is_vault_missing().await? {
+            return Err(Error::VaultNotCreated);
+        }
+
+        if wallet.kind.launcher_id().is_some() {
+            if req.hardened {
+                return Ok(GetDerivationsResponse {
+                    derivations: Vec::new(),
+                    total: 0,
+                });
+            }
+
+            let derivations = wallet
+                .db
+                .vault_addresses(req.limit, req.offset)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    Ok(DerivationRecord {
+                        index: row.nonce,
+                        public_key: None,
+                        address: Address::new(row.p2_puzzle_hash, self.network().prefix())
+                            .encode()?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+
+            return Ok(GetDerivationsResponse {
+                derivations,
+                total: wallet.db.vault_address_count().await?,
+            });
+        }
+
         let (derivations, total) = wallet
             .db
             .derivations(req.hardened, req.limit, req.offset)
@@ -157,7 +194,7 @@ impl Sage {
             .map(|row| {
                 Ok(DerivationRecord {
                     index: row.index,
-                    public_key: hex::encode(row.synthetic_key.to_bytes()),
+                    public_key: Some(hex::encode(row.synthetic_key.to_bytes())),
                     address: Address::new(row.p2_puzzle_hash, self.network().prefix()).encode()?,
                 })
             })

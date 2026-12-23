@@ -13,7 +13,7 @@ use crate::{Result, encode_vault_id};
 const VAULT_KEY_PATH: [u32; 3] = [12381, 8444, 12];
 
 /// How many keys of each wallet are tried when looking for a vault's keys.
-const VAULT_KEY_SEARCH_COUNT: u32 = 20;
+pub const VAULT_KEY_SEARCH_COUNT: u32 = 20;
 
 /// An everyday key for a vault that's backed up by a wallet's words, without being the wallet's key.
 pub fn derive_vault_key(master_sk: &SecretKey, index: u32) -> SecretKey {
@@ -213,6 +213,7 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
             .transpose()?,
         recovery,
         offer_mode: None,
+        operation: None,
     })
 }
 

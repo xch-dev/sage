@@ -220,6 +220,23 @@ impl Wallet {
         ctx: &mut SpendContext,
         selected_coin_ids: &[Bytes32],
     ) -> Result<Spends, WalletError> {
+        for &coin_id in selected_coin_ids {
+            if self.db.is_held_coin(coin_id).await? {
+                return Err(WalletError::HeldCoin(coin_id));
+            }
+        }
+
+        self.prepare_spends_with_held_coins(ctx, selected_coin_ids)
+            .await
+    }
+
+    /// Coins that are held for a vault can only be spent by what creates the vault, or what gives
+    /// up on that.
+    pub(crate) async fn prepare_spends_with_held_coins(
+        &self,
+        ctx: &mut SpendContext,
+        selected_coin_ids: &[Bytes32],
+    ) -> Result<Spends, WalletError> {
         self.ensure_spendable()?;
 
         let change_p2_puzzle_hash = self.change_p2_puzzle_hash().await?;
