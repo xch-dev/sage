@@ -356,6 +356,12 @@ pub enum Error {
 
     #[error("{0}")]
     Splash(#[from] SplashError),
+
+    #[error(
+        "The offer can't be taken: its CAT has other revocation terms than the same CAT in this \
+        wallet"
+    )]
+    OfferRevocationTerms,
 }
 
 fn recipient_errors_message(errors: &[RecipientError]) -> String {
@@ -502,6 +508,7 @@ impl Error {
             | Self::DuplicateContactName { .. }
             | Self::ContactNetworkMismatch(..)
             | Self::OfferHandleNft(..)
+            | Self::OfferRevocationTerms
             | Self::OfferPending(..) => ErrorKind::Api,
         }
     }

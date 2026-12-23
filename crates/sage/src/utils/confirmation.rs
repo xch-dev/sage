@@ -91,6 +91,7 @@ impl Sage {
             let coin = input.coin_spend.coin;
 
             let mut p2_puzzle_hash = coin.puzzle_hash;
+            let mut has_other_revocation_terms = false;
 
             let unnamed = match &input.kind {
                 CoinKind::Launcher | CoinKind::Unknown => None,
@@ -118,15 +119,16 @@ impl Sage {
                 }
                 CoinKind::Cat { info } => {
                     p2_puzzle_hash = info.p2_puzzle_hash;
+                    has_other_revocation_terms = self
+                        .has_other_revocation_terms(info.asset_id, info.hidden_puzzle_hash, true)
+                        .await?;
+
                     // What the wallet has saved for the CAT can differ from this coin.
-                    match self.cache_cat(info.asset_id, info.hidden_puzzle_hash).await {
-                        Ok(mut asset) => {
-                            asset.hidden_puzzle_hash = info.hidden_puzzle_hash;
-                            Some(asset)
-                        }
-                        Err(Error::MissingCat(_)) => None,
-                        Err(err) => return Err(err),
-                    }
+                    let mut asset = self
+                        .cache_cat(info.asset_id, info.hidden_puzzle_hash)
+                        .await?;
+                    asset.hidden_puzzle_hash = info.hidden_puzzle_hash;
+                    Some(asset)
                 }
                 CoinKind::Nft { info, .. } => {
                     let mut allocator = Allocator::new();
@@ -169,7 +171,10 @@ impl Sage {
                     Some(sender) => !wallet.db.is_custody_p2_puzzle_hash(sender).await?,
                     None => false,
                 };
-                let p2_puzzle_hash = if can_be_taken_back {
+                let p2_puzzle_hash = if has_other_revocation_terms {
+                    // The wallet wouldn't keep it, since it isn't the same as what it has.
+                    None
+                } else if can_be_taken_back {
                     output.kind.p2_puzzle_hash()
                 } else {
                     output.kind.receiver_custody_p2_puzzle_hash()

@@ -43,6 +43,28 @@ describe('calculateTransaction', () => {
     expect(created).toHaveLength(1);
   });
 
+  it.each([null, 'xch1issuer'])(
+    'reports whether a token is revocable by %s',
+    (revocation_address) => {
+      const summary = {
+        fee: 0,
+        handles: [],
+        inputs: [
+          {
+            ...input('token', 1000, [output('received', 1000)]),
+            asset: { asset_id: 'aa', kind: 'token', revocation_address },
+          },
+        ],
+      } as unknown as TransactionSummary;
+
+      const { spent, created } = calculateTransaction(xch, summary);
+
+      expect([...spent, ...created].map((coin) => coin.isRevocable)).toEqual(
+        Array(2).fill(revocation_address !== null),
+      );
+    },
+  );
+
   it.each(['nft', 'did', 'option'])(
     'reports XCH that an %s sends elsewhere',
     (kind) => {

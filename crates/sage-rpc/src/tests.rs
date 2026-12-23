@@ -36,13 +36,13 @@ use chia_wallet_sdk::{
     chia::{
         bls::master_to_wallet_unhardened,
         puzzle_types::{
-            DeriveSynthetic,
-            offer::{NotarizedPayment, Payment},
+            DeriveSynthetic, LineageProof,
+            offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
             standard::StandardArgs,
         },
     },
     clvm_traits::clvm_quote,
-    driver::{ClawbackV2, TransferNftById, encode_offer},
+    driver::{CatSpend, ClawbackV2, SettlementLayer, TransferNftById, encode_offer},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     test::PeerSimulator,
@@ -52,7 +52,7 @@ use chia_wallet_sdk::{
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
-use sage::Sage;
+use sage::{Sage, json_spend, rust_spend};
 use sage_api::{
     Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
     CoinSortMode, CoinSpendJson, CombineOffers, CreateDid, CreateTransaction, GetAreCoinsSpendable,
@@ -602,6 +602,166 @@ async fn test_summary_of_requested_spends() -> Result<()> {
     assert!(summary.inputs[0].outputs[0].receiving);
 
     Ok(())
+}
+
+/// A token with other revocation terms than the wallet has for it isn't the same thing, and the
+/// wallet wouldn't always keep it.
+#[tokio::test]
+async fn test_token_with_other_revocation_terms() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    for (name, revocable) in [("Fixed", false), ("Revocable", true)] {
+        app.issue_cat(IssueCat {
+            name: name.to_string(),
+            ticker: name.to_string(),
+            amount: Amount::u64(100),
+            revocable,
+            fee: Amount::u64(0),
+            auto_submit: true,
+            fee_per_cost: None,
+        })
+        .await?;
+        app.wait_for_coins().await;
+    }
+
+    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
+    let puzzle_hash = Address::decode(&address)?.puzzle_hash;
+    let other = Some(Bytes32::new([9; 32]));
+
+    for cat in app.get_cats(GetCats {}).await?.cats {
+        let asset_id = cat.asset_id.expect("no asset id");
+        let asset_id = Bytes32::try_from(hex::decode(asset_id)?)?;
+        let held = cat
+            .revocation_address
+            .map(|address| anyhow::Ok(Address::decode(&address)?.puzzle_hash))
+            .transpose()?;
+
+        for hidden_puzzle_hash in [None, held, other] {
+            // Receiving one that isn't revocable replaces the ones that are.
+            let is_kept = hidden_puzzle_hash == held || hidden_puzzle_hash.is_none();
+
+            // What's shown for a transaction.
+            let paid = token_spend(asset_id, hidden_puzzle_hash, puzzle_hash)?;
+            let created_puzzle_hash = Bytes32::from(
+                CatInfo::new(asset_id, hidden_puzzle_hash, puzzle_hash).puzzle_hash(),
+            );
+            let summary = app
+                .view_coin_spends(ViewCoinSpends {
+                    coin_spends: vec![json_spend(&paid)],
+                })
+                .await?
+                .summary;
+            let asset = summary.inputs[0].asset.as_ref().expect("no asset");
+            let output = &summary.inputs[0].outputs[0];
+            let is_revocable = hidden_puzzle_hash.is_some();
+            assert_eq!(asset.revocation_address.is_some(), is_revocable);
+            assert_eq!(output.receiving, is_kept);
+            assert_eq!(
+                Address::decode(&output.address)?.puzzle_hash,
+                if is_kept {
+                    puzzle_hash
+                } else {
+                    created_puzzle_hash
+                }
+            );
+
+            // The same goes for an offer, which can't be taken.
+            let settlement_hash = SETTLEMENT_PAYMENT_HASH.into();
+            let offered = token_spend(asset_id, hidden_puzzle_hash, settlement_hash)?;
+            let offer = encode_offer(&SpendBundle::new(vec![offered], Signature::default()))?;
+            let view = app
+                .view_offer(ViewOffer {
+                    offer: offer.clone(),
+                })
+                .await?;
+            let asset = &view.offer.maker[0].asset;
+            assert_eq!(asset.revocation_address.is_some(), is_revocable);
+
+            // An offer can also ask for it, but the wallet can only pay with what it has.
+            let sent = Conditions::new().create_coin(settlement_hash, 1000, Memos::None);
+            let requesting = vec![
+                rust_spend(quoted_spend(1000, sent)?)?,
+                requested_token_spend(asset_id, hidden_puzzle_hash)?,
+            ];
+            let requesting = encode_offer(&SpendBundle::new(requesting, Signature::default()))?;
+
+            for (offer, is_possible) in [(offer, is_kept), (requesting, hidden_puzzle_hash == held)]
+            {
+                let taken = app
+                    .take_offer(TakeOffer {
+                        offer,
+                        amount: None,
+                        fee: Amount::u64(10),
+                        fee_per_cost: None,
+                        auto_submit: false,
+                    })
+                    .await;
+
+                if is_possible {
+                    taken?;
+                } else {
+                    let error = taken.expect_err("the offer was taken").to_string();
+                    assert!(error.contains("revocation terms"), "{error}");
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// What an offer uses to ask for 5 of a token.
+fn requested_token_spend(
+    asset_id: Bytes32,
+    hidden_puzzle_hash: Option<Bytes32>,
+) -> Result<CoinSpend> {
+    let mut ctx = SpendContext::new();
+    let other = Bytes32::new([9; 32]);
+    let payment = Payment::new(other, 5, ctx.hint(other)?);
+    let solution =
+        SettlementPaymentsSolution::new(vec![NotarizedPayment::new(other, vec![payment])]);
+    let spend = SettlementLayer.construct_spend(&mut ctx, solution)?;
+    let info = CatInfo::new(asset_id, hidden_puzzle_hash, SETTLEMENT_PAYMENT_HASH.into());
+    let puzzle = info.construct_puzzle(&mut ctx, spend.puzzle)?;
+    let coin = Coin::new(Bytes32::default(), info.puzzle_hash().into(), 0);
+    ctx.spend(coin, Spend::new(puzzle, spend.solution))?;
+    Ok(ctx.take().remove(0))
+}
+
+/// Somebody else's spend that sends 1000 of a token. The coin doesn't have to exist.
+fn token_spend(
+    asset_id: Bytes32,
+    hidden_puzzle_hash: Option<Bytes32>,
+    receiver: Bytes32,
+) -> Result<CoinSpend> {
+    let mut ctx = SpendContext::new();
+    let hint = ctx.hint(receiver)?;
+    let conditions = Conditions::new().create_coin(receiver, 1000, hint);
+    let spend = ctx.delegated_spend(conditions)?;
+
+    let other = Bytes32::new([9; 32]);
+    let sender = CatInfo::new(asset_id, hidden_puzzle_hash, other);
+    let parent = Coin::new(other, sender.puzzle_hash().into(), 1000);
+    let info = CatInfo::new(
+        asset_id,
+        hidden_puzzle_hash,
+        ctx.tree_hash(spend.puzzle).into(),
+    );
+    let cat = Cat::new(
+        Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1000),
+        Some(LineageProof {
+            parent_parent_coin_info: other,
+            parent_inner_puzzle_hash: sender.inner_puzzle_hash().into(),
+            parent_amount: 1000,
+        }),
+        info,
+    );
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+    Ok(ctx.take().remove(0))
 }
 
 /// A spend of a coin whose puzzle outputs the given conditions, as a dApp could supply. The

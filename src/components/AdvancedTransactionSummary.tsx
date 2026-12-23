@@ -15,6 +15,8 @@ interface SpentCoin {
   badge: string;
   label: string;
   coinId: string;
+  /** Whether it's a CAT that its issuer can take back. */
+  isRevocable?: boolean;
 }
 
 interface CreatedCoin {
@@ -26,6 +28,8 @@ interface CreatedCoin {
   toSelf: boolean;
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
   assetKey: string;
+  /** Whether it's a CAT that its issuer can take back. */
+  isRevocable?: boolean;
   /** Raw amount and display unit, for fungible assets (XCH and CATs) only. */
   fungible?: FungibleAmount;
 }
@@ -78,6 +82,7 @@ export function AdvancedTransactionSummary({
                     <span className='truncate'>{spent.badge}</span>
                   </Badge>
                   <span>{spent.label}</span>
+                  {spent.isRevocable && <RevocableLabel />}
                 </div>
                 <div className='flex items-center gap-1'>
                   <BoxIcon
@@ -125,6 +130,7 @@ export function AdvancedTransactionSummary({
                     <span className='truncate'>{created.badge}</span>
                   </Badge>
                   <span>{created.label}</span>
+                  {created.isRevocable && <RevocableLabel />}
                 </div>
                 <div className='flex items-center gap-1'>
                   <ForwardIcon
@@ -141,6 +147,14 @@ export function AdvancedTransactionSummary({
         </div>
       </div>
     </div>
+  );
+}
+
+function RevocableLabel() {
+  return (
+    <span className='text-sm text-amber-500'>
+      <Trans>Revocable</Trans>
+    </span>
   );
 }
 
@@ -211,6 +225,7 @@ export function calculateTransaction(
 
     if (input.asset?.kind === 'token' && input.asset.asset_id) {
       const ticker = input.asset.ticker || 'CAT';
+      const isRevocable = !!input.asset.revocation_address;
 
       if (!isEphemeral) {
         spent.push({
@@ -221,6 +236,7 @@ export function calculateTransaction(
             maximumFractionDigits: 3,
           })} ${ticker}`,
           coinId: input.coin_id,
+          isRevocable,
           sort: 2,
         });
       }
@@ -241,6 +257,7 @@ export function calculateTransaction(
           label: formatFungibleAmount(fungible),
           assetKey: `cat:${input.asset.asset_id}`,
           fungible,
+          isRevocable,
           ...outputRecipient(output),
           sort: 2,
         });

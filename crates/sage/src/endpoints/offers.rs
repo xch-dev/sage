@@ -393,6 +393,23 @@ impl Sage {
             ));
         }
 
+        let parsed = Offer::from_spend_bundle(&mut SpendContext::new(), &offer)?;
+
+        for &asset_id in parsed.asset_info().cats() {
+            let hidden_puzzle_hash = parsed
+                .asset_info()
+                .cat(asset_id)
+                .and_then(|cat| cat.hidden_puzzle_hash);
+            let is_received = !parsed.requested_payments().cats.contains_key(&asset_id);
+
+            if self
+                .has_other_revocation_terms(asset_id, hidden_puzzle_hash, is_received)
+                .await?
+            {
+                return Err(Error::OfferRevocationTerms);
+            }
+        }
+
         let taken = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .take_offer(offer.clone(), fee)
             .await?);
