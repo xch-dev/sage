@@ -164,6 +164,11 @@ pub async fn fetch_option(
 
     let metadata = launcher_solution.key_value_list;
 
+    // The database stores seconds as an i64.
+    if i64::try_from(metadata.expiration_seconds).is_err() {
+        return Ok(None);
+    }
+
     let Some(launcher_parent) = peer
         .fetch_optional_coin_spend(launcher.coin.parent_coin_info, genesis_challenge)
         .await?

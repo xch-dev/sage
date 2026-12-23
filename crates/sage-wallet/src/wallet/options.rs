@@ -393,7 +393,7 @@ mod tests {
     use chia_wallet_sdk::{driver::OptionType, prelude::Bytes32};
     use sage_database::{OptionFilter, OptionSortMode};
     use test_log::test;
-    use tokio::time::sleep;
+    use tokio::time::{sleep, timeout};
 
     #[test(tokio::test)]
     async fn test_mint_option() -> anyhow::Result<()> {
@@ -436,6 +436,39 @@ mod tests {
         }
 
         assert_ne!(test.wallet.db.option(option.info.launcher_id).await?, None);
+
+        Ok(())
+    }
+
+    /// The database can't store when this one expires, which can't get in the way of other coins.
+    #[test(tokio::test)]
+    async fn test_option_that_expires_too_late() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let (coin_spends, option) = alice
+            .wallet
+            .mint_option(
+                WalletOptionMint {
+                    expiration_seconds: u64::MAX,
+                    underlying_type: OptionType::Xch { amount: 500 },
+                    strike_type: OptionType::Xch { amount: 5 },
+                },
+                0,
+            )
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        timeout(Duration::from_secs(10), async {
+            while !alice.wallet.db.unsynced_coins(10).await?.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+
+        let option_id = option.info.launcher_id;
+        assert!(alice.wallet.db.option(option_id).await?.is_none());
 
         Ok(())
     }

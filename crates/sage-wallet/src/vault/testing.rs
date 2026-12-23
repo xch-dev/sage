@@ -7,22 +7,28 @@ use chia_wallet_sdk::{
     chia::{
         consensus::fast_forward::fast_forward_singleton,
         protocol::{Message, NewPeakWallet, ProtocolMessageTypes},
-        puzzle_types::Memos,
+        puzzle_types::{
+            Memos,
+            offer::{NotarizedPayment, SettlementPaymentsSolution},
+        },
         traits::Streamable,
     },
     clvm_utils::TreeHash,
     clvmr::NodePtr,
-    driver::Vault,
+    driver::{P2Singleton, Vault},
     prelude::*,
+    puzzles::SETTLEMENT_PAYMENT_HASH,
     test::{BlsPair, Simulator, sign_transaction},
+    types::{payment_assertion, tree_hash_notarized_payment},
 };
 use sage_database::{VaultConfig, VaultLayout, VaultOperationRow, VaultRecoveryConfig};
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VaultAction,
-    VaultCheck, build_vault, record_reuse, record_signed, sign_vault_spends, spend_everyday_side,
-    spend_finish_side, spend_recovery_side, vault_layout_hashes, vault_transaction_hash,
+    KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VAULT_MESSAGE_MODE,
+    VaultAction, VaultCheck, build_vault, record_reuse, record_signed, sign_vault_spends,
+    spend_everyday_side, spend_finish_side, spend_recovery_side, vault_layout_hashes,
+    vault_transaction_hash,
 };
 
 pub const WAIT: u64 = 60;
@@ -444,6 +450,51 @@ pub async fn fast_forward(
     spend.coin = current;
 
     Ok(spend_bundle)
+}
+
+/// Pays somebody through a coin that anyone can spend. The vault insists on the payment, so that it's
+/// the only thing which can happen to the coin.
+pub fn pay_through_settlement(
+    vault: &TestVault,
+    coin: Coin,
+    payment: &NotarizedPayment,
+    expires_at: u64,
+) -> anyhow::Result<Vec<CoinSpend>> {
+    let mut ctx = SpendContext::new();
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let assertion = payment_assertion(settlement, tree_hash_notarized_payment(&ctx, payment));
+
+    let inner_spend = ctx.delegated_spend(
+        Conditions::new()
+            .create_coin(settlement, coin.amount, Memos::None)
+            .with(assertion),
+    )?;
+    let approved: Bytes32 = ctx.tree_hash(inner_spend.puzzle).into();
+    let spend = P2Singleton::new(vault.launcher_id(), 0).spend(
+        &mut ctx,
+        vault.inner_puzzle_hash(),
+        vault.vault.coin.amount,
+        inner_spend,
+    )?;
+    ctx.spend(coin, spend)?;
+
+    let coin_id = ctx.alloc(&coin.coin_id())?;
+    let delegated = ctx.delegated_spend(
+        Conditions::new()
+            .create_coin(vault.inner_puzzle_hash(), 1, Memos::None)
+            .send_message(VAULT_MESSAGE_MODE, approved.to_vec().into(), vec![coin_id])
+            .assert_before_seconds_absolute(expires_at),
+    )?;
+    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
+    vault.vault.spend(&mut ctx, &spend)?;
+
+    let mut coin_spends = ctx.take();
+    coin_spends.push(SettlementLayer.construct_coin_spend(
+        &mut ctx,
+        Coin::new(coin.coin_id(), settlement, coin.amount),
+        SettlementPaymentsSolution::new(vec![payment.clone()]),
+    )?);
+    Ok(coin_spends)
 }
 
 /// The last thing that was done to the vault, unless that's final.

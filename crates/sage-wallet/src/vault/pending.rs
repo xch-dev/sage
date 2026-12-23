@@ -244,19 +244,25 @@ impl Wallet {
         spend_bundle: &SpendBundle,
     ) -> Result<bool, WalletError> {
         Ok(self
-            .submitted_vault_transaction(spend_bundle)
+            .submitted_vault_transaction(spend_bundle, false)
             .await?
             .is_some())
     }
 
     /// Saves a transaction for the transaction queue to submit, and returns the coin IDs to
-    /// subscribe to. If a vault signed it, its coins are kept until it's final.
+    /// subscribe to. If a vault signed it, its coins are kept until it's final. `is_own` is whether
+    /// this wallet just signed it.
     pub async fn insert_submitted_transaction(
         &self,
         peer: &WalletPeer,
         spend_bundle: SpendBundle,
+        is_own: bool,
     ) -> Result<Vec<Bytes32>, WalletError> {
-        if let Some(transaction) = self.submitted_vault_transaction(&spend_bundle).await? {
+        let transaction = self
+            .submitted_vault_transaction(&spend_bundle, is_own)
+            .await?;
+
+        if let Some(transaction) = transaction {
             return insert_vault_transaction(&self.db, peer, self.genesis_challenge, transaction)
                 .await;
         }
@@ -299,20 +305,7 @@ impl Wallet {
         &self,
         spend_bundle: &SpendBundle,
     ) -> Result<Option<VaultTransaction>, WalletError> {
-        let Some(transaction) = self.submitted_vault_transaction(spend_bundle).await? else {
-            return Ok(None);
-        };
-
-        // Nothing should keep the coins for longer than what an app can ask for.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-
-        if transaction.expiration_timestamp > now.saturating_add(MAX_REQUEST_DURATION)
-            || pays_into_trade(&transaction)?
-        {
-            return Ok(None);
-        }
-
-        Ok(Some(transaction))
+        self.submitted_vault_transaction(spend_bundle, false).await
     }
 
     /// What has to be saved about a transaction that's submitted, if it could be confirmed long
@@ -321,6 +314,7 @@ impl Wallet {
     async fn submitted_vault_transaction(
         &self,
         spend_bundle: &SpendBundle,
+        is_own: bool,
     ) -> Result<Option<VaultTransaction>, WalletError> {
         let Some(launcher_id) = self.kind.launcher_id() else {
             return Ok(None);
@@ -350,6 +344,34 @@ impl Wallet {
         )? || self
             .is_own_offer(launcher_id, &spend_bundle.coin_spends)
             .await?
+        {
+            return Ok(None);
+        }
+
+        let is_own = is_own
+            || self.db.vault_transactions().await?.iter().any(|signed| {
+                is_same_vault_transaction(
+                    launcher_id,
+                    &signed.spend_bundle.coin_spends,
+                    &spend_bundle.coin_spends,
+                )
+            });
+
+        if is_own {
+            return Ok(Some(transaction));
+        }
+
+        // Nothing from elsewhere should keep the coins for longer than what an app can ask for.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
+        if transaction.expiration_timestamp > now.saturating_add(MAX_REQUEST_DURATION) {
+            return Ok(None);
+        }
+
+        if pays_into_trade(&transaction)?
+            && !self
+                .insists_on_paying(launcher_id, &spend_bundle.coin_spends)
+                .await?
         {
             return Ok(None);
         }
@@ -391,6 +413,8 @@ impl Wallet {
 /// Whether the vault's coins are traded for something. If the other side falls through, so does the
 /// trade, and making it again can't pay for it twice. It could be the vault's own offer, which may
 /// have been made on another device.
+///
+/// That isn't the case if the vault only pays somebody that way, and insists on it.
 fn pays_into_trade(transaction: &VaultTransaction) -> Result<bool, WalletError> {
     let inputs =
         Transaction::from_coin_spends(transaction.spend_bundle.coin_spends.clone())?.inputs;

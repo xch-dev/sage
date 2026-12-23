@@ -696,7 +696,7 @@ impl Sage {
         }
 
         if req.auto_submit {
-            self.submit(spend_bundle, &spends).await?;
+            self.submit(spend_bundle, is_signed, &spends).await?;
         }
 
         Ok(SignCoinSpendsResponse {
@@ -725,7 +725,7 @@ impl Sage {
         let spend_bundle = rust_bundle(req.spend_bundle)?;
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
-        self.submit(spend_bundle, &spends).await?;
+        self.submit(spend_bundle, false, &spends).await?;
 
         Ok(SubmitTransactionResponse {})
     }
@@ -758,7 +758,7 @@ impl Sage {
             // The handles were resolved while the transaction was created, so there is
             // nothing to check again.
             let spend_bundle = self.sign(coin_spends.clone(), false).await?;
-            self.submit_unchecked(spend_bundle, spends).await?;
+            self.submit_unchecked(spend_bundle, true, spends).await?;
             self.record_handle_sends(&handle_sends).await;
         } else {
             self.remember_vault_spends(&*self.wallet()?, &coin_spends);

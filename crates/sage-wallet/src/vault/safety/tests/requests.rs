@@ -5,7 +5,7 @@ use chia_wallet_sdk::{
         LineageProof,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
-    driver::{CatInfo, CatSpend, NftMint, VaultTransaction},
+    driver::{CatInfo, CatSpend, IntermediateLauncher, NftMint, VaultTransaction},
     puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
     types::{
         announcement_id, conditions::AssertPuzzleAnnouncement, payment_assertion,
@@ -156,6 +156,83 @@ fn test_requests_cant_leave_anything_over() -> anyhow::Result<()> {
     let approval = test.use_coin(&mut ctx, coin, conditions.reserve_fee(9_999))?;
     let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
     request(&test, coin_spends)?;
+
+    Ok(())
+}
+
+/// A coin can only pay the vault what it holds, unless the vault insists on it.
+#[test]
+fn test_requests_cant_show_money_that_isnt_there() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 10_000);
+
+    for (paid_back, is_insisted_on, expected) in [
+        (1000, false, None),
+        (1001, false, Some(VaultSafetyError::UncertainPayment)),
+        (1_000_000, false, Some(VaultSafetyError::UncertainPayment)),
+        (1001, true, None),
+        // The rest would go to whoever submits it.
+        (999, false, Some(VaultSafetyError::LeftOver)),
+        (999, true, Some(VaultSafetyError::LeftOver)),
+    ] {
+        let puzzle = ctx.alloc(&clvm_quote!(
+            Conditions::new()
+                .create_coin(address, paid_back, Memos::None)
+                .create_coin_announcement(b"paid".to_vec().into())
+        ))?;
+        let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+        let between = Coin::new(coin.coin_id(), puzzle_hash, 1000);
+
+        let mut conditions = Conditions::new()
+            .create_coin(THIEF, 9000, Memos::None)
+            .create_coin(puzzle_hash, 1000, Memos::None);
+        if is_insisted_on {
+            conditions =
+                conditions.assert_coin_announcement(announcement_id(between.coin_id(), b"paid"));
+        }
+
+        let approval = test.use_coin(&mut ctx, coin, conditions)?;
+        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
+        coin_spends.extend(ctx.take());
+        let result = request(&test, coin_spends);
+
+        if let Some(expected) = expected {
+            assert_refused(result, &expected);
+        } else {
+            result?;
+        }
+    }
+
+    Ok(())
+}
+
+/// A coin that isn't there could make up for the fee, so that a smaller one is shown.
+#[test]
+fn test_requests_cant_hide_the_fee() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 10_000);
+
+    let approval = test.use_coin(&mut ctx, coin, Conditions::new().reserve_fee(10_000))?;
+    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    request(&test, coin_spends.clone())?;
+
+    let made_up = ctx.alloc(&clvm_quote!(Conditions::new().create_coin(
+        MERCHANT,
+        9_999,
+        Memos::None
+    )))?;
+    let puzzle_hash = ctx.tree_hash(made_up).into();
+    ctx.spend(
+        Coin::new(Bytes32::new([77; 32]), puzzle_hash, 0),
+        Spend::new(made_up, NodePtr::NIL),
+    )?;
+    coin_spends.extend(ctx.take());
+    assert_refused(request(&test, coin_spends), &VaultSafetyError::WrongFee);
 
     Ok(())
 }
@@ -378,8 +455,10 @@ fn test_requests_cant_hold_change_back() -> anyhow::Result<()> {
     for (conditions, is_allowed) in [
         (back.clone(), true),
         (
+            // That's only announced in the block where the vault's coin is spent. If this is left out
+            // of it, it can't be made up for later.
             back.clone().assert_coin_announcement(announced(b"certain")),
-            true,
+            false,
         ),
         (
             back.clone().assert_coin_announcement(announced(b"other")),
@@ -546,6 +625,20 @@ fn test_requests_can_mint_nfts() -> anyhow::Result<()> {
         let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
         request(&test, coin_spends)?;
     }
+
+    // The launchers of these are worth nothing until the vault adds to them.
+    let pair = test.sim.new_coin(address, 2);
+    let mut conditions = Conditions::new();
+    for index in 0..2 {
+        let metadata = ctx.alloc_hashed(&())?;
+        let (mint, _) = IntermediateLauncher::new(pair.coin_id(), index, 2)
+            .create(&mut ctx)?
+            .mint_nft(&mut ctx, &NftMint::new(metadata, address, 300, None))?;
+        conditions = conditions.extend(mint);
+    }
+    let approval = test.use_coin(&mut ctx, pair, conditions)?;
+    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    request(&test, coin_spends)?;
 
     // Without the launcher's announcement, somebody else could mint a different one.
     let metadata = ctx.alloc_hashed(&())?;

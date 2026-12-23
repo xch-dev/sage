@@ -83,7 +83,7 @@ struct AssetToOffer {
 
 impl Sage {
     pub async fn make_offer(&self, req: MakeOffer) -> Result<MakeOfferResponse> {
-        self.make_offer_checked(req, None).await
+        Box::pin(self.make_offer_checked(req, None)).await
     }
 
     /// Makes the offer only if the royalties it pays on top of the offered XCH and CATs are
@@ -94,7 +94,7 @@ impl Sage {
         req: MakeOffer,
         expected: &MakeOfferRoyalties,
     ) -> Result<MakeOfferResponse> {
-        self.make_offer_checked(req, Some(expected)).await
+        Box::pin(self.make_offer_checked(req, Some(expected))).await
     }
 
     /// When an offer expires, given what was asked for. A vault's offers expire by default, since
@@ -213,7 +213,7 @@ impl Sage {
             // the database writes for afterwards.
             let prepared = self.prepare_offer_import(encoded_offer.clone()).await?;
 
-            self.submit_unchecked(split, &spends).await?;
+            self.submit_unchecked(split, true, &spends).await?;
 
             if let Some(prepared) = prepared {
                 self.insert_offer(prepared, OfferStatus::Pending, &spends)
@@ -468,7 +468,8 @@ impl Sage {
         );
 
         if auto_submit {
-            self.submit_unchecked(spend_bundle.clone(), spends).await?;
+            self.submit_unchecked(spend_bundle.clone(), true, spends)
+                .await?;
         } else {
             self.wallet()?
                 .hold_signed_transaction(&spend_bundle)

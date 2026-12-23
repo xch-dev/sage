@@ -314,7 +314,7 @@ impl TestWallet {
 
         let subscriptions = self
             .wallet
-            .insert_submitted_transaction(&peer, spend_bundle)
+            .insert_submitted_transaction(&peer, spend_bundle, true)
             .await?;
 
         self.sender

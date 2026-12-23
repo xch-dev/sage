@@ -304,13 +304,14 @@ impl Sage {
         let is_vault_transaction = wallet.is_vault_transaction(&spend_bundle).await?;
 
         if is_vault_transaction {
-            self.submit_unchecked(spend_bundle.clone(), &spends).await?;
+            self.submit_unchecked(spend_bundle.clone(), false, &spends)
+                .await?;
         }
 
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
                 if !is_vault_transaction {
-                    self.submit_unchecked(spend_bundle, &spends).await?;
+                    self.submit_unchecked(spend_bundle, false, &spends).await?;
                 }
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");

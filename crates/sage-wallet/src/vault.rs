@@ -1,6 +1,7 @@
 mod create;
 mod first_spend;
 mod follow;
+mod insisted;
 mod kit;
 mod layout;
 mod lookup;
@@ -25,6 +26,7 @@ mod testing;
 pub use create::*;
 pub use first_spend::*;
 pub use follow::*;
+pub(crate) use insisted::*;
 pub use kit::*;
 pub use layout::*;
 pub use lookup::*;

@@ -60,6 +60,7 @@ impl Sage {
     pub(crate) async fn submit(
         &self,
         spend_bundle: SpendBundle,
+        is_own: bool,
         spends: &SpendGuard<'_>,
     ) -> Result<()> {
         // A transaction past its deadline can't be included in a block, which is how a taken
@@ -74,12 +75,12 @@ impl Sage {
         let handle_sends = self.recheck_handle_sends(&spend_bundle.coin_spends).await?;
 
         if handle_sends.is_empty() {
-            return self.submit_unchecked(spend_bundle, spends).await;
+            return self.submit_unchecked(spend_bundle, is_own, spends).await;
         }
 
         let coin_spends = spend_bundle.coin_spends.clone();
 
-        if let Err(error) = self.submit_unchecked(spend_bundle, spends).await {
+        if let Err(error) = self.submit_unchecked(spend_bundle, is_own, spends).await {
             // It may be submitted again, and has to be checked again then.
             self.remember_handle_sends(&coin_spends, handle_sends);
             return Err(error);
@@ -90,10 +91,11 @@ impl Sage {
     }
 
     /// Saves a transaction to be submitted by the transaction queue, which marks its coins as
-    /// spent so that they aren't selected again.
+    /// spent so that they aren't selected again. `is_own` is whether this wallet just signed it.
     pub(crate) async fn submit_unchecked(
         &self,
         spend_bundle: SpendBundle,
+        is_own: bool,
         _spends: &SpendGuard<'_>,
     ) -> Result<()> {
         let wallet = self.wallet()?;
@@ -105,7 +107,7 @@ impl Sage {
             .ok_or(Error::NoPeers)?;
 
         let subscriptions = wallet
-            .insert_submitted_transaction(&peer, spend_bundle)
+            .insert_submitted_transaction(&peer, spend_bundle, is_own)
             .await?;
 
         self.command_sender
