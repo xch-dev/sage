@@ -4,7 +4,7 @@ use anyhow::Result;
 use sage_api::{
     Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey, DeleteWallet,
     FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, ImportWallet, Logout,
-    NewVaultKey, RaiseVaultOperationFee, SendXch, VaultInfo, VaultOperationState,
+    NewVaultKey, RaiseVaultOperationFee, Resync, SendXch, VaultInfo, VaultOperationState,
 };
 use sage_database::VaultOperation;
 use sage_wallet::{VAULT_FINAL_BLOCKS, Wallet, vault_p2_puzzle_hash};
@@ -186,6 +186,24 @@ async fn test_keep_database_during_a_change() -> Result<()> {
     let (app, fingerprint, _) = setup().await?;
     disconnect(&app).await;
     app.change_vault_keys(new_everyday_key()).await?;
+
+    // Resyncing doesn't forget it either, although it starts over with what's on chain.
+    let operation = last_operation(&app).await?;
+    app.sage
+        .write()
+        .await
+        .resync(Resync {
+            fingerprint,
+            delete_coins: true,
+            delete_assets: false,
+            delete_files: false,
+            delete_offers: false,
+            delete_addresses: false,
+            delete_blocks: false,
+        })
+        .await?;
+    assert_eq!(last_operation(&app).await?, operation);
+
     app.logout(Logout {}).await?;
     let network = app.sage.read().await.network().name.clone();
     let result = app
