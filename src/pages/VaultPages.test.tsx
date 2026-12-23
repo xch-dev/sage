@@ -176,14 +176,12 @@ async function createUpToReview() {
     target: { value: 'Savings' },
   });
   fireEvent.click(button('Continue'));
-  await waitFor(() => expect(isDisabled('I wrote them down')).toBe(false));
-  fireEvent.click(button('I wrote them down'));
+  await waitFor(() => expect(isDisabled('Continue')).toBe(false));
+  fireEvent.click(button('Continue'));
 
-  for (const input of screen.getAllByLabelText(/^Word \d+$/)) {
-    const label = document.querySelector(`label[for="${input.id}"]`);
-    const number = label?.textContent?.replace('Word ', '');
-    fireEvent.change(input, { target: { value: `word${number}` } });
-  }
+  fireEvent.change(screen.getByRole('textbox', { name: 'Recovery Words' }), {
+    target: { value: words },
+  });
   fireEvent.click(button('Continue'));
 }
 
@@ -198,13 +196,13 @@ it('only creates a vault for the fee that was shown', async () => {
   );
   renderPage('/create/vault');
   await createUpToReview();
-  expect(isDisabled('Create vault')).toBe(true);
+  expect(isDisabled('Create Vault')).toBe(true);
   await screen.findByText(/0\.0006/);
   expect(mocks.createVault).toHaveBeenLastCalledWith(
     expect.objectContaining({ auto_submit: false, fee: '0', fee_per_cost: 5 }),
   );
 
-  fireEvent.click(button('Create vault'));
+  fireEvent.click(button('Create Vault'));
   await screen.findByText(/^\/vault\/new|Creating/).catch(() => undefined);
   expect(mocks.createVault).toHaveBeenLastCalledWith({
     name: 'Savings',
@@ -227,7 +225,7 @@ it("doesn't create a vault that can't be paid for", async () => {
   renderPage('/create/vault');
   await createUpToReview();
   expect((await screen.findByRole('alert')).textContent).toBe('Too little');
-  expect(isDisabled('Create vault')).toBe(true);
+  expect(isDisabled('Create Vault')).toBe(true);
 });
 
 it('asks for a wallet first if none can pay', async () => {
@@ -242,7 +240,7 @@ it('warns about a short recovery wait, and refuses one under an hour', async () 
     target: { value: 'Savings' },
   });
   fireEvent.click(button(/^Advanced/));
-  const wait = screen.getByRole('textbox', { name: 'Recovery wait' });
+  const wait = screen.getByRole('textbox', { name: 'Recovery Wait' });
   expect(screen.queryByRole('alert')).toBeNull();
 
   fireEvent.change(wait, { target: { value: '2' } });
@@ -257,11 +255,11 @@ it('warns about a short recovery wait, and refuses one under an hour', async () 
 function find(query: string) {
   fireEvent.change(
     screen.getByRole('textbox', {
-      name: 'Recovery words, vault ID or address',
+      name: 'Recovery Words, Vault ID, or Address',
     }),
     { target: { value: query } },
   );
-  fireEvent.click(button('Find vault'));
+  fireEvent.click(button('Find Vault'));
 }
 
 it('adds the vault that recovery words find, along with the words', async () => {
@@ -278,7 +276,7 @@ it('adds the vault that recovery words find, along with the words', async () => 
   fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
     target: { value: 'Savings' },
   });
-  fireEvent.click(button('Add vault'));
+  fireEvent.click(button('Add Vault'));
   await screen.findByText(/^\/wallet/);
   expect(mocks.importVault).toHaveBeenCalledWith({
     name: 'Savings',
@@ -312,7 +310,7 @@ it('lets the user choose between several vaults', async () => {
   fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
     target: { value: 'Old' },
   });
-  fireEvent.click(button('Add without a key'));
+  fireEvent.click(button('Add Without a Key'));
   await waitFor(() =>
     expect(mocks.importVault).toHaveBeenCalledWith(
       expect.objectContaining({ vault_id: 'vault1second', key: null }),
@@ -336,11 +334,11 @@ it('adds a key that was entered for a vault found by its ID', async () => {
   fireEvent.change(await screen.findByRole('textbox', { name: 'Name' }), {
     target: { value: 'Savings' },
   });
-  const key = screen.getByRole('textbox', { name: /^Recovery or everyday/ });
+  const key = screen.getByRole('textbox', { name: /^Recovery or Everyday/ });
   fireEvent.change(key, { target: { value: 'word word' } });
-  expect(isDisabled('Add vault')).toBe(true);
+  expect(isDisabled('Add Vault')).toBe(true);
   fireEvent.change(key, { target: { value: otherWords } });
-  fireEvent.click(button('Add vault'));
+  fireEvent.click(button('Add Vault'));
   await waitFor(() =>
     expect(mocks.importVault).toHaveBeenCalledWith(
       expect.objectContaining({ key: otherWords }),
@@ -357,12 +355,12 @@ it('notices recovery words in the ordinary import', async () => {
   const [key, name] = screen.getAllByRole('textbox');
   fireEvent.change(key, { target: { value: words } });
   fireEvent.change(name, { target: { value: 'Wallet' } });
-  await waitFor(() => expect(isDisabled('Add wallet')).toBe(false));
-  fireEvent.click(button('Add wallet'));
+  await waitFor(() => expect(isDisabled('Add Wallet')).toBe(false));
+  fireEvent.click(button('Add Wallet'));
   await screen.findByText('These words recover a vault');
   expect(mocks.importWallet).not.toHaveBeenCalled();
 
-  fireEvent.click(button('Add the vault'));
+  fireEvent.click(button('Add the Vault'));
   await screen.findByText('You have its recovery key');
 });
 
@@ -374,8 +372,8 @@ it('adds an ordinary wallet even if it is offline', async () => {
   const [key, name] = screen.getAllByRole('textbox');
   fireEvent.change(key, { target: { value: words } });
   fireEvent.change(name, { target: { value: 'Wallet' } });
-  await waitFor(() => expect(isDisabled('Add wallet')).toBe(false));
-  fireEvent.click(button('Add wallet'));
+  await waitFor(() => expect(isDisabled('Add Wallet')).toBe(false));
+  fireEvent.click(button('Add Wallet'));
   await screen.findByText(/^\/wallet/);
 });
 
@@ -401,7 +399,7 @@ it('only shows the address once the vault exists', async () => {
   mocks.sync.receive_address = 'txch1address';
   mocks.vault.current = creation({});
   renderPage('/vault/new');
-  await screen.findByText('Creating your vault');
+  await screen.findByText('Creating Your Vault');
   expect(screen.queryByText('txch1address')).toBeNull();
   cleanup();
 

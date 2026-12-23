@@ -97,7 +97,7 @@ function UnexpectedRecovery({ recovery }: RecoveryNoticeProps) {
               className='h-auto min-h-11 whitespace-normal sm:min-h-9'
               onClick={() => navigate('/keys/replace-recovery')}
             >
-              <Trans>Stop and replace the recovery key</Trans>
+              <Trans>Stop and Replace Recovery Key</Trans>
             </Button>
           ) : (
             <Button
@@ -105,7 +105,7 @@ function UnexpectedRecovery({ recovery }: RecoveryNoticeProps) {
               className='h-11 sm:h-9'
               onClick={() => setIsAdding(true)}
             >
-              <Trans>Add the everyday key</Trans>
+              <Trans>Add Everyday Key</Trans>
             </Button>
           )}
           <Button
@@ -113,7 +113,7 @@ function UnexpectedRecovery({ recovery }: RecoveryNoticeProps) {
             className='h-auto min-h-11 whitespace-normal bg-background sm:min-h-9'
             onClick={acknowledge}
           >
-            <Trans>I started it on another device</Trans>
+            <Trans>I Started It on Another Device</Trans>
           </Button>
         </div>
         {isAdding && <AddVaultKeyDialog onClose={() => setIsAdding(false)} />}
@@ -187,7 +187,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
           {isReady && canFinish ? (
             <Trans>Your recovery is ready to finish</Trans>
           ) : (
-            <Trans>Recovery in progress</Trans>
+            <Trans>Recovery in Progress</Trans>
           )}
         </span>
       }
@@ -221,22 +221,22 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
       <div className='flex flex-col gap-2 [&>button]:min-h-11 sm:flex-row sm:[&>button]:min-h-9'>
         {canFinish && !isAutomatic && isReady && (
           <Button onClick={() => setDialog('finish')}>
-            <Trans>Finish recovery</Trans>
+            <Trans>Finish Recovery</Trans>
           </Button>
         )}
         {canFinish && !isAutomatic && !isReady && (
           <Button variant='outline' onClick={() => setDialog('later')}>
-            <Trans>Finish it for me</Trans>
+            <Trans>Finish It for Me</Trans>
           </Button>
         )}
         {isAutomatic && (
           <CancelButton
-            label={<Trans>Don&apos;t finish it automatically</Trans>}
+            label={<Trans>Don&apos;t Finish It Automatically</Trans>}
           />
         )}
         {can_stop && vault.setup && (
           <Button variant='outline' onClick={() => setDialog('stop')}>
-            <Trans>Stop recovery</Trans>
+            <Trans>Stop Recovery</Trans>
           </Button>
         )}
         {can_stop && (!vault.setup || finish === 'stop_instead') && (
@@ -245,13 +245,13 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
             className='h-auto whitespace-normal'
             onClick={() => navigate('/keys/replace-recovery')}
           >
-            <Trans>Stop and replace the recovery key</Trans>
+            <Trans>Stop and Replace Recovery Key</Trans>
           </Button>
         )}
       </div>
-      <Disclosure label={<Trans>Technical details</Trans>}>
+      <Disclosure label={<Trans>Technical Details</Trans>}>
         <div className='space-y-2'>
-          <DetailLine label={<Trans>New everyday key</Trans>}>
+          <DetailLine label={<Trans>New Everyday Key</Trans>}>
             {target ? (
               <>
                 {describeKeys(target.everyday)}
@@ -265,7 +265,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
               <Trans>Unknown</Trans>
             )}
           </DetailLine>
-          <DetailLine label={<Trans>Can only do what was decided</Trans>}>
+          <DetailLine label={<Trans>Can Only Do What Was Decided</Trans>}>
             {recovery.is_sealed ? <Trans>Yes</Trans> : <Trans>No</Trans>}
           </DetailLine>
         </div>
@@ -276,7 +276,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
             </p>
             {isReady && (
               <Button variant='outline' onClick={() => setDialog('finish')}>
-                <Trans>Finish it anyway</Trans>
+                <Trans>Finish It Anyway</Trans>
               </Button>
             )}
           </>

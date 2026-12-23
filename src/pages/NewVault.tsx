@@ -101,7 +101,7 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
 
   return (
     <>
-      <Progress title={<Trans>Creating your vault</Trans>}>
+      <Progress title={<Trans>Creating Your Vault</Trans>}>
         <Trans>
           Usually about a minute. You can close Sage. It carries on when you
           open the vault again.
@@ -111,7 +111,7 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
         <Info className='h-4 w-4' />
         <AlertTitle>
           {isSlow || error ? (
-            <Trans>Still waiting</Trans>
+            <Trans>Still Waiting</Trans>
           ) : (
             <Trans>Taking longer than usual?</Trans>
           )}
@@ -130,10 +130,10 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
           )}
           <div className='mt-3 flex flex-col gap-2 sm:flex-row'>
             <Button variant='outline' onClick={() => setDialog('raise')}>
-              <Trans>Raise the fee</Trans>
+              <Trans>Raise Fee</Trans>
             </Button>
             <Button variant='ghost' onClick={() => setDialog('cancel')}>
-              <Trans>Give up</Trans>
+              <Trans>Give Up</Trans>
             </Button>
           </div>
         </AlertDescription>
@@ -142,14 +142,14 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
         <VaultFeeDialog
           open
           onOpenChange={close}
-          title={<Trans>Raise the fee</Trans>}
+          title={<Trans>Raise Fee</Trans>}
           description={
             <Trans>
               This replaces the transaction with one that pays more. The vault
               and its address stay the same.
             </Trans>
           }
-          submitLabel={<Trans>Raise the fee</Trans>}
+          submitLabel={<Trans>Raise Fee</Trans>}
           request={(fee, auto_submit) =>
             commands.raiseVaultOperationFee({ ...fee, auto_submit })
           }
@@ -159,7 +159,7 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
       {dialog === 'cancel' && (
         <CancelDialog
           title={<Trans>Give up on this vault?</Trans>}
-          submitLabel={<Trans>Give up</Trans>}
+          submitLabel={<Trans>Give Up</Trans>}
           onClose={close}
         />
       )}
@@ -172,7 +172,7 @@ function Cancelling() {
 
   return (
     <>
-      <Progress title={<Trans>Giving up on this vault</Trans>}>
+      <Progress title={<Trans>Giving Up on This Vault</Trans>}>
         <Trans>
           The coins that would have paid for it are going back to your wallet.
           Until that&apos;s final, the vault could still be created.
@@ -180,13 +180,13 @@ function Cancelling() {
       </Progress>
       <ActionBar>
         <Button variant='outline' onClick={() => setIsOpen(true)}>
-          <Trans>Raise the fee</Trans>
+          <Trans>Raise Fee</Trans>
         </Button>
       </ActionBar>
       {isOpen && (
         <CancelDialog
-          title={<Trans>Raise the fee</Trans>}
-          submitLabel={<Trans>Raise the fee</Trans>}
+          title={<Trans>Raise Fee</Trans>}
+          submitLabel={<Trans>Raise Fee</Trans>}
           onClose={() => setIsOpen(false)}
         />
       )}
@@ -274,7 +274,7 @@ function Failed() {
           loadingText={t`Removing`}
           onClick={remove}
         >
-          <Trans>Remove it from Sage</Trans>
+          <Trans>Remove From Sage</Trans>
         </LoadingButton>
       </ActionBar>
     </Panel>
@@ -329,7 +329,7 @@ function Ready({ vault, name }: { vault: VaultInfo; name: string }) {
           </AlertDescription>
         </Alert>
       )}
-      <Panel title={<Trans>Save your recovery kit</Trans>}>
+      <Panel title={<Trans>Save Your Recovery Kit</Trans>}>
         <p className='text-sm text-muted-foreground'>
           <Trans>
             It tells Sage how to find this vault. It has no secret words in it,
@@ -340,7 +340,7 @@ function Ready({ vault, name }: { vault: VaultInfo; name: string }) {
       </Panel>
       <ActionBar>
         <Button onClick={() => navigate('/wallet')}>
-          <Trans>Open vault</Trans>
+          <Trans>Open Vault</Trans>
         </Button>
       </ActionBar>
     </>

@@ -20,7 +20,7 @@ export function VaultPaymentPanel({
       <Alert>
         <Info className='h-4 w-4' />
         <AlertTitle>
-          <Trans>No network fee</Trans>
+          <Trans>No Network Fee</Trans>
         </AlertTitle>
         <AlertDescription>
           <Trans>

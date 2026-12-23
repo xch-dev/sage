@@ -4,7 +4,7 @@ A vault is a wallet with two kinds of keys. The **everyday key** spends from it.
 can't spend anything. All it can do is replace the everyday key, which takes effect after a wait
 (12 hours by default) during which the everyday key can stop it.
 
-This describes how Sage builds, finds and spends vaults, for people who work on Sage or on something
+This describes how Sage builds, finds, and spends vaults, for people who work on Sage or on something
 that has to understand its vaults. The code is in `crates/sage-wallet/src/vault/`, and the endpoints
 are in `crates/sage/src/endpoints/vault*.rs`.
 
@@ -101,12 +101,12 @@ fast forward may say that it's no longer valid, even though it can still be take
 
 ## RPC and connected apps
 
-Vaults have the same endpoints as other wallets for sending, minting, offers and so on. Each endpoint
+Vaults have the same endpoints as other wallets for sending, minting, offers, and so on. Each endpoint
 says in its documentation what it does for a vault. The ones that are only for vaults are:
 
 | Endpoint                                                                     | What it does                                               |
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `find_vaults`, `import_vault`                                                | Finds vaults by words, ID, address or recovery kit         |
+| `find_vaults`, `import_vault`                                                | Finds vaults by words, ID, address, or recovery kit        |
 | `get_vault`, `get_vault_recovery_kit`                                        | What the open vault is doing, and a file that describes it |
 | `get_vault_payers`, `create_vault`                                           | Creates a vault with another wallet's funds                |
 | `add_vault_key`                                                              | Lets Sage sign with one of the open vault's keys           |

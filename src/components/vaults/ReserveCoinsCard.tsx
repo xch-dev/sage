@@ -65,7 +65,7 @@ export function ReserveCoinsCard({
 
   return (
     <OfferSettingCard
-      title={<Trans>Reserve exact coins first</Trans>}
+      title={<Trans>Reserve Exact Coins First</Trans>}
       description={description}
       toggle={{
         checked: isReserving,
@@ -75,11 +75,11 @@ export function ReserveCoinsCard({
     >
       <div className='flex max-w-xs flex-col gap-1.5'>
         <Label htmlFor='reserve-fee'>
-          <Trans>Fee to reserve them</Trans>
+          <Trans>Reserve Fee</Trans>
         </Label>
         <FeeAmountInput
           id='reserve-fee'
-          aria-label={t`Fee to reserve them`}
+          aria-label={t`Reserve Fee`}
           value={fee}
           onValueChange={(values, sourceInfo) => {
             if (sourceInfo?.source === 'prop') return;

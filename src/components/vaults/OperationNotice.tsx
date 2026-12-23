@@ -107,7 +107,7 @@ function Pending({ operation }: { operation: VaultOperationInfo }) {
       <Actions>
         {!isFree && (
           <Button variant='outline' onClick={() => setIsRaising(true)}>
-            <Trans>Raise the fee</Trans>
+            <Trans>Raise Fee</Trans>
           </Button>
         )}
         <CancelButton />
@@ -116,14 +116,14 @@ function Pending({ operation }: { operation: VaultOperationInfo }) {
         <VaultFeeDialog
           open
           onOpenChange={setIsRaising}
-          title={<Trans>Raise the fee</Trans>}
+          title={<Trans>Raise Fee</Trans>}
           description={
             <Trans>
               This replaces the transaction with one that pays more, and does
               the same.
             </Trans>
           }
-          submitLabel={<Trans>Raise the fee</Trans>}
+          submitLabel={<Trans>Raise Fee</Trans>}
           request={(fee, auto_submit) =>
             commands.raiseVaultOperationFee({ ...fee, auto_submit })
           }
@@ -137,15 +137,15 @@ function Pending({ operation }: { operation: VaultOperationInfo }) {
 function pendingTitle(kind: VaultOperationKind): ReactNode {
   switch (kind) {
     case 'create':
-      return <Trans>Creating your vault</Trans>;
+      return <Trans>Creating Your Vault</Trans>;
     case 'change_keys':
-      return <Trans>Changing the keys</Trans>;
+      return <Trans>Changing the Keys</Trans>;
     case 'start_recovery':
-      return <Trans>Starting the recovery</Trans>;
+      return <Trans>Starting the Recovery</Trans>;
     case 'stop_recovery':
-      return <Trans>Stopping the recovery</Trans>;
+      return <Trans>Stopping the Recovery</Trans>;
     case 'finish_recovery':
-      return <Trans>Finishing the recovery</Trans>;
+      return <Trans>Finishing the Recovery</Trans>;
   }
 }
 
@@ -153,7 +153,7 @@ function Waiting({ operation }: { operation: VaultOperationInfo }) {
   return (
     <Notice
       icon={<Clock className='h-4 w-4' aria-hidden='true' />}
-      title={<Trans>Waiting for an earlier transaction</Trans>}
+      title={<Trans>Waiting for an Earlier Transaction</Trans>}
     >
       <p>
         {operation.kind === 'change_keys' ? (
@@ -203,7 +203,7 @@ function NeedsKey() {
     <Notice
       variant='warning'
       icon={<TriangleAlert className='h-4 w-4' aria-hidden='true' />}
-      title={<Trans>Enter your recovery words again</Trans>}
+      title={<Trans>Enter Your Recovery Words Again</Trans>}
     >
       <form onSubmit={submit} className='space-y-3'>
         <p>
@@ -213,7 +213,7 @@ function NeedsKey() {
           </Trans>
         </p>
         <WordsField
-          label={<Trans>Recovery words</Trans>}
+          label={<Trans>Recovery Words</Trans>}
           value={words}
           onChange={setWords}
           error={error}
@@ -225,7 +225,7 @@ function NeedsKey() {
             loadingText={t`Signing`}
             disabled={!isPossibleKey(words)}
           >
-            <Trans>Carry on</Trans>
+            <Trans>Continue</Trans>
           </LoadingButton>
           <CancelButton />
         </Actions>
@@ -238,7 +238,7 @@ function Cancelling() {
   return (
     <Notice
       icon={<Clock className='h-4 w-4' aria-hidden='true' />}
-      title={<Trans>Cancelled, but not final yet</Trans>}
+      title={<Trans>Cancelled, but Not Final Yet</Trans>}
     >
       <Trans>
         Sage no longer submits it, but it could still go through for a while.
@@ -323,7 +323,7 @@ function SaveNewKit() {
   return (
     <Actions>
       <Button variant='outline' onClick={save}>
-        <Trans>Save your new recovery kit</Trans>
+        <Trans>Save Your New Recovery Kit</Trans>
       </Button>
     </Actions>
   );
@@ -428,7 +428,7 @@ export function CancelButton({ label }: { label?: ReactNode }) {
               disabled={pending}
               onClick={() => setIsOpen(false)}
             >
-              <Trans>Keep going</Trans>
+              <Trans>Keep Going</Trans>
             </Button>
             <LoadingButton
               type='button'
@@ -437,7 +437,7 @@ export function CancelButton({ label }: { label?: ReactNode }) {
               loadingText={t`Cancelling`}
               onClick={cancel}
             >
-              <Trans>Cancel it</Trans>
+              <Trans>Cancel It</Trans>
             </LoadingButton>
           </DialogFooter>
         </DialogContent>

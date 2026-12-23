@@ -53,7 +53,7 @@ export function RecoveryKit({
         onClick={save}
       >
         <Download className='mr-2 h-4 w-4' aria-hidden='true' />
-        <Trans>Save recovery kit file</Trans>
+        <Trans>Save Recovery Kit File</Trans>
       </Button>
     </>
   );

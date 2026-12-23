@@ -113,7 +113,7 @@ export function TopNav({ isCollapsed }: NavProps) {
         <NavLink
           url={'/keys'}
           isCollapsed={isCollapsed}
-          message={<Trans>Keys &amp; recovery</Trans>}
+          message={<Trans>Keys &amp; Recovery</Trans>}
         >
           <KeyRound className={className} aria-hidden='true' />
         </NavLink>

@@ -13,14 +13,14 @@ interface RecoveryWordsPanelProps {
 
 interface RecoveryWordsStepsProps extends RecoveryWordsPanelProps {
   ref: React.Ref<HTMLHeadingElement>;
-  /** Whether it's at the second step, which checks what the user wrote down. */
+  /** Whether it's at the second step, which checks what the user saved. */
   isChecking: boolean;
   onCheckingChange: (isChecking: boolean) => void;
   onBack: () => void;
   onDone: () => void;
 }
 
-/** The two steps that make a new recovery key: write its words down, and check them. */
+/** The two steps that make a new recovery key: back its words up, and check them. */
 export function RecoveryWordsSteps({
   ref,
   isChecking,
@@ -34,6 +34,7 @@ export function RecoveryWordsSteps({
       <CheckWords
         headingRef={ref}
         mnemonic={panel.mnemonic}
+        isRecoveryKey
         submitLabel={<Trans>Continue</Trans>}
         onBack={() => onCheckingChange(false)}
         onDone={onDone}
@@ -52,14 +53,14 @@ export function RecoveryWordsSteps({
           disabled={!panel.mnemonic}
           onClick={() => onCheckingChange(true)}
         >
-          <Trans>I wrote them down</Trans>
+          <Trans>Continue</Trans>
         </Button>
       </ActionBar>
     </>
   );
 }
 
-/** The words of a new recovery key, for the user to write down. */
+/** The words of a new recovery key, for the user to back up. */
 function RecoveryWordsPanel({
   ref,
   mnemonic,
@@ -70,19 +71,19 @@ function RecoveryWordsPanel({
   return (
     <WordsPanel
       ref={ref}
-      title={<Trans>Write down your recovery key</Trans>}
+      title={<Trans>Back Up Your Recovery Key</Trans>}
       description={
         <Trans>
           You&apos;ll need these words if you lose this device or your everyday
-          key. Keep a copy somewhere else, like on paper at home. If you lose
-          both keys, nobody can get you back in.
+          key. Keep a copy somewhere else, such as on paper or in a password
+          manager. If you lose both keys, nobody can get you back in.
         </Trans>
       }
       mnemonic={mnemonic}
       onRegenerate={onRegenerate}
     >
       <SwitchRow
-        label={<Trans>Keep a copy in Sage too</Trans>}
+        label={<Trans>Keep a Copy in Sage</Trans>}
         description={
           <Trans>
             Handy if you only lose the everyday key. It doesn&apos;t replace the

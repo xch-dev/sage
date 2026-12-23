@@ -67,9 +67,9 @@ export function EverydayKeysField({
       <div className='space-y-2'>
         <Label htmlFor={`${id}-0`}>
           {isSeveral ? (
-            <Trans>Everyday keys</Trans>
+            <Trans>Everyday Keys</Trans>
           ) : (
-            <Trans>Everyday key</Trans>
+            <Trans>Everyday Key</Trans>
           )}
         </Label>
         {keys.map((key, index) => {
@@ -84,13 +84,13 @@ export function EverydayKeysField({
               >
                 <SelectTrigger
                   id={`${id}-${index}`}
-                  aria-label={isSeveral ? t`Everyday key ${number}` : undefined}
+                  aria-label={isSeveral ? t`Everyday Key ${number}` : undefined}
                 >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NEW_KEY}>
-                    <Trans>New key</Trans>
+                    <Trans>New Key</Trans>
                   </SelectItem>
                   {wallets.map(({ fingerprint, name }) => (
                     <SelectItem
@@ -101,7 +101,7 @@ export function EverydayKeysField({
                         keyValue(key) !== fingerprint.toString()
                       }
                     >
-                      <Trans>From wallet {name}</Trans>
+                      <Trans>From Wallet {name}</Trans>
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -138,12 +138,12 @@ export function EverydayKeysField({
             onClick={() => setKeys([...keys, { kind: 'new' }])}
           >
             <Plus className='mr-1.5 h-4 w-4' aria-hidden='true' />
-            <Trans>Add another key</Trans>
+            <Trans>Add Another Key</Trans>
           </Button>
         )}
       </div>
       <SwitchRow
-        label={<Trans>Use more than one key</Trans>}
+        label={<Trans>Use More Than One Key</Trans>}
         description={
           <Trans>Such as any 2 of 3 keys. Sage has all of them at first.</Trans>
         }
@@ -159,7 +159,7 @@ export function EverydayKeysField({
       {isSeveral && (
         <div className='flex items-center justify-between gap-4'>
           <Label htmlFor={`${id}-threshold`}>
-            <Trans>How many have to sign</Trans>
+            <Trans>Keys Needed to Sign</Trans>
           </Label>
           <Select
             value={threshold.toString()}

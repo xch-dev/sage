@@ -40,7 +40,7 @@ export function RecoverVault() {
 
   return (
     <VaultPage
-      title={<Trans>Recover this vault</Trans>}
+      title={<Trans>Recover This Vault</Trans>}
       onBack={back}
       isPossible={vault !== null && canStart(vault)}
     >
@@ -121,7 +121,7 @@ function RecoveryForm({
 
   return (
     <>
-      <Panel title={<Trans>What happens</Trans>}>
+      <Panel title={<Trans>What Happens</Trans>}>
         <ol className='space-y-2 text-sm'>
           <Step number={1}>
             <Trans>Sage makes a new everyday key.</Trans>
@@ -148,21 +148,21 @@ function RecoveryForm({
           </p>
         )}
       </Panel>
-      <Panel title={<Trans>Recovery key</Trans>}>
+      <Panel title={<Trans>Recovery Key</Trans>}>
         {recovery.can_sign && (
           <div role='radiogroup' className='space-y-2'>
             <Choice
               icon={LifeBuoy}
               isSelected={useCopy}
-              title={<Trans>Use the copy in Sage</Trans>}
+              title={<Trans>Use the Copy in Sage</Trans>}
               description={<Trans>Matches this vault</Trans>}
               onSelect={() => setUseCopy(true)}
             />
             <Choice
               icon={PenLine}
               isSelected={!useCopy}
-              title={<Trans>Type the 24 words</Trans>}
-              description={<Trans>From your written copy</Trans>}
+              title={<Trans>Enter the 24 Words</Trans>}
+              description={<Trans>From your backup</Trans>}
               onSelect={() => setUseCopy(false)}
             />
           </div>
@@ -176,9 +176,9 @@ function RecoveryForm({
                 key={index}
                 label={
                   words.length > 1 ? (
-                    <Trans>Words of recovery key {number}</Trans>
+                    <Trans>Words of Recovery Key {number}</Trans>
                   ) : (
-                    <Trans>Your 24 recovery words</Trans>
+                    <Trans>Your 24 Recovery Words</Trans>
                   )
                 }
                 value={value}
@@ -208,17 +208,13 @@ function RecoveryForm({
               loadingText={t`Adding`}
               onClick={useAsEverydayKey}
             >
-              <Trans>Use it in Sage</Trans>
+              <Trans>Use It in Sage</Trans>
             </LoadingButton>
           </AlertDescription>
         </Alert>
       ) : (
         <>
-          <Disclosure
-            label={
-              <Trans>Advanced: existing keys, several everyday keys</Trans>
-            }
-          >
+          <Disclosure label={<Trans>Advanced</Trans>}>
             <EverydayKeysField
               value={everyday}
               onChange={setEveryday}
@@ -236,7 +232,7 @@ function RecoveryForm({
               disabled={!payment.confirmed}
               onClick={start}
             >
-              <Trans>Start recovery</Trans>
+              <Trans>Start Recovery</Trans>
             </LoadingButton>
           </ActionBar>
         </>

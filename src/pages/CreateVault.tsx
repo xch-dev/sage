@@ -124,7 +124,7 @@ export default function CreateVault() {
               </Trans>
             </p>
             <Button className='mt-3' onClick={() => navigate('/create')}>
-              <Trans>Create a wallet</Trans>
+              <Trans>Create a Wallet</Trans>
             </Button>
           </AlertDescription>
         </Alert>
@@ -142,7 +142,7 @@ export default function CreateVault() {
     >
       <Steps
         current={step}
-        names={[t`Name`, t`Recovery key`, t`Check`, t`Review`]}
+        names={[t`Name`, t`Recovery Key`, t`Verify`, t`Review`]}
       />
       {step === NAME_STEP && (
         <Form {...form}>
@@ -150,13 +150,13 @@ export default function CreateVault() {
             onSubmit={form.handleSubmit(() => setStep(WORDS_STEP))}
             className='space-y-4'
           >
-            <Panel ref={headingRef} title={<Trans>Name your vault</Trans>}>
+            <Panel ref={headingRef} title={<Trans>Name Your Vault</Trans>}>
               <WalletNameField />
             </Panel>
             <Panel title={<Trans>Your vault has two keys</Trans>}>
               <InfoRow
                 icon={KeyRound}
-                title={<Trans>Everyday key</Trans>}
+                title={<Trans>Everyday Key</Trans>}
                 description={
                   <Trans>
                     Approves everything you send. Sage makes a new one and keeps
@@ -166,11 +166,11 @@ export default function CreateVault() {
               />
               <InfoRow
                 icon={LifeBuoy}
-                title={<Trans>Recovery key</Trans>}
+                title={<Trans>Recovery Key</Trans>}
                 description={
                   <Trans>
                     Gets you back in if you lose the everyday key. It&apos;s 24
-                    words, and you&apos;ll write them down next.
+                    words, which you&apos;ll back up next.
                   </Trans>
                 }
               />
@@ -182,13 +182,7 @@ export default function CreateVault() {
                 </p>
               )}
             </Panel>
-            <Disclosure
-              label={
-                <Trans>
-                  Advanced: existing keys, several keys, recovery wait
-                </Trans>
-              }
-            >
+            <Disclosure label={<Trans>Advanced</Trans>}>
               <EverydayKeysField
                 value={everyday}
                 onChange={setEveryday}
@@ -229,21 +223,21 @@ export default function CreateVault() {
               </>
             }
           >
-            <DetailLine label={<Trans>Everyday key</Trans>}>
+            <DetailLine label={<Trans>Everyday Key</Trans>}>
               <EverydaySummary
                 count={everyday.keys.length}
                 threshold={everyday.threshold}
                 isNew={everyday.keys.every((key) => key.kind === 'new')}
               />
             </DetailLine>
-            <DetailLine label={<Trans>Recovery key</Trans>}>
+            <DetailLine label={<Trans>Recovery Key</Trans>}>
               {saveWords ? (
-                <Trans>24 words, written down and in Sage</Trans>
+                <Trans>24 words, backed up and in Sage</Trans>
               ) : (
-                <Trans>24 words, written down</Trans>
+                <Trans>24 words, backed up</Trans>
               )}
             </DetailLine>
-            <DetailLine label={<Trans>Recovery wait</Trans>}>
+            <DetailLine label={<Trans>Recovery Wait</Trans>}>
               {waitText}
             </DetailLine>
           </Panel>
@@ -262,7 +256,7 @@ export default function CreateVault() {
             }
           >
             {cost.cost && (
-              <DetailLine label={<Trans>Vault coin</Trans>}>
+              <DetailLine label={<Trans>Vault Coin</Trans>}>
                 <UnitAmount amount={cost.cost.amount} />
               </DetailLine>
             )}
@@ -281,7 +275,7 @@ export default function CreateVault() {
               disabled={!cost.cost}
               onClick={create}
             >
-              <Trans>Create vault</Trans>
+              <Trans>Create Vault</Trans>
             </LoadingButton>
           </ActionBar>
         </>
@@ -296,7 +290,7 @@ function Page({
 }: React.PropsWithChildren<{ onBack: () => void }>) {
   return (
     <SafeAreaView>
-      <Header title={<Trans>Create a vault</Trans>} back={onBack} />
+      <Header title={<Trans>Create Vault</Trans>} back={onBack} />
       <Container>
         <Column>{children}</Column>
       </Container>

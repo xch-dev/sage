@@ -114,7 +114,7 @@ export default function ImportVault() {
 
   return (
     <SafeAreaView>
-      <Header title={<Trans>Add a vault</Trans>} back={goBack} />
+      <Header title={<Trans>Add Vault</Trans>} back={goBack} />
       <Container>
         <Column>
           {selected && result ? (
@@ -189,7 +189,7 @@ function SearchForm({
       <Panel>
         <div className='space-y-1.5'>
           <Label htmlFor={id}>
-            <Trans>Recovery words, vault ID or address</Trans>
+            <Trans>Recovery Words, Vault ID, or Address</Trans>
           </Label>
           <Textarea
             id={id}
@@ -223,7 +223,7 @@ function SearchForm({
           type='file'
           accept='.json,application/json'
           className='hidden'
-          aria-label={t`Recovery kit file`}
+          aria-label={t`Recovery Kit File`}
           onChange={openFile}
         />
         <Button
@@ -233,7 +233,7 @@ function SearchForm({
           onClick={() => fileInput.current?.click()}
         >
           <FileUp className='mr-2 h-4 w-4' aria-hidden='true' />
-          <Trans>Open a recovery kit file</Trans>
+          <Trans>Open Recovery Kit File</Trans>
         </Button>
       </Panel>
       <ActionBar>
@@ -243,7 +243,7 @@ function SearchForm({
           loadingText={t`Looking`}
           disabled={!canSearch}
         >
-          <Trans>Find vault</Trans>
+          <Trans>Find Vault</Trans>
         </LoadingButton>
       </ActionBar>
     </form>
@@ -272,7 +272,7 @@ function QueryDescription({ recognized }: { recognized: VaultQuery | null }) {
         </Trans>
       );
     case 'recovery_kit':
-      return <Trans>Recovery kit</Trans>;
+      return <Trans>Recovery Kit</Trans>;
     case 'some_words': {
       const count = recognized.count;
       return <Trans>{count} words so far. A recovery key has 24.</Trans>;
@@ -301,7 +301,7 @@ function SearchResults({
         <Panel
           title={
             vaults.length === 1 ? (
-              <Trans>Found a vault</Trans>
+              <Trans>Found a Vault</Trans>
             ) : (
               <Trans>These words belong to several vaults</Trans>
             )
@@ -350,7 +350,7 @@ function SearchResults({
               {type === 'address' ? (
                 <Trans>
                   That only works once the vault has sent something from the
-                  address. Use the recovery words, the vault ID or the recovery
+                  address. Use the recovery words, the vault ID, or the recovery
                   kit instead.
                 </Trans>
               ) : type === 'words' ? (
@@ -469,7 +469,7 @@ function FoundVaultForm({
             loadingText={t`Opening`}
             onClick={() => addWallet(commands.login({ fingerprint }))}
           >
-            <Trans>Open it</Trans>
+            <Trans>Open It</Trans>
           </LoadingButton>
         </ActionBar>
       </Panel>
@@ -484,7 +484,7 @@ function FoundVaultForm({
           title={
             <span className='flex items-center gap-2'>
               <Check className='h-4 w-4' aria-hidden='true' />
-              <Trans>Found the vault</Trans>
+              <Trans>Found the Vault</Trans>
             </span>
           }
         >
@@ -493,13 +493,13 @@ function FoundVaultForm({
           </DetailLine>
           {setup ? (
             <>
-              <DetailLine label={<Trans>Everyday key</Trans>}>
+              <DetailLine label={<Trans>Everyday Key</Trans>}>
                 {describeKeys(setup.everyday)}
               </DetailLine>
-              <DetailLine label={<Trans>Recovery key</Trans>}>
+              <DetailLine label={<Trans>Recovery Key</Trans>}>
                 {describeKeys(setup.recovery)}
               </DetailLine>
-              <DetailLine label={<Trans>Recovery wait</Trans>}>
+              <DetailLine label={<Trans>Recovery Wait</Trans>}>
                 {formatWait(setup.recovery_wait)}
               </DetailLine>
             </>
@@ -572,7 +572,7 @@ function FoundVaultForm({
               )}
               <div className='space-y-1.5'>
                 <Label htmlFor={`${id}-key`}>
-                  <Trans>Recovery or everyday key (optional)</Trans>
+                  <Trans>Recovery or Everyday Key (Optional)</Trans>
                 </Label>
                 <Textarea
                   id={`${id}-key`}
@@ -599,7 +599,7 @@ function FoundVaultForm({
             </Panel>
           )
         )}
-        <Panel title={<Trans>Name it</Trans>}>
+        <Panel title={<Trans>Name It</Trans>}>
           <WalletNameField />
         </Panel>
         <ActionBar>
@@ -610,9 +610,9 @@ function FoundVaultForm({
             disabled={!form.watch('name').trim() || !isKeyValid}
           >
             {canSign || isQueryKey || recognizedKey !== null ? (
-              <Trans>Add vault</Trans>
+              <Trans>Add Vault</Trans>
             ) : (
-              <Trans>Add without a key</Trans>
+              <Trans>Add Without a Key</Trans>
             )}
           </LoadingButton>
         </ActionBar>

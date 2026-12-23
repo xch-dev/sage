@@ -19,7 +19,7 @@ export function RecoveryWaitField({
   return (
     <div className='space-y-1.5'>
       <Label htmlFor={id}>
-        <Trans>Recovery wait</Trans>
+        <Trans>Recovery Wait</Trans>
       </Label>
       <div className='flex items-center gap-2'>
         <Input

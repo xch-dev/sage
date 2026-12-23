@@ -75,7 +75,7 @@ export function VaultCostPanel({
     <Panel title={<Trans>Cost</Trans>}>
       <div className='space-y-1.5'>
         <Label htmlFor={`${id}-fee`}>
-          <Trans>Network fee</Trans>
+          <Trans>Network Fee</Trans>
         </Label>
         <FeeAmountInput
           id={`${id}-fee`}
@@ -84,7 +84,7 @@ export function VaultCostPanel({
         />
       </div>
       <div className='space-y-2' aria-live='polite'>
-        <DetailLine label={<Trans>You pay</Trans>}>
+        <DetailLine label={<Trans>You Pay</Trans>}>
           {cost ? <UnitAmount amount={cost.fee} /> : error ? '—' : '…'}
         </DetailLine>
         {children}
@@ -100,7 +100,7 @@ export function VaultCostPanel({
       {payers.length > 0 && onPayerChange && (
         <div className='space-y-1.5'>
           <Label htmlFor={`${id}-payer`}>
-            <Trans>Paid by</Trans>
+            <Trans>Paid By</Trans>
           </Label>
           <Select
             value={payer?.toString() ?? defaultPayer}
@@ -114,7 +114,7 @@ export function VaultCostPanel({
             <SelectContent>
               {canVaultPay && (
                 <SelectItem value={THIS_VAULT}>
-                  <Trans>This vault</Trans>
+                  <Trans>This Vault</Trans>
                 </SelectItem>
               )}
               {payers.map((wallet) => (

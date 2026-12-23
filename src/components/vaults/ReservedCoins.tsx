@@ -88,7 +88,7 @@ export function ReservedCoins() {
 
   return (
     <div className='mt-4'>
-      <Panel title={<Trans>Set aside for other offers</Trans>}>
+      <Panel title={<Trans>Set Aside for Other Offers</Trans>}>
         <p className='text-sm text-muted-foreground'>
           <Trans>
             These still belong to your vault, but aren&apos;t in its balance.
@@ -121,7 +121,7 @@ export function ReservedCoins() {
                 disabled={isTransactionDisabled}
                 onClick={() => setTaking(group)}
               >
-                <Trans>Take back</Trans>
+                <Trans>Take Back</Trans>
               </Button>
             </li>
           ))}
