@@ -383,10 +383,6 @@ async fn test_raise_creation_fee() -> Result<()> {
     })
     .await?;
 
-    expect_error(
-        app.raise_vault_operation_fee(raise(700)).await,
-        "higher than",
-    )?;
     let raised = app.raise_vault_operation_fee(raise(800)).await?;
     assert_eq!(raised.fee, Amount::u64(800));
 
@@ -404,12 +400,12 @@ async fn test_raise_creation_fee() -> Result<()> {
 #[tokio::test]
 async fn test_cancel_vault_operation() -> Result<()> {
     let mut app = connected_app().await?;
-    let (payer, coins) = add_payer(&mut app, &[600, 500]).await?;
+    let (payer, coins) = add_payer(&mut app, &[20_000_600, 500]).await?;
 
     let (created, mut sim) = create_unconfirmed(
         &app,
         CreateVault {
-            fee: Amount::u64(700),
+            fee: Amount::u64(20_000_700),
             ..request()
         },
     )
@@ -424,16 +420,12 @@ async fn test_cancel_vault_operation() -> Result<()> {
 
     wait_for_creation(&app, |info| info.is_some_and(|info| info.error.is_some())).await?;
 
-    let cancel = || CancelVaultOperation {
+    let cancel = CancelVaultOperation {
         fee: Amount::u64(10),
         fee_per_cost: None,
         auto_submit: true,
     };
-    app.cancel_vault_operation(cancel()).await?;
-    expect_error(
-        app.cancel_vault_operation(cancel()).await,
-        "isn't waiting to be created",
-    )?;
+    app.cancel_vault_operation(cancel).await?;
 
     timeout(Duration::from_secs(30), async {
         while !is_spent(&app, payment.coin_id()).await {

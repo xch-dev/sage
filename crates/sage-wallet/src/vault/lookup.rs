@@ -29,7 +29,7 @@ use crate::{
     parse_vault_coin_spend, vault_marker_puzzle_hash, vault_p2_puzzle_hash,
 };
 
-use super::status::vault_config;
+use super::status::{hash_before_current, vault_config};
 
 /// How many markers are read at once.
 const MARKER_BATCH_SIZE: usize = 20;
@@ -117,7 +117,7 @@ pub async fn find_vault_markers(
     })
 }
 
-/// Returns every marker, and whether all of them were read.
+/// Returns the markers that could be read, and whether that's all of them.
 async fn find_markers_from_peer(
     peer: &WalletPeer,
     recovery_key: PublicKey,
@@ -144,6 +144,7 @@ async fn find_markers_from_peer(
     coins.sort_unstable_by_key(|&(height, coin)| (height, coin.coin_id()));
 
     let mut markers = Vec::new();
+    let mut is_complete = true;
 
     for batch in coins.chunks(MARKER_BATCH_SIZE) {
         if Instant::now() >= deadline {
@@ -153,9 +154,12 @@ async fn find_markers_from_peer(
 
         let spends = stream::iter(batch.iter().copied())
             .map(|(height, coin)| async move {
-                let spend = peer
-                    .fetch_puzzle_solution(coin.parent_coin_info, height)
-                    .await?;
+                let time_left = deadline.saturating_duration_since(Instant::now());
+                let spend = timeout(
+                    time_left,
+                    peer.fetch_puzzle_solution(coin.parent_coin_info, height),
+                )
+                .await??;
                 Ok::<_, WalletError>((height, coin, spend))
             })
             .buffered(MARKER_BATCH_SIZE)
@@ -163,7 +167,15 @@ async fn find_markers_from_peer(
             .await;
 
         for spend in spends {
-            let (height, coin, (puzzle_reveal, solution)) = spend?;
+            // Anyone can put coins there, so one that can't be read must not hide the others.
+            let (height, coin, (puzzle_reveal, solution)) = match spend {
+                Ok(spend) => spend,
+                Err(error) => {
+                    warn!("Failed to read a coin that could be a vault marker: {error}");
+                    is_complete = false;
+                    continue;
+                }
+            };
 
             if let Some(marker) = VaultMarker::from_parent_spend(
                 coin,
@@ -181,7 +193,7 @@ async fn find_markers_from_peer(
         }
     }
 
-    Ok((markers, true))
+    Ok((markers, is_complete))
 }
 
 /// What's known about the vault that an address belongs to.
@@ -343,13 +355,13 @@ impl VaultTrace {
 
     /// The layout that the vault has, or that it goes back to if a running recovery is stopped.
     pub fn config(&self) -> Option<&VaultConfig> {
+        let before = hash_before_current(self.coins.iter().map(|coin| coin.inner_puzzle_hash));
+        let earlier = before.and_then(|hash| self.layouts.get(&hash));
+
         vault_config(
             self.layout(),
             self.recovery(),
-            self.coins
-                .iter()
-                .rev()
-                .filter_map(|coin| Some(&self.layouts.get(&coin.inner_puzzle_hash?)?.0)),
+            earlier.map(|(layout, _)| layout),
         )
     }
 

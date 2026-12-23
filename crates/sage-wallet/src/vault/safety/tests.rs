@@ -5,7 +5,7 @@ use chia_wallet_sdk::{
     clvm_traits::{FromClvm, clvm_quote},
     clvm_utils::ToTreeHash,
     clvmr::{Allocator, NodePtr, SExp},
-    driver::{Cat, MipsSpend, P2Singleton, Vault},
+    driver::{Cat, MipsSpend, P2Singleton, Vault, VaultVersion},
     prelude::*,
     puzzles::SINGLETON_LAUNCHER_HASH,
     test::{Simulator, sign_transaction},
@@ -794,10 +794,10 @@ async fn test_stopping_can_return_to_the_same_keys() -> anyhow::Result<()> {
     let mut test = Test::recovering()?;
     let older = config(5, 2);
     let current = test.status.history.coins[1];
-    test.status
-        .history
-        .coins
-        .insert(1, row(current.coin, Some(hash_of(&older))));
+    test.status.history.coins.splice(
+        1..1,
+        [older.clone(), before].map(|config| row(current.coin, Some(hash_of(&config)))),
+    );
     let coin_spends = test.change(&mut ctx, &older, 5, unchanged, unchanged)?;
     test.refuse(
         VaultAction::StopRecovery { target: &older },
@@ -1105,6 +1105,7 @@ async fn test_start_and_finish_a_recovery() -> anyhow::Result<()> {
     // Once the wait is over, the new key takes over in the same transaction.
     let mut test = Test::recovering()?;
     test.sim.pass_time(WAIT * 2);
+    let finishing = VaultAction::FinishRecovery { target: &target };
     let finish = |ctx: &mut SpendContext,
                   test: &Test,
                   edit: &dyn Fn(&mut Vec<Condition>)|
@@ -1122,21 +1123,16 @@ async fn test_start_and_finish_a_recovery() -> anyhow::Result<()> {
     let coin_spends = finish(&mut ctx, &test, &|conditions| {
         conditions.remove(1);
     })?;
-    test.refuse(
-        VaultAction::FinishRecovery,
-        coin_spends,
-        VaultSafetyError::Reusable,
-    );
+    test.refuse(finishing, coin_spends, VaultSafetyError::Reusable);
 
     let coin_spends = finish(&mut ctx, &test, &unchanged)?;
     test.refuse(SPEND, coin_spends.clone(), VaultSafetyError::Recovering);
 
     // It's also possible without the new key, which takes no signature at all.
-    let alone = test.check(VaultAction::FinishRecovery, coin_spends[..1].to_vec())?;
+    let alone = test.check(finishing, coin_spends[..1].to_vec())?;
     assert!(alone.requests().is_empty() && !alone.needs_other_signatures());
 
-    test.accept(VaultAction::FinishRecovery, coin_spends, &[3])
-        .await?;
+    test.accept(finishing, coin_spends, &[3]).await?;
     Ok(())
 }
 
@@ -1346,4 +1342,45 @@ fn replace(
         let first = replace(allocator, first, path, change)?;
         allocator.new_pair(first, rest)?
     })
+}
+
+/// Another app can put more than one mojo into a vault of the original version, which only finishes
+/// with one.
+#[tokio::test]
+async fn test_recover_an_original_vault_with_more_mojos() -> anyhow::Result<()> {
+    let vault_config = VaultConfig {
+        version: VaultVersion::Legacy,
+        ..config(1, 2)
+    };
+    let mut test = Test::with(VaultLayout::Active(vault_config.clone()), 3)?;
+    let mut ctx = SpendContext::new();
+    let (spend, recovery) = spend_recovery_side(
+        &mut ctx,
+        &vault_config,
+        config(3, 2),
+        3,
+        Conditions::new().assert_before_seconds_absolute(EXPIRES_AT),
+        &[key(2).pk],
+    )?;
+    assert_eq!(recovery.amount, 1);
+    test.vault.spend(&mut ctx, &spend)?;
+    let start = VaultAction::StartRecovery {
+        recovery: &recovery,
+    };
+    test.accept(start, ctx.take(), &[2]).await?;
+
+    let mut test = Test::with(VaultLayout::Recovering(Box::new(recovery.clone())), 3)?;
+    test.sim.pass_time(WAIT * 2);
+    let spend = spend_finish_side(&mut ctx, &recovery)?;
+    test.vault.spend(&mut ctx, &spend)?;
+    let coin_spends = ctx.take();
+    let other = VaultAction::FinishRecovery {
+        target: &config(4, 2),
+    };
+    test.refuse(other, coin_spends.clone(), VaultSafetyError::WrongKeys);
+    let finish = VaultAction::FinishRecovery {
+        target: &recovery.target,
+    };
+    test.accept(finish, coin_spends, &[]).await?;
+    Ok(())
 }

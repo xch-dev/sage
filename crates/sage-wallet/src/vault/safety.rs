@@ -56,6 +56,8 @@ use crate::{
     vault_marker_puzzle_hash,
 };
 
+use super::layout::amount_after_recovery;
+
 /// The mode of a message from the vault's puzzle to one coin.
 pub const VAULT_MESSAGE_MODE: u8 = 0x17;
 
@@ -197,7 +199,10 @@ pub enum VaultAction<'a> {
     StartRecovery {
         recovery: &'a VaultRecoveryConfig,
     },
-    FinishRecovery,
+    /// The target is what the running recovery is expected to lead to.
+    FinishRecovery {
+        target: &'a VaultConfig,
+    },
 }
 
 /// Everything that decides whether a transaction is safe to sign for a vault.
@@ -360,7 +365,7 @@ impl VaultCheck<'_> {
             };
 
             self.check_everyday(&spends, &point, spend, rules, &mut requests)?;
-        } else if !matches!(self.action, VaultAction::FinishRecovery) {
+        } else if !matches!(self.action, VaultAction::FinishRecovery { .. }) {
             return Err(VaultSafetyError::MissingFirstSpend.into());
         }
 
@@ -400,14 +405,19 @@ impl VaultCheck<'_> {
                 };
 
                 self.check_everyday(spends, point, spend, rules, requests)?;
-                self.next_point(spend, VaultLayout::Active(target.clone()), true)
+                let layout = VaultLayout::Active(target.clone());
+                self.next_point(spend, layout, spend.coin.amount, true)
                     .map(Some)
             }
             (VaultAction::StartRecovery { recovery }, Some(VaultLayout::Active(config))) => {
                 self.check_start(point, spend, config, recovery, requests)?;
                 Ok(None)
             }
-            (VaultAction::FinishRecovery, Some(VaultLayout::Recovering(recovery))) => {
+            (VaultAction::FinishRecovery { target }, Some(VaultLayout::Recovering(recovery))) => {
+                if recovery.target != *target {
+                    return Err(VaultSafetyError::WrongKeys.into());
+                }
+
                 let opened = open_vault_spend(&mut Allocator::new(), spend)?;
 
                 if opened.side_hash != point.side.hashes.recovery_hash {
@@ -415,15 +425,18 @@ impl VaultCheck<'_> {
                 }
 
                 // It was all decided when the recovery started, and nobody has to sign it.
-                self.next_point(spend, VaultLayout::Active(recovery.target.clone()), false)
+                let layout = VaultLayout::Active(target.clone());
+                self.next_point(spend, layout, recovery.amount, false)
                     .map(Some)
             }
             (
-                VaultAction::StopRecovery { .. } | VaultAction::FinishRecovery,
+                VaultAction::StopRecovery { .. } | VaultAction::FinishRecovery { .. },
                 Some(VaultLayout::Active(_)),
             ) => Err(VaultSafetyError::NotRecovering.into()),
             // Whatever finishing it does wasn't checked by anyone.
-            (VaultAction::FinishRecovery, None) => Err(VaultSafetyError::UnknownLayout.into()),
+            (VaultAction::FinishRecovery { .. }, None) => {
+                Err(VaultSafetyError::UnknownLayout.into())
+            }
             (_, Some(VaultLayout::Recovering(_)) | None) => {
                 Err(VaultSafetyError::Recovering.into())
             }
@@ -486,12 +499,9 @@ impl VaultCheck<'_> {
         match self.action {
             VaultAction::Create { target }
             | VaultAction::ChangeKeys { target }
-            | VaultAction::StopRecovery { target } => Some(target),
+            | VaultAction::StopRecovery { target }
+            | VaultAction::FinishRecovery { target } => Some(target),
             VaultAction::StartRecovery { recovery } => Some(&recovery.target),
-            VaultAction::FinishRecovery => match &self.status.layout {
-                Some(VaultLayout::Recovering(recovery)) => Some(&recovery.target),
-                _ => None,
-            },
             VaultAction::Spend { .. } => None,
         }
     }
@@ -533,6 +543,7 @@ impl VaultCheck<'_> {
         &self,
         spend: &CoinSpend,
         layout: VaultLayout,
+        amount: u64,
         needs_memo: bool,
     ) -> Result<VaultPoint, WalletError> {
         let child = parse_vault_coin_spend(self.launcher_id, spend)?
@@ -541,7 +552,7 @@ impl VaultCheck<'_> {
         let inner_puzzle_hash: Bytes32 = vault_layout_hashes(&layout)?.inner_puzzle_hash.into();
 
         if child.coin.puzzle_hash != vault_puzzle_hash(self.launcher_id, inner_puzzle_hash)
-            || child.coin.amount != spend.coin.amount
+            || child.coin.amount != amount
         {
             return Err(VaultSafetyError::WrongKeys.into());
         }
@@ -593,7 +604,7 @@ impl VaultCheck<'_> {
 
         // Stopping a recovery is meant to go back to what the vault was before it.
         if matches!(self.action, VaultAction::StopRecovery { .. })
-            && self.status.config.as_ref() == Some(target)
+            && self.status.hash_before_recovery() == Some(hash)
         {
             return Ok(hash);
         }
@@ -884,7 +895,7 @@ impl VaultCheck<'_> {
                     if is_recreated
                         || coin.puzzle_hash != next_hash
                         || coin.amount != point.coin.amount
-                        || coin.amount != recovery.amount
+                        || recovery.amount != amount_after_recovery(config.version, coin.amount)
                     {
                         return Err(VaultSafetyError::WrongKeys.into());
                     }
@@ -922,7 +933,7 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::CoinNotNamed.into());
         }
 
-        self.next_point(spend, layout, true)?;
+        self.next_point(spend, layout, spend.coin.amount, true)?;
         requests.extend(self.vault_requests(spend, &config.recovery, delegated_hash)?);
 
         Ok(())

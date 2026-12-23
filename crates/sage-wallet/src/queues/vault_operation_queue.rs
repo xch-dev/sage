@@ -5,6 +5,7 @@ use std::{
 };
 
 use chia_wallet_sdk::prelude::*;
+use futures_util::future::join_all;
 use sage_database::{Database, VaultOperationKind, VaultOperationRow};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -14,7 +15,8 @@ use tracing::{info, warn};
 
 use crate::{
     PeerState, Status, SyncEvent, VAULT_FINAL_BLOCKS, VaultOperationStep, VaultStatus, WalletError,
-    WalletPeer, submit_to_peers, vault_operation_step, vault_payment_coin_id,
+    WalletPeer, do_peers_agree, is_final_after, is_finally_spent, submit_to_peers,
+    vault_operation_step, vault_payment_coin_id,
 };
 
 /// How long to wait before submitting something again that nodes accepted.
@@ -32,9 +34,16 @@ pub struct VaultOperationQueue {
     genesis_challenge: Bytes32,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
+    /// Whether peers can be asked when blocks were made, which the simulator doesn't support.
+    has_block_times: bool,
     /// When each transaction can be submitted again.
     submit_at: HashMap<Bytes32, Instant>,
+    /// The recovery whose start was looked up last, and when it can be looked up again.
+    recovery_checked: Option<(u32, Instant)>,
 }
+
+/// How long to wait before asking again when a recovery started, for as long as it can't be finished.
+const RECOVERY_CHECK_INTERVAL: Duration = Duration::from_mins(10);
 
 /// How an operation is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +66,7 @@ impl VaultOperationQueue {
         genesis_challenge: Bytes32,
         state: Arc<Mutex<PeerState>>,
         sync_sender: mpsc::Sender<SyncEvent>,
+        has_block_times: bool,
     ) -> Self {
         Self {
             db,
@@ -64,7 +74,9 @@ impl VaultOperationQueue {
             genesis_challenge,
             state,
             sync_sender,
+            has_block_times,
             submit_at: HashMap::new(),
+            recovery_checked: None,
         }
     }
 
@@ -82,6 +94,10 @@ impl VaultOperationQueue {
             } else {
                 self.process_change(row).await?;
             }
+        }
+
+        if self.has_block_times {
+            self.check_recovery_time().await?;
         }
 
         Ok(())
@@ -123,9 +139,15 @@ impl VaultOperationQueue {
             return Ok(());
         };
 
+        let genesis_challenge = self.genesis_challenge;
         let status = VaultStatus::load(&mut self.db.read_tx().await?, self.launcher_id).await?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let step = vault_operation_step(self.launcher_id, &row, &status.history, peak_height, now);
+
+        // The user was told that it won't happen anymore, and the keys that it's for could be gone.
+        if row.is_failed && !matches!(step, VaultOperationStep::Confirmed { .. }) {
+            return Ok(());
+        }
 
         match step {
             VaultOperationStep::Submit => {
@@ -167,41 +189,119 @@ impl VaultOperationQueue {
                 }
                 Ok(())
             }
-            VaultOperationStep::Failed => {
-                self.update(row.id, None, true, row.error.as_deref()).await
+            VaultOperationStep::Replaced { coin_id } => {
+                let is_over = do_peers_agree(&peers, |peer, peak_height| async move {
+                    let coin = peer.fetch_optional_coin(coin_id, genesis_challenge).await?;
+                    Ok(is_finally_spent(coin, peak_height))
+                })
+                .await;
+
+                self.end(&row, is_over).await
             }
-            VaultOperationStep::Cancelled => self.delete(row.id).await,
+            VaultOperationStep::Expiring { coin_id } => {
+                let is_known_to_be_spent = status
+                    .history
+                    .coins
+                    .iter()
+                    .any(|coin| coin.coin.coin_id() == coin_id && coin.spent_height.is_some());
+
+                let is_over = match row.last_expiration_timestamp {
+                    Some(expires_at) if now >= expires_at => {
+                        do_peers_agree(&peers, |peer, peak_height| async move {
+                            let coin = peer.fetch_optional_coin(coin_id, genesis_challenge).await?;
+
+                            // It could be what spent the coin, which has yet to be synced.
+                            if coin.is_some_and(|coin| coin.spent_height.is_some())
+                                && !is_known_to_be_spent
+                            {
+                                return Ok(false);
+                            }
+
+                            let block_timestamp =
+                                |height| peer.block_timestamp_if_transaction_block(height);
+                            is_final_after(block_timestamp, peak_height, expires_at).await
+                        })
+                        .await
+                    }
+                    _ => false,
+                };
+
+                self.end(&row, is_over).await
+            }
         }
+    }
+
+    /// Gives up on an operation once it can't be confirmed anymore.
+    async fn end(&self, row: &VaultOperationRow, is_over: bool) -> Result<(), WalletError> {
+        if is_over && row.is_cancelled {
+            self.delete(row.id).await
+        } else {
+            self.update(row.id, None, is_over, row.error.as_deref())
+                .await
+        }
+    }
+
+    /// Asks every peer when the running recovery started. If only one were asked and got it wrong,
+    /// it could look like the recovery can't be finished for years.
+    async fn check_recovery_time(&mut self) -> Result<(), WalletError> {
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, self.launcher_id).await?;
+
+        if status.is_wait_over(self.db.chain_timestamp().await?) != Some(false) {
+            return Ok(());
+        }
+
+        let Some((height, known)) = status
+            .history
+            .current()
+            .and_then(|coin| coin.created_height.zip(coin.created_timestamp))
+        else {
+            return Ok(());
+        };
+        let now = Instant::now();
+
+        if self
+            .recovery_checked
+            .is_some_and(|(checked, check_at)| checked == height && now < check_at)
+        {
+            return Ok(());
+        }
+
+        let peers = self.state.lock().await.peers();
+        let answers = join_all(peers.iter().map(|peer| peer.block_timestamp(height)))
+            .await
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+
+        let interval = match median_timestamp(answers) {
+            Some((header_hash, timestamp)) => {
+                if timestamp != known {
+                    warn!("The recovery started at {timestamp} rather than {known}");
+                    self.db
+                        .insert_block(height, header_hash, Some(timestamp.try_into()?), false)
+                        .await?;
+                    self.sync_sender.send(SyncEvent::VaultUpdated).await.ok();
+                }
+                RECOVERY_CHECK_INTERVAL
+            }
+            None => RETRY_INTERVAL,
+        };
+        self.recovery_checked = Some((height, now + interval));
+
+        Ok(())
     }
 
     /// Whether every peer that answers has a coin, deep enough that it can't disappear. The user can
     /// delete the vault's old keys once this is the case.
     async fn is_final_coin(&self, coin_id: Bytes32, peers: &[(WalletPeer, u32)]) -> bool {
-        let mut is_final = false;
-
-        for (peer, peak_height) in peers {
-            let coins = match peer
-                .fetch_coins(vec![coin_id], self.genesis_challenge)
-                .await
-            {
-                Ok(coins) => coins,
-                Err(error) => {
-                    warn!("Failed to check on the vault's change: {error}");
-                    continue;
-                }
-            };
-
-            is_final = coins
-                .first()
+        do_peers_agree(peers, |peer, peak_height| async move {
+            Ok(peer
+                .fetch_optional_coin(coin_id, self.genesis_challenge)
+                .await?
                 .and_then(|state| state.created_height)
-                .is_some_and(|height| *peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS));
-
-            if !is_final {
-                return false;
-            }
-        }
-
-        is_final
+                .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS)))
+        })
+        .await
     }
 
     /// The vault exists if its launcher does, and it can't exist anymore once the coin that would
@@ -318,5 +418,36 @@ impl VaultOperationQueue {
         }
 
         Ok(())
+    }
+}
+
+/// The answer in the middle, or the earlier one of two. If that's too early, nodes just turn down
+/// what comes too soon.
+fn median_timestamp(mut answers: Vec<(Bytes32, u64)>) -> Option<(Bytes32, u64)> {
+    answers.sort_by_key(|(_, timestamp)| *timestamp);
+    answers.get(answers.len().checked_sub(1)? / 2).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_median_timestamp() {
+        let median = |timestamps: &[u64]| {
+            median_timestamp(
+                timestamps
+                    .iter()
+                    .map(|&timestamp| (Bytes32::default(), timestamp))
+                    .collect(),
+            )
+            .map(|(_, timestamp)| timestamp)
+        };
+
+        assert_eq!(median(&[]), None);
+        assert_eq!(median(&[5]), Some(5));
+        assert_eq!(median(&[u64::MAX, 5]), Some(5));
+        assert_eq!(median(&[6, u64::MAX, 5]), Some(6));
+        assert_eq!(median(&[6, 0, 7]), Some(6));
     }
 }

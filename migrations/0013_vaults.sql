@@ -126,7 +126,8 @@ CREATE TABLE vault_markers (
  *
  * inner_puzzle_hash is what the vault has once the operation is done, and spend_bundle is the
  * latest attempt at it. payer is the fingerprint of the wallet that pays for it, if it isn't the
- * vault itself. If is_cancelled is set, it isn't submitted anymore, though it could still be
+ * vault itself. last_expiration_timestamp is when the last of all attempts expires, since any of them
+ * could still be confirmed until then. If is_cancelled is set, it isn't submitted anymore, though it could still be
  * confirmed. If cancel_spend_bundle is set as well, that's submitted instead, so that the operation
  * can never happen.
  *
@@ -134,13 +135,14 @@ CREATE TABLE vault_markers (
  * made it impossible, is_failed is set once that's final. error is why it was last turned down.
  */
 CREATE TABLE vault_operations (
-  id INTEGER NOT NULL PRIMARY KEY,
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
   kind INTEGER NOT NULL,
   inner_puzzle_hash BLOB NOT NULL,
   spend_bundle BLOB NOT NULL,
   payer INTEGER,
   fee BLOB NOT NULL,
   expiration_timestamp INTEGER,
+  last_expiration_timestamp INTEGER,
   is_cancelled BOOLEAN NOT NULL DEFAULT FALSE,
   cancel_spend_bundle BLOB,
   confirmed_height INTEGER,

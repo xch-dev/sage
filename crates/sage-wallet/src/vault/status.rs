@@ -16,7 +16,8 @@ pub struct VaultStatus {
     pub layout: Option<VaultLayout>,
     /// The recovery that the vault is in, even if what it leads to isn't known.
     pub recovery: Option<VaultRecoveryRow>,
-    /// The layout that the vault has, or that it goes back to if a running recovery is stopped.
+    /// The layout that the vault has, or had right before a running recovery. Stopping the recovery
+    /// can only go back to that if it's known.
     pub config: Option<VaultConfig>,
 }
 
@@ -53,6 +54,12 @@ impl VaultStatus {
             hashes,
             signers: self.config.as_ref()?.everyday.clone(),
         })
+    }
+
+    /// What the vault was right before the running recovery.
+    pub fn hash_before_recovery(&self) -> Option<Bytes32> {
+        self.recovery?;
+        hash_before_current(self.history.coins.iter().map(|coin| coin.inner_puzzle_hash))
     }
 
     /// The vault's current coin, ready to be spent.
@@ -122,25 +129,16 @@ impl VaultStatus {
             None => (None, None),
         };
 
-        let mut earlier = Vec::new();
-
         // Only a recovery needs anything older.
-        if recovery.is_some() {
-            for coin in history.coins.iter().rev() {
-                if let Some(hash) = coin.inner_puzzle_hash
-                    && let Some(layout) = tx.vault_layout(hash).await?
-                {
-                    let is_config = matches!(layout, VaultLayout::Active(_));
-                    earlier.push(layout);
-
-                    if is_config {
-                        break;
-                    }
-                }
-            }
-        }
-
-        let config = vault_config(layout.as_ref(), recovery.as_ref(), earlier.iter()).cloned();
+        let before = match recovery {
+            Some(_) => hash_before_current(history.coins.iter().map(|coin| coin.inner_puzzle_hash)),
+            None => None,
+        };
+        let earlier = match before {
+            Some(hash) => tx.vault_layout(hash).await?,
+            None => None,
+        };
+        let config = vault_config(layout.as_ref(), recovery.as_ref(), earlier.as_ref()).cloned();
 
         Ok(Self {
             history,
@@ -151,12 +149,22 @@ impl VaultStatus {
     }
 }
 
-/// The layout that a vault has, or that it goes back to if a running recovery is stopped. `earlier`
-/// is what the vault was like before, newest first.
+/// What the vault was before its newest inner puzzle, which is `None` if that isn't known. The coins
+/// are in the order that they were created in.
+pub(super) fn hash_before_current(
+    hashes: impl DoubleEndedIterator<Item = Option<Bytes32>>,
+) -> Option<Bytes32> {
+    let mut hashes = hashes.rev();
+    let current = hashes.next()??;
+    hashes.find(|&hash| hash != Some(current)).flatten()
+}
+
+/// The layout that a vault has, or had right before a running recovery, which is `earlier`. Anything
+/// older than that must not be used instead, since its recovery key could have been replaced.
 pub(super) fn vault_config<'a>(
     layout: Option<&'a VaultLayout>,
     recovery: Option<&VaultRecoveryRow>,
-    earlier: impl IntoIterator<Item = &'a VaultLayout>,
+    earlier: Option<&'a VaultLayout>,
 ) -> Option<&'a VaultConfig> {
     if let Some(VaultLayout::Active(config)) = layout {
         return Some(config);
@@ -165,14 +173,12 @@ pub(super) fn vault_config<'a>(
     // If there's no recovery, the vault has been changed to something that isn't known.
     let recovery = recovery?;
 
-    earlier
-        .into_iter()
-        .find_map(|layout| match layout {
-            VaultLayout::Active(config) => Some(config),
-            VaultLayout::Recovering(_) => None,
-        })
-        .filter(|config| {
-            vault_hashes(config)
-                .is_ok_and(|hashes| hashes.everyday_hash == recovery.everyday_hash.into())
-        })
+    match earlier? {
+        VaultLayout::Active(config) => Some(config),
+        VaultLayout::Recovering(_) => None,
+    }
+    .filter(|config| {
+        vault_hashes(config)
+            .is_ok_and(|hashes| hashes.everyday_hash == recovery.everyday_hash.into())
+    })
 }

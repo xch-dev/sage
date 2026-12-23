@@ -204,6 +204,11 @@ async fn test_other_spends_wait_for_a_change() -> anyhow::Result<()> {
     tx.cancel_vault_operation(id, None).await?;
     tx.commit().await?;
     send().await?;
+
+    // It's kept until nothing can undo that the vault was used for something else.
+    sleep(Duration::from_secs(1)).await;
+    assert!(operation(&wallet).await?.is_some());
+    mine(&wallet, VAULT_FINAL_BLOCKS).await?;
     wait_for_operation(&wallet, |row| row.is_none()).await
 }
 

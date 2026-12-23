@@ -1,4 +1,4 @@
-use std::{fs, sync::Arc};
+use std::{fs, iter, sync::Arc};
 
 use bip39::Mnemonic;
 use chia_wallet_sdk::{chia::protocol::Bytes48, driver::VaultVersion, prelude::*};
@@ -31,7 +31,14 @@ use crate::{
 
 /// The shortest recovery wait. Without enough time to stop a recovery, whoever finds the recovery
 /// words has as much control as the everyday key does.
-pub(super) const MIN_RECOVERY_WAIT: u64 = 60 * 60;
+const MIN_RECOVERY_WAIT: u64 = 60 * 60;
+
+/// The longest recovery wait. Anything above this is more likely to be a typo, which could make it
+/// impossible to recover the vault.
+const MAX_RECOVERY_WAIT: u64 = 365 * 24 * 60 * 60;
+
+/// How much more a transaction has to pay than the one that it replaces, or nodes turn it down.
+const MIN_FEE_INCREASE: u64 = 10_000_000;
 
 /// How often other coins are picked because the paying wallet's were spent since it was last synced.
 pub(super) const MAX_PAYMENT_ATTEMPTS: usize = 10;
@@ -83,9 +90,7 @@ impl Sage {
     }
 
     pub async fn create_vault(&mut self, req: CreateVault) -> Result<CreateVaultResponse> {
-        if req.recovery_wait < MIN_RECOVERY_WAIT {
-            return Err(Error::RecoveryWaitTooShort);
-        }
+        check_recovery_wait(req.recovery_wait)?;
 
         let recovery_keys = self.parse_recovery_keys(&req.recovery_keys)?;
         let everyday_keys = self.new_everyday_keys(&req.everyday_keys)?;
@@ -253,6 +258,9 @@ impl Sage {
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
         let payer = self.vault_payer(payer_fingerprint).await?;
         let _guard = payer.lock_spends().await;
+        let coin_ids = payment_coin_ids(&payer, launcher_id, &row).await?;
+        let spent = self.spent_payments(&coin_ids).await?;
+        let lowest_fee = self.lowest_payment_fee(&row, &spent).await?;
 
         let creation = self
             .make_vault_creation(
@@ -260,18 +268,17 @@ impl Sage {
                 CreationRequest {
                     config: &config,
                     keys: &everyday_secrets,
-                    fee: parse_amount(req.fee)?,
+                    fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
                     fee_per_cost: req.fee_per_cost,
-                    coin_ids: payment_coin_ids(&payer, launcher_id, &row).await?,
+                    coin_ids,
                 },
                 |_| markers.clone(),
             )
             .await?;
         let fee = self.cost_rules().await?.fee(&creation.coin_spends)?;
 
-        // Nodes don't replace a transaction with one that pays the same or less.
-        if fee <= row.operation.fee {
-            return Err(Error::VaultFeeNotRaised(row.operation.fee));
+        if fee < lowest_fee {
+            return Err(Error::VaultFeeNotRaised(lowest_fee));
         }
 
         if req.auto_submit {
@@ -300,7 +307,7 @@ impl Sage {
     ) -> Result<CancelVaultOperationResponse> {
         let wallet = self.wallet()?;
         let (launcher_id, _keys) = self.open_vault(&wallet)?;
-        let row = pending_operation(&wallet.db).await?;
+        let row = cancellable_operation(&wallet.db).await?;
 
         // It's only valid for what the vault is now, so it can never happen once the vault is used
         // for something else or it expires. That doesn't take a transaction.
@@ -331,17 +338,22 @@ impl Sage {
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
         let payer = self.vault_payer(payer_fingerprint).await?;
         let _guard = payer.lock_spends().await;
-        let coin_ids = payment_coin_ids(&payer, launcher_id, &row).await?;
+        // Nodes only replace a transaction with one that spends all of the same coins.
+        let mut coin_ids = payment_coin_ids(&payer, launcher_id, &row).await?;
+        self.check_payment(&coin_ids[..1]).await?;
+        let spent = self.spent_payments(&coin_ids).await?;
+        coin_ids.retain(|coin_id| !spent.contains(coin_id));
 
-        // The other coins are free again as soon as this one is spent.
-        let coin_ids = &coin_ids[..1];
-        self.check_payment(coin_ids).await?;
-
-        let fee = parse_amount(req.fee)?;
+        let lowest_fee = self.lowest_payment_fee(&row, &spent).await?;
+        let fee = replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee);
         let coin_spends = build_with_fee!(self, fee, req.fee_per_cost, |fee| payer
-            .cancel_vault_creation(coin_ids, fee)
+            .cancel_vault_creation(&coin_ids, fee)
             .await?);
         let fee = self.cost_rules().await?.fee(&coin_spends)?;
+
+        if fee < lowest_fee {
+            return Err(Error::VaultFeeNotRaised(lowest_fee));
+        }
 
         if req.auto_submit {
             let spend_bundle = payer
@@ -353,6 +365,19 @@ impl Sage {
                 )
                 .await?;
 
+            // If this has to be replaced as well, that has to spend the same coins again.
+            let mut tx = payer.db.tx().await?;
+            tx.hold_coins(
+                launcher_id,
+                &spend_bundle
+                    .coin_spends
+                    .iter()
+                    .map(|spend| spend.coin.coin_id())
+                    .collect_vec(),
+            )
+            .await?;
+            tx.commit().await?;
+
             let mut tx = wallet.db.tx().await?;
             tx.cancel_vault_operation(row.id, Some(&spend_bundle))
                 .await?;
@@ -362,6 +387,26 @@ impl Sage {
         Ok(CancelVaultOperationResponse {
             fee: Amount::u64(fee),
         })
+    }
+
+    /// The least that another transaction with a creation's coins has to pay. What was signed before
+    /// is only in the way if none of its coins have been spent.
+    async fn lowest_payment_fee(&self, row: &VaultOperationRow, spent: &[Bytes32]) -> Result<u64> {
+        let rules = self.cost_rules().await?;
+        let mut lowest_fee = 0;
+
+        for bundle in iter::once(&row.operation.spend_bundle).chain(&row.cancel_spend_bundle) {
+            if !bundle
+                .coin_spends
+                .iter()
+                .any(|spend| spent.contains(&spend.coin.coin_id()))
+            {
+                lowest_fee =
+                    lowest_fee.max(lowest_replacement_fee(rules.fee(&bundle.coin_spends)?));
+            }
+        }
+
+        Ok(lowest_fee)
     }
 
     /// Lets a wallet use the coins again that it held for vaults, once what it paid for is final or
@@ -824,6 +869,44 @@ pub(super) async fn pending_operation(db: &Database) -> Result<VaultOperationRow
         .into_iter()
         .find(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
         .ok_or(Error::VaultNotPending)
+}
+
+/// What can be cancelled. If that's the vault's creation, it can be cancelled again to pay more.
+async fn cancellable_operation(db: &Database) -> Result<VaultOperationRow> {
+    match pending_operation(db).await {
+        Err(Error::VaultNotPending) => db
+            .vault_operations()
+            .await?
+            .into_iter()
+            .find(|row| row.is_cancelled && !row.is_failed && row.cancel_spend_bundle.is_some())
+            .ok_or(Error::VaultNotPending),
+        result => result,
+    }
+}
+
+pub(super) fn check_recovery_wait(wait: u64) -> Result<()> {
+    if wait < MIN_RECOVERY_WAIT {
+        Err(Error::RecoveryWaitTooShort)
+    } else if wait > MAX_RECOVERY_WAIT {
+        Err(Error::RecoveryWaitTooLong)
+    } else {
+        Ok(())
+    }
+}
+
+/// The least that a transaction has to pay to replace one that nodes already have.
+pub(super) fn lowest_replacement_fee(replaced_fee: u64) -> u64 {
+    replaced_fee.saturating_add(MIN_FEE_INCREASE)
+}
+
+/// What a transaction pays at least if it replaces another one. If the user picked an exact fee
+/// that's too low, that's left to them.
+pub(super) fn replacement_fee(fee: u64, fee_per_cost: Option<f64>, lowest_fee: u64) -> u64 {
+    if fee_per_cost.is_some() {
+        fee.max(lowest_fee)
+    } else {
+        fee
+    }
 }
 
 /// The coins that pay for a vault, starting with the one that creates it.

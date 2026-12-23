@@ -4,7 +4,7 @@ use sage_api::{
     VaultRecoveryInfo, VaultSetup, VaultState,
 };
 use sage_config::VaultKey;
-use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultSigners};
+use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultRecoveryOrigin, VaultSigners};
 
 use crate::{Error, Result, encode_vault_id};
 
@@ -177,8 +177,8 @@ pub struct VaultFacts<'a> {
     pub config: Option<&'a VaultConfig>,
     /// When the newest coin was created.
     pub coin_timestamp: Option<u64>,
-    /// Whether the user knows about the running recovery.
-    pub is_expected: bool,
+    /// Who started the running recovery, if the wallet keeps track of that.
+    pub origin: Option<VaultRecoveryOrigin>,
     /// Whether the running recovery can be finished, if that can be told.
     pub is_wait_over: Option<bool>,
 }
@@ -204,12 +204,15 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
                 .map(|recovery| vault_setup(&recovery.target, keys))
                 .transpose()?,
             is_sealed: known.is_some_and(|recovery| recovery.is_sealed),
-            is_expected: facts.is_expected,
+            is_expected: facts
+                .origin
+                .is_some_and(|origin| origin != VaultRecoveryOrigin::Unknown),
             is_wait_over: facts.is_wait_over,
-            can_stop: facts
-                .config
-                .is_some_and(|config| can_sign_side(&config.everyday, keys)),
-            finish: vault_finish_option(facts.layout, facts.config, keys),
+            can_stop: known
+                .map(|recovery| &recovery.everyday)
+                .or(facts.config.map(|config| &config.everyday))
+                .is_some_and(|everyday| can_sign_side(everyday, keys)),
+            finish: vault_finish_option(facts.layout, facts.config, facts.origin, keys),
         })
     } else {
         None
@@ -243,24 +246,50 @@ fn can_sign_side(signers: &VaultSigners, keys: &[VaultKey]) -> bool {
     signers.can_sign_with(&available)
 }
 
-/// What finishing the running recovery means with these keys. `config` is what the vault goes back to
-/// if it's stopped instead.
+/// Whether other keys could sign for this side without any of these.
+fn can_others_sign(signers: &VaultSigners, keys: &[VaultKey]) -> bool {
+    let ours = signers
+        .bls_keys()
+        .filter(|public_key| {
+            keys.iter()
+                .any(|key| key.public_key.to_bytes() == public_key.to_bytes())
+        })
+        .count();
+
+    signers.members.len() - ours >= signers.threshold
+}
+
+/// What finishing the running recovery means with these keys. `config` is what the vault was before
+/// the recovery.
 pub fn vault_finish_option(
     layout: Option<&VaultLayout>,
     config: Option<&VaultConfig>,
+    origin: Option<VaultRecoveryOrigin>,
     keys: &[VaultKey],
 ) -> VaultFinishOption {
     let Some(VaultLayout::Recovering(recovery)) = layout else {
         return VaultFinishOption::Unknown;
     };
 
-    let can_stop = config.is_some_and(|config| can_sign_side(&config.everyday, keys));
-    let can_use = can_sign_side(&recovery.target.everyday, keys);
+    let target = &recovery.target;
+    let can_stop = can_sign_side(&recovery.everyday, keys);
+    let can_use = can_sign_side(&target.everyday, keys);
+
+    // Somebody else could have started it to get a key of their own into the vault, next to the ones
+    // that Sage has.
+    let is_shared = origin != Some(VaultRecoveryOrigin::Sage)
+        && (can_others_sign(&target.everyday, keys)
+            || config.is_none_or(|config| {
+                target.recovery != config.recovery || target.wait < config.wait
+            }));
+    let is_expected = origin.is_some_and(|origin| origin != VaultRecoveryOrigin::Unknown);
 
     // Whoever finishes a recovery that isn't sealed decides what else happens, so having the new keys
     // isn't enough to be safe.
-    if can_stop && !(can_use && recovery.is_sealed) {
+    if can_stop && !(can_use && recovery.is_sealed && is_expected && !is_shared) {
         VaultFinishOption::StopInstead
+    } else if can_use && is_shared {
+        VaultFinishOption::SharedControl
     } else if can_use {
         VaultFinishOption::Available
     } else if can_sign_side(&recovery.target.recovery, keys) {
@@ -300,66 +329,110 @@ mod tests {
         Ok(())
     }
 
-    /// The everyday key is 1 before the recovery and 3 after it, and the recovery key is 2.
+    fn public_key(byte: u8) -> PublicKey {
+        SecretKey::from_seed(&[byte; 32]).public_key()
+    }
+
+    /// The vault has the everyday key 1 and the recovery key 2 before the recovery.
+    fn finish_option(
+        target: VaultConfig,
+        is_sealed: bool,
+        origin: VaultRecoveryOrigin,
+        keys: &[u8],
+    ) -> VaultFinishOption {
+        let config = VaultConfig::new(public_key(1), public_key(2), 60);
+        let layout = VaultLayout::Recovering(Box::new(sage_database::VaultRecoveryConfig {
+            everyday: config.everyday.clone(),
+            wait: config.wait,
+            version: config.version,
+            target,
+            amount: 1,
+            is_sealed,
+        }));
+        let keys: Vec<VaultKey> = keys
+            .iter()
+            .map(|&byte| VaultKey {
+                fingerprint: byte.into(),
+                public_key: Bytes48::new(public_key(byte).to_bytes()),
+                derivation_index: None,
+            })
+            .collect();
+        vault_finish_option(Some(&layout), Some(&config), Some(origin), &keys)
+    }
+
     #[test]
     fn test_finish_options() {
-        let key = |byte: u8| SecretKey::from_seed(&[byte; 32]).public_key();
-        let config = VaultConfig::new(key(1), key(2), 60);
-        let option = |is_sealed, bytes: &[u8]| {
-            let layout = VaultLayout::Recovering(Box::new(sage_database::VaultRecoveryConfig {
-                everyday: config.everyday.clone(),
-                wait: config.wait,
-                version: config.version,
-                target: VaultConfig::new(key(3), key(2), 60),
-                amount: 1,
-                is_sealed,
-            }));
-            let keys: Vec<VaultKey> = bytes
-                .iter()
-                .map(|&byte| VaultKey {
-                    fingerprint: byte.into(),
-                    public_key: Bytes48::new(key(byte).to_bytes()),
-                    derivation_index: None,
-                })
-                .collect();
-            vault_finish_option(Some(&layout), Some(&config), &keys)
+        use VaultFinishOption::{Available, RecoverAgain, StopInstead, UnknownKeys};
+        use VaultRecoveryOrigin::{Acknowledged, Sage, Unknown};
+
+        let option = |is_sealed, origin, keys: &[u8]| {
+            let target = VaultConfig::new(public_key(3), public_key(2), 60);
+            finish_option(target, is_sealed, origin, keys)
         };
 
-        for (keys, sealed, unsealed) in [
-            (
-                [1, 2, 3].as_slice(),
-                VaultFinishOption::Available,
-                VaultFinishOption::StopInstead,
-            ),
-            (
-                &[1, 2],
-                VaultFinishOption::StopInstead,
-                VaultFinishOption::StopInstead,
-            ),
-            (
-                &[2, 3],
-                VaultFinishOption::Available,
-                VaultFinishOption::Available,
-            ),
-            (
-                &[2],
-                VaultFinishOption::RecoverAgain,
-                VaultFinishOption::RecoverAgain,
-            ),
-            (
-                &[],
-                VaultFinishOption::UnknownKeys,
-                VaultFinishOption::UnknownKeys,
-            ),
-        ] {
-            assert_eq!(option(true, keys), sealed, "{keys:?}");
-            assert_eq!(option(false, keys), unsealed, "{keys:?}");
+        for origin in [Sage, Acknowledged, Unknown] {
+            for (keys, sealed, unsealed) in [
+                (
+                    [1, 2, 3].as_slice(),
+                    // Only the user knows whether the recovery was meant to happen.
+                    if origin == Unknown {
+                        StopInstead
+                    } else {
+                        Available
+                    },
+                    StopInstead,
+                ),
+                (&[1, 2], StopInstead, StopInstead),
+                (&[2, 3], Available, Available),
+                (&[2], RecoverAgain, RecoverAgain),
+                (&[], UnknownKeys, UnknownKeys),
+            ] {
+                assert_eq!(option(true, origin, keys), sealed, "{origin:?} {keys:?}");
+                assert_eq!(option(false, origin, keys), unsealed, "{origin:?} {keys:?}");
+            }
         }
 
+        let config = VaultConfig::new(public_key(1), public_key(2), 60);
         assert_eq!(
-            vault_finish_option(None, Some(&config), &[]),
+            vault_finish_option(None, Some(&config), None, &[]),
             VaultFinishOption::Unknown
         );
+    }
+
+    /// Somebody else could start a recovery to the user's own new key and one of theirs.
+    #[test]
+    fn test_finish_option_with_shared_control() {
+        use VaultFinishOption::{Available, SharedControl, StopInstead};
+        use VaultRecoveryOrigin::{Acknowledged, Sage, Unknown};
+
+        let mut shared = VaultConfig::new(public_key(3), public_key(2), 60);
+        shared.everyday.members.extend(
+            VaultConfig::new(public_key(9), public_key(2), 60)
+                .everyday
+                .members,
+        );
+
+        // It takes the user's key as well, so nothing happens without it.
+        let mut both = shared.clone();
+        both.everyday.threshold = 2;
+        assert_eq!(finish_option(both, true, Unknown, &[3, 9]), Available);
+
+        let other_recovery_key = VaultConfig::new(public_key(3), public_key(9), 60);
+        let shorter_wait = VaultConfig::new(public_key(3), public_key(2), 59);
+        let longer_wait = VaultConfig::new(public_key(3), public_key(2), 61);
+        assert_eq!(finish_option(longer_wait, true, Unknown, &[3]), Available);
+
+        for target in [shared, other_recovery_key, shorter_wait] {
+            for origin in [Acknowledged, Unknown] {
+                let option = |keys| finish_option(target.clone(), true, origin, keys);
+                assert_eq!(option(&[3]), SharedControl, "{origin:?} {target:?}");
+                assert_eq!(option(&[1, 3]), StopInstead, "{origin:?} {target:?}");
+            }
+
+            let option = |keys| finish_option(target.clone(), true, Sage, keys);
+            assert_eq!(option(&[3]), Available, "{target:?}");
+            assert_eq!(option(&[1, 3]), Available, "{target:?}");
+        }
     }
 
     #[test]

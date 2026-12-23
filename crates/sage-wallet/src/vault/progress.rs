@@ -4,7 +4,7 @@
 mod tests;
 
 use chia_wallet_sdk::prelude::*;
-use sage_database::{VaultHistory, VaultOperationRow};
+use sage_database::{VaultCoin, VaultHistory, VaultOperationRow};
 
 use crate::{PendingVaultSpend, VAULT_FINAL_BLOCKS};
 
@@ -20,10 +20,12 @@ pub enum VaultOperationStep {
     Wait,
     /// It's in a block, which created this vault coin.
     Confirmed { coin_id: Bytes32, height: u32 },
-    /// The vault was turned into something else, and that's final.
-    Failed,
-    /// It was cancelled, and can't be confirmed anymore.
-    Cancelled,
+    /// It isn't signed again, so it's over once this coin was spent for something else, which seems to
+    /// be final.
+    Replaced { coin_id: Bytes32 },
+    /// It isn't signed again, so it's over once every attempt has expired. The coin that the last one
+    /// spends could still be on chain.
+    Expiring { coin_id: Bytes32 },
 }
 
 /// Finds out what's next for an operation, which turns the vault from what the signed transaction
@@ -40,18 +42,18 @@ pub fn vault_operation_step(
     else {
         return VaultOperationStep::Wait;
     };
+    let coin_id = attempt.coin.coin_id();
     let source = Some(attempt.inner_puzzle_hash);
     let target = Some(row.operation.inner_puzzle_hash);
 
     // If it did what it was for, it's done, even if the vault went back to what it was before. That
     // happens if somebody else stops a recovery, which must not be started again because of it.
-    let spent = history
+    let index = history
         .coins
         .iter()
-        .position(|coin| coin.coin == attempt.coin)
-        .and_then(|index| history.coins.get(index + 1));
+        .position(|coin| coin.coin == attempt.coin);
 
-    if let Some(next) = spent
+    if let Some(next) = index.and_then(|index| history.coins.get(index + 1))
         && next.inner_puzzle_hash == target
         && let Some(height) = next.created_height
     {
@@ -60,6 +62,12 @@ pub fn vault_operation_step(
             height,
         };
     }
+
+    let is_final = |coin: &VaultCoin| {
+        coin.spent_height
+            .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS))
+    };
+    let is_replaced = index.is_some_and(|index| is_final(&history.coins[index]));
 
     if let Some(current) = history.current() {
         if current.inner_puzzle_hash == source {
@@ -74,8 +82,8 @@ pub fn vault_operation_step(
             return match (row.is_cancelled, is_usable) {
                 (false, true) => VaultOperationStep::Submit,
                 (false, false) => VaultOperationStep::Sign,
-                (true, true) => VaultOperationStep::Wait,
-                (true, false) => VaultOperationStep::Cancelled,
+                (true, _) if is_replaced => VaultOperationStep::Replaced { coin_id },
+                (true, _) => VaultOperationStep::Expiring { coin_id },
             };
         }
     } else if !history.is_melted() {
@@ -90,7 +98,8 @@ pub fn vault_operation_step(
         .iter()
         .rposition(|coin| coin.inner_puzzle_hash == source)
     else {
-        return VaultOperationStep::Wait;
+        // A reorg took away what the vault was when this was signed.
+        return VaultOperationStep::Expiring { coin_id };
     };
 
     if let Some(next) = history.coins.get(index + 1)
@@ -103,13 +112,13 @@ pub fn vault_operation_step(
         };
     }
 
-    let is_final = history.coins[index]
-        .spent_height
-        .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS));
+    let last = &history.coins[index];
 
-    match (is_final, row.is_cancelled) {
-        (false, _) => VaultOperationStep::Wait,
-        (true, false) => VaultOperationStep::Failed,
-        (true, true) => VaultOperationStep::Cancelled,
+    if is_final(last) {
+        VaultOperationStep::Replaced {
+            coin_id: last.coin.coin_id(),
+        }
+    } else {
+        VaultOperationStep::Wait
     }
 }

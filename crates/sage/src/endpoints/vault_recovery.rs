@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use chia_wallet_sdk::{driver::VaultVersion, prelude::*};
 use itertools::Itertools;
 use sage_api::{
-    AcknowledgeVaultRecovery, AcknowledgeVaultRecoveryResponse, Amount, ContinueVaultRecovery,
-    ContinueVaultRecoveryResponse, FinishVaultRecovery, FinishVaultRecoveryResponse,
-    StartVaultRecovery, StartVaultRecoveryResponse, StopVaultRecovery, StopVaultRecoveryResponse,
-    VaultFinishOption, VaultRecoveryResponse,
+    AcknowledgeVaultRecovery, AcknowledgeVaultRecoveryResponse, Amount, CancelVaultOperation,
+    ContinueVaultRecovery, ContinueVaultRecoveryResponse, FinishVaultRecovery,
+    FinishVaultRecoveryResponse, StartVaultRecovery, StartVaultRecoveryResponse, StopVaultRecovery,
+    StopVaultRecoveryResponse, VaultFinishOption, VaultRecoveryResponse,
 };
+use sage_config::VaultKey;
 use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultOperationKind, VaultSigners};
 use sage_wallet::{VaultMarker, VaultSafetyError, VaultStatus, Wallet, WalletError};
 
@@ -83,6 +84,7 @@ impl Sage {
             keys: recovery_keys,
             target,
             is_for_later: false,
+            expires_at: None,
         };
 
         let fee = parse_amount(req.fee)?;
@@ -172,10 +174,17 @@ impl Sage {
         let _guard = wallet.lock_spends().await;
         let status = wallet.vault_status().await?;
         ensure_recovering(&status)?;
-        self.ensure_only_finishing(&wallet).await?;
+        self.ensure_not_stopping(&wallet).await?;
 
         let side = status.everyday_side().ok_or(Error::UnknownVaultSetup)?;
-        let config = status.config.as_ref().ok_or(Error::UnknownVaultSetup)?;
+
+        // Without knowing what the vault was before, it can't go back to that. But it can still get
+        // another recovery key, which is what somebody else's recovery calls for anyway.
+        let (recovery, wait) = match (&status.config, &status.layout) {
+            (Some(config), _) => (Some(&config.recovery), config.wait),
+            (None, Some(VaultLayout::Recovering(recovery))) => (None, recovery.wait),
+            _ => return Err(Error::UnknownVaultSetup),
+        };
 
         let recovery_keys = req
             .recovery_keys
@@ -186,20 +195,23 @@ impl Sage {
         let target = VaultConfig {
             everyday: side.signers.clone(),
             recovery: replace_signers(
-                &config.recovery,
+                recovery,
                 recovery_keys.as_deref(),
                 req.recovery_threshold,
                 VaultMember::recovery,
             )?,
-            wait: config.wait,
+            wait,
             version: VaultVersion::ForceSingletonRecreation,
         };
-        check_separate_vault_keys(&target)?;
 
         // The vault was the way that it was before the recovery anyway, but anything older should
         // stay in the past.
-        if target.recovery != config.recovery && has_had(&status, &target)? {
-            return Err(Error::EarlierVaultKeys);
+        if recovery != Some(&target.recovery) {
+            check_separate_vault_keys(&target)?;
+
+            if has_had(&status, &target)? {
+                return Err(Error::EarlierVaultKeys);
+            }
         }
 
         let recovery_keys = recovery_keys.unwrap_or_default();
@@ -216,6 +228,7 @@ impl Sage {
                 .await?,
             target,
             is_for_later: false,
+            expires_at: None,
         };
 
         let (payer, payer_info) = self.operation_payer(req.payer).await?;
@@ -276,13 +289,15 @@ impl Sage {
         ensure_recovering(&status)?;
         ensure_not_changing(&wallet.db).await?;
 
-        let option = vault_finish_option(status.layout.as_ref(), status.config.as_ref(), &keys);
+        let option = finish_option(&status, &keys);
 
         match option {
             VaultFinishOption::Available => {}
             VaultFinishOption::StopInstead => return Err(Error::RecoveryHasToBeStopped),
             VaultFinishOption::Unknown => return Err(Error::UnknownRecovery),
-            VaultFinishOption::RecoverAgain | VaultFinishOption::UnknownKeys => {
+            VaultFinishOption::SharedControl
+            | VaultFinishOption::RecoverAgain
+            | VaultFinishOption::UnknownKeys => {
                 if !req.accept_unknown_keys
                     || (req.when_ready && option == VaultFinishOption::UnknownKeys)
                 {
@@ -316,6 +331,7 @@ impl Sage {
             keys: self.vault_secret_keys(&keys, &[&target.everyday])?,
             target,
             is_for_later: has_to_wait,
+            expires_at: None,
         };
 
         let fee = parse_amount(req.fee)?;
@@ -432,6 +448,38 @@ impl Sage {
             .insert(launcher_id, keys);
     }
 
+    /// Doesn't finish a recovery anymore if it turns out that Sage can stop it, which is safer than
+    /// handing the vault to somebody else's keys. The user agreed to that when it wasn't possible.
+    pub(super) async fn reconsider_finishing(&mut self) -> Result<()> {
+        let wallet = self.wallet()?;
+        let (_, keys) = self.open_vault(&wallet)?;
+        let status = wallet.vault_status().await?;
+        let option = finish_option(&status, &keys);
+
+        let is_finishing = pending_operation(&wallet.db)
+            .await
+            .is_ok_and(|row| row.operation.kind == VaultOperationKind::FinishRecovery);
+
+        if is_finishing && option == VaultFinishOption::StopInstead {
+            self.cancel_vault_operation(CancelVaultOperation {
+                fee: Amount::u64(0),
+                fee_per_cost: None,
+                auto_submit: true,
+            })
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Forgets the recovery keys that were entered for any vault.
+    pub(super) fn forget_all_entered_keys(&self) {
+        self.entered_recovery_keys
+            .lock()
+            .expect("entered recovery keys lock poisoned")
+            .clear();
+    }
+
     /// Forgets the recovery keys that were entered for the open vault, once nothing needs them.
     pub(super) async fn forget_entered_keys(&self) -> Result<()> {
         let Ok(wallet) = self.wallet() else {
@@ -512,16 +560,26 @@ impl Sage {
         Ok(())
     }
 
-    /// A recovery can be stopped even if Sage is about to finish it, but not while it's stopping it.
-    async fn ensure_only_finishing(&self, wallet: &Wallet) -> Result<()> {
+    /// Stopping a recovery is urgent, so it takes the place of anything else that Sage was about to
+    /// do. None of that can be confirmed while the vault is being recovered, except for finishing it.
+    async fn ensure_not_stopping(&self, wallet: &Wallet) -> Result<()> {
         match pending_operation(&wallet.db).await {
-            Ok(row) if row.operation.kind != VaultOperationKind::FinishRecovery => {
+            Ok(row) if row.operation.kind == VaultOperationKind::StopRecovery => {
                 Err(Error::VaultAlreadyChanging)
             }
             Ok(_) | Err(Error::VaultNotPending) => Ok(()),
             Err(error) => Err(error),
         }
     }
+}
+
+fn finish_option(status: &VaultStatus, keys: &[VaultKey]) -> VaultFinishOption {
+    vault_finish_option(
+        status.layout.as_ref(),
+        status.config.as_ref(),
+        status.recovery.map(|recovery| recovery.origin),
+        keys,
+    )
 }
 
 fn ensure_recovering(status: &VaultStatus) -> Result<()> {

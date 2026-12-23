@@ -31,6 +31,8 @@ pub struct VaultOperation {
 pub struct VaultOperationRow {
     pub id: i64,
     pub operation: VaultOperation,
+    /// When the last of all attempts expires, unless one of them doesn't.
+    pub last_expiration_timestamp: Option<u64>,
     /// Whether it was cancelled, though it could still be confirmed.
     pub is_cancelled: bool,
     /// What's submitted instead, so that the operation can never happen.
@@ -89,13 +91,19 @@ impl DatabaseTx<'_> {
         vault_operations(&mut *self.tx).await
     }
 
+    /// Saves an operation. It isn't over before the ones that are already here have expired, since it
+    /// may be about to take their place.
     pub async fn insert_vault_operation(&mut self, operation: &VaultOperation) -> Result<i64> {
         let row = sqlx::query(
             "
             INSERT INTO vault_operations (
-                kind, inner_puzzle_hash, spend_bundle, payer, fee, expiration_timestamp
+                kind, inner_puzzle_hash, spend_bundle, payer, fee, expiration_timestamp,
+                last_expiration_timestamp
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                MAX(?6, COALESCE((SELECT MAX(last_expiration_timestamp) FROM vault_operations), 0))
+            )
             RETURNING id
             ",
         )
@@ -127,8 +135,9 @@ impl DatabaseTx<'_> {
         sqlx::query(
             "
             UPDATE vault_operations SET
-                spend_bundle = ?, fee = ?, expiration_timestamp = ?, error = NULL
-            WHERE id = ?
+                spend_bundle = ?1, fee = ?2, expiration_timestamp = ?3, error = NULL,
+                last_expiration_timestamp = MAX(last_expiration_timestamp, ?3)
+            WHERE id = ?4
             ",
         )
         .bind(spend_bundle.to_bytes()?)
@@ -228,6 +237,9 @@ fn vault_operation_from_row(row: &SqliteRow) -> Result<VaultOperationRow> {
                 .get::<Option<i64>, _>("expiration_timestamp")
                 .convert()?,
         },
+        last_expiration_timestamp: row
+            .get::<Option<i64>, _>("last_expiration_timestamp")
+            .convert()?,
         is_cancelled: row.get("is_cancelled"),
         cancel_spend_bundle: row
             .get::<Option<&[u8]>, _>("cancel_spend_bundle")

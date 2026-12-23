@@ -58,6 +58,7 @@ impl Sage {
             self.config.global.fingerprint = previous;
             return Err(error);
         }
+        self.forget_all_entered_keys();
         // Logout is already persisted and the local wallet is closed before
         // we notify sync. A stopped receiver cannot keep the wallet open.
         match self.switch_wallet().await {
@@ -303,6 +304,11 @@ impl Sage {
             ensure_no_locked_partial_offers(&databases).await?;
             ensure_no_vault_transactions(&databases).await?;
             ensure_no_unfinished_vaults(&databases).await?;
+
+            // The new keys may never have been shown to the user, and the old ones may be needed.
+            if req.delete_keys && has_unfinished_operation(&databases).await? {
+                return Err(Error::VaultKeysChanging);
+            }
         }
 
         // A failed switch can leave the loaded wallet different from the selection.
@@ -758,7 +764,9 @@ impl Sage {
             }
 
             // Either the old keys or the new ones could turn out to be the vault's.
-            if has_unfinished_operation(&self.wallet_db_path(wallet.fingerprint)?).await? {
+            let path = self.wallet_db_path(wallet.fingerprint)?;
+
+            if has_unfinished_operation(slice::from_ref(&path)).await? {
                 return Err(Error::KeyOfChangingVault(req.fingerprint));
             }
         }
@@ -981,9 +989,9 @@ async fn ensure_no_unfinished_vaults(databases: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-async fn has_unfinished_operation(database: &Path) -> Result<bool> {
+async fn has_unfinished_operation(databases: &[PathBuf]) -> Result<bool> {
     let count = count_rows(
-        &[database.to_path_buf()],
+        databases,
         "vault_operations",
         "SELECT COUNT(*) FROM vault_operations WHERE is_failed = FALSE",
     )

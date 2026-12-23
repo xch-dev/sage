@@ -168,6 +168,9 @@ pub enum Error {
     #[error("The recovery wait has to be at least an hour")]
     RecoveryWaitTooShort,
 
+    #[error("The recovery wait can't be longer than a year")]
+    RecoveryWaitTooLong,
+
     #[error("Wallet {0} can't pay for a vault. It has to be a seed phrase wallet on this network")]
     CannotPayForVault(u32),
 
@@ -232,7 +235,12 @@ pub enum Error {
     #[error("Sage doesn't have the keys that would control the vault, so this has to be confirmed")]
     UnknownKeysAfterRecovery,
 
-    #[error("The new fee has to be higher than the last one, which was {0} mojos")]
+    #[error("The vault has been changed since then, so this can't happen the way it was meant to")]
+    VaultChangedMeanwhile,
+
+    #[error(
+        "The new fee has to be at least {0} mojos, or nodes wouldn't replace the last transaction"
+    )]
     VaultFeeNotRaised(u64),
 
     #[error("The vault doesn't exist until its creation is confirmed, so it has no address yet")]
@@ -242,6 +250,11 @@ pub enum Error {
         "This vault is still being created. Deleting it now could lose anything that's sent to it, so wait until that's final, or cancel its creation first"
     )]
     VaultBeingCreated,
+
+    #[error(
+        "Sage is still changing this vault, so it isn't certain yet which keys it needs. Keep its keys when you delete it, or wait until that's final"
+    )]
+    VaultKeysChanging,
 
     #[error("Couldn't tell whether a vault is still being created: {0}")]
     VaultCreationCheck(#[source] sqlx::Error),
@@ -592,6 +605,7 @@ impl Error {
             | Self::VaultKeyIsWallet(..)
             | Self::SharedVaultKey
             | Self::RecoveryWaitTooShort
+            | Self::RecoveryWaitTooLong
             | Self::CannotPayForVault(..)
             | Self::NoVaultPayer
             | Self::TooManyVaultKeys(..)
@@ -611,8 +625,10 @@ impl Error {
             | Self::UnknownRecovery
             | Self::UnknownKeysAfterRecovery
             | Self::VaultFeeNotRaised(..)
+            | Self::VaultChangedMeanwhile
             | Self::VaultNotCreated
             | Self::VaultBeingCreated
+            | Self::VaultKeysChanging
             | Self::VaultCreationCheck(..)
             | Self::VaultPublicKeys
             | Self::VaultChangeAddress

@@ -1,15 +1,26 @@
 //! Recovering a vault, and stopping a recovery that somebody else started.
 
 use anyhow::Result;
-use sage_api::{
-    AcknowledgeVaultRecovery, AddVaultKey, Amount, CancelVaultOperation, ContinueVaultRecovery,
-    DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys, GetVault, GetVaultPayers, NewVaultKey,
-    RaiseVaultOperationFee, StartVaultRecovery, StopVaultRecovery, VaultFinishOption, VaultInfo,
-    VaultKeyRole, VaultOperationKind, VaultOperationState, VaultState,
+use chia_wallet_sdk::{
+    chia::puzzle_types::Memos,
+    driver::{Vault, VaultVersion},
+    test::sign_transaction,
 };
+use sage_api::{
+    AcknowledgeVaultRecovery, AddVaultKey, Amount, CancelVaultOperation, ChangeVaultKeys,
+    ContinueVaultRecovery, DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys, GetVault,
+    GetVaultPayers, NewVaultKey, RaiseVaultOperationFee, StartVaultRecovery, StopVaultRecovery,
+    VaultFinishOption, VaultInfo, VaultKeyRole, VaultOperationKind, VaultOperationState,
+    VaultState,
+};
+use sage_database::{VaultConfig, VaultMember, VaultSigners};
+use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
 
 use super::{
-    vault_keys::{bury, delete, has_state, update_peak, vault, wait_for, wait_for_change},
+    vault_keys::{
+        bury, delete, disconnect, has_state, last_operation, reconnect, update_peak, vault,
+        wait_for, wait_for_change,
+    },
     vault_transactions::{pay, setup},
     vaults::{WAIT, expect_error, import, mnemonic, secret_key, wait_until_confirmed},
     *,
@@ -503,9 +514,181 @@ async fn test_cancel_a_recovery() -> Result<()> {
     // It can't happen anymore once the vault is used for something else.
     sim.new_transaction(sage::rust_bundle(signed)?)?;
     drop(sim);
-    update_peak(&app).await;
+    bury(&app).await?;
     app.sage.write().await.switch_wallet().await?;
     let info = wait_for(&app, |info| info.operation.is_none()).await?;
     assert!(info.recovery.is_none());
     wait_until_forgotten(&app).await
+}
+
+/// Spends the vault the way that another device could, without this Sage knowing about it.
+async fn spend_elsewhere(
+    app: &TestApp,
+    seed: u8,
+    build: impl FnOnce(&mut SpendContext, &Vault, &VaultStatus) -> Result<()>,
+) -> Result<()> {
+    let wallet = app.sage.read().await.wallet()?;
+    let status = wallet.vault_status().await?;
+    let vault = status.vault(wallet.launcher_id()?)?;
+    let mut ctx = SpendContext::new();
+    build(&mut ctx, &vault, &status)?;
+    let coin_spends = ctx.take();
+    let signature = sign_transaction(&coin_spends, &[secret_key(seed)])?;
+    app.sim
+        .lock()
+        .await
+        .new_transaction(SpendBundle::new(coin_spends, signature))?;
+    Ok(())
+}
+
+async fn start_elsewhere(app: &TestApp, target: VaultConfig) -> Result<()> {
+    spend_elsewhere(app, 2, |ctx, vault, status| {
+        let config = status.config.as_ref().expect("known");
+        let keys = [secret_key(2).public_key()];
+        let (spend, _) = spend_recovery_side(ctx, config, target, 1, Conditions::new(), &keys)?;
+        vault.spend(ctx, &spend)?;
+        Ok(())
+    })
+    .await
+}
+
+async fn replace_elsewhere(app: &TestApp, target: &VaultConfig) -> Result<()> {
+    spend_elsewhere(app, 1, |ctx, vault, status| {
+        let built = build_vault(ctx, target)?;
+        let delegated = ctx.delegated_spend(Conditions::new().create_coin(
+            built.hashes.inner_puzzle_hash.into(),
+            1,
+            Memos::Some(built.memos),
+        ))?;
+        let layout = status.layout.as_ref().expect("known");
+        let spend = spend_everyday_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
+        vault.spend(ctx, &spend)?;
+        Ok(())
+    })
+    .await
+}
+
+async fn refresh(app: &TestApp) -> Result<()> {
+    update_peak(app).await;
+    app.sage.write().await.switch_wallet().await?;
+    Ok(())
+}
+
+/// Whoever has the recovery words can put their own key next to the user's, so that finishing it
+/// looks harmless.
+#[tokio::test]
+async fn test_finish_with_somebody_elses_key() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let target = VaultConfig {
+        everyday: VaultSigners::new(
+            vec![
+                VaultMember::everyday(secret_key(1).public_key()),
+                VaultMember::everyday(secret_key(66).public_key()),
+            ],
+            1,
+        ),
+        recovery: VaultSigners::single(VaultMember::recovery(secret_key(66).public_key())),
+        wait: 1,
+        version: VaultVersion::ForceSingletonRecreation,
+    };
+    start_elsewhere(&app, target).await?;
+    refresh(&app).await?;
+
+    let info = wait_for(&app, |info| info.recovery.is_some()).await?;
+    let recovery = info.recovery.expect("it's running");
+    assert!(recovery.can_stop && !recovery.is_expected);
+    assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
+    pass_wait(&app).await?;
+    let anyway = |when_ready| FinishVaultRecovery {
+        accept_unknown_keys: true,
+        when_ready,
+        ..finish()
+    };
+    for when_ready in [false, true] {
+        expect_error(
+            app.finish_vault_recovery(anyway(when_ready)).await,
+            "can be stopped instead",
+        )?;
+    }
+
+    app.stop_vault_recovery(stop(Some(5))).await?;
+    let setup = wait_for_change(&app).await?.setup.expect("known");
+    assert_eq!((setup.everyday.keys.len(), setup.recovery_wait), (1, WAIT));
+    Ok(())
+}
+
+/// Another device replaced the recovery key while a change was pending here, which the change would
+/// bring back.
+#[tokio::test]
+async fn test_outdated_change_is_not_signed_again() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    disconnect(&app).await;
+    app.change_vault_keys(ChangeVaultKeys {
+        everyday_keys: Some(vec![NewVaultKey::New]),
+        everyday_threshold: None,
+        recovery_keys: None,
+        recovery_threshold: None,
+        save_recovery_keys: true,
+        recovery_wait: None,
+        payer: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+
+    let target = VaultConfig::new(secret_key(1).public_key(), secret_key(5).public_key(), WAIT);
+    replace_elsewhere(&app, &target).await?;
+    reconnect(&app).await?;
+    let is_replaced = |info: &VaultInfo| {
+        let key = hex::encode(secret_key(5).public_key().to_bytes());
+        info.setup
+            .as_ref()
+            .is_some_and(|setup| setup.recovery.keys[0].key == key)
+    };
+    wait_for(&app, is_replaced).await?;
+
+    expect_error(
+        app.raise_vault_operation_fee(RaiseVaultOperationFee {
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            auto_submit: true,
+        })
+        .await,
+        "has been changed since then",
+    )?;
+    bury(&app).await?;
+    let info = wait_for(&app, |info| has_state(info, VaultOperationState::Failed)).await?;
+    assert!(is_replaced(&info));
+    Ok(())
+}
+
+/// A start that lost against another device's must not happen once that one is stopped, since its key
+/// could be gone by then.
+#[tokio::test]
+async fn test_failed_start_never_comes_back() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    disconnect(&app).await;
+    app.start_vault_recovery(start(Some(2))).await?;
+    let ours = last_operation(&app).await?;
+
+    let before = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let target = VaultConfig::new(secret_key(7).public_key(), secret_key(2).public_key(), WAIT);
+    start_elsewhere(&app, target).await?;
+    reconnect(&app).await?;
+    bury(&app).await?;
+    wait_for(&app, |info| has_state(info, VaultOperationState::Failed)).await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+
+    replace_elsewhere(&app, &before).await?;
+    refresh(&app).await?;
+    wait_for(&app, |info| info.recovery.is_none()).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let info = vault(&app).await?;
+    assert!(info.recovery.is_none() && has_state(&info, VaultOperationState::Failed));
+    assert_eq!(
+        last_operation(&app).await?.inner_puzzle_hash,
+        ours.inner_puzzle_hash
+    );
+    Ok(())
 }

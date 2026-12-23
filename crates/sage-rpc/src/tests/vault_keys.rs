@@ -2,11 +2,12 @@
 
 use anyhow::Result;
 use sage_api::{
-    Amount, CancelVaultOperation, ChangeVaultKeys, DeleteKey, FindVaults, GetKeys, GetVault,
-    GetVaultRecoveryKit, NewVaultKey, RaiseVaultOperationFee, SendXch, VaultInfo,
-    VaultOperationState,
+    Amount, CancelVaultOperation, ChangeVaultKeys, DeleteKey, DeleteWallet, FindVaults, GetKeys,
+    GetSyncStatus, GetVault, GetVaultRecoveryKit, NewVaultKey, RaiseVaultOperationFee, SendXch,
+    VaultInfo, VaultOperationState,
 };
-use sage_wallet::VAULT_FINAL_BLOCKS;
+use sage_database::VaultOperation;
+use sage_wallet::{VAULT_FINAL_BLOCKS, vault_p2_puzzle_hash};
 use tokio::time::{sleep, timeout};
 
 use super::{
@@ -109,6 +110,50 @@ pub async fn update_peak(app: &TestApp) {
         height,
         hash,
     );
+}
+
+/// Sends the vault more, and waits until Sage knows.
+pub async fn fund(app: &TestApp, amount: u64) -> Result<()> {
+    let launcher_id = app.sage.read().await.wallet()?.launcher_id()?;
+    let balance = app
+        .get_sync_status(GetSyncStatus {})
+        .await?
+        .selectable_balance;
+    let mut sim = app.sim.lock().await;
+    sim.new_coin(vault_p2_puzzle_hash(launcher_id, 0), amount);
+    sim.create_block();
+    drop(sim);
+    update_peak(app).await;
+    app.sage.write().await.switch_wallet().await?;
+    let balance = balance.to_u64().expect("it's small") + amount;
+    wait_until_confirmed(app, balance).await
+}
+
+pub async fn disconnect(app: &TestApp) {
+    let ip = app.sim.socket_addr().ip();
+    let sage = app.sage.read().await;
+    sage.peer_state.lock().await.remove_peer(ip);
+}
+
+pub async fn reconnect(app: &TestApp) -> Result<()> {
+    let (peer, receiver) = app.sim.connect_raw().await?;
+    app.sage
+        .read()
+        .await
+        .command_sender
+        .send(SyncCommand::AddPeer { peer, receiver })
+        .await?;
+    sleep(Duration::from_millis(500)).await;
+    update_peak(app).await;
+    app.sage.write().await.switch_wallet().await?;
+    Ok(())
+}
+
+/// What the wallet saved last.
+pub async fn last_operation(app: &TestApp) -> Result<VaultOperation> {
+    let wallet = app.sage.read().await.wallet()?;
+    let row = wallet.db.vault_operations().await?.pop();
+    Ok(row.expect("something is pending").operation)
 }
 
 pub fn delete(fingerprint: u32) -> DeleteKey {
@@ -309,6 +354,7 @@ async fn test_change_is_signed_again() -> Result<()> {
 #[tokio::test]
 async fn test_raise_the_fee_of_a_change_and_cancel_it() -> Result<()> {
     let (app, _, coins) = setup().await?;
+    fund(&app, 30_000_000).await?;
     let signed = pay(&app, coins[0], false).await?;
 
     let mut sage = app.sage.write().await;
@@ -324,10 +370,20 @@ async fn test_raise_the_fee_of_a_change_and_cancel_it() -> Result<()> {
         fee_per_cost: None,
         auto_submit: true,
     };
-    let result = sage.raise_vault_operation_fee(raise(100)).await;
-    assert!(result.is_err_and(|error| error.to_string().contains("has to be higher")));
-    let raised = sage.raise_vault_operation_fee(raise(200)).await?;
-    assert_eq!(raised.fee, Amount::u64(200));
+    // Nodes only replace a transaction with one that pays a lot more.
+    let result = sage.raise_vault_operation_fee(raise(10_000_099)).await;
+    assert!(result.is_err_and(|error| error.to_string().contains("at least 10000100 mojos")));
+    let expires_at = async |sage: &Sage| {
+        let rows = sage.wallet()?.db.vault_operations().await?;
+        let [row] = rows.as_slice() else {
+            anyhow::bail!("there's more than one");
+        };
+        Ok(row.operation.expiration_timestamp)
+    };
+    let expiration = expires_at(&sage).await?;
+    let raised = sage.raise_vault_operation_fee(raise(10_000_100)).await?;
+    assert_eq!(raised.fee, Amount::u64(10_000_100));
+    assert_eq!(expires_at(&sage).await?, expiration);
 
     let cancelled = sage
         .cancel_vault_operation(CancelVaultOperation {
@@ -347,10 +403,75 @@ async fn test_raise_the_fee_of_a_change_and_cancel_it() -> Result<()> {
     // The simulator doesn't tell anyone about it.
     update_peak(&app).await;
     app.sage.write().await.switch_wallet().await?;
+    wait_until_confirmed(&app, 30_001_000).await?;
+    let info = vault(&app).await?;
+    assert!(has_state(&info, VaultOperationState::Cancelling));
+
+    // Until then, that could still be undone.
+    bury(&app).await?;
     let info = wait_for(&app, |info| info.operation.is_none()).await?;
     assert_eq!(
         info.setup.expect("known").everyday.keys[0].key,
         hex::encode(secret_key(1).public_key().to_bytes())
     );
-    wait_until_confirmed(&app, 1000).await
+    Ok(())
+}
+
+/// The change can still happen for as long as blocks haven't passed its expiration, whatever time
+/// it is on this device.
+#[tokio::test]
+async fn test_cancelled_change_keeps_its_key() -> Result<()> {
+    let (app, fingerprint, _) = setup().await?;
+    bury(&app).await?;
+
+    disconnect(&app).await;
+    app.sage
+        .read()
+        .await
+        .wallet()?
+        .set_transaction_expiration(2);
+    app.change_vault_keys(new_everyday_key()).await?;
+    let operation = last_operation(&app).await?;
+    let target = vault(&app).await?.operation.and_then(|info| info.target);
+    let new_key = target.expect("known").everyday.keys[0]
+        .fingerprint
+        .expect("Sage has it");
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+
+    sleep(Duration::from_secs(3)).await;
+    reconnect(&app).await?;
+    sleep(Duration::from_secs(1)).await;
+    assert!(has_state(
+        &vault(&app).await?,
+        VaultOperationState::Cancelling
+    ));
+    assert!(app.delete_key(delete(new_key)).await.is_err());
+    expect_error(
+        app.delete_wallet(DeleteWallet {
+            fingerprint,
+            delete_keys: true,
+        })
+        .await,
+        "still changing this vault",
+    )?;
+
+    app.sim
+        .lock()
+        .await
+        .new_transaction(operation.spend_bundle)?;
+    // The simulator disconnects anyone who asks it for a block's time.
+    reconnect(&app).await?;
+    let info = wait_for(&app, |info| {
+        info.setup
+            .as_ref()
+            .is_some_and(|setup| setup.everyday.keys[0].fingerprint == Some(new_key))
+    })
+    .await?;
+    assert!(info.setup.expect("known").everyday.can_sign);
+    Ok(())
 }

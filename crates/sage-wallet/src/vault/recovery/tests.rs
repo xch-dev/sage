@@ -6,7 +6,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::{
     Expected, PendingVaultSpend, TestVault, TestWallet, VaultAction, VaultPayment,
-    VaultReplacement, WAIT, announce, config, create, expires_in, fund, keep_marker, key,
+    VaultReplacement, WAIT, announce, change, config, create, expires_in, fund, keep_marker, key,
     missing_vault_markers, open_vault, operation, record, reorg, save_operation, sign_operation,
     snapshot, start, start_without_memo, vault_marker_puzzle_hash, wait_for_balance,
     wait_for_marker, wait_for_operation, wait_for_vault,
@@ -101,13 +101,13 @@ async fn finish_with(
     wallet
         .wallet
         .finish_vault_recovery(&mut ctx, &status, first_spend)?;
-    sign_operation(
-        wallet,
-        ctx.take(),
-        VaultAction::FinishRecovery,
-        &[key(3).sk],
-    )
-    .await
+    let Some(VaultLayout::Recovering(recovery)) = &status.layout else {
+        anyhow::bail!("there's no known recovery");
+    };
+    let action = VaultAction::FinishRecovery {
+        target: &recovery.target,
+    };
+    sign_operation(wallet, ctx.take(), action, &[key(3).sk]).await
 }
 
 #[test(tokio::test)]
@@ -274,7 +274,7 @@ async fn test_stop_an_unknown_recovery() -> anyhow::Result<()> {
         // It's only signed as what it is.
         for action in [
             VaultAction::ChangeKeys { target },
-            VaultAction::FinishRecovery,
+            VaultAction::FinishRecovery { target },
         ] {
             assert!(
                 sign_operation(wallet, coin_spends.clone(), action, &[key(1).sk])
@@ -317,6 +317,47 @@ async fn test_stop_an_unknown_recovery() -> anyhow::Result<()> {
     let stopped = started.child(layout.clone()).child(layout);
     wait_for_vault(&mut wallet, &stopped).await?;
     wait_for_balance(&mut wallet, 900).await
+}
+
+/// If another app replaced the recovery key without saying how, what the vault was before that must
+/// not be brought back. The everyday key can still stop a recovery by replacing the recovery key.
+#[test(tokio::test)]
+async fn test_stop_never_goes_back_further() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[]).await?;
+
+    let changed = change(&alice, &vault, 1, config(1, 5), false).await?;
+    wait_until_recovering(&wallet, &changed).await?;
+    let started = start(&alice, &changed, 5, config(3, 5)).await?;
+    wait_until_recovering(&wallet, &started).await?;
+
+    let status = wallet.wallet.vault_status().await?;
+    assert!(status.layout.is_some() && status.config.is_none());
+    assert!(status.can_sign_with(&[key(1).pk]));
+
+    let stop = async |target: &VaultConfig| {
+        let mut ctx = SpendContext::new();
+        let replacement = VaultReplacement {
+            target,
+            keys: &[key(1).pk],
+            markers: &[],
+            expires_at: expires_in(600),
+        };
+        wallet
+            .wallet
+            .replace_vault_keys(&mut ctx, &status, replacement, 0, &[])
+            .await?;
+        let action = VaultAction::StopRecovery { target };
+        sign_operation(&wallet, ctx.take(), action, &[key(1).sk]).await
+    };
+
+    assert!(stop(&config(1, 2)).await.is_err());
+    let bundle = stop(&config(1, 7)).await?;
+    alice.peer.send_transaction(bundle).await?;
+
+    let layout = VaultLayout::Active(config(1, 7));
+    let stopped = started.child(layout.clone()).child(layout);
+    wait_for_vault(&mut wallet, &stopped).await
 }
 
 async fn wait_until_recovering(wallet: &TestWallet, started: &TestVault) -> anyhow::Result<()> {

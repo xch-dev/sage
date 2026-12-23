@@ -11,7 +11,7 @@ use sage_api::{
     VaultState,
 };
 use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
-use sage_database::{Database, VaultConfig, VaultLayout, VaultRecoveryOrigin};
+use sage_database::{Database, VaultConfig, VaultLayout};
 use sage_wallet::{
     MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, Wallet, WalletError,
     WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner, find_vault_markers,
@@ -185,7 +185,7 @@ impl Sage {
                 layout,
                 config,
                 coin_timestamp: dates.last_used,
-                is_expected: false,
+                origin: None,
                 is_wait_over: None,
             },
             &keys,
@@ -307,9 +307,7 @@ impl Sage {
                     .history
                     .current()
                     .and_then(|current| current.created_timestamp),
-                is_expected: status
-                    .recovery
-                    .is_some_and(|recovery| recovery.origin != VaultRecoveryOrigin::Unknown),
+                origin: status.recovery.map(|recovery| recovery.origin),
                 is_wait_over: status.is_wait_over(wallet.db.chain_timestamp().await?),
             },
             &keys,
@@ -409,6 +407,7 @@ impl Sage {
 
         // The open wallet has to know which keys it can sign with.
         self.switch_wallet().await?;
+        self.reconsider_finishing().await?;
 
         Ok(AddVaultKeyResponse { fingerprint, role })
     }

@@ -29,6 +29,8 @@ use crate::{
     vault_hashes, vault_layout_hashes, wait_restriction,
 };
 
+use super::layout::amount_after_recovery;
+
 /// What it takes to spend a vault with its everyday keys. This can be known even if what a running
 /// recovery leads to isn't.
 #[derive(Debug, Clone)]
@@ -88,7 +90,7 @@ pub fn spend_recovery_side(
         wait: config.wait,
         version: config.version,
         target,
-        amount,
+        amount: amount_after_recovery(config.version, amount),
         is_sealed: true,
     };
     let (built, finish) = build_vault_recovery(ctx, &recovery)?;

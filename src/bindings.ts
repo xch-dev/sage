@@ -5307,6 +5307,12 @@ export type VaultFinishOption =
  */
 "available" | 
 /**
+ * Sage can sign for the vault once it's finished, but so could keys that Sage doesn't have, or
+ * it ends up with another recovery key or a shorter wait. This only makes sense if the user
+ * started the recovery
+ */
+"shared_control" | 
+/**
  * It's refused, since the recovery can be stopped instead. Finishing it would hand the vault to
  * keys that Sage doesn't have, or could let whoever finishes it add to it
  */
@@ -5564,7 +5570,8 @@ is_expected: boolean;
  */
 is_wait_over: boolean | null; 
 /**
- * Whether Sage has enough of the vault's everyday keys to stop it
+ * Whether Sage has enough of the vault's everyday keys to stop it. If how the vault was set up
+ * before isn't known, stopping it takes new recovery keys
  */
 can_stop: boolean; 
 /**
