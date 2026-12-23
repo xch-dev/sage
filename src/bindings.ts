@@ -3582,27 +3582,6 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
 /**
- * A coin that its sender can take back until it's claimed
- */
-export type OutputClawback = { 
-/**
- * Who can take it back
- */
-sender_address: string; 
-/**
- * Who it's meant for
- */
-receiver_address: string }
-/**
- * What a coin is for that a transaction creates, if it isn't simply sent to somebody
- */
-export type OutputPurpose = 
-/**
- * It's offered in a trade, or goes through a coin that others can spend differently. Whoever
- * completes that decides where it goes, even if the transaction already has an address for it
- */
-"trade"
-/**
  * One fill of a partial offer
  */
 export type PartialOfferFill = { 
@@ -4453,7 +4432,11 @@ spend_bundle: SpendBundleJson }
  * Response for transaction submission
  */
 export type SubmitTransactionResponse = Record<string, never>
-export type SyncEvent = { type: "start"; ip: string } | { type: "stop" } | { type: "subscribed" } | { type: "derivation" } | { type: "coin_state" } | { type: "transaction_failed"; transaction_id: string; error: string | null } | { type: "puzzle_batch_synced" } | { type: "cat_info" } | { type: "revocable_token_ignored"; asset_id: string; was_held: boolean } | { type: "did_info" } | { type: "nft_data" }
+export type SyncEvent = { type: "start"; ip: string } | { type: "stop" } | { type: "subscribed" } | { type: "derivation" } | { type: "coin_state" } | { type: "transaction_failed"; transaction_id: string; error: string | null } | { type: "puzzle_batch_synced" } | { type: "cat_info" } | { type: "did_info" } | 
+/**
+ * A vault moved to another coin, such as when its keys change or a recovery starts
+ */
+{ type: "vault" } | { type: "nft_data" }
 export type SystemBridgeCapability = "runtime_manager.list_runtimes" | "runtime_manager.focus_taskbar_runtime" | "runtime_manager.hide_runtime" | "runtime_manager.kill_runtime" | "runtime_manager.get_active_taskbar_runtime" | "runtime_manager.listen_runtimes_changed" | "runtime_manager.listen_active_runtime_changed" | "runtime_manager.hide_self" | "runtime_manager.close_self" | "capability_definitions.read" | "app_permissions.read" | "app_permissions.apply" | "app_install.preview" | "app_install.apply" | "app_update.read" | "app_update.apply" | "app_registry.listen_listed_apps_changed" | "file_system.select_file" | "bridge_approval.list" | "bridge_approval.resolve" | "bridge_approval.listen_changed" | "donation.get_details" | "sandbox.get_state" | "sandbox.rerun_tests" | "sandbox.listen_state_changed" | "wallet.list_wallets"
 export type SystemKillRuntimeResult = { ok: boolean; appId: string }
 export type SystemSageAppView = { common: SageAppCommonView; systemGrantedPermissions: SageGrantedSystemPermissionsView }
@@ -4503,21 +4486,7 @@ transaction_id: string }
 export type TokenRecord = { asset_id: string | null; name: string | null; ticker: string | null; precision: number; description: string | null; icon_url: string | null; visible: boolean; balance: Amount; selectable_balance: Amount; revocation_address: string | null }
 export type TransactionCoinRecord = { coin_id: string; amount: Amount; address: string | null; address_kind: AddressKind; asset: Asset }
 export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[] }
-export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean; 
-/**
- * What the coin is for, if it isn't simply sent to the address
- */
-purpose?: OutputPurpose | null; 
-/**
- * Who can still take the coin back, if it's somebody other than this wallet. In that case, the
- * address is the coin's own, since nobody has received it yet
- */
-clawback?: OutputClawback | null; 
-/**
- * Whether it's a profile that others are able to recover, which would give them everything it
- * holds as well
- */
-is_recoverable?: boolean }
+export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
  * Standard transaction response
@@ -4550,24 +4519,6 @@ declared_fee?: Amount;
  * only known for a complete transaction, so it's missing for one side of an offer.
  */
 cost?: number | null; inputs: TransactionInput[]; 
-/**
- * The spends that seem to pay this wallet in a transaction that was made elsewhere, although
- * the wallet's signature doesn't insist on it. These payments could be left out afterwards, so
- * they aren't a part of `inputs` or `fee`. Only the payments are listed as outputs
- */
-unguaranteed_payments?: TransactionInput[]; 
-/**
- * What this wallet would sign away in a transaction that was made elsewhere, without it being
- * certain that any of the `inputs` send it somewhere, or that it's a part of the `fee`
- */
-unaccounted?: UnaccountedAsset[]; 
-/**
- * The coins that this wallet would sign away in a transaction that was made elsewhere, or get
- * from its options, although Sage can't identify what they are. The XCH in them might not be all
- * that they're worth. A coin of a known asset is here as well if a signature for it isn't tied
- * to its ID
- */
-unidentified?: UnidentifiedCoin[]; 
 /**
  * The handle recipients of the transaction, and the verified addresses they were
  * resolved to
@@ -4681,22 +4632,6 @@ auto_submit?: boolean;
  * confirmed here before it can be used.
  */
 confirmed_handles?: HandleConfirmation[] }
-/**
- * A part of what this wallet's coins hold that could go anywhere
- */
-export type UnaccountedAsset = { asset: Asset | null; 
-/**
- * How much of the asset it is, which is 1 for an NFT, DID, or option
- */
-amount: Amount }
-/**
- * A coin that could be worth more than the XCH in it
- */
-export type UnidentifiedCoin = { coin_id: string; 
-/**
- * The amount of the coin itself, in mojos. It says nothing about what else it could be worth
- */
-amount: Amount }
 export type Unit = { ticker: string; precision: number }
 /**
  * Update a `CAT` token's metadata and visibility

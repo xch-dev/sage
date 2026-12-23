@@ -123,7 +123,7 @@ pub struct VaultHashes {
 }
 
 impl VaultHashes {
-    fn new(everyday_hash: TreeHash, recovery_hash: TreeHash) -> Self {
+    pub(crate) fn new(everyday_hash: TreeHash, recovery_hash: TreeHash) -> Self {
         Self {
             inner_puzzle_hash: mips_puzzle_hash(
                 0,

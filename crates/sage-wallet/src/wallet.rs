@@ -18,7 +18,6 @@ use chia_wallet_sdk::{
     },
 };
 use indexmap::IndexMap;
-use rand::RngExt;
 use sage_database::{
     AssetKind, CoinKind, Database, DeserializePrimitive, P2Puzzle, SharedDatabase,
 };
@@ -49,7 +48,6 @@ pub use nfts::*;
 pub use offer::*;
 pub use options::*;
 pub use partial_offer::*;
-pub use signed_coins::*;
 pub use signing::*;
 pub use wallet_kind::*;
 
@@ -81,8 +79,8 @@ pub struct Wallet {
     /// Held from when coins are selected for a transaction or offer until it's recorded, so
     /// that coin selection never picks a coin another request is about to spend or lock.
     spend_lock: Mutex<()>,
-    /// What each transaction that was signed needed signatures for.
-    signed_transactions: Mutex<Vec<SignatureCounts>>,
+    /// Held while the vault's own coin is followed on chain, so that it's only done once at a time.
+    pub(crate) vault_follow_lock: Mutex<()>,
 }
 
 impl Wallet {
@@ -106,7 +104,7 @@ impl Wallet {
             transaction_expiration: AtomicU64::new(0),
             offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
-            signed_transactions: Mutex::new(Vec::new()),
+            vault_follow_lock: Mutex::new(()),
         }
     }
 
@@ -469,12 +467,9 @@ impl Wallet {
         &self,
         ctx: &mut SpendContext,
         deltas: &Deltas,
-        mut spends: Spends,
+        spends: Spends,
     ) -> Result<Outputs, WalletError> {
         self.ensure_spendable()?;
-
-        let remark = version_remark(ctx)?;
-        spends.conditions.optional = spends.conditions.optional.with(remark);
 
         let mut p2_puzzles = IndexMap::new();
 
@@ -627,12 +622,6 @@ impl Wallet {
 
         Ok(spends.spend(ctx, coin_spends)?)
     }
-}
-
-/// Makes what's signed different for every version of a transaction, even for the same coins.
-fn version_remark(ctx: &mut SpendContext) -> Result<Remark<NodePtr>, WalletError> {
-    let version = Bytes32::new(rand::rng().random());
-    Ok(Remark::new(ctx.alloc(&[version])?))
 }
 
 /// Selects coins of `asset` covering `amount`, saying what was short if they can't.
