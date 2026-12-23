@@ -51,7 +51,7 @@ pub async fn start_wallets(
 }
 
 /// A seeded wallet with its own Sage backend, connected to the shared simulator.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SandboxWallet {
     pub info: WalletInfo,
     pub sage: Arc<RwLock<Sage>>,

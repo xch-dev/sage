@@ -14,8 +14,8 @@ offers, mint, and so on. For automated coverage of backend behavior, use the tes
 pnpm sandbox
 ```
 
-The first run builds the `sage-sandbox` binary and the workspace packages the UI imports (through
-`pnpm dev:prepare`, which caches them), which takes a while. After that a start takes a few seconds. When everything is ready it prints:
+The first run builds the `sage-sandbox` binary, which takes a while. After that a start takes a few
+seconds. When everything is ready it prints:
 
 ```
   alice  http://alice.localhost:<port>  (bridge http://127.0.0.1:<port>/alice)
@@ -132,26 +132,34 @@ curl -s -X POST "$bridge/fee-estimates" -H 'content-type: application/json' -d '
 
 The UI keeps fee rates for up to a minute, so reload the page to see a change at once.
 
+## Passing time
+
+The chain starts three days behind the computer's clock, and `POST /time` skips ahead by up to that
+much in total. That's how to get past the wait of a vault's recovery, which takes 12 hours by
+default. It can also make blocks, which is how to get to the point where something is final.
+
+```bash
+# Skip 12 hours. One block is made afterwards, so that the wallets know about it.
+curl -s -X POST "$bridge/time" -H 'content-type: application/json' -d '{"seconds": 43200}'
+
+# Make enough blocks for what was done to a vault to be final.
+curl -s -X POST "$bridge/time" -H 'content-type: application/json' -d '{"blocks": 33}'
+```
+
+Sage's backend and UI still go by the computer's clock wherever they would outside of the sandbox.
+So the time that's left until a recovery can be finished is shown as almost over from the start,
+even though it only is once time was skipped.
+
 ## Inspecting the page
 
 `window.__SAGE_SANDBOX__` has:
 
-| Field            | Contents                                                                    |
-| ---------------- | --------------------------------------------------------------------------- |
-| `wallet`         | The wallet this tab talks to                                                |
-| `clipboard`      | The last text the app copied, since a browser clipboard may not be readable |
-| `openedUrls`     | URLs the app asked to open externally                                       |
-| `unsupported`    | Commands that failed because the sandbox has no stand-in for them           |
-| `askAsAgent`     | Shows a sample request from an AI agent. See below                          |
-| `agentDecisions` | What the user decided about those requests                                  |
-
-`askAsAgent(kind, overrides)` shows the dialog that an agent's request opens. The kind is `sendXch`,
-`signMessage`, `signCoinSpends`, `createOffer` or `permissionGrants`. The overrides replace parts of the request, such as
-`{ agentNameShared: true }`. Nothing is sent or signed when it's approved.
-
-```js
-await __SAGE_SANDBOX__.askAsAgent('sendXch');
-```
+| Field         | Contents                                                                    |
+| ------------- | --------------------------------------------------------------------------- |
+| `wallet`      | The wallet this tab talks to                                                |
+| `clipboard`   | The last text the app copied, since a browser clipboard may not be readable |
+| `openedUrls`  | URLs the app asked to open externally                                       |
+| `unsupported` | Commands that failed because the sandbox has no stand-in for them           |
 
 ## What doesn't work
 
@@ -162,11 +170,8 @@ await __SAGE_SANDBOX__.askAsAgent('sendXch');
   in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
   certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
   the settings show a server that fails to start.
-- The agent (MCP) server settings, since starting it would bind a real port. Settings shows it
-  stopped with no agents, and changing anything there fails. Agents' requests can be shown with
-  `askAsAgent`.
-- CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
-  The backends run in Sage's test mode, which turns these background lookups off.
+- CAT names from the token registry, and NFT metadata and images from their URIs. The backends run in
+  Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never
   shows as pending.
 - Fiat prices still come from the real price APIs.
