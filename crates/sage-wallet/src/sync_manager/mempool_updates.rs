@@ -1016,22 +1016,35 @@ mod tests {
         Ok(())
     }
 
-    /// Anyone can sign for a puzzle that they made up, which doesn't say anything about the vault.
+    /// Only what the vault could have signed just now is kept. Anyone can sign for a puzzle that
+    /// they made up, and whoever has a key that was replaced can still sign for its puzzle.
     #[test(tokio::test)]
-    async fn a_made_up_vault_transaction_isnt_kept() -> anyhow::Result<()> {
+    async fn a_vault_transaction_that_cannot_be_confirmed_isnt_kept() -> anyhow::Result<()> {
         let alice = TestWallet::new(0).await?;
-        let (vault, test) = open_vault(&alice, &[1000]).await?;
+        let (vault, mut test) = open_vault(&alice, &[1000]).await?;
         let coin = test.wallet.db.selectable_xch_coins().await?[0];
         let made_up = vault.child(VaultLayout::Active(config(5, 6)));
+        let soon = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
 
-        for (vault, secret_key, is_kept) in [(vault, 1, true), (made_up, 5, false)] {
+        for (vault, secret_key, expires_at, is_kept) in [
+            (&vault, 1, soon, true),
+            (&vault, 1, u64::MAX, false),
+            (&made_up, 5, soon, false),
+            (&vault, 1, soon, false),
+        ] {
+            // The last one is signed with a key that has been replaced.
+            if !is_kept && expires_at == soon && secret_key == 1 {
+                let changed = change(&alice, vault, 1, config(3, 2), true).await?;
+                wait_for_vault(&mut test, &changed).await?;
+            }
+
             let mut ctx = SpendContext::new();
             let coin_id = ctx.alloc(&coin.coin_id())?;
             let delegated = ctx.delegated_spend(
                 Conditions::new()
                     .create_coin(vault.inner_puzzle_hash(), 1, Memos::None)
                     .send_message(VAULT_MESSAGE_MODE, Bytes::default(), vec![coin_id])
-                    .assert_before_seconds_absolute(u64::MAX),
+                    .assert_before_seconds_absolute(expires_at),
             )?;
             let secret_key = key(secret_key).sk;
             let spend = spend_everyday_side(
@@ -1054,7 +1067,8 @@ mod tests {
     }
 
     /// Somebody else can take a vault's offer and then use their coins for something else. That's
-    /// not a transaction that the vault submitted, so its coins are free again right away.
+    /// not a transaction that the vault submitted, so its coins are free again right away. That's
+    /// also the case if this wallet doesn't have the offer, such as if another device made it.
     #[test(tokio::test)]
     async fn a_failed_taking_of_a_vault_offer_isnt_kept() -> anyhow::Result<()> {
         let mut alice = TestWallet::new(1000).await?;
@@ -1063,7 +1077,7 @@ mod tests {
         wait_for_sync(&mut alice).await?;
         let (_, test) = open_vault(&alice, &[500]).await?;
 
-        let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 1_000_000;
+        let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 100_000;
         let requested = RequestedCat {
             amount: 100,
             hidden_puzzle_hash: None,
@@ -1083,7 +1097,7 @@ mod tests {
             )
             .await?;
         let offer = sign_for_vault(&test, offer.coin_spends, &[key(1).sk]).await?;
-        save_offer(&test, &offer).await?;
+        let encoded = offer.clone();
         let taken = alice.wallet.take_offer(offer, 0).await?;
         let signed = alice
             .wallet
@@ -1113,6 +1127,10 @@ mod tests {
         wait_for_sync(&mut alice).await?;
 
         for reason in [MempoolRemoveReason::Conflict, MempoolRemoveReason::Expired] {
+            if reason == MempoolRemoveReason::Expired {
+                save_offer(&test, &encoded).await?;
+            }
+
             let discovery = Discovery::serving(&test, vec![taken.clone()]).await;
             discovery.run(&test, &[transaction_id]).await?;
             assert_eq!(test.wallet.db.selectable_xch_balance().await?, 0);

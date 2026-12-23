@@ -1,10 +1,16 @@
 //! Transactions that Sage didn't make.
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
-    driver::{NftMint, VaultTransaction},
+    chia::puzzle_types::{
+        LineageProof,
+        offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+    },
+    driver::{CatInfo, CatSpend, NftMint, VaultTransaction},
     puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
-    types::{payment_assertion, tree_hash_notarized_payment},
+    types::{
+        announcement_id, conditions::AssertPuzzleAnnouncement, payment_assertion,
+        tree_hash_notarized_payment,
+    },
 };
 
 use crate::MAX_REQUEST_DURATION;
@@ -13,7 +19,39 @@ use super::*;
 
 type Request = Result<(CheckedVaultSpends, VaultTransaction), WalletError>;
 
+const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
 const THIEF: Bytes32 = Bytes32::new([9; 32]);
+
+fn payment(nonce: u8, puzzle_hash: Bytes32, amount: u64) -> NotarizedPayment {
+    NotarizedPayment::new(
+        Bytes32::new([nonce; 32]),
+        vec![Payment::new(puzzle_hash, amount, Memos::None)],
+    )
+}
+
+/// What a coin has to say to insist on a payment, in the asset with this puzzle hash.
+fn insist_on(
+    ctx: &SpendContext,
+    settlement_puzzle_hash: Bytes32,
+    payment: &NotarizedPayment,
+) -> AssertPuzzleAnnouncement {
+    payment_assertion(
+        settlement_puzzle_hash,
+        tree_hash_notarized_payment(ctx, payment),
+    )
+}
+
+fn settle(
+    ctx: &mut SpendContext,
+    coin: Coin,
+    payments: Vec<NotarizedPayment>,
+) -> anyhow::Result<CoinSpend> {
+    Ok(SettlementLayer.construct_coin_spend(
+        ctx,
+        coin,
+        SettlementPaymentsSolution::new(payments),
+    )?)
+}
 
 fn request_at(test: &Test, coin_spends: Vec<CoinSpend>, now: u64) -> Request {
     let constants = AggSigConstants::from(&*TESTNET11_CONSTANTS);
@@ -206,47 +244,251 @@ fn test_requests_cant_show_replaceable_recipients() -> anyhow::Result<()> {
     let coin = test.sim.new_coin(address, 1000);
     let between = Coin::new(coin.coin_id(), SETTLEMENT_PAYMENT_HASH.into(), 1000);
 
-    let payment = |to| {
-        NotarizedPayment::new(
-            Bytes32::default(),
-            vec![Payment::new(to, 1000, Memos::None)],
-        )
-    };
-    let pay = |ctx: &mut SpendContext, coin, to| {
-        SettlementLayer.construct_coin_spend(
-            ctx,
-            coin,
-            SettlementPaymentsSolution::new(vec![payment(to)]),
-        )
-    };
-
     let conditions =
         Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None);
     let approval = test.use_coin(&mut ctx, coin, conditions.clone())?;
     let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
-    coin_spends.push(pay(&mut ctx, between, THIEF)?);
+    coin_spends.push(settle(&mut ctx, between, vec![payment(0, THIEF, 1000)])?);
     assert_refused(
         request(&test, coin_spends),
         &VaultSafetyError::UncertainRecipient,
     );
 
-    // It's fine if the vault insists on that payment, or on being paid itself.
-    let incoming = test.sim.new_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000);
-
-    for insists_on in [THIEF, address] {
-        let assertion = payment_assertion(
-            SETTLEMENT_PAYMENT_HASH.into(),
-            tree_hash_notarized_payment(&ctx, &payment(insists_on)),
-        );
+    // It's fine if the vault insists on that payment, or on getting something for it. Getting as
+    // much back doesn't count.
+    for (insists_on, is_allowed) in [
+        (payment(0, THIEF, 1000), true),
+        (payment(1, address, 1000), false),
+        (payment(1, address, 1001), true),
+    ] {
+        let assertion = insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &insists_on);
         let approval = test.use_coin(&mut ctx, coin, conditions.clone().with(assertion))?;
         let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
-        coin_spends.push(pay(&mut ctx, between, THIEF)?);
+        coin_spends.push(settle(&mut ctx, between, vec![payment(0, THIEF, 1000)])?);
 
-        if insists_on == address {
-            coin_spends.push(pay(&mut ctx, incoming, address)?);
+        if insists_on.payments[0].puzzle_hash == address {
+            let incoming = test.sim.new_coin(
+                SETTLEMENT_PAYMENT_HASH.into(),
+                insists_on.payments[0].amount,
+            );
+            coin_spends.push(settle(&mut ctx, incoming, vec![insists_on])?);
         }
 
-        request(&test, coin_spends)?;
+        let result = request(&test, coin_spends);
+
+        if is_allowed {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainRecipient);
+        }
+    }
+
+    Ok(())
+}
+
+/// Getting change back from what it offers isn't a trade, so the rest still has to go to whoever
+/// it's shown to go to.
+#[test]
+fn test_change_doesnt_make_it_a_trade() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 1000);
+    let settlement = Coin::new(coin.coin_id(), SETTLEMENT_PAYMENT_HASH.into(), 1000);
+    let change = payment(1, address, 1);
+    let rest = payment(2, MERCHANT, 999);
+
+    for insists_on_both in [false, true] {
+        let mut conditions = Conditions::new()
+            .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None)
+            .with(insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &change));
+
+        if insists_on_both {
+            conditions = conditions.with(insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &rest));
+        }
+
+        let approval = test.use_coin(&mut ctx, coin, conditions)?;
+        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        coin_spends.push(settle(
+            &mut ctx,
+            settlement,
+            vec![change.clone(), rest.clone()],
+        )?);
+        let result = request(&test, coin_spends);
+
+        if insists_on_both {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainRecipient);
+        }
+    }
+
+    Ok(())
+}
+
+/// The vault can insist on paying a coin that anyone can spend. Then it matters where that goes.
+#[test]
+fn test_insisted_payments_cant_be_passed_on() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let coin = test.sim.new_coin(test.address().tree_hash().into(), 1000);
+    let settlement = Coin::new(coin.coin_id(), SETTLEMENT_PAYMENT_HASH.into(), 1000);
+
+    let puzzle = ctx.alloc(&1)?;
+    let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+    let between = Coin::new(settlement.coin_id(), puzzle_hash, 1000);
+    let paid = payment(0, puzzle_hash, 1000);
+
+    let conditions = Conditions::new()
+        .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None)
+        .with(insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &paid));
+    let approval = test.use_coin(&mut ctx, coin, conditions)?;
+    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    coin_spends.push(settle(&mut ctx, settlement, vec![paid])?);
+    request(&test, coin_spends.clone())?;
+
+    let solution = ctx.alloc(&Conditions::new().create_coin(MERCHANT, 1000, Memos::None))?;
+    ctx.spend(between, Spend::new(puzzle, solution))?;
+    let last = ctx.take().remove(0);
+
+    for index in 0..=coin_spends.len() {
+        let mut coin_spends = coin_spends.clone();
+        coin_spends.insert(index, last.clone());
+        assert_refused(
+            request(&test, coin_spends),
+            &VaultSafetyError::UncertainRecipient,
+        );
+    }
+
+    Ok(())
+}
+
+/// A coin that can only pay the vault back doesn't have to do that, if it needs something else.
+#[test]
+fn test_requests_cant_hold_change_back() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 10_000);
+    let coin_id = coin.coin_id();
+    let back = Conditions::new().create_coin(address, 9_000, Memos::None);
+
+    let announced = |message: &'static [u8]| announcement_id(coin_id, message);
+
+    for (conditions, is_allowed) in [
+        (back.clone(), true),
+        (
+            back.clone().assert_coin_announcement(announced(b"certain")),
+            true,
+        ),
+        (
+            back.clone().assert_coin_announcement(announced(b"other")),
+            false,
+        ),
+        // The vault's coin doesn't make this kind of announcement.
+        (
+            back.clone()
+                .assert_puzzle_announcement(announced(b"certain")),
+            false,
+        ),
+        (back.clone().agg_sig_me(key(77).pk, vec![1].into()), false),
+        (
+            back.clone().assert_concurrent_spend(Bytes32::new([7; 32])),
+            false,
+        ),
+        (back.clone().assert_seconds_absolute(EXPIRES_AT), false),
+        (back.assert_my_amount(1), false),
+    ] {
+        let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+        let locked: Bytes32 = ctx.tree_hash(puzzle).into();
+        let between = Coin::new(coin_id, locked, 9_000);
+
+        let approval = test.use_coin(
+            &mut ctx,
+            coin,
+            Conditions::new()
+                .create_coin(MERCHANT, 1000, Memos::None)
+                .create_coin(locked, 9_000, Memos::None)
+                .create_coin_announcement(b"certain".to_vec().into()),
+        )?;
+        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
+        coin_spends.extend(ctx.take());
+        let result = request(&test, coin_spends);
+
+        if is_allowed {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainPayment);
+        }
+    }
+
+    Ok(())
+}
+
+/// A token that its issuer can take back isn't the same as one that they can't.
+#[test]
+fn test_requests_show_the_token_that_is_paid() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 1000);
+    let asset_id = Bytes32::new([4; 32]);
+    let revocable = Some(Bytes32::new([13; 32]));
+    let paid = payment(3, address, 5000);
+    let info = |hidden| CatInfo::new(asset_id, hidden, SETTLEMENT_PAYMENT_HASH.into());
+
+    let assertion = insist_on(&ctx, info(revocable).puzzle_hash().into(), &paid);
+    let approval = test.use_coin(
+        &mut ctx,
+        coin,
+        Conditions::new()
+            .create_coin(MERCHANT, 1000, Memos::None)
+            .with(assertion),
+    )?;
+    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+
+    // The other payment is how it's known which token the vault asks for.
+    for (hidden, is_allowed) in [(revocable, true), (None, false)] {
+        let mut coin_spends = coin_spends.clone();
+
+        for (hidden, payment, parent) in [
+            (hidden, paid.clone(), 21),
+            (revocable, payment(4, MERCHANT, 1), 22),
+        ] {
+            let amount = payment.payments[0].amount;
+            let parent_inner_puzzle_hash = Bytes32::new([1; 32]);
+            let parent = Coin::new(
+                Bytes32::new([parent; 32]),
+                CatInfo::new(asset_id, None, parent_inner_puzzle_hash)
+                    .puzzle_hash()
+                    .into(),
+                amount,
+            );
+            let info = info(hidden);
+            let proof = LineageProof {
+                parent_parent_coin_info: parent.parent_coin_info,
+                parent_inner_puzzle_hash,
+                parent_amount: amount,
+            };
+            let cat = Cat::new(
+                Coin::new(parent.coin_id(), info.puzzle_hash().into(), amount),
+                Some(proof),
+                info,
+            );
+            let inner = SettlementLayer
+                .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+            Cat::spend_all(&mut ctx, &[CatSpend::new(cat, inner)])?;
+            coin_spends.extend(ctx.take());
+        }
+
+        let result = request(&test, coin_spends);
+
+        if is_allowed {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainPayment);
+        }
     }
 
     Ok(())
@@ -261,14 +503,8 @@ fn test_trades_cant_show_other_replaceable_recipients() -> anyhow::Result<()> {
     let coin = test.sim.new_coin(address, 1000);
     let incoming = test.sim.new_coin(SETTLEMENT_PAYMENT_HASH.into(), 5000);
 
-    let payment = NotarizedPayment::new(
-        Bytes32::default(),
-        vec![Payment::new(address, 5000, Memos::None)],
-    );
-    let assertion = payment_assertion(
-        SETTLEMENT_PAYMENT_HASH.into(),
-        tree_hash_notarized_payment(&ctx, &payment),
-    );
+    let payment = payment(0, address, 5000);
+    let assertion = insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &payment);
 
     // Anyone can decide what this puzzle does.
     let puzzle = ctx.alloc(&1)?;
@@ -281,11 +517,7 @@ fn test_trades_cant_show_other_replaceable_recipients() -> anyhow::Result<()> {
             .with(assertion),
     )?;
     let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
-    coin_spends.push(SettlementLayer.construct_coin_spend(
-        &mut ctx,
-        incoming,
-        SettlementPaymentsSolution::new(vec![payment]),
-    )?);
+    coin_spends.push(settle(&mut ctx, incoming, vec![payment])?);
     let solution = ctx.alloc(&Conditions::new().create_coin(THIEF, 1000, Memos::None))?;
     let created = Coin::new(coin.coin_id(), puzzle_hash, 1000);
     ctx.spend(created, Spend::new(puzzle, solution))?;

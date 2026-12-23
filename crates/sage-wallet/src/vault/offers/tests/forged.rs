@@ -3,12 +3,18 @@
 use std::num::NonZeroU64;
 
 use chia_wallet_sdk::{
-    clvm_traits::clvm_quote,
+    clvm_traits::{clvm_curried_args, clvm_quote},
+    clvm_utils::CurriedProgram,
     driver::{
         OptionLauncher, OptionLauncherInfo, P2ConditionsOrSingleton,
         P2ConditionsOrSingletonVersion, PartialOfferAsset, PartialOfferInfo,
     },
     prelude::*,
+    puzzles::{AUGMENTED_CONDITION, AUGMENTED_CONDITION_HASH},
+    types::{
+        MerkleTree,
+        puzzles::{P2OneOfManyArgs, P2OneOfManySolution},
+    },
 };
 use test_log::test;
 
@@ -191,6 +197,51 @@ async fn test_memos_cant_hide_an_option() -> anyhow::Result<()> {
         let db = alice.wallet.db.clone();
         wait_until(async || Ok(db.option(option_id).await?.is_some())).await?;
     }
+
+    Ok(())
+}
+
+/// Anyone can make a coin whose spend looks like one that Sage reads, but isn't. What comes from it
+/// still has to be synced, or it would keep other coins from being synced as well.
+#[test(tokio::test)]
+async fn test_coins_from_a_malformed_spend_are_synced() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(0).await?;
+
+    let mut ctx = SpendContext::new();
+    let forged = Conditions::<NodePtr>::new().reserve_fee(1);
+    let memos = ctx.memos(&(alice.puzzle_hash, (&forged, ())))?;
+    let conditions = Conditions::new().create_coin(Bytes32::new([7; 32]), 100, memos);
+    let inner_puzzle = ctx.alloc(&clvm_quote!(&conditions))?;
+    let program = ctx.puzzle(AUGMENTED_CONDITION_HASH.into(), &AUGMENTED_CONDITION)?;
+    let remark = ctx.alloc(&Condition::<NodePtr>::remark(NodePtr::NIL))?;
+
+    // One more argument than usual takes the place of the inner solution.
+    let path = ctx.alloc(&CurriedProgram {
+        program,
+        args: clvm_curried_args!(remark, inner_puzzle, ()),
+    })?;
+    let path_hash: Bytes32 = ctx.tree_hash(path).into();
+    let tree = MerkleTree::new(&[path_hash]);
+    let puzzle = ctx.curry(P2OneOfManyArgs {
+        merkle_root: tree.root(),
+    })?;
+    let inner_solution = ctx.alloc(&[NodePtr::NIL])?;
+    let solution = ctx.alloc(&P2OneOfManySolution::new(
+        tree.proof(path_hash).expect("it's in the tree"),
+        path,
+        inner_solution,
+    ))?;
+
+    let puzzle_hash = ctx.tree_hash(puzzle).into();
+    let coin = alice.sim.lock().await.new_coin(puzzle_hash, 100);
+    ctx.spend(coin, Spend::new(puzzle, solution))?;
+    push(&alice, ctx.take(), &[]).await?;
+
+    // It isn't this wallet's, so it's removed once it has been synced.
+    alice.wait_for_puzzles().await;
+    let mut tx = alice.wallet.db.read_tx().await?;
+    let coin = Coin::new(coin.coin_id(), Bytes32::new([7; 32]), 100);
+    assert!(!tx.is_known_coin(coin.coin_id()).await?);
 
     Ok(())
 }

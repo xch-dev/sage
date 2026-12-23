@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -25,6 +26,10 @@ pub struct PuzzleQueue {
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
     command_sender: mpsc::Sender<SyncCommand>,
+    /// The batch that each coin last failed in. Anyone can send a coin that can't be synced, so
+    /// others go first, and then the ones that have waited the longest.
+    failed: HashMap<Bytes32, u64>,
+    batch: u64,
 }
 
 impl PuzzleQueue {
@@ -41,6 +46,8 @@ impl PuzzleQueue {
             state,
             sync_sender,
             command_sender,
+            failed: HashMap::new(),
+            batch: 0,
         }
     }
 
@@ -68,7 +75,7 @@ impl PuzzleQueue {
 
         let limit = peers.len() * self.batch_size_per_peer;
 
-        let coin_states = self.wallet.db.unsynced_coins(limit).await?;
+        let coin_states = self.next_coins(limit).await?;
 
         if coin_states.is_empty() {
             return Ok(());
@@ -142,6 +149,14 @@ impl PuzzleQueue {
         let mut offer_updates: Vec<(Bytes32, OfferStatus)> = Vec::new();
 
         while let Some((addr, root, synced_coins)) = futures.next().await {
+            let root_id = root.coin_state.coin.coin_id();
+
+            if synced_coins.is_ok() {
+                self.failed.remove(&root_id);
+            } else {
+                self.failed.insert(root_id, self.batch);
+            }
+
             match synced_coins {
                 Ok(FetchedPuzzles {
                     synced_coins,
@@ -327,6 +342,26 @@ impl PuzzleQueue {
 
         Ok(())
     }
+
+    async fn next_coins(&mut self, limit: usize) -> Result<Vec<UnsyncedCoin>, WalletError> {
+        let count = limit.saturating_add(self.failed.len());
+        let mut coins = self.wallet.db.unsynced_coins(count).await?;
+
+        // If these are all of them, the rest of the ones that failed aren't there anymore.
+        if coins.len() < count {
+            let coin_ids: HashSet<Bytes32> = coins
+                .iter()
+                .map(|row| row.coin_state.coin.coin_id())
+                .collect();
+            self.failed.retain(|coin_id, _| coin_ids.contains(coin_id));
+        }
+
+        coins.sort_by_key(|row| self.failed.get(&row.coin_state.coin.coin_id()).copied());
+        coins.truncate(limit);
+        self.batch += 1;
+
+        Ok(coins)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -469,4 +504,62 @@ async fn fetch_puzzles(
         partial_offer_spend,
         are_children_deferred,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chia_wallet_sdk::signer::AggSigConstants;
+    use test_log::test;
+
+    use crate::{WalletKind, test_databases};
+
+    use super::*;
+
+    /// Coins that can't be synced don't keep others from being synced, and take turns.
+    #[test(tokio::test)]
+    async fn test_coins_that_failed_go_last() -> anyhow::Result<()> {
+        let (_folder, _pool, db, shared_db) = test_databases().await?;
+        let genesis_challenge = TESTNET11_CONSTANTS.genesis_challenge;
+        let wallet = Wallet::new(
+            db.clone(),
+            shared_db,
+            0,
+            WalletKind::Watch,
+            genesis_challenge,
+            AggSigConstants::new(genesis_challenge),
+            None,
+        );
+        let mut queue = PuzzleQueue::new(
+            Arc::new(wallet),
+            1,
+            Arc::default(),
+            mpsc::channel(1).0,
+            mpsc::channel(1).0,
+        );
+
+        let coins: Vec<Coin> = (1..=4)
+            .map(|amount| Coin::new(Bytes32::new([1; 32]), Bytes32::new([2; 32]), amount))
+            .collect();
+
+        let mut tx = db.tx().await?;
+        tx.insert_height(1).await?;
+        for &coin in &coins {
+            tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+        }
+        tx.commit().await?;
+
+        let mut synced = Vec::new();
+
+        for _ in 0..4 {
+            for row in queue.next_coins(2).await? {
+                let coin = row.coin_state.coin;
+                queue.failed.insert(coin.coin_id(), queue.batch);
+                synced.push(coin);
+            }
+        }
+
+        assert_eq!(synced, [coins.clone(), coins].concat());
+
+        Ok(())
+    }
 }
