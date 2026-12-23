@@ -185,8 +185,24 @@ pub enum Error {
     #[error("This wallet's coins have changed since it was last synced. Open it, then try again")]
     StaleVaultPayer,
 
-    #[error("This vault isn't waiting to be created")]
+    #[error("This vault isn't waiting to be created or changed")]
     VaultNotPending,
+
+    #[error("This wouldn't change anything about the vault")]
+    VaultUnchanged,
+
+    #[error(
+        "The vault had exactly these keys before. Whatever they signed back then could be used again, so at least one everyday key has to be new"
+    )]
+    EarlierVaultKeys,
+
+    #[error("Sage is already changing the vault. Wait until that's confirmed, or cancel it first")]
+    VaultAlreadyChanging,
+
+    #[error(
+        "Sage is still changing a vault that uses key {0}. It can be deleted once that's final"
+    )]
+    KeyOfChangingVault(u32),
 
     #[error("The new fee has to be higher than the last one, which was {0} mojos")]
     VaultFeeNotRaised(u64),
@@ -554,6 +570,10 @@ impl Error {
             | Self::VaultPaymentSpent
             | Self::StaleVaultPayer
             | Self::VaultNotPending
+            | Self::VaultUnchanged
+            | Self::EarlierVaultKeys
+            | Self::VaultAlreadyChanging
+            | Self::KeyOfChangingVault(..)
             | Self::VaultFeeNotRaised(..)
             | Self::VaultNotCreated
             | Self::VaultBeingCreated

@@ -16,14 +16,13 @@ use chia_wallet_sdk::{
     prelude::*,
     test::{BlsPair, Simulator, sign_transaction},
 };
-use sage_database::{VaultConfig, VaultLayout, VaultRecoveryConfig};
-use tokio::time::timeout;
+use sage_database::{VaultConfig, VaultLayout, VaultOperationRow, VaultRecoveryConfig};
+use tokio::time::{sleep, timeout};
 
 use crate::{
     KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VaultAction,
-    VaultCheck, VaultStatus, build_vault, record_reuse, record_signed, sign_vault_spends,
-    spend_everyday_side, spend_finish_side, spend_recovery_side, vault_layout_hashes,
-    vault_transaction_hash,
+    VaultCheck, build_vault, record_reuse, record_signed, sign_vault_spends, spend_everyday_side,
+    spend_finish_side, spend_recovery_side, vault_layout_hashes, vault_transaction_hash,
 };
 
 pub const WAIT: u64 = 60;
@@ -380,31 +379,10 @@ pub async fn sign_for_vault(
     coin_spends: Vec<CoinSpend>,
     keys: &[SecretKey],
 ) -> anyhow::Result<SpendBundle> {
-    let launcher_id = wallet.wallet.launcher_id()?;
-    let mut tx = wallet.wallet.db.read_tx().await?;
-    let status = VaultStatus::load(&mut tx, launcher_id).await?;
-    drop(tx);
-
-    let public_keys: Vec<PublicKey> = keys.iter().map(SecretKey::public_key).collect();
-    let hash = vault_transaction_hash(&coin_spends);
-    let checked = VaultCheck {
-        launcher_id,
-        status: &status,
-        keys: &public_keys,
-        agg_sig_constants: &wallet.agg_sig,
-        action: VaultAction::Spend {
-            can_last_forever: false,
-        },
-    }
-    .check(coin_spends)?;
-
-    Ok(sign_vault_spends(
-        &KeychainVaultSigner::new(keys.to_vec()),
-        checked,
-        hash,
-        false,
-    )
-    .await?)
+    let action = VaultAction::Spend {
+        can_last_forever: false,
+    };
+    sign(wallet, coin_spends, action, keys, false).await
 }
 
 /// Signs and submits what the vault's wallet made.
@@ -466,4 +444,73 @@ pub async fn fast_forward(
     spend.coin = current;
 
     Ok(spend_bundle)
+}
+
+/// The last thing that was done to the vault, unless that's final.
+pub async fn operation(vault: &TestWallet) -> anyhow::Result<Option<VaultOperationRow>> {
+    Ok(vault.wallet.db.vault_operations().await?.pop())
+}
+
+pub async fn wait_for_operation(
+    vault: &TestWallet,
+    f: impl Fn(Option<&VaultOperationRow>) -> bool,
+) -> anyhow::Result<()> {
+    timeout(Duration::from_secs(30), async {
+        while !f(operation(vault).await?.as_ref()) {
+            sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    })
+    .await?
+}
+
+/// Adds blocks, and tells the wallet about them.
+pub async fn mine(test: &TestWallet, blocks: u32) -> anyhow::Result<()> {
+    let mut sim = test.sim.lock().await;
+    for _ in 0..blocks {
+        sim.create_block();
+    }
+    let peak = sim.height();
+    drop(sim);
+    announce(test, peak - 1).await
+}
+
+/// Signs something that changes the vault itself, the way that Sage does. The rest of it still has
+/// to be signed by whoever pays.
+pub async fn sign_operation(
+    wallet: &TestWallet,
+    coin_spends: Vec<CoinSpend>,
+    action: VaultAction<'_>,
+    keys: &[SecretKey],
+) -> anyhow::Result<SpendBundle> {
+    sign(wallet, coin_spends, action, keys, true).await
+}
+
+async fn sign(
+    wallet: &TestWallet,
+    coin_spends: Vec<CoinSpend>,
+    action: VaultAction<'_>,
+    keys: &[SecretKey],
+    partial: bool,
+) -> anyhow::Result<SpendBundle> {
+    let status = wallet.wallet.vault_status().await?;
+    let hash = vault_transaction_hash(&coin_spends);
+    let public_keys: Vec<_> = keys.iter().map(SecretKey::public_key).collect();
+
+    let checked = VaultCheck {
+        launcher_id: wallet.wallet.launcher_id()?,
+        status: &status,
+        keys: &public_keys,
+        agg_sig_constants: &wallet.agg_sig,
+        action,
+    }
+    .check(coin_spends)?;
+
+    Ok(sign_vault_spends(
+        &KeychainVaultSigner::new(keys.to_vec()),
+        checked,
+        hash,
+        partial,
+    )
+    .await?)
 }

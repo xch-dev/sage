@@ -8,7 +8,7 @@ use rand_chacha::ChaCha20Rng;
 use sage_api::{
     Amount, CancelVaultOperation, CancelVaultOperationResponse, CreateVault, CreateVaultResponse,
     GetVaultPayers, GetVaultPayersResponse, NewVaultKey, RaiseVaultOperationFee,
-    RaiseVaultOperationFeeResponse, VaultOperationInfo, VaultOperationState, VaultPayer,
+    RaiseVaultOperationFeeResponse, VaultPayer,
 };
 use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
 use sage_database::{
@@ -16,30 +16,30 @@ use sage_database::{
     VaultOperationKind, VaultOperationRow, VaultSigners,
 };
 use sage_wallet::{
-    FETCH_COINS_TIMEOUT, KeychainVaultSigner, NEW_VAULT_AMOUNT, NewVault, VAULT_FINAL_BLOCKS,
-    VaultAction, VaultCheck, VaultCreation, VaultMarker, VaultStatus, Wallet, WalletError,
-    fetch_coins_from_peers, insert_vault_layout, is_fully_signed, sign_vault_spends,
-    vault_payment_coin_id, vault_transaction_hash,
+    FETCH_COINS_TIMEOUT, KeychainVaultSigner, NEW_VAULT_AMOUNT, NewVault, VaultAction, VaultCheck,
+    VaultCreation, VaultMarker, VaultStatus, Wallet, WalletError, fetch_coins_from_peers,
+    insert_vault_layout, is_fully_signed, sign_vault_spends, vault_payment_coin_id,
+    vault_transaction_hash,
 };
 use sqlx::SqlitePool;
 use tracing::warn;
 
 use crate::{
     Error, ParsedKey, Result, Sage, VAULT_KEY_SEARCH_COUNT, assign_fingerprint, build_with_fee,
-    derive_vault_key, parse_amount, parse_key,
+    check_separate_vault_keys, derive_vault_key, parse_amount, parse_key,
 };
 
 /// The shortest recovery wait. Without enough time to stop a recovery, whoever finds the recovery
 /// words has as much control as the everyday key does.
-const MIN_RECOVERY_WAIT: u64 = 60 * 60;
+pub(super) const MIN_RECOVERY_WAIT: u64 = 60 * 60;
 
 /// How often other coins are picked because the paying wallet's were spent since it was last synced.
-const MAX_PAYMENT_ATTEMPTS: usize = 10;
+pub(super) const MAX_PAYMENT_ATTEMPTS: usize = 10;
 
-/// A key of a vault that's about to be created, and where it's kept.
-struct CreatedKey {
-    secret_key: SecretKey,
-    key: VaultKey,
+/// A key that a vault is about to have, and where it's kept.
+pub(super) struct CreatedKey {
+    pub(super) secret_key: SecretKey,
+    pub(super) key: VaultKey,
     /// The words that have to be added to the keychain.
     mnemonic: Option<Mnemonic>,
 }
@@ -60,7 +60,7 @@ impl CreatedKey {
         }
     }
 
-    fn public_key(&self) -> PublicKey {
+    pub(super) fn public_key(&self) -> PublicKey {
         self.secret_key.public_key()
     }
 }
@@ -90,14 +90,6 @@ impl Sage {
         let recovery_keys = self.parse_recovery_keys(&req.recovery_keys)?;
         let everyday_keys = self.new_everyday_keys(&req.everyday_keys)?;
 
-        if everyday_keys.iter().any(|key| {
-            recovery_keys
-                .iter()
-                .any(|recovery| recovery.key.public_key == key.key.public_key)
-        }) {
-            return Err(Error::SharedVaultKey);
-        }
-
         let config = VaultConfig {
             everyday: VaultSigners {
                 members: everyday_keys
@@ -116,6 +108,7 @@ impl Sage {
             wait: req.recovery_wait,
             version: VaultVersion::ForceSingletonRecreation,
         };
+        check_separate_vault_keys(&config)?;
 
         let payers = self.vault_payers().await?;
         let payer_info = match req.payer {
@@ -209,18 +202,7 @@ impl Sage {
         tx.commit().await?;
         drop(guard);
 
-        for key in &new_keys {
-            if let Some(mnemonic) = &key.mnemonic {
-                self.store_key(
-                    &key.public_key(),
-                    Some(&key.secret_key),
-                    Some(mnemonic),
-                    true,
-                )?;
-            }
-        }
-
-        self.save_keychain()?;
+        self.save_vault_keys(&new_keys)?;
 
         let network = self.network().name.clone();
         self.wallet_config.wallets.push(WalletEntry {
@@ -250,7 +232,12 @@ impl Sage {
     ) -> Result<RaiseVaultOperationFeeResponse> {
         let wallet = self.wallet()?;
         let (launcher_id, keys) = self.open_vault(&wallet)?;
-        let row = pending_creation(&wallet.db).await?;
+        let row = pending_operation(&wallet.db).await?;
+
+        if row.operation.kind != VaultOperationKind::Create {
+            return self.raise_vault_change_fee(&wallet, &row, req).await;
+        }
+
         let Some(VaultLayout::Active(config)) = wallet
             .db
             .vault_layout(row.operation.inner_puzzle_hash)
@@ -259,28 +246,8 @@ impl Sage {
             return Err(Error::UnknownVaultSetup);
         };
 
-        let mut markers = Vec::new();
-
-        for recovery_key in config.recovery.bls_keys() {
-            if let Some(marker) = wallet.db.vault_marker(recovery_key).await? {
-                markers.push(VaultMarker {
-                    recovery_key,
-                    launcher_id,
-                    signature: marker.signature,
-                });
-            }
-        }
-
-        let everyday_secrets = keys
-            .iter()
-            .filter(|key| {
-                config
-                    .everyday
-                    .bls_keys()
-                    .any(|public_key| public_key.to_bytes() == key.public_key.to_bytes())
-            })
-            .map(|key| self.vault_secret_key(key))
-            .collect::<Result<Vec<_>>>()?;
+        let markers = saved_markers(&wallet.db, launcher_id, config.recovery.bls_keys()).await?;
+        let everyday_secrets = self.vault_secret_keys(&keys, &[&config.everyday])?;
 
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
         let payer = self.vault_payer(payer_fingerprint).await?;
@@ -332,7 +299,21 @@ impl Sage {
     ) -> Result<CancelVaultOperationResponse> {
         let wallet = self.wallet()?;
         let (launcher_id, _keys) = self.open_vault(&wallet)?;
-        let row = pending_creation(&wallet.db).await?;
+        let row = pending_operation(&wallet.db).await?;
+
+        // It's only valid for what the vault is now, so it can never happen once the vault is used
+        // for something else or it expires. That doesn't take a transaction.
+        if row.operation.kind != VaultOperationKind::Create {
+            if req.auto_submit {
+                let mut tx = wallet.db.tx().await?;
+                tx.cancel_vault_operation(row.id, None).await?;
+                tx.commit().await?;
+            }
+
+            return Ok(CancelVaultOperationResponse {
+                fee: Amount::u64(0),
+            });
+        }
 
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
         let payer = self.vault_payer(payer_fingerprint).await?;
@@ -360,7 +341,8 @@ impl Sage {
                 .await?;
 
             let mut tx = wallet.db.tx().await?;
-            tx.cancel_vault_operation(row.id, &spend_bundle).await?;
+            tx.cancel_vault_operation(row.id, Some(&spend_bundle))
+                .await?;
             tx.commit().await?;
         }
 
@@ -369,58 +351,12 @@ impl Sage {
         })
     }
 
-    /// What Sage is doing to the open vault itself, unless that's final.
-    pub(crate) async fn vault_operation_info(
-        &self,
-        db: &Database,
-    ) -> Result<Option<VaultOperationInfo>> {
-        let Some(row) = creation_operation(db).await? else {
-            return Ok(None);
-        };
-
-        let peak = self.peer_state.lock().await.peak();
-        let confirmations = row
-            .confirmed_height
-            .zip(peak)
-            .map_or(0, |(height, (peak, _))| {
-                peak.saturating_sub(height)
-                    .saturating_add(1)
-                    .min(VAULT_FINAL_BLOCKS)
-            });
-
-        let state = if row.is_failed {
-            VaultOperationState::Failed
-        } else if row.confirmed_height.is_some() {
-            VaultOperationState::Confirming
-        } else if row.cancel_spend_bundle.is_some() {
-            VaultOperationState::Cancelling
-        } else {
-            VaultOperationState::Pending
-        };
-
-        Ok(Some(VaultOperationInfo {
-            kind: match row.operation.kind {
-                VaultOperationKind::Create => sage_api::VaultOperationKind::Create,
-                VaultOperationKind::ChangeKeys => sage_api::VaultOperationKind::ChangeKeys,
-                VaultOperationKind::StartRecovery => sage_api::VaultOperationKind::StartRecovery,
-                VaultOperationKind::StopRecovery => sage_api::VaultOperationKind::StopRecovery,
-                VaultOperationKind::FinishRecovery => sage_api::VaultOperationKind::FinishRecovery,
-            },
-            state,
-            fee: Amount::u64(row.operation.fee),
-            payer: row.operation.payer,
-            confirmations,
-            required_confirmations: VAULT_FINAL_BLOCKS,
-            error: row.error,
-        }))
-    }
-
-    /// Lets a wallet use the coins again that it held for vaults, once each of those is final or
-    /// can't exist anymore, or if it was never saved.
-    pub(crate) async fn release_held_coins(&self, db: &Database) -> Result<()> {
+    /// Lets a wallet use the coins again that it held for vaults, once what it paid for is final or
+    /// can't happen anymore, or if that was never saved.
+    pub(crate) async fn release_held_coins(&self, db: &Database, fingerprint: u32) -> Result<()> {
         for launcher_id in db.held_coin_launcher_ids().await? {
             if let Some(vault) = self.vault_wallet(launcher_id) {
-                match self.is_vault_creation_over(vault.fingerprint).await {
+                match self.is_payment_over(vault.fingerprint, fingerprint).await {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(error) => {
@@ -438,14 +374,18 @@ impl Sage {
         Ok(())
     }
 
-    async fn is_vault_creation_over(&self, fingerprint: u32) -> Result<bool> {
-        let db = Database::new(self.connect_to_database(fingerprint).await?);
-        let row = creation_operation(&db).await?;
-        Ok(row.is_none_or(|row| row.is_failed))
+    async fn is_payment_over(&self, vault: u32, payer: u32) -> Result<bool> {
+        let db = Database::new(self.connect_to_database(vault).await?);
+
+        Ok(db
+            .vault_operations()
+            .await?
+            .iter()
+            .all(|row| row.is_failed || row.operation.payer != Some(payer)))
     }
 
     /// The wallets that can pay for a vault, with the largest balance first.
-    async fn vault_payers(&self) -> Result<Vec<VaultPayer>> {
+    pub(super) async fn vault_payers(&self) -> Result<Vec<VaultPayer>> {
         let mut payers = Vec::new();
 
         for wallet in &self.wallet_config.wallets {
@@ -507,7 +447,7 @@ impl Sage {
 
     /// Opens the wallet that pays, unless it's already open. It isn't synced otherwise, so its coins
     /// have to be checked.
-    async fn vault_payer(&self, fingerprint: u32) -> Result<Arc<Wallet>> {
+    pub(super) async fn vault_payer(&self, fingerprint: u32) -> Result<Arc<Wallet>> {
         if !self
             .wallet_entry(fingerprint)
             .is_some_and(|wallet| self.can_pay_for_vaults(wallet))
@@ -521,7 +461,7 @@ impl Sage {
         })
     }
 
-    fn parse_recovery_keys(&self, keys: &[String]) -> Result<Vec<CreatedKey>> {
+    pub(super) fn parse_recovery_keys(&self, keys: &[String]) -> Result<Vec<CreatedKey>> {
         keys.iter()
             .map(|key| {
                 let ParsedKey {
@@ -561,7 +501,7 @@ impl Sage {
             .collect()
     }
 
-    fn new_everyday_keys(&self, keys: &[NewVaultKey]) -> Result<Vec<CreatedKey>> {
+    pub(super) fn new_everyday_keys(&self, keys: &[NewVaultKey]) -> Result<Vec<CreatedKey>> {
         let mut rng = ChaCha20Rng::try_from_rng(&mut SysRng)
             .expect("failed to seed the mnemonic RNG from the OS");
         let mut created: Vec<CreatedKey> = Vec::new();
@@ -585,6 +525,22 @@ impl Sage {
         }
 
         Ok(created)
+    }
+
+    /// Adds whichever of these are new to the keychain.
+    pub(super) fn save_vault_keys(&mut self, keys: &[CreatedKey]) -> Result<()> {
+        for key in keys {
+            if let Some(mnemonic) = &key.mnemonic {
+                self.store_key(
+                    &key.public_key(),
+                    Some(&key.secret_key),
+                    Some(mnemonic),
+                    true,
+                )?;
+            }
+        }
+
+        self.save_keychain()
     }
 
     /// Derives the first key of a wallet that no vault in Sage uses.
@@ -692,7 +648,7 @@ impl Sage {
     }
 
     /// Which of the paying wallet's coins it doesn't have anymore.
-    async fn spent_payments(&self, coin_ids: &[Bytes32]) -> Result<Vec<Bytes32>> {
+    pub(super) async fn spent_payments(&self, coin_ids: &[Bytes32]) -> Result<Vec<Bytes32>> {
         let states = fetch_coins_from_peers(
             &self.vault_lookup_peers().await?,
             coin_ids.to_vec(),
@@ -802,22 +758,35 @@ impl Sage {
     }
 }
 
-async fn creation_operation(db: &Database) -> Result<Option<VaultOperationRow>> {
-    Ok(db
-        .vault_operations()
+/// What Sage is doing to a vault, if that could still be changed. There's only ever one of these at
+/// a time, since anything else waits for it.
+pub(super) async fn pending_operation(db: &Database) -> Result<VaultOperationRow> {
+    db.vault_operations()
         .await?
         .into_iter()
-        .find(|row| row.operation.kind == VaultOperationKind::Create))
+        .find(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
+        .ok_or(Error::VaultNotPending)
 }
 
-/// The creation of a vault that could still be changed.
-async fn pending_creation(db: &Database) -> Result<VaultOperationRow> {
-    creation_operation(db)
-        .await?
-        .filter(|row| {
-            row.confirmed_height.is_none() && !row.is_failed && row.cancel_spend_bundle.is_none()
-        })
-        .ok_or(Error::VaultNotPending)
+/// The markers of these recovery keys, as far as they've been signed.
+pub(super) async fn saved_markers(
+    db: &Database,
+    launcher_id: Bytes32,
+    recovery_keys: impl Iterator<Item = PublicKey> + Send,
+) -> Result<Vec<VaultMarker>> {
+    let mut markers = Vec::new();
+
+    for recovery_key in recovery_keys {
+        if let Some(marker) = db.vault_marker(recovery_key).await? {
+            markers.push(VaultMarker {
+                recovery_key,
+                launcher_id,
+                signature: marker.signature,
+            });
+        }
+    }
+
+    Ok(markers)
 }
 
 /// The coins that pay for a vault, starting with the one that creates it.

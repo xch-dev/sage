@@ -11,7 +11,7 @@ use chia_wallet_sdk::{
     prelude::*,
     test::PeerSimulator,
 };
-use sage::Sage;
+use sage::{Sage, run_vault_operations};
 use sage_api::{GetSyncStatus, ImportWallet, SyncEvent as ApiEvent};
 use sage_rpc::RpcServer;
 use sage_wallet::{SyncCommand, SyncEvent};
@@ -165,6 +165,9 @@ impl SandboxWallet {
 
         info!("{name} is ready with fingerprint {fingerprint} and address {address}");
 
+        let sage = Arc::new(RwLock::new(sage));
+        tokio::spawn(run_vault_operations(Arc::downgrade(&sage)));
+
         let (events, _) = broadcast::channel(256);
         forward_events(receiver, events.clone());
 
@@ -175,7 +178,7 @@ impl SandboxWallet {
                 mnemonic: mnemonic.to_string(),
                 address,
             },
-            sage: Arc::new(RwLock::new(sage)),
+            sage,
             events,
             rpc: Arc::default(),
         })

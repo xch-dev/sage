@@ -47,6 +47,9 @@ async raiseVaultOperationFee(req: RaiseVaultOperationFee) : Promise<RaiseVaultOp
 async cancelVaultOperation(req: CancelVaultOperation) : Promise<CancelVaultOperationResponse> {
     return await TAURI_INVOKE("cancel_vault_operation", { req });
 },
+async changeVaultKeys(req: ChangeVaultKeys) : Promise<ChangeVaultKeysResponse> {
+    return await TAURI_INVOKE("change_vault_keys", { req });
+},
 async importVault(req: ImportVault) : Promise<ImportVaultResponse> {
     return await TAURI_INVOKE("import_vault", { req });
 },
@@ -1100,6 +1103,73 @@ export type CancelVaultOperationResponse = {
  * The transaction fee
  */
 fee: Amount }
+/**
+ * Change a vault's keys
+ */
+export type ChangeVaultKeys = { 
+/**
+ * The new everyday keys, which replace all of the old ones
+ */
+everyday_keys?: NewVaultKey[] | null; 
+/**
+ * How many of the everyday keys have to sign. By default, it's one of the new keys, or the same
+ * as before if the keys stay the same
+ */
+everyday_threshold?: number | null; 
+/**
+ * The 24 words of each new recovery key, which replace all of the old ones. They can't be the
+ * words of a wallet
+ */
+recovery_keys?: string[] | null; 
+/**
+ * How many of the recovery keys have to sign. By default, it's one of the new keys, or the same
+ * as before if the keys stay the same
+ */
+recovery_threshold?: number | null; 
+/**
+ * Whether to keep the new recovery keys in the keychain. If not, they aren't saved anywhere
+ */
+save_recovery_keys?: boolean; 
+/**
+ * How long a recovery takes, in seconds, which is at least an hour
+ */
+recovery_wait?: number | null; 
+/**
+ * The fingerprint of the wallet that pays. By default, the vault pays with its own coins
+ */
+payer?: number | null; 
+/**
+ * Transaction fee
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to change the keys. If not, nothing is saved, and only what would happen is returned
+ */
+auto_submit?: boolean }
+/**
+ * Response with what changing the keys costs
+ */
+export type ChangeVaultKeysResponse = { 
+/**
+ * The transaction fee
+ */
+fee: Amount; 
+/**
+ * The wallet that pays, or `null` if the vault does
+ */
+payer: VaultPayer | null; 
+/**
+ * Whether the everyday key is replaced even though that wasn't asked for. That's necessary if
+ * the vault would otherwise be set up exactly like it was before, since what was signed back
+ * then could be used again
+ */
+replaces_everyday_key: boolean }
 /**
  * Validate and check an address
  */
@@ -3632,7 +3702,7 @@ kind: NftUriKind;
  */
 uri: string }
 /**
- * An everyday key for a vault that's about to be created
+ * An everyday key that a vault is about to have
  */
 export type NewVaultKey = 
 /**
@@ -5110,7 +5180,12 @@ offer_mode: VaultOfferMode | null;
 /**
  * What Sage is doing to the vault itself, such as creating it, until that's final
  */
-operation: VaultOperationInfo | null }
+operation: VaultOperationInfo | null; 
+/**
+ * The fingerprints of keys that Sage still has, but which the vault doesn't use anymore. They
+ * can be deleted, since a reorg can't bring them back
+ */
+former_keys: number[] }
 /**
  * A key that Sage has for a vault, whose secret is in the keychain.
  */
@@ -5216,6 +5291,10 @@ export type VaultOfferMode =
  */
 export type VaultOperationInfo = { kind: VaultOperationKind; state: VaultOperationState; 
 /**
+ * How the vault will be set up once it's done. It's `null` if that's how it's set up already
+ */
+target: VaultSetup | null; 
+/**
  * The transaction fee
  */
 fee: Amount; 
@@ -5247,6 +5326,11 @@ export type VaultOperationState =
  * It isn't in a block yet. Sage keeps submitting it
  */
 "pending" | 
+/**
+ * It's submitted once the vault's other pending transactions are confirmed or have expired,
+ * since nothing that was signed before it could be confirmed after it
+ */
+"waiting" | 
 /**
  * It's in a block, but a reorg could still undo that. If it does, Sage submits it again
  */

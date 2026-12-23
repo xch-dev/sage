@@ -140,8 +140,13 @@ pub enum WalletError {
     #[error("The coin with ID {0} is held for a vault that this wallet is paying for")]
     HeldCoin(Bytes32),
 
-    #[error("This wallet can't pay for a new vault")]
+    #[error("This wallet can't pay for a vault")]
     CannotPayForVault,
+
+    #[error(
+        "The vault's keys are being changed. Wait until that's confirmed, or cancel it to do something else"
+    )]
+    VaultIsChanging,
 
     #[error("The coin with ID {0} isn't the launcher of a vault")]
     InvalidVault(Bytes32),
@@ -312,6 +317,7 @@ impl WalletError {
             | Self::OwnVaultOffer
             | Self::HeldCoin(..)
             | Self::CannotPayForVault
+            | Self::VaultIsChanging
             | Self::NotVault
             | Self::InvalidVault(..)
             | Self::VaultLayout(..)

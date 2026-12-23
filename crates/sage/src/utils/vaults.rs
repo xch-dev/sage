@@ -6,7 +6,7 @@ use sage_api::{
 use sage_config::VaultKey;
 use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultSigners};
 
-use crate::{Result, encode_vault_id};
+use crate::{Error, Result, encode_vault_id};
 
 /// The path of the vault keys that are derived from a wallet's master key. Every step is hardened,
 /// since a vault's keys end up on chain, and an unhardened one would lead to the wallet's addresses.
@@ -55,6 +55,20 @@ pub fn vault_bls_keys(
     keys.sort_unstable_by_key(PublicKey::to_bytes);
     keys.dedup();
     keys
+}
+
+/// Makes sure that no key is on both sides of a vault, where it could either do more or less than it
+/// seems to.
+pub fn check_separate_vault_keys(config: &VaultConfig) -> Result<()> {
+    if config
+        .everyday
+        .bls_keys()
+        .any(|key| config.recovery.bls_keys().any(|other| other == key))
+    {
+        return Err(Error::SharedVaultKey);
+    }
+
+    Ok(())
 }
 
 /// What a key can do in a vault. A key that was only in it before isn't told apart from any other.
@@ -214,6 +228,7 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
         recovery,
         offer_mode: None,
         operation: None,
+        former_keys: Vec::new(),
     })
 }
 

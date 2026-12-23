@@ -956,7 +956,8 @@ mod tests {
         assert!(test.wallet.db.selectable_xch_coins().await?.is_empty());
 
         let stopped = change(&alice, &started, 1, config(1, 2), true).await?;
-        let mut history = test.wallet.db.vault_history(vault.launcher_id()).await?;
+        let mut status = test.wallet.vault_status().await?;
+        let history = &mut status.history;
         history.coins.last_mut().expect("a coin").spent_height = Some(1);
         history.coins.push(VaultCoin {
             coin: stopped.vault.coin,
@@ -970,7 +971,7 @@ mod tests {
         let pending = PendingVaultSpend::find(vault.launcher_id(), &spend_bundle.coin_spends)
             .expect("a vault spend");
         let PendingVaultAction::Submit(moved) =
-            pending.action(&history, spend_bundle.coin_spends, 0)?
+            pending.action(&status, spend_bundle.coin_spends, 0)?
         else {
             panic!("the vault has its keys back");
         };

@@ -11,9 +11,9 @@ use tokio::time::{sleep, timeout};
 use crate::{
     Expected, KeychainVaultSigner, NewVault, PendingVaultSpend, TestWallet, VAULT_FINAL_BLOCKS,
     VaultAction, VaultCheck, VaultCreation, VaultMarker, VaultStatus, WalletError, announce,
-    config, find_vault_markers, fund, insert_vault_layout, key, open_vault, record, reorg,
-    sign_vault_spends, snapshot, transact_for_vault, vault_payment_coin_id, vault_transaction_hash,
-    wait_for_balance,
+    config, find_vault_markers, fund, insert_vault_layout, key, mine, open_vault, operation,
+    record, reorg, sign_vault_spends, snapshot, transact_for_vault, vault_payment_coin_id,
+    vault_transaction_hash, wait_for_balance, wait_for_operation,
 };
 
 fn genesis_challenge() -> Bytes32 {
@@ -113,33 +113,6 @@ async fn open(
     Ok(vault)
 }
 
-async fn operation(vault: &TestWallet) -> anyhow::Result<Option<VaultOperationRow>> {
-    Ok(vault.wallet.db.vault_operations().await?.pop())
-}
-
-async fn wait_for(
-    vault: &TestWallet,
-    f: impl Fn(Option<&VaultOperationRow>) -> bool,
-) -> anyhow::Result<()> {
-    timeout(Duration::from_secs(30), async {
-        while !f(operation(vault).await?.as_ref()) {
-            sleep(Duration::from_millis(50)).await;
-        }
-        Ok(())
-    })
-    .await?
-}
-
-async fn mine(test: &TestWallet, blocks: u32) -> anyhow::Result<()> {
-    let mut sim = test.sim.lock().await;
-    for _ in 0..blocks {
-        sim.create_block();
-    }
-    let peak = sim.height();
-    drop(sim);
-    announce(test, peak - 1).await
-}
-
 #[test(tokio::test)]
 async fn test_create_until_final() -> anyhow::Result<()> {
     let alice = TestWallet::new(1000).await?;
@@ -154,7 +127,7 @@ async fn test_create_until_final() -> anyhow::Result<()> {
     record(&alice, launcher_id, "create", &bundle, Expected::Accept).await?;
 
     let mut vault = open(&alice, &config, &creation, &bundle).await?;
-    wait_for(&vault, |row| {
+    wait_for_operation(&vault, |row| {
         row.is_some_and(|row| row.confirmed_height.is_some())
     })
     .await?;
@@ -184,7 +157,7 @@ async fn test_create_until_final() -> anyhow::Result<()> {
 
     assert!(operation(&vault).await?.is_some());
     mine(&vault, VAULT_FINAL_BLOCKS).await?;
-    wait_for(&vault, |row| row.is_none()).await
+    wait_for_operation(&vault, |row| row.is_none()).await
 }
 
 #[test(tokio::test)]
@@ -197,7 +170,7 @@ async fn test_reorg_undoes_creation() -> anyhow::Result<()> {
     let vault = open(&alice, &config, &creation, &bundle).await?;
     let is_confirmed =
         |row: Option<&VaultOperationRow>| row.is_some_and(|row| row.confirmed_height.is_some());
-    wait_for(&vault, is_confirmed).await?;
+    wait_for_operation(&vault, is_confirmed).await?;
     let first = operation(&vault)
         .await?
         .and_then(|row| row.confirmed_height);
@@ -206,7 +179,7 @@ async fn test_reorg_undoes_creation() -> anyhow::Result<()> {
     announce(&vault, fork).await?;
 
     // It's submitted again without anyone asking for it.
-    wait_for(&vault, |row| {
+    wait_for_operation(&vault, |row| {
         row.is_some_and(|row| row.confirmed_height.is_some() && row.confirmed_height != first)
     })
     .await?;
@@ -250,7 +223,7 @@ async fn test_coin_is_used_for_something_else() -> anyhow::Result<()> {
     assert_eq!(row.confirmed_height, None);
 
     mine(&vault, VAULT_FINAL_BLOCKS).await?;
-    wait_for(&vault, |row| row.is_some_and(|row| row.is_failed)).await
+    wait_for_operation(&vault, |row| row.is_some_and(|row| row.is_failed)).await
 }
 
 #[test(tokio::test)]
@@ -285,7 +258,7 @@ async fn test_give_up() -> anyhow::Result<()> {
             expiration_timestamp: None,
         })
         .await?;
-    tx.cancel_vault_operation(id, &cancel).await?;
+    tx.cancel_vault_operation(id, Some(&cancel)).await?;
     tx.commit().await?;
 
     timeout(Duration::from_secs(30), async {
@@ -303,7 +276,7 @@ async fn test_give_up() -> anyhow::Result<()> {
     assert!(operation(&vault).await?.is_some_and(|row| !row.is_failed));
 
     mine(&vault, VAULT_FINAL_BLOCKS).await?;
-    wait_for(&vault, |row| row.is_some_and(|row| row.is_failed)).await?;
+    wait_for_operation(&vault, |row| row.is_some_and(|row| row.is_failed)).await?;
 
     // The vault can't exist anymore.
     record(

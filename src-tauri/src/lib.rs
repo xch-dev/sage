@@ -48,6 +48,7 @@ macro_rules! sage_commands {
             commands::create_vault,
             commands::raise_vault_operation_fee,
             commands::cancel_vault_operation,
+            commands::change_vault_keys,
             commands::import_vault,
             commands::get_vault,
             commands::add_vault_key,

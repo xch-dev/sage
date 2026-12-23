@@ -459,7 +459,7 @@ impl Sage {
             tx.commit().await?;
         }
 
-        self.release_held_coins(&db).await?;
+        self.release_held_coins(&db, fingerprint).await?;
 
         Ok(wallet)
     }
@@ -1664,8 +1664,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn test_vaults_and_their_keys() -> Result<()> {
+    #[tokio::test]
+    async fn test_vaults_and_their_keys() -> Result<()> {
         const VAULT: u32 = 100;
 
         let dir = TempDir::new()?;
@@ -1727,10 +1727,10 @@ mod tests {
             delete_vault_key,
         };
         assert!(matches!(
-            sage.delete_key(delete(everyday.fingerprint, false)),
+            sage.delete_key(delete(everyday.fingerprint, false)).await,
             Err(Error::KeyUsedByVault(..))
         ));
-        sage.delete_key(delete(everyday.fingerprint, true))?;
+        sage.delete_key(delete(everyday.fingerprint, true)).await?;
         assert!(!sage.is_key_used(everyday.fingerprint));
 
         let keys = sage.get_keys(sage_api::GetKeys {})?.keys;

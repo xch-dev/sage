@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use clap::Parser;
-use sage::Sage;
+use sage::{Sage, run_vault_operations};
 use sage_api_macro::impl_endpoints;
 use sage_client::{Client, SageRpcError};
 use sage_rpc::start_rpc;
@@ -31,7 +31,9 @@ impl_endpoints! {
                     let mut receiver = sage.initialize().await?;
                     sage.switch_wallet().await?;
                     tokio::spawn(async move { while let Some(_message) = receiver.recv().await {} });
-                    start_rpc(Arc::new(RwLock::new(sage))).await
+                    let sage = Arc::new(RwLock::new(sage));
+                    tokio::spawn(run_vault_operations(Arc::downgrade(&sage)));
+                    start_rpc(sage).await
                 },
                 Self::GenerateOpenapi { output } => {
                     let openapi = sage_rpc::generate_openapi_spec();

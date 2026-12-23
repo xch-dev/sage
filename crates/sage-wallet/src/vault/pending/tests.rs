@@ -3,14 +3,21 @@ mod queue;
 use std::future::ready;
 
 use chia_wallet_sdk::{prelude::*, test::sign_transaction};
-use sage_database::{VaultConfig, VaultMember, VaultSigners};
+use sage_database::{VaultConfig, VaultHistory, VaultMember, VaultSigners};
 use test_log::test;
 
 use crate::{
-    Expected, PendingVaultAction, PendingVaultSpend, TestWallet, VAULT_FINAL_BLOCKS, config,
-    create, fund, is_final_after, is_same_vault_transaction, key, record, sign_for_vault, touch,
-    wait_for_vault,
+    Expected, PendingVaultAction, PendingVaultSpend, TestWallet, VAULT_FINAL_BLOCKS, VaultStatus,
+    config, create, fund, is_final_after, is_same_vault_transaction, key, record, sign_for_vault,
+    touch, wait_for_vault,
 };
+
+fn status(history: &VaultHistory) -> VaultStatus {
+    VaultStatus {
+        history: history.clone(),
+        ..VaultStatus::missing()
+    }
+}
 
 /// A send by a vault with everyday key 1, and whether it can move.
 async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
@@ -35,7 +42,7 @@ async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
     let db = &wallet.wallet.db;
     let history = db.vault_history(launcher_id).await?;
     assert_eq!(
-        pending.action(&history, coin_spends.clone(), 0)?,
+        pending.action(&status(&history), coin_spends.clone(), 0)?,
         PendingVaultAction::Submit(coin_spends.clone())
     );
 
@@ -50,18 +57,18 @@ async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
         // It's over, but only once a reorg can't bring the vault coin back.
         let too_early = spent_height + VAULT_FINAL_BLOCKS - 1;
         assert_eq!(
-            pending.action(&history, coin_spends.clone(), too_early)?,
+            pending.action(&status(&history), coin_spends.clone(), too_early)?,
             PendingVaultAction::Wait
         );
         assert_eq!(
-            pending.action(&history, coin_spends, too_early + 1)?,
+            pending.action(&status(&history), coin_spends, too_early + 1)?,
             PendingVaultAction::Failed
         );
         return Ok(());
     }
 
     let PendingVaultAction::Submit(moved_spends) =
-        pending.action(&history, coin_spends.clone(), u32::MAX)?
+        pending.action(&status(&history), coin_spends.clone(), u32::MAX)?
     else {
         panic!("the spend should be moved");
     };

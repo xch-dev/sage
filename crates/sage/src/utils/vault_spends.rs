@@ -1,6 +1,7 @@
 use chia_wallet_sdk::prelude::*;
 use indexmap::IndexSet;
 use sage_config::VaultKey;
+use sage_database::VaultSigners;
 use sage_wallet::{
     KeychainVaultSigner, VaultAction, VaultCheck, Wallet, WalletError, WalletKind, is_fully_signed,
     sign_vault_spends, vault_transaction_hash,
@@ -80,6 +81,11 @@ impl Sage {
             .map(|key| Ok(PublicKey::from_bytes(&key.public_key.to_bytes())?))
             .collect::<Result<Vec<_>>>()?;
 
+        // Whatever is signed for the old keys isn't valid anymore once they're replaced.
+        if wallet.db.is_vault_changing().await? {
+            return Err(WalletError::VaultIsChanging.into());
+        }
+
         let status = wallet.vault_status().await?;
         let address_count = wallet.db.read_tx().await?.vault_address_count().await?;
 
@@ -135,6 +141,23 @@ impl Sage {
             partial,
         )
         .await?)
+    }
+
+    /// The secrets of whichever of the keys can sign for one of these sides of a vault.
+    pub(crate) fn vault_secret_keys(
+        &self,
+        keys: &[VaultKey],
+        sides: &[&VaultSigners],
+    ) -> Result<Vec<SecretKey>> {
+        keys.iter()
+            .filter(|key| {
+                sides
+                    .iter()
+                    .flat_map(|side| side.bls_keys())
+                    .any(|public_key| public_key.to_bytes() == key.public_key.to_bytes())
+            })
+            .map(|key| self.vault_secret_key(key))
+            .collect()
     }
 
     pub(crate) fn vault_secret_key(&self, key: &VaultKey) -> Result<SecretKey> {

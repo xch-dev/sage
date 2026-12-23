@@ -63,6 +63,19 @@ impl Database {
                 .is_some(),
         )
     }
+
+    /// Whether anything that the vault signed is being submitted, and isn't in a block yet.
+    pub async fn is_vault_transaction_pending(&self) -> Result<bool> {
+        Ok(sqlx::query(
+            "
+            SELECT 1 FROM vault_transactions
+            WHERE is_submitted AND hash IN (SELECT hash FROM mempool_items)
+            ",
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
 }
 
 impl DatabaseTx<'_> {

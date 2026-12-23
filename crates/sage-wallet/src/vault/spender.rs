@@ -11,7 +11,10 @@ use chia_wallet_sdk::{
 };
 use sage_database::{VaultLayout, VaultReservedP2};
 
-use crate::{VAULT_MESSAGE_MODE, VaultSafetyError, VaultStatus, WalletError, spend_everyday_side};
+use crate::{
+    VAULT_MESSAGE_MODE, VaultReplacement, VaultSafetyError, VaultStatus, WalletError, build_vault,
+    spend_everyday_side, spend_vault_first,
+};
 
 /// The vault as it is now, and what it has to approve.
 #[derive(Debug)]
@@ -28,6 +31,20 @@ impl VaultSpender {
         status: VaultStatus,
         keys: &[PublicKey],
     ) -> Result<Self, WalletError> {
+        // The vault can still receive, but everything else waits until the recovery is over.
+        if status.recovery.is_some() {
+            return Err(VaultSafetyError::Recovering.into());
+        }
+
+        Self::for_replacement(launcher_id, status, keys)
+    }
+
+    /// Like [`Self::new`], but the vault has to end up with other keys, which also stops a recovery.
+    pub fn for_replacement(
+        launcher_id: Bytes32,
+        status: VaultStatus,
+        keys: &[PublicKey],
+    ) -> Result<Self, WalletError> {
         if status.history.is_melted() {
             return Err(VaultSafetyError::Closed.into());
         }
@@ -37,11 +54,6 @@ impl VaultSpender {
         else {
             return Err(VaultSafetyError::NotSynced.into());
         };
-
-        // The vault can still receive, but everything else waits until the recovery is over.
-        if status.recovery.is_some() {
-            return Err(VaultSafetyError::Recovering.into());
-        }
 
         let (Some(custody_hash), Some(layout)) = (current.inner_puzzle_hash, status.layout) else {
             return Err(VaultSafetyError::UnknownLayout.into());
@@ -123,12 +135,50 @@ impl VaultSpender {
             return Ok(());
         }
 
-        let mut conditions = Conditions::new().create_coin(
+        let conditions = Conditions::new().create_coin(
             self.vault.info.custody_hash.into(),
             self.vault.coin.amount,
             Memos::None,
         );
 
+        self.spend_vault(ctx, conditions, expires_at)
+    }
+
+    /// Approves everything as well, but turns the vault into something else. The new keys spend it
+    /// for the first time in the same transaction.
+    pub fn finish_replacing(
+        self,
+        ctx: &mut SpendContext,
+        replacement: VaultReplacement<'_>,
+    ) -> Result<(), WalletError> {
+        let VaultReplacement {
+            target,
+            keys,
+            markers,
+            expires_at,
+        } = replacement;
+
+        let built = build_vault(ctx, target)?;
+        let conditions = Conditions::new()
+            .create_coin(
+                built.hashes.inner_puzzle_hash.into(),
+                self.vault.coin.amount,
+                Memos::Some(built.memos),
+            )
+            .assert_my_coin_id(self.vault.coin.coin_id());
+
+        let vault = self.vault;
+        self.spend_vault(ctx, conditions, Some(expires_at))?;
+        let child = vault.child(built.hashes.inner_puzzle_hash, vault.coin.amount);
+        spend_vault_first(ctx, &child, target, keys, markers, Some(expires_at))
+    }
+
+    fn spend_vault(
+        self,
+        ctx: &mut SpendContext,
+        mut conditions: Conditions,
+        expires_at: Option<u64>,
+    ) -> Result<(), WalletError> {
         for (coin_id, message) in self.approvals {
             conditions = conditions.send_message(
                 VAULT_MESSAGE_MODE,

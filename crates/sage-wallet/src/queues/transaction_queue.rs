@@ -14,8 +14,9 @@ use tracing::{info, warn};
 
 use crate::{
     PeerState, PendingVaultAction, PendingVaultSpend, Status, SyncCommand, SyncEvent,
-    VAULT_FINAL_BLOCKS, WalletError, WalletPeer, is_final_after, remove_failed_transaction,
-    restore_vault_transaction, submit_to_peers, vault_transaction_coin_ids,
+    VAULT_FINAL_BLOCKS, VaultStatus, WalletError, WalletPeer, is_final_after,
+    remove_failed_transaction, restore_vault_transaction, submit_to_peers,
+    vault_transaction_coin_ids,
 };
 
 const RESUBMIT_INTERVAL: Duration = Duration::from_mins(2);
@@ -221,10 +222,13 @@ impl TransactionQueue {
             return Ok(None);
         }
 
-        let history = self.db.vault_history(launcher_id).await?;
-        let current = history.current().map(|current| current.coin.coin_id());
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?;
+        let current = status
+            .history
+            .current()
+            .map(|current| current.coin.coin_id());
 
-        let action = pending.action(&history, spend_bundle.coin_spends.clone(), peak_height)?;
+        let action = pending.action(&status, spend_bundle.coin_spends.clone(), peak_height)?;
 
         let coin_spends = match action {
             PendingVaultAction::Submit(coin_spends) => coin_spends,
@@ -350,7 +354,7 @@ impl TransactionQueue {
         for transaction in transactions {
             let transaction_id = transaction.hash;
 
-            if let Err(error) = self.check_vault_transaction(transaction).await {
+            if let Err(error) = self.check_vault_transaction(launcher_id, transaction).await {
                 warn!("Failed to check on the vault's transaction {transaction_id}: {error}");
             }
         }
@@ -360,6 +364,7 @@ impl TransactionQueue {
 
     async fn check_vault_transaction(
         &mut self,
+        launcher_id: Bytes32,
         transaction: VaultTransaction,
     ) -> Result<(), WalletError> {
         let (peer, peak) = {
@@ -386,6 +391,18 @@ impl TransactionQueue {
                 info!("The vault's transaction {transaction_id} is final");
                 self.forget_vault_transaction(transaction_id).await?;
             }
+            return Ok(());
+        }
+
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?;
+
+        if PendingVaultSpend::find(launcher_id, &transaction.spend_bundle.coin_spends)
+            .is_some_and(|spend| spend.is_replaced(&status, peak_height))
+        {
+            info!(
+                "The vault's transaction {transaction_id} was for keys that it doesn't have anymore"
+            );
+            self.forget_vault_transaction(transaction_id).await?;
             return Ok(());
         }
 

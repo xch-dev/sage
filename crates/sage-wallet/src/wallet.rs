@@ -139,7 +139,7 @@ impl Wallet {
 
     /// The timestamp a transaction created now must be confirmed before, if the wallet's
     /// transactions expire.
-    fn transaction_expires_at(&self) -> Result<Option<u64>, WalletError> {
+    pub fn transaction_expires_at(&self) -> Result<Option<u64>, WalletError> {
         let expiration = match (self.transaction_expiration(), &self.kind) {
             (0, WalletKind::Vault { .. }) => DEFAULT_VAULT_EXPIRATION,
             (0, _) => return Ok(None),
@@ -506,17 +506,24 @@ impl Wallet {
     /// The vault that approves what this wallet spends, if it's for one.
     async fn vault_spender(&self) -> Result<Option<VaultSpender>, WalletError> {
         Ok(match &self.kind {
-            WalletKind::Vault { launcher_id, keys } => Some(VaultSpender::new(
-                *launcher_id,
-                self.vault_status().await?,
-                keys,
-            )?),
+            WalletKind::Vault { launcher_id, keys } => {
+                // Once its keys change, what they've signed isn't valid anymore.
+                if self.db.is_vault_changing().await? {
+                    return Err(WalletError::VaultIsChanging);
+                }
+
+                Some(VaultSpender::new(
+                    *launcher_id,
+                    self.vault_status().await?,
+                    keys,
+                )?)
+            }
             WalletKind::Bls { .. } | WalletKind::Watch => None,
         })
     }
 
     /// Spends every coin except for the vault, which has to be finished after this.
-    async fn complete_coin_spends(
+    pub(crate) async fn complete_coin_spends(
         &self,
         ctx: &mut SpendContext,
         deltas: &Deltas,

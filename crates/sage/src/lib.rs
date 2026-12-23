@@ -9,7 +9,7 @@ mod sync_events;
 mod utils;
 mod wallet_support;
 
-pub use endpoints::MakeOfferRoyalties;
+pub use endpoints::{MakeOfferRoyalties, run_vault_operations};
 pub use error::*;
 pub use sage::*;
 pub use sync_events::*;
@@ -17,4 +17,5 @@ pub use utils::{rust_bundle, rust_spend};
 pub use wallet_support::*;
 
 pub(crate) use data_dir_lock::*;
+pub(crate) use endpoints::MadeVaultOperation;
 pub(crate) use utils::*;

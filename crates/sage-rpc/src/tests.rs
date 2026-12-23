@@ -7,6 +7,7 @@ mod recipients;
 mod rpc_server;
 mod spend_lock;
 mod vault_creation;
+mod vault_keys;
 mod vault_offers;
 mod vault_transactions;
 mod vaults;
@@ -44,7 +45,7 @@ use chia_wallet_sdk::{
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
-use sage::Sage;
+use sage::{Sage, run_vault_operations};
 use sage_api::{
     Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
     CoinSortMode, CoinSpendJson, CreateDid, CreateTransaction, GetAreCoinsSpendable, GetCats,
@@ -155,6 +156,7 @@ impl TestApp {
         }
 
         let sage = Arc::new(RwLock::new(sage));
+        tokio::spawn(run_vault_operations(Arc::downgrade(&sage)));
         let router = make_router(sage.clone());
 
         let app = Self {

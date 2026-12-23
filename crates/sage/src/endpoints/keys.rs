@@ -745,14 +745,21 @@ impl Sage {
     /// Removes a key from the keychain. A key that a BLS wallet uses can only be removed along with
     /// the wallet, since the wallet can't be used without it. A vault can have other keys, so its
     /// keys can be removed if the caller asks for it.
-    pub fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
-        for wallet in self.wallets_using_key(req.fingerprint) {
+    pub async fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
+        let wallets: Vec<_> = self.wallets_using_key(req.fingerprint).cloned().collect();
+
+        for wallet in wallets {
             if !matches!(wallet.kind, ConfigWalletKind::Vault { .. }) {
                 return Err(Error::KeyInUse(req.fingerprint));
             }
 
             if !req.delete_vault_key {
-                return Err(Error::KeyUsedByVault(req.fingerprint, wallet.name.clone()));
+                return Err(Error::KeyUsedByVault(req.fingerprint, wallet.name));
+            }
+
+            // Either the old keys or the new ones could turn out to be the vault's.
+            if has_unfinished_operation(&self.wallet_db_path(wallet.fingerprint)?).await? {
+                return Err(Error::KeyOfChangingVault(req.fingerprint));
             }
         }
 
@@ -972,6 +979,18 @@ async fn ensure_no_unfinished_vaults(databases: &[PathBuf]) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn has_unfinished_operation(database: &Path) -> Result<bool> {
+    let count = count_rows(
+        &[database.to_path_buf()],
+        "vault_operations",
+        "SELECT COUNT(*) FROM vault_operations WHERE is_failed = FALSE",
+    )
+    .await
+    .map_err(Error::VaultCreationCheck)?;
+
+    Ok(count > 0)
 }
 
 /// Adds up what the query counts in each of the wallet databases, which aren't opened otherwise. A

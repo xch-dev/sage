@@ -34,11 +34,11 @@ use chia_wallet_sdk::{
     types::run_puzzle,
 };
 use indexmap::IndexSet;
-use sage_database::{VaultHistory, VaultTransaction};
+use sage_database::VaultTransaction;
 
 use crate::{
     MAX_REQUEST_DURATION, Transaction, VAULT_MESSAGE_MODE, VaultStatus, Wallet, WalletError,
-    WalletPeer, insert_transaction, insert_vault_transaction, is_fully_signed,
+    WalletPeer, insert_transaction, insert_vault_transaction, is_fully_signed, is_vault_offer_over,
 };
 
 /// How deep a block has to be before it's treated as final.
@@ -86,16 +86,22 @@ impl PendingVaultSpend {
 
     pub fn action(
         &self,
-        history: &VaultHistory,
+        status: &VaultStatus,
         mut coin_spends: Vec<CoinSpend>,
         peak_height: u32,
     ) -> Result<PendingVaultAction, WalletError> {
+        let history = &status.history;
+
         let Some(current) = history.current() else {
             return Ok(PendingVaultAction::Wait);
         };
 
         if current.coin == self.coin {
             return Ok(PendingVaultAction::Submit(coin_spends));
+        }
+
+        if self.is_replaced(status, peak_height) {
+            return Ok(PendingVaultAction::Failed);
         }
 
         if !self.is_movable {
@@ -137,6 +143,19 @@ impl PendingVaultSpend {
         })?;
 
         Ok(PendingVaultAction::Submit(coin_spends))
+    }
+
+    /// Whether the keys that signed it were replaced long enough ago for that to be final. Sage never
+    /// gives a vault back the exact keys that it had before.
+    pub fn is_replaced(&self, status: &VaultStatus, peak_height: u32) -> bool {
+        is_vault_offer_over(self, status)
+            && status
+                .history
+                .coins
+                .iter()
+                .rfind(|coin| coin.inner_puzzle_hash == Some(self.inner_puzzle_hash))
+                .and_then(|coin| coin.spent_height)
+                .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS))
     }
 }
 
