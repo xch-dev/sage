@@ -143,7 +143,7 @@ function RecoveryForm({
           <p className='tone-warning rounded-md border px-3 py-2 text-sm'>
             <Trans>
               Sage has this vault&apos;s everyday key, so you don&apos;t need to
-              recover. Change keys is faster and has no wait.
+              recover. Changing the keys is faster and has no wait.
             </Trans>
           </p>
         )}
