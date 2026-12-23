@@ -350,7 +350,7 @@ mod tests {
             vault.config(),
             config(5, 6),
             1,
-            None,
+            Conditions::new(),
             &[master_pk],
         )?;
         vault.vault.spend(&mut ctx, &spend)?;

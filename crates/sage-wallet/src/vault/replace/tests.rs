@@ -1,30 +1,17 @@
-use std::{
-    slice,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{slice, time::Duration};
 
-use sage_database::{
-    VaultConfigSource, VaultLayout, VaultOperation, VaultOperationKind, VaultOperationRow,
-};
+use sage_database::{VaultLayout, VaultOperationKind, VaultOperationRow};
 use test_log::test;
 use tokio::time::sleep;
 
 use crate::{
     Expected, PendingVaultSpend, TestVault, TestWallet, VAULT_FINAL_BLOCKS, VaultAction,
-    VaultPayment, announce, config, insert_vault_layout, insert_vault_transaction, key, mine,
-    open_vault, operation, record, reorg, sign_for_vault, sign_operation, snapshot, touch,
+    VaultPayment, announce, config, expires_in, insert_vault_transaction, key, mine, open_vault,
+    operation, record, reorg, save_operation, sign_for_vault, sign_operation, snapshot, touch,
     transact_for_vault, wait_for_balance, wait_for_operation, wait_for_vault,
 };
 
 use super::*;
-
-fn expires_in(seconds: u64) -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("a valid time")
-        .as_secs()
-        + seconds
-}
 
 /// Changes the everyday key from 1 to 3, paid for by the vault.
 async fn make(
@@ -38,7 +25,7 @@ async fn make(
         .wallet
         .replace_vault_keys(
             &mut ctx,
-            wallet.wallet.vault_status().await?,
+            &wallet.wallet.vault_status().await?,
             VaultReplacement {
                 target,
                 keys: &[key(1).pk, key(3).pk],
@@ -67,25 +54,13 @@ async fn save(
     target: &VaultConfig,
     spend_bundle: SpendBundle,
 ) -> anyhow::Result<i64> {
-    let mut tx = wallet.wallet.db.tx().await?;
-    let inner_puzzle_hash = insert_vault_layout(
-        &mut tx,
+    save_operation(
+        wallet,
+        VaultOperationKind::ChangeKeys,
         &VaultLayout::Active(target.clone()),
-        VaultConfigSource::Sage,
+        spend_bundle,
     )
-    .await?;
-    let id = tx
-        .insert_vault_operation(&VaultOperation {
-            kind: VaultOperationKind::ChangeKeys,
-            inner_puzzle_hash,
-            spend_bundle,
-            payer: None,
-            fee: 0,
-            expiration_timestamp: None,
-        })
-        .await?;
-    tx.commit().await?;
-    Ok(id)
+    .await
 }
 
 fn is_confirmed(row: Option<&VaultOperationRow>) -> bool {
@@ -297,6 +272,7 @@ async fn test_another_wallet_pays_for_a_change() -> anyhow::Result<()> {
                 expires_at: Some(expires_at),
                 coin_ids: &[],
                 excluded_coin_ids: &[],
+                markers: &[],
             },
         )
         .await?;
@@ -307,7 +283,7 @@ async fn test_another_wallet_pays_for_a_change() -> anyhow::Result<()> {
         .wallet
         .replace_vault_keys(
             &mut ctx,
-            status,
+            &status,
             VaultReplacement {
                 target: &target,
                 keys: &[key(1).pk, key(3).pk],
@@ -368,6 +344,7 @@ async fn test_another_wallet_pays_for_a_change() -> anyhow::Result<()> {
                 expires_at: None,
                 coin_ids: slice::from_ref(&coin_ids[0]),
                 excluded_coin_ids: &[],
+                markers: &[],
             },
         )
         .await

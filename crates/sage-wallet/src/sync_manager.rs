@@ -32,7 +32,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     BlockTimeQueue, CatQueue, NftUriQueue, OfferQueue, PuzzleQueue, TransactionQueue,
-    VaultOperationQueue, Wallet, WalletError,
+    VaultOperationQueue, VaultWatchQueue, Wallet, WalletError,
 };
 
 mod dns;
@@ -68,6 +68,7 @@ pub struct SyncManager {
     transaction_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     offer_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     vault_operation_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
+    vault_watch_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     blocktime_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     mempool_discovery_task: Option<JoinHandle<UnfinishedLookups>>,
     pending_coin_subscriptions: Vec<Bytes32>,
@@ -131,6 +132,9 @@ impl Drop for SyncManager {
         if let Some(task) = &mut self.vault_operation_queue_task {
             task.abort();
         }
+        if let Some(task) = &mut self.vault_watch_queue_task {
+            task.abort();
+        }
         if let Some(task) = &mut self.blocktime_queue_task {
             task.abort();
         }
@@ -180,6 +184,7 @@ impl SyncManager {
             transaction_queue_task: None,
             offer_queue_task: None,
             vault_operation_queue_task: None,
+            vault_watch_queue_task: None,
             blocktime_queue_task: None,
             mempool_discovery_task: None,
             pending_coin_subscriptions: Vec::new(),
@@ -616,6 +621,9 @@ impl SyncManager {
         if let Some(task) = &mut self.vault_operation_queue_task.take() {
             task.abort();
         }
+        if let Some(task) = &mut self.vault_watch_queue_task.take() {
+            task.abort();
+        }
         if let Some(task) = &mut self.blocktime_queue_task.take() {
             task.abort();
         }
@@ -997,6 +1005,23 @@ impl SyncManager {
                 self.vault_operation_queue_task = Some(task);
             }
 
+            if self.vault_watch_queue_task.is_none()
+                && let Some(launcher_id) = wallet.kind.launcher_id()
+            {
+                let task = tokio::spawn(
+                    VaultWatchQueue::new(
+                        wallet.db.clone(),
+                        launcher_id,
+                        wallet.genesis_challenge,
+                        self.state.clone(),
+                        self.event_sender.clone(),
+                        !self.options.testing,
+                    )
+                    .start(self.options.timeouts.vault_operation_delay),
+                );
+                self.vault_watch_queue_task = Some(task);
+            }
+
             if self.blocktime_queue_task.is_none() && !self.options.testing {
                 let task = tokio::spawn(
                     BlockTimeQueue::new(
@@ -1015,6 +1040,7 @@ impl SyncManager {
             self.transaction_queue_task = None;
             self.offer_queue_task = None;
             self.vault_operation_queue_task = None;
+            self.vault_watch_queue_task = None;
             self.blocktime_queue_task = None;
             self.mempool_discovery_task = None;
         }
@@ -1145,6 +1171,23 @@ impl SyncManager {
                 }
                 Some(Ok(Ok(()))) => {
                     self.vault_operation_queue_task = None;
+                }
+                None => {}
+            }
+        }
+
+        if let Some(task) = &mut self.vault_watch_queue_task {
+            match poll_once(task).await {
+                Some(Err(error)) => {
+                    warn!("Vault watch queue failed with panic: {error}");
+                    self.vault_watch_queue_task = None;
+                }
+                Some(Ok(Err(error))) => {
+                    warn!("Vault watch queue failed with error: {error}");
+                    self.vault_watch_queue_task = None;
+                }
+                Some(Ok(Ok(()))) => {
+                    self.vault_watch_queue_task = None;
                 }
                 None => {}
             }

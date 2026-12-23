@@ -1,9 +1,12 @@
 //! What a synced vault is doing.
 
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{
+    driver::{Vault, VaultInfo},
+    prelude::*,
+};
 use sage_database::{DatabaseTx, VaultConfig, VaultHistory, VaultLayout, VaultRecoveryRow};
 
-use crate::{WalletError, vault_hashes};
+use crate::{VaultEverydaySide, VaultHashes, VaultSafetyError, WalletError, vault_hashes};
 
 /// A vault as it was when it was last synced.
 #[derive(Debug, Clone)]
@@ -30,12 +33,65 @@ impl VaultStatus {
 
     /// Whether the keys are enough to spend the vault as it is now.
     pub fn can_sign_with(&self, keys: &[PublicKey]) -> bool {
-        match (&self.layout, &self.config) {
-            (Some(layout), _) => layout.everyday().can_sign_with(keys),
-            // A recovery that it's in leaves the everyday side as it was.
-            (None, Some(config)) => config.everyday.can_sign_with(keys),
-            (None, None) => false,
+        self.everyday_side()
+            .is_some_and(|side| side.signers.can_sign_with(keys))
+    }
+
+    /// What it takes to spend the vault now. A recovery leaves that as it was before, so it doesn't
+    /// matter whether it's known what the recovery leads to.
+    pub fn everyday_side(&self) -> Option<VaultEverydaySide> {
+        if let Some(layout) = &self.layout {
+            return VaultEverydaySide::new(layout).ok();
         }
+
+        let recovery = self.recovery?;
+        let hashes = VaultHashes::new(recovery.everyday_hash.into(), recovery.finish_hash.into());
+
+        (hashes.inner_puzzle_hash == recovery.inner_puzzle_hash.into()).then_some(())?;
+
+        Some(VaultEverydaySide {
+            hashes,
+            signers: self.config.as_ref()?.everyday.clone(),
+        })
+    }
+
+    /// The vault's current coin, ready to be spent.
+    pub fn vault(&self, launcher_id: Bytes32) -> Result<Vault, VaultSafetyError> {
+        if self.history.is_melted() {
+            return Err(VaultSafetyError::Closed);
+        }
+
+        let (Some(current), Some(proof)) = (self.history.current(), self.history.current_proof())
+        else {
+            return Err(VaultSafetyError::NotSynced);
+        };
+        let custody_hash = current
+            .inner_puzzle_hash
+            .ok_or(VaultSafetyError::UnknownLayout)?;
+
+        Ok(Vault::new(
+            current.coin,
+            proof,
+            VaultInfo::new(launcher_id, custody_hash.into()),
+        ))
+    }
+
+    /// When the running recovery can be finished, going by the time on chain.
+    pub fn recovery_finishes_at(&self) -> Option<u64> {
+        self.recovery?;
+
+        let wait = match (&self.layout, &self.config) {
+            (Some(VaultLayout::Recovering(recovery)), _) => recovery.wait,
+            (_, Some(config)) => config.wait,
+            _ => return None,
+        };
+
+        self.history.current()?.created_timestamp?.checked_add(wait)
+    }
+
+    /// Whether the running recovery can be finished, or `None` if that can't be told yet.
+    pub fn is_wait_over(&self, chain_timestamp: Option<u64>) -> Option<bool> {
+        Some(chain_timestamp? >= self.recovery_finishes_at()?)
     }
 
     /// Whether the vault has this inner puzzle now, or would again if a running recovery is stopped.

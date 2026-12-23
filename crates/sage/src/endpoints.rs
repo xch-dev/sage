@@ -10,11 +10,13 @@ mod themes;
 mod transactions;
 mod vault_creation;
 mod vault_operations;
+mod vault_recovery;
 mod vaults;
 mod wallet_connect;
 mod xchandles;
 
 pub use offers::MakeOfferRoyalties;
 pub use vault_operations::run_vault_operations;
+pub use vault_recovery::EnteredRecoveryKeys;
 
 pub(crate) use vault_operations::MadeVaultOperation;

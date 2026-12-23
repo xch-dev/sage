@@ -9,7 +9,7 @@ mod sync_events;
 mod utils;
 mod wallet_support;
 
-pub use endpoints::{MakeOfferRoyalties, run_vault_operations};
+pub use endpoints::{EnteredRecoveryKeys, MakeOfferRoyalties, run_vault_operations};
 pub use error::*;
 pub use sage::*;
 pub use sync_events::*;

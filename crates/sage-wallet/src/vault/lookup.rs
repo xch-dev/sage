@@ -40,14 +40,31 @@ const TIMESTAMP_TIMEOUT: Duration = Duration::from_secs(2);
 /// The addresses whose balance is counted before a vault is imported.
 const BALANCE_ADDRESSES: u32 = 101;
 
+/// A marker on chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundVaultMarker {
+    pub height: u32,
+    pub coin_id: Bytes32,
+    pub launcher_id: Bytes32,
+}
+
 /// The markers of a recovery key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultMarkers {
-    /// Every vault that the key has a valid marker for, oldest first.
-    pub launcher_ids: Vec<Bytes32>,
+    /// The oldest valid marker for each vault that the key has one for, oldest first.
+    pub markers: Vec<FoundVaultMarker>,
     /// Whether everything that could be a marker was read. Anyone can put more coins there than can
     /// be read in a reasonable time.
     pub is_complete: bool,
+}
+
+impl VaultMarkers {
+    pub fn launcher_ids(&self) -> Vec<Bytes32> {
+        self.markers
+            .iter()
+            .map(|marker| marker.launcher_id)
+            .collect()
+    }
 }
 
 /// Looks for the markers of a recovery key.
@@ -69,7 +86,7 @@ pub async fn find_vault_markers(
     .await;
 
     let mut last_error = WalletError::NoPeers;
-    let mut found: Option<(Vec<(u32, Bytes32)>, bool)> = None;
+    let mut found: Option<(Vec<FoundVaultMarker>, bool)> = None;
 
     for result in results {
         match result {
@@ -89,27 +106,24 @@ pub async fn find_vault_markers(
         return Err(last_error);
     };
 
-    markers.sort_unstable();
+    markers.sort_unstable_by_key(|marker| (marker.height, marker.launcher_id, marker.coin_id));
 
     let mut seen = HashSet::new();
+    markers.retain(|marker| seen.insert(marker.launcher_id));
 
     Ok(VaultMarkers {
-        launcher_ids: markers
-            .into_iter()
-            .map(|(_, launcher_id)| launcher_id)
-            .filter(|&launcher_id| seen.insert(launcher_id))
-            .collect(),
+        markers,
         is_complete,
     })
 }
 
-/// Returns the height and vault of each marker, and whether all of them were read.
+/// Returns every marker, and whether all of them were read.
 async fn find_markers_from_peer(
     peer: &WalletPeer,
     recovery_key: PublicKey,
     genesis_challenge: Bytes32,
     deadline: Instant,
-) -> Result<(Vec<(u32, Bytes32)>, bool), WalletError> {
+) -> Result<(Vec<FoundVaultMarker>, bool), WalletError> {
     let puzzle_hash = vault_marker_puzzle_hash(recovery_key);
 
     let mut coins: Vec<(u32, Coin)> = peer
@@ -158,7 +172,11 @@ async fn find_markers_from_peer(
                 recovery_key,
                 genesis_challenge,
             ) {
-                markers.push((height, marker.launcher_id));
+                markers.push(FoundVaultMarker {
+                    height,
+                    coin_id: coin.coin_id(),
+                    launcher_id: marker.launcher_id,
+                });
             }
         }
     }

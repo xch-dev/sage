@@ -174,6 +174,7 @@ pub fn generate_openapi() -> OpenApi {
         .schema_from::<sage_api::VaultState>()
         .schema_from::<sage_api::VaultSetup>()
         .schema_from::<sage_api::VaultRecoveryInfo>()
+        .schema_from::<sage_api::VaultFinishOption>()
         .schema_from::<sage_api::VaultKeyGroup>()
         .schema_from::<sage_api::VaultKeyInfo>()
         .schema_from::<sage_api::VaultKeyKind>()

@@ -42,7 +42,10 @@ use tracing_subscriber::{
     EnvFilter, Layer, Registry, filter::filter_fn, fmt, layer::SubscriberExt,
 };
 
-use crate::{DataDirLock, Error, PendingHandleSends, PreparedVaultSpends, Result, peers::Peers};
+use crate::{
+    DataDirLock, EnteredRecoveryKeys, Error, PendingHandleSends, PreparedVaultSpends, Result,
+    peers::Peers,
+};
 
 static LOGGING_SETUP: Once = Once::new();
 
@@ -69,6 +72,9 @@ pub struct Sage {
     /// The vaults that were found most recently, by network and launcher, so that importing one
     /// doesn't look all of it up again.
     pub vault_previews: Arc<std::sync::Mutex<VaultPreviews>>,
+    /// Recovery keys that were only entered to start a recovery, by launcher. They're never saved,
+    /// and are only needed until the recovery has started.
+    pub entered_recovery_keys: Arc<std::sync::Mutex<EnteredRecoveryKeys>>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -95,6 +101,7 @@ impl Sage {
             pending_handle_sends: Arc::default(),
             prepared_vault_spends: Arc::default(),
             vault_previews: Arc::default(),
+            entered_recovery_keys: Arc::default(),
             fee_estimator: None,
             writable: false,
             data_dir_lock: None,
@@ -396,6 +403,7 @@ impl Sage {
 
         let wallet_config = self.wallet_config().cloned().unwrap_or_default();
         let wallet = Arc::new(self.load_wallet(fingerprint).await?);
+        self.release_held_coins(&wallet.db, fingerprint).await?;
 
         wallet.set_transaction_expiration(self.wallet_config.defaults.transaction_expiration());
 
@@ -458,8 +466,6 @@ impl Sage {
                 .await?;
             tx.commit().await?;
         }
-
-        self.release_held_coins(&db, fingerprint).await?;
 
         Ok(wallet)
     }

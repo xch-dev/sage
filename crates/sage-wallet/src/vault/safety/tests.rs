@@ -548,8 +548,14 @@ async fn test_rule_4_everything_expires() -> anyhow::Result<()> {
     test.refuse(action, coin_spends, VaultSafetyError::NoExpiration);
 
     let vault_config = config(1, 2);
-    let (spend, recovery) =
-        spend_recovery_side(&mut ctx, &vault_config, target, 1, None, &[key(2).pk])?;
+    let (spend, recovery) = spend_recovery_side(
+        &mut ctx,
+        &vault_config,
+        target,
+        1,
+        Conditions::new(),
+        &[key(2).pk],
+    )?;
     test.vault.spend(&mut ctx, &spend)?;
     test.refuse(
         VaultAction::StartRecovery {
@@ -730,7 +736,7 @@ async fn test_rule_6_keys_never_return() -> anyhow::Result<()> {
         &vault_config,
         target.clone(),
         1,
-        Some(EXPIRES_AT),
+        Conditions::new().assert_before_seconds_absolute(EXPIRES_AT),
         &[key(2).pk],
     )?;
     test.vault.spend(&mut ctx, &spend)?;
@@ -1063,7 +1069,7 @@ async fn test_start_and_finish_a_recovery() -> anyhow::Result<()> {
         &vault_config,
         target.clone(),
         1,
-        Some(EXPIRES_AT),
+        Conditions::new().assert_before_seconds_absolute(EXPIRES_AT),
         &[key(2).pk],
     )?;
     test.vault.spend(&mut ctx, &spend)?;
@@ -1147,7 +1153,7 @@ fn test_puzzle_signed_recovery_keys_name_the_coin() -> anyhow::Result<()> {
         &vault_config,
         config(3, 2),
         1,
-        Some(EXPIRES_AT),
+        Conditions::new().assert_before_seconds_absolute(EXPIRES_AT),
         &[key(2).pk],
     )?;
     test.vault.spend(&mut ctx, &spend)?;

@@ -50,6 +50,21 @@ async cancelVaultOperation(req: CancelVaultOperation) : Promise<CancelVaultOpera
 async changeVaultKeys(req: ChangeVaultKeys) : Promise<ChangeVaultKeysResponse> {
     return await TAURI_INVOKE("change_vault_keys", { req });
 },
+async startVaultRecovery(req: StartVaultRecovery) : Promise<VaultRecoveryResponse> {
+    return await TAURI_INVOKE("start_vault_recovery", { req });
+},
+async continueVaultRecovery(req: ContinueVaultRecovery) : Promise<ContinueVaultRecoveryResponse> {
+    return await TAURI_INVOKE("continue_vault_recovery", { req });
+},
+async stopVaultRecovery(req: StopVaultRecovery) : Promise<VaultRecoveryResponse> {
+    return await TAURI_INVOKE("stop_vault_recovery", { req });
+},
+async finishVaultRecovery(req: FinishVaultRecovery) : Promise<VaultRecoveryResponse> {
+    return await TAURI_INVOKE("finish_vault_recovery", { req });
+},
+async acknowledgeVaultRecovery(req: AcknowledgeVaultRecovery) : Promise<AcknowledgeVaultRecoveryResponse> {
+    return await TAURI_INVOKE("acknowledge_vault_recovery", { req });
+},
 async importVault(req: ImportVault) : Promise<ImportVaultResponse> {
     return await TAURI_INVOKE("import_vault", { req });
 },
@@ -609,6 +624,14 @@ syncEvent: "sync-event"
 
 /** user-defined types **/
 
+/**
+ * Say who started a recovery
+ */
+export type AcknowledgeVaultRecovery = Record<string, never>
+/**
+ * Response for saying who started a recovery
+ */
+export type AcknowledgeVaultRecoveryResponse = Record<string, never>
 export type Action = ({ type: "send" } & SendAction) | ({ type: "mint_nft" } & MintNftAction) | ({ type: "update_nft" } & UpdateNftAction) | ({ type: "fee" } & FeeAction)
 /**
  * Add a contact to the address book
@@ -1383,6 +1406,18 @@ export type ContactSkipReason =
  * A contact for a different recipient already has this name
  */
 "duplicate_name"
+/**
+ * Enter the recovery words again
+ */
+export type ContinueVaultRecovery = { 
+/**
+ * The words of the vault's recovery keys, or their hex encoded secret keys
+ */
+recovery_keys: string[] }
+/**
+ * Response for entering the recovery words again
+ */
+export type ContinueVaultRecoveryResponse = Record<string, never>
 export type CorruptedInstalledSageApp = { id: string; icon?: SageAppIconView | null; appDir: string; error: string; manifestHeader?: SageAppManifestRecoveryHeaderV0 | null; source?: UserSageAppSource | null; compatibility?: SageAppCompatibility | null }
 /**
  * Create a new DID
@@ -1761,6 +1796,40 @@ vaults: FoundVault[];
  * Whether everything that could lead to a vault was checked. If not, there may be more of them
  */
 is_complete: boolean }
+/**
+ * Finish recovering a vault
+ */
+export type FinishVaultRecovery = { 
+/**
+ * The fingerprint of the wallet that pays. By default, it's the one with the most XCH. The vault
+ * can't pay, since its recovery keys aren't allowed to spend anything
+ */
+payer?: number | null; 
+/**
+ * Transaction fee. If it's 0 and there's no `fee_per_cost`, no wallet has to pay. That's only for
+ * when none can, since it may take longer to confirm
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Confirms that keys which Sage doesn't have will control the vault. This is required unless
+ * the recovery's `finish` option is `available`
+ */
+accept_unknown_keys?: boolean; 
+/**
+ * Whether to finish it as soon as the wait is over, while the vault is open in Sage. If not, it's
+ * refused before that. Sage has to have keys that can sign for the vault or recover it afterwards
+ */
+when_ready?: boolean; 
+/**
+ * Whether to finish the recovery. If not, nothing is saved, and only the fee is returned
+ */
+auto_submit?: boolean }
 /**
  * A vault on chain, which may not be a wallet yet
  */
@@ -4811,6 +4880,79 @@ export type StartAppUpdateMode = "reviewUpdate" | "reviewPermissions"
 export type StartDonationArgs = { appId: string }
 export type StartSystemAppArgs = ({ kind: "appInstall" } & StartAppInstallArgs) | ({ kind: "appUpdate" } & StartAppUpdateArgs) | ({ kind: "donation" } & StartDonationArgs) | { kind: "sandboxTests" }
 /**
+ * Start recovering a vault
+ */
+export type StartVaultRecovery = { 
+/**
+ * The words of the vault's recovery keys, or their hex encoded secret keys. They aren't needed
+ * if Sage already has enough of them
+ */
+recovery_keys?: string[] | null; 
+/**
+ * The new everyday keys. By default, there's a new one with its own words
+ */
+everyday_keys?: NewVaultKey[]; 
+/**
+ * How many of the everyday keys have to sign
+ */
+everyday_threshold?: number; 
+/**
+ * The fingerprint of the wallet that pays. By default, it's the one with the most XCH. The vault
+ * can't pay, since its recovery keys aren't allowed to spend anything
+ */
+payer?: number | null; 
+/**
+ * Transaction fee. If it's 0 and there's no `fee_per_cost`, no wallet has to pay. That's only for
+ * when none can, since it may take longer to confirm
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to start the recovery. If not, nothing is saved, and only the fee is returned
+ */
+auto_submit?: boolean }
+/**
+ * Stop recovering a vault
+ */
+export type StopVaultRecovery = { 
+/**
+ * The 24 words of each new recovery key, which replace all of the old ones. They can't be the
+ * words of a wallet. If it's `null`, the recovery keys stay the same
+ */
+recovery_keys?: string[] | null; 
+/**
+ * How many of the recovery keys have to sign. By default, it's one of the new keys, or the same
+ * as before if the keys stay the same
+ */
+recovery_threshold?: number | null; 
+/**
+ * Whether to keep the new recovery keys in the keychain. If not, they aren't saved anywhere
+ */
+save_recovery_keys?: boolean; 
+/**
+ * The fingerprint of the wallet that pays. By default, the vault pays with its own coins
+ */
+payer?: number | null; 
+/**
+ * Transaction fee
+ */
+fee: Amount; 
+/**
+ * Fee rate in mojos per cost. When set, the fee is raised until it covers the
+ * transaction's cost at this rate, including the coins that pay it, and `fee` is the
+ * least it pays
+ */
+fee_per_cost?: number | null; 
+/**
+ * Whether to stop the recovery. If not, nothing is saved, and only the fee is returned
+ */
+auto_submit?: boolean }
+/**
  * Submit a transaction to the network
  */
 export type SubmitTransaction = { 
@@ -5157,6 +5299,32 @@ export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: s
 export type UserSageAppSource = { kind: "zip" } | { kind: "url"; app_url: SageAppUrl }
 export type UserSageAppView = { common: SageAppCommonView; source: UserSageAppSource; pendingUpdate?: UserSageAppPendingUpdateView | null }
 /**
+ * What finishing a recovery means for the user, which depends on the keys that Sage has
+ */
+export type VaultFinishOption = 
+/**
+ * Sage can sign for the vault once it's finished
+ */
+"available" | 
+/**
+ * It's refused, since the recovery can be stopped instead. Finishing it would hand the vault to
+ * keys that Sage doesn't have, or could let whoever finishes it add to it
+ */
+"stop_instead" | 
+/**
+ * Somebody else's keys control the vault once it's finished, but Sage can recover it again right
+ * away. This only makes sense if the user started the recovery
+ */
+"recover_again" | 
+/**
+ * Sage has none of the keys that control the vault once it's finished
+ */
+"unknown_keys" | 
+/**
+ * It's refused, since it isn't known what the recovery leads to
+ */
+"unknown"
+/**
  * The vault of an open wallet
  */
 export type VaultInfo = { 
@@ -5185,7 +5353,13 @@ operation: VaultOperationInfo | null;
  * The fingerprints of keys that Sage still has, but which the vault doesn't use anymore. They
  * can be deleted, since a reorg can't bring them back
  */
-former_keys: number[] }
+former_keys: number[]; 
+/**
+ * Whether the recovery words alone are enough to find the vault. If not, Sage takes care of that
+ * with the vault's next transaction, or already did but it isn't confirmed. It's `null` if that
+ * hasn't been checked yet, or if none of the recovery keys can have words
+ */
+can_be_found: boolean | null }
 /**
  * A key that Sage has for a vault, whose secret is in the keychain.
  */
@@ -5327,10 +5501,16 @@ export type VaultOperationState =
  */
 "pending" | 
 /**
- * It's submitted once the vault's other pending transactions are confirmed or have expired,
- * since nothing that was signed before it could be confirmed after it
+ * It's submitted once that's possible. A recovery can only be finished after its wait. The keys
+ * are changed once the vault's other pending transactions are confirmed or have expired, since
+ * nothing that was signed before it could be confirmed after it
  */
 "waiting" | 
+/**
+ * It has to be signed again, but Sage doesn't have the recovery words anymore. They have to be
+ * entered again
+ */
+"needs_key" | 
 /**
  * It's in a block, but a reorg could still undo that. If it does, Sage submits it again
  */
@@ -5372,7 +5552,37 @@ target: VaultSetup | null;
  * Whether finishing it can only do what was decided when it started. If not, whoever finishes
  * it can add to that without a signature. It's `false` if `target` is unknown
  */
-is_sealed: boolean }
+is_sealed: boolean; 
+/**
+ * Whether Sage started it, or the user said that they did on another device. If not, somebody
+ * else may have the recovery key
+ */
+is_expected: boolean; 
+/**
+ * Whether the recovery wait is over, going by the time on chain. It's `null` if that can't be
+ * told yet
+ */
+is_wait_over: boolean | null; 
+/**
+ * Whether Sage has enough of the vault's everyday keys to stop it
+ */
+can_stop: boolean; 
+/**
+ * Whether it makes sense to finish it
+ */
+finish: VaultFinishOption }
+/**
+ * Response with what a step of a recovery costs
+ */
+export type VaultRecoveryResponse = { 
+/**
+ * The transaction fee
+ */
+fee: Amount; 
+/**
+ * The wallet that pays, or `null` if the vault does or there's no fee
+ */
+payer: VaultPayer | null }
 /**
  * How a vault is set up
  */

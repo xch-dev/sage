@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    mem,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -48,7 +49,7 @@ pub use partial_offer::*;
 pub use signing::*;
 pub use wallet_kind::*;
 
-use crate::{CoinSelectionAsset, VaultSpender, WalletError};
+use crate::{CoinSelectionAsset, VaultMarker, VaultSpender, WalletError, missing_vault_markers};
 
 /// How many seconds a vault's transactions can be confirmed for if there's no limit in general. What
 /// a vault signs could be used for as long as its keys stay the same, so it always has to expire.
@@ -475,8 +476,51 @@ impl Wallet {
                 .assert_before_seconds_absolute(expires_at);
         }
 
-        self.complete_spends_with_vault_expiration(ctx, deltas, spends, expires_at)
+        let markers = self.place_vault_markers(ctx, &mut spends).await?;
+
+        self.complete_all_spends(ctx, deltas, spends, expires_at, &markers)
             .await
+    }
+
+    /// Leaves the markers that the vault's recovery keys don't have yet. The coin that creates one
+    /// has to be XCH, since a token's puzzle would put it somewhere else. If there isn't any, the
+    /// markers are returned, for the vault to create them itself.
+    async fn place_vault_markers(
+        &self,
+        ctx: &mut SpendContext,
+        spends: &mut Spends,
+    ) -> Result<Vec<VaultMarker>, WalletError> {
+        let Some(launcher_id) = self.kind.launcher_id() else {
+            return Ok(Vec::new());
+        };
+        let Some(config) = self.vault_status().await?.config else {
+            return Ok(Vec::new());
+        };
+        let markers =
+            missing_vault_markers(&self.db, launcher_id, config.recovery.bls_keys()).await?;
+
+        // The conditions go to the first XCH coin that can have any.
+        if spends
+            .xch
+            .items
+            .iter()
+            .any(|item| item.kind.is_conditions())
+        {
+            for marker in markers {
+                let marker = marker.create_coin(ctx)?;
+                spends.conditions.required =
+                    mem::take(&mut spends.conditions.required).with(marker);
+            }
+
+            return Ok(Vec::new());
+        }
+
+        // This would only work for the vault's current coin, which something else is about to spend.
+        if self.db.is_vault_transaction_pending().await? {
+            return Ok(Vec::new());
+        }
+
+        Ok(markers)
     }
 
     /// Finishes the spends without the wallet's transaction expiration, for offers, which can
@@ -489,6 +533,18 @@ impl Wallet {
         spends: Spends,
         vault_expires_at: Option<u64>,
     ) -> Result<Outputs, WalletError> {
+        self.complete_all_spends(ctx, deltas, spends, vault_expires_at, &[])
+            .await
+    }
+
+    async fn complete_all_spends(
+        &self,
+        ctx: &mut SpendContext,
+        deltas: &Deltas,
+        spends: Spends,
+        vault_expires_at: Option<u64>,
+        vault_markers: &[VaultMarker],
+    ) -> Result<Outputs, WalletError> {
         self.ensure_spendable()?;
 
         let mut vault = self.vault_spender().await?;
@@ -497,7 +553,7 @@ impl Wallet {
             .await?;
 
         if let Some(vault) = vault {
-            vault.finish(ctx, vault_expires_at)?;
+            vault.finish(ctx, vault_expires_at, vault_markers)?;
         }
 
         Ok(outputs)
@@ -514,7 +570,7 @@ impl Wallet {
 
                 Some(VaultSpender::new(
                     *launcher_id,
-                    self.vault_status().await?,
+                    &self.vault_status().await?,
                     keys,
                 )?)
             }

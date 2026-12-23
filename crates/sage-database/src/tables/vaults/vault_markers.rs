@@ -7,9 +7,12 @@ use crate::{Convert, Database, DatabaseTx, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultMarkerRow {
     pub public_key: PublicKey,
-    pub signature: Signature,
+    /// `None` if this wallet never had the key, so it can't make the marker.
+    pub signature: Option<Signature>,
     /// The marker itself, once it's on chain.
     pub coin_id: Option<Bytes32>,
+    /// Whether the marker has been looked for. Until then, not having a coin doesn't mean anything.
+    pub is_checked: bool,
 }
 
 impl Database {
@@ -24,8 +27,9 @@ impl Database {
 
         Ok(Some(VaultMarkerRow {
             public_key,
-            signature: row.get::<Vec<u8>, _>("signature").convert()?,
+            signature: row.get::<Option<Vec<u8>>, _>("signature").convert()?,
             coin_id: row.get::<Option<Vec<u8>>, _>("coin_hash").convert()?,
+            is_checked: row.get("is_checked"),
         }))
     }
 }
@@ -37,32 +41,48 @@ impl DatabaseTx<'_> {
         public_key: PublicKey,
         signature: &Signature,
     ) -> Result<()> {
-        sqlx::query("INSERT OR IGNORE INTO vault_markers (public_key, signature) VALUES (?, ?)")
-            .bind(public_key.to_bytes().as_slice())
-            .bind(signature.to_bytes().as_slice())
-            .execute(&mut *self.tx)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Records where a marker is on chain, or that it isn't there anymore.
-    pub async fn set_vault_marker_coin(
-        &mut self,
-        public_key: PublicKey,
-        coin: Option<(Bytes32, u32)>,
-    ) -> Result<()> {
-        let (coin_id, height) = coin.unzip();
-
         sqlx::query(
-            "UPDATE vault_markers SET coin_hash = ?, created_height = ? WHERE public_key = ?",
+            "
+            INSERT INTO vault_markers (public_key, signature) VALUES (?, ?)
+            ON CONFLICT (public_key) DO UPDATE SET signature = excluded.signature
+            WHERE signature IS NULL
+            ",
         )
-        .bind(coin_id.as_ref().map(AsRef::<[u8]>::as_ref))
-        .bind(height)
         .bind(public_key.to_bytes().as_slice())
+        .bind(signature.to_bytes().as_slice())
         .execute(&mut *self.tx)
         .await?;
 
         Ok(())
+    }
+
+    /// Records where a marker is on chain, or that it isn't there. Returns whether that's new.
+    pub async fn set_vault_marker_coin(
+        &mut self,
+        public_key: PublicKey,
+        coin: Option<(Bytes32, u32)>,
+    ) -> Result<bool> {
+        let (coin_id, height) = coin.unzip();
+
+        let result = sqlx::query(
+            "
+            INSERT INTO vault_markers (public_key, coin_hash, created_height, is_checked)
+            VALUES (?, ?, ?, TRUE)
+            ON CONFLICT (public_key) DO UPDATE SET
+                coin_hash = excluded.coin_hash,
+                created_height = excluded.created_height,
+                is_checked = TRUE
+            WHERE coin_hash IS NOT excluded.coin_hash
+                OR created_height IS NOT excluded.created_height
+                OR is_checked = FALSE
+            ",
+        )
+        .bind(public_key.to_bytes().as_slice())
+        .bind(coin_id.as_ref().map(AsRef::<[u8]>::as_ref))
+        .bind(height)
+        .execute(&mut *self.tx)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
     }
 }

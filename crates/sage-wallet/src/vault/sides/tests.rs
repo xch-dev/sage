@@ -147,8 +147,14 @@ fn test_recovery_can_only_lead_to_the_recovery_state() -> anyhow::Result<()> {
     let recovery_key = BlsPair::new(2);
 
     let state = |ctx: &mut SpendContext| -> anyhow::Result<(MipsSpend, Bytes32)> {
-        let (spend, recovery) =
-            spend_recovery_side(ctx, &config, target(), 1, None, &[recovery_key.pk])?;
+        let (spend, recovery) = spend_recovery_side(
+            ctx,
+            &config,
+            target(),
+            1,
+            Conditions::new(),
+            &[recovery_key.pk],
+        )?;
         let layout = VaultLayout::Recovering(Box::new(recovery));
         Ok((
             spend,
@@ -205,8 +211,14 @@ fn test_recovery_start_expires() -> anyhow::Result<()> {
     let expires_at = sim.next_timestamp() + 100;
 
     let mut ctx = SpendContext::new();
-    let (start, _) =
-        spend_recovery_side(&mut ctx, &config, target(), 1, Some(expires_at), &[key.pk])?;
+    let (start, _) = spend_recovery_side(
+        &mut ctx,
+        &config,
+        target(),
+        1,
+        Conditions::new().assert_before_seconds_absolute(expires_at),
+        &[key.pk],
+    )?;
     sim.pass_time(200);
     assert!(spend(&mut sim, ctx, &vault, &start, &[key.sk]).is_err());
 
@@ -265,11 +277,24 @@ fn test_several_keys_on_each_side() -> anyhow::Result<()> {
 
         let mut ctx = SpendContext::new();
         assert!(matches!(
-            spend_recovery_side(&mut ctx, &config, target(), 1, None, &public_keys[1..]),
+            spend_recovery_side(
+                &mut ctx,
+                &config,
+                target(),
+                1,
+                Conditions::new(),
+                &public_keys[1..]
+            ),
             Err(WalletError::ViewOnlyVault)
         ));
-        let (start, started) =
-            spend_recovery_side(&mut ctx, &config, target(), 1, None, &public_keys)?;
+        let (start, started) = spend_recovery_side(
+            &mut ctx,
+            &config,
+            target(),
+            1,
+            Conditions::new(),
+            &public_keys,
+        )?;
         spend(&mut sim, ctx, &vault, &start, &secret_keys)?;
 
         // The everyday keys can still stop it.

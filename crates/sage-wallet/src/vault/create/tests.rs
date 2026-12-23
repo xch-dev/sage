@@ -141,7 +141,7 @@ async fn test_create_until_final() -> anyhow::Result<()> {
         Duration::from_secs(10),
     )
     .await?;
-    assert_eq!(markers.launcher_ids, [launcher_id]);
+    assert_eq!(markers.launcher_ids(), [launcher_id]);
 
     // It was spent once already, so what it signs can move to a newer coin.
     fund(&mut vault, &[500]).await?;

@@ -204,6 +204,34 @@ pub enum Error {
     )]
     KeyOfChangingVault(u32),
 
+    #[error("These words aren't this vault's recovery key")]
+    NotRecoveryKey,
+
+    #[error("That's this vault's everyday key. You don't need to recover it")]
+    EverydayKeyForRecovery,
+
+    #[error(
+        "Recovering this vault takes {needed} of its recovery keys, and there are only {found}"
+    )]
+    NotEnoughRecoveryKeys { needed: usize, found: usize },
+
+    #[error("This vault isn't being recovered")]
+    VaultNotRecovering,
+
+    #[error("The recovery can't be finished until its wait is over")]
+    RecoveryWaitNotOver,
+
+    #[error(
+        "The recovery can be stopped instead. Finishing it would hand the vault to other keys, or could let somebody else add to it"
+    )]
+    RecoveryHasToBeStopped,
+
+    #[error("Sage can't tell what finishing this recovery would do. Use the app that started it")]
+    UnknownRecovery,
+
+    #[error("Sage doesn't have the keys that would control the vault, so this has to be confirmed")]
+    UnknownKeysAfterRecovery,
+
     #[error("The new fee has to be higher than the last one, which was {0} mojos")]
     VaultFeeNotRaised(u64),
 
@@ -574,6 +602,14 @@ impl Error {
             | Self::EarlierVaultKeys
             | Self::VaultAlreadyChanging
             | Self::KeyOfChangingVault(..)
+            | Self::NotRecoveryKey
+            | Self::EverydayKeyForRecovery
+            | Self::NotEnoughRecoveryKeys { .. }
+            | Self::VaultNotRecovering
+            | Self::RecoveryWaitNotOver
+            | Self::RecoveryHasToBeStopped
+            | Self::UnknownRecovery
+            | Self::UnknownKeysAfterRecovery
             | Self::VaultFeeNotRaised(..)
             | Self::VaultNotCreated
             | Self::VaultBeingCreated

@@ -63,6 +63,17 @@ pub async fn fetch_coins_from_peers(
     Err(last_error)
 }
 
+/// How far below the peak to look for a transaction block. They're usually only a few blocks apart.
+const MAX_TIP_LOOKBACK: u32 = 16;
+
+/// A block with transactions, which are the only ones that have a timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionBlock {
+    pub height: u32,
+    pub header_hash: Bytes32,
+    pub timestamp: u64,
+}
+
 /// How long the reply to a request that was sent can take, even if nothing waits for it anymore.
 const LATE_REPLY_TIMEOUT: Duration = Duration::from_mins(2);
 
@@ -653,6 +664,25 @@ impl WalletPeer {
         height: u32,
     ) -> Result<Option<u64>, WalletError> {
         Ok(self.block_header_timestamp(height).await?.1)
+    }
+
+    /// Finds the latest transaction block at or below the peak, whose timestamp is what time locks
+    /// are checked against.
+    pub async fn latest_transaction_block(
+        &self,
+        peak_height: u32,
+    ) -> Result<TransactionBlock, WalletError> {
+        for height in (peak_height.saturating_sub(MAX_TIP_LOOKBACK)..=peak_height).rev() {
+            if let (header_hash, Some(timestamp)) = self.block_header_timestamp(height).await? {
+                return Ok(TransactionBlock {
+                    height,
+                    header_hash,
+                    timestamp,
+                });
+            }
+        }
+
+        Err(WalletError::PeerMisbehaved)
     }
 
     async fn block_header_timestamp(

@@ -51,8 +51,9 @@ use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultRecoveryConfig, 
 use thiserror::Error;
 
 use crate::{
-    VaultMarker, VaultStatus, WalletError, is_placeholder_spend, parse_vault_coin_spend,
-    run_conditions, vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
+    VaultEverydaySide, VaultMarker, VaultStatus, WalletError, is_placeholder_spend,
+    parse_vault_coin_spend, run_conditions, vault_hashes, vault_layout_hashes,
+    vault_marker_puzzle_hash,
 };
 
 /// The mode of a message from the vault's puzzle to one coin.
@@ -262,8 +263,23 @@ pub fn vault_transaction_hash(coin_spends: &[CoinSpend]) -> Bytes32 {
 #[derive(Debug, Clone)]
 struct VaultPoint {
     coin: Coin,
-    inner_puzzle_hash: Bytes32,
-    layout: VaultLayout,
+    side: VaultEverydaySide,
+    /// `None` if it's in a recovery that leads to something unknown.
+    layout: Option<VaultLayout>,
+}
+
+impl VaultPoint {
+    fn new(coin: Coin, layout: VaultLayout) -> Result<Self, WalletError> {
+        Ok(Self {
+            coin,
+            side: VaultEverydaySide::new(&layout)?,
+            layout: Some(layout),
+        })
+    }
+
+    fn inner_puzzle_hash(&self) -> Bytes32 {
+        self.side.hashes.inner_puzzle_hash.into()
+    }
 }
 
 /// What a spend by the everyday side has to do.
@@ -332,12 +348,12 @@ impl VaultCheck<'_> {
         if let Some(spend) = spends.get(&coin_id) {
             vault_coin_ids.insert(coin_id);
 
-            let VaultLayout::Active(config) = &point.layout else {
+            let Some(VaultLayout::Active(config)) = &point.layout else {
                 return Err(VaultSafetyError::Recovering.into());
             };
 
             let rules = EverydayRules {
-                inner_puzzle_hash: point.inner_puzzle_hash,
+                inner_puzzle_hash: point.inner_puzzle_hash(),
                 recovery: &config.recovery,
                 names_coin: true,
                 expires: !matches!(self.action, VaultAction::Create { .. }),
@@ -362,9 +378,9 @@ impl VaultCheck<'_> {
     ) -> Result<Option<VaultPoint>, WalletError> {
         match (self.action, &point.layout) {
             (VaultAction::Create { .. }, _) => Err(VaultSafetyError::ExtraVaultSpend.into()),
-            (VaultAction::Spend { can_last_forever }, VaultLayout::Active(config)) => {
+            (VaultAction::Spend { can_last_forever }, Some(VaultLayout::Active(config))) => {
                 let rules = EverydayRules {
-                    inner_puzzle_hash: point.inner_puzzle_hash,
+                    inner_puzzle_hash: point.inner_puzzle_hash(),
                     recovery: &config.recovery,
                     names_coin: false,
                     expires: !can_last_forever,
@@ -373,8 +389,8 @@ impl VaultCheck<'_> {
                 self.check_everyday(spends, point, spend, rules, requests)?;
                 Ok(None)
             }
-            (VaultAction::ChangeKeys { target }, VaultLayout::Active(_))
-            | (VaultAction::StopRecovery { target }, VaultLayout::Recovering(_)) => {
+            (VaultAction::ChangeKeys { target }, Some(VaultLayout::Active(_)))
+            | (VaultAction::StopRecovery { target }, Some(VaultLayout::Recovering(_)) | None) => {
                 let target_hash = self.check_target(target)?;
                 let rules = EverydayRules {
                     inner_puzzle_hash: target_hash,
@@ -387,14 +403,14 @@ impl VaultCheck<'_> {
                 self.next_point(spend, VaultLayout::Active(target.clone()), true)
                     .map(Some)
             }
-            (VaultAction::StartRecovery { recovery }, VaultLayout::Active(config)) => {
+            (VaultAction::StartRecovery { recovery }, Some(VaultLayout::Active(config))) => {
                 self.check_start(point, spend, config, recovery, requests)?;
                 Ok(None)
             }
-            (VaultAction::FinishRecovery, VaultLayout::Recovering(recovery)) => {
+            (VaultAction::FinishRecovery, Some(VaultLayout::Recovering(recovery))) => {
                 let opened = open_vault_spend(&mut Allocator::new(), spend)?;
 
-                if opened.side_hash != vault_layout_hashes(&point.layout)?.recovery_hash {
+                if opened.side_hash != point.side.hashes.recovery_hash {
                     return Err(VaultSafetyError::UnexpectedSide.into());
                 }
 
@@ -404,9 +420,13 @@ impl VaultCheck<'_> {
             }
             (
                 VaultAction::StopRecovery { .. } | VaultAction::FinishRecovery,
-                VaultLayout::Active(_),
+                Some(VaultLayout::Active(_)),
             ) => Err(VaultSafetyError::NotRecovering.into()),
-            (_, VaultLayout::Recovering(_)) => Err(VaultSafetyError::Recovering.into()),
+            // Whatever finishing it does wasn't checked by anyone.
+            (VaultAction::FinishRecovery, None) => Err(VaultSafetyError::UnknownLayout.into()),
+            (_, Some(VaultLayout::Recovering(_)) | None) => {
+                Err(VaultSafetyError::Recovering.into())
+            }
         }
     }
 
@@ -419,6 +439,10 @@ impl VaultCheck<'_> {
     ) -> Result<CheckedVaultSpends, WalletError> {
         let mut vault_keys = self.keys.to_vec();
         vault_keys.extend(requests.iter().map(|request| request.public_key));
+
+        if let Some(side) = self.status.everyday_side() {
+            vault_keys.extend(side.signers.bls_keys());
+        }
 
         for config in self.status.config.iter().chain(self.target()) {
             vault_keys.extend(config.everyday.bls_keys());
@@ -485,14 +509,12 @@ impl VaultCheck<'_> {
         let inner_puzzle_hash = current
             .inner_puzzle_hash
             .ok_or(VaultSafetyError::UnknownLayout)?;
-        let layout = self
+        let side = self
             .status
-            .layout
-            .clone()
+            .everyday_side()
             .ok_or(VaultSafetyError::UnknownLayout)?;
 
-        let is_known = vault_layout_hashes(&layout)
-            .is_ok_and(|hashes| hashes.inner_puzzle_hash == inner_puzzle_hash.into())
+        let is_known = side.hashes.inner_puzzle_hash == inner_puzzle_hash.into()
             && vault_puzzle_hash(self.launcher_id, inner_puzzle_hash) == current.coin.puzzle_hash;
 
         if !is_known {
@@ -501,8 +523,8 @@ impl VaultCheck<'_> {
 
         Ok(VaultPoint {
             coin: current.coin,
-            inner_puzzle_hash,
-            layout,
+            side,
+            layout: self.status.layout.clone(),
         })
     }
 
@@ -529,11 +551,7 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::MissingMemo.into());
         }
 
-        Ok(VaultPoint {
-            coin: child.coin,
-            inner_puzzle_hash,
-            layout,
-        })
+        VaultPoint::new(child.coin, layout)
     }
 
     fn check_launcher(
@@ -566,11 +584,7 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::MissingMemo.into());
         }
 
-        Ok(VaultPoint {
-            coin: child.coin,
-            inner_puzzle_hash,
-            layout,
-        })
+        VaultPoint::new(child.coin, layout)
     }
 
     /// Checks that the vault never had these keys before, and returns its inner puzzle hash.
@@ -607,7 +621,7 @@ impl VaultCheck<'_> {
         let mut allocator = Allocator::new();
         let opened = open_vault_spend(&mut allocator, spend)?;
 
-        if opened.side_hash != vault_layout_hashes(&point.layout)?.everyday_hash {
+        if opened.side_hash != point.side.hashes.everyday_hash {
             return Err(VaultSafetyError::UnexpectedSide.into());
         }
 
@@ -692,7 +706,7 @@ impl VaultCheck<'_> {
 
         requests.extend(self.vault_requests(
             spend,
-            point.layout.everyday(),
+            &point.side.signers,
             tree_hash(&allocator, opened.delegated_puzzle).into(),
         )?);
 

@@ -35,6 +35,17 @@ impl Database {
         height.convert()
     }
 
+    /// What time it is on chain, as far as this wallet knows. That's what time locks go by, rather
+    /// than this device's clock.
+    pub async fn chain_timestamp(&self) -> Result<Option<u64>> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT timestamp FROM blocks WHERE timestamp IS NOT NULL ORDER BY height DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .convert()
+    }
+
     /// Invalidate checkpoints before replay can change any coins they covered. Keep the
     /// blocks themselves since coins may refer to them.
     pub async fn remove_peaks_from(&self, height: u32) -> Result<()> {

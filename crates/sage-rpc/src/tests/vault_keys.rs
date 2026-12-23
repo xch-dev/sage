@@ -37,11 +37,11 @@ fn new_everyday_key() -> ChangeVaultKeys {
     }
 }
 
-async fn vault(app: &TestApp) -> Result<VaultInfo> {
+pub async fn vault(app: &TestApp) -> Result<VaultInfo> {
     Ok(app.get_vault(GetVault {}).await?.vault)
 }
 
-async fn wait_for(app: &TestApp, is_done: impl Fn(&VaultInfo) -> bool) -> Result<VaultInfo> {
+pub async fn wait_for(app: &TestApp, is_done: impl Fn(&VaultInfo) -> bool) -> Result<VaultInfo> {
     timeout(Duration::from_secs(30), async {
         loop {
             let info = vault(app).await?;
@@ -56,14 +56,14 @@ async fn wait_for(app: &TestApp, is_done: impl Fn(&VaultInfo) -> bool) -> Result
     .await?
 }
 
-fn has_state(info: &VaultInfo, state: VaultOperationState) -> bool {
+pub fn has_state(info: &VaultInfo, state: VaultOperationState) -> bool {
     info.operation
         .as_ref()
         .is_some_and(|operation| operation.state == state)
 }
 
 /// Waits until a change is in a block and the wallet can use the new keys.
-async fn wait_for_change(app: &TestApp) -> Result<VaultInfo> {
+pub async fn wait_for_change(app: &TestApp) -> Result<VaultInfo> {
     let info = wait_for(app, |info| has_state(info, VaultOperationState::Confirming)).await?;
     let target = info.operation.expect("it isn't final").target;
     let info = wait_for(app, |info| info.setup == target).await?;
@@ -88,7 +88,7 @@ async fn wait_for_change(app: &TestApp) -> Result<VaultInfo> {
 }
 
 /// Adds enough blocks for everything that's in one now to be final.
-async fn bury(app: &TestApp) -> Result<()> {
+pub async fn bury(app: &TestApp) -> Result<()> {
     let mut sim = app.sim.lock().await;
     for _ in 0..=VAULT_FINAL_BLOCKS {
         sim.create_block();
@@ -99,7 +99,7 @@ async fn bury(app: &TestApp) -> Result<()> {
 }
 
 /// Tells the wallet about blocks that weren't made for a transaction which went through a peer.
-async fn update_peak(app: &TestApp) {
+pub async fn update_peak(app: &TestApp) {
     let (height, hash) = {
         let sim = app.sim.lock().await;
         (sim.height(), sim.header_hash())
@@ -111,7 +111,7 @@ async fn update_peak(app: &TestApp) {
     );
 }
 
-fn delete(fingerprint: u32) -> DeleteKey {
+pub fn delete(fingerprint: u32) -> DeleteKey {
     DeleteKey {
         fingerprint,
         delete_vault_key: true,

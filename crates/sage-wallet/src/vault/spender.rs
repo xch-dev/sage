@@ -6,21 +6,21 @@ mod tests;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,
-    driver::{P2ConditionsOrSingleton, P2Singleton, Vault, VaultInfo},
+    driver::{P2ConditionsOrSingleton, P2Singleton, Vault},
     prelude::*,
 };
-use sage_database::{VaultLayout, VaultReservedP2};
+use sage_database::VaultReservedP2;
 
 use crate::{
-    VAULT_MESSAGE_MODE, VaultReplacement, VaultSafetyError, VaultStatus, WalletError, build_vault,
-    spend_everyday_side, spend_vault_first,
+    VAULT_MESSAGE_MODE, VaultEverydaySide, VaultMarker, VaultReplacement, VaultSafetyError,
+    VaultStatus, WalletError, build_vault, spend_vault_first,
 };
 
 /// The vault as it is now, and what it has to approve.
 #[derive(Debug)]
 pub struct VaultSpender {
     vault: Vault,
-    layout: VaultLayout,
+    side: VaultEverydaySide,
     keys: Vec<PublicKey>,
     approvals: Vec<(Bytes32, Bytes32)>,
 }
@@ -28,7 +28,7 @@ pub struct VaultSpender {
 impl VaultSpender {
     pub fn new(
         launcher_id: Bytes32,
-        status: VaultStatus,
+        status: &VaultStatus,
         keys: &[PublicKey],
     ) -> Result<Self, WalletError> {
         // The vault can still receive, but everything else waits until the recovery is over.
@@ -42,34 +42,21 @@ impl VaultSpender {
     /// Like [`Self::new`], but the vault has to end up with other keys, which also stops a recovery.
     pub fn for_replacement(
         launcher_id: Bytes32,
-        status: VaultStatus,
+        status: &VaultStatus,
         keys: &[PublicKey],
     ) -> Result<Self, WalletError> {
-        if status.history.is_melted() {
-            return Err(VaultSafetyError::Closed.into());
-        }
+        let vault = status.vault(launcher_id)?;
+        let side = status
+            .everyday_side()
+            .ok_or(VaultSafetyError::UnknownLayout)?;
 
-        let (Some(current), Some(proof)) =
-            (status.history.current(), status.history.current_proof())
-        else {
-            return Err(VaultSafetyError::NotSynced.into());
-        };
-
-        let (Some(custody_hash), Some(layout)) = (current.inner_puzzle_hash, status.layout) else {
-            return Err(VaultSafetyError::UnknownLayout.into());
-        };
-
-        if !layout.everyday().can_sign_with(keys) {
+        if !side.signers.can_sign_with(keys) {
             return Err(WalletError::ViewOnlyVault);
         }
 
         Ok(Self {
-            vault: Vault::new(
-                current.coin,
-                proof,
-                VaultInfo::new(launcher_id, custody_hash.into()),
-            ),
-            layout,
+            vault,
+            side,
             keys: keys.to_vec(),
             approvals: Vec::new(),
         })
@@ -126,20 +113,32 @@ impl VaultSpender {
     }
 
     /// Spends the vault to approve everything that needs it, unless nothing does.
+    ///
+    /// Nodes can't move the vault's spend to a newer coin if it leaves any markers itself, so that's
+    /// only for when none of the coins that it approves can.
     pub fn finish(
         self,
         ctx: &mut SpendContext,
         expires_at: Option<u64>,
+        markers: &[VaultMarker],
     ) -> Result<(), WalletError> {
         if self.approvals.is_empty() {
             return Ok(());
         }
 
-        let conditions = Conditions::new().create_coin(
+        let mut conditions = Conditions::new().create_coin(
             self.vault.info.custody_hash.into(),
             self.vault.coin.amount,
             Memos::None,
         );
+
+        if !markers.is_empty() {
+            conditions = conditions.assert_my_coin_id(self.vault.coin.coin_id());
+        }
+
+        for marker in markers {
+            conditions = conditions.with(marker.create_coin(ctx)?);
+        }
 
         self.spend_vault(ctx, conditions, expires_at)
     }
@@ -192,7 +191,7 @@ impl VaultSpender {
         }
 
         let delegated = ctx.delegated_spend(conditions)?;
-        let spend = spend_everyday_side(ctx, &self.layout, delegated, &self.keys)?;
+        let spend = self.side.spend(ctx, delegated, &self.keys)?;
         self.vault.spend(ctx, &spend)?;
 
         Ok(())

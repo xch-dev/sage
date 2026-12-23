@@ -24,35 +24,61 @@ use chia_wallet_sdk::{
 use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultRecoveryConfig, VaultSigners};
 
 use crate::{
-    PREVENTED_RECOVERY_OPCODES, VaultHashes, WalletError, build_vault_recovery, empty_puzzle_hash,
-    force_recovery_state, recovery_restrictions, signers_hash, sorted_members, vault_hashes,
-    vault_layout_hashes, wait_restriction,
+    PREVENTED_RECOVERY_OPCODES, VaultHashes, VaultLayoutError, WalletError, build_vault_recovery,
+    empty_puzzle_hash, force_recovery_state, recovery_restrictions, signers_hash, sorted_members,
+    vault_hashes, vault_layout_hashes, wait_restriction,
 };
 
-/// Spends a vault with its everyday keys, which is also how a recovery is stopped.
+/// What it takes to spend a vault with its everyday keys. This can be known even if what a running
+/// recovery leads to isn't.
+#[derive(Debug, Clone)]
+pub struct VaultEverydaySide {
+    pub hashes: VaultHashes,
+    pub signers: VaultSigners,
+}
+
+impl VaultEverydaySide {
+    pub fn new(layout: &VaultLayout) -> Result<Self, VaultLayoutError> {
+        Ok(Self {
+            hashes: vault_layout_hashes(layout)?,
+            signers: layout.everyday().clone(),
+        })
+    }
+
+    /// Spends a vault with its everyday keys, which is also how a recovery is stopped.
+    pub fn spend(
+        &self,
+        ctx: &mut SpendContext,
+        delegated: Spend,
+        keys: &[PublicKey],
+    ) -> Result<MipsSpend, WalletError> {
+        let mut spend = MipsSpend::new(delegated);
+
+        insert_sides(&mut spend, self.hashes);
+        insert_signers(ctx, &mut spend, &self.signers, &[], keys)?;
+
+        Ok(spend)
+    }
+}
+
 pub fn spend_everyday_side(
     ctx: &mut SpendContext,
     layout: &VaultLayout,
     delegated: Spend,
     keys: &[PublicKey],
 ) -> Result<MipsSpend, WalletError> {
-    let hashes = vault_layout_hashes(layout)?;
-    let mut spend = MipsSpend::new(delegated);
-
-    insert_sides(&mut spend, hashes);
-    insert_signers(ctx, &mut spend, layout.everyday(), &[], keys)?;
-
-    Ok(spend)
+    VaultEverydaySide::new(layout)?.spend(ctx, delegated, keys)
 }
 
 /// Spends a vault with its recovery keys, which moves it to the recovery state. Nothing else is
-/// possible, so there's no way to pay a fee from the vault's coins.
+/// possible, so there's no way to pay a fee from the vault's coins. `conditions` can limit when it's
+/// valid.
 pub fn spend_recovery_side(
     ctx: &mut SpendContext,
     config: &VaultConfig,
     target: VaultConfig,
     amount: u64,
-    expires_at: Option<u64>,
+    conditions: Conditions,
     keys: &[PublicKey],
 ) -> Result<(MipsSpend, VaultRecoveryConfig), WalletError> {
     let hashes = vault_hashes(config)?;
@@ -67,17 +93,14 @@ pub fn spend_recovery_side(
     };
     let (built, finish) = build_vault_recovery(ctx, &recovery)?;
 
-    let mut conditions = Conditions::new()
+    let conditions = Conditions::new()
         .create_coin(
             built.hashes.inner_puzzle_hash.into(),
             amount,
             Memos::Some(built.memos),
         )
-        .assert_my_amount(amount);
-
-    if let Some(expires_at) = expires_at {
-        conditions = conditions.assert_before_seconds_absolute(expires_at);
-    }
+        .assert_my_amount(amount)
+        .extend(conditions);
 
     let mut spend = MipsSpend::new(ctx.delegated_spend(conditions)?);
 
