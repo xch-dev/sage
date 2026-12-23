@@ -24,10 +24,10 @@ import {
 } from './contexts/LanguageContext';
 import { PeerProvider } from './contexts/PeerContext';
 import { PriceProvider } from './contexts/PriceContext';
-import { PromptTurnProvider } from './contexts/PromptTurnContext';
 import { SafeAreaProvider } from './contexts/SafeAreaContext';
 import { UpdateProvider } from './contexts/UpdateContext';
 import { WalletConnectProvider } from './contexts/WalletConnectContext';
+import { VaultProvider } from './contexts/VaultContext';
 import { WalletProvider } from './contexts/WalletContext';
 import { StartupError } from './components/StartupError';
 import useInitialization from './hooks/useInitialization';
@@ -38,8 +38,10 @@ import Addresses from './pages/Addresses';
 import AddWallet from './pages/AddWallet';
 import CollectionMetaData from './pages/CollectionMetaData';
 import CreateProfile from './pages/CreateProfile';
+import CreateVault from './pages/CreateVault';
 import CreateWallet from './pages/CreateWallet';
 import { DidList } from './pages/DidList';
+import ImportVault from './pages/ImportVault';
 import ImportWallet from './pages/ImportWallet';
 import ImportWatchWallet from './pages/ImportWatchWallet';
 import IssueToken from './pages/IssueToken';
@@ -47,6 +49,7 @@ import Login from './pages/Login';
 import { MakeOffer } from './pages/MakeOffer';
 import MintNft from './pages/MintNft';
 import { MintOption } from './pages/MintOption';
+import NewVault from './pages/NewVault';
 import Nft from './pages/Nft';
 import { NftList } from './pages/NftList';
 import { Offer } from './pages/Offer';
@@ -65,7 +68,6 @@ import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
-import { AgentApprovals } from '@/components/AgentApprovals';
 import { Announcer } from '@/components/Announcer';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
@@ -111,8 +113,11 @@ const router = createHashRouter(
       <Route path='/' element={<Login />} />
       <Route path='/add' element={<AddWallet />} />
       <Route path='/create' element={<CreateWallet />} />
+      <Route path='/create/vault' element={<CreateVault />} />
       <Route path='/import' element={<ImportWallet />} />
       <Route path='/import/addresses' element={<ImportWatchWallet />} />
+      <Route path='/import/vault' element={<ImportVault />} />
+      <Route path='/vault/new' element={<NewVault />} />
       <Route path='/wallet' element={<Wallet />}>
         <Route path='' element={<TokenList />} />
         <Route path='token/:asset_id' element={<Token />} />
@@ -232,10 +237,10 @@ function AppInner() {
       <I18nProvider i18n={i18n}>
         <HandleChangeDialog />
         <WalletProvider>
-          <RustThemeSync />
-          <PeerProvider>
-            <AppsProvider>
-              <PromptTurnProvider>
+          <VaultProvider>
+            <RustThemeSync />
+            <PeerProvider>
+              <AppsProvider>
                 {/* Outside WalletConnect, whose requests show what they're worth. */}
                 <PriceProvider>
                   <WalletConnectProvider>
@@ -244,10 +249,9 @@ function AppInner() {
                     </UpdateProvider>
                   </WalletConnectProvider>
                 </PriceProvider>
-                {supportsSageApps && <AgentApprovals />}
-              </PromptTurnProvider>
-            </AppsProvider>
-          </PeerProvider>
+              </AppsProvider>
+            </PeerProvider>
+          </VaultProvider>
         </WalletProvider>
       </I18nProvider>
     )

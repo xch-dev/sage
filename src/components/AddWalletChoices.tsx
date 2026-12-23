@@ -1,6 +1,6 @@
 import { ChoiceRow, Panel } from '@/components/PageLayout';
 import { Trans } from '@lingui/react/macro';
-import { Eye, KeyRound, WalletIcon } from 'lucide-react';
+import { Eye, KeyRound, Vault, WalletIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 /** Every way to get a wallet into Sage. */
@@ -16,6 +16,17 @@ export function AddWalletChoices() {
           description={<Trans>Start with a new seed phrase</Trans>}
           onClick={() => navigate('/create')}
         />
+        <ChoiceRow
+          icon={Vault}
+          title={<Trans>Vault</Trans>}
+          description={
+            <Trans>
+              Has a second key that gets you back in if you lose the first.
+              Another wallet pays to create it.
+            </Trans>
+          }
+          onClick={() => navigate('/create/vault')}
+        />
       </Panel>
       <Panel title={<Trans>Import Existing</Trans>}>
         <ChoiceRow
@@ -25,6 +36,14 @@ export function AddWalletChoices() {
             <Trans>12 or 24 words, a private key, or a public key</Trans>
           }
           onClick={() => navigate('/import')}
+        />
+        <ChoiceRow
+          icon={Vault}
+          title={<Trans>Vault</Trans>}
+          description={
+            <Trans>By its recovery words, vault ID or recovery kit</Trans>
+          }
+          onClick={() => navigate('/import/vault')}
         />
         <ChoiceRow
           icon={Eye}

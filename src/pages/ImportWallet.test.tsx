@@ -16,6 +16,7 @@ import ImportWallet from './ImportWallet';
 
 const { importWallet } = vi.hoisted(() => ({ importWallet: vi.fn() }));
 
+vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('@/bindings', () => ({
   commands: { importWallet, getWallet: async () => ({ wallet: null }) },
 }));
