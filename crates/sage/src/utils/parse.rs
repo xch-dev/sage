@@ -55,6 +55,22 @@ pub fn encode_vault_id(launcher_id: Bytes32) -> Result<String> {
     Ok(Address::new(launcher_id, VAULT_ID_PREFIX.to_string()).encode()?)
 }
 
+/// Parses a vault ID, which starts with `vault1`, or the launcher ID that it stands for in hex.
+pub fn parse_vault_id(input: String) -> Result<Bytes32> {
+    let input = input.trim();
+
+    if let Ok(address) = Address::decode(input)
+        && address.prefix == VAULT_ID_PREFIX
+    {
+        return Ok(address.puzzle_hash);
+    }
+
+    hex::decode(input.strip_prefix("0x").unwrap_or(input))
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| Error::InvalidVaultId(input.to_string()))
+}
+
 pub fn parse_option_id(input: String) -> Result<Bytes32> {
     let address = Address::decode(&input)?;
 
@@ -217,5 +233,36 @@ mod tests {
         let result = parse_signature_message(input.to_string()).unwrap();
         let expected = Bytes::from(hex::decode(input).unwrap());
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_parse_vault_id() {
+        let launcher_id = Bytes32::new([5; 32]);
+        let vault_id = encode_vault_id(launcher_id).unwrap();
+        assert!(vault_id.starts_with("vault1"));
+
+        for input in [
+            vault_id.clone(),
+            format!("  {vault_id}\n"),
+            hex::encode(launcher_id),
+            format!("0x{launcher_id}"),
+        ] {
+            assert_eq!(parse_vault_id(input).unwrap(), launcher_id);
+        }
+
+        let nft_id = Address::new(launcher_id, "nft".to_string())
+            .encode()
+            .unwrap();
+        for input in [
+            nft_id,
+            "0x05".to_string(),
+            "vault1".to_string(),
+            String::new(),
+        ] {
+            assert!(matches!(
+                parse_vault_id(input),
+                Err(Error::InvalidVaultId(..))
+            ));
+        }
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -25,7 +25,7 @@ use sage_database::{Database, SharedDatabase};
 use sage_keychain::Keychain;
 use sage_wallet::{
     INITIAL_VAULT_ADDRESSES, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts,
-    Wallet, WalletError, WalletKind,
+    VaultPreview, Wallet, WalletError, WalletKind,
 };
 use serde::de::DeserializeOwned;
 use sqlx::{
@@ -42,9 +42,12 @@ use tracing_subscriber::{
     EnvFilter, Layer, Registry, filter::filter_fn, fmt, layer::SubscriberExt,
 };
 
-use crate::{DataDirLock, Error, Result, peers::Peers};
+use crate::{DataDirLock, Error, PendingHandleSends, Result, peers::Peers};
 
 static LOGGING_SETUP: Once = Once::new();
+
+/// Vaults that were found on chain, by genesis challenge and launcher ID.
+type VaultPreviews = HashMap<(Bytes32, Bytes32), Arc<VaultPreview>>;
 
 #[derive(Debug)]
 pub struct Sage {
@@ -60,9 +63,11 @@ pub struct Sage {
     pub test: bool,
     /// Shared between requests so that connections are reused.
     pub http_client: reqwest::Client,
-    /// Mint requests keep downloaded files in memory until the summary is
-    /// built. Keep one batch at a time and always take this before the spend lock.
-    pub(crate) mint_lock: Mutex<()>,
+    /// The handle recipients of transactions which haven't been submitted yet.
+    pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    /// The vaults that were found most recently, by network and launcher, so that importing one
+    /// doesn't look all of it up again.
+    pub vault_previews: Arc<std::sync::Mutex<VaultPreviews>>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -88,7 +93,8 @@ impl Sage {
             unit: XCH.clone(),
             test,
             http_client: reqwest::Client::new(),
-            mint_lock: Mutex::default(),
+            pending_handle_sends: Arc::default(),
+            vault_previews: Arc::default(),
             fee_estimator: None,
             deleted_wallets: None,
             writable: false,
@@ -367,6 +373,11 @@ impl Sage {
     }
 
     pub async fn switch_wallet(&mut self) -> Result<()> {
+        self.pending_handle_sends
+            .lock()
+            .expect("pending handle sends lock poisoned")
+            .clear();
+
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
             self.switch_network().await?;

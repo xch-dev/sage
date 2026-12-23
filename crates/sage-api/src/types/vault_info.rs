@@ -1,0 +1,152 @@
+use serde::{Deserialize, Serialize};
+
+use crate::Amount;
+
+/// What a vault is doing on chain
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultState {
+    /// The vault isn't known to be on chain yet, or hasn't been synced
+    NotSynced,
+    Active,
+    /// The recovery key has started to replace the vault's keys. The everyday key can still stop it
+    Recovering,
+    /// The vault was ended for good, so nothing at its addresses can be spent anymore
+    Closed,
+}
+
+/// The kind of a key in a vault
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyKind {
+    /// The only kind of key that Sage can sign with
+    Bls,
+    /// A key in a phone's or computer's secure hardware
+    Secp256r1,
+    /// A key like those of Bitcoin and Ethereum wallets
+    Secp256k1,
+    Passkey,
+    /// Another vault
+    Vault,
+}
+
+/// A key in a vault
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultKeyInfo {
+    pub kind: VaultKeyKind,
+    /// The hex encoded public key, or the vault ID of another vault
+    pub key: String,
+    /// Whether signatures stay valid when the vault is used for something else in the meantime,
+    /// which lets offers and other pending transactions exist side by side
+    pub is_puzzle_signed: bool,
+    /// The fingerprint of the keychain entry that Sage signs with, if it has this key
+    pub fingerprint: Option<u32>,
+}
+
+/// The keys on one side of a vault
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultKeyGroup {
+    pub keys: Vec<VaultKeyInfo>,
+    /// How many of the keys have to sign
+    pub threshold: u32,
+    /// Whether Sage has enough of the keys to sign
+    pub can_sign: bool,
+}
+
+/// How a vault is set up
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultSetup {
+    /// The keys that send, trade and change keys
+    pub everyday: VaultKeyGroup,
+    /// The keys that can replace the everyday keys if they're lost, after the recovery wait
+    pub recovery: VaultKeyGroup,
+    /// How long a recovery takes, in seconds
+    #[cfg_attr(feature = "openapi", schema(example = 43200))]
+    pub recovery_wait: u64,
+}
+
+/// A recovery that has started, but not finished yet
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultRecoveryInfo {
+    /// When it started, as the unix timestamp of its block
+    pub started_at: Option<u64>,
+    /// From when on it can be finished, as a unix timestamp
+    pub finishes_at: Option<u64>,
+    /// How the vault will be set up once it's finished, or `null` if whoever started it left out
+    /// what it leads to
+    pub target: Option<VaultSetup>,
+    /// Whether finishing it can only do what was decided when it started. If not, whoever finishes
+    /// it can add to that without a signature. It's `false` if `target` is unknown
+    pub is_sealed: bool,
+}
+
+/// Which of a vault's keys a key is
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyRole {
+    Everyday,
+    Recovery,
+    /// It's still the recovery key, but a recovery is running that replaces it
+    ReplacedRecovery,
+    /// It was the recovery key once, but no longer recovers the vault
+    FormerRecovery,
+    /// It isn't in the vault as far as Sage can tell. That isn't certain if how the vault is set up
+    /// is unknown
+    None,
+}
+
+/// A vault on chain, which may not be a wallet yet
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FoundVault {
+    /// The vault ID, which starts with `vault1`
+    pub vault_id: String,
+    /// The hex encoded launcher ID, which is the same thing as the vault ID
+    pub launcher_id: String,
+    pub state: VaultState,
+    /// How the vault is set up, or was before a recovery that's still running. It's `null` if Sage
+    /// doesn't recognize it
+    pub setup: Option<VaultSetup>,
+    pub recovery: Option<VaultRecoveryInfo>,
+    /// The XCH at the vault's first addresses. Other assets aren't counted
+    pub balance: Amount,
+    /// When the vault was created, as a unix timestamp
+    pub created_at: Option<u64>,
+    /// When the vault was last used, as a unix timestamp
+    pub last_used_at: Option<u64>,
+    /// Which key was searched with, if it was a key
+    pub key_role: Option<VaultKeyRole>,
+    /// The fingerprint of the vault's wallet, if it has been imported already
+    pub fingerprint: Option<u32>,
+}
+
+/// The vault of an open wallet
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultInfo {
+    /// The vault ID, which starts with `vault1`
+    pub vault_id: String,
+    /// The hex encoded launcher ID, which is the same thing as the vault ID
+    pub launcher_id: String,
+    pub state: VaultState,
+    /// How the vault is set up, or was before a recovery that's still running. It's `null` if Sage
+    /// doesn't recognize it
+    pub setup: Option<VaultSetup>,
+    pub recovery: Option<VaultRecoveryInfo>,
+}

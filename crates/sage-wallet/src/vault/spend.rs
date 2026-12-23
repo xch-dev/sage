@@ -13,7 +13,7 @@ use chia_wallet_sdk::{
         puzzles::{
             AddDelegatedPuzzleWrapper, AddDelegatedPuzzleWrapperSolution,
             DelegatedPuzzleFeederSolution, Force1of2RestrictedVariable,
-            Force1of2RestrictedVariableSolution,
+            Force1of2RestrictedVariableSolution, INDEX_WRAPPER_HASH,
         },
         run_puzzle,
     },
@@ -28,6 +28,9 @@ use crate::{
 /// A spend of a vault coin, or of the launcher that creates the vault.
 #[derive(Debug, Clone)]
 pub struct VaultCoinSpend {
+    /// Whether this has the outer puzzle that every vault has. Other singletons, such as NFTs, have
+    /// launchers too. A launcher doesn't always say what it creates, so it counts as a vault.
+    pub is_vault: bool,
     /// The inner puzzle hash of the coin that was spent, or `None` if it's the launcher.
     pub inner_puzzle_hash: Option<Bytes32>,
     /// The vault's next coin, or `None` if the spend ended the vault.
@@ -160,6 +163,10 @@ pub fn parse_vault_coin_spend(
     };
 
     Ok(VaultCoinSpend {
+        is_vault: singleton
+            .inner_puzzle
+            .as_curried()
+            .is_some_and(|puzzle| puzzle.mod_hash == INDEX_WRAPPER_HASH),
         inner_puzzle_hash: Some(singleton.inner_puzzle.curried_puzzle_hash().into()),
         child,
     })
@@ -184,6 +191,7 @@ fn parse_launcher_spend(
         .filter(|&hash| is_vault_puzzle_hash(launcher_id, hash, puzzle_hash));
 
     Ok(VaultCoinSpend {
+        is_vault: true,
         inner_puzzle_hash: None,
         child: Some(VaultChild {
             coin: Coin::new(launcher_id, puzzle_hash, amount),

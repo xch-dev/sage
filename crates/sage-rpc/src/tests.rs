@@ -13,6 +13,7 @@ mod singleton_payments;
 mod spend_lock;
 mod spend_preview;
 mod splash;
+mod vaults;
 mod wallet_connect;
 mod wallets;
 mod watch_wallets;
