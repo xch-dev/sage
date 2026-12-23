@@ -1,7 +1,7 @@
 //! Offers that spend coins which a vault has set aside for them, instead of the vault itself. See
 //! [`VaultOfferMode`](crate::VaultOfferMode) for when that's needed.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, offer::SettlementPaymentsSolution},
@@ -19,7 +19,7 @@ use sage_database::DeserializePrimitive;
 
 use crate::{
     ChildKind, Offered, PreSplitOffer, Requested, VAULT_RESERVED_NONCE, Wallet, WalletError,
-    sign_with_secret_keys, vault_p2_puzzle_hash, verify_vault_reserved,
+    reserved_offer_nonce, sign_with_secret_keys, vault_p2_puzzle_hash, verify_vault_reserved,
 };
 
 use super::make_offer::{offer_actions, offer_requested_payments, update_offered_nfts};
@@ -62,10 +62,11 @@ impl Wallet {
 
         // It isn't known yet which coins the offer spends, so the nonce can't be made from them like
         // it usually is. If it was the same in two offers, one payment could be used for both.
+        let mut next_secret_key = random_secret_key();
         let requested_payments = offer_requested_payments(
             &mut ctx,
             &requested,
-            Bytes32::new(random()),
+            reserved_offer_nonce(next_secret_key.public_key()),
             offered.p2_puzzle_hash.unwrap_or(change_puzzle_hash),
             &mut asset_info,
         )?;
@@ -106,7 +107,7 @@ impl Wallet {
             };
 
             let id = asset_id(&asset)?;
-            let secret_key = SecretKey::from_seed(&random::<[u8; 32]>());
+            let secret_key = mem::replace(&mut next_secret_key, random_secret_key());
 
             let conditions = spend
                 .finish()
@@ -371,4 +372,8 @@ fn asset_id(asset: &SpendableAsset) -> Result<Id, WalletError> {
             return Err(WalletError::UnsupportedReservedOffer);
         }
     })
+}
+
+fn random_secret_key() -> SecretKey {
+    SecretKey::from_seed(&random::<[u8; 32]>())
 }

@@ -4,23 +4,32 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::SettlementPaymentsSolution,
     clvm_traits::{FromClvm, ToClvm},
+    clvm_utils::ToTreeHash,
     clvmr::{Allocator, NodePtr},
     driver::{PartialOfferAsset, Puzzle, decode_offer},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     types::{announcement_id, payment_assertion, tree_hash_notarized_payment},
 };
+use itertools::Itertools;
 use sage_database::OfferStatus;
 
 use crate::{
     ChildKind, PendingVaultSpend, Transaction, VaultSafetyError, Wallet, WalletError,
     is_placeholder_spend, is_vault_offer_over, p2_spend, run_conditions, tied_vault_coins,
 };
+
+/// How long something has to be expired before it doesn't matter anymore, in seconds. That's enough
+/// for the blocks since then to be final.
+const EXPIRY_MARGIN: u64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Announcement {
@@ -71,10 +80,15 @@ struct Insisted {
     nfts: Vec<Royalty>,
     /// The partial offers that it makes.
     partial_offers: Vec<PartialOfferPayee>,
+    /// The nonces that can't be the ID of a coin.
+    hashed_nonces: HashSet<Bytes32>,
+    /// The puzzle hashes of the coins that are known to have these IDs.
+    puzzle_hashes: HashMap<Bytes32, Bytes32>,
 }
 
 #[derive(Debug, Clone)]
 struct InsistedPayment {
+    announcement: Announcement,
     /// Where the payment comes from, which depends on the asset.
     settlement_puzzle_hash: Bytes32,
     /// The NFT, if that's what is paid.
@@ -96,14 +110,48 @@ struct Royalty {
 struct PartialOfferPayee {
     settlement_puzzle_hash: Bytes32,
     maker_puzzle_hash: Bytes32,
+    /// The offer's coins, unless they aren't known well enough.
+    coins: Option<PartialOfferCoins>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PartialOfferCoins {
+    /// What the first coin comes from.
+    parent_coin_id: Bytes32,
+    /// This stays the same when the offer is filled.
+    puzzle_hash: Bytes32,
 }
 
 impl PartialOfferPayee {
-    fn new(requested_asset: PartialOfferAsset, maker_puzzle_hash: Bytes32) -> Self {
+    fn new(
+        requested_asset: PartialOfferAsset,
+        maker_puzzle_hash: Bytes32,
+        coins: Option<PartialOfferCoins>,
+    ) -> Self {
         Self {
             settlement_puzzle_hash: requested_asset.puzzle_hash(SETTLEMENT_PAYMENT_HASH.into()),
             maker_puzzle_hash,
+            coins,
         }
+    }
+
+    /// Whether filling the offer could take a payment with this nonce, which is the ID of the coin
+    /// before the one that's filled. That can be one that isn't there yet, so it could be the ID of
+    /// any coin, unless it's known to be another one's.
+    fn could_have_nonce(&self, nonce: Bytes32, puzzle_hash: Option<Bytes32>) -> bool {
+        self.coins
+            .zip(puzzle_hash)
+            .is_none_or(|(coins, puzzle_hash)| {
+                nonce == coins.parent_coin_id || puzzle_hash == coins.puzzle_hash
+            })
+    }
+
+    /// Whether one payment could be enough to fill both offers, if they're made at once.
+    fn is_twin(&self, other: &Self) -> bool {
+        self.settlement_puzzle_hash == other.settlement_puzzle_hash
+            && self.maker_puzzle_hash == other.maker_puzzle_hash
+            && self.coins.map(|coins| coins.parent_coin_id)
+                == other.coins.map(|coins| coins.parent_coin_id)
     }
 }
 
@@ -128,6 +176,11 @@ impl Insisted {
 
         let mut insisted = Self {
             coin_ids: coin_ids.iter().copied().collect(),
+            hashed_nonces: HashSet::from([Offer::nonce(coin_ids.clone())]),
+            puzzle_hashes: coin_spends
+                .iter()
+                .map(|spend| (spend.coin.coin_id(), spend.coin.puzzle_hash))
+                .collect(),
             ..Default::default()
         };
         let mut made = HashSet::new();
@@ -150,6 +203,12 @@ impl Insisted {
                 insisted
                     .announcements
                     .extend(Announcement::asserted(&condition));
+
+                if let Condition::AggSigMe(condition) = &condition {
+                    insisted
+                        .hashed_nonces
+                        .insert(reserved_offer_nonce(condition.public_key));
+                }
             }
 
             if coin_ids.contains(&coin.coin_id()) {
@@ -167,9 +226,14 @@ impl Insisted {
                         maker_puzzle_hash,
                         requested_asset,
                         ..
-                    } => insisted
-                        .partial_offers
-                        .push(PartialOfferPayee::new(requested_asset, maker_puzzle_hash)),
+                    } => insisted.partial_offers.push(PartialOfferPayee::new(
+                        requested_asset,
+                        maker_puzzle_hash,
+                        Some(PartialOfferCoins {
+                            parent_coin_id: output.coin.parent_coin_info,
+                            puzzle_hash: output.coin.puzzle_hash,
+                        }),
+                    )),
                     _ => {}
                 }
             }
@@ -188,35 +252,79 @@ impl Insisted {
         Ok(insisted)
     }
 
-    /// Whether any of the payments could also fill a partial offer. That has the ID of a coin as its
-    /// nonce, so it can't be one that has the hash of the coins which are given in return.
+    /// Whether any of the payments could also fill a partial offer.
     fn could_fill(&self, partial_offers: &[PartialOfferPayee]) -> bool {
-        let nonce = Offer::nonce(self.coin_ids.iter().copied().collect());
-
         self.payments
             .iter()
-            .filter(|payment| payment.nonce != nonce)
+            .filter(|payment| !self.hashed_nonces.contains(&payment.nonce))
             .any(|payment| {
-                payment.recipients.iter().any(|&(maker_puzzle_hash, _)| {
-                    partial_offers.contains(&PartialOfferPayee {
-                        settlement_puzzle_hash: payment.settlement_puzzle_hash,
-                        maker_puzzle_hash,
-                    })
+                let nonce_puzzle_hash = self.puzzle_hashes.get(&payment.nonce).copied();
+
+                partial_offers.iter().any(|offer| {
+                    offer.settlement_puzzle_hash == payment.settlement_puzzle_hash
+                        && payment
+                            .recipients
+                            .iter()
+                            .any(|&(puzzle_hash, _)| puzzle_hash == offer.maker_puzzle_hash)
+                        && offer.could_have_nonce(payment.nonce, nonce_puzzle_hash)
                 })
             })
     }
+
+    /// Whether one payment could be enough for several things that it does itself.
+    fn repeats_itself(&self) -> bool {
+        self.could_fill(&self.partial_offers)
+            || self
+                .partial_offers
+                .iter()
+                .array_combinations()
+                .any(|[first, second]| first.is_twin(second))
+    }
+
+    /// Whether an announcement is only for the royalties of one of these NFTs.
+    fn is_royalty(&self, announcement: Announcement, nft_ids: &HashSet<Bytes32>) -> bool {
+        self.payments.iter().any(|payment| {
+            payment.announcement == announcement
+                && nft_ids.contains(&payment.nonce)
+                && payment.recipients.iter().all(|&(puzzle_hash, _)| {
+                    self.nfts.contains(&Royalty {
+                        launcher_id: payment.nonce,
+                        puzzle_hash,
+                    })
+                })
+        })
+    }
+}
+
+/// The nonce of what a reserved offer asks for, which is made from a key that's made up for one of
+/// its coins. Its coins aren't known yet when it's needed, and this can't be the ID of another coin.
+pub(crate) fn reserved_offer_nonce(public_key: PublicKey) -> Bytes32 {
+    public_key.to_bytes().tree_hash().into()
+}
+
+fn parse_conditions(conditions: &Program) -> Result<Vec<Condition>, WalletError> {
+    let mut allocator = Allocator::new();
+    let conditions = conditions.to_clvm(&mut allocator)?;
+    Ok(Vec::from_clvm(&allocator, conditions)?)
 }
 
 /// The announcements that a list of conditions needs.
 fn asserted_announcements(conditions: &Program) -> Result<Vec<Announcement>, WalletError> {
-    let mut allocator = Allocator::new();
-    let conditions = conditions.to_clvm(&mut allocator)?;
-    let conditions = Conditions::<NodePtr>::from_clvm(&allocator, conditions)?;
-
-    Ok(conditions
+    Ok(parse_conditions(conditions)?
         .iter()
         .filter_map(Announcement::asserted)
         .collect())
+}
+
+/// When the first of a list of conditions expires.
+fn expires_at(conditions: &Program) -> Result<Option<u64>, WalletError> {
+    Ok(parse_conditions(conditions)?
+        .iter()
+        .filter_map(|condition| match condition {
+            Condition::AssertBeforeSecondsAbsolute(condition) => Some(condition.seconds),
+            _ => None,
+        })
+        .min())
 }
 
 /// The payments of a spend that are among the announcements. Others can add any kind of spend to a
@@ -254,12 +362,14 @@ fn parse_payments(
     Ok(solution
         .notarized_payments
         .into_iter()
-        .filter(|payment| {
-            let hash = tree_hash_notarized_payment(&allocator, payment);
+        .map(|payment| {
+            let hash = tree_hash_notarized_payment(&allocator, &payment);
             let assertion = payment_assertion(spend.coin.puzzle_hash, hash);
-            announcements.contains(&Announcement::Puzzle(assertion.announcement_id))
+            (Announcement::Puzzle(assertion.announcement_id), payment)
         })
-        .map(|payment| InsistedPayment {
+        .filter(|(announcement, _)| announcements.contains(announcement))
+        .map(|(announcement, payment)| InsistedPayment {
+            announcement,
             settlement_puzzle_hash: spend.coin.puzzle_hash,
             nft,
             nonce: payment.nonce,
@@ -272,11 +382,15 @@ fn parse_payments(
         .collect())
 }
 
-/// The NFT that a spend is of.
+/// The NFT that a spend is of. What an offer asks for could come with another coin's puzzle.
 fn parse_nft(spend: &CoinSpend) -> Result<Option<Royalty>, WalletError> {
     let mut allocator = Allocator::new();
     let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
     let puzzle = Puzzle::parse(&allocator, puzzle);
+
+    if spend.coin.puzzle_hash != puzzle.curried_puzzle_hash().into() {
+        return Ok(None);
+    }
 
     Ok(NftInfo::parse(&allocator, puzzle)
         .ok()
@@ -326,19 +440,30 @@ impl Wallet {
             return Ok(());
         }
 
+        if insisted.repeats_itself() {
+            return Err(VaultSafetyError::RepeatedPayment.into());
+        }
+
         let nft_ids = self.received_nft_ids(&insisted).await?;
 
         for other in self.insisted_already(launcher_id).await? {
-            // If they need the same coin, or both get the same NFT, only one of them can happen.
-            if !insisted.coin_ids.is_disjoint(&other.coin_ids)
-                || !nft_ids.is_disjoint(&self.received_nft_ids(&other).await?)
-            {
+            // If they need the same coin, only one of them can happen.
+            if !insisted.coin_ids.is_disjoint(&other.coin_ids) {
                 continue;
             }
 
-            if !insisted.announcements.is_disjoint(&other.announcements)
-                || insisted.could_fill(&other.partial_offers)
-                || other.could_fill(&insisted.partial_offers)
+            // The same goes for two payments of the same NFT, which have the same royalties if the
+            // price is the same. But if it's the same payment, it counts for both.
+            let same_nft_ids = &nft_ids & &self.received_nft_ids(&other).await?;
+            let is_repeated = insisted
+                .announcements
+                .intersection(&other.announcements)
+                .any(|&announcement| !insisted.is_royalty(announcement, &same_nft_ids));
+
+            if is_repeated
+                || (same_nft_ids.is_empty()
+                    && (insisted.could_fill(&other.partial_offers)
+                        || other.could_fill(&insisted.partial_offers)))
             {
                 return Err(VaultSafetyError::RepeatedPayment.into());
             }
@@ -350,7 +475,8 @@ impl Wallet {
     /// Everything that the vault signed or made, and that can still happen.
     async fn insisted_already(&self, launcher_id: Bytes32) -> Result<Vec<Insisted>, WalletError> {
         let status = self.vault_status().await?;
-        let mut reserved = self.db.vault_reserved_conditions_by_coin().await?;
+        let reserved = self.db.vault_reserved_conditions_by_coin().await?;
+        let mut unmatched = reserved.clone();
         let mut coin_spends: Vec<Vec<CoinSpend>> = self
             .db
             .vault_transactions()
@@ -382,11 +508,23 @@ impl Wallet {
                 continue;
             }
 
-            let insisted = Insisted::find(launcher_id, &coin_spends)?;
+            let mut insisted = Insisted::find(launcher_id, &coin_spends)?;
 
             if vault_spend.is_none() {
+                // Others could add anything to an offer before it's imported.
+                insisted
+                    .coin_ids
+                    .retain(|coin_id| reserved.contains_key(coin_id));
+
                 for coin_id in &insisted.coin_ids {
-                    reserved.remove(coin_id);
+                    let conditions = asserted_announcements(&reserved[coin_id])?;
+
+                    if conditions
+                        .iter()
+                        .all(|condition| insisted.announcements.contains(condition))
+                    {
+                        unmatched.remove(coin_id);
+                    }
                 }
             }
 
@@ -404,7 +542,13 @@ impl Wallet {
         }
 
         // The coins are enough to take an offer that isn't saved here.
-        for (coin_id, fixed_conditions) in reserved {
+        for (coin_id, fixed_conditions) in unmatched {
+            if let Some(expires_at) = expires_at(&fixed_conditions)?
+                && self.is_over(expires_at).await?
+            {
+                continue;
+            }
+
             already.push(Insisted {
                 announcements: asserted_announcements(&fixed_conditions)?
                     .into_iter()
@@ -414,19 +558,54 @@ impl Wallet {
             });
         }
 
+        let origins = self.db.partial_offer_origins().await?;
+        let mut partial_offers = Vec::new();
+
+        for row in self.db.partial_offers(None).await? {
+            let origin = origins.get(&row.offer_id);
+
+            // Anyone can make an offer that pays the vault, but only they lose something with it.
+            if row.coin_id.is_none()
+                || (row.info.is_none() && !origin.is_some_and(|origin| origin.is_own_parent))
+            {
+                continue;
+            }
+
+            if let Some(expires_at) = row.info.and_then(|info| info.expiration)
+                && self.is_over(expires_at).await?
+            {
+                continue;
+            }
+
+            partial_offers.push(PartialOfferPayee::new(
+                row.requested_asset,
+                row.maker_puzzle_hash,
+                origin
+                    .zip(row.info)
+                    .map(|(origin, info)| PartialOfferCoins {
+                        parent_coin_id: origin.parent_coin_id,
+                        puzzle_hash: row.offered_asset.puzzle_hash(info.p2_puzzle_hash()),
+                    }),
+            ));
+        }
+
         already.push(Insisted {
-            partial_offers: self
-                .db
-                .partial_offers(None)
-                .await?
-                .into_iter()
-                .filter(|row| row.coin_id.is_some())
-                .map(|row| PartialOfferPayee::new(row.requested_asset, row.maker_puzzle_hash))
-                .collect(),
+            partial_offers,
             ..Default::default()
         });
 
         Ok(already)
+    }
+
+    /// Whether something expired so long ago that it can't happen anymore.
+    async fn is_over(&self, expires_at: u64) -> Result<bool, WalletError> {
+        let Some(chain_timestamp) = self.db.chain_timestamp().await? else {
+            return Ok(false);
+        };
+
+        // A peer could make up the time of a block, and this device's clock could be ahead.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        Ok(now.min(chain_timestamp) >= expires_at.saturating_add(EXPIRY_MARGIN))
     }
 
     /// The NFTs that the vault insists on getting. It can't get one twice in the same block, since it

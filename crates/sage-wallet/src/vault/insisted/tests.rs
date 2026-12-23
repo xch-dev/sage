@@ -13,6 +13,8 @@ use crate::{
     sign_for_vault,
 };
 
+use super::{EXPIRY_MARGIN, expires_at};
+
 const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
 
 fn payment(nonce: u8) -> NotarizedPayment {
@@ -83,5 +85,42 @@ async fn test_a_payment_only_counts_once() -> anyhow::Result<()> {
         .ensure_insists_on_new(&pay(coins[1], 1)?)
         .await?;
 
+    Ok(())
+}
+
+/// Coins that were reserved for an offer stay until they're taken back, but the offer is over.
+#[test(tokio::test)]
+async fn test_offers_that_expired() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_vault, test) = open_vault(&alice, &[]).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let set_time = async |timestamp: u64| {
+        test.wallet
+            .db
+            .insert_block(
+                1_000_000,
+                Bytes32::default(),
+                Some(timestamp.try_into()?),
+                false,
+            )
+            .await?;
+        anyhow::Ok(())
+    };
+    let expired = now - EXPIRY_MARGIN;
+
+    // Neither this device's clock nor what a peer says is enough.
+    set_time(expired).await?;
+    assert!(!test.wallet.is_over(expired).await?);
+    set_time(now + 10_000).await?;
+    assert!(test.wallet.is_over(expired).await?);
+    assert!(!test.wallet.is_over(now).await?);
+
+    let conditions = Conditions::new()
+        .assert_before_seconds_absolute(now + 5000)
+        .assert_before_seconds_absolute(expired);
+    let mut ctx = SpendContext::new();
+    assert_eq!(expires_at(&ctx.serialize(&conditions)?)?, Some(expired));
+    let endless = ctx.serialize(&Conditions::new())?;
+    assert_eq!(expires_at(&endless)?, None);
     Ok(())
 }
