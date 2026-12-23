@@ -1,4 +1,4 @@
-use std::num::NonZeroU64;
+use std::{collections::HashMap, num::NonZeroU64};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::LineageProof,
@@ -49,6 +49,14 @@ pub struct PartialOfferFillRow {
     pub timestamp: Option<u64>,
 }
 
+/// Where the first coin of a partial offer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartialOfferOrigin {
+    pub parent_coin_id: Bytes32,
+    /// Whether the wallet had that coin. Otherwise somebody else made the offer.
+    pub is_own_parent: bool,
+}
+
 /// The p2 puzzle of a partial offer coin, which the maker can spend to claw the coin back.
 #[derive(Debug, Clone, Copy)]
 pub struct PartialOfferP2 {
@@ -74,6 +82,33 @@ const PARTIAL_OFFER_COLUMNS: &str = "
 ";
 
 impl Database {
+    /// Where the first coin of each partial offer comes from, by the offer's ID, if that's known.
+    pub async fn partial_offer_origins(&self) -> Result<HashMap<Bytes32, PartialOfferOrigin>> {
+        sqlx::query(
+            "
+            SELECT coins.hash, coins.parent_coin_hash, EXISTS (
+                SELECT 1 FROM coins AS parents
+                WHERE parents.hash = coins.parent_coin_hash AND parents.p2_puzzle_id IS NOT NULL
+            ) AS is_own_parent
+            FROM partial_offers
+            INNER JOIN coins ON coins.hash = partial_offers.hash
+            ",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.get::<Vec<u8>, _>("hash").convert()?,
+                PartialOfferOrigin {
+                    parent_coin_id: row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
+                    is_own_parent: row.get("is_own_parent"),
+                },
+            ))
+        })
+        .collect()
+    }
+
     /// First spend per offer above the common peak. Replaying its children in order also
     /// covers multiple fills in one block, and avoids subscribing to the entire history.
     pub async fn partial_offer_replay_coins(&self, fork: Option<u32>) -> Result<Vec<Bytes32>> {

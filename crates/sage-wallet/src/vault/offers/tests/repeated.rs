@@ -7,19 +7,20 @@ use chia_wallet_sdk::{
     },
     clvm_traits::{FromClvm, ToClvm, clvm_list, clvm_quote},
     clvmr::{Allocator, NodePtr, serde::node_to_bytes},
-    driver::PartialOfferAsset,
+    driver::{PartialOfferAsset, PartialOfferInfo, encode_offer},
     prelude::*,
     puzzles::{NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH},
     types::{payment_assertion, tree_hash_notarized_payment},
 };
 use indexmap::indexmap;
-use sage_database::{NftOfferInfo, OfferStatus};
+use sage_database::{NftOfferInfo, OfferRow, OfferStatus};
 use test_log::test;
 
 use crate::{
     Offered, PartialOfferRequest, PreSplitOffer, Requested, TestVault, TestWallet,
     VaultSafetyError, WalletError, WalletNftMint, is_placeholder_spend, key, open_vault,
-    pay_through_settlement, sign_for_vault, spend_vault_coin, transact_for_vault, wait_for_sync,
+    pay_through_settlement, sign_for_vault, spend_vault_coin, transact_for_vault,
+    vault_p2_puzzle_hash, wait_for_sync,
 };
 
 use super::{issue, make_normal, now, requested_cat, save, take, wait_for_status};
@@ -139,6 +140,27 @@ async fn test_payment_of_a_reserved_offer() -> anyhow::Result<()> {
     let offer_id = save(&wallet, &offer, OfferStatus::Active).await?;
     wait_for_status(&wallet, offer_id, OfferStatus::Active).await?;
     assert!(is_repeated(&wallet, &repeated).await?);
+
+    // Somebody could add what's missing, and another coin, before the user imports it again.
+    let mut taken = take(&alice, &offer).await?;
+    let other_coin_spends = repeated
+        .iter()
+        .filter(|spend| spend.coin.amount == 1000)
+        .cloned();
+    taken.coin_spends.extend(other_coin_spends);
+    let mut tx = wallet.wallet.db.tx().await?;
+    tx.insert_offer(OfferRow {
+        offer_id: taken.name(),
+        encoded_offer: encode_offer(&taken)?,
+        expiration_height: None,
+        expiration_timestamp: None,
+        fee: 0,
+        status: OfferStatus::Active,
+        inserted_timestamp: now() + 1000,
+    })
+    .await?;
+    tx.commit().await?;
+    assert!(is_repeated(&wallet, &repeated).await?);
     Ok(())
 }
 
@@ -196,6 +218,198 @@ async fn test_payment_of_a_partial_offer() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Offers and partial offers for the same thing don't get in each other's way, no matter which is
+/// first, and neither do offers of others.
+#[test(tokio::test)]
+async fn test_partial_offer_next_to_other_trades() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000, 1000]).await?;
+    let keys = [key(1).sk];
+    let offered = Offered {
+        xch: 300,
+        ..Default::default()
+    };
+
+    let PreSplitOffer {
+        offer,
+        split_coin_spends,
+    } = wallet
+        .wallet
+        .make_reserved_offer(
+            offered.clone(),
+            requested_cat(asset_id, 100),
+            None,
+            0,
+            &wallet.agg_sig,
+        )
+        .await?;
+    let split = split_coin_spends.expect("reserved coins");
+    transact_for_vault(&wallet, split, &keys).await?;
+    let offer_id = save(&wallet, &offer, OfferStatus::Pending).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Active).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let made = wallet
+        .wallet
+        .make_partial_offer(PartialOfferRequest {
+            offered_asset_id: None,
+            offered_amount: 300,
+            requested_asset: PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash: None,
+            },
+            requested_amount: 100,
+            min_requested_amount: Some(10),
+            expires_at: Some(now() + 1000),
+            required_fee: None,
+            fee: 0,
+            selected_coin_ids: Vec::new(),
+        })
+        .await?;
+    assert!(!is_repeated(&wallet, &made.coin_spends).await?);
+    wallet.wallet.save_partial_offer(made.partial_offer).await?;
+    transact_for_vault(&wallet, made.coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let again = wallet
+        .wallet
+        .make_offer(offered, requested_cat(asset_id, 100), Some(now() + 600))
+        .await?;
+    assert!(!is_repeated(&wallet, &again.coin_spends).await?);
+
+    // Alice sells the same token.
+    let offered = Offered {
+        cats: indexmap! { asset_id => 100 },
+        ..Default::default()
+    };
+    let requested = Requested {
+        xch: 100,
+        ..Default::default()
+    };
+    let offer = alice.wallet.make_offer(offered, requested, None).await?;
+    let offer = alice
+        .wallet
+        .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), true)
+        .await?;
+    let taken = wallet.wallet.take_offer(offer, 0).await?.spend_bundle;
+    assert!(!is_repeated(&wallet, &taken.coin_spends).await?);
+
+    // It's only fine because it's clear that the nonce belongs to a coin that isn't the partial
+    // offer's.
+    let settlement = taken
+        .coin_spends
+        .iter()
+        .find(|spend| {
+            spend.coin.amount == 100
+                && spend.coin.puzzle_hash
+                    == PartialOfferAsset::Cat {
+                        asset_id,
+                        hidden_puzzle_hash: None,
+                    }
+                    .puzzle_hash(SETTLEMENT_PAYMENT_HASH.into())
+        })
+        .expect("a settlement coin")
+        .clone();
+    let mut replaced = taken.coin_spends;
+    for spend in &mut replaced {
+        if spend.coin == settlement.coin {
+            spend.coin.amount = 101;
+        }
+    }
+    assert!(is_repeated(&wallet, &replaced).await?);
+    Ok(())
+}
+
+/// A single transaction can also do several things that one payment would be enough for.
+#[test(tokio::test)]
+async fn test_partial_offers_that_share_a_payment() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, wallet) = open_vault(&alice, &[1000, 1000]).await?;
+    let coins = wallet.wallet.db.selectable_xch_coins().await?;
+    let asset_id = Bytes32::new([3; 32]);
+    let requested_asset = PartialOfferAsset::Cat {
+        asset_id,
+        hidden_puzzle_hash: None,
+    };
+
+    // They're all made from the first coin, by address and amount.
+    let offers = |offers: &[(Bytes32, u64)]| -> anyhow::Result<Vec<CoinSpend>> {
+        let mut ctx = SpendContext::new();
+        let mut conditions = Conditions::new();
+
+        for &(maker_puzzle_hash, amount) in offers {
+            let info = PartialOfferInfo::from_amounts(
+                PartialOfferAsset::Xch,
+                requested_asset,
+                maker_puzzle_hash,
+                amount.try_into()?,
+                20.try_into()?,
+            );
+            let memos = info.creation_memos(&mut ctx)?;
+            conditions = conditions.create_coin(info.p2_puzzle_hash(), amount, memos);
+        }
+
+        spend_vault_coin(&mut ctx, &vault, coins[0], conditions, now() + 600)?;
+        Ok(ctx.take())
+    };
+
+    let other = vault_p2_puzzle_hash(vault.launcher_id(), 1);
+    assert!(!is_repeated(&wallet, &offers(&[(wallet.puzzle_hash, 400)])?).await?);
+    assert!(
+        !is_repeated(
+            &wallet,
+            &offers(&[(wallet.puzzle_hash, 400), (other, 401)])?
+        )
+        .await?
+    );
+    assert!(
+        is_repeated(
+            &wallet,
+            &offers(&[(wallet.puzzle_hash, 400), (wallet.puzzle_hash, 401)])?
+        )
+        .await?
+    );
+
+    // Or it asks for the payment itself.
+    let payment = NotarizedPayment::new(
+        coins[0].coin_id(),
+        vec![Payment::new(wallet.puzzle_hash, 20, Memos::None)],
+    );
+    let mut ctx = SpendContext::new();
+    let settlement = requested_asset.puzzle_hash(SETTLEMENT_PAYMENT_HASH.into());
+    let assertion = payment_assertion(settlement, tree_hash_notarized_payment(&ctx, &payment));
+    let shown = CoinSpend::new(
+        Coin::new(Bytes32::default(), settlement, 0),
+        Program::from(vec![1]),
+        ctx.serialize(&SettlementPaymentsSolution::new(vec![payment]))?,
+    );
+    let mut coin_spends = offers(&[(wallet.puzzle_hash, 400)])?;
+    coin_spends.push(shown);
+    assert!(!is_repeated(&wallet, &coin_spends).await?);
+
+    let helper = ctx.alloc(&clvm_quote!(Conditions::new().with(assertion)))?;
+    let helper_coin = Coin::new(coins[0].coin_id(), ctx.tree_hash(helper).into(), 0);
+    let info = PartialOfferInfo::from_amounts(
+        PartialOfferAsset::Xch,
+        requested_asset,
+        wallet.puzzle_hash,
+        400.try_into()?,
+        20.try_into()?,
+    );
+    let memos = info.creation_memos(&mut ctx)?;
+    let conditions = Conditions::new()
+        .create_coin(info.p2_puzzle_hash(), 400, memos)
+        .create_coin(helper_coin.puzzle_hash, 0, Memos::None)
+        .assert_concurrent_spend(helper_coin.coin_id());
+    spend_vault_coin(&mut ctx, &vault, coins[0], conditions, now() + 600)?;
+    ctx.spend(helper_coin, Spend::new(helper, NodePtr::NIL))?;
+    let mut with_payment = ctx.take();
+    with_payment.push(coin_spends.pop().expect("the payment"));
+    assert!(is_repeated(&wallet, &with_payment).await?);
+    Ok(())
+}
+
 /// It's the same if a coin that the vault creates insists on the payment instead.
 #[test(tokio::test)]
 async fn test_payment_that_another_coin_insists_on() -> anyhow::Result<()> {
@@ -237,11 +451,12 @@ async fn test_payment_that_another_coin_insists_on() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The royalties of an NFT depend on nothing but its price. It can only be bought once per block.
+/// The royalties of an NFT depend on nothing but its price. It can only be bought once per block, but
+/// buying it once could count for something else as well.
 #[test(tokio::test)]
 async fn test_same_nft_twice() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (_vault, wallet) = open_vault(&alice, &[2000, 2000]).await?;
+    let (vault, wallet) = open_vault(&alice, &[2000, 2000, 3000]).await?;
     let mut allocator = Allocator::new();
     let metadata = NftMetadata::default().to_clvm(&mut allocator)?;
     let nft = NftOfferInfo {
@@ -267,6 +482,11 @@ async fn test_same_nft_twice() -> anyhow::Result<()> {
         assert!(!is_repeated(&wallet, &offer.coin_spends).await?);
         let offer = sign_for_vault(&wallet, offer.coin_spends, &[key(1).sk]).await?;
         save(&wallet, &offer, OfferStatus::Active).await?;
+
+        let (assertion, payment) = requested_payment(&offer)?;
+        let mut coin_spends = trade(&vault, &wallet, assertion).await?;
+        coin_spends.push(payment);
+        assert!(is_repeated(&wallet, &coin_spends).await?);
     }
 
     Ok(())
