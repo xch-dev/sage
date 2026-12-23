@@ -45,7 +45,7 @@ export function RecoveryWaitField({
           role='alert'
           className='tone-danger rounded-md border px-3 py-2 text-sm'
         >
-          <Trans>The recovery wait has to be at least an hour.</Trans>
+          <Trans>The recovery wait has to be between an hour and a year.</Trans>
         </p>
       ) : (
         isShort && (

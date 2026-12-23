@@ -1,0 +1,68 @@
+import { VaultInfo } from '@/bindings';
+import { Banner } from '@/components/Banner';
+import { useVault } from '@/contexts/VaultContext';
+import { hasEverydayKeys, isChangingVault } from '@/lib/vaults';
+import { t } from '@lingui/core/macro';
+import { Clock, Eye, LucideIcon, ShieldAlert } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
+
+/** Says why the open vault can't send, on every page that doesn't explain it at the top anyway. */
+export function VaultBanner() {
+  const { vault } = useVault();
+  const { pathname } = useLocation();
+
+  if (!vault || pathname === '/wallet' || pathname.startsWith('/keys')) {
+    return null;
+  }
+
+  const status = vaultStatus(vault);
+  if (!status) return null;
+  const { message, icon: Icon, isUrgent } = status;
+
+  return (
+    <Banner
+      message={message}
+      isUrgent={isUrgent}
+      icon={<Icon className='h-3 w-3 shrink-0' aria-hidden='true' />}
+    />
+  );
+}
+
+function vaultStatus(
+  vault: VaultInfo,
+): { message: string; icon: LucideIcon; isUrgent?: boolean } | null {
+  switch (vault.state) {
+    case 'closed':
+      return {
+        message: t`This vault was closed. Don't send anything to it.`,
+        icon: ShieldAlert,
+        isUrgent: true,
+      };
+    case 'not_synced':
+      return { message: t`Still looking for this vault`, icon: Clock };
+    case 'recovering':
+      return vault.recovery?.is_expected
+        ? {
+            message: t`Recovery in progress. You can receive, but not send.`,
+            icon: Clock,
+          }
+        : {
+            message: t`Someone started recovering this vault. Open the wallet page to stop it.`,
+            icon: ShieldAlert,
+            isUrgent: true,
+          };
+    case 'active':
+      if (!hasEverydayKeys(vault)) {
+        return {
+          message: t`View-only vault. Add its everyday key to send from here.`,
+          icon: Eye,
+        };
+      }
+      return isChangingVault(vault)
+        ? {
+            message: t`Something is being changed about this vault. You can send again in a moment.`,
+            icon: Clock,
+          }
+        : null;
+  }
+}

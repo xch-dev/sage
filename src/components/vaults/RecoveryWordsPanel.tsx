@@ -1,5 +1,6 @@
-import { SwitchRow } from '@/components/PageLayout';
-import { WordsPanel } from '@/components/WordsBackup';
+import { ActionBar, SwitchRow } from '@/components/PageLayout';
+import { Button } from '@/components/ui/button';
+import { CheckWords, WordsPanel } from '@/components/WordsBackup';
 import { Trans } from '@lingui/react/macro';
 
 interface RecoveryWordsPanelProps {
@@ -10,8 +11,56 @@ interface RecoveryWordsPanelProps {
   onSavedChange: (isSaved: boolean) => void;
 }
 
+interface RecoveryWordsStepsProps extends RecoveryWordsPanelProps {
+  ref: React.Ref<HTMLHeadingElement>;
+  /** Whether it's at the second step, which checks what the user wrote down. */
+  isChecking: boolean;
+  onCheckingChange: (isChecking: boolean) => void;
+  onBack: () => void;
+  onDone: () => void;
+}
+
+/** The two steps that make a new recovery key: write its words down, and check them. */
+export function RecoveryWordsSteps({
+  ref,
+  isChecking,
+  onCheckingChange,
+  onBack,
+  onDone,
+  ...panel
+}: RecoveryWordsStepsProps) {
+  if (isChecking) {
+    return (
+      <CheckWords
+        headingRef={ref}
+        mnemonic={panel.mnemonic}
+        submitLabel={<Trans>Continue</Trans>}
+        onBack={() => onCheckingChange(false)}
+        onDone={onDone}
+      />
+    );
+  }
+
+  return (
+    <>
+      <RecoveryWordsPanel ref={ref} {...panel} />
+      <ActionBar>
+        <Button variant='outline' onClick={onBack}>
+          <Trans>Back</Trans>
+        </Button>
+        <Button
+          disabled={!panel.mnemonic}
+          onClick={() => onCheckingChange(true)}
+        >
+          <Trans>I wrote them down</Trans>
+        </Button>
+      </ActionBar>
+    </>
+  );
+}
+
 /** The words of a new recovery key, for the user to write down. */
-export function RecoveryWordsPanel({
+function RecoveryWordsPanel({
   ref,
   mnemonic,
   onRegenerate,

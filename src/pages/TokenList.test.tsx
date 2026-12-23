@@ -55,6 +55,7 @@ vi.mock('@/hooks/usePrices', () => ({
       (Number(balance) * (prices.get(id) ?? 0)).toFixed(2),
   }),
 }));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => ({}) }));
 vi.mock('@/state', () => ({
