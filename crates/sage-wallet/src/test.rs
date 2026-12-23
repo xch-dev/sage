@@ -39,9 +39,8 @@ use tokio_tungstenite::{accept_async, connect_async};
 use tracing::debug;
 
 use crate::{
-    MempoolSource, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts,
-    Transaction, Wallet, WalletError, WalletKind, WalletPeer, insert_transaction, run_conditions,
-    vault_p2_puzzle_hash,
+    MempoolSource, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts, Wallet,
+    WalletError, WalletKind, WalletPeer, run_conditions, vault_p2_puzzle_hash,
 };
 
 /// A spend of a coin whose puzzle outputs the given conditions, for transactions that a
@@ -313,15 +312,10 @@ impl TestWallet {
     pub async fn push_bundle(&self, spend_bundle: SpendBundle) -> anyhow::Result<()> {
         let peer = self.state.lock().await.acquire_peer().expect("no peer");
 
-        let subscriptions = insert_transaction(
-            &self.wallet.db,
-            &peer,
-            TESTNET11_CONSTANTS.genesis_challenge,
-            spend_bundle.name(),
-            Transaction::from_coin_spends(spend_bundle.coin_spends)?,
-            spend_bundle.aggregated_signature,
-        )
-        .await?;
+        let subscriptions = self
+            .wallet
+            .insert_submitted_transaction(&peer, spend_bundle)
+            .await?;
 
         self.sender
             .send(SyncCommand::SubscribeCoins {

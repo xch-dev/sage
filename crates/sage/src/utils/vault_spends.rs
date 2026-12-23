@@ -6,7 +6,7 @@ use sage_wallet::{
     sign_vault_spends, vault_transaction_hash,
 };
 
-use crate::{Error, Result, Sage, derive_vault_key};
+use crate::{Error, Result, Sage, derive_vault_key, unix_time};
 
 /// How many transactions that were made but not signed yet are remembered.
 const MAX_PREPARED_SPENDS: usize = 100;
@@ -109,7 +109,11 @@ impl Sage {
         let confirmed_hash = vault_transaction_hash(&coin_spends);
         let checked = match origin {
             SpendOrigin::Sage | SpendOrigin::LastingOffer => check.check(coin_spends)?,
-            SpendOrigin::Request => check.check_request(coin_spends, 0..address_count)?.0,
+            SpendOrigin::Request => {
+                check
+                    .check_request(coin_spends, 0..address_count, unix_time())?
+                    .0
+            }
         };
 
         let secret_keys = keys

@@ -39,8 +39,21 @@ impl Wallet {
 
             let mut coins = Vec::new();
 
-            for coin_spend in offer.cancellable_coin_spends()? {
-                let coin_id = coin_spend.coin.coin_id();
+            let coin_ids: Vec<_> = offer
+                .cancellable_coin_spends()?
+                .into_iter()
+                .map(|coin_spend| coin_spend.coin.coin_id())
+                .collect();
+            let heights = self.db.coin_heights_by_ids(&coin_ids).await?;
+
+            for coin_id in coin_ids {
+                // Some of the coins that a vault reserved may have been taken back already.
+                if heights
+                    .get(&coin_id)
+                    .is_some_and(|heights| heights.spent_height.is_some())
+                {
+                    continue;
+                }
 
                 let Some(kind) = self.db.coin_kind(coin_id).await? else {
                     continue;

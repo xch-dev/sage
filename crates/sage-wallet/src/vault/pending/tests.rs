@@ -1,3 +1,5 @@
+mod queue;
+
 use std::future::ready;
 
 use chia_wallet_sdk::{prelude::*, test::sign_transaction};
@@ -27,7 +29,6 @@ async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
 
     let pending = PendingVaultSpend::find(launcher_id, &coin_spends).expect("a vault spend");
     assert_eq!(pending.is_movable, is_movable);
-    assert!(pending.is_held());
     assert!(PendingVaultSpend::find(Bytes32::default(), &coin_spends).is_none());
     assert!(PendingVaultSpend::find(launcher_id, &coin_spends[..1]).is_none());
 

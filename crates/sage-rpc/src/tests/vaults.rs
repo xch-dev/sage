@@ -480,7 +480,7 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
     let p2 = P2Singleton::new(launcher_id, 0);
     let coin = app.sim.lock().await.new_coin(p2.tree_hash().into(), 1000);
 
-    let request = |target: Bytes32, expires: bool| -> Result<SignCoinSpends> {
+    let request = |target: Bytes32, expires_at: Option<u64>| -> Result<SignCoinSpends> {
         let mut ctx = SpendContext::new();
         let delegated = ctx.delegated_spend(Conditions::new().reserve_fee(1000))?;
         let spend = p2.spend(&mut ctx, custody_hash, 1, delegated)?;
@@ -491,8 +491,8 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
         let mut conditions = Conditions::new()
             .create_coin(target, 1, Memos::None)
             .send_message(VAULT_MESSAGE_MODE, hash.to_vec().into(), vec![coin_id]);
-        if expires {
-            conditions = conditions.assert_before_seconds_absolute(4_000_000_000);
+        if let Some(expires_at) = expires_at {
+            conditions = conditions.assert_before_seconds_absolute(expires_at);
         }
 
         let delegated = ctx.delegated_spend(conditions)?;
@@ -512,18 +512,25 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
         })
     };
 
+    let soon = unix_time()? + 1000;
     let other = VaultConfig::new(secret_key(3).public_key(), secret_key(2).public_key(), WAIT);
     let other_hash = vault_hashes(&other)?.inner_puzzle_hash.into();
     expect_error(
-        app.sign_coin_spends(request(other_hash, true)?).await,
+        app.sign_coin_spends(request(other_hash, Some(soon))?).await,
         "it would change the vault's keys",
     )?;
     expect_error(
-        app.sign_coin_spends(request(custody_hash, false)?).await,
+        app.sign_coin_spends(request(custody_hash, None)?).await,
         "it doesn't expire",
     )?;
+    expect_error(
+        app.sign_coin_spends(request(custody_hash, Some(4_000_000_000))?)
+            .await,
+        "it can be used for too long",
+    )?;
 
-    app.sign_coin_spends(request(custody_hash, true)?).await?;
+    app.sign_coin_spends(request(custody_hash, Some(soon))?)
+        .await?;
 
     Ok(())
 }

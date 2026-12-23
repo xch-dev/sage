@@ -52,7 +52,7 @@ use thiserror::Error;
 
 use crate::{
     VaultMarker, VaultStatus, WalletError, is_placeholder_spend, parse_vault_coin_spend,
-    vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
+    run_conditions, vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
 };
 
 /// The mode of a message from the vault's puzzle to one coin.
@@ -152,6 +152,15 @@ pub enum VaultSafetyError {
 
     #[error("it isn't what was confirmed")]
     NotConfirmed,
+
+    #[error("it can be used for too long")]
+    LateExpiration,
+
+    #[error("some of what the vault spends could go to anyone")]
+    LeftOver,
+
+    #[error("nothing makes sure that the vault gets everything that it's shown to")]
+    UncertainPayment,
 
     #[error("Sage can't tell everything that it does ({0})")]
     Unverifiable(String),
@@ -704,6 +713,18 @@ impl VaultCheck<'_> {
         let spend = spends
             .get(&coin_id)
             .ok_or(VaultSafetyError::MissingSpend(coin_id))?;
+
+        // The solution can have more in it than what the coin's puzzle uses.
+        let receives_message = run_conditions(&spend.puzzle_reveal, &spend.solution)?
+            .into_iter()
+            .any(|condition| {
+                matches!(condition, Condition::ReceiveMessage(received)
+                    if received.mode == message.mode && received.message == message.message)
+            });
+
+        if !receives_message {
+            return Err(VaultSafetyError::WrongApproval(coin_id).into());
+        }
 
         if let Ok(hash) = Bytes32::try_from(message.message.as_ref()) {
             let solution = spend.solution.to_clvm(allocator)?;
