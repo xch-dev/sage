@@ -289,7 +289,7 @@ export function WalletSettings({ fingerprint }: { fingerprint: number }) {
       )}
       <SettingItem
         label={t`Delete Wallet`}
-        description={t`Log out, open the three-dot menu on your wallet card and choose Delete Wallet. You will be asked to confirm.`}
+        description={t`Log out, open the three-dot menu on your wallet card, and choose Delete Wallet. You will be asked to confirm.`}
         control={
           <Button variant='outline' onClick={logout}>
             <Trans>Logout</Trans>

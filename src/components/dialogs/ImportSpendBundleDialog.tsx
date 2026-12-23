@@ -1,5 +1,6 @@
 import { commands, SpendBundleJson, TransactionSummary } from '@/bindings';
 import { useBiometric } from '@/hooks/useBiometric';
+import { useCopied } from '@/hooks/useCopied';
 import { useErrors } from '@/hooks/useErrors';
 import {
   isUnsigned,
@@ -9,10 +10,10 @@ import {
 } from '@/lib/spendBundle';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   AlertCircleIcon,
   CheckCircleIcon,
+  CopyCheckIcon,
   CopyIcon,
   PenLineIcon,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ export function ImportSpendBundleDialog({
   onSubmitted,
 }: ImportSpendBundleDialogProps) {
   const { addError } = useErrors();
+  const { copied, copy } = useCopied();
   const { promptIfEnabled } = useBiometric();
 
   const [input, setInput] = useState('');
@@ -164,20 +166,6 @@ export function ImportSpendBundleDialog({
     }
   };
 
-  const copy = async () => {
-    if (!spendBundle) return;
-
-    try {
-      await writeText(stringifySpendBundle(spendBundle));
-      toast.success(t`Spend bundle copied to clipboard`);
-    } catch (error) {
-      addError({
-        kind: 'internal',
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
   const submit = async () => {
     if (!spendBundle) return;
 
@@ -277,7 +265,7 @@ export function ImportSpendBundleDialog({
               <Alert variant='destructive'>
                 <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
                 <AlertTitle>
-                  <Trans>Invalid spend bundle</Trans>
+                  <Trans>Invalid Spend Bundle</Trans>
                 </AlertTitle>
                 <AlertDescription className='break-all'>
                   {parseError}
@@ -299,11 +287,19 @@ export function ImportSpendBundleDialog({
               </Button>
               <Button
                 variant='outline'
-                onClick={copy}
+                onClick={() =>
+                  spendBundle && copy(stringifySpendBundle(spendBundle))
+                }
                 disabled={pending !== null}
               >
-                <CopyIcon className='h-4 w-4 mr-1' aria-hidden='true' />
-                <Trans>Copy</Trans>
+                {copied ? (
+                  <CopyCheckIcon className='h-4 w-4 mr-1' aria-hidden='true' />
+                ) : (
+                  <CopyIcon className='h-4 w-4 mr-1' aria-hidden='true' />
+                )}
+                <span aria-live='polite'>
+                  {copied ? <Trans>Copied</Trans> : <Trans>Copy</Trans>}
+                </span>
               </Button>
               <ReadOnlyButton
                 variant='outline'

@@ -4,7 +4,6 @@ import { CopyBox } from '@/components/CopyBox';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Flame, SendIcon, UserRoundPlus } from 'lucide-react';
-import { toast } from 'react-toastify';
 import { ConfirmationAlert } from './ConfirmationAlert';
 import { ConfirmationCard } from './ConfirmationCard';
 
@@ -83,11 +82,7 @@ export function NftConfirmation({
       {type === 'transfer' && address && (
         <div className='space-y-1'>
           <AddressLabels address={address} />
-          <CopyBox
-            title={t`Recipient Address`}
-            value={address}
-            onCopy={() => toast.success(t`Address copied to clipboard`)}
-          />
+          <CopyBox title={t`Recipient Address`} value={address} />
         </div>
       )}
 
@@ -96,11 +91,7 @@ export function NftConfirmation({
           icon={<UserRoundPlus className='h-8 w-8 text-purple-500' />}
           title={<Trans>Selected Profile</Trans>}
         >
-          <CopyBox
-            title={t`Profile ID`}
-            value={profileId}
-            onCopy={() => toast.success(t`Profile ID copied to clipboard`)}
-          />
+          <CopyBox title={t`Profile ID`} value={profileId} />
         </ConfirmationCard>
       )}
 
@@ -123,11 +114,7 @@ export function NftConfirmation({
             }
             title={nftName}
           >
-            <CopyBox
-              title={t`Launcher Id`}
-              value={nft?.launcher_id ?? ''}
-              onCopy={() => toast.success(t`Launcher Id copied to clipboard`)}
-            />
+            <CopyBox title={t`Launcher Id`} value={nft?.launcher_id ?? ''} />
           </ConfirmationCard>
         );
       })}

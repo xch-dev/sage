@@ -15,6 +15,7 @@ import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
 import { canSubmitToSplash } from '@/lib/splash';
 import { cn, formatTimestamp, fromMojos } from '@/lib/utils';
+import { useCopied } from '@/hooks/useCopied';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
@@ -26,6 +27,7 @@ import {
   Calendar,
   Clock,
   Copy,
+  CopyCheckIcon,
   HandCoinsIcon,
   InfoIcon,
   RadioTower,
@@ -68,6 +70,7 @@ export function OfferCard({
   taking = false,
 }: OfferCardProps) {
   const walletState = useWalletState();
+  const { copied, copy } = useCopied();
   const { isTestnet } = useNetwork();
   // State to track which CATs are present in the wallet
   const [catPresence, setCatPresence] = useState<CatPresence>({});
@@ -82,17 +85,6 @@ export function OfferCard({
         title: t`Offer`,
         mimeType: 'text/plain',
       });
-    } catch (error: unknown) {
-      toast.error(`${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
-
-  const handleCopy = async () => {
-    if (!offer) return;
-
-    try {
-      await navigator.clipboard.writeText(offer);
-      toast.success(t`Offer copied to clipboard`);
     } catch (error: unknown) {
       toast.error(`${error instanceof Error ? error.message : String(error)}`);
     }
@@ -142,11 +134,18 @@ export function OfferCard({
                 {!isMobile && (
                   <button
                     type='button'
-                    onClick={handleCopy}
+                    onClick={() => copy(offer)}
                     className='flex items-center gap-2 px-3 py-1.5 rounded-md border hover:bg-accent w-fit'
-                    title={t`Copy offer`}
+                    title={copied ? t`Copied` : t`Copy offer`}
                   >
-                    <Copy className='h-4 w-4' aria-hidden='true' />
+                    {copied ? (
+                      <CopyCheckIcon
+                        className='h-4 w-4 text-emerald-500'
+                        aria-hidden='true'
+                      />
+                    ) : (
+                      <Copy className='h-4 w-4' aria-hidden='true' />
+                    )}
                   </button>
                 )}
                 {isMobile && (

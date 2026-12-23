@@ -1,5 +1,6 @@
 import { OfferSummary } from '@/bindings';
 import StyledQRCode from '@/components/StyledQrCode';
+import { useCopied } from '@/hooks/useCopied';
 import { getOfferHash } from '@/lib/offerUpload';
 import { OfferState } from '@/state';
 import { shareText } from '@buildyourwebapp/tauri-plugin-sharesheet';
@@ -7,7 +8,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
-import { Copy, ExternalLink, Share } from 'lucide-react';
+import { Copy, CopyCheckIcon, ExternalLink, Share } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 
@@ -46,6 +47,7 @@ export function MarketplaceCard({
 }: MarketplaceCardProps) {
   const [isOnMarketplace, setIsOnMarketplace] = useState<boolean | null>(null);
   const [offerHash, setOfferHash] = useState<string>('');
+  const { copied, copy } = useCopied();
   const isMobile = platform() === 'ios' || platform() === 'android';
   const marketplaceName = marketplace.name;
 
@@ -111,21 +113,6 @@ export function MarketplaceCard({
     }
   };
 
-  const handleCopy = async () => {
-    if (!isOnMarketplace || !offerHash) return;
-
-    try {
-      const marketplaceLink = marketplace.getMarketplaceLink(
-        offerHash,
-        isTestnet,
-      );
-      await navigator.clipboard.writeText(marketplaceLink);
-      toast.success(t`Link copied to clipboard`);
-    } catch (error: unknown) {
-      toast.error(`${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
-
   if (!marketplace.isSupported(offerSummary, false)) {
     return null;
   }
@@ -168,11 +155,21 @@ export function MarketplaceCard({
         {isOnMarketplace && !isMobile && (
           <button
             type='button'
-            onClick={handleCopy}
+            onClick={() =>
+              offerHash &&
+              copy(marketplace.getMarketplaceLink(offerHash, isTestnet))
+            }
             className='flex items-center gap-2 px-3 py-1.5 rounded-md border hover:bg-accent w-fit'
-            title={t`Copy marketplace link`}
+            title={copied ? t`Copied` : t`Copy marketplace link`}
           >
-            <Copy className='h-4 w-4' aria-hidden='true' />
+            {copied ? (
+              <CopyCheckIcon
+                className='h-4 w-4 text-emerald-500'
+                aria-hidden='true'
+              />
+            ) : (
+              <Copy className='h-4 w-4' aria-hidden='true' />
+            )}
           </button>
         )}
       </div>

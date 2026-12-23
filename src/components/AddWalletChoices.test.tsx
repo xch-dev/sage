@@ -16,8 +16,8 @@ function Path() {
 
 it.each([
   [/^Wallet/, '/create'],
-  [/^Seed phrase or key/, '/import'],
-  [/^Addresses to watch/, '/import/addresses'],
+  [/^Seed Phrase or Key/, '/import'],
+  [/^Addresses to Watch/, '/import/addresses'],
 ])('leads from %s to %s', (name, path) => {
   render(
     <I18nProvider i18n={i18n}>

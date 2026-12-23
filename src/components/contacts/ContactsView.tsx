@@ -309,8 +309,8 @@ export function ContactsView() {
             onChange={(event) => setSearch(event.target.value)}
             placeholder={
               xchandlesEnabled
-                ? t`Search by name, note, handle or address`
-                : t`Search by name, note or address`
+                ? t`Search by name, note, handle, or address`
+                : t`Search by name, note, or address`
             }
             aria-label={t`Search contacts`}
             className='pl-8'

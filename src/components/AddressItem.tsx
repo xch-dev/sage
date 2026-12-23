@@ -2,7 +2,6 @@ import { AddressLabels } from '@/components/AddressLabels';
 import { CopyBox } from '@/components/CopyBox';
 import { t } from '@lingui/core/macro';
 import { useId } from 'react';
-import { toast } from 'react-toastify';
 
 export interface AddressItemProps {
   label: string;
@@ -54,7 +53,6 @@ export function AddressItem({
         id={contentId}
         title={t`Copy ${label}: ${address}`}
         value={address}
-        onCopy={() => toast.success(t`${label} copied to clipboard`)}
         aria-label={t`${label}: ${address} (click to copy)`}
         aria-describedby={labelId}
         inputClassName={inputClassName}

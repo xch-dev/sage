@@ -187,7 +187,7 @@ describe('AddressHandles', () => {
 
     const popover = await openHandles('@carol');
     fireEvent.click(
-      within(popover).getByRole('button', { name: /Verify again/ }),
+      within(popover).getByRole('button', { name: /Verify Again/ }),
     );
 
     await vi.waitFor(() =>
@@ -201,7 +201,7 @@ describe('AddressHandles', () => {
 
     const popover = await openHandles('@bob');
     expect(
-      within(popover).queryByRole('button', { name: /Verify again/ }),
+      within(popover).queryByRole('button', { name: /Verify Again/ }),
     ).toBeNull();
   });
 

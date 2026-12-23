@@ -46,7 +46,7 @@ function enter(key: string) {
     </I18nProvider>,
   );
   fireEvent.change(
-    screen.getByLabelText('Seed phrase, private key or public key'),
+    screen.getByLabelText('Seed Phrase, Private Key, or Public Key'),
     { target: { value: key } },
   );
   fireEvent.change(screen.getByRole('textbox', { name: /name/i }), {
@@ -54,7 +54,7 @@ function enter(key: string) {
   });
 }
 
-const submit = () => screen.getByRole('button', { name: 'Add wallet' });
+const submit = () => screen.getByRole('button', { name: 'Add Wallet' });
 
 it('says what was pasted and imports it with the usual options', async () => {
   importWallet.mockResolvedValue({});
@@ -78,7 +78,7 @@ it("doesn't import a phrase with a word missing", async () => {
   enter(Array(12).fill('abandon').join(' '));
   await waitFor(() => expect(submit().hasAttribute('disabled')).toBe(false));
 
-  const key = screen.getByLabelText('Seed phrase, private key or public key');
+  const key = screen.getByLabelText('Seed Phrase, Private Key, or Public Key');
   fireEvent.change(key, {
     target: { value: Array(11).fill('abandon').join(' ') },
   });
@@ -93,7 +93,7 @@ it("doesn't import a phrase with a word missing", async () => {
 it('imports with the chosen number of addresses and key types', async () => {
   importWallet.mockResolvedValue({});
   enter(Array(12).fill('abandon').join(' '));
-  fireEvent.click(screen.getByRole('button', { name: /^Advanced/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
   const [addresses] = screen.getAllByDisplayValue('5000');
 
   fireEvent.change(addresses, { target: { value: '200001' } });

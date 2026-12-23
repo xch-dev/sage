@@ -131,7 +131,7 @@ it('opens the wallet that is picked', async () => {
 
 it('closes the open wallet before adding another', async () => {
   await open();
-  fireEvent.click(screen.getByRole('button', { name: 'Add wallet' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add Wallet' }));
   await screen.findByText('Add page');
   expect(host.logout).toHaveBeenCalledOnce();
 });

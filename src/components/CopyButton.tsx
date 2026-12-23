@@ -6,14 +6,13 @@ import { Button } from './ui/button';
 interface CopyButtonProps {
   value: string;
   className?: string;
-  onCopy?: () => void;
   'aria-label'?: string;
 }
 
+/** Copies a value, then shows a check mark for a moment, so it doesn't need a toast too. */
 export function CopyButton({
   value,
   className,
-  onCopy,
   'aria-label': ariaLabel,
 }: CopyButtonProps) {
   const { copied, copy } = useCopied();
@@ -22,12 +21,10 @@ export function CopyButton({
     <Button
       size='icon'
       variant='outline'
-      onClick={async () => {
-        if (await copy(value)) onCopy?.();
-      }}
+      onClick={() => copy(value)}
       className={className}
-      aria-label={ariaLabel || (copied ? t`Copied!` : t`Copy ${value}`)}
-      title={copied ? t`Copied!` : t`Copy ${value}`}
+      aria-label={copied ? t`Copied` : (ariaLabel ?? t`Copy ${value}`)}
+      title={copied ? t`Copied` : t`Copy ${value}`}
     >
       {copied ? (
         <CopyCheckIcon

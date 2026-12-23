@@ -162,7 +162,7 @@ it('sends XCH to the recipient from the address book', async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1.5');
   expect(screen.getByText(/^About/).textContent).toBe('About $3.00');
-  type('Network fee', '0.0001');
+  type('Network Fee', '0.0001');
   fireEvent.click(review());
 
   await waitFor(() => expect(host.sendXch).toHaveBeenCalledOnce());
@@ -182,7 +182,7 @@ it('has the transaction and its memo confirmed', async () => {
   host.sendXch.mockResolvedValue({ summary: 'built' });
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   showMore();
   type('Memo (optional)', 'for lunch');
   expect(screen.queryByRole('region', { name: 'Confirmation' })).toBeNull();
@@ -205,7 +205,7 @@ it('has the transaction and its memo confirmed', async () => {
 it("can't send more than there is", async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '5.1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   fireEvent.click(review());
 
   expect(
@@ -234,7 +234,7 @@ it("says so when the wallet doesn't have the token", async () => {
 it("sends another token's own amount after switching to it", async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1.5');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   fireEvent.click(screen.getByRole('button', { name: 'Pick the CAT' }));
 
   await screen.findByText(/DUSD available/);
@@ -260,10 +260,10 @@ it('sends to several people with a memo', async () => {
   await open();
   showMore();
   type('Memo (optional)', 'hi');
-  fireEvent.click(screen.getByLabelText('Send to several people (airdrop)'));
+  fireEvent.click(screen.getByLabelText('Send in Bulk (Airdrop)'));
   type('To', `${ADDRESS}\n${ADDRESS}2\n${ADDRESS}`);
-  type('Amount for each person', '1');
-  type('Network fee', '0');
+  type('Amount for Each Person', '1');
+  type('Network Fee', '0');
   fireEvent.click(review());
 
   await waitFor(() => expect(host.bulkSendXch).toHaveBeenCalledOnce());
@@ -281,11 +281,11 @@ it('says which options are used while they are out of sight', async () => {
   await open();
   showMore();
   type('Memo (optional)', 'hi');
-  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.click(screen.getByLabelText('Clawback'));
   showMore();
   expect(
     screen.getByRole('button', {
-      name: 'More options, using: memo, take-back window',
+      name: 'More options, using: memo, clawback',
     }),
   ).toBeTruthy();
 });
@@ -293,7 +293,7 @@ it('says which options are used while they are out of sight', async () => {
 it('opens the options to show a mistake in them', async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   showMore();
   fireEvent.click(screen.getByLabelText('Hex memo'));
   type('Memo (optional)', 'xyz');
@@ -311,9 +311,9 @@ it.each([
   vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] });
   await open(`/wallet/send/${asset}?to=${ADDRESS}`);
   type('Amount', '1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   showMore();
-  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.click(screen.getByLabelText('Clawback'));
   fireEvent.click(review());
 
   await waitFor(() => expect(command).toHaveBeenCalledOnce());
@@ -331,7 +331,7 @@ it.each([
 
 it('takes the fee out of the whole balance', async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
-  type('Network fee', '0.1');
+  type('Network Fee', '0.1');
   fireEvent.click(
     screen.getByRole('button', { name: 'Use maximum spendable balance' }),
   );
@@ -350,10 +350,10 @@ it('takes the fee out of the whole balance', async () => {
 it('sends a token to several people', async () => {
   await open(`/wallet/send/${CAT}`);
   showMore();
-  fireEvent.click(screen.getByLabelText('Send to several people (airdrop)'));
+  fireEvent.click(screen.getByLabelText('Send in Bulk (Airdrop)'));
   type('To', `${ADDRESS}, ${ADDRESS}2`);
-  type('Amount for each person', '2.5');
-  type('Network fee', '0');
+  type('Amount for Each Person', '2.5');
+  type('Network Fee', '0');
   fireEvent.click(review());
 
   await waitFor(() => expect(host.bulkSendCat).toHaveBeenCalledOnce());
@@ -371,12 +371,12 @@ it('sends a token to several people', async () => {
 it("isn't blocked by a take-back window that several people can't have", async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   showMore();
-  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.click(screen.getByLabelText('Clawback'));
   // Not a valid window: it has already ended.
   fireEvent.change(screen.getByLabelText(/^Days/), { target: { value: '0' } });
-  fireEvent.click(screen.getByLabelText('Send to several people (airdrop)'));
+  fireEvent.click(screen.getByLabelText('Send in Bulk (Airdrop)'));
   fireEvent.click(review());
 
   await waitFor(() => expect(host.bulkSendXch).toHaveBeenCalledOnce());
@@ -386,11 +386,11 @@ it('keeps the take-back window after trying a send to several people', async () 
   vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] });
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   showMore();
-  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.click(screen.getByLabelText('Clawback'));
   fireEvent.change(screen.getByLabelText(/^Days/), { target: { value: '3' } });
-  const bulk = screen.getByLabelText('Send to several people (airdrop)');
+  const bulk = screen.getByLabelText('Send in Bulk (Airdrop)');
   fireEvent.click(bulk);
   expect(screen.queryByLabelText(/^Days/)).toBeNull();
   fireEvent.click(bulk);
@@ -405,9 +405,9 @@ it('keeps the take-back window after trying a send to several people', async () 
 it('opens the options to show a take-back window that has already ended', async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1');
-  type('Network fee', '0');
+  type('Network Fee', '0');
   showMore();
-  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.click(screen.getByLabelText('Clawback'));
   fireEvent.change(screen.getByLabelText(/^Days/), { target: { value: '0' } });
   showMore();
   expect(screen.queryByLabelText(/^Days/)).toBeNull();

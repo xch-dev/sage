@@ -78,7 +78,7 @@ export function DidList() {
         {hasHiddenDids && (
           <div className='flex items-center gap-2 my-4'>
             <label htmlFor='viewHidden'>
-              <Trans>View hidden</Trans>
+              <Trans>View Hidden</Trans>
             </label>
             <Switch
               id='viewHidden'

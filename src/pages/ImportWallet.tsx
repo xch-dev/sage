@@ -79,7 +79,7 @@ export default function ImportWallet() {
   return (
     <SafeAreaView>
       <Header
-        title={<Trans>Add from a seed phrase or key</Trans>}
+        title={<Trans>Import Wallet</Trans>}
         back={() => navigate('/add')}
       />
       <Container>
@@ -93,7 +93,7 @@ export default function ImportWallet() {
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel className='text-foreground'>
-                        <Trans>Seed phrase, private key or public key</Trans>
+                        <Trans>Seed Phrase, Private Key, or Public Key</Trans>
                       </FormLabel>
                       <FormControl>
                         <Textarea
@@ -118,20 +118,14 @@ export default function ImportWallet() {
                 <WalletNameField />
               </Panel>
 
-              <Disclosure
-                label={
-                  <Trans>
-                    Advanced: how many addresses to check, key types
-                  </Trans>
-                }
-              >
+              <Disclosure label={<Trans>Advanced</Trans>}>
                 <FormField
                   control={form.control}
                   name='addresses'
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>
-                        <Trans>Addresses to check</Trans>
+                        <Trans>Addresses to Check</Trans>
                       </FormLabel>
                       <FormControl>
                         <Input required inputMode='numeric' {...field} />
@@ -166,7 +160,7 @@ export default function ImportWallet() {
                   loadingText={t`Adding`}
                   disabled={!form.formState.isValid}
                 >
-                  <Trans>Add wallet</Trans>
+                  <Trans>Add Wallet</Trans>
                 </LoadingButton>
               </ActionBar>
             </Column>

@@ -73,7 +73,7 @@ export function WalletAddressPicker({ onSelect }: WalletAddressPickerProps) {
           aria-label={t`Insert address from another wallet`}
         >
           <WalletIcon className='h-3 w-3' aria-hidden='true' />
-          <Trans>My wallets</Trans>
+          <Trans>My Wallets</Trans>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align='start'>

@@ -45,12 +45,12 @@ it('copies the address it shows, and draws its QR code once', async () => {
   );
   expect(screen.getByText('txch1mine')).toBeTruthy();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Copy address' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Address' }));
 
   await act(async () => undefined);
   expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy();
   expect(writeText).toHaveBeenCalledWith('txch1mine');
   act(() => vi.advanceTimersByTime(2000));
-  expect(screen.getByRole('button', { name: 'Copy address' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Copy Address' })).toBeTruthy();
   expect(drawn.mock.calls).toEqual([['txch1mine']]);
 });

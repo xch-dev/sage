@@ -332,7 +332,7 @@ function WalletSwitcherList({
           onClick={onAdd}
         >
           <Plus className='mr-1.5 h-4 w-4 shrink-0' aria-hidden='true' />
-          <Trans>Add wallet</Trans>
+          <Trans>Add Wallet</Trans>
         </Button>
         <Button
           variant='ghost'
@@ -340,7 +340,7 @@ function WalletSwitcherList({
           className='h-auto min-h-9 whitespace-normal'
           onClick={onShowAll}
         >
-          <Trans>All wallets</Trans>
+          <Trans>All Wallets</Trans>
         </Button>
       </div>
     </>
