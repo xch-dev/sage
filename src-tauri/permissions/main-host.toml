@@ -147,6 +147,8 @@ commands.allow = [
     "set_rpc_run_on_startup",
     "get_rpc_port",
     "set_rpc_port",
+    "get_rpc_access",
+    "set_rpc_access",
     "get_log_level",
     "set_log_level",
     "switch_wallet",

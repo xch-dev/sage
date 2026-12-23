@@ -11,7 +11,7 @@ use sage_api::{
     SetSelectedTheme, SetSelectedThemeResponse, SetTargetPeers, SetTargetPeersResponse,
     SetTransactionExpiration, SetTransactionExpirationResponse,
 };
-use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, TESTNET11};
+use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, RpcAccess, TESTNET11};
 use sage_wallet::SyncCommand;
 use tracing::Level;
 
@@ -249,5 +249,12 @@ impl Sage {
 
         self.config.rpc.port = port;
         self.save_config()
+    }
+
+    /// Sets what RPC clients can do. It applies to a running server's next request.
+    pub fn set_rpc_access(&mut self, access: RpcAccess) -> Result<()> {
+        let previous = std::mem::replace(&mut self.config.rpc.access, access);
+        self.save_config()
+            .inspect_err(|_| self.config.rpc.access = previous)
     }
 }

@@ -176,6 +176,8 @@ macro_rules! sage_commands {
             commands::set_rpc_run_on_startup,
             commands::get_rpc_port,
             commands::set_rpc_port,
+            commands::get_rpc_access,
+            commands::set_rpc_access,
             commands::get_log_level,
             commands::set_log_level,
             commands::switch_wallet,

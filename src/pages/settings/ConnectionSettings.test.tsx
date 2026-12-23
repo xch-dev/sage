@@ -17,11 +17,14 @@ const commands = vi.hoisted(() => ({
   getRpcStatus: vi.fn(),
   getRpcRunOnStartup: vi.fn(),
   getRpcPort: vi.fn(),
+  getRpcAccess: vi.fn(),
+  setRpcAccess: vi.fn(),
   startRpcServer: vi.fn(),
   stopRpcServer: vi.fn(),
 }));
 
 const addError = vi.hoisted(() => vi.fn());
+const promptIfEnabled = vi.hoisted(() => vi.fn());
 
 vi.mock('../../bindings', () => ({
   commands,
@@ -33,7 +36,7 @@ vi.mock('@/hooks/useErrors', () => ({
 }));
 
 vi.mock('@/hooks/useBiometric', () => ({
-  useBiometric: () => ({ promptIfEnabled: () => Promise.resolve(true) }),
+  useBiometric: () => ({ promptIfEnabled }),
 }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
@@ -55,6 +58,11 @@ beforeEach(() => {
   vi.spyOn(window, 'setInterval').mockReturnValue(0 as never);
   commands.getRpcRunOnStartup.mockResolvedValue(false);
   commands.getRpcPort.mockResolvedValue(9257);
+  commands.getRpcAccess.mockResolvedValue('full');
+  promptIfEnabled.mockResolvedValue(true);
+  // Radix's select needs these, which jsdom doesn't have.
+  Element.prototype.hasPointerCapture = () => false;
+  Element.prototype.scrollIntoView = () => undefined;
 });
 
 afterEach(() => {
@@ -102,6 +110,46 @@ describe('RpcSettings', () => {
 
     expect(await screen.findByText('Running')).toBeDefined();
     expect(commands.startRpcServer).toHaveBeenCalledTimes(1);
+  });
+
+  async function choose(option: string) {
+    const select = await screen.findByRole('combobox', { name: 'Access' });
+    await waitFor(() => expect(select.textContent).toBe('Full access'));
+    fireEvent.keyDown(select, { key: 'Enter' });
+    fireEvent.keyDown(await screen.findByRole('option', { name: option }), {
+      key: 'Enter',
+    });
+    return select;
+  }
+
+  it('saves the chosen access level', async () => {
+    commands.setRpcAccess.mockResolvedValue(null);
+    renderWith({ running: true, error: null });
+    const select = await choose('Read-only');
+
+    await waitFor(() => expect(select.textContent).toBe('Read-only'));
+    expect(commands.setRpcAccess).toHaveBeenCalledWith('read_only');
+    expect(screen.getByText(/can't make transactions/)).toBeDefined();
+  });
+
+  it('keeps the access level when saving it fails', async () => {
+    commands.setRpcAccess.mockRejectedValue({ kind: 'internal', reason: 'x' });
+    renderWith({ running: true, error: null });
+    const select = await choose('Read-only');
+
+    // Nothing on the page changes, and waitFor can't poll while setInterval is mocked.
+    await vi.waitFor(() => expect(addError).toHaveBeenCalled());
+    expect(select.textContent).toBe('Full access');
+  });
+
+  it('keeps the access level when the user is not verified', async () => {
+    promptIfEnabled.mockResolvedValue(false);
+    renderWith({ running: true, error: null });
+    const select = await choose('Read-only');
+
+    await vi.waitFor(() => expect(promptIfEnabled).toHaveBeenCalled());
+    expect(commands.setRpcAccess).not.toHaveBeenCalled();
+    expect(select.textContent).toBe('Full access');
   });
 
   it('hides an old error while the server is running', async () => {
