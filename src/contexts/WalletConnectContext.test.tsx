@@ -58,6 +58,7 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
+  viewCoinSpends: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
 }));
@@ -80,6 +81,7 @@ vi.mock('@/bindings', () => ({
     },
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
+    viewCoinSpends: (args: unknown) => host.viewCoinSpends(args),
     getOffer: async () => ({ offer: null }),
   },
 }));
@@ -87,6 +89,10 @@ vi.mock('@/bindings', () => ({
 // The offer summary's own rendering isn't what these tests are about.
 vi.mock('@/components/OfferCard', () => ({
   OfferCard: () => <div>Offer details</div>,
+}));
+
+vi.mock('@/components/AdvancedTransactionSummary', () => ({
+  AdvancedTransactionSummary: () => <div>Transaction details</div>,
 }));
 
 vi.mock('@/walletconnect/handler', () => ({
@@ -302,6 +308,43 @@ describe('WalletConnectProvider requests', () => {
     expect(responses()).toEqual([
       { id: req.id, jsonrpc: '2.0', result: 'handled' },
     ]);
+  });
+
+  it("can't sign coin spends before showing what they do", async () => {
+    await renderProvider();
+    const isDisabled = async () =>
+      (
+        await screen.findByRole<HTMLButtonElement>('button', {
+          name: 'Approve',
+        })
+      ).disabled;
+
+    let show: (value: unknown) => void = () => undefined;
+    host.viewCoinSpends.mockReturnValueOnce(
+      new Promise((resolve) => {
+        show = resolve;
+      }),
+    );
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+    expect(await isDisabled()).toBe(true);
+
+    await act(async () => show({ summary: {} }));
+    expect(screen.getByText('Transaction details')).toBeTruthy();
+    expect(await isDisabled()).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    host.viewCoinSpends.mockRejectedValueOnce(new Error('unreadable'));
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(1));
+    expect(await isDisabled()).toBe(true);
   });
 
   it('ignores a rejection while an approval runs', async () => {

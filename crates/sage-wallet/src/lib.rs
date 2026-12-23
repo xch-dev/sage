@@ -1,3 +1,4 @@
+mod certain_transaction;
 mod child_kind;
 mod coin_kind;
 mod database;

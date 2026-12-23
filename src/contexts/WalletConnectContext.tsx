@@ -745,9 +745,16 @@ function EditableFee({
 
 function SignCoinSpendsDialog({
   params,
+  onReadyChange,
 }: CommandDialogProps<'chip0002_signCoinSpends'>) {
   const [summary, setSummary] = useState<TransactionSummary | null>(null);
   const { addError } = useErrors();
+
+  const isLoaded = summary !== null;
+
+  useEffect(() => {
+    onReadyChange?.(isLoaded);
+  }, [isLoaded, onReadyChange]);
 
   useEffect(() => {
     const coinSpends =

@@ -1,0 +1,1498 @@
+use chia_wallet_sdk::{
+    chia::{
+        bls::master_to_wallet_unhardened,
+        puzzle_types::{
+            CoinProof, DeriveSynthetic, EveProof, LineageProof, Proof,
+            cat::{CatSolution, EverythingWithSignatureTailArgs, GenesisByCoinIdTailArgs},
+            did::{DidRecoverySolution, DidSolution},
+            nft::NftMetadata,
+            offer::{NotarizedPayment, Payment},
+        },
+    },
+    clvm_traits::{clvm_list, clvm_quote},
+    clvm_utils::CurriedProgram,
+    driver::{
+        CatSpend, ClawbackV2, IntermediateLauncher, NftMint, PartialOfferAsset, SettlementLayer,
+    },
+    puzzles::NFT_INTERMEDIATE_LAUNCHER,
+    types::{conditions::TransferNft, puzzles::SettlementPayment},
+};
+use test_log::test;
+
+use crate::{TestWallet, WalletNftMint, quoted_spend};
+
+use super::*;
+
+const OTHER: Bytes32 = Bytes32::new([9; 32]);
+
+fn settlement_puzzle_hash() -> Bytes32 {
+    SETTLEMENT_PAYMENT_HASH.into()
+}
+
+fn wallet_coin(alice: &TestWallet, parent: u8) -> Coin {
+    Coin::new(Bytes32::new([parent; 32]), alice.puzzle_hash, 1000)
+}
+
+fn public_key(alice: &TestWallet) -> PublicKey {
+    master_to_wallet_unhardened(&alice.master_sk, 0)
+        .derive_synthetic()
+        .public_key()
+}
+
+/// One of the wallet's token coins.
+fn wallet_cat(alice: &TestWallet, amount: u64, hidden_puzzle_hash: Option<Bytes32>) -> Cat {
+    let sender = CatInfo::new(OTHER, None, OTHER);
+    let parent = Coin::new(OTHER, sender.puzzle_hash().into(), amount);
+    let info = CatInfo::new(OTHER, hidden_puzzle_hash, alice.puzzle_hash);
+    Cat::new(
+        Coin::new(parent.coin_id(), info.puzzle_hash().into(), amount),
+        Some(LineageProof {
+            parent_parent_coin_info: OTHER,
+            parent_inner_puzzle_hash: OTHER,
+            parent_amount: amount,
+        }),
+        info,
+    )
+}
+
+/// Spends one of the wallet's coins.
+fn spend(alice: &TestWallet, coin: Coin, conditions: Conditions) -> anyhow::Result<CoinSpend> {
+    let mut ctx = SpendContext::new();
+    StandardLayer::new(public_key(alice)).spend(&mut ctx, coin, conditions)?;
+    Ok(ctx.take().remove(0))
+}
+
+/// Pays from a settlement coin, and returns what asserts the payment.
+fn settle(
+    parent_coin_id: Bytes32,
+    coin_amount: u64,
+    nonce: Bytes32,
+    payments: &[(Bytes32, u64)],
+) -> anyhow::Result<(CoinSpend, AssertPuzzleAnnouncement)> {
+    let mut ctx = SpendContext::new();
+    let coin = Coin::new(parent_coin_id, settlement_puzzle_hash(), coin_amount);
+    let payments = payments
+        .iter()
+        .map(|&(puzzle_hash, amount)| Payment::new(puzzle_hash, amount, Memos::None))
+        .collect();
+    let payment = NotarizedPayment::new(nonce, payments);
+    let assertion = payment_assertion(
+        coin.puzzle_hash,
+        tree_hash_notarized_payment(&ctx, &payment),
+    );
+    let spend = SettlementLayer
+        .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    ctx.spend(coin, spend)?;
+    Ok((ctx.take().remove(0), assertion))
+}
+
+async fn certain(alice: &TestWallet, coin_spends: Vec<CoinSpend>) -> anyhow::Result<Transaction> {
+    let signed = alice
+        .wallet
+        .find_signed_coins(&coin_spends, &alice.agg_sig, None)
+        .await?;
+    Ok(alice
+        .wallet
+        .certain_transaction(coin_spends, &signed)
+        .await?)
+}
+
+/// The coins that are spent, and who gets how much from each.
+fn shown(transaction: &Transaction) -> Vec<(Bytes32, Vec<(Bytes32, u64)>)> {
+    transaction
+        .inputs
+        .iter()
+        .map(|input| {
+            let outputs = input
+                .outputs
+                .iter()
+                .map(|output| (output.coin.puzzle_hash, output.coin.amount))
+                .collect();
+            (input.coin_spend.coin.coin_id(), outputs)
+        })
+        .collect()
+}
+
+/// A coin that anyone can spend doesn't have to be spent in the way that the transaction does.
+#[test(tokio::test)]
+async fn test_spend_that_can_be_replaced() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let mut ctx = SpendContext::new();
+
+    let puzzle = ctx.alloc(&1)?;
+    let anyone_can_spend: Bytes32 = ctx.tree_hash(puzzle).into();
+    let coin = wallet_coin(&alice, 1);
+    let sent = spend(
+        &alice,
+        coin,
+        Conditions::new().create_coin(anyone_can_spend, 1000, Memos::None),
+    )?;
+    let returned = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+    let returned = CoinSpend::new(
+        Coin::new(coin.coin_id(), anyone_can_spend, 1000),
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&returned)?,
+    );
+
+    let transaction = certain(&alice, vec![sent, returned]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [(coin.coin_id(), vec![(anyone_can_spend, 1000)])]
+    );
+
+    Ok(())
+}
+
+/// A coin that has nothing to do with the wallet can be left out, along with what it pays.
+#[test(tokio::test)]
+async fn test_spend_that_can_be_left_out() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let given = spend(&alice, coin, Conditions::new().reserve_fee(10))?;
+    let received = quoted_spend(
+        OTHER,
+        5000,
+        Conditions::new().create_coin(alice.puzzle_hash, 5990, Memos::None),
+    )?;
+
+    let transaction = certain(&alice, vec![given, received.clone()]).await?;
+    assert_eq!(shown(&transaction), [(coin.coin_id(), vec![])]);
+    assert_eq!(transaction.actual_fee, Some(1000));
+
+    // It's shown if the wallet has nothing to lose.
+    let transaction = certain(&alice, vec![received]).await?;
+    assert_eq!(transaction.inputs.len(), 1);
+
+    Ok(())
+}
+
+/// It isn't known what a signature for a custom puzzle is for, so nothing is promised.
+#[test(tokio::test)]
+async fn test_custom_puzzle() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin_spend = quoted_spend(
+        OTHER,
+        1000,
+        Conditions::new()
+            .create_coin(alice.puzzle_hash, 1000, Memos::None)
+            .with(AggSigMe::new(public_key(&alice), vec![7; 32].into())),
+    )?;
+    let coin_id = coin_spend.coin.coin_id();
+
+    let transaction = certain(&alice, vec![coin_spend]).await?;
+    assert_eq!(shown(&transaction), [(coin_id, vec![])]);
+
+    Ok(())
+}
+
+/// It isn't certain what a custom puzzle is for, so whoever it seems to belong to doesn't receive
+/// anything if it's spent again.
+#[test(tokio::test)]
+async fn test_custom_puzzle_child() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let custody = StandardLayer::new(public_key(&alice));
+    let coin = wallet_coin(&alice, 1);
+    let sent = |puzzle_hash| Conditions::new().create_coin(puzzle_hash, 1000, Memos::None);
+
+    let custom = sent(OTHER).with(AggSigMe::new(public_key(&alice), vec![7; 32].into()));
+    let custom = quoted_spend(coin.coin_id(), 1000, custom)?;
+    let given = spend(&alice, coin, sent(custom.coin.puzzle_hash))?;
+    let transaction = certain(&alice, vec![given, custom.clone()]).await?;
+    assert_eq!(shown(&transaction), [(coin.coin_id(), vec![])]);
+    assert_eq!(transaction.actual_fee, Some(0));
+
+    // Somebody else's coin doesn't have to be spent, so this could have been the wallet's before.
+    let foreign = quoted_spend(OTHER, 1000, sent(custom.coin.puzzle_hash))?;
+    let mut custom = custom;
+    custom.coin.parent_coin_info = foreign.coin.coin_id();
+    let given = spend(&alice, coin, sent(OTHER))?;
+    let transaction = certain(&alice, vec![given, foreign, custom.clone()]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [
+            (coin.coin_id(), vec![(OTHER, 1000)]),
+            (custom.coin.coin_id(), vec![])
+        ]
+    );
+
+    for receiver in [alice.puzzle_hash, OTHER] {
+        for cat in [
+            None,
+            Some(wallet_cat(&alice, 1000, None)),
+            Some(wallet_cat(&alice, 1000, Some(OTHER))),
+        ] {
+            let mut ctx = SpendContext::new();
+            let clawback = ClawbackV2::new(alice.puzzle_hash, receiver, 1 << 40, 1000, false);
+            let puzzle_hash = clawback.tree_hash().into();
+            let memos = ctx.memos(&(receiver, (clawback.memo(), ())))?;
+            let given = Conditions::new().create_coin(puzzle_hash, 1000, memos);
+            let given = custody.spend_with_conditions(&mut ctx, given)?;
+            let returned = custody.spend_with_conditions(&mut ctx, sent(OTHER))?;
+            let returned = clawback.sender_spend(&mut ctx, returned)?;
+
+            let coin_id = if let Some(cat) = cat {
+                let child = cat.child(puzzle_hash, 1000);
+                Cat::spend_all(
+                    &mut ctx,
+                    &[CatSpend::new(cat, given), CatSpend::new(child, returned)],
+                )?;
+                cat.coin.coin_id()
+            } else {
+                ctx.spend(coin, given)?;
+                ctx.spend(Coin::new(coin.coin_id(), puzzle_hash, 1000), returned)?;
+                coin.coin_id()
+            };
+
+            let mut coin_spends = ctx.take();
+            let transaction = certain(&alice, coin_spends.clone()).await?;
+            assert_eq!(shown(&transaction), [(coin_id, vec![])]);
+
+            // It's received or sent if it isn't spent again.
+            coin_spends.retain(|coin_spend| coin_spend.coin.coin_id() == coin_id);
+            let transaction = certain(&alice, coin_spends).await?;
+            assert_eq!(transaction.inputs[0].outputs.len(), 1);
+        }
+    }
+
+    Ok(())
+}
+
+/// The same goes for a payment that's spent by a puzzle like that.
+#[test(tokio::test)]
+async fn test_payment_for_custom_puzzle_child() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+
+    let clawback = ClawbackV2::new(alice.puzzle_hash, alice.puzzle_hash, 1 << 40, 7000, false);
+    let payments = [(clawback.tree_hash().into(), 7000)];
+    let (paid, assertion) = settle(OTHER, 7000, coin.coin_id(), &payments)?;
+    let received = Coin::new(paid.coin.coin_id(), payments[0].0, 7000);
+    let sent = Conditions::new().create_coin(OTHER, 7000, Memos::None);
+    let sent = StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, sent)?;
+    let sent = clawback.sender_spend(&mut ctx, sent)?;
+    ctx.spend(received, sent)?;
+
+    let given = Conditions::new()
+        .create_coin(OTHER, 1000, Memos::None)
+        .with(assertion);
+    let mut coin_spends = ctx.take();
+    coin_spends.extend([spend(&alice, coin, given)?, paid]);
+    let transaction = certain(&alice, coin_spends).await?;
+    assert_eq!(
+        shown(&transaction),
+        [
+            (received.coin_id(), vec![]),
+            (coin.coin_id(), vec![(OTHER, 1000)])
+        ]
+    );
+
+    Ok(())
+}
+
+/// The same goes for an NFT with a metadata updater that isn't known.
+#[test(tokio::test)]
+async fn test_custom_updater_child() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let custody = StandardLayer::new(public_key(&alice));
+    let mut ctx = SpendContext::new();
+
+    // It keeps the metadata, but it could add any conditions.
+    let updater = ctx.alloc(&clvm_list!(
+        4,
+        clvm_list!(4, 2, clvm_list!(4, 5, ())),
+        clvm_list!(4, (), ())
+    ))?;
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let launcher = Coin::new(OTHER, SINGLETON_LAUNCHER_HASH.into(), 1);
+    let updater_puzzle_hash = ctx.tree_hash(updater).into();
+    let info = NftInfo::new(
+        launcher.coin_id(),
+        metadata,
+        updater_puzzle_hash,
+        None,
+        OTHER,
+        300,
+        alice.puzzle_hash,
+    );
+    let proof = Proof::Eve(EveProof {
+        parent_parent_coin_info: OTHER,
+        parent_amount: 1,
+    });
+    let nft = Nft::new(
+        Coin::new(launcher.coin_id(), info.puzzle_hash().into(), 1),
+        proof,
+        info,
+    );
+
+    let hint = ctx.hint(alice.puzzle_hash)?;
+    let kept = Conditions::new().create_coin(alice.puzzle_hash, 1, hint);
+    let kept = custody.spend_with_conditions(&mut ctx, kept)?;
+    let child = nft.spend(&mut ctx, kept)?;
+
+    let given = Conditions::new()
+        .create_coin(OTHER, 1, Memos::None)
+        .update_nft_metadata(updater, NodePtr::NIL);
+    let given = custody.spend_with_conditions(&mut ctx, given)?;
+    let _ = child.spend(&mut ctx, given)?;
+
+    let transaction = certain(&alice, ctx.take()).await?;
+    assert_eq!(shown(&transaction), [(nft.coin.coin_id(), vec![])]);
+
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn test_trade() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let nonce = Offer::nonce(vec![coin.coin_id()]);
+    let offered = Conditions::new().create_coin(settlement_puzzle_hash(), 1000, Memos::None);
+
+    let (taken, _) = settle(coin.coin_id(), 1000, nonce, &[(OTHER, 1000)])?;
+    let (paid, assertion) = settle(OTHER, 7000, nonce, &[(alice.puzzle_hash, 6000)])?;
+    let paid_coin_id = paid.coin.coin_id();
+    let given = spend(&alice, coin, offered.clone().with(assertion))?;
+
+    // Anyone can take what's offered, but only by paying what's asked for.
+    let expected = [
+        (coin.coin_id(), vec![(settlement_puzzle_hash(), 1000)]),
+        (paid_coin_id, vec![(alice.puzzle_hash, 6000)]),
+    ];
+    let transaction = certain(&alice, vec![given.clone(), taken.clone(), paid.clone()]).await?;
+    assert_eq!(shown(&transaction), expected);
+
+    // Two coins that make the same payment only have to make it once.
+    let (again, _) = settle(alice.puzzle_hash, 7000, nonce, &[(alice.puzzle_hash, 6000)])?;
+    let transaction = certain(&alice, vec![given, paid.clone(), again]).await?;
+    assert_eq!(shown(&transaction), expected);
+
+    // Without insisting on the payment, it doesn't have to be made.
+    let given = spend(&alice, coin, offered)?;
+    let transaction = certain(&alice, vec![given, taken, paid]).await?;
+    assert_eq!(shown(&transaction), expected[..1]);
+
+    Ok(())
+}
+
+/// If the change is insisted on, it's clear where all of the coin goes.
+#[test(tokio::test)]
+async fn test_payment_from_own_settlement_coin() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let settlement = Coin::new(coin.coin_id(), settlement_puzzle_hash(), 1000);
+    let payments = [(OTHER, 900), (alice.puzzle_hash, 100)];
+    let (paid, assertion) = settle(coin.coin_id(), 1000, settlement.coin_id(), &payments)?;
+    let given = spend(
+        &alice,
+        coin,
+        Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+            .with(assertion),
+    )?;
+
+    let transaction = certain(&alice, vec![given, paid]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [
+            (coin.coin_id(), vec![(settlement_puzzle_hash(), 1000)]),
+            (settlement.coin_id(), payments.to_vec()),
+        ]
+    );
+
+    Ok(())
+}
+
+/// Otherwise, it isn't certain that any of it comes back.
+#[test(tokio::test)]
+async fn test_uncertain_return_from_own_settlement_coin() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let custody = StandardLayer::new(public_key(&alice));
+    let sent = Conditions::new().create_coin(settlement_puzzle_hash(), 1000, Memos::None);
+
+    let returned = [(alice.puzzle_hash, 1000)];
+    let (returned, _) = settle(coin.coin_id(), 1000, coin.coin_id(), &returned)?;
+    let given = spend(&alice, coin, sent.clone())?;
+    let transaction = certain(&alice, vec![given, returned]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [(coin.coin_id(), vec![(settlement_puzzle_hash(), 1000)])]
+    );
+
+    for hidden_puzzle_hash in [None, Some(OTHER)] {
+        let mut ctx = SpendContext::new();
+        let cat = wallet_cat(&alice, 1000, hidden_puzzle_hash);
+        let settlement = cat.child(settlement_puzzle_hash(), 1000);
+        let payment = Payment::new(alice.puzzle_hash, 1000, Memos::None);
+        let payment = NotarizedPayment::new(cat.coin.coin_id(), vec![payment]);
+        let returned = SettlementLayer
+            .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+        let given = custody.spend_with_conditions(&mut ctx, sent.clone())?;
+        Cat::spend_all(
+            &mut ctx,
+            &[
+                CatSpend::new(cat, given),
+                CatSpend::new(settlement, returned),
+            ],
+        )?;
+
+        let transaction = certain(&alice, ctx.take()).await?;
+        assert_eq!(
+            shown(&transaction),
+            [(
+                cat.coin.coin_id(),
+                vec![(settlement.coin.puzzle_hash, 1000)]
+            )]
+        );
+    }
+
+    Ok(())
+}
+
+/// The same payment could be asked for by another transaction, unless the nonce is made from the
+/// wallet's coins.
+#[test(tokio::test)]
+async fn test_payment_that_could_count_twice() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let first = wallet_coin(&alice, 1);
+    let second = wallet_coin(&alice, 2);
+
+    let is_shown = async |nonce: Bytes32| -> anyhow::Result<bool> {
+        let (paid, assertion) = settle(OTHER, 7000, nonce, &[(alice.puzzle_hash, 6000)])?;
+        let paid_coin_id = paid.coin.coin_id();
+        let coin_spends = vec![
+            spend(&alice, first, Conditions::new().with(assertion))?,
+            spend(&alice, second, Conditions::new())?,
+            paid,
+        ];
+        let transaction = certain(&alice, coin_spends).await?;
+        Ok(shown(&transaction)
+            .iter()
+            .any(|(coin_id, _)| *coin_id == paid_coin_id))
+    };
+
+    let both = Offer::nonce(vec![first.coin_id(), second.coin_id()]);
+    assert!(is_shown(both).await?);
+    assert!(is_shown(first.coin_id()).await?);
+    assert!(is_shown(Offer::nonce(vec![second.coin_id()])).await?);
+    assert!(!is_shown(OTHER).await?);
+    assert!(!is_shown(Offer::nonce(Vec::new())).await?);
+    assert!(!is_shown(Offer::nonce(vec![first.coin_id(), OTHER])).await?);
+
+    Ok(())
+}
+
+/// A payment can't count for this transaction because of a coin that might not be spent in it, or
+/// that another transaction can use as well.
+#[test(tokio::test)]
+async fn test_payment_for_other_coins() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let change = Coin::new(coin.coin_id(), alice.puzzle_hash, 500);
+    let revocable = wallet_cat(&alice, 5, Some(OTHER));
+
+    // A token coin with a custom puzzle that needs the wallet's signature.
+    let mut ctx = SpendContext::new();
+    let custom =
+        ctx.delegated_spend(Conditions::new().agg_sig_me(public_key(&alice), vec![7; 32].into()))?;
+    let mut custom_cat = wallet_cat(&alice, 0, None);
+    custom_cat.info.p2_puzzle_hash = ctx.tree_hash(custom.puzzle).into();
+    custom_cat.coin.puzzle_hash = custom_cat.info.puzzle_hash().into();
+
+    for coin_id in [
+        change.coin_id(),
+        revocable.coin.coin_id(),
+        custom_cat.coin.coin_id(),
+    ] {
+        for nonce in [coin_id, Offer::nonce(vec![coin_id])] {
+            let (paid, assertion) = settle(OTHER, 7000, nonce, &[(alice.puzzle_hash, 7000)])?;
+            let given = Conditions::new()
+                .create_coin(alice.puzzle_hash, 500, Memos::None)
+                .with(assertion);
+            let kept = Conditions::new().create_coin(alice.puzzle_hash, 5, Memos::None);
+            let kept =
+                StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, kept)?;
+            Cat::spend_all(&mut ctx, &[CatSpend::new(revocable, kept)])?;
+            Cat::spend_all(&mut ctx, &[CatSpend::new(custom_cat, custom)])?;
+            let mut coin_spends = ctx.take();
+            coin_spends.extend([spend(&alice, coin, given)?, paid]);
+
+            let transaction = certain(&alice, coin_spends).await?;
+            assert_eq!(transaction.inputs.len(), 3);
+        }
+    }
+
+    Ok(())
+}
+
+/// A nonce can be made from all of the coins that the wallet had, as long as one of them can only be
+/// spent in this transaction.
+#[test(tokio::test)]
+async fn test_payment_for_all_coins() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let change = Coin::new(coin.coin_id(), alice.puzzle_hash, 500);
+    let first = wallet_cat(&alice, 5, Some(OTHER));
+    let second = wallet_cat(&alice, 6, Some(OTHER));
+
+    for (coin_ids, is_shown) in [
+        (vec![coin, first.coin, second.coin], true),
+        (vec![coin, first.coin, second.coin, change], false),
+        (vec![first.coin, second.coin], false),
+    ] {
+        let nonce = Offer::nonce(coin_ids.iter().map(Coin::coin_id).collect());
+        let (paid, assertion) = settle(OTHER, 7000, nonce, &[(alice.puzzle_hash, 7000)])?;
+        let paid_coin_id = paid.coin.coin_id();
+        let given = Conditions::new()
+            .create_coin(alice.puzzle_hash, 500, Memos::None)
+            .with(assertion);
+
+        let mut ctx = SpendContext::new();
+        for cat in [first, second] {
+            let kept =
+                Conditions::new().create_coin(alice.puzzle_hash, cat.coin.amount, Memos::None);
+            let kept =
+                StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, kept)?;
+            Cat::spend_all(&mut ctx, &[CatSpend::new(cat, kept)])?;
+        }
+        let mut coin_spends = ctx.take();
+        coin_spends.extend([
+            spend(&alice, coin, given)?,
+            spend(&alice, change, Conditions::new().reserve_fee(500))?,
+            paid,
+        ]);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        let mut coins = shown(&transaction).into_iter();
+        assert_eq!(coins.any(|(id, _)| id == paid_coin_id), is_shown);
+    }
+
+    Ok(())
+}
+
+/// What a coin does isn't certain if somebody else can spend it, even if the wallet signs for it.
+#[test(tokio::test)]
+async fn test_coins_with_other_owners() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+    let custody = StandardLayer::new(public_key(&alice));
+
+    let clawback = ClawbackV2::new(OTHER, alice.puzzle_hash, 100, 1000, false);
+    let returned = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+    let returned = custody.spend_with_conditions(&mut ctx, returned)?;
+    let returned = clawback.receiver_spend(&mut ctx, returned)?;
+    let clawback_coin = Coin::new(OTHER, clawback.tree_hash().into(), 1000);
+    ctx.spend(clawback_coin, returned)?;
+
+    let token = wallet_cat(&alice, 5, Some(OTHER));
+    let nonce = Offer::nonce(vec![coin.coin_id()]);
+    let (paid, assertion) = settle(OTHER, 7000, nonce, &[(alice.puzzle_hash, 7000)])?;
+    let sent = Conditions::new()
+        .create_coin(OTHER, 5, Memos::None)
+        .with(assertion);
+    let sent = custody.spend_with_conditions(&mut ctx, sent)?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(token, sent)])?;
+
+    let mut coin_spends = ctx.take();
+    coin_spends.extend([spend(&alice, coin, Conditions::new())?, paid]);
+    let transaction = certain(&alice, coin_spends).await?;
+    let sent = CatInfo::new(OTHER, Some(OTHER), OTHER).puzzle_hash().into();
+    assert_eq!(
+        shown(&transaction),
+        [
+            (clawback_coin.coin_id(), vec![]),
+            (token.coin.coin_id(), vec![(sent, 5)]),
+            (coin.coin_id(), vec![])
+        ]
+    );
+
+    Ok(())
+}
+
+/// Apps can mint an NFT that belongs to a DID from the start.
+#[test(tokio::test)]
+async fn test_mint_for_did() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let custody = StandardLayer::new(public_key(&alice));
+    let empty_list = ().tree_hash().into();
+
+    for (recovery_list_hash, num_verifications, has_other_owner) in [
+        (None, 1, false),
+        (Some(empty_list), 0, false),
+        (Some(empty_list), 1, false),
+        (Some(OTHER), 0, false),
+        (Some(OTHER), 1, true),
+    ] {
+        for has_transfer in [false, true] {
+            let mut ctx = SpendContext::new();
+            let (_, did) = Launcher::new(OTHER, 1).create_did(
+                &mut ctx,
+                recovery_list_hash,
+                num_verifications,
+                HashedPtr::NIL,
+                &custody,
+            )?;
+            ctx.take();
+
+            let launcher_id = did.info.launcher_id;
+            let inner_puzzle_hash = did.info.inner_puzzle_hash().into();
+            let transfer = has_transfer
+                .then(|| TransferNft::new(Some(launcher_id), Vec::new(), Some(inner_puzzle_hash)));
+            let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+            let mint = NftMint::new(metadata, alice.puzzle_hash, 300, transfer);
+            let (conditions, _) = IntermediateLauncher::new(did.coin.coin_id(), 0, 1)
+                .create(&mut ctx)?
+                .mint_nft(&mut ctx, &mint)?;
+            let _ = did.update(&mut ctx, &custody, conditions)?;
+
+            let coin_spends = ctx.take();
+            let count = if has_other_owner {
+                1
+            } else {
+                coin_spends.len()
+            };
+            let transaction = certain(&alice, coin_spends).await?;
+            assert_eq!(transaction.inputs.len(), count);
+        }
+    }
+
+    Ok(())
+}
+
+/// A DID can't be recovered without anyone who has to agree to that.
+#[test]
+fn test_recover_did_by_nobody() -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let solution = DidSolution::<NodePtr>::Recover(Box::new(DidRecoverySolution {
+        amount: 1,
+        new_inner_puzzle_hash: OTHER,
+        recovery_coins: Vec::new(),
+        public_key: PublicKey::default(),
+        recovery_list_reveal: Vec::new(),
+    }));
+    let solution = ctx.alloc(&solution)?;
+
+    for num_verifications in [0, 1] {
+        let info = DidInfo::new(
+            OTHER,
+            Some(().tree_hash().into()),
+            num_verifications,
+            HashedPtr::NIL,
+            OTHER,
+        );
+        let layers = info.into_layers(NodePtr::NIL);
+        let puzzle = layers.inner_puzzle.construct_puzzle(&mut ctx)?;
+        assert!(ctx.run(puzzle, solution).is_err());
+    }
+
+    Ok(())
+}
+
+/// What somebody else pays with one spend can't be shown for every transaction that needs it.
+#[test(tokio::test)]
+async fn test_spend_for_several_transactions() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let message = Bytes::from(vec![5]);
+
+    for (puzzle_hash, is_shown) in [(alice.puzzle_hash, false), (OTHER, true)] {
+        let paid = Conditions::new()
+            .create_coin(puzzle_hash, 6000, Memos::None)
+            .create_coin_announcement(message.clone());
+        let paid = quoted_spend(OTHER, 6000, paid)?;
+        let id = announcement_id(paid.coin.coin_id(), message.clone());
+        let given = spend(&alice, coin, Conditions::new().assert_coin_announcement(id))?;
+
+        let transaction = certain(&alice, vec![given, paid]).await?;
+        assert_eq!(transaction.inputs.len() == 2, is_shown);
+    }
+
+    Ok(())
+}
+
+/// The memos of a payment don't change who it's for.
+#[test(tokio::test)]
+async fn test_payment_with_other_memos() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+    let mut cat = wallet_cat(&alice, 6000, None);
+    cat.info.p2_puzzle_hash = settlement_puzzle_hash();
+    cat.coin.puzzle_hash = cat.info.puzzle_hash().into();
+    let memos = ctx.memos(&(OTHER, PartialOfferAsset::Xch))?;
+
+    for (nonce, is_shown) in [(OTHER, false), (coin.coin_id(), true)] {
+        let payments = vec![Payment::new(alice.puzzle_hash, 6000, memos)];
+        let payment = NotarizedPayment::new(nonce, payments);
+        let hash = tree_hash_notarized_payment(&ctx, &payment);
+        let assertion = payment_assertion(cat.coin.puzzle_hash, hash);
+        let paid = SettlementLayer
+            .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+        Cat::spend_all(&mut ctx, &[CatSpend::new(cat, paid)])?;
+        let mut coin_spends = ctx.take();
+        coin_spends.push(spend(&alice, coin, Conditions::new().with(assertion))?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(transaction.inputs.len() == 2, is_shown);
+    }
+
+    Ok(())
+}
+
+/// The programs of a token or NFT can add conditions that depend on more than what's signed.
+#[test(tokio::test)]
+async fn test_custom_programs() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let custody = StandardLayer::new(public_key(&alice));
+    let mut ctx = SpendContext::new();
+
+    // These add a payment to the wallet.
+    let pay = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+    let tail = ctx.delegated_spend(pay.clone())?.puzzle;
+    let pay = ctx.alloc(&pay)?;
+    let updater = ctx.alloc(&clvm_list!(
+        4,
+        clvm_list!(4, 2, clvm_list!(4, 5, ())),
+        clvm_list!(4, (1, pay), ())
+    ))?;
+
+    let info = CatInfo::new(ctx.tree_hash(tail).into(), None, alice.puzzle_hash);
+    let cat = Cat::new(Coin::new(OTHER, info.puzzle_hash().into(), 5), None, info);
+    let run_tail = Conditions::new().run_cat_tail(tail, NodePtr::NIL);
+    let run_tail = custody.spend_with_conditions(&mut ctx, run_tail)?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, run_tail)])?;
+
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let launcher = Coin::new(OTHER, SINGLETON_LAUNCHER_HASH.into(), 1);
+    let updater_hash = ctx.tree_hash(updater).into();
+    let info = NftInfo::new(
+        launcher.coin_id(),
+        metadata,
+        updater_hash,
+        None,
+        OTHER,
+        300,
+        alice.puzzle_hash,
+    );
+    let proof = Proof::Eve(EveProof {
+        parent_parent_coin_info: OTHER,
+        parent_amount: 1,
+    });
+    let coin = Coin::new(launcher.coin_id(), info.puzzle_hash().into(), 1);
+    let nft = Nft::new(coin, proof, info);
+    let update = Conditions::new()
+        .create_coin(OTHER, 1, Memos::None)
+        .update_nft_metadata(updater, NodePtr::NIL);
+    let update = custody.spend_with_conditions(&mut ctx, update)?;
+    let _ = nft.spend(&mut ctx, update)?;
+
+    let transaction = certain(&alice, ctx.take()).await?;
+    assert_eq!(
+        shown(&transaction),
+        [(cat.coin.coin_id(), vec![]), (coin.coin_id(), vec![])]
+    );
+
+    // The same goes for a coin that the wallet creates.
+    let coin = wallet_coin(&alice, 1);
+    let kept = Conditions::new()
+        .create_coin(alice.puzzle_hash, 500, Memos::None)
+        .create_coin(OTHER, 500, Memos::None);
+    let genesis_tail = ctx.curry(GenesisByCoinIdTailArgs::new(coin.coin_id()))?;
+    let issuer = SecretKey::from_seed(&[5; 32]).public_key();
+    let issuer_tail = ctx.curry(EverythingWithSignatureTailArgs::new(issuer))?;
+
+    for (tail, kept, is_shown) in [
+        (tail, Conditions::new(), false),
+        (genesis_tail, kept.clone(), true),
+        (issuer_tail, kept, true),
+    ] {
+        let issued = ctx.delegated_spend(kept.run_cat_tail(tail, NodePtr::NIL))?;
+        let info = CatInfo::new(
+            ctx.tree_hash(tail).into(),
+            None,
+            ctx.tree_hash(issued.puzzle).into(),
+        );
+        let eve = Coin::new(coin.coin_id(), info.puzzle_hash().into(), 1000);
+        let issued = CatSpend::new(Cat::new(eve, None, info), issued);
+        Cat::spend_all(&mut ctx, &[issued])?;
+        let mut coin_spends = ctx.take();
+        let sent = Conditions::new()
+            .create_coin(eve.puzzle_hash, 1000, Memos::None)
+            .assert_concurrent_spend(eve.coin_id());
+        coin_spends.push(spend(&alice, coin, sent)?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(transaction.inputs.len() == 2, is_shown);
+    }
+
+    Ok(())
+}
+
+/// What a token's rules do can depend on where the coin says that it came from, which isn't signed.
+#[test(tokio::test)]
+async fn test_token_rules() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let custody = StandardLayer::new(public_key(&alice));
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+
+    // These return their solution, but only if there's a lineage proof.
+    let rules = ctx.alloc(&clvm_list!(3, 5, 95, ()))?;
+    let known_rules = ctx.curry(GenesisByCoinIdTailArgs::new(OTHER))?;
+    let payment = Conditions::new().create_coin(alice.puzzle_hash, 5000, Memos::None);
+    let payment = ctx.alloc(&payment)?;
+
+    let info = CatInfo::new(ctx.tree_hash(rules).into(), None, alice.puzzle_hash);
+    let parent = Coin::new(OTHER, info.puzzle_hash().into(), 1);
+    let proof = LineageProof {
+        parent_parent_coin_info: OTHER,
+        parent_inner_puzzle_hash: alice.puzzle_hash,
+        parent_amount: 1,
+    };
+    let token = Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1);
+    let kept = Conditions::new().create_coin(alice.puzzle_hash, 1, Memos::None);
+    let run_rules = kept.clone().run_cat_tail(rules, payment);
+
+    for proof in [Some(proof), None] {
+        let run_rules = custody.spend_with_conditions(&mut ctx, run_rules.clone())?;
+        let cat = CatSpend::new(Cat::new(token, proof, info), run_rules);
+        Cat::spend_all(&mut ctx, &[cat])?;
+        let mut coin_spends = ctx.take();
+        let sent = Conditions::new().create_coin(OTHER, 1000, Memos::None);
+        coin_spends.push(spend(&alice, coin, sent)?);
+        assert_eq!(
+            Transaction::from_coin_spends(coin_spends.clone())?.inputs[0]
+                .outputs
+                .len(),
+            1 + usize::from(proof.is_some())
+        );
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(
+            shown(&transaction),
+            [
+                (token.coin_id(), vec![]),
+                (coin.coin_id(), vec![(OTHER, 1000)])
+            ]
+        );
+    }
+
+    // The token's puzzle goes by the opcode and the amount, whatever else there is.
+    let with_more = ctx.alloc(&clvm_list!(51, (), -113, rules, payment, 1))?;
+    let with_puzzle_hash = ctx.alloc(&clvm_list!(51, OTHER, -113, rules, payment))?;
+
+    for (run_rules, is_refused) in [
+        (kept.clone().with(Condition::Other(with_more)), false),
+        (kept.clone().with(Condition::Other(with_puzzle_hash)), true),
+        (
+            kept.run_cat_tail(known_rules, NodePtr::NIL)
+                .run_cat_tail(rules, payment),
+            false,
+        ),
+    ] {
+        let run_rules = custody.spend_with_conditions(&mut ctx, run_rules)?;
+        let inner = CatSpend::new(Cat::new(token, Some(proof), info), run_rules);
+        let solution = CatSolution {
+            inner_puzzle_solution: inner.spend.solution,
+            lineage_proof: Some(proof),
+            prev_coin_id: token.coin_id(),
+            this_coin_info: token,
+            next_coin_proof: CoinProof {
+                parent_coin_info: token.parent_coin_info,
+                inner_puzzle_hash: alice.puzzle_hash,
+                amount: 1,
+            },
+            prev_subtotal: 0,
+            extra_delta: 0,
+        };
+        let puzzle = info.construct_puzzle(&mut ctx, inner.spend.puzzle)?;
+        let solution = ctx.alloc(&solution)?;
+        ctx.spend(token, Spend::new(puzzle, solution))?;
+
+        let signed = alice
+            .wallet
+            .find_signed_coins(&ctx.take(), &alice.agg_sig, None)
+            .await;
+        match signed {
+            Ok(signed) => assert!(!is_refused && signed.open.contains(&token.coin_id())),
+            Err(error) => assert!(
+                is_refused && matches!(error, WalletError::UnfixedSpend(_)),
+                "{error}"
+            ),
+        }
+    }
+
+    // Payments can't run any rules, since their amounts have to be positive.
+    let settlement = ctx.alloc_mod::<SettlementPayment>()?;
+    for (amount, is_valid) in [(113, true), (-113, false)] {
+        let paid = clvm_list!(clvm_list!(OTHER, clvm_list!((), amount, rules, payment)));
+        let paid = ctx.alloc(&paid)?;
+        assert_eq!(run_puzzle(&mut ctx, settlement, paid).is_ok(), is_valid);
+    }
+
+    Ok(())
+}
+
+/// Everything that Sage does by itself is certain.
+#[test(tokio::test)]
+async fn test_own_transactions() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2000).await?;
+
+    let coin_spends = alice.wallet.create_did(10).await?.0;
+    assert_all_shown(&alice, coin_spends, 10, None).await?;
+
+    let (coin_spends, did) = alice.wallet.create_did(0).await?;
+    alice.transact(coin_spends).await?;
+    alice.wait_for_coins().await;
+    let mint = WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: None,
+        royalty_puzzle_hash: None,
+        royalty_basis_points: 0,
+    };
+    let (coin_spends, _) = alice
+        .wallet
+        .bulk_mint_nfts(10, did.info.launcher_id, vec![mint.clone(), mint])
+        .await?;
+    assert_all_shown(&alice, coin_spends, 10, None).await?;
+
+    let (coin_spends, asset_id) = alice.wallet.issue_cat(1000, 10, None).await?;
+    assert_all_shown(&alice, coin_spends.clone(), 10, None).await?;
+    alice.transact(coin_spends).await?;
+    alice.wait_for_coins().await;
+
+    // Sending more than one of the coins has needs both of them.
+    for (puzzle_hash, amount) in [(alice.puzzle_hash, 500), (OTHER, 750)] {
+        let sent = vec![(puzzle_hash, amount)];
+        let coin_spends = alice
+            .wallet
+            .send_cat(asset_id, sent, 10, true, Vec::new(), None)
+            .await?;
+        assert_all_shown(&alice, coin_spends.clone(), 10, None).await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+    }
+
+    Ok(())
+}
+
+/// Checks a transaction, except for one of the spends.
+async fn assert_all_shown(
+    alice: &TestWallet,
+    coin_spends: Vec<CoinSpend>,
+    fee: u64,
+    except: Option<Bytes32>,
+) -> anyhow::Result<()> {
+    let mut expected = Transaction::from_coin_spends(coin_spends.clone())?;
+    expected
+        .inputs
+        .retain(|input| Some(input.coin_spend.coin.coin_id()) != except);
+    let transaction = certain(alice, coin_spends).await?;
+    assert_eq!(shown(&transaction), shown(&expected));
+    assert_eq!(transaction.actual_fee, Some(fee));
+    Ok(())
+}
+
+/// A payment that the wallet passes on could be the one that it got for something else, even if it
+/// hasn't happened yet.
+#[test(tokio::test)]
+async fn test_payment_that_is_passed_on() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let sold = wallet_coin(&alice, 1);
+    let nonce = Offer::nonce(vec![sold.coin_id()]);
+    let (settled, paid) = settle(OTHER, 6000, nonce, &[(alice.puzzle_hash, 6000)])?;
+    let received = Coin::new(settled.coin.coin_id(), alice.puzzle_hash, 6000);
+
+    for (coin, is_shown) in [(sold, true), (received, false)] {
+        let sent = Conditions::new()
+            .create_coin(OTHER, coin.amount, Memos::None)
+            .with(paid);
+        let coin_spends = vec![spend(&alice, coin, sent)?, settled.clone()];
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(
+            shown(&transaction)
+                .contains(&(settled.coin.coin_id(), vec![(alice.puzzle_hash, 6000)])),
+            is_shown
+        );
+    }
+
+    Ok(())
+}
+
+/// Others can add anything to a transaction, but the wallet can still tell what it does itself.
+#[test(tokio::test)]
+async fn test_unreadable_spend() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let sent = Conditions::new().create_coin(OTHER, 1000, Memos::None);
+    let sent = spend(&alice, coin, sent)?;
+    let unreadable = Conditions::new().reserve_fee(u64::MAX).reserve_fee(1);
+    let unreadable = quoted_spend(OTHER, 1, unreadable)?;
+
+    // An offer can ask for a token without having any of it, which can't be run.
+    let mut ctx = SpendContext::new();
+    let info = CatInfo::new(OTHER, None, settlement_puzzle_hash());
+    let payment = NotarizedPayment::new(OTHER, vec![Payment::new(OTHER, 5, Memos::None)]);
+    let requested = SettlementLayer
+        .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    let puzzle = info.construct_puzzle(&mut ctx, requested.puzzle)?;
+    let placeholder = Coin::new(Bytes32::default(), info.puzzle_hash().into(), 0);
+    ctx.spend(placeholder, Spend::new(puzzle, requested.solution))?;
+    let requested = ctx.take().remove(0);
+
+    for other in [unreadable, requested] {
+        assert!(Transaction::from_coin_spends(vec![other.clone()]).is_err());
+        let transaction = certain(&alice, vec![sent.clone(), other]).await?;
+        assert_eq!(shown(&transaction), [(coin.coin_id(), vec![(OTHER, 1000)])]);
+    }
+
+    Ok(())
+}
+
+/// A coin that the wallet creates can be spent by anyone if its puzzle doesn't need a signature. It
+/// has to be certain that the spend happens, and not just what it would do.
+#[test(tokio::test)]
+async fn test_child_spend() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let message = Bytes::from(vec![5]);
+    let paid = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+    let signed = paid
+        .clone()
+        .agg_sig_me(SecretKey::from_seed(&[5; 32]).public_key(), message.clone());
+
+    let is_shown = async |child: Conditions, insist: fn(Coin, Bytes) -> Conditions| {
+        let child = quoted_spend(coin.coin_id(), 1000, child)?;
+        let sent = insist(child.coin, message.clone()).create_coin(
+            child.coin.puzzle_hash,
+            1000,
+            Memos::None,
+        );
+        let coin_spends = vec![spend(&alice, coin, sent)?, child];
+        let transaction = certain(&alice, coin_spends).await?;
+        anyhow::Ok(transaction.inputs.len() == 2)
+    };
+    let nothing = |_, _| Conditions::new();
+    let coin_announcement = |coin: Coin, message| {
+        Conditions::new().assert_coin_announcement(announcement_id(coin.coin_id(), message))
+    };
+    let puzzle_announcement = |coin: Coin, message| {
+        Conditions::new().assert_puzzle_announcement(announcement_id(coin.puzzle_hash, message))
+    };
+
+    // It can always happen later if it's left out.
+    assert!(is_shown(paid.clone(), nothing).await?);
+
+    // It needs something else, which could be missing.
+    let more = Conditions::new().create_coin(alice.puzzle_hash, 1500, Memos::None);
+    assert!(!is_shown(more, nothing).await?);
+    let twice = Conditions::new()
+        .create_coin(alice.puzzle_hash, 500, Memos::None)
+        .create_coin(alice.puzzle_hash, 500, Memos::None);
+    assert!(!is_shown(twice, nothing).await?);
+    assert!(!is_shown(signed.clone(), nothing).await?);
+    let concurrent = paid.clone().assert_concurrent_spend(OTHER);
+    assert!(!is_shown(concurrent, nothing).await?);
+    let announced = paid.assert_coin_announcement(announcement_id(OTHER, message.clone()));
+    assert!(!is_shown(announced, nothing).await?);
+
+    // The wallet can insist on it, but others can make the same puzzle announcement.
+    let announces = signed
+        .create_coin_announcement(message.clone())
+        .create_puzzle_announcement(message.clone());
+    assert!(is_shown(announces.clone(), coin_announcement).await?);
+    assert!(
+        is_shown(announces.clone(), |coin, _| {
+            Conditions::new().assert_concurrent_spend(coin.coin_id())
+        })
+        .await?
+    );
+    assert!(!is_shown(announces, puzzle_announcement).await?);
+
+    Ok(())
+}
+
+/// Some spends seem fine but can never be valid, so what the coin holds would be lost.
+#[test(tokio::test)]
+async fn test_impossible_child() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+
+    for (amount, message_length, is_possible) in [
+        (&[3, 0xe8][..], 1024, true),
+        (&[0, 0, 3, 0xe8], 1024, false),
+        (&[3, 0xe8], 1025, false),
+    ] {
+        let amount = ctx.new_atom(amount)?;
+        let message = Bytes::from(vec![1; message_length]);
+        let conditions = clvm_list!(
+            clvm_list!(51, alice.puzzle_hash, amount),
+            clvm_list!(60, message)
+        );
+        let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+        let puzzle_hash = ctx.tree_hash(puzzle).into();
+        let child = Coin::new(coin.coin_id(), puzzle_hash, 1000);
+        ctx.spend(child, Spend::new(puzzle, NodePtr::NIL))?;
+        let mut coin_spends = ctx.take();
+        let sent = Conditions::new().create_coin(puzzle_hash, 1000, Memos::None);
+        coin_spends.push(spend(&alice, coin, sent)?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(transaction.inputs.len() == 2, is_possible);
+    }
+
+    Ok(())
+}
+
+/// Without its arguments, the solution of this puzzle decides what it does.
+#[test(tokio::test)]
+async fn test_intermediate_launcher() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+
+    let args = NftIntermediateLauncherArgs::new(1, 1);
+    let puzzle = ctx.curry(args)?;
+    let program = ctx.alloc(&Program::from(NFT_INTERMEDIATE_LAUNCHER.to_vec()))?;
+    let without_args = ctx.alloc(&CurriedProgram { program, args: 1 })?;
+
+    for (puzzle, solution, is_shown) in [
+        (puzzle, NodePtr::NIL, true),
+        (
+            without_args,
+            ctx.alloc(&clvm_list!(
+                args.launcher_puzzle_hash,
+                args.mint_number,
+                args.mint_total
+            ))?,
+            false,
+        ),
+    ] {
+        let puzzle_hash = ctx.tree_hash(puzzle).into();
+        let child = Coin::new(coin.coin_id(), puzzle_hash, 1);
+        ctx.spend(child, Spend::new(puzzle, solution))?;
+        let mut coin_spends = ctx.take();
+        let sent = Conditions::new().create_coin(puzzle_hash, 1, Memos::None);
+        coin_spends.push(spend(&alice, coin, sent)?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(transaction.inputs.len() == 2, is_shown);
+    }
+
+    Ok(())
+}
+
+/// A launcher can launch anything unless its announcement is insisted on.
+#[test(tokio::test)]
+async fn test_launcher() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+
+    for is_insisted_on in [true, false] {
+        let mut ctx = SpendContext::new();
+        let launcher = Launcher::new(coin.coin_id(), 1);
+        let launcher_id = launcher.coin().coin_id();
+        let (mut conditions, _) = launcher.spend(&mut ctx, alice.puzzle_hash, ())?;
+        if !is_insisted_on {
+            conditions = Conditions::new()
+                .create_coin(SINGLETON_LAUNCHER_HASH.into(), 1, Memos::None)
+                .assert_concurrent_spend(launcher_id);
+        }
+        let mut coin_spends = ctx.take();
+        coin_spends.push(spend(&alice, coin, conditions)?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        let is_shown = shown(&transaction)
+            .iter()
+            .any(|(coin_id, _)| *coin_id == launcher_id);
+        assert_eq!(is_shown, is_insisted_on);
+    }
+
+    Ok(())
+}
+
+/// What the token coins of others create isn't certain.
+#[test(tokio::test)]
+async fn test_token_from_other_coins() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let mut ctx = SpendContext::new();
+    let cat = wallet_cat(&alice, 1000, None);
+
+    let hint = ctx.hint(alice.puzzle_hash)?;
+    let child =
+        ctx.delegated_spend(Conditions::new().create_coin(alice.puzzle_hash, 1000, hint))?;
+    let child_puzzle_hash = ctx.tree_hash(child.puzzle).into();
+    let sent = StandardLayer::new(public_key(&alice)).spend_with_conditions(
+        &mut ctx,
+        Conditions::new().create_coin(child_puzzle_hash, 1, Memos::None),
+    )?;
+    Cat::spend_all(
+        &mut ctx,
+        &[
+            CatSpend::new(cat, sent),
+            CatSpend::new(cat.child(child_puzzle_hash, 1), child),
+        ],
+    )?;
+
+    let transaction = certain(&alice, ctx.take()).await?;
+    assert_eq!(transaction.inputs.len(), 1);
+    assert_eq!(transaction.inputs[0].outputs[0].coin.amount, 1);
+    assert_eq!(transaction.actual_fee, Some(0));
+
+    Ok(())
+}
+
+/// Coins that are left over can't be made up for by creating too much of a token.
+#[test(tokio::test)]
+async fn test_fee_without_tokens() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let mut ctx = SpendContext::new();
+    let cat = wallet_cat(&alice, 1, None);
+    let sent = StandardLayer::new(public_key(&alice)).spend_with_conditions(
+        &mut ctx,
+        Conditions::new().create_coin(alice.puzzle_hash, 1001, Memos::None),
+    )?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, sent)])?;
+    let mut coin_spends = ctx.take();
+    coin_spends.push(spend(&alice, wallet_coin(&alice, 1), Conditions::new())?);
+
+    let transaction = certain(&alice, coin_spends).await?;
+    assert_eq!(transaction.actual_fee, Some(1000));
+
+    Ok(())
+}
+
+/// Offers have placeholders for what's asked for, which aren't checked by anything else.
+#[test(tokio::test)]
+async fn test_offer_placeholder() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let payments = [(alice.puzzle_hash, 6000)];
+    let (requested, assertion) = settle(Bytes32::default(), 0, coin.coin_id(), &payments)?;
+    let offered = spend(
+        &alice,
+        coin,
+        Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+            .with(assertion),
+    )?;
+
+    let transaction = certain(&alice, vec![requested.clone(), offered.clone()]).await?;
+    assert_eq!(shown(&transaction)[0].1, payments);
+    assert_eq!(transaction.inputs.len(), 2);
+
+    // It has to be of the token that the announcement is for.
+    let mut token = requested;
+    token.coin.puzzle_hash = CatInfo::new(OTHER, None, settlement_puzzle_hash())
+        .puzzle_hash()
+        .into();
+    let payment = NotarizedPayment::new(
+        coin.coin_id(),
+        vec![Payment::new(alice.puzzle_hash, 6000, Memos::None)],
+    );
+    let assertion = payment_assertion(
+        token.coin.puzzle_hash,
+        tree_hash_notarized_payment(&Allocator::new(), &payment),
+    );
+    let offered = spend(&alice, coin, Conditions::new().with(assertion))?;
+    let transaction = certain(&alice, vec![token, offered]).await?;
+    assert_eq!(transaction.inputs.len(), 1);
+
+    Ok(())
+}
+
+/// The coins for the fee might only be chosen after the payments are.
+#[test(tokio::test)]
+async fn test_payment_for_tokens_with_fee() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let mut ctx = SpendContext::new();
+    let cats = [wallet_cat(&alice, 300, None), wallet_cat(&alice, 500, None)];
+    let nonce = Offer::nonce(cats.iter().map(|cat| cat.coin.coin_id()).collect());
+
+    for (nonce, is_shown) in [(nonce, true), (OTHER, false)] {
+        let (paid, assertion) = settle(OTHER, 7000, nonce, &[(alice.puzzle_hash, 7000)])?;
+        let given = Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 800, Memos::None)
+            .with(assertion);
+        let custody = StandardLayer::new(public_key(&alice));
+        let spends = [
+            CatSpend::new(cats[0], custody.spend_with_conditions(&mut ctx, given)?),
+            CatSpend::new(
+                cats[1],
+                custody.spend_with_conditions(&mut ctx, Conditions::new())?,
+            ),
+        ];
+        Cat::spend_all(&mut ctx, &spends)?;
+        let fee = Conditions::new().reserve_fee(1000);
+        let mut coin_spends = ctx.take();
+        coin_spends.extend([spend(&alice, wallet_coin(&alice, 1), fee)?, paid]);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(transaction.inputs.len(), if is_shown { 4 } else { 3 });
+    }
+
+    Ok(())
+}
+
+/// Anyone can take the rest of a settlement coin.
+#[test(tokio::test)]
+async fn test_settlement_coin_with_some_left() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let (paid, assertion) = settle(coin.coin_id(), 1000, coin.coin_id(), &[(OTHER, 900)])?;
+    let given = spend(
+        &alice,
+        coin,
+        Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+            .with(assertion),
+    )?;
+
+    let transaction = certain(&alice, vec![given, paid]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [(coin.coin_id(), vec![(settlement_puzzle_hash(), 1000)])]
+    );
+
+    for hidden_puzzle_hash in [None, Some(OTHER)] {
+        let mut ctx = SpendContext::new();
+        let cat = wallet_cat(&alice, 1000, hidden_puzzle_hash);
+        let settlement = cat.child(settlement_puzzle_hash(), 1000);
+        let payment = Payment::new(OTHER, 900, Memos::None);
+        let payment = NotarizedPayment::new(coin.coin_id(), vec![payment]);
+        let assertion = payment_assertion(
+            settlement.coin.puzzle_hash,
+            tree_hash_notarized_payment(&ctx, &payment),
+        );
+        let paid = SettlementLayer
+            .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+        let given = Conditions::new().create_coin(settlement_puzzle_hash(), 1000, Memos::None);
+        let given =
+            StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, given)?;
+        Cat::spend_all(
+            &mut ctx,
+            &[CatSpend::new(cat, given), CatSpend::new(settlement, paid)],
+        )?;
+        let mut coin_spends = ctx.take();
+        coin_spends.push(spend(&alice, coin, Conditions::new().with(assertion))?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(
+            shown(&transaction),
+            [
+                (
+                    cat.coin.coin_id(),
+                    vec![(settlement.coin.puzzle_hash, 1000)]
+                ),
+                (coin.coin_id(), vec![])
+            ]
+        );
+    }
+
+    Ok(())
+}
+
+/// What the wallet pays to somebody else isn't part of the fee, whatever its nonce is.
+#[test(tokio::test)]
+async fn test_payment_to_others() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+
+    // The settlement coin doesn't have any value by itself.
+    let payments = [(OTHER, 700)];
+    let (paid, assertion) = settle(coin.coin_id(), 0, OTHER, &payments)?;
+    let given = spend(
+        &alice,
+        coin,
+        Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 0, Memos::None)
+            .create_coin(alice.puzzle_hash, 290, Memos::None)
+            .with(assertion),
+    )?;
+
+    let transaction = certain(&alice, vec![given, paid]).await?;
+    assert_eq!(shown(&transaction)[1].1, payments);
+    assert_eq!(transaction.actual_fee, Some(10));
+
+    Ok(())
+}
+
+/// One coin can have all of the outputs, whether or not the coins need each other.
+#[test(tokio::test)]
+async fn test_many_coins() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let first = wallet_coin(&alice, 1);
+    let second = wallet_coin(&alice, 2);
+    let outputs = vec![(OTHER, 1500), (alice.puzzle_hash, 490)];
+    let conditions = Conditions::new()
+        .create_coin(OTHER, 1500, Memos::None)
+        .create_coin(alice.puzzle_hash, 490, Memos::None);
+
+    let coin_spends = vec![
+        spend(&alice, first, conditions)?,
+        spend(&alice, second, Conditions::new())?,
+    ];
+    let transaction = certain(&alice, coin_spends).await?;
+    assert_eq!(
+        shown(&transaction),
+        [(first.coin_id(), outputs), (second.coin_id(), vec![])]
+    );
+    assert_eq!(transaction.actual_fee, Some(10));
+
+    Ok(())
+}
+
+/// What a custom puzzle insists on might not be signed.
+#[test(tokio::test)]
+async fn test_payment_for_custom_puzzle() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let (paid, assertion) = settle(OTHER, 7000, coin.coin_id(), &[(alice.puzzle_hash, 6000)])?;
+    let custom = quoted_spend(
+        OTHER,
+        1000,
+        Conditions::new()
+            .with(AggSigMe::new(public_key(&alice), vec![7; 32].into()))
+            .with(assertion),
+    )?;
+    let given = spend(&alice, coin, Conditions::new())?;
+
+    let transaction = certain(&alice, vec![given, custom, paid]).await?;
+    assert_eq!(transaction.inputs.len(), 2);
+
+    Ok(())
+}
+
+/// The issuer of a revocable token can spend it in another way.
+#[test(tokio::test)]
+async fn test_revocable_child() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let message = Bytes::from(vec![5]);
+
+    for hidden_puzzle_hash in [None, Some(OTHER)] {
+        let mut ctx = SpendContext::new();
+        let cat = wallet_cat(&alice, 1000, hidden_puzzle_hash);
+        let returned = Conditions::new()
+            .create_coin(alice.puzzle_hash, 1000, Memos::None)
+            .create_coin_announcement(message.clone());
+        let returned = ctx.delegated_spend(returned)?;
+        let child = cat.child(ctx.tree_hash(returned.puzzle).into(), 1000);
+        let sent = Conditions::new()
+            .create_coin(child.info.p2_puzzle_hash, 1000, Memos::None)
+            .assert_coin_announcement(announcement_id(child.coin.coin_id(), message.clone()));
+        let sent = StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, sent)?;
+        Cat::spend_all(
+            &mut ctx,
+            &[CatSpend::new(cat, sent), CatSpend::new(child, returned)],
+        )?;
+
+        let transaction = certain(&alice, ctx.take()).await?;
+        let is_shown = transaction.inputs.len() == 2;
+        assert_eq!(is_shown, hidden_puzzle_hash.is_none());
+    }
+
+    Ok(())
+}

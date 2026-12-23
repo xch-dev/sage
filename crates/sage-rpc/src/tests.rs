@@ -42,7 +42,7 @@ use chia_wallet_sdk::{
         },
     },
     clvm_traits::clvm_quote,
-    driver::{TransferNftById, encode_offer},
+    driver::{ClawbackV2, TransferNftById, encode_offer},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     test::PeerSimulator,
@@ -508,10 +508,113 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     Ok(())
 }
 
+/// Whoever has a transaction can leave out any spend that the wallet doesn't sign or insist on, so
+/// nothing that a dApp adds to one of its transactions is promised.
+#[tokio::test]
+async fn test_summary_of_requested_spends() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
+    let puzzle_hash = Address::decode(&address)?.puzzle_hash;
+
+    let mut coin_spends = app
+        .send_xch(SendXch {
+            confirmed_handles: Vec::new(),
+            address,
+            amount: Amount::u64(400),
+            fee: Amount::u64(100),
+            memos: vec![],
+            clawback: None,
+            auto_submit: false,
+            coin_ids: None,
+            fee_per_cost: None,
+            deduct_fee: false,
+        })
+        .await?
+        .coin_spends;
+    let paid = quoted_spend(
+        5000,
+        Conditions::new().create_coin(puzzle_hash, 5000, Memos::None),
+    )?;
+    coin_spends.push(paid.clone());
+
+    let summary = app
+        .view_coin_spends(ViewCoinSpends { coin_spends })
+        .await?
+        .summary;
+    assert_eq!(summary.inputs.len(), 1);
+    assert_eq!(summary.inputs[0].amount.to_u64(), Some(1000));
+    assert_eq!(summary.inputs[0].outputs.len(), 2);
+
+    // The wallet can take this back by itself, so it's still for the receiver.
+    let receiver = Address::new(Bytes32::new([9; 32]), "txch".to_string()).encode()?;
+    let summary = app
+        .send_xch(SendXch {
+            confirmed_handles: Vec::new(),
+            address: receiver.clone(),
+            amount: Amount::u64(400),
+            fee: Amount::u64(0),
+            memos: vec![],
+            clawback: Some(1 << 40),
+            auto_submit: false,
+            coin_ids: None,
+            fee_per_cost: None,
+            deduct_fee: false,
+        })
+        .await?
+        .summary;
+    let outputs = &summary.inputs[0].outputs;
+    assert!(outputs.iter().any(|output| output.address == receiver));
+
+    // Somebody else could still take this back.
+    let clawback = ClawbackV2::new(Bytes32::new([9; 32]), puzzle_hash, 1 << 40, 5000, false);
+    let mut ctx = SpendContext::new();
+    let memos = ctx.memos(&(puzzle_hash, (clawback.memo(), ())))?;
+    let clawback_puzzle_hash = clawback.tree_hash().into();
+    let conditions = Conditions::new().create_coin(clawback_puzzle_hash, 5000, memos);
+    let coin_spend = quoted_spend_with(&mut ctx, 5000, conditions)?;
+    let summary = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: vec![coin_spend],
+        })
+        .await?
+        .summary;
+    let output = &summary.inputs[0].outputs[0];
+    assert_eq!(
+        Address::decode(&output.address)?.puzzle_hash,
+        clawback_puzzle_hash
+    );
+    assert!(!output.receiving);
+
+    // The wallet doesn't sign anything here, so it's all shown, including what it's of.
+    let summary = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: vec![paid],
+        })
+        .await?
+        .summary;
+    assert_eq!(summary.inputs.len(), 1);
+    assert!(summary.inputs[0].asset.is_some());
+    assert!(summary.inputs[0].outputs[0].receiving);
+
+    Ok(())
+}
+
 /// A spend of a coin whose puzzle outputs the given conditions, as a dApp could supply. The
 /// coin doesn't have to exist.
 fn quoted_spend(amount: u64, conditions: Conditions) -> Result<CoinSpendJson> {
-    let mut ctx = SpendContext::new();
+    quoted_spend_with(&mut SpendContext::new(), amount, conditions)
+}
+
+fn quoted_spend_with(
+    ctx: &mut SpendContext,
+    amount: u64,
+    conditions: Conditions,
+) -> Result<CoinSpendJson> {
     let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
     let coin = Coin::new(Bytes32::new([1; 32]), ctx.tree_hash(puzzle).into(), amount);
 

@@ -28,12 +28,45 @@ impl Sage {
     pub(crate) async fn summarize(
         &self,
         coin_spends: Vec<CoinSpend>,
-        mut cache: ConfirmationInfo,
+        cache: ConfirmationInfo,
     ) -> Result<TransactionSummary> {
-        let wallet = self.wallet()?;
-
         let cost = self.cost_rules().await?.cost(&coin_spends);
         let transaction = Transaction::from_coin_spends(coin_spends)?;
+
+        self.summarize_transaction(transaction, cost, cache, None)
+            .await
+    }
+
+    /// Summarizes a transaction that Sage didn't make, with only what's certain to happen if the
+    /// wallet signs it.
+    pub(crate) async fn summarize_request(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+    ) -> Result<TransactionSummary> {
+        let wallet = self.wallet()?;
+        let master_pk = self.keychain.extract_public_key(wallet.fingerprint)?;
+        let signed = wallet
+            .find_signed_coins(&coin_spends, &wallet.agg_sig_constants, master_pk)
+            .await?;
+
+        let cost = self.cost_rules().await?.cost(&coin_spends);
+        let transaction = wallet.certain_transaction(coin_spends, &signed).await?;
+
+        // Coins which aren't known to be anything else still hold XCH, so they aren't left out.
+        let xch = wallet.db.asset(Bytes32::default()).await?;
+
+        self.summarize_transaction(transaction, cost, ConfirmationInfo::default(), xch)
+            .await
+    }
+
+    async fn summarize_transaction(
+        &self,
+        transaction: Transaction,
+        cost: Option<u64>,
+        mut cache: ConfirmationInfo,
+        default_asset: Option<Asset>,
+    ) -> Result<TransactionSummary> {
+        let wallet = self.wallet()?;
         let declared_fee = transaction.fee;
         // A transaction that leaves less than its declared fee can't be valid on its own, so
         // the rest must come from spends that aren't here, like one that creates more than it
@@ -131,10 +164,17 @@ impl Sage {
             let mut outputs = Vec::new();
 
             for output in input.outputs {
-                let p2_puzzle_hash = output
-                    .kind
-                    .receiver_custody_p2_puzzle_hash()
-                    .unwrap_or(output.coin.puzzle_hash);
+                // If somebody else can take the coin back, it isn't the receiver's yet.
+                let can_be_taken_back = match output.kind.clawback_sender_puzzle_hash() {
+                    Some(sender) => !wallet.db.is_custody_p2_puzzle_hash(sender).await?,
+                    None => false,
+                };
+                let p2_puzzle_hash = if can_be_taken_back {
+                    output.kind.p2_puzzle_hash()
+                } else {
+                    output.kind.receiver_custody_p2_puzzle_hash()
+                }
+                .unwrap_or(output.coin.puzzle_hash);
 
                 let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
 
@@ -151,7 +191,10 @@ impl Sage {
                 coin_id: hex::encode(coin.coin_id()),
                 amount: Amount::u64(coin.amount),
                 address,
-                asset: asset.map(|asset| self.encode_asset(asset)).transpose()?,
+                asset: asset
+                    .or_else(|| default_asset.clone())
+                    .map(|asset| self.encode_asset(asset))
+                    .transpose()?,
                 outputs,
             });
         }

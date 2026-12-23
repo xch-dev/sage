@@ -730,9 +730,7 @@ impl Sage {
             .collect::<Result<Vec<_>>>()?;
 
         Ok(ViewCoinSpendsResponse {
-            summary: self
-                .summarize(coin_spends, ConfirmationInfo::default())
-                .await?,
+            summary: self.summarize_request(coin_spends).await?,
         })
     }
 

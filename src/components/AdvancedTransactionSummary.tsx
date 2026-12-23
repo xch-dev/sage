@@ -162,6 +162,27 @@ export function calculateTransaction(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
   );
 
+  const addXch = (output: TransactionOutput) => {
+    const fungible = {
+      mojos: BigNumber(output.amount),
+      precision: xch.precision,
+      ticker: xch.ticker,
+    };
+
+    created.push({
+      badge: 'Chia',
+      label: formatFungibleAmount(fungible),
+      assetKey: 'xch',
+      fungible,
+      ...outputRecipient(output),
+      sort: 1,
+    });
+  };
+
+  // Only an odd amount is the singleton itself. Anything else it creates is XCH.
+  const isSingleton = (output: TransactionOutput) =>
+    BigNumber(output.amount).mod(2).eq(1);
+
   for (const input of inputs) {
     const isEphemeral = outputCoinIds.has(input.coin_id);
 
@@ -184,20 +205,7 @@ export function calculateTransaction(
           continue;
         }
 
-        const fungible = {
-          mojos: BigNumber(output.amount),
-          precision: xch.precision,
-          ticker: xch.ticker,
-        };
-
-        created.push({
-          badge: 'Chia',
-          label: formatFungibleAmount(fungible),
-          assetKey: 'xch',
-          fungible,
-          ...outputRecipient(output),
-          sort: 1,
-        });
+        addXch(output);
       }
     }
 
@@ -254,7 +262,7 @@ export function calculateTransaction(
           continue;
         }
 
-        if (BigNumber(output.amount).mod(2).eq(1)) {
+        if (isSingleton(output)) {
           created.push({
             badge: t`Profile`,
             label: input.asset.name ?? t`Unnamed`,
@@ -262,6 +270,8 @@ export function calculateTransaction(
             ...outputRecipient(output),
             sort: 3,
           });
+        } else if (!BigNumber(output.amount).isZero()) {
+          addXch(output);
         }
       }
     }
@@ -281,7 +291,7 @@ export function calculateTransaction(
           continue;
         }
 
-        if (BigNumber(output.amount).mod(2).isEqualTo(1)) {
+        if (isSingleton(output)) {
           created.push({
             badge: 'NFT',
             label: input.asset.name ?? t`Unknown`,
@@ -289,6 +299,8 @@ export function calculateTransaction(
             ...outputRecipient(output),
             sort: 4,
           });
+        } else if (!BigNumber(output.amount).isZero()) {
+          addXch(output);
         }
       }
     }
@@ -308,7 +320,7 @@ export function calculateTransaction(
           continue;
         }
 
-        if (BigNumber(output.amount).mod(2).isEqualTo(1)) {
+        if (isSingleton(output)) {
           created.push({
             badge: 'Option',
             label: input.asset.name ?? t`Untitled`,
@@ -316,6 +328,8 @@ export function calculateTransaction(
             ...outputRecipient(output),
             sort: 5,
           });
+        } else if (!BigNumber(output.amount).isZero()) {
+          addXch(output);
         }
       }
     }
