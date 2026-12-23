@@ -24,7 +24,7 @@ function WalletTransitionWrapper({
   props,
   insets,
 }: PropsWithChildren<{ props: LayoutProps; insets: Insets }>) {
-  const { isSwitching, wallet, isReadOnly, isWatchOnly } = useWallet();
+  const { isSwitching, wallet, isReadOnly, isWatchOnly, isVault } = useWallet();
 
   // Only show content if we have a wallet or we're not switching
   // This prevents old wallet data from showing during transition
@@ -51,6 +51,12 @@ function WalletTransitionWrapper({
             <Banner
               message={t`Watch-only wallet — these addresses can't be spent from here`}
               aria-label={t`Watch-only wallet`}
+              icon={<Eye className='h-3 w-3 shrink-0' aria-hidden='true' />}
+            />
+          ) : isVault && isReadOnly ? (
+            <Banner
+              message={t`View-only vault — add its everyday key to spend from here`}
+              aria-label={t`View-only vault`}
               icon={<Eye className='h-3 w-3 shrink-0' aria-hidden='true' />}
             />
           ) : (

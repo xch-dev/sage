@@ -40,7 +40,8 @@ import { commands, events, TokenRecord } from '../bindings';
 import { useWalletState } from '../state';
 
 export function TokenList() {
-  const { isReadOnly, isWatchOnly, isTransactionDisabled } = useWallet();
+  const { isReadOnly, isWatchOnly, isVault, isTransactionDisabled } =
+    useWallet();
   const navigate = useNavigate();
   const walletState = useWalletState();
   const { getBalanceInFiat, getPriceInFiat, fiatCurrency } = usePrices();
@@ -188,7 +189,15 @@ export function TokenList() {
               <Trans>Wallet</Trans>
             </span>
             <WalletKindBadge
-              access={isWatchOnly ? 'watch' : isReadOnly ? 'cold' : null}
+              access={
+                isVault
+                  ? 'vault'
+                  : isWatchOnly
+                    ? 'watch'
+                    : isReadOnly
+                      ? 'cold'
+                      : null
+              }
             />
           </span>
         }

@@ -1,0 +1,202 @@
+/*
+ * A vault wallet's database follows a single vault, whose launcher ID is in wallets.toml.
+ *
+ * vault_coins is the vault singleton's history, starting with its launcher. These aren't in the
+ * coins table, since the vault's own coin is never part of a balance or a coin list.
+ *
+ * inner_puzzle_hash is NULL for the launcher, and for a coin whose inner puzzle isn't known yet.
+ * is_melted is set when the coin's spend ended the vault. A coin that was spent without a child
+ * here, and that isn't melted, hasn't been followed further yet.
+ *
+ * Coins on both sides of a reorg can be here at once. created_height is NULL for the ones that
+ * aren't on chain, which aren't part of the vault's history.
+ */
+CREATE TABLE vault_coins (
+  id INTEGER NOT NULL PRIMARY KEY,
+  hash BLOB NOT NULL UNIQUE,
+  parent_coin_hash BLOB NOT NULL,
+  puzzle_hash BLOB NOT NULL,
+  amount BLOB NOT NULL,
+  inner_puzzle_hash BLOB,
+  created_height INTEGER,
+  spent_height INTEGER,
+  is_melted BOOLEAN NOT NULL DEFAULT FALSE,
+  FOREIGN KEY (created_height) REFERENCES blocks(height) ON DELETE CASCADE,
+  FOREIGN KEY (spent_height) REFERENCES blocks(height) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_vault_coins_parent_coin_hash ON vault_coins(parent_coin_hash);
+CREATE INDEX idx_vault_coins_inner_puzzle_hash ON vault_coins(inner_puzzle_hash);
+CREATE INDEX idx_vault_coins_created_height ON vault_coins(created_height);
+CREATE INDEX idx_vault_coins_spent_height ON vault_coins(spent_height);
+
+/*
+ * What's behind an inner puzzle hash that the vault has had, which has always been checked by
+ * rebuilding it. These don't depend on the chain, so a reorg or resync leaves them alone.
+ *
+ * Versions:
+ * Legacy = 0
+ * ForceSingletonRecreation = 1
+ *
+ * Sources:
+ * Memo = 0
+ * Kit = 1
+ * Sage = 2 (this wallet made it)
+ *
+ * In the recovery state there's no recovery side. Instead, target_inner_puzzle_hash is the config
+ * that finishing the recovery leads to.
+ */
+CREATE TABLE vault_configs (
+  id INTEGER NOT NULL PRIMARY KEY,
+  inner_puzzle_hash BLOB NOT NULL UNIQUE,
+  version INTEGER NOT NULL,
+  wait INTEGER NOT NULL,
+  everyday_threshold INTEGER NOT NULL,
+  recovery_threshold INTEGER,
+  target_inner_puzzle_hash BLOB,
+  target_amount BLOB,
+  is_sealed BOOLEAN,
+  source INTEGER NOT NULL
+);
+
+/*
+ * Kinds:
+ * Bls = 0
+ * Secp256r1 = 1
+ * Secp256k1 = 2
+ * Passkey = 3
+ * Singleton = 4 (key is a launcher ID)
+ */
+CREATE TABLE vault_config_members (
+  id INTEGER NOT NULL PRIMARY KEY,
+  vault_config_id INTEGER NOT NULL,
+  is_recovery BOOLEAN NOT NULL,
+  position INTEGER NOT NULL,
+  kind INTEGER NOT NULL,
+  key BLOB NOT NULL,
+  is_puzzle_signed BOOLEAN NOT NULL,
+  FOREIGN KEY (vault_config_id) REFERENCES vault_configs(id) ON DELETE CASCADE,
+  UNIQUE (vault_config_id, is_recovery, position)
+);
+
+/*
+ * The recoveries that have been started, by the inner puzzle hash of the vault while it's being
+ * recovered. The hashes of its two sides come from the spend that started it, so that it can be
+ * stopped even if it can't be told what it leads to.
+ *
+ * Origins:
+ * Unknown = 0 (the user is warned about it)
+ * Sage = 1 (this wallet started it)
+ * Acknowledged = 2 (the user says that they started it elsewhere)
+ */
+CREATE TABLE vault_recoveries (
+  id INTEGER NOT NULL PRIMARY KEY,
+  inner_puzzle_hash BLOB NOT NULL UNIQUE,
+  everyday_hash BLOB NOT NULL,
+  finish_hash BLOB NOT NULL,
+  origin INTEGER NOT NULL
+);
+
+/*
+ * The marker of each recovery key, which lets the vault be found with that key alone.
+ *
+ * The signature is kept from when the key was last available until the marker is on chain, and
+ * coin_hash is the marker once it is.
+ */
+CREATE TABLE vault_markers (
+  id INTEGER NOT NULL PRIMARY KEY,
+  public_key BLOB NOT NULL UNIQUE,
+  signature BLOB NOT NULL,
+  coin_hash BLOB,
+  created_height INTEGER
+);
+
+/*
+ * Transactions that decide who controls the vault, which are saved before they're broadcast. If
+ * one were lost, so could the vault that it creates or the key that it puts in charge.
+ *
+ * Kinds:
+ * Create = 0
+ * ChangeKeys = 1
+ * StartRecovery = 2
+ * StopRecovery = 3
+ * FinishRecovery = 4
+ *
+ * inner_puzzle_hash is what the vault has once the operation is done, and spend_bundle is the
+ * latest attempt at it. payer is the fingerprint of the wallet that pays for it, if it isn't the
+ * vault itself.
+ */
+CREATE TABLE vault_operations (
+  id INTEGER NOT NULL PRIMARY KEY,
+  kind INTEGER NOT NULL,
+  inner_puzzle_hash BLOB NOT NULL,
+  spend_bundle BLOB NOT NULL,
+  payer INTEGER,
+  fee BLOB NOT NULL,
+  expiration_timestamp INTEGER,
+  inserted_timestamp INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+/*
+ * The vault's addresses are a p2 puzzle with kind = 6. They're spent by a message from the vault,
+ * so they stay the same whatever happens to its keys.
+ */
+CREATE TABLE p2_singletons (
+  id INTEGER NOT NULL PRIMARY KEY,
+  p2_puzzle_id INTEGER NOT NULL UNIQUE,
+  nonce INTEGER NOT NULL UNIQUE,
+  FOREIGN KEY (p2_puzzle_id) REFERENCES p2_puzzles(id) ON DELETE CASCADE
+);
+
+/*
+ * Coins that a vault has reserved for an offer are a p2 puzzle with kind = 7. They can be spent
+ * with a fixed set of conditions, which is how the offer is taken, or by a message from the vault,
+ * which is how it takes them back.
+ *
+ * Versions:
+ * Legacy = 0
+ * FixedPuzzleMember = 1
+ *
+ * The conditions are the solution of the fixed side, and come from the coin's memo.
+ */
+CREATE TABLE p2_conditions_or_singletons (
+  id INTEGER NOT NULL PRIMARY KEY,
+  p2_puzzle_id INTEGER NOT NULL UNIQUE,
+  nonce INTEGER NOT NULL,
+  version INTEGER NOT NULL,
+  fixed_conditions_hash BLOB NOT NULL,
+  fixed_conditions BLOB NOT NULL,
+  FOREIGN KEY (p2_puzzle_id) REFERENCES p2_puzzles(id) ON DELETE CASCADE
+);
+
+/*
+ * Reserved coins belong to an offer, even if this wallet doesn't have it. So they can be spent
+ * when they're asked for, but they're never picked for something else.
+ */
+DROP VIEW selectable_coins;
+
+CREATE VIEW selectable_coins AS
+SELECT *
+FROM wallet_coins
+WHERE 1=1
+  AND created_height IS NOT NULL
+  AND spent_height IS NULL
+  AND mempool_item_hash IS NULL
+  AND offer_hash IS NULL
+  AND p2_puzzle_kind NOT IN (5, 7)
+  AND NOT EXISTS (
+    SELECT 1 FROM mempool_coins
+    WHERE mempool_coins.coin_id = wallet_coins.coin_id
+  )
+  AND (
+    clawback_expiration_seconds IS NULL
+    OR (
+      clawback_version = 2
+      AND clawback_receiver_p2_puzzle_id IS NOT NULL
+      AND unixepoch() >= clawback_expiration_seconds
+    )
+  )
+  AND (
+    option_expiration_seconds IS NULL
+    OR (option_creator_p2_puzzle_id IS NOT NULL AND unixepoch() >= option_expiration_seconds)
+  );

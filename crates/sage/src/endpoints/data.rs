@@ -88,7 +88,9 @@ impl Sage {
         let synced_coins = wallet.db.synced_coin_count().await?;
 
         let receive_p2_puzzle_hash = match wallet.kind {
-            WalletKind::Bls { .. } => wallet.change_p2_puzzle_hash().await?,
+            WalletKind::Bls { .. } | WalletKind::Vault { .. } => {
+                wallet.change_p2_puzzle_hash().await?
+            }
             WalletKind::Watch => self
                 .watched_p2_puzzle_hashes(wallet.fingerprint)
                 .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())

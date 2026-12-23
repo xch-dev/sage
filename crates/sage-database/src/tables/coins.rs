@@ -189,7 +189,7 @@ impl Database {
             "SELECT c.hash FROM coins c JOIN coins parent ON parent.hash = c.parent_coin_hash
              WHERE c.created_height > ? AND c.asset_id = 0 AND c.spent_height IS NULL
                AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL
-               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4))",
+               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4, 6))",
         )
         .bind(checkpoint.map_or(-1, i64::from))
         .fetch_all(&self.pool)
@@ -700,7 +700,7 @@ async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>, spent: bool) -> Re
         "
         SELECT coin_hash FROM wallet_coins
         WHERE spent_height {predicate}
-        AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
+        AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4, 6))
         UNION
         SELECT coins.hash AS coin_hash FROM partial_offers
         INNER JOIN coins ON coins.hash = partial_offers.coin_hash

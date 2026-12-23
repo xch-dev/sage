@@ -11,7 +11,7 @@ use sage_api::{
     SetSelectedTheme, SetSelectedThemeResponse, SetTargetPeers, SetTargetPeersResponse,
     SetTransactionExpiration, SetTransactionExpirationResponse,
 };
-use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, RpcAccess, TESTNET11};
+use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, TESTNET11, WalletKind};
 use sage_wallet::SyncCommand;
 use tracing::Level;
 
@@ -136,6 +136,10 @@ impl Sage {
             .find(|w| w.fingerprint == req.fingerprint)
             .ok_or(Error::UnknownFingerprint)?;
 
+        if matches!(config.kind, WalletKind::Vault { .. }) && config.network != req.name {
+            return Err(Error::VaultNetwork);
+        }
+
         config.network = req.name;
 
         self.save_config()?;
@@ -259,13 +263,5 @@ impl Sage {
 
         self.config.rpc.port = port;
         self.save_config()
-    }
-
-    /// Sets what RPC clients can do. It applies to a running server's next request.
-    pub fn set_rpc_access(&mut self, access: RpcAccess) -> Result<()> {
-        let previous = std::mem::replace(&mut self.config.rpc.access, access);
-        // Only this file, so that a failure can't leave the new setting on disk.
-        self.save_app_config()
-            .inspect_err(|_| self.config.rpc.access = previous)
     }
 }

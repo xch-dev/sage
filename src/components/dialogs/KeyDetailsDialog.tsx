@@ -1,4 +1,4 @@
-import { commands, KeyInfo, SecretKeyInfo, WalletInfo } from '@/bindings';
+import { commands, KeyInfo, SecretKeyInfo } from '@/bindings';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { Trans } from '@lingui/react/macro';
@@ -9,14 +9,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 
 export interface KeyDetailsDialogProps {
   keyInfo: KeyInfo | null;
-  /** The wallet that uses this key, if any. */
-  wallet: WalletInfo | null;
+  /** The names of the wallets that use this key. */
+  walletNames: string[];
   onClose: () => void;
 }
 
 export function KeyDetailsDialog({
   keyInfo,
-  wallet,
+  walletNames,
   onClose,
 }: KeyDetailsDialogProps) {
   const { addError } = useErrors();
@@ -81,7 +81,11 @@ export function KeyDetailsDialog({
                 <Trans>Wallet</Trans>
               </h3>
               <p className='text-sm text-muted-foreground'>
-                {wallet ? wallet.name : <Trans>Not used by a wallet</Trans>}
+                {walletNames.length > 0 ? (
+                  walletNames.join(', ')
+                ) : (
+                  <Trans>Not used by a wallet</Trans>
+                )}
               </p>
             </div>
             <div>

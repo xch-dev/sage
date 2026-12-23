@@ -55,15 +55,21 @@ const key: KeyInfo = {
   kind: 'bls',
   public_key: '',
   has_secrets: true,
+  used_by: [1],
 };
 
 async function openDelete(
-  state: 'loaded' | 'loading' | 'watch' | 'missing' = 'loaded',
+  state: 'loaded' | 'loading' | 'watch' | 'vault' | 'missing' = 'loaded',
 ) {
   const info: WalletInfo = {
     name: 'Disposable',
     fingerprint: 1,
-    kind: state === 'watch' ? { watch: { addresses: ['dummy'] } } : 'bls',
+    kind:
+      state === 'watch'
+        ? { watch: { addresses: ['dummy'] } }
+        : state === 'vault'
+          ? { vault: { vault_id: 'vault1a', launcher_id: '00', keys: [2] } }
+          : 'bls',
     network_id: 'testnet11',
     emoji: null,
   };
@@ -98,6 +104,8 @@ it.each([
   ['Keys on this device', 'bls', key, null],
   ['Keys kept elsewhere', 'bls', { ...key, has_secrets: false }, 'Cold'],
   ['2 addresses', { watch: { addresses: ['a', 'b'] } }, null, 'Watch Only'],
+  ['Keys on this device', { vault: { keys: [2] } }, null, 'Vault'],
+  ['Keys kept elsewhere', { vault: { keys: [] } }, null, 'Vault'],
   [null, 'bls', undefined, null],
 ] as const)(
   'says %j and opens when clicked',
@@ -135,6 +143,7 @@ it.each([
       '2 addresses',
       'Cold',
       'Watch Only',
+      'Vault',
     ]) {
       expect(screen.queryAllByText(text)).toHaveLength(
         text === hint || text === badge ? 1 : 0,
@@ -185,6 +194,26 @@ it('offers no key removal for a watch wallet', async () => {
   expect(dialog.textContent).not.toContain('mnemonic');
   expect(screen.queryByRole('switch')).toBeNull();
   expect(confirm.hasAttribute('disabled')).toBe(false);
+});
+
+it('keeps the keys of a deleted vault unless asked, and warns about removing them', async () => {
+  promptIfEnabled.mockResolvedValue(true);
+  const { confirm } = await openDelete('vault');
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.textContent).toContain("The vault itself isn't closed");
+  expect(dialog.textContent).not.toContain('mnemonic');
+  const keys = screen.getByRole('switch');
+  expect(keys.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(keys);
+  expect(dialog.textContent).toContain('Without a backup of them');
+  fireEvent.click(keys);
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(deleteWallet).toHaveBeenCalledWith({
+      fingerprint: 1,
+      delete_keys: false,
+    }),
+  );
 });
 
 it.each(['loading', 'missing'] as const)(

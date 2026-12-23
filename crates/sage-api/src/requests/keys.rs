@@ -428,7 +428,7 @@ pub struct AddKeyResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Keys",
-        description = "Permanently remove a key from the keychain. A key that a wallet uses can only be removed by deleting the wallet. This can't be undone."
+        description = "Permanently remove a key from the keychain. A key that a BLS wallet uses can only be removed by deleting the wallet, and one that a vault uses is only removed if delete_vault_key is set. This can't be undone."
     )
 )]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -438,6 +438,11 @@ pub struct DeleteKey {
     /// Key fingerprint
     #[cfg_attr(feature = "openapi", schema(example = 1_234_567_890))]
     pub fingerprint: u32,
+    /// Whether to remove the key even though a vault uses it. Without another copy of the key, the
+    /// vault may not be possible to use or recover anymore
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub delete_vault_key: bool,
 }
 
 /// Response for key removal

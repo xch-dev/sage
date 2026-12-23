@@ -7,11 +7,14 @@ use chia_wallet_sdk::{
     },
     prelude::*,
 };
-use sage_database::{DatabaseTx, Derivation};
+use sage_database::{DatabaseTx, Derivation, VaultAddressRow};
 
-use crate::{WalletError, WalletKind};
+use crate::{WalletError, WalletKind, vault_p2_puzzle_hash};
 
 use super::Wallet;
+
+/// An unused address can come before a used one, so this many are synced from the start.
+pub const INITIAL_VAULT_ADDRESSES: u32 = 101;
 
 impl Wallet {
     /// Inserts a range of unhardened derivations to the database.
@@ -47,14 +50,46 @@ impl Wallet {
         Ok(puzzle_hashes)
     }
 
+    /// Inserts the vault's addresses up to this many, and returns the new ones.
+    pub async fn insert_vault_addresses(
+        &self,
+        tx: &mut DatabaseTx<'_>,
+        count: u32,
+    ) -> Result<Vec<Bytes32>, WalletError> {
+        let launcher_id = self.launcher_id()?;
+
+        let mut puzzle_hashes = Vec::new();
+
+        for nonce in tx.vault_address_count().await?..count {
+            let p2_puzzle_hash = vault_p2_puzzle_hash(launcher_id, nonce);
+
+            tx.insert_vault_address(VaultAddressRow {
+                p2_puzzle_hash,
+                nonce,
+            })
+            .await?;
+
+            puzzle_hashes.push(p2_puzzle_hash);
+        }
+
+        Ok(puzzle_hashes)
+    }
+
     pub async fn p2_puzzle_hashes(
         &self,
         count: u32,
         hardened: bool,
         reuse: bool,
     ) -> Result<Vec<Bytes32>, WalletError> {
-        if !matches!(self.kind, WalletKind::Bls { .. }) {
-            return Err(WalletError::DerivationsNotSupported);
+        match self.kind {
+            WalletKind::Bls { .. } => {}
+            // Every address of a vault is the same to it, so there's no reason to use another one.
+            WalletKind::Vault { launcher_id, .. } if !hardened => {
+                return Ok(vec![vault_p2_puzzle_hash(launcher_id, 0); count as usize]);
+            }
+            WalletKind::Vault { .. } | WalletKind::Watch => {
+                return Err(WalletError::DerivationsNotSupported);
+            }
         }
 
         let mut tx = self.db.read_tx().await?;
