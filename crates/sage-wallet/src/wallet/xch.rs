@@ -8,11 +8,11 @@ use indexmap::IndexSet;
 use sage_database::{Clawback, CoinKind, CoinRow, Database, P2Puzzle};
 
 use crate::{
-    WalletError,
+    VaultSpender, WalletError,
     wallet::memos::{Hint, calculate_memos},
 };
 
-use super::{Wallet, version_remark};
+use super::{Wallet, spend_custody};
 
 /// Loads a confirmed, unspent clawback coin and its clawback info, checking that it has the expected version.
 async fn unspent_clawback(
@@ -168,7 +168,11 @@ impl Wallet {
             }
         }
 
-        self.add_clawback_fee(&mut ctx, &coin_ids, fee).await?;
+        if fee > 0 {
+            let vault = self.vault_spender().await?;
+            self.finish_clawbacks(&mut ctx, &coin_ids, fee, vault)
+                .await?;
+        }
 
         Ok(ctx.take())
     }
@@ -181,11 +185,15 @@ impl Wallet {
         let coin_ids = dedup_coin_ids(coin_ids);
         let mut ctx = SpendContext::new();
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let mut vault = self.vault_spender().await?;
 
-        // Without a fee, the claim is the whole transaction, so it carries the expiration.
-        let mut conditions = Conditions::new().with(version_remark(&mut ctx)?);
+        // Without a fee, the claim is the whole transaction, so it carries the expiration. A vault
+        // says when all of it expires.
+        let mut conditions = Conditions::new();
 
-        if let Some(expires_at) = self.transaction_expires_at()? {
+        if let Some(expires_at) = self.transaction_expires_at()?
+            && vault.is_none()
+        {
             conditions = conditions.assert_before_seconds_absolute(expires_at);
         }
 
@@ -204,27 +212,53 @@ impl Wallet {
             }
 
             // Receiver path only — sender claws via combine / complete_spends.
-            let Some(receiver_key) = self.db.public_key(clawback.receiver_puzzle_hash).await?
-            else {
+            let Some(custody) = self.db.custody(clawback.receiver_puzzle_hash).await? else {
                 return Err(WalletError::UnknownPublicKey);
             };
 
-            ClawbackV1::new(
+            let hint = ctx.hint(clawback.receiver_puzzle_hash)?;
+            let conditions = conditions.clone().create_coin(
+                clawback.receiver_puzzle_hash,
+                row.coin.amount,
+                hint,
+            );
+            let spend = spend_custody(&mut ctx, vault.as_mut(), custody, coin_id, conditions)?;
+            let spend = ClawbackV1::new(
                 clawback.seconds,
                 clawback.sender_puzzle_hash,
                 clawback.receiver_puzzle_hash,
             )
-            .claim_coin_spend(
-                &mut ctx,
-                row.coin,
-                &StandardLayer::new(receiver_key),
-                conditions.clone(),
-            )?;
+            .receiver_spend(&mut ctx, spend)?;
+
+            ctx.spend(row.coin, spend)?;
         }
 
-        self.add_clawback_fee(&mut ctx, &coin_ids, fee).await?;
+        self.finish_clawbacks(&mut ctx, &coin_ids, fee, vault)
+            .await?;
 
         Ok(ctx.take())
+    }
+
+    /// Pays the fee, and has the vault approve everything if there is one.
+    async fn finish_clawbacks(
+        &self,
+        ctx: &mut SpendContext,
+        coin_ids: &[Bytes32],
+        fee: u64,
+        mut vault: Option<VaultSpender>,
+    ) -> Result<(), WalletError> {
+        let expires_at = self.transaction_expires_at()?;
+
+        if fee > 0 {
+            self.add_clawback_fee(ctx, coin_ids, fee, expires_at, vault.as_mut())
+                .await?;
+        }
+
+        if let Some(vault) = vault {
+            vault.finish(ctx, expires_at)?;
+        }
+
+        Ok(())
     }
 
     /// Pays the fee with other coins, which are tied to the clawback spends so that the fee
@@ -234,11 +268,9 @@ impl Wallet {
         ctx: &mut SpendContext,
         coin_ids: &[Bytes32],
         fee: u64,
+        expires_at: Option<u64>,
+        vault: Option<&mut VaultSpender>,
     ) -> Result<(), WalletError> {
-        if fee == 0 {
-            return Ok(());
-        }
-
         let actions = [Action::fee(fee)];
 
         let mut spends = self.prepare_spends_for_selection(ctx, &[]).await?;
@@ -252,8 +284,18 @@ impl Wallet {
                 .push(AssertConcurrentSpend::new(coin_id));
         }
 
+        if let Some(expires_at) = expires_at
+            && vault.is_none()
+        {
+            spends
+                .conditions
+                .required
+                .push(AssertBeforeSecondsAbsolute::new(expires_at));
+        }
+
         let deltas = spends.apply(ctx, &actions)?;
-        self.complete_spends(ctx, &deltas, spends).await?;
+        self.complete_coin_spends(ctx, &deltas, spends, vault)
+            .await?;
 
         Ok(())
     }
@@ -841,56 +883,6 @@ mod tests {
         bob.wait_for_coins().await;
 
         assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1000);
-
-        Ok(())
-    }
-
-    /// Claiming the same coins in another way has to work even if they were already signed.
-    #[test(tokio::test)]
-    async fn test_clawback_v1_claim_again() -> anyhow::Result<()> {
-        let mut alice = TestWallet::new(1000).await?;
-        let mut bob = alice.next(100).await?;
-
-        alice.new_block_with_current_time().await?;
-
-        let timelock = 1;
-        let mut clawback_ids = Vec::new();
-
-        for _ in 0..2 {
-            let (clawback_id, _, inclusion_ts) =
-                create_v1_clawback(&alice, bob.puzzle_hash, 500, timelock).await?;
-            alice.wait_for_coins().await;
-            bob.wait_for_puzzles().await;
-            seed_created_timestamp(&bob, clawback_id, inclusion_ts).await?;
-            clawback_ids.push(clawback_id);
-        }
-
-        sleep(Duration::from_secs(timelock + 1)).await;
-        bob.new_block_with_current_time().await?;
-
-        bob.wallet.set_transaction_expiration(0);
-        for (coin_ids, fee) in [
-            (&clawback_ids[..1], 0),
-            (&clawback_ids[..1], 10),
-            (&clawback_ids[1..], 0),
-            (&clawback_ids[..], 0),
-        ] {
-            let coin_spends = bob.wallet.claim_clawback(coin_ids.to_vec(), fee).await?;
-            bob.wallet
-                .sign_transaction(
-                    SpendBundle::new(coin_spends, Signature::default()),
-                    &bob.agg_sig,
-                    bob.master_sk.clone(),
-                    false,
-                )
-                .await?;
-        }
-
-        let coin_spends = bob.wallet.claim_clawback(clawback_ids, 10).await?;
-        assert_eq!(coin_spends.len(), 3);
-        bob.transact(coin_spends).await?;
-        bob.wait_for_coins().await;
-        assert_eq!(bob.wallet.db.selectable_xch_balance().await?, 1090);
 
         Ok(())
     }

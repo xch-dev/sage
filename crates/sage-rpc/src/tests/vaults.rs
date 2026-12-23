@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use anyhow::{Result, bail};
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,
@@ -8,8 +10,9 @@ use chia_wallet_sdk::{
     utils::Address,
 };
 use sage_api::{
-    AddVaultKey, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit, GetWalletAddress,
-    ImportVault, SetChangeAddress, VaultKeyKind, VaultKeyRole, VaultState, WalletKind,
+    AddVaultKey, Combine, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit,
+    GetWalletAddress, ImportVault, SetChangeAddress, VaultKeyKind, VaultKeyRole, VaultState,
+    WalletKind,
 };
 use sage_database::{VaultConfig, VaultLayout};
 use sage_wallet::{
@@ -578,6 +581,91 @@ async fn test_send_from_a_vault() -> Result<()> {
     // Another can be made before the first is confirmed.
     app.send_xch(send(700, true)).await?;
 
+    wait_until_confirmed(&app, 3000 - 1200 - 20).await?;
+
+    Ok(())
+}
+
+/// Not everything that Sage makes can be recognized by the parser that requests are checked with.
+/// It's signed anyway if it comes back the way it was made.
+#[tokio::test]
+async fn test_sign_what_sage_made_for_a_vault() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+    app.sim
+        .lock()
+        .await
+        .new_coin(vault_p2_puzzle_hash(launcher_id, 0), 1000);
+
+    app.import_vault(import(vault_id(launcher_id), Some(mnemonic(1))))
+        .await?;
+    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+        .await;
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    app.send_xch(SendXch {
+        address: Address::new(Bytes32::new([1; 32]), "txch".to_string())
+            .encode()
+            .expect("valid address"),
+        amount: Amount::u64(600),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        deduct_fee: false,
+        coin_ids: None,
+        memos: Vec::new(),
+        clawback: Some(now + 1000),
+        confirmed_handles: Vec::new(),
+        auto_submit: true,
+    })
+    .await?;
+    wait_until_confirmed(&app, 400).await?;
+
+    let coins = app
+        .get_coins(GetCoins {
+            asset_id: None,
+            offset: 0,
+            limit: 10,
+            sort_mode: CoinSortMode::Amount,
+            filter_mode: CoinFilterMode::Clawback,
+            ascending: true,
+        })
+        .await?
+        .coins;
+    assert_eq!(coins.len(), 1);
+
+    let response = app
+        .combine(Combine {
+            coin_ids: vec![coins[0].coin_id.clone()],
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            auto_submit: false,
+        })
+        .await?;
+
+    let sign = |coin_spends: Vec<CoinSpendJson>| SignCoinSpends {
+        coin_spends,
+        aggregated_signature: None,
+        auto_submit: true,
+        partial: false,
+    };
+
+    let mut changed = response.coin_spends.clone();
+    changed.reverse();
+    let error = app.sign_coin_spends(sign(changed)).await.unwrap_err();
+    assert!(
+        error.to_string().contains("can't tell everything"),
+        "{error}"
+    );
+
+    app.sign_coin_spends(sign(response.coin_spends)).await?;
+    wait_until_confirmed(&app, 1000).await?;
+
+    Ok(())
+}
+
+/// Waits until nothing is pending, and the wallet has this much.
+async fn wait_until_confirmed(app: &TestApp, balance: u64) -> Result<()> {
     timeout(Duration::from_secs(30), async {
         loop {
             let status = app.get_sync_status(GetSyncStatus {}).await?;
@@ -586,14 +674,12 @@ async fn test_send_from_a_vault() -> Result<()> {
                 .await?
                 .transactions;
 
-            if pending.is_empty() && status.selectable_balance == Amount::u64(3000 - 1200 - 20) {
-                return Result::<()>::Ok(());
+            if pending.is_empty() && status.selectable_balance == Amount::u64(balance) {
+                return Ok(());
             }
 
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
-    .await??;
-
-    Ok(())
+    .await?
 }

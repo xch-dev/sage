@@ -6,15 +6,19 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use chia_wallet_sdk::prelude::*;
 use sage_database::{DatabaseTx, VaultConfigSource, VaultHistory, VaultLayout};
+use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use crate::{
-    Wallet, WalletError, WalletPeer, is_vault_puzzle_hash, parse_vault_coin_spend, vault_hashes,
-    vault_layout_hashes,
+    VaultStatus, Wallet, WalletError, WalletPeer, is_vault_puzzle_hash, parse_vault_coin_spend,
+    vault_hashes, vault_layout_hashes,
 };
 
 /// A reorg could still change anything newer than this.
@@ -22,6 +26,9 @@ const REORG_BLOCKS: u32 = 32;
 
 /// How many times to start over when the chain changes while the vault is being followed.
 const MAX_ROUNDS: usize = 5;
+
+/// How long to wait for the vault's newest coin before saying that it isn't known.
+const FOLLOW_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Wallet {
     /// Whether a coin is the vault's own, rather than one that it holds.
@@ -31,6 +38,22 @@ impl Wallet {
                 || self.db.read_tx().await?.is_vault_coin(coin).await?),
             None => Ok(false),
         }
+    }
+
+    /// What the vault is doing. Whenever it's spent, its newest coin has to be looked up, which is
+    /// waited for if that's happening right now.
+    pub async fn vault_status(&self) -> Result<VaultStatus, WalletError> {
+        let launcher_id = self.launcher_id()?;
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?;
+
+        if status.history.current().is_some() || status.history.is_melted() {
+            return Ok(status);
+        }
+
+        // If it takes too long, there's no need to keep the user waiting for an error.
+        let _guard = timeout(FOLLOW_TIMEOUT, self.vault_follow_lock.lock()).await;
+
+        VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await
     }
 
     /// Follows the vault to its newest coin, and subscribes to the coins that could still change.

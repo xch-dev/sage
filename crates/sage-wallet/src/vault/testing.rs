@@ -298,35 +298,52 @@ pub async fn fund(wallet: &mut TestWallet, amounts: &[u64]) -> anyhow::Result<()
     wait_for_balance(wallet, expected).await
 }
 
-/// Waits until the wallet has exactly this much, with nothing pending. A vault also has to have
-/// caught up with its own coin, which is followed separately from the coins that it has.
+/// Waits until the wallet has exactly this much, with nothing pending.
 pub async fn wait_for_balance(wallet: &mut TestWallet, balance: u128) -> anyhow::Result<()> {
     timeout(Duration::from_secs(30), async {
-        loop {
-            let db = &wallet.wallet.db;
-            let is_synced = match wallet.wallet.kind.launcher_id() {
-                Some(launcher_id) => {
-                    let history = db.vault_history(launcher_id).await?;
-                    let sim = wallet.sim.lock().await;
-                    history.current().is_some_and(|current| {
-                        sim.coin_state(current.coin.coin_id())
-                            .is_some_and(|state| state.spent_height.is_none())
-                    })
-                }
-                None => true,
-            };
-
-            if is_synced
-                && db.mempool_items().await?.is_empty()
-                && db.selectable_xch_balance().await? == balance
-            {
-                return Ok(());
-            }
-
+        while !is_synced(wallet).await?
+            || wallet.wallet.db.selectable_xch_balance().await? != balance
+        {
             wallet.consume_until(|_| true).await;
         }
+
+        Ok(())
     })
     .await?
+}
+
+/// Waits until everything that the wallet did is confirmed, and known.
+pub async fn wait_for_sync(wallet: &mut TestWallet) -> anyhow::Result<()> {
+    timeout(Duration::from_secs(30), async {
+        while !is_synced(wallet).await? {
+            wallet.consume_until(|_| true).await;
+        }
+
+        Ok(())
+    })
+    .await?
+}
+
+/// Whether nothing is pending. A vault also has to have caught up with its own coin, which is
+/// followed separately from the coins that it has.
+async fn is_synced(wallet: &TestWallet) -> anyhow::Result<bool> {
+    let db = &wallet.wallet.db;
+
+    if let Some(launcher_id) = wallet.wallet.kind.launcher_id() {
+        let history = db.vault_history(launcher_id).await?;
+        let sim = wallet.sim.lock().await;
+
+        let is_current = history.current().is_some_and(|current| {
+            sim.coin_state(current.coin.coin_id())
+                .is_some_and(|state| state.spent_height.is_none())
+        });
+
+        if !is_current {
+            return Ok(false);
+        }
+    }
+
+    Ok(db.mempool_items().await?.is_empty() && db.unsynced_coins(1).await?.is_empty())
 }
 
 /// Signs what the vault's wallet made, the way that Sage does.

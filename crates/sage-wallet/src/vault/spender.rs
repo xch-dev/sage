@@ -9,7 +9,7 @@ use chia_wallet_sdk::{
     driver::{P2Singleton, Vault, VaultInfo},
     prelude::*,
 };
-use sage_database::{Database, VaultLayout};
+use sage_database::VaultLayout;
 
 use crate::{VAULT_MESSAGE_MODE, VaultSafetyError, VaultStatus, WalletError, spend_everyday_side};
 
@@ -23,15 +23,11 @@ pub struct VaultSpender {
 }
 
 impl VaultSpender {
-    pub async fn load(
-        db: &Database,
+    pub fn new(
         launcher_id: Bytes32,
+        status: VaultStatus,
         keys: &[PublicKey],
     ) -> Result<Self, WalletError> {
-        let mut tx = db.read_tx().await?;
-        let status = VaultStatus::load(&mut tx, launcher_id).await?;
-        drop(tx);
-
         if status.history.is_melted() {
             return Err(VaultSafetyError::Closed.into());
         }

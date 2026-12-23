@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT sender_puzzle_hash, receiver_puzzle_hash, expiration_seconds, version\n        FROM p2_puzzles\n        INNER JOIN clawbacks ON clawbacks.p2_puzzle_id = p2_puzzles.id\n        WHERE p2_puzzles.hash = ?\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "sender_puzzle_hash",
+        "ordinal": 0,
+        "type_info": "Blob"
+      },
+      {
+        "name": "receiver_puzzle_hash",
+        "ordinal": 1,
+        "type_info": "Blob"
+      },
+      {
+        "name": "expiration_seconds",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "version",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "85f16388eeb410a2bdd164497809da8ab8f1008933009222498186052652758c"
+}
