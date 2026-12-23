@@ -417,7 +417,7 @@ export function WalletCard({
                 <Trans>You can watch these addresses again later.</Trans>
               ) : vault ? (
                 <Trans>
-                  The vault itself isn&apos;t closed. To add it again, keep its
+                  This doesn&apos;t close the vault. To add it again, keep its
                   vault ID or recovery kit.
                 </Trans>
               ) : (

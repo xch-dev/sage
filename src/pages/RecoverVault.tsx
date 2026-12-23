@@ -170,15 +170,21 @@ function RecoveryForm({
             <Trans>
               Coins are set aside for offers that this wallet doesn&apos;t have.
               Somebody may still be able to take those offers, until you take
-              the coins back on the Offers page. That has to wait until the
-              recovery is finished.
-            </Trans>
+              the coins back on the Offers page.
+            </Trans>{' '}
+            {!setup.everyday.can_sign && (
+              <Trans>That has to wait until the recovery is finished.</Trans>
+            )}
           </p>
         )}
       </Panel>
       <Panel title={<Trans>Recovery Key</Trans>}>
         {recovery.can_sign && (
-          <div role='radiogroup' className='space-y-2'>
+          <div
+            role='radiogroup'
+            aria-label={t`Recovery Key`}
+            className='space-y-2'
+          >
             <Choice
               icon={LifeBuoy}
               isSelected={useCopy}

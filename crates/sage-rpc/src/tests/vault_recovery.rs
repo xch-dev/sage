@@ -20,7 +20,7 @@ use super::{
     vault_creation::add_payer,
     vault_keys::{
         bury, delete, disconnect, has_state, last_operation, new_everyday_key, reconnect,
-        update_peak, vault, wait_for, wait_for_change,
+        update_peak, vault, wait_for, wait_for_change, wait_until_settled,
     },
     vault_transactions::{pay, setup},
     vaults::{
@@ -659,6 +659,14 @@ async fn spend_elsewhere(
     Ok(())
 }
 
+/// An everyday key that comes from a wallet's key.
+fn derived_key(seed: u8, index: u32) -> PublicKey {
+    [12381, 8444, 12, index]
+        .into_iter()
+        .fold(secret_key(seed), |key, index| key.derive_hardened(index))
+        .public_key()
+}
+
 async fn start_elsewhere(app: &TestApp, target: VaultConfig) -> Result<()> {
     spend_elsewhere(app, 2, |ctx, vault, status| {
         let config = status.config.as_ref().expect("known");
@@ -804,6 +812,32 @@ async fn test_key_replaced_elsewhere() -> Result<()> {
     Ok(())
 }
 
+/// Another device can also change to a key that's derived from the old one, which Sage has then.
+#[tokio::test]
+async fn test_key_derived_elsewhere() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let target = VaultConfig::new(derived_key(1, 0), secret_key(2).public_key(), WAIT);
+    replace_elsewhere(&app, &target).await?;
+    refresh(&app).await?;
+    let new_key = hex::encode(target.everyday.bls_keys().next().expect("one").to_bytes());
+    let info = wait_for(&app, |info| {
+        info.setup
+            .as_ref()
+            .is_some_and(|setup| setup.everyday.keys[0].key == new_key && setup.everyday.can_sign)
+    })
+    .await?;
+    assert_eq!(
+        info.setup.expect("known").everyday.keys[0].fingerprint,
+        Some(secret_key(1).public_key().get_fingerprint())
+    );
+
+    bury(&app).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    wait_until_settled(&wallet).await?;
+    assert!(vault(&app).await?.former_keys.is_empty());
+    Ok(())
+}
+
 /// Another device replaced the recovery key while a change was pending here, which the change would
 /// bring back.
 #[tokio::test]
@@ -883,20 +917,14 @@ async fn test_failed_start_never_comes_back() -> Result<()> {
 /// The key that a recovery leads to can come from the same words as the one that it replaces.
 #[tokio::test]
 async fn test_add_words_of_several_keys() -> Result<()> {
-    let derived = |index: u32| {
-        [12381, 8444, 12, index]
-            .into_iter()
-            .fold(secret_key(1), |key, index| key.derive_hardened(index))
-            .public_key()
-    };
     let app = connected_app().await?;
-    let config = VaultConfig::new(derived(0), secret_key(2).public_key(), WAIT);
+    let config = VaultConfig::new(derived_key(1, 0), secret_key(2).public_key(), WAIT);
     let launcher_id = create_vault(&app, &config, &[]).await?;
     app.import_vault(import(vault_id(launcher_id), Some(mnemonic(2))))
         .await?;
     wait_for(&app, |info| info.setup.is_some()).await?;
 
-    let target = VaultConfig::new(derived(1), secret_key(2).public_key(), WAIT);
+    let target = VaultConfig::new(derived_key(1, 1), secret_key(2).public_key(), WAIT);
     start_elsewhere(&app, target).await?;
     refresh(&app).await?;
     wait_for(&app, |info| info.recovery.is_some()).await?;

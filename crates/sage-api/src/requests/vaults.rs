@@ -56,7 +56,7 @@ pub struct FindVaultsResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "List the wallets that can pay for a new vault, or for the recovery of one. A vault can't pay for its own creation. Only the seed phrase wallets on the current network that Sage can sign for are included."
+        description = "List the wallets that can pay for a new vault, or for the recovery of one. A vault can't pay for its own creation. Only the seed phrase wallets on the current network that Sage can sign for, and that have been opened before, are included."
     )
 )]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -227,7 +227,7 @@ pub struct CancelVaultOperationResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Replace the open vault's keys or its recovery wait, signed by its everyday keys. Whatever isn't given stays the same. The vault's address and everything in it stay where they are. It takes effect in the next block, and the vault can't be used for anything else until then. Everything that the old keys signed stops working, except for offers that coins were set aside for. The old keys stay in the keychain, and `former_keys` lists them once they aren't needed anymore. Recovery kits from before this no longer match."
+        description = "Replace the open vault's keys or its recovery wait, signed by its everyday keys. Whatever isn't given stays the same. The vault's address and everything in it stay where they are. It takes effect once the vault's pending transactions are confirmed or have expired, and the vault can't be used for anything else until then. Everything that the old keys signed stops working, except for offers that coins were set aside for. The old keys stay in the keychain, and `former_keys` lists them once they aren't needed anymore. Recovery kits from before this no longer match."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -474,7 +474,7 @@ pub type FinishVaultRecoveryResponse = VaultRecoveryResponse;
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Say that the user started the open vault's running recovery on another device, so that it's `is_expected`. This only changes what Sage shows."
+        description = "Say that the user started the open vault's running recovery on another device, so that it's `is_expected`. Nothing is submitted, but `finish_vault_recovery` can then allow what it refused before, so only do this if it's true."
     )
 )]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -510,7 +510,8 @@ pub struct ImportVault {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub recovery_kit: Option<String>,
-    /// The words, or hex encoded secret key, of one of the vault's keys, to add to the keychain
+    /// The words, or hex encoded secret key, of one of the vault's keys, to add to the keychain. It can
+    /// also be the key of a wallet that one of them is derived from
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub key: Option<String>,
@@ -616,7 +617,7 @@ pub type TakeBackReservedCoinsResponse = TransactionResponse;
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Add a key to the keychain that Sage can sign for the open vault with. It's only added if it's one of the vault's keys, now or once a running recovery finishes."
+        description = "Add a key to the keychain that Sage can sign for the open vault with. It's only added if it's one of the vault's keys, now or once a running recovery finishes, or if one of those is derived from it."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]

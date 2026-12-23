@@ -5,7 +5,7 @@ use chia_wallet_sdk::{
     clvm_traits::{FromClvm, clvm_quote},
     clvm_utils::ToTreeHash,
     clvmr::{Allocator, NodePtr, SExp},
-    driver::{Cat, MipsSpend, P2Singleton, Vault, VaultVersion},
+    driver::{Cat, CatInfo, CatSpend, MipsSpend, P2Singleton, Vault, VaultVersion},
     prelude::*,
     puzzles::SINGLETON_LAUNCHER_HASH,
     test::{Simulator, sign_transaction},
@@ -241,7 +241,7 @@ impl Test {
         VaultCheck {
             launcher_id: self.launcher_id(),
             status: &self.status,
-            keys: &[key(1).pk, key(2).pk],
+            keys: &[key(9).pk],
             agg_sig_constants: &constants,
             action,
         }
@@ -949,7 +949,8 @@ fn test_keys_sign_nothing_else() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
 
-    for seed in [1, 2] {
+    // The third one is the vault's key in Sage, whatever the vault uses now.
+    for seed in [1, 2, 9] {
         // Another coin asks one of the vault's keys to sign whatever it wants.
         for conditions in [
             Conditions::new().agg_sig_me(key(seed).pk, b"hello".to_vec().into()),
@@ -1219,6 +1220,48 @@ async fn test_issue_token() -> anyhow::Result<()> {
             test.refuse(SPEND, coin_spends, VaultSafetyError::WrongApproval(eve_id));
         }
     }
+
+    Ok(())
+}
+
+/// The vault only approves how much is issued. If the rest was in the solution, it could be replaced
+/// after it's signed.
+#[test]
+fn test_issued_token_goes_where_its_puzzle_says() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let tail = EverythingWithSingletonTailArgs::new(test.launcher_id(), Bytes::default());
+    let program = ctx.curry(tail)?;
+    let solution = ctx.alloc(&EverythingWithSingletonTailSolution::new(
+        test.vault.info.custody_hash.into(),
+    ))?;
+
+    // It returns its solution.
+    let puzzle = ctx.alloc(&1)?;
+    let info = CatInfo::new(
+        ctx.tree_hash(program).into(),
+        None,
+        ctx.tree_hash(puzzle).into(),
+    );
+    let funds = test.sim.new_coin(address, 1000);
+    let coin = Coin::new(funds.coin_id(), info.puzzle_hash().into(), 1000);
+    let conditions = ctx.alloc(
+        &Conditions::new()
+            .create_coin(address, 1000, Memos::None)
+            .run_cat_tail(program, solution),
+    )?;
+    let spend = CatSpend::new(Cat::new(coin, None, info), Spend::new(puzzle, conditions));
+    Cat::spend_all(&mut ctx, &[spend])?;
+
+    let approval = test.use_coin(
+        &mut ctx,
+        funds,
+        Conditions::new().create_coin(coin.puzzle_hash, coin.amount, Memos::None),
+    )?;
+    let amount = message(&mut ctx, coin.coin_id(), &[])?;
+    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, amount, expires()])?;
+    test.refuse(SPEND, coin_spends, VaultSafetyError::NotQuoted);
 
     Ok(())
 }

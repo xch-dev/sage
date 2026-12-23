@@ -3257,7 +3257,8 @@ vault_id: string;
  */
 recovery_kit?: string | null; 
 /**
- * The words, or hex encoded secret key, of one of the vault's keys, to add to the keychain
+ * The words, or hex encoded secret key, of one of the vault's keys, to add to the keychain. It can
+ * also be the key of a wallet that one of them is derived from
  */
 key?: string | null; 
 /**
@@ -5382,8 +5383,8 @@ export type VaultFinishOption =
  */
 "shared_control" | 
 /**
- * It's refused, since the recovery can be stopped instead. Finishing it would hand the vault to
- * keys that Sage doesn't have, or could let whoever finishes it add to it
+ * It's refused, since the recovery can be stopped instead. It isn't known to be the user's, it
+ * would give the vault to keys that Sage doesn't have, or whoever finishes it could add to it
  */
 "stop_instead" | 
 /**
@@ -5548,7 +5549,8 @@ target: VaultSetup | null;
  */
 fee: Amount; 
 /**
- * The fingerprint of the wallet that pays for it, or `null` if the vault does
+ * The fingerprint of the wallet that pays for it. It's `null` if the vault does, or if there's no
+ * fee to pay for a recovery
  */
 payer: number | null; 
 /**
@@ -5560,7 +5562,7 @@ confirmations: number;
  */
 required_confirmations: number; 
 /**
- * Why nodes turned it down the last time that it was submitted
+ * Why it couldn't be submitted the last time, or signed again
  */
 error: string | null; 
 /**

@@ -144,6 +144,22 @@ export function hasEverydayKeys(vault: VaultInfo): boolean {
   return vault.setup?.everyday.can_sign ?? false;
 }
 
+/** Whether adding keys to Sage can be enough to send from the vault, since it can't use every kind. */
+export function canAddEverydayKeys({ setup }: VaultInfo): boolean {
+  if (!setup) return false;
+  const { keys, threshold } = setup.everyday;
+  return keys.filter((key) => key.kind === 'bls').length >= threshold;
+}
+
+/** Whether these are the same keys, whoever has them. */
+export function hasSameKeys(a: VaultKeyGroup, b: VaultKeyGroup): boolean {
+  return (
+    a.threshold === b.threshold &&
+    a.keys.length === b.keys.length &&
+    a.keys.every(({ key }) => b.keys.some((other) => other.key === key))
+  );
+}
+
 /** Whether the vault can send right now. It can't while it's being recovered or changed. */
 export function canUseVault(vault: VaultInfo): boolean {
   return (

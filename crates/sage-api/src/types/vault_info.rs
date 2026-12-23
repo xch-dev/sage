@@ -117,8 +117,8 @@ pub enum VaultFinishOption {
     /// it ends up with another recovery key or a shorter wait. This only makes sense if the user
     /// started the recovery
     SharedControl,
-    /// It's refused, since the recovery can be stopped instead. Finishing it would hand the vault to
-    /// keys that Sage doesn't have, or could let whoever finishes it add to it
+    /// It's refused, since the recovery can be stopped instead. It isn't known to be the user's, it
+    /// would give the vault to keys that Sage doesn't have, or whoever finishes it could add to it
     StopInstead,
     /// Somebody else's keys control the vault once it's finished, but Sage can recover it again right
     /// away. This only makes sense if the user started the recovery
@@ -273,13 +273,14 @@ pub struct VaultOperationInfo {
     pub target: Option<VaultSetup>,
     /// The transaction fee
     pub fee: Amount,
-    /// The fingerprint of the wallet that pays for it, or `null` if the vault does
+    /// The fingerprint of the wallet that pays for it. It's `null` if the vault does, or if there's no
+    /// fee to pay for a recovery
     pub payer: Option<u32>,
     /// How many blocks deep it is
     pub confirmations: u32,
     /// How many blocks deep it has to be to be final
     pub required_confirmations: u32,
-    /// Why nodes turned it down the last time that it was submitted
+    /// Why it couldn't be submitted the last time, or signed again
     pub error: Option<String>,
     /// When it was started, in seconds since the Unix epoch
     pub started_at: u64,

@@ -754,12 +754,10 @@ impl Sage {
         wallet: &Wallet,
         status: &VaultStatus,
         keys: &[VaultKey],
-    ) -> Result<Option<VaultOperationInfo>> {
+        row: VaultOperationRow,
+    ) -> Result<VaultOperationInfo> {
         let db = &wallet.db;
         let launcher_id = wallet.launcher_id()?;
-        let Some(row) = db.vault_operations().await?.pop() else {
-            return Ok(None);
-        };
 
         let peak = self.peer_state.lock().await.peak();
         let confirmations = row
@@ -801,7 +799,7 @@ impl Sage {
             }
         };
 
-        Ok(Some(VaultOperationInfo {
+        Ok(VaultOperationInfo {
             kind: match row.operation.kind {
                 VaultOperationKind::Create => sage_api::VaultOperationKind::Create,
                 VaultOperationKind::ChangeKeys => sage_api::VaultOperationKind::ChangeKeys,
@@ -817,7 +815,7 @@ impl Sage {
             required_confirmations: VAULT_FINAL_BLOCKS,
             error: row.error,
             started_at: row.inserted_timestamp,
-        }))
+        })
     }
 
     /// The keys that Sage has for the open vault, but that the vault has no use for anymore. Until
@@ -850,6 +848,11 @@ impl Sage {
             return Ok(Vec::new());
         }
 
+        // One of them could turn out to be what a current key is derived from.
+        if self.next_vault_key_search().await?.is_some() {
+            return Ok(Vec::new());
+        }
+
         // The vault can also use a key that's derived from one that it doesn't use anymore.
         let used: HashSet<u32> = vault_bls_keys(status.config.as_ref(), status.layout.as_ref())
             .into_iter()
@@ -879,10 +882,12 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
 
     while let Some(sage) = Weak::upgrade(&sage) {
         let interval = {
+            let linked = Sage::link_vault_keys(&sage).await;
             let sage = sage.read().await;
 
             // The same thing usually keeps going wrong.
             let error = async {
+                linked?;
                 sage.sign_missing_markers().await?;
                 sage.forget_entered_keys().await?;
                 sage.continue_vault_operation().await

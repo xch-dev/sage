@@ -11,8 +11,8 @@ use chia_wallet_sdk::{
 };
 use sage_api::{
     AddVaultKey, Combine, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit,
-    GetWalletAddress, ImportVault, SetChangeAddress, VaultKeyKind, VaultKeyRole, VaultState,
-    ViewCoinSpends, WalletKind,
+    GetWalletAddress, ImportVault, SetChangeAddress, SetNetworkOverride, VaultKeyKind,
+    VaultKeyRole, VaultState, ViewCoinSpends, WalletKind,
 };
 use sage_database::{VaultConfig, VaultLayout};
 use sage_wallet::{
@@ -489,6 +489,16 @@ async fn test_view_only_vault_refuses_to_sign() -> Result<()> {
     })
     .await?;
 
+    // Another network could have a different vault with the same ID, or none at all.
+    expect_error(
+        app.set_network_override(SetNetworkOverride {
+            fingerprint,
+            name: Some("mainnet".to_string()),
+        })
+        .await,
+        "only exists on the network that it was created on",
+    )?;
+
     Ok(())
 }
 
@@ -516,11 +526,18 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
     );
 
     let p2 = P2Singleton::new(launcher_id, 0);
-    let coin = app.sim.lock().await.new_coin(p2.tree_hash().into(), 1000);
+    let coins = {
+        let mut sim = app.sim.lock().await;
+        [(); 2].map(|()| sim.new_coin(p2.tree_hash().into(), 1000))
+    };
 
-    let request = |target: Bytes32, expires_at: Option<u64>| -> Result<SignCoinSpends> {
+    let spend = |coin: Coin,
+                 conditions: Conditions,
+                 target: Bytes32,
+                 expires_at: Option<u64>|
+     -> Result<SignCoinSpends> {
         let mut ctx = SpendContext::new();
-        let delegated = ctx.delegated_spend(Conditions::new().reserve_fee(1000))?;
+        let delegated = ctx.delegated_spend(conditions.reserve_fee(1000))?;
         let spend = p2.spend(&mut ctx, custody_hash, 1, delegated)?;
         ctx.spend(coin, spend)?;
 
@@ -549,6 +566,7 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
             partial: false,
         })
     };
+    let request = |target, expires_at| spend(coins[0], Conditions::new(), target, expires_at);
 
     let view = |request: SignCoinSpends, for_signing: bool| ViewCoinSpends {
         coin_spends: request.coin_spends,
@@ -582,6 +600,20 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
         .await?;
     app.view_coin_spends(view(request(custody_hash, Some(soon))?, true))
         .await?;
+
+    // Both could be in the same block, where the payment that they insist on only happens once.
+    let insisting = |coin| -> Result<SignCoinSpends> {
+        let payment = Conditions::new().assert_puzzle_announcement(Bytes32::new([7; 32]));
+        Ok(SignCoinSpends {
+            auto_submit: false,
+            ..spend(coin, payment, custody_hash, Some(soon))?
+        })
+    };
+    app.sign_coin_spends(insisting(coins[1])?).await?;
+    expect_error(
+        app.sign_coin_spends(insisting(coins[0])?).await,
+        "already counts on the same payment",
+    )?;
 
     app.sign_coin_spends(request(custody_hash, Some(soon))?)
         .await?;

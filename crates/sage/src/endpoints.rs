@@ -20,6 +20,7 @@ pub use offers::MakeOfferRoyalties;
 pub use splash::SplashError;
 pub use vault_operations::run_vault_operations;
 pub use vault_recovery::EnteredRecoveryKeys;
+pub use vaults::VaultKeySearch;
 pub use xchandles::{HandleLookup, HandleLookupOutcome};
 
 pub(crate) use vault_operations::MadeVaultOperation;
