@@ -39,13 +39,16 @@ impl VaultStatus {
     }
 
     /// Whether the vault has this inner puzzle now, or would again if a running recovery is stopped.
+    /// While its newest coin isn't known, that's what it had before.
     pub fn can_have(&self, inner_puzzle_hash: Bytes32) -> bool {
-        let is_current = self
+        let newest = self
             .history
-            .current()
-            .is_some_and(|current| current.inner_puzzle_hash == Some(inner_puzzle_hash));
+            .coins
+            .iter()
+            .rev()
+            .find_map(|coin| coin.inner_puzzle_hash);
 
-        is_current
+        newest == Some(inner_puzzle_hash)
             || self.config.as_ref().is_some_and(|config| {
                 vault_hashes(config)
                     .is_ok_and(|hashes| hashes.inner_puzzle_hash == inner_puzzle_hash.into())

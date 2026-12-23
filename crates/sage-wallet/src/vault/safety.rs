@@ -159,6 +159,12 @@ pub enum VaultSafetyError {
     #[error("some of what the vault spends could go to anyone")]
     LeftOver,
 
+    #[error("the fee that it shows is less than what the vault pays")]
+    WrongFee,
+
+    #[error("something else that the vault signed already counts on the same payment")]
+    RepeatedPayment,
+
     #[error("nothing makes sure that the vault gets everything that it's shown to")]
     UncertainPayment,
 

@@ -7,8 +7,8 @@ use chia_wallet_sdk::{
     clvm_utils::{tree_hash, tree_hash_from_bytes},
     clvmr::{Allocator, NodePtr},
     driver::{
-        CatInfo, ClearSigningAsset, Layer, ParsedAsset, Puzzle, Reveals, SingletonLayer,
-        VaultTransaction, parse_vault_transaction,
+        CatInfo, ClearSigningAsset, Layer, Puzzle, Reveals, SingletonLayer, VaultTransaction,
+        parse_vault_transaction,
     },
     prelude::*,
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
@@ -16,8 +16,9 @@ use chia_wallet_sdk::{
 };
 
 use crate::{
-    CheckedVaultSpends, ChildKind, PendingVaultSpend, Transaction, TransactionInput,
-    TransactionOutput, VaultCheck, VaultSafetyError, WalletError, p2_spend, run_conditions,
+    Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
+    TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError, p2_spend,
+    run_conditions,
 };
 
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
@@ -53,12 +54,22 @@ impl VaultCheck<'_> {
             .parse_request(checked.coin_spends(), nonces)
             .map_err(|error| VaultSafetyError::Unverifiable(error.to_string()))?;
 
-        check_left_over(&transaction)?;
-        check_payments(
-            vault_spend.coin.coin_id(),
-            checked.coin_spends(),
-            &transaction,
-        )?;
+        let shown = Transaction::from_coin_spends(checked.coin_spends().to_vec())?;
+
+        // Something that's made up could hide it.
+        if transaction.reserved_fee > shown.actual_fee.unwrap_or(0) {
+            return Err(VaultSafetyError::WrongFee.into());
+        }
+
+        let inputs = shown
+            .inputs
+            .into_iter()
+            .map(OpenedInput::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let certain = CertainSpends::find(vault_spend.coin.coin_id(), &inputs, &transaction);
+
+        check_left_over(&transaction, &inputs, &certain)?;
+        check_payments(&transaction, &inputs, &certain)?;
 
         Ok((checked, transaction))
     }
@@ -108,21 +119,22 @@ impl VaultCheck<'_> {
 }
 
 /// Whatever the vault's coins don't create or pay as a fee goes to whoever submits the transaction,
-/// which could be with other spends than the ones that were shown.
+/// which could be with other spends than the ones that were shown. It can only be for something else
+/// that has to happen, such as a launcher that holds less than the NFT it creates.
 ///
 /// This doesn't use the parser's own totals, since those also subtract payments that others make.
-fn check_left_over(transaction: &VaultTransaction) -> Result<(), VaultSafetyError> {
+fn check_left_over(
+    transaction: &VaultTransaction,
+    inputs: &[OpenedInput],
+    certain: &CertainSpends,
+) -> Result<(), VaultSafetyError> {
     let mut left_over = HashMap::<Option<Bytes32>, i128>::new();
 
-    for spend in &transaction.spends {
-        let created: i128 = spend
-            .children
-            .iter()
-            .map(|child| i128::from(child.asset.coin().amount))
-            .sum();
-
-        *left_over.entry(parsed_asset_id(&spend.asset)).or_default() +=
-            i128::from(spend.asset.coin().amount) - created;
+    for input in inputs {
+        if certain.coin_ids.contains(&input.coin.coin_id()) {
+            *left_over.entry(input.asset_id).or_default() +=
+                i128::from(input.coin.amount) - input.created_amount();
+        }
     }
 
     // Issuing a token takes XCH, and melting it gives XCH back.
@@ -138,13 +150,7 @@ fn check_left_over(transaction: &VaultTransaction) -> Result<(), VaultSafetyErro
         }
     }
 
-    let drop_coins: i128 = transaction
-        .drop_coins
-        .iter()
-        .map(|coin| i128::from(coin.amount))
-        .sum();
-
-    *left_over.entry(None).or_default() -= drop_coins + i128::from(transaction.reserved_fee);
+    *left_over.entry(None).or_default() -= i128::from(transaction.reserved_fee);
 
     if left_over.into_values().any(|amount| amount > 0) {
         return Err(VaultSafetyError::LeftOver);
@@ -157,18 +163,11 @@ fn check_left_over(transaction: &VaultTransaction) -> Result<(), VaultSafetyErro
 /// its own coins. And whoever is shown to be paid with what the vault sends has to be who gets it,
 /// unless it's offered for something that the vault insists on. Then whoever pays that gets it.
 fn check_payments(
-    vault_coin_id: Bytes32,
-    coin_spends: &[CoinSpend],
     transaction: &VaultTransaction,
-) -> Result<(), WalletError> {
-    let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?.inputs;
-    let inputs = inputs
-        .into_iter()
-        .map(OpenedInput::new)
-        .collect::<Result<Vec<_>, _>>()?;
-    let (certain_spends, certain_coins) = certain_spends(vault_coin_id, &inputs, transaction);
-
-    let is_trade = is_trade(transaction, &inputs, &certain_spends);
+    inputs: &[OpenedInput],
+    certain: &CertainSpends,
+) -> Result<(), VaultSafetyError> {
+    let is_trade = is_trade(transaction, inputs, certain);
 
     let mut certain_payments: Vec<_> = transaction
         .received_payments
@@ -193,12 +192,14 @@ fn check_payments(
         .collect();
 
     for input in inputs {
-        if certain_spends.contains(&input.coin_id) {
+        let coin_id = input.coin.coin_id();
+
+        if certain.coin_ids.contains(&coin_id) {
             continue;
         }
 
         let is_from_vault =
-            certain_coins.contains(&input.coin_id) || paid_coins.contains(&input.coin_id);
+            certain.created_coin_ids.contains(&coin_id) || paid_coins.contains(&coin_id);
         let is_offered = is_trade && input.is_settlement;
 
         for output in &input.outputs {
@@ -214,9 +215,9 @@ fn check_payments(
                 .p2_puzzle_hashes
                 .contains(&payment.p2_puzzle_hash)
             {
-                return Err(VaultSafetyError::UncertainPayment.into());
+                return Err(VaultSafetyError::UncertainPayment);
             } else if is_from_vault && !is_offered {
-                return Err(VaultSafetyError::UncertainRecipient.into());
+                return Err(VaultSafetyError::UncertainRecipient);
             }
         }
     }
@@ -229,7 +230,7 @@ fn check_payments(
 fn is_trade(
     transaction: &VaultTransaction,
     inputs: &[OpenedInput],
-    certain_spends: &HashSet<Bytes32>,
+    certain: &CertainSpends,
 ) -> bool {
     let mut gained = HashMap::<Asset, i128>::new();
 
@@ -240,7 +241,7 @@ fn is_trade(
 
     for output in inputs
         .iter()
-        .filter(|input| certain_spends.contains(&input.coin_id))
+        .filter(|input| certain.coin_ids.contains(&input.coin.coin_id()))
         .flat_map(|input| &input.outputs)
     {
         let payment = Payment::from(output);
@@ -255,67 +256,69 @@ fn is_trade(
 
 /// The spends that can only do what they're shown to do. Those are the ones that the vault approves,
 /// and any others of the coins that they create which can't do anything else, such as minting an NFT.
-/// It also returns the coins that they create.
-fn certain_spends(
-    vault_coin_id: Bytes32,
-    inputs: &[OpenedInput],
-    transaction: &VaultTransaction,
-) -> (HashSet<Bytes32>, HashSet<Bytes32>) {
-    // The vault's own spend is checked before this.
-    let mut certain: HashSet<Bytes32> = transaction
-        .spends
-        .iter()
-        .map(|spend| spend.asset.coin().coin_id())
-        .chain([vault_coin_id])
-        .collect();
-    let mut certain_coins = HashSet::new();
-    let mut announced = HashSet::new();
-    let mut asserted = HashSet::new();
-
-    loop {
-        let mut has_changed = false;
-
-        for input in inputs {
-            if !certain.contains(&input.coin_id) {
-                if !certain_coins.contains(&input.coin_id)
-                    || !input.is_certain(&announced, &asserted)
-                {
-                    continue;
-                }
-
-                certain.insert(input.coin_id);
-                has_changed = true;
-            }
-
-            for announcement in &input.announcements {
-                has_changed |= announced.insert(*announcement);
-            }
-
-            for announcement in &input.assertions {
-                has_changed |= asserted.insert(*announcement);
-            }
-
-            for output in &input.outputs {
-                has_changed |= certain_coins.insert(output.coin.coin_id());
-            }
-        }
-
-        if !has_changed {
-            return (certain, certain_coins);
-        }
-    }
+#[derive(Debug, Clone)]
+struct CertainSpends {
+    coin_ids: HashSet<Bytes32>,
+    /// The coins that they create.
+    created_coin_ids: HashSet<Bytes32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Announcement {
-    Coin(Bytes32),
-    Puzzle(Bytes32),
+impl CertainSpends {
+    fn find(
+        vault_coin_id: Bytes32,
+        inputs: &[OpenedInput],
+        transaction: &VaultTransaction,
+    ) -> Self {
+        // The vault's own spend is checked before this.
+        let mut coin_ids: HashSet<Bytes32> = transaction
+            .spends
+            .iter()
+            .map(|spend| spend.asset.coin().coin_id())
+            .chain([vault_coin_id])
+            .collect();
+        let mut created_coin_ids = HashSet::new();
+        let mut asserted = HashSet::new();
+
+        loop {
+            let mut has_changed = false;
+
+            for input in inputs {
+                let coin_id = input.coin.coin_id();
+
+                if !coin_ids.contains(&coin_id) {
+                    if !created_coin_ids.contains(&coin_id) || !input.is_certain(&asserted) {
+                        continue;
+                    }
+
+                    coin_ids.insert(coin_id);
+                    has_changed = true;
+                }
+
+                for announcement in &input.assertions {
+                    has_changed |= asserted.insert(*announcement);
+                }
+
+                for output in &input.outputs {
+                    has_changed |= created_coin_ids.insert(output.coin.coin_id());
+                }
+            }
+
+            if !has_changed {
+                return Self {
+                    coin_ids,
+                    created_coin_ids,
+                };
+            }
+        }
+    }
 }
 
 /// A spend, and what decides whether it's certain.
 #[derive(Debug, Clone)]
 struct OpenedInput {
-    coin_id: Bytes32,
+    coin: Coin,
+    /// The token that the coin is of.
+    asset_id: Option<Bytes32>,
     outputs: Vec<TransactionOutput>,
     /// Whether anyone can spend it, as part of an offer.
     is_settlement: bool,
@@ -332,18 +335,17 @@ struct OpenedInput {
 impl OpenedInput {
     fn new(input: TransactionInput) -> Result<Self, WalletError> {
         let spend = &input.coin_spend;
-        let coin_id = spend.coin.coin_id();
+        let coin = spend.coin;
         let mut allocator = Allocator::new();
         let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
         let puzzle = Puzzle::parse(&allocator, puzzle);
         let solution = spend.solution.to_clvm(&mut allocator)?;
 
-        let p2_puzzle =
-            p2_spend(&allocator, spend.coin, puzzle, solution)?.map(|(puzzle, _)| puzzle);
+        let p2_puzzle = p2_spend(&allocator, coin, puzzle, solution)?.map(|(puzzle, _)| puzzle);
 
-        let is_launcher = spend.coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into();
+        let is_launcher = coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into();
         let is_fixed = puzzle.mod_hash() == NFT_INTERMEDIATE_LAUNCHER_HASH.into()
-            || (!has_other_owner(&allocator, spend.coin, puzzle, solution)?
+            || (!has_other_owner(&allocator, coin, puzzle, solution)?
                 && p2_puzzle.is_some_and(|puzzle| {
                     <match_quote!(NodePtr)>::from_clvm(&allocator, puzzle.ptr()).is_ok()
                 }));
@@ -353,41 +355,34 @@ impl OpenedInput {
         let mut assertions = Vec::new();
 
         for condition in run_conditions(&spend.puzzle_reveal, &spend.solution)? {
-            match condition {
-                Condition::CreateCoin(_) | Condition::Remark(_) => {}
-                Condition::CreateCoinAnnouncement(condition) => announcements.push(
-                    Announcement::Coin(announcement_id(coin_id, condition.message)),
-                ),
-                Condition::CreatePuzzleAnnouncement(condition) => {
-                    announcements.push(Announcement::Puzzle(announcement_id(
-                        spend.coin.puzzle_hash,
-                        condition.message,
-                    )));
-                }
-                Condition::AssertCoinAnnouncement(condition) => {
-                    assertions.push(Announcement::Coin(condition.announcement_id));
-                }
-                Condition::AssertPuzzleAnnouncement(condition) => {
-                    assertions.push(Announcement::Puzzle(condition.announcement_id));
-                }
-                Condition::AssertMyCoinId(condition) => {
-                    needs_more |= condition.coin_id != coin_id;
-                }
+            announcements.extend(Announcement::made(coin, &condition));
+            assertions.extend(Announcement::asserted(&condition));
+
+            needs_more |= match condition {
+                Condition::CreateCoin(_)
+                | Condition::Remark(_)
+                | Condition::CreateCoinAnnouncement(_)
+                | Condition::CreatePuzzleAnnouncement(_)
+                | Condition::AssertCoinAnnouncement(_)
+                | Condition::AssertPuzzleAnnouncement(_) => false,
+                Condition::AssertMyCoinId(condition) => condition.coin_id != coin.coin_id(),
                 Condition::AssertMyParentId(condition) => {
-                    needs_more |= condition.parent_id != spend.coin.parent_coin_info;
+                    condition.parent_id != coin.parent_coin_info
                 }
                 Condition::AssertMyPuzzleHash(condition) => {
-                    needs_more |= condition.puzzle_hash != spend.coin.puzzle_hash;
+                    condition.puzzle_hash != coin.puzzle_hash
                 }
-                Condition::AssertMyAmount(condition) => {
-                    needs_more |= condition.amount != spend.coin.amount;
-                }
-                _ => needs_more = true,
-            }
+                Condition::AssertMyAmount(condition) => condition.amount != coin.amount,
+                _ => true,
+            };
         }
 
         Ok(Self {
-            coin_id,
+            coin,
+            asset_id: match input.kind {
+                CoinKind::Cat { info } => Some(info.asset_id),
+                _ => None,
+            },
             is_settlement: p2_puzzle.is_some_and(|puzzle| {
                 puzzle.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into()
             }),
@@ -395,7 +390,7 @@ impl OpenedInput {
             needs_more,
             launch_announcement: is_launcher.then(|| {
                 Announcement::Coin(announcement_id(
-                    coin_id,
+                    coin.coin_id(),
                     Bytes32::from(tree_hash(&allocator, solution)),
                 ))
             }),
@@ -405,13 +400,16 @@ impl OpenedInput {
         })
     }
 
-    /// Whether the spend can't be changed, and either the vault insists on it, or nobody can keep it
-    /// from happening. The announcements are the ones that certain spends make and need.
-    fn is_certain(
-        &self,
-        announced: &HashSet<Announcement>,
-        asserted: &HashSet<Announcement>,
-    ) -> bool {
+    fn created_amount(&self) -> i128 {
+        self.outputs
+            .iter()
+            .map(|output| i128::from(output.coin.amount))
+            .sum()
+    }
+
+    /// Whether the spend can't be changed, and either the vault insists on it, or it can still happen
+    /// at any time if it's left out. The assertions are the ones of other certain spends.
+    fn is_certain(&self, asserted: &HashSet<Announcement>) -> bool {
         if self
             .launch_announcement
             .is_some_and(|announcement| asserted.contains(&announcement))
@@ -428,12 +426,16 @@ impl OpenedInput {
             matches!(announcement, Announcement::Coin(_)) && asserted.contains(announcement)
         });
 
-        let can_happen = !self.needs_more
-            && self.assertions.iter().all(|announcement| {
-                announced.contains(announcement) || self.announcements.contains(announcement)
-            });
+        // Other spends could be missing by then. That goes for what they announce, and for anything
+        // that they add to what this coin holds.
+        let can_happen_alone = !self.needs_more
+            && self.created_amount() <= i128::from(self.coin.amount)
+            && self
+                .assertions
+                .iter()
+                .all(|announcement| self.announcements.contains(announcement));
 
-        is_insisted_on || can_happen
+        is_insisted_on || can_happen_alone
     }
 }
 
@@ -555,14 +557,5 @@ impl From<&TransactionOutput> for Payment {
                 .unwrap_or(output.coin.puzzle_hash),
             amount: output.coin.amount,
         }
-    }
-}
-
-/// The asset or launcher ID, or [`None`] for XCH.
-fn parsed_asset_id(asset: &ParsedAsset) -> Option<Bytes32> {
-    match asset {
-        ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_) => None,
-        ParsedAsset::Cat(cat) => Some(cat.info.asset_id),
-        ParsedAsset::Nft(nft) => Some(nft.info.launcher_id),
     }
 }

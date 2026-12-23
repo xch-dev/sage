@@ -371,7 +371,10 @@ mod tests {
 
     use chia_traits::Streamable;
     use chia_wallet_sdk::{
-        chia::protocol::{MempoolItemsAdded, Message, ProtocolMessageTypes},
+        chia::{
+            protocol::{MempoolItemsAdded, Message, ProtocolMessageTypes},
+            puzzle_types::offer::{NotarizedPayment, Payment},
+        },
         driver::encode_offer,
         test::sign_transaction,
     };
@@ -382,7 +385,8 @@ mod tests {
     use crate::{
         FakeMempool, Offered, PendingVaultAction, PendingVaultSpend, Requested, RequestedCat,
         SyncEvent, TestWallet, VAULT_MESSAGE_MODE, WalletPeer, change, config, create, fund, key,
-        open_vault, sign_for_vault, spend_everyday_side, start, wait_for_sync, wait_for_vault,
+        open_vault, pay_through_settlement, sign_for_vault, spend_everyday_side, start,
+        wait_for_sync, wait_for_vault,
     };
 
     use super::*;
@@ -1063,6 +1067,64 @@ mod tests {
                 .await?;
             assert_eq!(transaction.is_some(), is_kept);
         }
+
+        Ok(())
+    }
+
+    /// Paying somebody through an offer isn't a trade if the vault insists on the payment. Without
+    /// keeping the coin, it could be paid twice.
+    #[test(tokio::test)]
+    async fn a_payment_that_a_vault_insists_on_is_kept() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let (vault, test) = open_vault(&alice, &[1000]).await?;
+        let coin = test.wallet.db.selectable_xch_coins().await?[0];
+        let soon = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
+
+        // Paying the vault itself like that is what a trade looks like.
+        for (puzzle_hash, is_kept) in [(test.puzzle_hash, false), (Bytes32::new([9; 32]), true)] {
+            let payment = NotarizedPayment::new(
+                Bytes32::new([1; 32]),
+                vec![Payment::new(puzzle_hash, 1000, Memos::None)],
+            );
+            let coin_spends = pay_through_settlement(&vault, coin, &payment, soon)?;
+            let signed = sign_for_vault(&test, coin_spends, &[key(1).sk]).await?;
+            let transaction = test.wallet.discovered_vault_transaction(&signed).await?;
+            assert_eq!(transaction.is_some(), is_kept);
+        }
+
+        Ok(())
+    }
+
+    /// The vault's newest coin isn't known for a moment after the last one was spent.
+    #[test(tokio::test)]
+    async fn a_vault_transaction_is_kept_while_the_vault_moves_on() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let (_, test) = open_vault(&alice, &[1000]).await?;
+        let coin_spends = test
+            .wallet
+            .send_xch(vec![(Bytes32::new([9; 32]), 1000)], 0, vec![], None)
+            .await?;
+        let signed = sign_for_vault(&test, coin_spends, &[key(1).sk]).await?;
+        let status = test.wallet.vault_status().await?;
+        let current = status.history.current().expect("a coin");
+
+        let mut tx = test.wallet.db.tx().await?;
+        tx.upsert_vault_coin(
+            CoinState::new(current.coin, Some(1), current.created_height),
+            current.inner_puzzle_hash,
+        )
+        .await?;
+        tx.commit().await?;
+
+        assert!(
+            test.wallet
+                .vault_status()
+                .await?
+                .history
+                .current()
+                .is_none()
+        );
+        assert!(test.wallet.is_vault_transaction(&signed).await?);
 
         Ok(())
     }

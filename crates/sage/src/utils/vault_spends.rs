@@ -112,6 +112,8 @@ impl Sage {
             return Ok(SpendBundle::new(coin_spends, Signature::default()));
         }
 
+        wallet.ensure_insists_on_new(&coin_spends).await?;
+
         let confirmed_hash = vault_transaction_hash(&coin_spends);
         let checked = match origin {
             SpendOrigin::Sage | SpendOrigin::LastingOffer => check.check(coin_spends)?,

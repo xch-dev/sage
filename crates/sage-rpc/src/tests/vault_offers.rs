@@ -3,9 +3,9 @@
 use anyhow::Result;
 use chia_wallet_sdk::{driver::decode_offer, utils::Address};
 use sage_api::{
-    Amount, CancelOffer, CoinJson, CoinSpendJson, GetOffer, GetReservedCoins, GetSyncStatus,
-    GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse, MakePartialOffer, OfferAmount,
-    OfferRecord, OfferRecordStatus, SendXch, SignCoinSpends, SpendBundleJson,
+    Amount, CancelOffer, CoinJson, CoinSpendJson, DeleteOffer, GetOffer, GetReservedCoins,
+    GetSyncStatus, GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse, MakePartialOffer,
+    OfferAmount, OfferRecord, OfferRecordStatus, SendXch, SignCoinSpends, SpendBundleJson,
     TakeBackReservedCoins, TakeOffer, VaultOfferMode,
 };
 use sage_database::VaultConfig;
@@ -85,6 +85,30 @@ async fn make_with(
         reserve_coins,
     })
     .await
+}
+
+/// What an offer's maker signed, without the payments that it asks for.
+fn spent_by_offer(offer: &str) -> Result<SpendBundleJson> {
+    let bundle = decode_offer(offer)?;
+    let coin_spends = bundle
+        .coin_spends
+        .iter()
+        .filter(|spend| spend.coin.parent_coin_info != Bytes32::default())
+        .map(|spend| CoinSpendJson {
+            coin: CoinJson {
+                parent_coin_info: hex::encode(spend.coin.parent_coin_info),
+                puzzle_hash: hex::encode(spend.coin.puzzle_hash),
+                amount: Amount::u64(spend.coin.amount),
+            },
+            puzzle_reveal: hex::encode(&spend.puzzle_reveal),
+            solution: hex::encode(&spend.solution),
+        })
+        .collect();
+
+    Ok(SpendBundleJson {
+        coin_spends,
+        aggregated_signature: hex::encode(bundle.aggregated_signature.to_bytes()),
+    })
 }
 
 async fn offer(app: &TestApp, offer_id: &str) -> Result<OfferRecord> {
@@ -397,30 +421,7 @@ async fn test_app_submits_an_open_vault_offer() -> Result<()> {
         .await?
         .selectable_balance;
 
-    let bundle = decode_offer(&made.offer)?;
-    let coin_spends = bundle
-        .coin_spends
-        .iter()
-        .filter(|spend| spend.coin.parent_coin_info != Bytes32::default())
-        .map(|spend| CoinSpendJson {
-            coin: CoinJson {
-                parent_coin_info: hex::encode(spend.coin.parent_coin_info),
-                puzzle_hash: hex::encode(spend.coin.puzzle_hash),
-                amount: Amount::u64(spend.coin.amount),
-            },
-            puzzle_reveal: hex::encode(&spend.puzzle_reveal),
-            solution: hex::encode(&spend.solution),
-        })
-        .collect();
-    let aggregated_signature = hex::encode(bundle.aggregated_signature.to_bytes());
-    submit_from_app(
-        &app,
-        SpendBundleJson {
-            coin_spends,
-            aggregated_signature,
-        },
-    )
-    .await?;
+    submit_from_app(&app, spent_by_offer(&made.offer)?).await?;
 
     // That's only what the vault was used for before.
     let kept = app
@@ -485,6 +486,29 @@ async fn test_unsubmitted_taking_holds_its_coins() -> Result<()> {
 
     let status = app.get_sync_status(GetSyncStatus {}).await?;
     assert_ne!(status.selectable_balance, Amount::u64(3000));
+
+    Ok(())
+}
+
+/// An app that has an offer which was deleted can't keep the vault from using its coins, no matter
+/// how long the offer lasts.
+#[tokio::test]
+async fn test_deleted_offer_cant_hold_its_coins() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    use_vault(&app).await?;
+    wait_until_confirmed(&app, 2900).await?;
+
+    let made = make(&app, Some(unix_time()? + 365 * 24 * 60 * 60), None).await?;
+    app.delete_offer(DeleteOffer {
+        offer_id: made.offer_id,
+    })
+    .await?;
+    let status = app.get_sync_status(GetSyncStatus {}).await?;
+    assert_eq!(status.selectable_balance, Amount::u64(2900));
+
+    submit_from_app(&app, spent_by_offer(&made.offer)?).await?;
+    let status = app.get_sync_status(GetSyncStatus {}).await?;
+    assert_eq!(status.selectable_balance, Amount::u64(2900));
 
     Ok(())
 }

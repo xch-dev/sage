@@ -1,0 +1,87 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chia_wallet_sdk::{
+    chia::puzzle_types::offer::{NotarizedPayment, Payment},
+    driver::encode_offer,
+    prelude::*,
+};
+use sage_database::{OfferRow, OfferStatus};
+use test_log::test;
+
+use crate::{
+    TestWallet, VaultSafetyError, WalletError, key, open_vault, pay_through_settlement,
+    sign_for_vault,
+};
+
+const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
+
+fn payment(nonce: u8) -> NotarizedPayment {
+    NotarizedPayment::new(
+        Bytes32::new([nonce; 32]),
+        vec![Payment::new(MERCHANT, 1000, Memos::None)],
+    )
+}
+
+fn assert_repeated(result: &Result<(), WalletError>) {
+    assert!(
+        matches!(
+            result,
+            Err(WalletError::VaultSafety(VaultSafetyError::RepeatedPayment))
+        ),
+        "{result:?}"
+    );
+}
+
+/// One payment could be enough for two transactions, if both are in the same block.
+#[test(tokio::test)]
+async fn test_a_payment_only_counts_once() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, test) = open_vault(&alice, &[1000, 1000]).await?;
+    let db = &test.wallet.db;
+    let coins = db.selectable_xch_coins().await?;
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
+    let pay = |coin, nonce| pay_through_settlement(&vault, coin, &payment(nonce), expires_at);
+
+    let signed = sign_for_vault(&test, pay(coins[0], 1)?, &[key(1).sk]).await?;
+    test.wallet
+        .ensure_insists_on_new(&signed.coin_spends)
+        .await?;
+    test.wallet.hold_signed_transaction(&signed).await?;
+
+    assert_repeated(&test.wallet.ensure_insists_on_new(&pay(coins[1], 1)?).await);
+    test.wallet
+        .ensure_insists_on_new(&pay(coins[1], 2)?)
+        .await?;
+
+    // Only one of these can happen.
+    test.wallet
+        .ensure_insists_on_new(&pay(coins[0], 1)?)
+        .await?;
+
+    // It's the same if it's an offer.
+    let mut tx = db.tx().await?;
+    tx.delete_vault_transaction(signed.name()).await?;
+    tx.insert_offer(OfferRow {
+        offer_id: signed.name(),
+        encoded_offer: encode_offer(&signed)?,
+        expiration_height: None,
+        expiration_timestamp: None,
+        fee: 0,
+        status: OfferStatus::Active,
+        inserted_timestamp: 0,
+    })
+    .await?;
+    tx.commit().await?;
+    assert_repeated(&test.wallet.ensure_insists_on_new(&pay(coins[1], 1)?).await);
+
+    // Once it has been paid, that payment can't count for anything else.
+    alice.sim.lock().await.new_transaction(signed)?;
+    let mut tx = db.tx().await?;
+    tx.mark_coin_spent(coins[0].coin_id(), 1).await?;
+    tx.commit().await?;
+    test.wallet
+        .ensure_insists_on_new(&pay(coins[1], 1)?)
+        .await?;
+
+    Ok(())
+}

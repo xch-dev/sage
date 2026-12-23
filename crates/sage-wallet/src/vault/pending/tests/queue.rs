@@ -96,7 +96,7 @@ async fn test_confirmed_transaction_isnt_reported_as_expired() -> anyhow::Result
         let peer = alice.state.lock().await.acquire_peer().expect("a peer");
         wallet
             .wallet
-            .insert_submitted_transaction(&peer, bundle.clone())
+            .insert_submitted_transaction(&peer, bundle.clone(), true)
             .await?;
 
         if is_confirmed {
