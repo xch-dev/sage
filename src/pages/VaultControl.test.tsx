@@ -157,6 +157,7 @@ const mockOffers = (offers: OfferRecord[]) =>
   });
 
 beforeEach(() => {
+  localStorage.clear();
   mocks.getVaultPayers.mockResolvedValue({ payers: [payer] });
   mockOffers([]);
   mocks.getReservedCoins.mockResolvedValue({ coins: [] });
@@ -601,9 +602,15 @@ it('offers to delete old keys, but nothing that the vault needs', async () => {
   );
 });
 
-it('says that a recovery was stopped from somewhere else', () => {
-  const operation = {
-    kind: 'start_recovery',
+it('says that a recovery was stopped from somewhere else until it is dismissed', () => {
+  const stopped = () => screen.queryByText('Your recovery was stopped');
+  const show = (info: VaultInfo) => {
+    cleanup();
+    renderPage('/notices', info);
+  };
+  const target = { ...setup, everyday: signers('cccc000000003333', 12) };
+  const stopping = {
+    kind: 'stop_recovery',
     state: 'confirming',
     target: null,
     fee: '1',
@@ -613,30 +620,84 @@ it('says that a recovery was stopped from somewhere else', () => {
     error: null,
     started_at: 1,
   } as const;
-  const target = { ...setup, everyday: signers('cccc000000003333', 12) };
-  const stopped = { ...operation, target };
-  renderPage('/notices', vault({ operation: stopped }));
-  screen.getByText('Your recovery was stopped');
-  expect(screen.queryByRole('button', { name: /Recovery Kit/ })).toBeNull();
-  cleanup();
 
-  renderPage('/notices', { ...recovering(), operation });
+  show(vault());
+  expect(stopped()).toBeNull();
+
+  show(recovering());
   screen.getByText('Recovery in Progress');
-  expect(screen.queryByText('Your recovery was stopped')).toBeNull();
-  cleanup();
+  expect(stopped()).toBeNull();
+
+  // It could have been a while, and it isn't known yet what the vault is now.
+  show(vault({ state: 'not_synced', setup: null }));
+  expect(stopped()).toBeNull();
+  show(vault({ operation: { ...stopping, kind: 'start_recovery' } }));
+  screen.getByText('Your recovery was stopped');
+  expect(screen.queryByText('Recovery in Progress')).toBeNull();
+  show(vault());
+  fireEvent.click(button('Dismiss'));
+  expect(stopped()).toBeNull();
+  show(vault());
+  expect(stopped()).toBeNull();
 
   // Another device could also have finished it.
-  renderPage('/notices', vault({ setup: target, operation: stopped }));
-  expect(screen.queryByText('Your recovery was stopped')).toBeNull();
-  cleanup();
+  show(recovering());
+  show(vault({ setup: target }));
+  expect(stopped()).toBeNull();
+  show(vault());
+  expect(stopped()).toBeNull();
 
-  // Nobody has to be told to stop what's already being stopped.
+  // The user knows if it was them.
+  show(recovering());
+  show(vault({ operation: stopping }));
+  expect(stopped()).toBeNull();
+  show(vault());
+  expect(stopped()).toBeNull();
+
+  // Somebody else's recovery isn't missed.
+  show(recovering({ is_expected: false }));
+  show(vault());
+  expect(stopped()).toBeNull();
+});
+
+it('asks nobody to stop a recovery that is already being stopped', () => {
   renderPage('/offers', {
     ...recovering({ is_expected: false }),
-    operation: { ...operation, kind: 'stop_recovery', state: 'pending' },
+    operation: {
+      kind: 'stop_recovery',
+      state: 'pending',
+      target: null,
+      fee: '1',
+      payer: 7,
+      confirmations: 0,
+      required_confirmations: 32,
+      error: null,
+      started_at: 1,
+    },
   });
   screen.getByText(/The recovery is being stopped/);
   expect(screen.queryByText(/Someone started recovering/)).toBeNull();
+});
+
+it('asks for the everyday key if there are enough that it can use', () => {
+  const [key] = viewOnly().setup?.everyday.keys ?? [];
+  const passkey = { ...key, key: 'dddd', kind: 'passkey' as const };
+  const show = (threshold: number) =>
+    renderPage(
+      '/notices',
+      viewOnly({
+        setup: {
+          ...setup,
+          everyday: { keys: [passkey, key], threshold, can_sign: false },
+        },
+      }),
+    );
+
+  show(1);
+  screen.getByText(/Sage doesn't have its everyday key/);
+  cleanup();
+  show(2);
+  screen.getByText(/controlled by a key that Sage can't use yet/);
 });
 
 it("says on other pages why the vault can't send", () => {

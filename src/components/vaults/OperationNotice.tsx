@@ -22,7 +22,6 @@ import { toCustomError } from '@/lib/errors';
 import {
   countMissingKeys,
   hasEverydayKeys,
-  hasSameKeys,
   isPossibleKey,
   saveRecoveryKit,
 } from '@/lib/vaults';
@@ -246,20 +245,13 @@ function Cancelling() {
 
 function Confirming({
   vault,
-  operation: { kind, target, confirmations, required_confirmations: required },
+  operation: { kind, confirmations, required_confirmations: required },
 }: {
   vault: VaultInfo;
   operation: VaultOperationInfo;
 }) {
-  if (kind === 'start_recovery') {
-    // A recovery that's running has a notice of its own. Another device could also have finished it.
-    const isStopped =
-      !vault.recovery &&
-      vault.setup !== null &&
-      target !== null &&
-      !hasSameKeys(vault.setup.everyday, target.everyday);
-    return isStopped ? <StoppedElsewhere /> : null;
-  }
+  // A recovery has a notice of its own, whether it's running or was stopped.
+  if (kind === 'start_recovery') return null;
 
   return (
     <Notice
@@ -282,22 +274,6 @@ function Confirming({
         )}
       </p>
       {kind !== 'create' && <SaveNewKit />}
-    </Notice>
-  );
-}
-
-/** The everyday key can stop a recovery from anywhere. */
-function StoppedElsewhere() {
-  return (
-    <Notice
-      variant='warning'
-      icon={<TriangleAlert className='h-4 w-4' aria-hidden='true' />}
-      title={<Trans>Your recovery was stopped</Trans>}
-    >
-      <Trans>
-        Somebody stopped it with the vault&apos;s everyday key. If that
-        wasn&apos;t you, they can also send from the vault.
-      </Trans>
     </Notice>
   );
 }

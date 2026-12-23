@@ -461,6 +461,11 @@ export function WalletCard({
                   </Trans>
                 </p>
               )}
+              {!vault && deleteKeys && (
+                <p className='text-sm text-muted-foreground'>
+                  <Trans>A key that a vault uses too is kept.</Trans>
+                </p>
+              )}
               {vault && deleteKeys && (
                 <p className='text-sm text-destructive'>
                   <Trans>

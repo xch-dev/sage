@@ -196,6 +196,16 @@ it('offers no key removal for a watch wallet', async () => {
   expect(confirm.hasAttribute('disabled')).toBe(false);
 });
 
+it('says that deleting the key of a wallet keeps it if a vault needs it', async () => {
+  await openDelete();
+  const dialog = screen.getByRole('dialog');
+  const keys = screen.getByRole('switch');
+  expect(keys.getAttribute('aria-checked')).toBe('true');
+  expect(dialog.textContent).toContain('A key that a vault uses too is kept');
+  fireEvent.click(keys);
+  expect(dialog.textContent).not.toContain('uses too is kept');
+});
+
 it('keeps the keys of a deleted vault unless asked, and warns about removing them', async () => {
   promptIfEnabled.mockResolvedValue(true);
   const { confirm } = await openDelete('vault');

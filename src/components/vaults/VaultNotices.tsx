@@ -4,6 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useVault } from '@/contexts/VaultContext';
 import {
+  canAddEverydayKeys,
   describeKeyKind,
   hasEverydayKeys,
   isEndingRecovery,
@@ -15,6 +16,7 @@ import { useNavigate } from 'react-router-dom';
 import { AddVaultKeyDialog } from './AddVaultKeyDialog';
 import { OperationNotice } from './OperationNotice';
 import { RecoveryNotice } from './RecoveryNotice';
+import { StoppedRecoveryNotice } from './StoppedRecoveryNotice';
 
 /** Everything that the user has to know about the open vault, or do about it. */
 export function VaultNotices() {
@@ -25,6 +27,7 @@ export function VaultNotices() {
     <>
       <StateNotice vault={vault} />
       <OperationNotice vault={vault} />
+      <StoppedRecoveryNotice vault={vault} />
       {vault.recovery && !isEndingRecovery(vault) && (
         <RecoveryNotice vault={vault} recovery={vault.recovery} />
       )}
@@ -96,7 +99,9 @@ function ViewOnly({ vault }: { vault: VaultInfo }) {
   if (!vault.setup) return null;
 
   const { everyday, recovery } = vault.setup;
-  const other = everyday.keys.find((key) => key.kind !== 'bls');
+  const other = canAddEverydayKeys(vault)
+    ? undefined
+    : everyday.keys.find((key) => key.kind !== 'bls');
   const otherKind = other && describeKeyKind(other);
   const canRecover = recovery.keys.some((key) => key.kind === 'bls');
 
