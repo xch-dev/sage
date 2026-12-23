@@ -82,6 +82,7 @@ fn change(history: &VaultHistory, from: &VaultConfig, to: &VaultConfig) -> Vault
             fee: 0,
             expiration_timestamp: Some(EXPIRES_AT),
         },
+        last_expiration_timestamp: Some(EXPIRES_AT),
         is_cancelled: false,
         cancel_spend_bundle: None,
         confirmed_height: None,
@@ -123,7 +124,16 @@ fn test_steps_of_a_change() {
     // Something else was done to the vault instead, which a reorg could undo.
     let elsewhere = history(&[&old, &old, &other]);
     assert_eq!(step(&row, &elsewhere, 52, 0), VaultOperationStep::Wait);
-    assert_eq!(step(&row, &elsewhere, 53, 0), VaultOperationStep::Failed);
+    let replaced = |history: &VaultHistory| VaultOperationStep::Replaced {
+        coin_id: history.coins[2].coin.coin_id(),
+    };
+    assert_eq!(step(&row, &elsewhere, 53, 0), replaced(&elsewhere));
+
+    // A reorg took away the coin that it spends, along with what the vault was then.
+    let expiring = VaultOperationStep::Expiring {
+        coin_id: before.coins[2].coin.coin_id(),
+    };
+    assert_eq!(step(&row, &history(&[&other]), 100, 0), expiring);
 
     let mut unknown = before.clone();
     unknown.coins[2].spent_height = Some(21);
@@ -131,14 +141,16 @@ fn test_steps_of_a_change() {
 
     let mut melted = unknown.clone();
     melted.coins[2].is_melted = true;
-    assert_eq!(step(&row, &melted, 100, 0), VaultOperationStep::Failed);
+    assert_eq!(step(&row, &melted, 100, 0), replaced(&melted));
 
     row.is_cancelled = true;
-    assert_eq!(step(&row, &before, 20, 999), VaultOperationStep::Wait);
-    assert_eq!(step(&row, &before, 20, 1000), VaultOperationStep::Cancelled);
-    assert_eq!(step(&row, &moved, 30, 0), VaultOperationStep::Cancelled);
+    // This device's clock doesn't decide whether it's over.
+    assert_eq!(step(&row, &before, 20, 999), expiring);
+    assert_eq!(step(&row, &before, 20, 1000), expiring);
+    assert_eq!(step(&row, &moved, 52, 0), expiring);
+    assert_eq!(step(&row, &moved, 53, 0), replaced(&moved));
     assert_eq!(step(&row, &after, 21, 0), confirmed);
-    assert_eq!(step(&row, &elsewhere, 53, 0), VaultOperationStep::Cancelled);
+    assert_eq!(step(&row, &elsewhere, 53, 0), replaced(&elsewhere));
 }
 
 /// The queue would start a recovery over and over again if it took one that was stopped for one that

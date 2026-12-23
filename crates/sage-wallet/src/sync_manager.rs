@@ -1026,6 +1026,7 @@ impl SyncManager {
                         wallet.genesis_challenge,
                         self.state.clone(),
                         self.event_sender.clone(),
+                        !self.options.testing,
                     )
                     .start(self.options.timeouts.vault_operation_delay),
                 );

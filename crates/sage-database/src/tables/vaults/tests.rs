@@ -11,8 +11,8 @@ use sqlx::{SqlitePool, migrate};
 
 use crate::{
     Database, P2Puzzle, VaultAddressRow, VaultConfig, VaultConfigSource, VaultLayout,
-    VaultMarkerRow, VaultMember, VaultOperation, VaultOperationKind, VaultRecoveryConfig,
-    VaultRecoveryOrigin, VaultRecoveryRow, VaultReservedP2, VaultSigners,
+    VaultMarkerRow, VaultMember, VaultOperation, VaultOperationKind, VaultOperationRow,
+    VaultRecoveryConfig, VaultRecoveryOrigin, VaultRecoveryRow, VaultReservedP2, VaultSigners,
 };
 
 const LAUNCHER_ID_PARENT: Bytes32 = Bytes32::new([1; 32]);
@@ -349,6 +349,27 @@ async fn test_operations() -> anyhow::Result<()> {
 
     let retry = SpendBundle::new(vec![], Signature::default());
     let mut tx = db.tx().await?;
+
+    // Every attempt could be confirmed until it expires, and so could what's about to be replaced.
+    let last = |rows: Vec<VaultOperationRow>| rows.last().expect("saved").last_expiration_timestamp;
+    tx.update_vault_operation(id, &retry, 5, Some(50)).await?;
+    assert_eq!(last(tx.vault_operations().await?), Some(100));
+    let shorter = VaultOperation {
+        expiration_timestamp: Some(60),
+        ..operation.clone()
+    };
+    let shorter_id = tx.insert_vault_operation(&shorter).await?;
+    assert_eq!(last(tx.vault_operations().await?), Some(100));
+    tx.delete_vault_operation(shorter_id).await?;
+    let endless = VaultOperation {
+        expiration_timestamp: None,
+        ..operation.clone()
+    };
+    let endless_id = tx.insert_vault_operation(&endless).await?;
+    assert!(endless_id > shorter_id, "an ID isn't used again");
+    assert_eq!(last(tx.vault_operations().await?), None);
+    tx.delete_vault_operation(endless_id).await?;
+
     tx.update_vault_operation(id, &retry, 5, None).await?;
     let operations = tx.vault_operations().await?;
     assert_eq!(
@@ -360,6 +381,7 @@ async fn test_operations() -> anyhow::Result<()> {
             ..operation
         }
     );
+    assert_eq!(operations[0].last_expiration_timestamp, None);
     tx.delete_vault_operation(id).await?;
     assert!(tx.vault_operations().await?.is_empty());
 

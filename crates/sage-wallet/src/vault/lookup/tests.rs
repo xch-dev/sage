@@ -384,3 +384,26 @@ async fn test_address_owner_is_known_once_it_spends() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// Anyone can create coins where markers are, so one that can't be read must not hide the others.
+#[test(tokio::test)]
+async fn test_unreadable_marker_hides_no_others() -> anyhow::Result<()> {
+    let sim = PeerSimulator::new().await?;
+    let peer = WalletPeer::new(sim.connect().await?);
+    let recovery = key(2);
+    let launcher_id = Bytes32::new([1; 32]);
+    let marker = VaultMarker::sign(&recovery.sk, genesis(), launcher_id);
+    create_markers(&sim, recovery.pk, &[Some(marker)]).await?;
+
+    // The peer doesn't know what created this one.
+    sim.lock().await.insert_coin(Coin::new(
+        Bytes32::new([8; 32]),
+        vault_marker_puzzle_hash(recovery.pk),
+        0,
+    ));
+
+    let found = find_vault_markers(&[peer], recovery.pk, genesis(), TIME_LIMIT).await?;
+    assert_eq!(found.launcher_ids(), [launcher_id]);
+    assert!(!found.is_complete);
+    Ok(())
+}

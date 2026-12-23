@@ -273,6 +273,15 @@ pub fn build_vault_recovery(
     Ok((built, finish))
 }
 
+/// How much a vault is worth once its recovery is finished. The original version always finishes with
+/// a single mojo, and the rest goes to the fee.
+pub(super) fn amount_after_recovery(version: VaultVersion, amount: u64) -> u64 {
+    match version {
+        VaultVersion::Legacy => 1,
+        VaultVersion::ForceSingletonRecreation => amount,
+    }
+}
+
 /// Builds the step that finishes a recovery. Its conditions include the target's memos, since
 /// nothing else on chain says what the recovery leads to.
 fn build_finish(
@@ -282,10 +291,9 @@ fn build_finish(
 ) -> Result<BuiltFinish, VaultLayoutError> {
     validate_wait(config.wait)?;
 
-    // A vault coin with an even amount can't exist, and the original version always finishes with
-    // a single mojo.
+    // A vault coin with an even amount can't exist.
     if config.amount.is_multiple_of(2)
-        || (config.version == VaultVersion::Legacy && config.amount != 1)
+        || config.amount != amount_after_recovery(config.version, config.amount)
     {
         return Err(VaultLayoutError::InvalidAmount);
     }

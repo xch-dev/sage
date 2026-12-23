@@ -26,7 +26,9 @@ pub struct VaultPayment<'a> {
 
 impl Wallet {
     /// Pays the fee, and returns which coins it takes. They can only be spent like this along with
-    /// that one vault coin, so the fee can't be paid for anything else.
+    /// that one vault coin. If nobody signs for the vault, which is only the case for finishing a
+    /// recovery without the new keys, whoever can spend the vault in another way could take the fee
+    /// for that instead.
     pub async fn pay_for_vault(
         &self,
         ctx: &mut SpendContext,

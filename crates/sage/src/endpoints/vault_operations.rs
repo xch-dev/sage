@@ -10,15 +10,17 @@ use sage_api::{
 };
 use sage_config::VaultKey;
 use sage_database::{
-    Database, VaultConfig, VaultConfigSource, VaultLayout, VaultMember, VaultOperation,
-    VaultOperationKind, VaultOperationRow, VaultRecoveryOrigin, VaultRecoveryRow, VaultSigners,
+    Database, VaultConfig, VaultConfigSource, VaultHistory, VaultLayout, VaultMember,
+    VaultOperation, VaultOperationKind, VaultOperationRow, VaultRecoveryOrigin, VaultRecoveryRow,
+    VaultSigners,
 };
 use sage_wallet::{
-    KeychainVaultSigner, VAULT_FINAL_BLOCKS, VaultAction, VaultCheck, VaultMarker,
-    VaultOperationStep, VaultPayment, VaultRecoveryFirstSpend, VaultRecoveryStart,
-    VaultReplacement, VaultSafetyError, VaultStatus, Wallet, WalletError, insert_vault_layout,
-    is_fully_signed, missing_vault_markers, sign_vault_spends, vault_hashes, vault_layout_hashes,
-    vault_operation_step, vault_transaction_coin_ids, vault_transaction_hash,
+    KeychainVaultSigner, PendingVaultSpend, VAULT_FINAL_BLOCKS, VaultAction, VaultCheck,
+    VaultMarker, VaultOperationStep, VaultPayment, VaultRecoveryFirstSpend, VaultRecoveryStart,
+    VaultReplacement, VaultSafetyError, VaultStatus, Wallet, WalletError, do_peers_agree,
+    insert_vault_layout, is_finally_spent, is_fully_signed, missing_vault_markers,
+    sign_vault_spends, vault_hashes, vault_layout_hashes, vault_operation_step,
+    vault_transaction_coin_ids, vault_transaction_hash,
 };
 use tokio::{
     sync::RwLock,
@@ -32,7 +34,8 @@ use crate::{
 };
 
 use super::vault_creation::{
-    CreatedKey, MAX_PAYMENT_ATTEMPTS, MIN_RECOVERY_WAIT, pending_operation,
+    CreatedKey, MAX_PAYMENT_ATTEMPTS, check_recovery_wait, lowest_replacement_fee,
+    pending_operation, replacement_fee,
 };
 
 /// How often to check whether something has to be signed again.
@@ -52,6 +55,8 @@ pub(super) struct PlannedOperation {
     pub(super) markers: Vec<VaultMarker>,
     /// Whether it can't be submitted yet, such as before a recovery's wait is over.
     pub(super) is_for_later: bool,
+    /// When it expires, unless that's up to the wallet.
+    pub(super) expires_at: Option<u64>,
 }
 
 /// Who pays for an operation, and how much.
@@ -87,11 +92,8 @@ impl Sage {
         let config = replaceable_config(&status)?;
         ensure_not_changing(&wallet.db).await?;
 
-        if req
-            .recovery_wait
-            .is_some_and(|wait| wait < MIN_RECOVERY_WAIT)
-        {
-            return Err(Error::RecoveryWaitTooShort);
+        if let Some(wait) = req.recovery_wait {
+            check_recovery_wait(wait)?;
         }
 
         let recovery_keys = req
@@ -107,13 +109,13 @@ impl Sage {
 
         let mut target = VaultConfig {
             everyday: replace_signers(
-                &config.everyday,
+                Some(&config.everyday),
                 everyday_keys.as_deref(),
                 req.everyday_threshold,
                 VaultMember::everyday,
             )?,
             recovery: replace_signers(
-                &config.recovery,
+                Some(&config.recovery),
                 recovery_keys.as_deref(),
                 req.recovery_threshold,
                 VaultMember::recovery,
@@ -137,7 +139,7 @@ impl Sage {
 
             let new_keys = self.new_everyday_keys(&[NewVaultKey::New])?;
             target.everyday = replace_signers(
-                &config.everyday,
+                Some(&config.everyday),
                 Some(&new_keys),
                 None,
                 VaultMember::everyday,
@@ -167,6 +169,7 @@ impl Sage {
                 .await?,
             target,
             is_for_later: false,
+            expires_at: None,
         };
 
         let (payer, payer_info) = self.operation_payer(req.payer).await?;
@@ -359,7 +362,8 @@ impl Sage {
     }
 
     /// Makes another transaction for the same operation, and returns its fee. If it's supposed to
-    /// replace one that nodes may already have, it has to spend the same coins and pay more.
+    /// replace one that nodes may already have, it has to spend the same coins and pay more. That's
+    /// taken care of if the fee goes by the cost.
     async fn remake_vault_operation(
         &self,
         wallet: &Wallet,
@@ -372,6 +376,19 @@ impl Sage {
         let _guard = wallet.lock_spends().await;
         let (launcher_id, keys) = self.open_vault(wallet)?;
         let status = wallet.vault_status().await?;
+
+        // If somebody changed the vault in the meantime, this would undo that.
+        let signed_for =
+            PendingVaultSpend::find(launcher_id, &row.operation.spend_bundle.coin_spends)
+                .map(|spend| spend.inner_puzzle_hash);
+        let current = status
+            .history
+            .current()
+            .and_then(|current| current.inner_puzzle_hash);
+
+        if signed_for.is_none() || signed_for != current {
+            return Err(Error::VaultChangedMeanwhile);
+        }
 
         let target = match wallet
             .db
@@ -408,6 +425,11 @@ impl Sage {
             keys: secret_keys,
             target,
             is_for_later: false,
+            // Nodes don't replace a transaction with one that expires at another time.
+            expires_at: row
+                .operation
+                .expiration_timestamp
+                .filter(|&expires_at| replaced_fee.is_some() && expires_at > unix_time()),
         };
 
         let payer = match row.operation.payer {
@@ -427,6 +449,8 @@ impl Sage {
             None => Vec::new(),
         };
 
+        let lowest_fee = replaced_fee.map_or(0, lowest_replacement_fee);
+
         let made = self
             .make_vault_operation(
                 wallet,
@@ -434,7 +458,7 @@ impl Sage {
                 &plan,
                 OperationPayment {
                     payer: payer.as_deref(),
-                    fee,
+                    fee: replacement_fee(fee, fee_per_cost, lowest_fee),
                     fee_per_cost,
                     coin_ids,
                 },
@@ -442,10 +466,8 @@ impl Sage {
             .await?;
         let fee = self.cost_rules().await?.fee(&made.coin_spends)?;
 
-        if let Some(replaced_fee) = replaced_fee
-            && fee <= replaced_fee
-        {
-            return Err(Error::VaultFeeNotRaised(replaced_fee));
+        if fee < lowest_fee {
+            return Err(Error::VaultFeeNotRaised(lowest_fee));
         }
 
         if is_saved {
@@ -537,8 +559,8 @@ impl Sage {
                 (VaultOperationKind::StartRecovery, VaultLayout::Recovering(recovery)) => {
                     VaultAction::StartRecovery { recovery }
                 }
-                (VaultOperationKind::FinishRecovery, VaultLayout::Active(_)) => {
-                    VaultAction::FinishRecovery
+                (VaultOperationKind::FinishRecovery, VaultLayout::Active(target)) => {
+                    VaultAction::FinishRecovery { target }
                 }
                 _ => return Err(Error::UnknownVaultSetup),
             },
@@ -593,13 +615,7 @@ impl Sage {
         }
 
         let mut tx = wallet.db.tx().await?;
-
-        // It takes the place of whatever was cancelled or didn't work out before.
-        for row in tx.vault_operations().await? {
-            if row.confirmed_height.is_none() && row.operation.kind != VaultOperationKind::Create {
-                tx.delete_vault_operation(row.id).await?;
-            }
-        }
+        let earlier = tx.vault_operations().await?;
 
         let inner_puzzle_hash =
             insert_vault_layout(&mut tx, &made.layout, VaultConfigSource::Sage).await?;
@@ -631,6 +647,14 @@ impl Sage {
             expiration_timestamp: made.expires_at,
         })
         .await?;
+
+        // It takes the place of whatever was cancelled or didn't work out before.
+        for row in earlier {
+            if row.confirmed_height.is_none() && row.operation.kind != VaultOperationKind::Create {
+                tx.delete_vault_operation(row.id).await?;
+            }
+        }
+
         tx.commit().await?;
 
         Ok(())
@@ -762,7 +786,7 @@ impl Sage {
         let used = vault_bls_keys(status.config.as_ref(), status.layout.as_ref());
 
         // A key that's derived from a wallet's doesn't take up any space of its own.
-        Ok(keys
+        let former_keys = keys
             .iter()
             .filter(|key| key.derivation_index.is_none())
             .filter(|key| {
@@ -771,7 +795,48 @@ impl Sage {
                     .any(|used| used.to_bytes() == key.public_key.to_bytes())
             })
             .map(|key| key.fingerprint)
-            .collect())
+            .collect_vec();
+
+        // The user is about to delete them, so one peer's word isn't enough.
+        if former_keys.is_empty() || !self.is_vault_change_final(&status.history).await {
+            return Ok(Vec::new());
+        }
+
+        Ok(former_keys)
+    }
+
+    /// Whether every peer that answers has the vault's newest coin, and agrees that what the vault
+    /// was before is long gone.
+    async fn is_vault_change_final(&self, history: &VaultHistory) -> bool {
+        let Some(current) = history.current() else {
+            return false;
+        };
+        let Some(replaced) = history
+            .coins
+            .iter()
+            .rfind(|coin| coin.inner_puzzle_hash != current.inner_puzzle_hash)
+        else {
+            return false;
+        };
+        let ids = [replaced.coin.coin_id(), current.coin.coin_id()];
+        let genesis_challenge = self.network().genesis_challenge;
+        let peers = self.peer_state.lock().await.peers_with_heights();
+
+        do_peers_agree(&peers, |peer, peak_height| async move {
+            let coins = peer.fetch_coins(ids.to_vec(), genesis_challenge).await?;
+            let coin = |id| {
+                coins
+                    .iter()
+                    .find(|state| state.coin.coin_id() == id)
+                    .copied()
+            };
+
+            Ok(is_finally_spent(coin(ids[0]), peak_height)
+                && coin(ids[1]).is_some_and(|state| {
+                    state.created_height.is_some() && state.spent_height.is_none()
+                }))
+        })
+        .await
     }
 }
 
@@ -823,8 +888,9 @@ async fn build_vault_operation(
     coin_ids: &[Bytes32],
     excluded_coin_ids: &[Bytes32],
 ) -> Result<MadeVaultOperation> {
-    let expires_at = wallet
-        .transaction_expires_at()?
+    let expires_at = plan
+        .expires_at
+        .or(wallet.transaction_expires_at()?)
         .ok_or(WalletError::from(VaultSafetyError::NoExpiration))?;
     let vault_coin_id = status
         .history
@@ -973,23 +1039,27 @@ pub(super) fn has_had(status: &VaultStatus, config: &VaultConfig) -> Result<bool
     Ok(status.history.has_had(hashes.inner_puzzle_hash.into()))
 }
 
-/// One side of a vault with other keys, or how many of them have to sign.
+/// One side of a vault with other keys, or how many of them have to sign. The keys have to be given if
+/// the current ones aren't known.
 pub(super) fn replace_signers(
-    current: &VaultSigners,
+    current: Option<&VaultSigners>,
     keys: Option<&[CreatedKey]>,
     threshold: Option<u32>,
     member: fn(PublicKey) -> VaultMember,
 ) -> Result<VaultSigners> {
     let threshold = threshold.map(usize::try_from).transpose()?;
 
-    Ok(match keys {
-        Some(keys) => VaultSigners {
+    if let Some(keys) = keys {
+        return Ok(VaultSigners {
             members: keys.iter().map(|key| member(key.public_key())).collect(),
             threshold: threshold.unwrap_or(1),
-        },
-        None => VaultSigners {
-            members: current.members.clone(),
-            threshold: threshold.unwrap_or(current.threshold),
-        },
+        });
+    }
+
+    let current = current.ok_or(Error::UnknownVaultSetup)?;
+
+    Ok(VaultSigners {
+        members: current.members.clone(),
+        threshold: threshold.unwrap_or(current.threshold),
     })
 }

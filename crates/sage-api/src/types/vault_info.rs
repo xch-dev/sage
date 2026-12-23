@@ -98,7 +98,8 @@ pub struct VaultRecoveryInfo {
     /// Whether the recovery wait is over, going by the time on chain. It's `null` if that can't be
     /// told yet
     pub is_wait_over: Option<bool>,
-    /// Whether Sage has enough of the vault's everyday keys to stop it
+    /// Whether Sage has enough of the vault's everyday keys to stop it. If how the vault was set up
+    /// before isn't known, stopping it takes new recovery keys
     pub can_stop: bool,
     /// Whether it makes sense to finish it
     pub finish: VaultFinishOption,
@@ -112,6 +113,10 @@ pub struct VaultRecoveryInfo {
 pub enum VaultFinishOption {
     /// Sage can sign for the vault once it's finished
     Available,
+    /// Sage can sign for the vault once it's finished, but so could keys that Sage doesn't have, or
+    /// it ends up with another recovery key or a shorter wait. This only makes sense if the user
+    /// started the recovery
+    SharedControl,
     /// It's refused, since the recovery can be stopped instead. Finishing it would hand the vault to
     /// keys that Sage doesn't have, or could let whoever finishes it add to it
     StopInstead,

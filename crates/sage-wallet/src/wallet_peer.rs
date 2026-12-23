@@ -19,13 +19,14 @@ use chia_wallet_sdk::{
     client::{ClientError, PeerOptions, RateLimiter, V2_RATE_LIMITS},
     prelude::*,
 };
+use futures_util::future::join_all;
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
 };
 use tracing::warn;
 
-use crate::WalletError;
+use crate::{VAULT_FINAL_BLOCKS, WalletError};
 
 /// How long a single peer has to answer a coin state request.
 pub const FETCH_COINS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,6 +62,40 @@ pub async fn fetch_coins_from_peers(
     }
 
     Err(last_error)
+}
+
+/// Whether every peer that answers says so, and at least one does. A single wrong peer can't make
+/// something look final that way, unless it's the only one.
+pub async fn do_peers_agree<T>(
+    peers: &[(WalletPeer, u32)],
+    check: impl Fn(WalletPeer, u32) -> T,
+) -> bool
+where
+    T: Future<Output = Result<bool, WalletError>>,
+{
+    let answers = join_all(
+        peers
+            .iter()
+            .map(|(peer, peak_height)| check(peer.clone(), *peak_height)),
+    )
+    .await;
+    let mut is_agreed = false;
+
+    for answer in answers {
+        match answer {
+            Ok(true) => is_agreed = true,
+            Ok(false) => return false,
+            Err(error) => warn!("Failed to check whether something is final: {error}"),
+        }
+    }
+
+    is_agreed
+}
+
+/// Whether a coin was spent so long ago that a reorg can't change it.
+pub fn is_finally_spent(coin: Option<CoinState>, peak_height: u32) -> bool {
+    coin.and_then(|coin| coin.spent_height)
+        .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS))
 }
 
 /// How far below the peak to look for a transaction block. They're usually only a few blocks apart.
