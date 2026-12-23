@@ -5,6 +5,7 @@
 //! the Vite dev server. See `docs/sandbox.md`.
 
 mod bridge;
+mod clock;
 mod endpoints;
 mod error;
 mod events;
@@ -15,13 +16,14 @@ mod wallet;
 mod tests;
 
 pub use bridge::*;
+pub use clock::*;
 pub use endpoints::*;
 pub use error::*;
 pub use events::*;
 pub use fee_estimates::*;
 pub use wallet::*;
 
-use std::{fs, net::SocketAddr, path::PathBuf};
+use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use chia_wallet_sdk::test::PeerSimulator;
@@ -74,7 +76,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("failed to bind the bridge to port {}", cli.port))?;
     let port = listener.local_addr()?.port();
 
-    let sim = PeerSimulator::new().await?;
+    let sim = Arc::new(PeerSimulator::new().await?);
     let (router, wallets) = start_bridge(&data_dir, &sim, &listener).await?;
     let ready = Ready { port, wallets };
 
@@ -82,9 +84,6 @@ async fn main() -> Result<()> {
     info!("Sandbox bridge listening on http://127.0.0.1:{port}");
 
     axum::serve(listener, router).await?;
-
-    // The simulator has to outlive the server, since the wallets are connected to it.
-    drop(sim);
 
     Ok(())
 }

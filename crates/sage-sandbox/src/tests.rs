@@ -1,6 +1,6 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -25,7 +25,7 @@ const MOJOS_PER_XCH: u64 = 1_000_000_000_000;
 struct TestBridge {
     router: Router,
     wallets: Vec<WalletInfo>,
-    _sim: PeerSimulator,
+    _sim: Arc<PeerSimulator>,
     _dir: TempDir,
 }
 
@@ -34,7 +34,7 @@ impl TestBridge {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let dir = TempDir::new()?;
-        let sim = PeerSimulator::new().await?;
+        let sim = Arc::new(PeerSimulator::new().await?);
 
         // Serve the bridge for real, as `main` does, so that the wallets reach its XCHandles
         // stand-in. Tests still call the router directly.
@@ -125,6 +125,31 @@ impl TestBridge {
         body["selectable_balance"]
             .as_u64()
             .expect("balance isn't a number")
+    }
+
+    async fn invoke_ok(&self, wallet: &str, command: &str, req: Value) -> Value {
+        let (status, body) = self.invoke(wallet, command, json!({ "req": req })).await;
+        assert_eq!(status, StatusCode::OK, "{command}: {body}");
+        body
+    }
+
+    /// Waits until the open vault is what the test expects.
+    async fn wait_for_vault(&self, is_done: impl Fn(&Value) -> bool) -> Result<Value> {
+        for _ in 0..300 {
+            let mut response = self.invoke_ok("alice", "get_vault", json!({})).await;
+            let vault = response["vault"].take();
+            if is_done(&vault) {
+                return Ok(vault);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+
+        let vault = self.invoke_ok("alice", "get_vault", json!({})).await;
+        bail!("the vault didn't change: {vault}")
+    }
+
+    async fn pass_time(&self, time: Value) -> (StatusCode, Value) {
+        self.request("POST", "/time", Some(time)).await
     }
 
     /// The rate of each fee tier that `get_fee_rate` returns, fastest first.
@@ -534,6 +559,87 @@ async fn test_fee_estimates_stand_in_rejects_invalid_rates() -> Result<()> {
 
     // The estimates are left as they were.
     assert_eq!(bridge.fee_tier_rates("alice").await, [20.0, 10.0, 5.0]);
+
+    Ok(())
+}
+
+/// A vault's recovery takes hours, so it's also how `POST /time` is tested.
+#[tokio::test]
+async fn test_recover_vault_after_time_passes() -> Result<()> {
+    let bridge = TestBridge::start().await?;
+    let words = bridge
+        .invoke_ok(
+            "alice",
+            "generate_mnemonic",
+            json!({ "use_24_words": true }),
+        )
+        .await;
+
+    bridge
+        .invoke_ok(
+            "alice",
+            "create_vault",
+            json!({
+                "name": "Savings",
+                "recovery_keys": [words["mnemonic"]],
+                "recovery_threshold": 1,
+                "save_recovery_keys": true,
+                "fee": "0",
+                "auto_submit": true,
+            }),
+        )
+        .await;
+    bridge
+        .wait_for_vault(|vault| vault["state"] == "active")
+        .await?;
+
+    // Whatever else is being done to a vault has to be final first.
+    let (status, body) = bridge.pass_time(json!({ "blocks": 40 })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let vault = bridge
+        .wait_for_vault(|vault| vault["operation"].is_null())
+        .await?;
+    let wait = vault["setup"]["recovery_wait"].as_u64().expect("a number");
+
+    bridge
+        .invoke_ok(
+            "alice",
+            "start_vault_recovery",
+            json!({ "fee": "0", "auto_submit": true }),
+        )
+        .await;
+    bridge
+        .wait_for_vault(|vault| vault["recovery"]["is_wait_over"] == false)
+        .await?;
+
+    let (_, before) = bridge.pass_time(json!({})).await;
+    let (_, after) = bridge.pass_time(json!({ "seconds": wait })).await;
+    let timestamp = |time: &Value| time["timestamp"].as_u64().expect("a number");
+    assert!(
+        timestamp(&after) >= timestamp(&before) + wait,
+        "{before} {after}"
+    );
+
+    bridge
+        .wait_for_vault(|vault| vault["recovery"]["is_wait_over"] == true)
+        .await?;
+    bridge
+        .invoke_ok(
+            "alice",
+            "finish_vault_recovery",
+            json!({ "fee": "0", "auto_submit": true }),
+        )
+        .await;
+    bridge
+        .wait_for_vault(|vault| {
+            vault["state"] == "active"
+                && vault["setup"]["everyday"]["can_sign"] == true
+                && vault["setup"]["everyday"]["keys"] != json!([])
+        })
+        .await?;
+
+    let (status, _) = bridge.pass_time(json!({ "seconds": u64::MAX })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     Ok(())
 }

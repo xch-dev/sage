@@ -32,8 +32,8 @@ use tokio::{
 };
 
 use crate::{
-    BridgeError, FeeEstimatesState, SandboxWallet, WalletInfo, call_endpoint, fee_estimates,
-    get_fee_estimate, set_fee_estimates, start_wallets,
+    BridgeError, Clock, FeeEstimatesState, SandboxWallet, WalletInfo, call_endpoint, fee_estimates,
+    get_fee_estimate, pass_time, set_fee_estimates, set_start_time, start_wallets,
 };
 
 #[derive(Debug, Clone)]
@@ -42,6 +42,7 @@ struct BridgeState {
     /// The wallets' details in startup order, for `GET /`.
     infos: Arc<Vec<WalletInfo>>,
     fee_estimates: FeeEstimatesState,
+    clock: Clock,
 }
 
 impl FromRef<BridgeState> for FeeEstimatesState {
@@ -50,21 +51,29 @@ impl FromRef<BridgeState> for FeeEstimatesState {
     }
 }
 
+impl FromRef<BridgeState> for Clock {
+    fn from_ref(state: &BridgeState) -> Self {
+        state.clock.clone()
+    }
+}
+
 /// Starts the wallets, pointed at the stand-ins for the XCHandles and Coinset APIs that `listener`
 /// will serve, and returns the bridge to serve on it along with the wallets' details.
 pub async fn start_bridge(
     data_dir: &FsPath,
-    sim: &PeerSimulator,
+    sim: &Arc<PeerSimulator>,
     listener: &TcpListener,
 ) -> anyhow::Result<(Router, Vec<WalletInfo>)> {
     let bridge_url = format!("http://{}", listener.local_addr()?);
+    set_start_time(sim).await?;
     let wallets = start_wallets(data_dir, sim, &bridge_url).await?;
+    let clock = Clock::start(sim.clone(), wallets.clone()).await?;
     let infos = wallets.iter().map(|wallet| wallet.info.clone()).collect();
 
-    Ok((bridge_router(wallets), infos))
+    Ok((bridge_router(wallets, clock), infos))
 }
 
-fn bridge_router(wallets: Vec<SandboxWallet>) -> Router {
+fn bridge_router(wallets: Vec<SandboxWallet>, clock: Clock) -> Router {
     let infos = wallets.iter().map(|wallet| wallet.info.clone()).collect();
     let wallets = wallets
         .into_iter()
@@ -78,10 +87,12 @@ fn bridge_router(wallets: Vec<SandboxWallet>) -> Router {
         .route("/xchandles/{*path}", any(xchandles))
         .route("/coinset/get_fee_estimate", post(get_fee_estimate))
         .route("/fee-estimates", get(fee_estimates).post(set_fee_estimates))
+        .route("/time", post(pass_time))
         .with_state(BridgeState {
             wallets: Arc::new(wallets),
             infos: Arc::new(infos),
             fee_estimates: FeeEstimatesState::default(),
+            clock,
         })
 }
 

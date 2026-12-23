@@ -132,6 +132,24 @@ curl -s -X POST "$bridge/fee-estimates" -H 'content-type: application/json' -d '
 
 The UI keeps fee rates for up to a minute, so reload the page to see a change at once.
 
+## Passing time
+
+The chain starts three days behind the computer's clock, and `POST /time` skips ahead by up to that
+much in total. That's how to get past the wait of a vault's recovery, which takes 12 hours by
+default. It can also make blocks, which is how to get to the point where something is final.
+
+```bash
+# Skip 12 hours. One block is made afterwards, so that the wallets know about it.
+curl -s -X POST "$bridge/time" -H 'content-type: application/json' -d '{"seconds": 43200}'
+
+# Make enough blocks for what was done to a vault to be final.
+curl -s -X POST "$bridge/time" -H 'content-type: application/json' -d '{"blocks": 33}'
+```
+
+Sage's backend and UI still go by the computer's clock wherever they would outside of the sandbox.
+So the time that's left until a recovery can be finished is shown as almost over from the start,
+even though it only is once time was skipped.
+
 ## Inspecting the page
 
 `window.__SAGE_SANDBOX__` has:
@@ -152,8 +170,8 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
   in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
   certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
   the settings show a server that fails to start.
-- CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
-  The backends run in Sage's test mode, which turns these background lookups off.
+- CAT names from the token registry, and NFT metadata and images from their URIs. The backends run in
+  Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never
   shows as pending.
 - Fiat prices still come from the real price APIs.
