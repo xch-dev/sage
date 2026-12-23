@@ -140,7 +140,7 @@ export default function Login() {
           </Button>
           <Button onClick={() => navigate('/add')}>
             <Plus className='mr-2 h-4 w-4' aria-hidden='true' />
-            <Trans>Add wallet</Trans>
+            <Trans>Add Wallet</Trans>
           </Button>
         </div>
       </Header>

@@ -36,7 +36,7 @@ const PublicKeyCell = ({ row }: { row: DataTableRow<DerivationRecord> }) => {
   return (
     <AddressItem
       address={publicKey}
-      label={t`Public key`}
+      label={t`Public Key`}
       hideLabel={true}
       inputClassName='focus-visible:ring-0 focus-visible:ring-offset-0'
     />

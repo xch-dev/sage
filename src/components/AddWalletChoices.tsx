@@ -9,30 +9,26 @@ export function AddWalletChoices() {
 
   return (
     <>
-      <Panel title={<Trans>Create new</Trans>}>
+      <Panel title={<Trans>Create New</Trans>}>
         <ChoiceRow
           icon={WalletIcon}
           title={<Trans>Wallet</Trans>}
-          description={
-            <Trans>
-              One seed phrase controls everything. Free and ready right away.
-            </Trans>
-          }
+          description={<Trans>Start with a new seed phrase</Trans>}
           onClick={() => navigate('/create')}
         />
       </Panel>
-      <Panel title={<Trans>Add one you already have</Trans>}>
+      <Panel title={<Trans>Import Existing</Trans>}>
         <ChoiceRow
           icon={KeyRound}
-          title={<Trans>Seed phrase or key</Trans>}
+          title={<Trans>Seed Phrase or Key</Trans>}
           description={
-            <Trans>12 or 24 words, a private key or a public key</Trans>
+            <Trans>12 or 24 words, a private key, or a public key</Trans>
           }
           onClick={() => navigate('/import')}
         />
         <ChoiceRow
           icon={Eye}
-          title={<Trans>Addresses to watch</Trans>}
+          title={<Trans>Addresses to Watch</Trans>}
           description={<Trans>See balances without being able to spend</Trans>}
           onClick={() => navigate('/import/addresses')}
         />

@@ -33,7 +33,7 @@ export function AddressCard({ address }: { address: string }) {
           <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
         )}
         <span aria-live='polite'>
-          {copied ? <Trans>Copied</Trans> : <Trans>Copy address</Trans>}
+          {copied ? <Trans>Copied</Trans> : <Trans>Copy Address</Trans>}
         </span>
       </Button>
     </div>

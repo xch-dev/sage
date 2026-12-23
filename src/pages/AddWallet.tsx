@@ -11,7 +11,7 @@ export default function AddWallet() {
 
   return (
     <SafeAreaView>
-      <Header title={<Trans>Add a wallet</Trans>} back={() => navigate('/')} />
+      <Header title={<Trans>Add Wallet</Trans>} back={() => navigate('/')} />
       <Container>
         <Column>
           <AddWalletChoices />

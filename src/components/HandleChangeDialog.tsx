@@ -37,7 +37,7 @@ export function HandleChangeDialog() {
         <DialogHeader>
           <DialogTitle className='flex items-center gap-2'>
             <AlertTriangleIcon className='h-5 w-5 text-destructive' />
-            <Trans>Handle changed</Trans>
+            <Trans>Handle Changed</Trans>
           </DialogTitle>
           <DialogDescription>
             <Trans>

@@ -133,7 +133,7 @@ pub(crate) fn get_user_capability_definition(
         UserBridgeCapability::WalletGetContacts => CapabilityDefinition::new(
             capability,
             "Read address book",
-            "Allows the app to read the contacts in your address book, which every wallet on this network shares, including their names, notes, addresses and handles.",
+            "Allows the app to read the contacts in your address book, which every wallet on this network shares, including their names, notes, addresses, and handles.",
             CapabilityFlags::new(false, false, true, true, true),
         ),
         UserBridgeCapability::WalletFilterUnlockedCoins => CapabilityDefinition::new(

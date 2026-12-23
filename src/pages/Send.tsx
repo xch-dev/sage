@@ -372,8 +372,8 @@ export default function Send() {
 
   const activeOptions = [
     memo ? t`memo` : null,
-    clawbackEnabled && !bulk ? t`take-back window` : null,
-    bulk ? t`several people` : null,
+    clawbackEnabled && !bulk ? t`clawback` : null,
+    bulk ? t`bulk send` : null,
   ]
     .filter((option) => option !== null)
     .join(', ');
@@ -393,7 +393,7 @@ export default function Send() {
               <Panel>
                 <div className='space-y-2'>
                   <Label id='send-asset'>
-                    <Trans>What to send</Trans>
+                    <Trans>Asset</Trans>
                   </Label>
                   <div role='group' aria-labelledby='send-asset'>
                     <TokenSelector
@@ -512,7 +512,7 @@ export default function Send() {
                     <FormItem>
                       <FormLabel>
                         {bulk ? (
-                          <Trans>Amount for each person</Trans>
+                          <Trans>Amount for Each Person</Trans>
                         ) : (
                           <Trans>Amount</Trans>
                         )}
@@ -558,7 +558,7 @@ export default function Send() {
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>
-                          <Trans>Network fee</Trans>
+                          <Trans>Network Fee</Trans>
                         </FormLabel>
                         <FormControl>
                           <FeeAmountInput {...field} />
@@ -577,9 +577,7 @@ export default function Send() {
                   activeOptions ? (
                     <Trans>More options, using: {activeOptions}</Trans>
                   ) : (
-                    <Trans>
-                      More options: memo, take-back window, several people
-                    </Trans>
+                    <Trans>More options: memo, clawback, bulk send</Trans>
                   )
                 }
               >
@@ -644,7 +642,7 @@ export default function Send() {
                 {!bulk && (
                   <div className='space-y-3'>
                     <SwitchRow
-                      label={<Trans>Take-back window (clawback)</Trans>}
+                      label={<Trans>Clawback</Trans>}
                       checked={clawbackEnabled ?? false}
                       onChange={setClawbackEnabled}
                     />
@@ -681,7 +679,7 @@ export default function Send() {
                 )}
 
                 <SwitchRow
-                  label={<Trans>Send to several people (airdrop)</Trans>}
+                  label={<Trans>Send in Bulk (Airdrop)</Trans>}
                   checked={bulk}
                   onChange={changeBulk}
                 />

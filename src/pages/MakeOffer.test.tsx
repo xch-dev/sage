@@ -182,16 +182,16 @@ describe('MakeOffer settings', () => {
     expect(dialog.props?.preSplitFee).toBeNull();
     expect(dialog.props?.splitNftOffers).toBe(false);
 
-    expect(screen.queryByLabelText('Split fee')).toBeNull();
-    fireEvent.click(toggle('Split coins first'));
+    expect(screen.queryByLabelText('Split Fee')).toBeNull();
+    fireEvent.click(toggle('Split Coins First'));
     expect(dialog.props?.preSplitFee).toBe('');
-    expect(screen.getByLabelText('Split fee')).toBeTruthy();
+    expect(screen.getByLabelText('Split Fee')).toBeTruthy();
 
     fireEvent.click(radio('One offer per NFT'));
     expect(dialog.props?.splitNftOffers).toBe(true);
     expect(dialog.props?.preSplitFee).toBeNull();
-    expect(toggle('Split coins first').disabled).toBe(true);
-    expect(toggle('Split coins first').getAttribute('aria-checked')).toBe(
+    expect(toggle('Split Coins First').disabled).toBe(true);
+    expect(toggle('Split Coins First').getAttribute('aria-checked')).toBe(
       'false',
     );
 
@@ -202,17 +202,17 @@ describe('MakeOffer settings', () => {
 
   it("only lets the split fee be automatic, since an offer's cost isn't known", () => {
     renderWithOfferedNfts(1);
-    fireEvent.click(toggle('Split coins first'));
+    fireEvent.click(toggle('Split Coins First'));
 
     expect(feeInputs.get('Network fee amount')).toBe(false);
-    expect(feeInputs.get('Split fee')).toBe(true);
+    expect(feeInputs.get('Split Fee')).toBe(true);
   });
 
   it("doesn't count an NFT row that hasn't been filled in", () => {
     renderWithOfferedNfts(['nft0', '']);
 
     expect(screen.queryByRole('group', { name: 'NFT offers' })).toBeNull();
-    expect(toggle('Split coins first').disabled).toBe(false);
+    expect(toggle('Split Coins First').disabled).toBe(false);
   });
 
   it('passes each typed fee to the dialog', () => {
@@ -220,8 +220,8 @@ describe('MakeOffer settings', () => {
     fireEvent.change(screen.getByLabelText('Network fee amount'), {
       target: { value: '0.25' },
     });
-    fireEvent.click(toggle('Split coins first'));
-    fireEvent.change(screen.getByLabelText('Split fee'), {
+    fireEvent.click(toggle('Split Coins First'));
+    fireEvent.change(screen.getByLabelText('Split Fee'), {
       target: { value: '0.0001' },
     });
 
@@ -246,17 +246,17 @@ describe('MakeOffer settings', () => {
     expect(dialog.props?.splitNftOffers).toBe(true);
 
     fireEvent.click(radio('One offer'));
-    fireEvent.click(toggle('Split coins first'));
-    fireEvent.change(screen.getByLabelText('Split fee'), {
+    fireEvent.click(toggle('Split Coins First'));
+    fireEvent.change(screen.getByLabelText('Split Fee'), {
       target: { value: '0.0002' },
     });
     cleanup();
 
     renderPage();
-    expect(toggle('Split coins first').getAttribute('aria-checked')).toBe(
+    expect(toggle('Split Coins First').getAttribute('aria-checked')).toBe(
       'true',
     );
-    expect((screen.getByLabelText('Split fee') as HTMLInputElement).value).toBe(
+    expect((screen.getByLabelText('Split Fee') as HTMLInputElement).value).toBe(
       '0.0002',
     );
     expect(dialog.props?.preSplitFee).toBe('0.0002');
@@ -266,10 +266,10 @@ describe('MakeOffer settings', () => {
     localStorage.setItem('defaultFee', JSON.stringify({ fee: '0.001' }));
     renderPage();
 
-    expect(toggle('Split coins first').getAttribute('aria-checked')).toBe(
+    expect(toggle('Split Coins First').getAttribute('aria-checked')).toBe(
       'true',
     );
-    expect((screen.getByLabelText('Split fee') as HTMLInputElement).value).toBe(
+    expect((screen.getByLabelText('Split Fee') as HTMLInputElement).value).toBe(
       '0.001',
     );
     expect(dialog.props?.preSplitFee).toBe('0.001');
@@ -278,7 +278,7 @@ describe('MakeOffer settings', () => {
   it('splits coins by default with an automatic fee', () => {
     renderPage();
 
-    expect(toggle('Split coins first').getAttribute('aria-checked')).toBe(
+    expect(toggle('Split Coins First').getAttribute('aria-checked')).toBe(
       'true',
     );
     // The split is a complete transaction, so its fee can be calculated from its cost.
@@ -297,7 +297,7 @@ describe('MakeOffer settings', () => {
     localStorage.setItem('default-offer-split', 'false');
     renderPage();
 
-    expect(toggle('Split coins first').getAttribute('aria-checked')).toBe(
+    expect(toggle('Split Coins First').getAttribute('aria-checked')).toBe(
       'false',
     );
     expect(dialog.props?.preSplitFee).toBeNull();

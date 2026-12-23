@@ -286,7 +286,7 @@ describe('ConfirmationDialog', () => {
     confirm();
     await waitFor(() => expect(host.getToken).toHaveBeenCalled());
     await act(async () => undefined);
-    expect(screen.queryByText(/have left/)).toBeNull();
+    expect(screen.queryByText(/Remaining Balance/)).toBeNull();
   });
 
   it('shows which NFT is sent', () => {
@@ -360,7 +360,7 @@ describe('ConfirmationDialog', () => {
     ).toBeTruthy();
 
     const json = screen.getByRole('region', {
-      name: 'Raw data (JSON)',
+      name: 'Raw Data (JSON)',
     }).textContent;
     expect(json).toContain('"parent_coin_info": "0xparent"');
     fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
@@ -427,18 +427,22 @@ describe('ConfirmationDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy coin ID' }));
     expect(host.writeText).toHaveBeenLastCalledWith('input-coin');
 
-    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(2));
+    // The button that was pressed says so, instead of a toast.
+    expect(
+      await screen.findAllByRole('button', { name: 'Copied' }),
+    ).toHaveLength(2);
+    expect(toast.success).not.toHaveBeenCalled();
 
     host.writeText.mockRejectedValue(new Error('No clipboard'));
-    fireEvent.click(screen.getByRole('button', { name: 'Copy coin ID' }));
-    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
-    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(2));
-    expect(toast.success).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(host.addError).toHaveBeenCalledOnce());
+    expect(screen.getByRole('button', { name: 'Copy JSON' })).toBeTruthy();
 
     host.writeText.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
-    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Copy JSON' })).toBeNull(),
+    );
   });
 
   it('signs the raw data without submitting it, and only once', async () => {
@@ -457,7 +461,7 @@ describe('ConfirmationDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign Transaction' }));
     expect(await screen.findByRole('button', { name: 'Signed' })).toBeTruthy();
     expect(
-      screen.getByRole('region', { name: 'Raw data (JSON)' }).textContent,
+      screen.getByRole('region', { name: 'Raw Data (JSON)' }).textContent,
     ).toContain('"aggregated_signature": "signed"');
     expect(host.submitTransaction).not.toHaveBeenCalled();
 

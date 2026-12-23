@@ -133,7 +133,7 @@ export function ExpirationInput({
             <Trans>Duration</Trans>
           </TabsTrigger>
           <TabsTrigger value='date'>
-            <Trans>Date & time</Trans>
+            <Trans>Date & Time</Trans>
           </TabsTrigger>
         </TabsList>
       </Tabs>

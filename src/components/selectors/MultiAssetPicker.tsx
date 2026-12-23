@@ -177,7 +177,7 @@ export function MultiAssetPicker<T>({
                   className='w-full'
                   onClick={() => setLimit(limit + pageSize)}
                 >
-                  <Trans>Show more</Trans>
+                  <Trans>Show More</Trans>
                 </Button>
               </div>
             )}

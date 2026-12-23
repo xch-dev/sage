@@ -464,7 +464,7 @@ export default function PeerList() {
                   <DialogContent className='sm:max-w-[425px]'>
                     <DialogHeader>
                       <DialogTitle>
-                        <Trans>Add new peers</Trans>
+                        <Trans>Add New Peers</Trans>
                       </DialogTitle>
                       <DialogDescription>
                         <Trans>

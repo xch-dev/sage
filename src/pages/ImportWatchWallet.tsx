@@ -56,7 +56,7 @@ export default function ImportWatchWallet() {
   return (
     <SafeAreaView>
       <Header
-        title={<Trans>Watch addresses</Trans>}
+        title={<Trans>Watch Addresses</Trans>}
         back={() => navigate('/add')}
       />
       <Container>
@@ -66,7 +66,7 @@ export default function ImportWatchWallet() {
               <Panel>
                 <p className='text-sm text-muted-foreground'>
                   <Trans>
-                    A watch-only wallet shows the balances, assets and history
+                    A watch-only wallet shows the balances, assets, and history
                     of addresses, but can&apos;t spend from them.
                   </Trans>
                 </p>
@@ -91,7 +91,7 @@ export default function ImportWatchWallet() {
                       <FormDescription>
                         <Trans>
                           Enter one or more addresses, separated by spaces,
-                          commas or new lines. The first one is shown as the
+                          commas, or new lines. The first one is shown as the
                           receive address. You can add or remove addresses
                           later.
                         </Trans>
@@ -109,7 +109,7 @@ export default function ImportWatchWallet() {
                   loadingText={t`Adding`}
                   disabled={!form.formState.isValid}
                 >
-                  <Trans>Add wallet</Trans>
+                  <Trans>Add Wallet</Trans>
                 </LoadingButton>
               </ActionBar>
             </Column>

@@ -3,7 +3,6 @@ import { CopyBox } from '@/components/CopyBox';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { LinkIcon } from 'lucide-react';
-import { toast } from 'react-toastify';
 import { ConfirmationAlert } from './ConfirmationAlert';
 import { ConfirmationCard } from './ConfirmationCard';
 
@@ -50,20 +49,12 @@ export function AddUrlConfirmation({
         }
         title={nftName}
       >
-        <CopyBox
-          title={t`Launcher Id`}
-          value={nft?.launcher_id ?? ''}
-          onCopy={() => toast.success(t`Launcher Id copied to clipboard`)}
-        />
+        <CopyBox title={t`Launcher Id`} value={nft?.launcher_id ?? ''} />
       </ConfirmationCard>
 
       <ConfirmationCard title={<Trans>URL Details</Trans>}>
         <div className='space-y-2'>
-          <CopyBox
-            title={t`URL`}
-            value={url}
-            onCopy={() => toast.success(t`URL copied to clipboard`)}
-          />
+          <CopyBox title={t`URL`} value={url} />
           <div className='flex items-center justify-between text-sm'>
             <span className='text-muted-foreground'>
               <Trans>Kind</Trans>:

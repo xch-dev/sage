@@ -62,7 +62,7 @@ async function submit() {
   fireEvent.change(screen.getByRole('textbox', { name: /name/i }), {
     target: { value: ' Till ' },
   });
-  const button = screen.getByRole('button', { name: 'Add wallet' });
+  const button = screen.getByRole('button', { name: 'Add Wallet' });
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
   fireEvent.click(button);
 }
@@ -88,6 +88,6 @@ it("says why it couldn't be added, and stays to fix it", async () => {
   await waitFor(() => expect(host.addError).toHaveBeenCalledWith(error));
   expect(screen.queryByText('Wallet page')).toBeNull();
   expect(
-    screen.getByRole('button', { name: 'Add wallet' }).hasAttribute('disabled'),
+    screen.getByRole('button', { name: 'Add Wallet' }).hasAttribute('disabled'),
   ).toBe(false);
 });

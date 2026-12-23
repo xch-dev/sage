@@ -178,7 +178,7 @@ export function RpcSettings() {
       </div>
 
       <SettingItem
-        label={t`Run on startup`}
+        label={t`Run on Startup`}
         description={t`Automatically start the RPC server when the app launches`}
         control={
           <Switch checked={runOnStartup} onCheckedChange={toggleRunOnStartup} />

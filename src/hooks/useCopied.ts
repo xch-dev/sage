@@ -1,23 +1,28 @@
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
-/** Copies text, and says so for a moment once that has worked. `copy` gives whether it did. */
-export function useCopied() {
+const COPIED_MS = 2000;
+
+/** Copies text, with `copied` saying so for a moment once that has worked. */
+export function useCopied(
+  copyText: (text: string) => Promise<void> = writeText,
+) {
   const { addError } = useErrors();
   const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const copy = async (text: string) => {
     try {
-      await writeText(text);
+      await copyText(text);
     } catch (error) {
       addError(toCustomError(error));
-      return false;
+      return;
     }
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-    return true;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
   };
 
   return { copied, copy };

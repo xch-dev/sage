@@ -90,11 +90,11 @@ export function RecentActivity() {
 
   return (
     <Panel
-      title={<Trans>Recent activity</Trans>}
+      title={<Trans>Recent Activity</Trans>}
       action={
         <Button variant='ghost' size='sm' className='-mr-3' asChild>
           <Link to='/transactions'>
-            <Trans>See all</Trans>
+            <Trans>See All</Trans>
           </Link>
         </Button>
       }

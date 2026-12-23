@@ -128,7 +128,7 @@ export function SignMessageDialog({
         {result ? (
           <div className='flex flex-col gap-4 min-w-0'>
             <AddressItem label={t`Address`} address={address.trim()} />
-            <AddressItem label={t`Public key`} address={result.publicKey} />
+            <AddressItem label={t`Public Key`} address={result.publicKey} />
             <AddressItem label={t`Signature`} address={result.signature} />
           </div>
         ) : (

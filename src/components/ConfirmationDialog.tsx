@@ -289,7 +289,7 @@ function RawTransaction({
   return (
     <section className='space-y-3'>
       <h3 className='text-sm font-semibold'>
-        <Trans>Raw data (JSON)</Trans>
+        <Trans>Raw Data (JSON)</Trans>
       </h3>
       <Alert variant='warning'>
         <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
@@ -331,7 +331,7 @@ function RawTransaction({
       <div
         tabIndex={0}
         role='region'
-        aria-label={t`Raw data (JSON)`}
+        aria-label={t`Raw Data (JSON)`}
         className='max-h-64 overflow-y-auto rounded-md bg-muted/50 p-3 font-mono text-xs break-all whitespace-pre-wrap text-foreground'
       >
         {json}

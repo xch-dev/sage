@@ -682,7 +682,7 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).toHaveBeenCalledWith(
       expect.objectContaining({ id: prop.id }),
     );
-    expect(screen.queryByText('Connect to a site')).toBeNull();
+    expect(screen.queryByText('Connect to a Site')).toBeNull();
   });
 
   it('rejects a second proposal while the first is shown', async () => {
@@ -697,7 +697,7 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).toHaveBeenCalledWith(
       expect.objectContaining({ id: second.id }),
     );
-    expect(screen.getByText('Connect to a site')).toBeTruthy();
+    expect(screen.getByText('Connect to a Site')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     await waitFor(() =>
@@ -711,12 +711,12 @@ describe('WalletConnectProvider proposals', () => {
     await renderProvider();
     const prop = proposal();
     await emit('session_proposal', prop);
-    await screen.findByText('Connect to a site');
+    await screen.findByText('Connect to a Site');
 
     await emit('proposal_expire', { id: prop.id });
 
     await waitFor(() =>
-      expect(screen.queryByText('Connect to a site')).toBeNull(),
+      expect(screen.queryByText('Connect to a Site')).toBeNull(),
     );
     expect(wc.client.reject).not.toHaveBeenCalled();
   });
@@ -737,7 +737,7 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).toHaveBeenCalledWith(
       expect.objectContaining({ id: prop.id }),
     );
-    expect(screen.queryByText('Connect to a site')).toBeNull();
+    expect(screen.queryByText('Connect to a Site')).toBeNull();
   });
 
   it('tells the site when approving fails', async () => {

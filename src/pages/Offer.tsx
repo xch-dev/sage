@@ -222,7 +222,7 @@ export function Offer() {
                     {partial && requestedAsset && remainingRequested && (
                       <div className='flex flex-col space-y-1.5 pb-2'>
                         <Label htmlFor='fill-amount'>
-                          <Trans>Amount to pay</Trans>
+                          <Trans>Amount to Pay</Trans>
                         </Label>
                         <TokenAmountInput
                           id='fill-amount'

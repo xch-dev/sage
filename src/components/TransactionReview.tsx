@@ -24,7 +24,6 @@ import { Plural, Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { AlertCircleIcon } from 'lucide-react';
 import { ReactNode, useEffect, useState } from 'react';
-import { toast } from 'react-toastify';
 
 interface TransactionReviewProps {
   summary: TransactionSummary;
@@ -82,13 +81,7 @@ export function TransactionReview({
           above, before the details that would otherwise be the only way to tell. */}
 
       <Disclosure
-        label={
-          rawData ? (
-            <Trans>Details: coins, outputs and raw data</Trans>
-          ) : (
-            <Trans>Details: coins and outputs</Trans>
-          )
-        }
+        label={<Trans>Details</Trans>}
         defaultOpen={source === 'external'}
       >
         <TransactionCoins transaction={transaction} fee={summary.fee} />
@@ -291,7 +284,6 @@ function Recipient({ address }: { address: string }) {
         value={address}
         className='h-8 w-8 shrink-0'
         aria-label={t`Copy address`}
-        onCopy={() => toast.success(t`Address copied to clipboard`)}
       />
     </div>
   );
@@ -365,7 +357,7 @@ function FeeLine({ summary }: { summary: TransactionSummary }) {
   const rate = feePerCost(summary)?.toString();
 
   return (
-    <DetailLine label={<Trans>Network fee</Trans>}>
+    <DetailLine label={<Trans>Network Fee</Trans>}>
       {isFree ? <Trans>None</Trans> : formatXch(summary.fee)}
       {!isFree && rate !== undefined && (
         <div className='text-xs font-normal text-muted-foreground'>
@@ -423,7 +415,7 @@ function RemainingLines({
   if (remaining.length === 0) return null;
 
   return (
-    <DetailLine label={<Trans>You&apos;ll have left</Trans>}>
+    <DetailLine label={<Trans>Remaining Balance</Trans>}>
       {remaining.map(({ key, amount }) => (
         <div key={key}>{amount}</div>
       ))}
@@ -464,7 +456,6 @@ function TransactionCoins({
               value={coin.coinId}
               className='h-8 w-8 shrink-0'
               aria-label={t`Copy coin ID`}
-              onCopy={() => toast.success(t`Coin ID copied to clipboard`)}
             />
           </CoinRow>
         ))}

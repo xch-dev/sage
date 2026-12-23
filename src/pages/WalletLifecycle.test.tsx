@@ -47,6 +47,10 @@ vi.mock('@/bindings', () => ({
     getWallet: async () => ({ wallet: { fingerprint: 1 } }),
   },
 }));
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
+  writeText: async () => undefined,
+  readText: async () => '',
+}));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({ addError }) }));
 vi.mock('@/hooks/useScannerOrClipboard', () => ({
   useScannerOrClipboard: () => ({}),
@@ -102,12 +106,15 @@ async function createUpToCheck(answer = (number: string) => `word${number}`) {
     target: { value: 'Disposable' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-  const written = await screen.findByRole('button', {
-    name: 'I wrote them down',
-  });
+  // The name's step has a Continue button too.
+  await screen.findByRole('button', { name: 'Regenerate' });
+  const written = screen.getByRole('button', { name: 'Continue' });
   await waitFor(() => expect(written.hasAttribute('disabled')).toBe(false));
   return () => {
     fireEvent.click(written);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Enter Three Words Instead' }),
+    );
     const inputs = screen.getAllByLabelText(/^Word \d+$/);
     expect(inputs).toHaveLength(3);
     for (const input of inputs) {
@@ -115,7 +122,7 @@ async function createUpToCheck(answer = (number: string) => `word${number}`) {
       const number = label?.textContent?.replace('Word ', '') ?? '';
       fireEvent.change(input, { target: { value: answer(number) } });
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Create wallet' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Wallet' }));
   };
 }
 
@@ -135,7 +142,7 @@ it('derives the initial receive address and only opens a successfully created wa
     save_secrets: true,
     emoji: null,
   });
-  const submit = screen.getByRole('button', { name: 'Create wallet' });
+  const submit = screen.getByRole('button', { name: 'Create Wallet' });
   await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
   fireEvent.click(submit);
   await screen.findByText('Open wallet');
@@ -168,7 +175,7 @@ it('makes the wallet from the words that replaced the first ones', async () => {
   const other = words(24).replace(/word/g, 'other');
   const check = await createUpToCheck((number) => `other${number}`);
   generateMnemonic.mockResolvedValue({ mnemonic: other });
-  fireEvent.click(screen.getByRole('button', { name: 'Get different words' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
   expect(await screen.findByText('other1')).toBeTruthy();
   expect(screen.queryByText('word1')).toBeNull();
   check();
@@ -178,16 +185,69 @@ it('makes the wallet from the words that replaced the first ones', async () => {
   );
 });
 
+it("doesn't say that different words are copied too", async () => {
+  renderPage('/create');
+  await createUpToCheck();
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
+
+  generateMnemonic.mockResolvedValue({
+    mnemonic: words(24).replace(/word/g, 'other'),
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+  await screen.findByText('other1');
+  expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+});
+
+it.each([
+  ['the phrase', words(24)],
+  [
+    'different spacing and case',
+    ` ${words(24).replace(/ /g, '\n').toUpperCase()} `,
+  ],
+])('accepts the whole seed phrase, with %s', async (_, phrase) => {
+  importWallet.mockResolvedValue({});
+  renderPage('/create');
+  await createUpToCheck();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  const field = screen.getByLabelText('Seed Phrase');
+  const create = screen.getByRole('button', { name: 'Create Wallet' });
+  expect(create.hasAttribute('disabled')).toBe(true);
+
+  fireEvent.change(field, { target: { value: phrase } });
+  fireEvent.click(create);
+  await screen.findByText('Open wallet');
+  expect(importWallet).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['one wrong word', words(24).replace('word13', 'typo')],
+  ['a missing word', words(23)],
+])('refuses a seed phrase with %s', async (_, phrase) => {
+  renderPage('/create');
+  await createUpToCheck();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  const field = screen.getByLabelText('Seed Phrase');
+  fireEvent.change(field, { target: { value: phrase } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create Wallet' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    "That doesn't match your seed phrase.",
+  );
+  expect(document.activeElement).toBe(field);
+  expect(importWallet).not.toHaveBeenCalled();
+});
+
 it('replaces the words when their number changes', async () => {
   importWallet.mockResolvedValue({});
   renderPage('/create');
   const check = await createUpToCheck();
   expect(screen.getByText('word24')).toBeTruthy();
 
-  fireEvent.click(screen.getByRole('button', { name: /^Advanced/ }));
-  fireEvent.click(screen.getByRole('switch', { name: 'Use 24 words' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Use 24 Words' }));
   // The old words are gone right away, so they can't be written down by mistake.
-  const written = screen.getByRole('button', { name: 'I wrote them down' });
+  const written = screen.getByRole('button', { name: 'Continue' });
   expect(written.hasAttribute('disabled')).toBe(true);
   expect(screen.queryByText('word1')).toBeNull();
 
@@ -206,17 +266,15 @@ it('asks first before making a wallet whose words are not kept', async () => {
   importWallet.mockResolvedValue({});
   renderPage('/create');
   const check = await createUpToCheck();
-  fireEvent.click(screen.getByRole('button', { name: /^Advanced/ }));
-  fireEvent.click(
-    screen.getByRole('switch', { name: 'Keep the words in Sage' }),
-  );
+  fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Save Seed Phrase' }));
   check();
   const dialog = await screen.findByRole('dialog', {
     name: 'Create a cold wallet?',
   });
   expect(importWallet).not.toHaveBeenCalled();
   fireEvent.click(
-    within(dialog).getByRole('button', { name: 'Create wallet' }),
+    within(dialog).getByRole('button', { name: 'Create Wallet' }),
   );
   await screen.findByText('Open wallet');
   expect(importWallet).toHaveBeenCalledWith(

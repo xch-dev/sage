@@ -718,7 +718,7 @@ function EditableFee({
               className='h-6 text-xs'
               onClick={applyDefaultFee}
             >
-              <Trans>Use default</Trans>
+              <Trans>Use Default</Trans>
             </Button>
           )}
         </div>
@@ -1366,13 +1366,13 @@ function GetContactsDialog({ params }: CommandDialogProps<'chia_getContacts'>) {
           <Trans>
             The site wants to read the contacts in your address book matching{' '}
             <span className='font-mono text-foreground'>{search}</span>,
-            including their names, notes, addresses and handles. Your address
+            including their names, notes, addresses, and handles. Your address
             book is shared by all of your wallets on this network.
           </Trans>
         ) : (
           <Trans>
             The site wants to read the contacts in your address book, including
-            their names, notes, addresses and handles. Your address book is
+            their names, notes, addresses, and handles. Your address book is
             shared by all of your wallets on this network.
           </Trans>
         )}
@@ -1629,7 +1629,7 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
       <DialogContent className='max-w-xl'>
         <DialogHeader>
           <DialogTitle>
-            <Trans>Connect to a site</Trans>
+            <Trans>Connect to a Site</Trans>
           </DialogTitle>
           <DialogDescription>
             <Trans>
@@ -1699,8 +1699,8 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
             </div>
             <div className='text-xs text-muted-foreground mb-2'>
               <Trans>
-                Some, such as reading your addresses, balances, coins and NFTs,
-                are answered without asking you. Signing, sending and offers
+                Some, such as reading your addresses, balances, coins, and NFTs,
+                are answered without asking you. Signing, sending, and offers
                 always ask.
               </Trans>
             </div>

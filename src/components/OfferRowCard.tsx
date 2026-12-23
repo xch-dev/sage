@@ -17,12 +17,14 @@ import {
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { CardSize } from '@/hooks/useNftParams';
+import { toCustomError } from '@/lib/errors';
 import { deleteOffers } from '@/lib/offers';
 import {
   canCancelOffer,
   canDeleteOffer,
   isPartialOffer,
 } from '@/lib/partialOffers';
+import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
@@ -34,6 +36,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { toast } from 'react-toastify';
 
 interface OfferRowCardProps {
   record: OfferRecord;
@@ -74,7 +77,9 @@ export function OfferRowCard({
             className='cursor-pointer'
             onClick={(e) => {
               e.stopPropagation();
-              writeText(record.offer);
+              writeText(record.offer)
+                .then(() => toast.success(t`Offer copied to clipboard`))
+                .catch((error) => addError(toCustomError(error)));
             }}
             // The offer string isn't known for a partial offer found on chain.
             disabled={!record.offer}
@@ -117,7 +122,9 @@ export function OfferRowCard({
             className='cursor-pointer'
             onClick={(e) => {
               e.stopPropagation();
-              writeText(record.offer_id);
+              writeText(record.offer_id)
+                .then(() => toast.success(t`Offer ID copied to clipboard`))
+                .catch((error) => addError(toCustomError(error)));
             }}
           >
             <Tags className='mr-2 h-4 w-4' />

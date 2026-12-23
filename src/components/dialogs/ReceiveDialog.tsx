@@ -31,7 +31,7 @@ export function ReceiveDialog({
             <Trans>Receive</Trans>
           </DialogTitle>
           <DialogDescription>
-            <Trans>Send {ticker}, tokens or NFTs to this address.</Trans>
+            <Trans>Send {ticker}, tokens, or NFTs to this address.</Trans>
           </DialogDescription>
         </DialogHeader>
         <div className='min-h-0 flex-1 overflow-y-auto px-5 pb-5'>
@@ -45,7 +45,7 @@ export function ReceiveDialog({
         </div>
         <ActionBar className='shrink-0 border-t p-4'>
           <Button variant='ghost' onClick={() => navigate('/addresses')}>
-            <Trans>Use another address</Trans>
+            <Trans>Use Another Address</Trans>
           </Button>
           <Button variant='outline' onClick={() => onOpenChange(false)}>
             <Trans>Done</Trans>

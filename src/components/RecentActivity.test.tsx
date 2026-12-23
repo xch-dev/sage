@@ -81,6 +81,24 @@ it('shows pending transactions first, then where each confirmed one leads', asyn
   );
 });
 
+it('says when a transaction happened once its block has a time', async () => {
+  await show(
+    [],
+    [
+      {
+        height: 7,
+        // The middle of 2026, which is the same year in every time zone.
+        timestamp: 1_782_000_000,
+        spent: [],
+        created: [coin(xch, 1e12)],
+      },
+    ],
+  );
+  const { textContent } = await screen.findByRole('listitem');
+  expect(textContent).toContain('2026');
+  expect(textContent).not.toContain('Block');
+});
+
 it('keeps to the latest few', async () => {
   await show(
     [{ transaction_id: 'a', spent: [coin(xch, 5e12)], created: [] }],
