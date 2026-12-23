@@ -168,7 +168,10 @@ impl Wallet {
     }
 
     pub async fn change_p2_puzzle_hash(&self) -> Result<Bytes32, WalletError> {
-        if let Some(change_p2_puzzle_hash) = self.change_p2_puzzle_hash {
+        // A vault's change always returns to the vault, whatever the config says.
+        if let Some(change_p2_puzzle_hash) = self.change_p2_puzzle_hash
+            && !matches!(self.kind, WalletKind::Vault { .. })
+        {
             return Ok(change_p2_puzzle_hash);
         }
 

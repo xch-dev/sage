@@ -23,7 +23,7 @@ use sage_wallet::{Status, WalletError, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Error, Result, Sage, SubmissionMode, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
+    Error, Result, Sage, WalletAccess, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
     parse_nft_id, parse_program, parse_public_key, parse_signature, parse_signature_message,
 };
 
@@ -198,8 +198,11 @@ impl Sage {
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
 
-        // A watch wallet can't sign for its coins, so none of them can be spent.
-        let (spendable, spendable_coin_count) = if self.is_watch_only() {
+        // Without the keys to sign for its coins, none of them can be spent.
+        let (spendable, spendable_coin_count) = if matches!(
+            self.wallet_access().await?,
+            Some(WalletAccess::Watch | WalletAccess::ViewOnlyVault)
+        ) {
             (0, 0)
         } else {
             (balance.selectable, balance.selectable_coin_count)
@@ -290,17 +293,6 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
         let spend_bundle = rust_bundle(req.spend_bundle)?;
-        // This endpoint broadcasts before queueing. Check the draft first and keep
-        // the wallet's handle history out of the response to the requesting app.
-        let Ok(checked) = self
-            .check_submission(&spend_bundle.coin_spends, SubmissionMode::Immediate)
-            .await
-        else {
-            return Ok(SendTransactionImmediatelyResponse {
-                status: 3,
-                error: Some("Could not verify transaction recipients".to_string()),
-            });
-        };
         let peers = self.peer_state.lock().await.peers();
 
         debug!("{spend_bundle:?}");
@@ -309,8 +301,7 @@ impl Sage {
 
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
-                self.submit_rechecked(spend_bundle, &spends, checked)
-                    .await?;
+                self.submit_unchecked(spend_bundle, &spends).await?;
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");
 

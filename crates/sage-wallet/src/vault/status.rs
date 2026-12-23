@@ -18,6 +18,16 @@ pub struct VaultStatus {
 }
 
 impl VaultStatus {
+    /// Whether the keys are enough to spend the vault as it is now.
+    pub fn can_sign_with(&self, keys: &[PublicKey]) -> bool {
+        match (&self.layout, &self.config) {
+            (Some(layout), _) => layout.everyday().can_sign_with(keys),
+            // A recovery that it's in leaves the everyday side as it was.
+            (None, Some(config)) => config.everyday.can_sign_with(keys),
+            (None, None) => false,
+        }
+    }
+
     pub async fn load(tx: &mut DatabaseTx<'_>, launcher_id: Bytes32) -> Result<Self, WalletError> {
         let history = tx.vault_history(launcher_id).await?;
         let current = history

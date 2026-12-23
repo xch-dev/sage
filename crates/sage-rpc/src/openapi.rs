@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use sage::endpoint_support;
 use utoipa::openapi::{
     ComponentsBuilder, ContentBuilder, InfoBuilder, OpenApi, PathsBuilder, RefOr, ResponsesBuilder,
     path::{HttpMethod, OperationBuilder, PathItemBuilder},
@@ -283,7 +284,14 @@ fn create_endpoint_path(endpoint: &str) -> utoipa::openapi::path::PathItem {
 /// Metadata is automatically retrieved from `OpenApiMetadata` trait implementations
 /// Match arms are auto-generated from endpoints.json at compile time
 fn get_endpoint_metadata(endpoint: &str) -> (&'static str, String) {
-    sage_api_macro::endpoint_metadata! {}
+    let (tag, description) = sage_api_macro::endpoint_metadata! {};
+
+    let description = match endpoint_support(endpoint) {
+        Some(support) => format!("{description}\n\n{}", support.description()),
+        None => description,
+    };
+
+    (tag, description)
 }
 
 /// Returns the JSON schema reference for the request body of an endpoint
