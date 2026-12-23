@@ -25,7 +25,7 @@ function WalletKind({ access }: { access: Exclude<WalletAccess, 'signing'> }) {
       return (
         <>
           <Eye className='h-3 w-3' aria-hidden='true' />
-          <Trans>Watch only</Trans>
+          <Trans>Watch Only</Trans>
         </>
       );
     case 'cold':

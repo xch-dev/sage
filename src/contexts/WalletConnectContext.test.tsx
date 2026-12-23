@@ -542,7 +542,7 @@ describe('WalletConnectProvider transaction requests', () => {
     expect(dialog.textContent).toContain(
       'Test dApp is asking Alice to approve this.',
     );
-    expect(dialog.textContent).toMatch(/You send1\.5 \S+/);
+    expect(dialog.textContent).toMatch(/You Send1\.5 \S+/);
     expect(screen.getByText('$3.00')).toBeTruthy();
     expect(screen.getByText(ADDRESS)).toBeTruthy();
   });
@@ -585,7 +585,7 @@ describe('WalletConnectProvider transaction requests', () => {
     );
 
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('You send1.5 CAT');
+    expect(dialog.textContent).toContain('You Send1.5 CAT');
     expect(screen.getByText(CAT)).toBeTruthy();
     expect(screen.getByText(ADDRESS)).toBeTruthy();
     // Its price isn't known.
@@ -624,7 +624,7 @@ describe('WalletConnectProvider transaction requests', () => {
 
     expect(await screen.findByText('their-coin')).toBeTruthy();
     expect(screen.getByText('Sending')).toBeTruthy();
-    expect(screen.queryByText('You send')).toBeNull();
+    expect(screen.queryByText('You Send')).toBeNull();
     expect(screen.queryByText('From')).toBeNull();
   });
 });

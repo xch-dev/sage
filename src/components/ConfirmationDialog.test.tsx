@@ -253,7 +253,7 @@ describe('ConfirmationDialog', () => {
     expect(
       screen.getByRole('heading', { name: 'Confirm Transaction' }),
     ).toBeTruthy();
-    expect(screen.getAllByText('You send')).toHaveLength(2);
+    expect(screen.getAllByText('You Send')).toHaveLength(2);
   });
 
   it('shows who an address belongs to and what the amount is worth', () => {
@@ -306,7 +306,7 @@ describe('ConfirmationDialog', () => {
       screen.getByRole('heading', { name: 'Send Cool cat?' }),
     ).toBeTruthy();
     expect(screen.getByText('nft1abc')).toBeTruthy();
-    expect(screen.getByText('You send · NFT')).toBeTruthy();
+    expect(screen.getByText('You Send · NFT')).toBeTruthy();
     expect(host.getToken).not.toHaveBeenCalled();
   });
 
@@ -416,7 +416,7 @@ describe('ConfirmationDialog', () => {
     expect(
       screen.getByText('No assets being sent to external recipients.'),
     ).toBeTruthy();
-    expect(screen.queryByText('You send')).toBeNull();
+    expect(screen.queryByText('You Send')).toBeNull();
   });
 
   it('only says the raw data is copied when it is, and copies IDs whole', async () => {
@@ -503,7 +503,7 @@ describe('ConfirmationDialog', () => {
     expect(
       screen.getByRole('heading', { name: 'Confirm Transaction' }),
     ).toBeTruthy();
-    expect(screen.queryByText('You send')).toBeNull();
+    expect(screen.queryByText('You Send')).toBeNull();
     expect(host.getToken).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Submit' })).toBeTruthy();
   });

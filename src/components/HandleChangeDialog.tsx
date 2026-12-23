@@ -57,7 +57,7 @@ export function HandleChangeDialog() {
               <div className='font-medium'>@{change.handle}</div>
               <div>
                 <div className='text-xs text-muted-foreground'>
-                  <Trans>Previous address</Trans>
+                  <Trans>Previous Address</Trans>
                 </div>
                 <div className='font-mono text-xs break-all'>
                   {change.previousAddress}
@@ -65,7 +65,7 @@ export function HandleChangeDialog() {
               </div>
               <div>
                 <div className='text-xs text-muted-foreground'>
-                  <Trans>New address</Trans>
+                  <Trans>New Address</Trans>
                 </div>
                 <div className='font-mono text-xs break-all'>
                   {change.address}

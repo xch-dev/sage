@@ -97,7 +97,7 @@ async function openDelete(
 it.each([
   ['Keys on this device', 'bls', key, null],
   ['Keys kept elsewhere', 'bls', { ...key, has_secrets: false }, 'Cold'],
-  ['2 addresses', { watch: { addresses: ['a', 'b'] } }, null, 'Watch only'],
+  ['2 addresses', { watch: { addresses: ['a', 'b'] } }, null, 'Watch Only'],
   [null, 'bls', undefined, null],
 ] as const)(
   'says %j and opens when clicked',
@@ -134,7 +134,7 @@ it.each([
       'Keys kept elsewhere',
       '2 addresses',
       'Cold',
-      'Watch only',
+      'Watch Only',
     ]) {
       expect(screen.queryAllByText(text)).toHaveLength(
         text === hint || text === badge ? 1 : 0,

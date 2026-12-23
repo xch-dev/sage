@@ -167,14 +167,14 @@ function toggle(name: string) {
 }
 
 describe('MakeOffer settings', () => {
-  it('only asks about separate NFT offers when offering several NFTs', () => {
+  it('only asks about separate NFT Offers when offering several NFTs', () => {
     renderWithOfferedNfts(1);
-    expect(screen.queryByRole('group', { name: 'NFT offers' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'NFT Offers' })).toBeNull();
 
     cleanup();
     renderWithOfferedNfts(2);
-    expect(screen.getByRole('group', { name: 'NFT offers' })).toBeTruthy();
-    expect(radio('One offer').checked).toBe(true);
+    expect(screen.getByRole('group', { name: 'NFT Offers' })).toBeTruthy();
+    expect(radio('One Offer').checked).toBe(true);
   });
 
   it('passes the coin splitting and NFT offer choices to the dialog', () => {
@@ -187,7 +187,7 @@ describe('MakeOffer settings', () => {
     expect(dialog.props?.preSplitFee).toBe('');
     expect(screen.getByLabelText('Split Fee')).toBeTruthy();
 
-    fireEvent.click(radio('One offer per NFT'));
+    fireEvent.click(radio('One Offer per NFT'));
     expect(dialog.props?.splitNftOffers).toBe(true);
     expect(dialog.props?.preSplitFee).toBeNull();
     expect(toggle('Split Coins First').disabled).toBe(true);
@@ -195,7 +195,7 @@ describe('MakeOffer settings', () => {
       'false',
     );
 
-    fireEvent.click(radio('One offer'));
+    fireEvent.click(radio('One Offer'));
     expect(dialog.props?.splitNftOffers).toBe(false);
     expect(dialog.props?.preSplitFee).toBe('');
   });
@@ -211,7 +211,7 @@ describe('MakeOffer settings', () => {
   it("doesn't count an NFT row that hasn't been filled in", () => {
     renderWithOfferedNfts(['nft0', '']);
 
-    expect(screen.queryByRole('group', { name: 'NFT offers' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'NFT Offers' })).toBeNull();
     expect(toggle('Split Coins First').disabled).toBe(false);
   });
 
@@ -228,24 +228,24 @@ describe('MakeOffer settings', () => {
     expect(dialog.props?.fee).toBe('0.25');
     expect(dialog.props?.preSplitFee).toBe('0.0001');
 
-    // The split fee comes back after splitting the NFT offers and undoing it.
-    fireEvent.click(radio('One offer per NFT'));
+    // The split fee comes back after splitting the NFT Offers and undoing it.
+    fireEvent.click(radio('One Offer per NFT'));
     expect(dialog.props?.preSplitFee).toBeNull();
-    fireEvent.click(radio('One offer'));
+    fireEvent.click(radio('One Offer'));
     expect(dialog.props?.preSplitFee).toBe('0.0001');
     expect(dialog.props?.fee).toBe('0.25');
   });
 
   it('keeps the split choices after leaving the page and coming back', () => {
     renderWithOfferedNfts(2);
-    fireEvent.click(radio('One offer per NFT'));
+    fireEvent.click(radio('One Offer per NFT'));
     cleanup();
 
     renderPage();
-    expect(radio('One offer per NFT').checked).toBe(true);
+    expect(radio('One Offer per NFT').checked).toBe(true);
     expect(dialog.props?.splitNftOffers).toBe(true);
 
-    fireEvent.click(radio('One offer'));
+    fireEvent.click(radio('One Offer'));
     fireEvent.click(toggle('Split Coins First'));
     fireEvent.change(screen.getByLabelText('Split Fee'), {
       target: { value: '0.0002' },

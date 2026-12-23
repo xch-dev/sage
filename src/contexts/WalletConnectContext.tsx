@@ -1252,7 +1252,7 @@ function SendDialog({ params }: CommandDialogProps<'chia_send'>) {
         <div className='flex items-end justify-between gap-3'>
           <div className='min-w-0'>
             <div className='text-sm text-muted-foreground'>
-              <Trans>You send</Trans>
+              <Trans>You Send</Trans>
             </div>
             <div className='text-xl font-semibold wrap-anywhere'>
               {formatFungibleAmount({
@@ -1696,7 +1696,7 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
 
           <div>
             <div className='font-medium'>
-              <Trans>Requests it may make</Trans>
+              <Trans>Requests It May Make</Trans>
             </div>
             <div className='text-xs text-muted-foreground mb-2'>
               <Trans>

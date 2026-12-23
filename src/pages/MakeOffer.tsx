@@ -353,7 +353,7 @@ export function MakeOffer() {
             {offeredNftCount > 1 && (
               <OfferSettingCard title={<Trans>NFT Offers</Trans>}>
                 <OfferChoice
-                  label={t`NFT offers`}
+                  label={t`NFT Offers`}
                   value={splitNftOffers ? 'split' : 'together'}
                   onValueChange={(value) =>
                     setState({ splitNftOffers: value === 'split' })
@@ -361,14 +361,14 @@ export function MakeOffer() {
                   options={[
                     {
                       value: 'together',
-                      label: <Trans>One offer</Trans>,
+                      label: <Trans>One Offer</Trans>,
                       description: (
                         <Trans>All of the NFTs are taken together.</Trans>
                       ),
                     },
                     {
                       value: 'split',
-                      label: <Trans>One offer per NFT</Trans>,
+                      label: <Trans>One Offer per NFT</Trans>,
                       description: (
                         <Trans>
                           Each NFT gets its own offer, requesting the same
