@@ -213,7 +213,7 @@ function SentAsset({
         <div className='min-w-0 flex-1'>
           <div className='text-sm text-muted-foreground'>
             {source === 'wallet' ? (
-              <Trans>You send</Trans>
+              <Trans>You Send</Trans>
             ) : (
               <Trans>Sending</Trans>
             )}

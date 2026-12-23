@@ -119,7 +119,7 @@ export function OfferOptions({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='any'>
-              <Trans>Any side</Trans>
+              <Trans>Any Side</Trans>
             </SelectItem>
             <SelectItem value='offered'>
               <Trans>Offered</Trans>

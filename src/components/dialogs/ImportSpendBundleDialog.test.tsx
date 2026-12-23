@@ -110,7 +110,7 @@ it("reviews a bundle as someone else's transaction", async () => {
   expect(await screen.findByText(/also spends 1 coin/)).toBeTruthy();
   expect(screen.getByText('known-coin')).toBeTruthy();
   expect(screen.getByText('Sending')).toBeTruthy();
-  expect(screen.queryByText('You send')).toBeNull();
+  expect(screen.queryByText('You Send')).toBeNull();
   expect(screen.queryByText('From')).toBeNull();
 });
 

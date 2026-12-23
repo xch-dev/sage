@@ -139,7 +139,7 @@ export function OptionList() {
                   <Trans>Owned</Trans>
                 </SelectItem>
                 <SelectItem value='created'>
-                  <Trans>Minted by me</Trans>
+                  <Trans>Minted by Me</Trans>
                 </SelectItem>
                 <SelectItem value='all'>
                   <Trans>All Options</Trans>

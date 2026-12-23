@@ -123,7 +123,7 @@ export function AutoFeeInput({
               <SelectItem value={CUSTOM_RATE}>
                 <span className='flex flex-col'>
                   <span>
-                    <Trans>Custom rate</Trans>
+                    <Trans>Custom Rate</Trans>
                   </span>
                   <span className='text-xs text-muted-foreground'>
                     <Trans>Enter mojos per cost</Trans>

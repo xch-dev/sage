@@ -153,7 +153,7 @@ it('finds a token, and closes the search again', async () => {
 it.each([
   [{ isReadOnly: false, isWatchOnly: false }, 'Wallet'],
   [{ isReadOnly: true, isWatchOnly: false }, 'WalletCold'],
-  [{ isReadOnly: true, isWatchOnly: true }, 'WalletWatch only'],
+  [{ isReadOnly: true, isWatchOnly: true }, 'WalletWatch Only'],
 ])('marks a wallet that is %o', async (kind, title) => {
   Object.assign(access, kind);
   mount();

@@ -33,6 +33,7 @@ const press = async () => {
   fireEvent.click(screen.getByRole('button'));
   await act(async () => undefined);
 };
+const announced = () => document.querySelector('[aria-live]')?.textContent;
 const label = () => screen.getByRole('button').getAttribute('aria-label');
 
 it('says it copied for two seconds after the last press', async () => {
@@ -42,6 +43,7 @@ it('says it copied for two seconds after the last press', async () => {
   await press();
   expect(writeText).toHaveBeenCalledWith('abc');
   expect(label()).toBe('Copied');
+  expect(announced()).toBe('Copied');
 
   act(() => vi.advanceTimersByTime(1500));
   await press();
@@ -50,6 +52,7 @@ it('says it copied for two seconds after the last press', async () => {
 
   act(() => vi.advanceTimersByTime(500));
   expect(label()).toBe('Copy address');
+  expect(announced()).toBe('');
 });
 
 it("shows the error when it can't copy", async () => {

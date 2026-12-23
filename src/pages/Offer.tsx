@@ -248,7 +248,7 @@ export function Offer() {
                           fillReceives &&
                           offeredAsset && (
                             <p className='text-sm text-muted-foreground'>
-                              <Trans>You receive</Trans>{' '}
+                              <Trans>You Receive</Trans>{' '}
                               <NumberFormat
                                 value={fromMojos(
                                   fillReceives,

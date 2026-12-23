@@ -49,7 +49,7 @@ export function AddUrlConfirmation({
         }
         title={nftName}
       >
-        <CopyBox title={t`Launcher Id`} value={nft?.launcher_id ?? ''} />
+        <CopyBox title={t`Launcher ID`} value={nft?.launcher_id ?? ''} />
       </ConfirmationCard>
 
       <ConfirmationCard title={<Trans>URL Details</Trans>}>

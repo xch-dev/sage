@@ -114,7 +114,7 @@ export function NftConfirmation({
             }
             title={nftName}
           >
-            <CopyBox title={t`Launcher Id`} value={nft?.launcher_id ?? ''} />
+            <CopyBox title={t`Launcher ID`} value={nft?.launcher_id ?? ''} />
           </ConfirmationCard>
         );
       })}
