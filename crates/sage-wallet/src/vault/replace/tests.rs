@@ -6,9 +6,10 @@ use tokio::time::sleep;
 
 use crate::{
     Expected, PendingVaultSpend, TestVault, TestWallet, VAULT_FINAL_BLOCKS, VaultAction,
-    VaultPayment, announce, config, expires_in, insert_vault_transaction, key, mine, open_vault,
-    operation, record, reorg, save_operation, sign_for_vault, sign_operation, snapshot, touch,
-    transact_for_vault, wait_for_balance, wait_for_operation, wait_for_vault,
+    VaultPayment, add_peer_elsewhere, announce, change, config, expires_in,
+    insert_vault_transaction, key, mine, open_vault, operation, record, reorg, save_operation,
+    sign_for_vault, sign_operation, snapshot, touch, transact_for_vault, wait_for_balance,
+    wait_for_operation, wait_for_vault,
 };
 
 use super::*;
@@ -112,8 +113,18 @@ async fn test_change_keys_until_final() -> anyhow::Result<()> {
     )
     .await?;
 
-    // What the old key signed isn't valid anymore, and it can't sign anything else.
+    // What the old key signed isn't valid anymore, and it can't sign anything else. A reorg could
+    // still undo that for a while.
     record(&alice, launcher_id, "old-key", &old, Expected::Reject).await?;
+    let status = wallet.wallet.vault_status().await?;
+    let spent_height = status.history.coins[1].spent_height.expect("spent");
+    let old = PendingVaultSpend::find(launcher_id, &old.coin_spends).expect("a vault spend");
+    let final_height = spent_height + VAULT_FINAL_BLOCKS;
+    assert_eq!(old.replaced_coin_id(&status, final_height - 1), None);
+    assert_eq!(
+        old.replaced_coin_id(&status, final_height),
+        Some(vault.coin_id())
+    );
     let error = wallet
         .wallet
         .send_xch(vec![(alice.puzzle_hash, 200)], 0, Vec::new(), None)
@@ -137,6 +148,49 @@ async fn test_change_keys_until_final() -> anyhow::Result<()> {
 
     mine(&wallet, VAULT_FINAL_BLOCKS).await?;
     wait_for_operation(&wallet, |row| row.is_none()).await
+}
+
+/// The user can delete the old keys once a change is final, so one peer can't decide that.
+#[test(tokio::test)]
+async fn test_peers_agree_that_a_change_is_final() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[]).await?;
+    let target = config(3, 2);
+    let bundle = make(&wallet, &target, 0, expires_in(600)).await?;
+    save(&wallet, &target, bundle).await?;
+    wait_for_operation(&wallet, is_confirmed).await?;
+    wait_for_vault(&mut wallet, &changed(&vault, &target)).await?;
+
+    let other = add_peer_elsewhere(&wallet).await?;
+    mine(&wallet, VAULT_FINAL_BLOCKS).await?;
+    sleep(Duration::from_secs(1)).await;
+    assert!(operation(&wallet).await?.is_some());
+    let status = wallet.wallet.vault_status().await?;
+    assert!(!status.history.current().expect("synced").is_settled);
+
+    wallet.state.lock().await.remove_peer(other);
+    wait_for_operation(&wallet, |row| row.is_none()).await
+}
+
+/// The same goes for saying that it didn't work out, which would let the user delete the new keys.
+#[test(tokio::test)]
+async fn test_peers_agree_that_a_change_failed() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[]).await?;
+    let target = config(3, 2);
+    let bundle = make(&wallet, &target, 0, expires_in(600)).await?;
+
+    let elsewhere = change(&alice, &vault, 1, config(4, 2), true).await?;
+    wait_for_vault(&mut wallet, &elsewhere).await?;
+    save(&wallet, &target, bundle).await?;
+
+    let other = add_peer_elsewhere(&wallet).await?;
+    mine(&wallet, VAULT_FINAL_BLOCKS).await?;
+    sleep(Duration::from_secs(1)).await;
+    assert!(!operation(&wallet).await?.expect("saved").is_failed);
+
+    wallet.state.lock().await.remove_peer(other);
+    wait_for_operation(&wallet, |row| row.is_some_and(|row| row.is_failed)).await
 }
 
 #[test(tokio::test)]

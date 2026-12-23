@@ -1,15 +1,20 @@
 use std::time::Duration;
 
+use chia_wallet_sdk::types::run_puzzle;
 use sage_database::{VaultMember, VaultOperationKind, VaultOperationRow, VaultSigners};
 use test_log::test;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
 
 use crate::{
-    Expected, PendingVaultSpend, TestVault, TestWallet, VaultAction, VaultPayment,
-    VaultReplacement, WAIT, announce, change, config, create, expires_in, fund, keep_marker, key,
-    missing_vault_markers, open_vault, operation, record, reorg, save_operation, sign_operation,
-    snapshot, start, start_without_memo, vault_marker_puzzle_hash, wait_for_balance,
-    wait_for_marker, wait_for_operation, wait_for_vault,
+    Expected, PendingVaultSpend, SyncEvent, TestVault, TestWallet, VaultAction,
+    VaultOperationQueue, VaultPayment, VaultReplacement, VaultWatchQueue, WAIT, announce, change,
+    config, create, expires_in, fund, keep_marker, key, mine, missing_vault_markers, open_vault,
+    operation, record, reorg, save_operation, sign_operation, snapshot, start, start_without_memo,
+    vault_marker_puzzle_hash, wait_for_balance, wait_for_marker, wait_for_operation,
+    wait_for_vault,
 };
 
 use super::*;
@@ -189,6 +194,125 @@ async fn test_start_and_finish() -> anyhow::Result<()> {
     assert!(
         PendingVaultSpend::find(launcher_id, &coin_spends).is_some_and(|spend| spend.is_movable)
     );
+    Ok(())
+}
+
+/// Otherwise, whoever sees the payment could take the fee without what it's for.
+#[test(tokio::test)]
+async fn test_payment_only_works_with_the_vault() -> anyhow::Result<()> {
+    let alice = TestWallet::new(1000).await?;
+    let (vault, _wallet) = open_vault(&alice, &[]).await?;
+    let expires_at = expires_in(600);
+
+    let mut ctx = SpendContext::new();
+    alice
+        .wallet
+        .pay_for_vault(
+            &mut ctx,
+            VaultPayment {
+                vault_coin_id: vault.coin_id(),
+                fee: 100,
+                expires_at: Some(expires_at),
+                coin_ids: &[],
+                excluded_coin_ids: &[],
+                markers: &[],
+            },
+        )
+        .await?;
+    let coin_spends = ctx.take();
+    assert_eq!(coin_spends.len(), 1);
+
+    let puzzle = ctx.alloc(&coin_spends[0].puzzle_reveal)?;
+    let solution = ctx.alloc(&coin_spends[0].solution)?;
+    let output = run_puzzle(&mut ctx, puzzle, solution)?;
+    let conditions: Vec<Condition> = ctx.extract(output)?;
+    assert!(conditions.iter().any(|condition| matches!(
+        condition,
+        Condition::AssertConcurrentSpend(condition) if condition.coin_id == vault.coin_id()
+    )));
+    assert!(conditions.iter().any(|condition| matches!(
+        condition,
+        Condition::AssertBeforeSecondsAbsolute(condition) if condition.seconds == expires_at
+    )));
+
+    let bundle = SpendBundle::new(coin_spends, Signature::default());
+    let bundle = alice
+        .wallet
+        .sign_transaction(bundle, &alice.agg_sig, alice.master_sk.clone(), false)
+        .await?;
+    record(
+        &alice,
+        vault.launcher_id(),
+        "payment-alone",
+        &bundle,
+        Expected::Reject,
+    )
+    .await
+}
+
+/// Runs something in the background of a wallet for a while.
+async fn run(queue: impl Future<Output = Result<(), WalletError>>) {
+    timeout(Duration::from_secs(1), queue)
+        .await
+        .expect_err("it doesn't stop by itself");
+}
+
+/// Nobody has to open anything for Sage to notice that the wait is over, or that one peer got it
+/// wrong when it started.
+#[test(tokio::test)]
+async fn test_time_on_chain_during_a_recovery() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[]).await?;
+    let launcher_id = vault.launcher_id();
+    let started = start(&alice, &vault, 2, config(3, 2)).await?;
+    wait_for_vault(&mut wallet, &started).await?;
+
+    let (db, state) = (&wallet.wallet.db, &wallet.state);
+    let genesis_challenge = wallet.wallet.genesis_challenge;
+    let (event_sender, mut events) = mpsc::channel(10);
+    let watch = || {
+        VaultWatchQueue::new(
+            db.clone(),
+            launcher_id,
+            genesis_challenge,
+            state.clone(),
+            event_sender.clone(),
+            true,
+        )
+        .start(Duration::from_millis(100))
+    };
+    let created = async || {
+        let history = db.vault_history(launcher_id).await?;
+        anyhow::Ok(history.current().and_then(|coin| coin.created_timestamp))
+    };
+    let wait = i64::try_from(WAIT)?;
+
+    set_times(&wallet, 5000, 5000).await?;
+    state.lock().await.set_block_timestamp(5000 + WAIT - 1);
+    run(watch()).await;
+    assert_eq!(is_wait_over(&wallet).await?, Some(false));
+
+    mine(&wallet, 2).await?;
+    state.lock().await.set_block_timestamp(5000 + WAIT);
+    run(watch()).await;
+    assert_eq!(is_wait_over(&wallet).await?, Some(true));
+    assert!(matches!(events.try_recv()?, SyncEvent::VaultUpdated));
+
+    // It started far in the future, according to whoever was asked first.
+    set_times(&wallet, 5000 + 1000 * wait, 5000 + 1000 * wait).await?;
+    assert_eq!(is_wait_over(&wallet).await?, Some(false));
+    state.lock().await.set_block_timestamp(5000);
+    let check = VaultOperationQueue::new(
+        db.clone(),
+        launcher_id,
+        genesis_challenge,
+        state.clone(),
+        event_sender.clone(),
+        true,
+    );
+    run(check.start(Duration::from_millis(100))).await;
+    assert_eq!(created().await?, Some(5000));
+
     Ok(())
 }
 

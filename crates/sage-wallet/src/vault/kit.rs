@@ -74,15 +74,8 @@ impl VaultKit {
         })
     }
 
-    /// Finds the layout the kit describes that has this inner puzzle hash. There's none if the
-    /// vault's keys have changed since the kit was saved, or if the kit leaves some of them out.
-    pub fn find_config(&self, inner_puzzle_hash: Bytes32) -> Option<VaultConfig> {
-        self.hashed_configs()
-            .into_iter()
-            .find_map(|(hash, config)| (hash == inner_puzzle_hash).then_some(config))
-    }
-
-    /// Every layout that the kit could mean, by the inner puzzle hash that it has.
+    /// Every layout that the kit could mean, by the inner puzzle hash that it has. The vault's isn't
+    /// one of them if its keys have changed since the kit was saved, or if the kit leaves some out.
     pub fn hashed_configs(&self) -> Vec<(Bytes32, VaultConfig)> {
         self.configs()
             .filter_map(|config| {
@@ -338,6 +331,12 @@ mod tests {
 
     const LAUNCHER_ID: Bytes32 = Bytes32::new([1; 32]);
 
+    fn find_config(kit: &VaultKit, inner_puzzle_hash: Bytes32) -> Option<VaultConfig> {
+        kit.hashed_configs()
+            .into_iter()
+            .find_map(|(hash, config)| (hash == inner_puzzle_hash).then_some(config))
+    }
+
     fn mixed(version: VaultVersion, puzzle_signed_vaults: bool) -> VaultConfig {
         VaultConfig {
             everyday: VaultSigners::new(
@@ -401,7 +400,7 @@ mod tests {
 
             let kit = VaultKit::parse(&json)?;
             assert_eq!(kit.launcher_id, LAUNCHER_ID);
-            assert_eq!(kit.find_config(inner_puzzle_hash(&config)), Some(config));
+            assert_eq!(find_config(&kit, inner_puzzle_hash(&config)), Some(config));
         }
 
         Ok(())
@@ -455,7 +454,7 @@ mod tests {
 
         let parsed = VaultKit::parse(&kit.to_string())?;
         assert_eq!(
-            parsed.find_config(inner_puzzle_hash(&config)),
+            find_config(&parsed, inner_puzzle_hash(&config)),
             Some(config.clone())
         );
 
@@ -466,7 +465,7 @@ mod tests {
         kit["custody"] = json!({ "threshold": 1, "members": [], "hash": hex_string(&[9; 32]) });
         let parsed = VaultKit::parse(&kit.to_string())?;
         assert_eq!(parsed.launcher_id, LAUNCHER_ID);
-        assert_eq!(parsed.find_config(inner_puzzle_hash(&config)), None);
+        assert_eq!(find_config(&parsed, inner_puzzle_hash(&config)), None);
 
         Ok(())
     }
@@ -478,7 +477,7 @@ mod tests {
         let kit = VaultKit::parse(&write_vault_kit(LAUNCHER_ID, &old)?)?;
 
         assert_eq!(kit.launcher_id, LAUNCHER_ID);
-        assert_eq!(kit.find_config(inner_puzzle_hash(&new)), None);
+        assert_eq!(find_config(&kit, inner_puzzle_hash(&new)), None);
 
         Ok(())
     }
@@ -505,7 +504,7 @@ mod tests {
 
         let kit = VaultKit::parse(&write_vault_kit(LAUNCHER_ID, &config)?)?;
         assert_eq!(kit.configs().count(), 12);
-        assert_eq!(kit.find_config(inner_puzzle_hash(&config)), Some(config));
+        assert_eq!(find_config(&kit, inner_puzzle_hash(&config)), Some(config));
 
         Ok(())
     }
@@ -537,7 +536,7 @@ mod tests {
             assert_ne!(changed, json);
             let kit = VaultKit::parse(&changed)?;
             assert_eq!(kit.launcher_id, LAUNCHER_ID);
-            assert_eq!(kit.find_config(inner_puzzle_hash(&config)), None);
+            assert_eq!(find_config(&kit, inner_puzzle_hash(&config)), None);
         }
 
         Ok(())

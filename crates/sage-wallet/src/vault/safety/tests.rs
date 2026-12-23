@@ -19,7 +19,7 @@ use sage_database::{
 use crate::{
     CheckedVaultSpends, KeychainVaultSigner, VAULT_MESSAGE_MODE, VaultAction, VaultCheck,
     VaultMarker, VaultSafetyError, VaultStatus, WAIT, WalletError, build_vault, config, key,
-    sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side,
+    sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side, vault_hashes,
     vault_layout_hashes, vault_transaction_hash,
 };
 
@@ -516,6 +516,21 @@ async fn test_rule_3_changes_name_their_coin() -> anyhow::Result<()> {
         |conditions| conditions[1] = approval.clone(),
         unchanged,
     )?;
+    test.refuse(action, coin_spends, VaultSafetyError::CoinNotNamed);
+
+    // The same goes for what the new keys sign.
+    let new_hash = vault_hashes(&target)?.inner_puzzle_hash.into();
+    let delegated = ctx.delegated_spend(Conditions::new().reserve_fee(1000))?;
+    let spend = test
+        .address()
+        .spend(&mut ctx, new_hash, test.vault.coin.amount, delegated)?;
+    ctx.spend(coin, spend)?;
+    let message_hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+    let approval = message(&mut ctx, coin.coin_id(), &message_hash)?;
+    let coin_spends = test.change(&mut ctx, &target, 3, unchanged, |conditions| {
+        unnamed(conditions);
+        conditions.push(approval.clone());
+    })?;
     test.refuse(action, coin_spends, VaultSafetyError::CoinNotNamed);
 
     let coin_spends = test.change(&mut ctx, &target, 3, unchanged, unchanged)?;

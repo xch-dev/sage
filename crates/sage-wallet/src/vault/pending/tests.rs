@@ -62,7 +62,9 @@ async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
         );
         assert_eq!(
             pending.action(&status(&history), coin_spends, too_early + 1)?,
-            PendingVaultAction::Failed
+            PendingVaultAction::Failed {
+                coin_id: pending.coin.coin_id()
+            }
         );
         return Ok(());
     }

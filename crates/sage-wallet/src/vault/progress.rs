@@ -4,9 +4,9 @@
 mod tests;
 
 use chia_wallet_sdk::prelude::*;
-use sage_database::{VaultCoin, VaultHistory, VaultOperationRow};
+use sage_database::{Database, VaultCoin, VaultHistory, VaultOperationKind, VaultOperationRow};
 
-use crate::{PendingVaultSpend, VAULT_FINAL_BLOCKS};
+use crate::{PendingVaultSpend, VaultStatus, WalletError, is_final};
 
 /// What's next for an operation, going by the vault's history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,27 @@ pub enum VaultOperationStep {
     /// It isn't signed again, so it's over once every attempt has expired. The coin that the last one
     /// spends could still be on chain.
     Expiring { coin_id: Bytes32 },
+}
+
+/// Whether an operation has to wait before it's worth signing or submitting.
+pub async fn is_vault_operation_waiting(
+    db: &Database,
+    status: &VaultStatus,
+    kind: VaultOperationKind,
+) -> Result<bool, WalletError> {
+    Ok(match kind {
+        // It's only valid for one coin of the vault, which the vault's other transactions spend as
+        // well. Unlike this one, they can't be signed again.
+        VaultOperationKind::ChangeKeys => db.is_vault_transaction_pending().await?,
+        // Nodes don't keep anything that can't be confirmed yet.
+        VaultOperationKind::FinishRecovery => {
+            status.is_wait_over(db.chain_timestamp().await?) == Some(false)
+        }
+        // Somebody else could be using the vault right now, so these can't wait.
+        VaultOperationKind::Create
+        | VaultOperationKind::StartRecovery
+        | VaultOperationKind::StopRecovery => false,
+    })
 }
 
 /// Finds out what's next for an operation, which turns the vault from what the signed transaction
@@ -63,11 +84,11 @@ pub fn vault_operation_step(
         };
     }
 
-    let is_final = |coin: &VaultCoin| {
+    let is_gone = |coin: &VaultCoin| {
         coin.spent_height
-            .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS))
+            .is_some_and(|height| is_final(height, peak_height))
     };
-    let is_replaced = index.is_some_and(|index| is_final(&history.coins[index]));
+    let is_replaced = index.is_some_and(|index| is_gone(&history.coins[index]));
 
     if let Some(current) = history.current() {
         if current.inner_puzzle_hash == source {
@@ -114,7 +135,7 @@ pub fn vault_operation_step(
 
     let last = &history.coins[index];
 
-    if is_final(last) {
+    if is_gone(last) {
         VaultOperationStep::Replaced {
             coin_id: last.coin.coin_id(),
         }

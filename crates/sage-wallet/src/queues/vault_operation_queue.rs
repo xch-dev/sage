@@ -14,9 +14,9 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    PeerState, Status, SyncEvent, VAULT_FINAL_BLOCKS, VaultOperationStep, VaultStatus, WalletError,
-    WalletPeer, do_peers_agree, is_final_after, is_finally_spent, submit_to_peers,
-    vault_operation_step, vault_payment_coin_id,
+    PeerState, Status, SyncEvent, VaultOperationStep, VaultStatus, WalletError, WalletPeer,
+    do_peers_agree, is_final, is_final_after, is_finally_spent, is_vault_operation_waiting,
+    submit_to_peers, vault_operation_step, vault_payment_coin_id,
 };
 
 /// How long to wait before submitting something again that nodes accepted.
@@ -91,37 +91,34 @@ impl VaultOperationQueue {
     }
 
     async fn process_batch(&mut self) -> Result<(), WalletError> {
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, self.launcher_id).await?;
+
         for row in self.db.vault_operations().await? {
             if row.operation.kind == VaultOperationKind::Create {
                 self.process_creation(row).await?;
             } else {
-                self.process_change(row).await?;
+                self.process_change(row, &status).await?;
             }
         }
 
         if self.has_block_times {
-            self.check_recovery_time().await?;
+            self.check_recovery_time(&status).await?;
         }
 
-        self.settle_changes().await
+        self.settle_changes(&status).await
     }
 
     /// Notes when nothing can bring back what the vault was before. The user can delete the old keys
     /// from then on, so one peer's word isn't enough.
-    async fn settle_changes(&mut self) -> Result<(), WalletError> {
+    async fn settle_changes(&mut self, status: &VaultStatus) -> Result<(), WalletError> {
         let now = Instant::now();
 
         if self.settle_at.is_some_and(|settle_at| now < settle_at) {
             return Ok(());
         }
 
-        let history = self
-            .db
-            .read_tx()
-            .await?
-            .vault_history(self.launcher_id)
-            .await?;
-        let (Some(current), Some(replaced)) = (history.current(), history.replaced()) else {
+        let (Some(current), Some(replaced)) = (status.history.current(), status.history.replaced())
+        else {
             return Ok(());
         };
         let (peers, peak) = {
@@ -131,7 +128,7 @@ impl VaultOperationQueue {
         let is_deep = replaced
             .spent_height
             .zip(peak)
-            .is_some_and(|(height, (peak, _))| peak >= height.saturating_add(VAULT_FINAL_BLOCKS));
+            .is_some_and(|(height, (peak, _))| is_final(height, peak));
 
         if current.is_settled || !is_deep {
             return Ok(());
@@ -195,7 +192,11 @@ impl VaultOperationQueue {
         }
     }
 
-    async fn process_change(&mut self, row: VaultOperationRow) -> Result<(), WalletError> {
+    async fn process_change(
+        &mut self,
+        row: VaultOperationRow,
+        status: &VaultStatus,
+    ) -> Result<(), WalletError> {
         let (peers, peak) = {
             let state = self.state.lock().await;
             (state.peers_with_heights(), state.peak())
@@ -205,7 +206,6 @@ impl VaultOperationQueue {
         };
 
         let genesis_challenge = self.genesis_challenge;
-        let status = VaultStatus::load(&mut self.db.read_tx().await?, self.launcher_id).await?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let step = vault_operation_step(self.launcher_id, &row, &status.history, peak_height, now);
 
@@ -216,23 +216,7 @@ impl VaultOperationQueue {
 
         match step {
             VaultOperationStep::Submit => {
-                let has_to_wait = match row.operation.kind {
-                    // It's only valid for one coin of the vault, which the vault's other
-                    // transactions spend as well. Unlike this one, they can't be signed again.
-                    VaultOperationKind::ChangeKeys => {
-                        self.db.is_vault_transaction_pending().await?
-                    }
-                    // Nodes don't keep anything that can't be confirmed yet.
-                    VaultOperationKind::FinishRecovery => {
-                        status.is_wait_over(self.db.chain_timestamp().await?) == Some(false)
-                    }
-                    // Somebody else could be using the vault right now, so these can't wait.
-                    VaultOperationKind::Create
-                    | VaultOperationKind::StartRecovery
-                    | VaultOperationKind::StopRecovery => false,
-                };
-
-                if has_to_wait {
+                if is_vault_operation_waiting(&self.db, status, row.operation.kind).await? {
                     return self.update(row.id, None, false, None).await;
                 }
 
@@ -246,9 +230,7 @@ impl VaultOperationQueue {
                 self.submit_at.clear();
                 self.update(row.id, Some(height), false, None).await?;
 
-                if peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS)
-                    && self.is_final_coin(coin_id, &peers).await
-                {
+                if is_final(height, peak_height) && self.is_final_coin(coin_id, &peers).await {
                     info!("What was changed about vault {} is final", self.launcher_id);
                     self.delete(row.id).await?;
                 }
@@ -308,9 +290,7 @@ impl VaultOperationQueue {
 
     /// Asks every peer when the running recovery started. If only one were asked and got it wrong,
     /// it could look like the recovery can't be finished for years.
-    async fn check_recovery_time(&mut self) -> Result<(), WalletError> {
-        let status = VaultStatus::load(&mut self.db.read_tx().await?, self.launcher_id).await?;
-
+    async fn check_recovery_time(&mut self, status: &VaultStatus) -> Result<(), WalletError> {
         if status.is_wait_over(self.db.chain_timestamp().await?) != Some(false) {
             return Ok(());
         }
@@ -364,7 +344,7 @@ impl VaultOperationQueue {
                 .fetch_optional_coin(coin_id, self.genesis_challenge)
                 .await?
                 .and_then(|state| state.created_height)
-                .is_some_and(|height| peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS)))
+                .is_some_and(|height| is_final(height, peak_height)))
         })
         .await
     }
@@ -389,8 +369,6 @@ impl VaultOperationQueue {
         let mut agreed = None;
 
         for (peer, peak_height) in peers {
-            let is_final = |height: u32| *peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS);
-
             let coin_ids = vec![self.launcher_id, payment_coin_id];
 
             let coins = match peer.fetch_coins(coin_ids, self.genesis_challenge).await {
@@ -406,9 +384,9 @@ impl VaultOperationQueue {
             let spent_height = coin(payment_coin_id).and_then(|state| state.spent_height);
 
             let progress = match (created_height, spent_height) {
-                (Some(height), _) if is_final(height) => Progress::Final,
+                (Some(height), _) if is_final(height, *peak_height) => Progress::Final,
                 (Some(height), _) => Progress::Confirmed(height),
-                (None, Some(height)) if is_final(height) => Progress::Failed,
+                (None, Some(height)) if is_final(height, *peak_height) => Progress::Failed,
                 (None, Some(_)) => Progress::Unclear,
                 (None, None) => Progress::Pending,
             };

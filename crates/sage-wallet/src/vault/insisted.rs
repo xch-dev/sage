@@ -234,7 +234,14 @@ impl Insisted {
                             puzzle_hash: output.coin.puzzle_hash,
                         }),
                     )),
-                    _ => {}
+                    ChildKind::Unknown
+                    | ChildKind::Launcher
+                    | ChildKind::Clawback { .. }
+                    | ChildKind::ClawbackV1 { .. }
+                    | ChildKind::Cat { .. }
+                    | ChildKind::Did { .. }
+                    | ChildKind::Nft { .. }
+                    | ChildKind::Option { .. } => {}
                 }
             }
         }

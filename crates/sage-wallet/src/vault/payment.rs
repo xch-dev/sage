@@ -72,6 +72,7 @@ impl Wallet {
 
         Ok(coin_ids)
     }
+
     /// Finds out what happened to coins that were supposed to pay for vaults, and which change came
     /// from them, without syncing anything else.
     pub async fn update_payments(

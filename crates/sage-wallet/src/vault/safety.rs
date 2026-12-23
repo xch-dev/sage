@@ -39,7 +39,7 @@ use chia_wallet_sdk::{
     prelude::*,
     puzzles::SINGLETON_LAUNCHER_HASH,
     types::{
-        Mod,
+        Mod, announcement_id,
         puzzles::{
             AddDelegatedPuzzleWrapper, DelegatedPuzzleFeederSolution,
             EverythingWithSingletonTailArgs, OneOfNSolution,
@@ -538,7 +538,7 @@ impl VaultCheck<'_> {
         })
     }
 
-    /// The point after a spend that changes what the vault is.
+    /// The point after a spend that creates the vault, or changes what it is.
     fn next_point(
         &self,
         spend: &CoinSpend,
@@ -579,23 +579,7 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::ExtraVaultSpend.into());
         }
 
-        let child = parse_vault_coin_spend(self.launcher_id, spend)?
-            .child
-            .ok_or(VaultSafetyError::Melted)?;
-        let layout = VaultLayout::Active(target.clone());
-        let inner_puzzle_hash: Bytes32 = vault_hashes(target)?.inner_puzzle_hash.into();
-
-        if child.coin.puzzle_hash != vault_puzzle_hash(self.launcher_id, inner_puzzle_hash)
-            || child.coin.amount != 1
-        {
-            return Err(VaultSafetyError::WrongKeys.into());
-        }
-
-        if child.layout.as_ref() != Some(&layout) {
-            return Err(VaultSafetyError::MissingMemo.into());
-        }
-
-        VaultPoint::new(child.coin, layout)
+        self.next_point(spend, VaultLayout::Active(target.clone()), 1, true)
     }
 
     /// Checks that the vault never had these keys before, and returns its inner puzzle hash.
@@ -1145,10 +1129,7 @@ fn check_launcher_spend(
         .ok_or(VaultSafetyError::MissingSpend(coin_id))?;
 
     let solution = spend.solution.to_clvm(allocator)?;
-    let mut hasher = Sha256::new();
-    hasher.update(coin_id);
-    hasher.update(tree_hash(allocator, solution));
-    let announcement_id = Bytes32::new(hasher.finalize());
+    let announcement_id = announcement_id(coin_id, tree_hash(allocator, solution));
 
     for conditions in approvals.iter().filter_map(|approval| approval.conditions) {
         let conditions = Vec::<Condition>::from_clvm(allocator, conditions)?;
