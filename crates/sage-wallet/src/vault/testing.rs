@@ -1,6 +1,9 @@
 //! A vault that tests spend by hand, separately from what a wallet knows about it.
 
-use std::{slice, time::Duration};
+use std::{
+    slice,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, ensure};
 use chia_wallet_sdk::{
@@ -21,14 +24,17 @@ use chia_wallet_sdk::{
     test::{BlsPair, Simulator, sign_transaction},
     types::{payment_assertion, tree_hash_notarized_payment},
 };
-use sage_database::{VaultConfig, VaultLayout, VaultOperationRow, VaultRecoveryConfig};
+use sage_database::{
+    VaultConfig, VaultConfigSource, VaultLayout, VaultOperation, VaultOperationKind,
+    VaultOperationRow, VaultRecoveryConfig,
+};
 use tokio::time::{sleep, timeout};
 
 use crate::{
     KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VAULT_MESSAGE_MODE,
-    VaultAction, VaultCheck, build_vault, record_reuse, record_signed, sign_vault_spends,
-    spend_everyday_side, spend_finish_side, spend_recovery_side, vault_layout_hashes,
-    vault_transaction_hash,
+    VaultAction, VaultCheck, VaultMarker, build_vault, insert_vault_layout, record_reuse,
+    record_signed, sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side,
+    vault_layout_hashes, vault_transaction_hash,
 };
 
 pub const WAIT: u64 = 60;
@@ -184,13 +190,44 @@ pub async fn start(
         vault.config(),
         target,
         vault.vault.coin.amount,
-        None,
+        Conditions::new(),
         &[recovery_key.pk],
     )?;
     vault.vault.spend(&mut ctx, &spend)?;
     push(test, ctx.take(), &[recovery_key.sk]).await?;
 
     Ok(vault.child(VaultLayout::Recovering(Box::new(recovery))))
+}
+
+/// Starts a recovery without saying what it leads to, which is up to whoever does it.
+pub async fn start_without_memo(
+    test: &TestWallet,
+    vault: &TestVault,
+    recovery: u64,
+    target: VaultConfig,
+) -> anyhow::Result<TestVault> {
+    let mut ctx = SpendContext::new();
+    let recovery_key = key(recovery);
+    let (mut spend, recovery) = spend_recovery_side(
+        &mut ctx,
+        vault.config(),
+        target,
+        1,
+        Conditions::new(),
+        &[recovery_key.pk],
+    )?;
+    let started = vault.child(VaultLayout::Recovering(Box::new(recovery)));
+
+    // The wrapper around the delegated puzzle forces the new state, whether or not there's a memo.
+    spend.delegated = ctx.delegated_spend(
+        Conditions::new()
+            .create_coin(started.inner_puzzle_hash(), 1, Memos::None)
+            .assert_my_amount(1),
+    )?;
+    vault.vault.spend(&mut ctx, &spend)?;
+    push(test, ctx.take(), &[recovery_key.sk]).await?;
+
+    Ok(started)
 }
 
 pub async fn finish(test: &TestWallet, vault: &TestVault) -> anyhow::Result<TestVault> {
@@ -505,6 +542,62 @@ pub fn pay_through_settlement(
         SettlementPaymentsSolution::new(vec![payment.clone()]),
     )?);
     Ok(coin_spends)
+}
+
+/// Saves something that's done to the vault itself, the way that Sage does, for the queue to submit.
+pub async fn save_operation(
+    wallet: &TestWallet,
+    kind: VaultOperationKind,
+    layout: &VaultLayout,
+    spend_bundle: SpendBundle,
+) -> anyhow::Result<i64> {
+    let mut tx = wallet.wallet.db.tx().await?;
+    let inner_puzzle_hash = insert_vault_layout(&mut tx, layout, VaultConfigSource::Sage).await?;
+    let id = tx
+        .insert_vault_operation(&VaultOperation {
+            kind,
+            inner_puzzle_hash,
+            spend_bundle,
+            payer: None,
+            fee: 0,
+            expiration_timestamp: None,
+        })
+        .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub fn expires_in(seconds: u64) -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a valid time")
+        .as_secs()
+        + seconds
+}
+
+/// Keeps the signature for the marker of recovery key 2, as if Sage had the key at some point.
+pub async fn keep_marker(wallet: &TestWallet, launcher_id: Bytes32) -> anyhow::Result<()> {
+    let genesis_challenge = TESTNET11_CONSTANTS.genesis_challenge;
+    let marker = VaultMarker::sign(&key(2).sk, genesis_challenge, launcher_id);
+    let mut tx = wallet.wallet.db.tx().await?;
+    tx.insert_vault_marker(marker.recovery_key, &marker.signature)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Waits until the wallet has found a marker of recovery key 2 on chain, and returns its coin.
+pub async fn wait_for_marker(wallet: &TestWallet) -> anyhow::Result<Bytes32> {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let row = wallet.wallet.db.vault_marker(key(2).pk).await?;
+            if let Some(coin_id) = row.and_then(|row| row.coin_id) {
+                return Ok(coin_id);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?
 }
 
 /// The last thing that was done to the vault, unless that's final.

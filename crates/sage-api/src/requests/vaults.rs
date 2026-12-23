@@ -295,6 +295,200 @@ pub struct ChangeVaultKeysResponse {
     pub replaces_everyday_key: bool,
 }
 
+/// Start recovering a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Replace the everyday keys of the open vault with new ones, signed by its recovery keys. The recovery keys stay the same. It's only done once the recovery wait is over and `finish_vault_recovery` is called. Until then, the vault can receive but not send, and the old everyday keys can still stop it. Nothing is submitted until the new everyday key is saved. Recovery words that are given are kept in memory until the recovery has started. If Sage is restarted before that, they may be needed again, which `continue_vault_recovery` is for.",
+        response_type = "VaultRecoveryResponse"
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StartVaultRecovery {
+    /// The words of the vault's recovery keys, or their hex encoded secret keys. They aren't needed
+    /// if Sage already has enough of them
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub recovery_keys: Option<Vec<String>>,
+    /// The new everyday keys. By default, there's a new one with its own words
+    #[serde(default = "one_new_key")]
+    pub everyday_keys: Vec<NewVaultKey>,
+    /// How many of the everyday keys have to sign
+    #[serde(default = "one")]
+    #[cfg_attr(feature = "openapi", schema(default = 1))]
+    pub everyday_threshold: u32,
+    /// The fingerprint of the wallet that pays. By default, it's the one with the most XCH. The vault
+    /// can't pay, since its recovery keys aren't allowed to spend anything
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub payer: Option<u32>,
+    /// Transaction fee. If it's 0 and there's no `fee_per_cost`, no wallet has to pay. That's only for
+    /// when none can, since it may take longer to confirm
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to start the recovery. If not, nothing is saved, and only the fee is returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+/// Response with what a step of a recovery costs
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultRecoveryResponse {
+    /// The transaction fee
+    pub fee: Amount,
+    /// The wallet that pays, or `null` if the vault does or there's no fee
+    pub payer: Option<VaultPayer>,
+}
+
+pub type StartVaultRecoveryResponse = VaultRecoveryResponse;
+
+/// Enter the recovery words again
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Give Sage the open vault's recovery words again, to continue with a recovery whose state is `needs_key`."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContinueVaultRecovery {
+    /// The words of the vault's recovery keys, or their hex encoded secret keys
+    pub recovery_keys: Vec<String>,
+}
+
+/// Response for entering the recovery words again
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContinueVaultRecoveryResponse {}
+
+/// Stop recovering a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Stop the recovery of the open vault, signed by its everyday keys, which stay the same. Whoever started it can start it again right away, unless the recovery keys are replaced at the same time. This can be done even while Sage is trying to finish the recovery.",
+        response_type = "VaultRecoveryResponse"
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StopVaultRecovery {
+    /// The 24 words of each new recovery key, which replace all of the old ones. They can't be the
+    /// words of a wallet. If it's `null`, the recovery keys stay the same
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub recovery_keys: Option<Vec<String>>,
+    /// How many of the recovery keys have to sign. By default, it's one of the new keys, or the same
+    /// as before if the keys stay the same
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub recovery_threshold: Option<u32>,
+    /// Whether to keep the new recovery keys in the keychain. If not, they aren't saved anywhere
+    #[serde(default = "yes")]
+    #[cfg_attr(feature = "openapi", schema(default = true))]
+    pub save_recovery_keys: bool,
+    /// The fingerprint of the wallet that pays. By default, the vault pays with its own coins
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub payer: Option<u32>,
+    /// Transaction fee
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to stop the recovery. If not, nothing is saved, and only the fee is returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+pub type StopVaultRecoveryResponse = VaultRecoveryResponse;
+
+/// Finish recovering a vault
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Put the new everyday keys of the open vault in charge, once the recovery wait is over. That doesn't take a signature, since it was decided when the recovery started. Which cases it's refused in, or has to be confirmed in, is up to the recovery's `finish` option.",
+        response_type = "VaultRecoveryResponse"
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FinishVaultRecovery {
+    /// The fingerprint of the wallet that pays. By default, it's the one with the most XCH. The vault
+    /// can't pay, since its recovery keys aren't allowed to spend anything
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub payer: Option<u32>,
+    /// Transaction fee. If it's 0 and there's no `fee_per_cost`, no wallet has to pay. That's only for
+    /// when none can, since it may take longer to confirm
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Confirms that keys which Sage doesn't have will control the vault. This is required unless
+    /// the recovery's `finish` option is `available`
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub accept_unknown_keys: bool,
+    /// Whether to finish it as soon as the wait is over, while the vault is open in Sage. If not, it's
+    /// refused before that. Sage has to have keys that can sign for the vault or recover it afterwards
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub when_ready: bool,
+    /// Whether to finish the recovery. If not, nothing is saved, and only the fee is returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+pub type FinishVaultRecoveryResponse = VaultRecoveryResponse;
+
+/// Say who started a recovery
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Say that the user started the open vault's running recovery on another device, so that it's `is_expected`. This only changes what Sage shows."
+    )
+)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AcknowledgeVaultRecovery {}
+
+/// Response for saying who started a recovery
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AcknowledgeVaultRecoveryResponse {}
+
 /// Import an existing vault as a wallet
 #[cfg_attr(
     feature = "openapi",

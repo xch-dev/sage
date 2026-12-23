@@ -12,6 +12,7 @@ mod splash;
 mod vault_creation;
 mod vault_keys;
 mod vault_offers;
+mod vault_recovery;
 mod vault_transactions;
 mod vaults;
 mod wallet_connect;

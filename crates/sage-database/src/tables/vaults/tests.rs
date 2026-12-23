@@ -287,20 +287,38 @@ async fn test_markers() -> anyhow::Result<()> {
 
     let mut marker = VaultMarkerRow {
         public_key: pair.pk,
-        signature,
+        signature: Some(signature),
         coin_id: None,
+        is_checked: false,
     };
     assert_eq!(db.vault_marker(pair.pk).await?, Some(marker.clone()));
     assert_eq!(db.vault_marker(BlsPair::new(2).pk).await?, None);
 
     for coin in [Some((hash(4), 10)), None] {
         let mut tx = db.tx().await?;
-        tx.set_vault_marker_coin(pair.pk, coin).await?;
+        assert!(tx.set_vault_marker_coin(pair.pk, coin).await?);
+        assert!(!tx.set_vault_marker_coin(pair.pk, coin).await?);
         tx.commit().await?;
 
+        marker.is_checked = true;
         marker.coin_id = coin.map(|(coin_id, _)| coin_id);
         assert_eq!(db.vault_marker(pair.pk).await?, Some(marker.clone()));
     }
+
+    // The key can also turn up after its marker has been looked for.
+    let other = BlsPair::new(3);
+    let signature = sign(&other.sk, b"other");
+    let mut tx = db.tx().await?;
+    tx.set_vault_marker_coin(other.pk, None).await?;
+    tx.commit().await?;
+    let row = db.vault_marker(other.pk).await?.expect("checked");
+    assert!(row.is_checked && row.signature.is_none());
+
+    let mut tx = db.tx().await?;
+    tx.insert_vault_marker(other.pk, &signature).await?;
+    tx.commit().await?;
+    let row = db.vault_marker(other.pk).await?.expect("checked");
+    assert!(row.is_checked && row.signature == Some(signature));
 
     Ok(())
 }

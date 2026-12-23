@@ -25,6 +25,7 @@ use chia_wallet_sdk::{
     clvm_traits::FromClvm,
     prelude::*,
 };
+use sage_database::Database;
 
 use crate::WalletError;
 
@@ -166,6 +167,30 @@ impl VaultMarker {
 
         Self::from_memo(&memo, recovery_key, genesis_challenge)
     }
+}
+
+/// The markers which could be put on chain now for the recovery keys that don't have one yet.
+pub async fn missing_vault_markers(
+    db: &Database,
+    launcher_id: Bytes32,
+    recovery_keys: impl Iterator<Item = PublicKey> + Send,
+) -> Result<Vec<VaultMarker>, WalletError> {
+    let mut markers = Vec::new();
+
+    for recovery_key in recovery_keys {
+        if let Some(marker) = db.vault_marker(recovery_key).await?
+            && marker.coin_id.is_none()
+            && let Some(signature) = marker.signature
+        {
+            markers.push(VaultMarker {
+                recovery_key,
+                launcher_id,
+                signature,
+            });
+        }
+    }
+
+    Ok(markers)
 }
 
 #[cfg(test)]

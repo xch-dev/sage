@@ -100,15 +100,17 @@ CREATE TABLE vault_recoveries (
 /*
  * The marker of each recovery key, which lets the vault be found with that key alone.
  *
- * The signature is kept from when the key was last available until the marker is on chain, and
- * coin_hash is the marker once it is.
+ * The signature is kept from when the key was last available, so that the marker can be put on chain
+ * without it. It's NULL if the key never was. coin_hash is the marker once it's on chain, and
+ * is_checked is set once that has been looked up.
  */
 CREATE TABLE vault_markers (
   id INTEGER NOT NULL PRIMARY KEY,
   public_key BLOB NOT NULL UNIQUE,
-  signature BLOB NOT NULL,
+  signature BLOB,
   coin_hash BLOB,
-  created_height INTEGER
+  created_height INTEGER,
+  is_checked BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 /*

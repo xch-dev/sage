@@ -8,9 +8,10 @@ use sage_api::{
     GetReservedCoins, GetReservedCoinsResponse, GetVault, GetVaultRecoveryKit,
     GetVaultRecoveryKitResponse, GetVaultResponse, ImportVault, ImportVaultResponse, ReservedCoin,
     TakeBackReservedCoins, TransactionResponse, VaultInfo, VaultKeyRole, VaultOfferMode,
+    VaultState,
 };
 use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
-use sage_database::{Database, VaultConfig, VaultLayout};
+use sage_database::{Database, VaultConfig, VaultLayout, VaultRecoveryOrigin};
 use sage_wallet::{
     MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, Wallet, WalletError,
     WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner, find_vault_markers,
@@ -129,7 +130,7 @@ impl Sage {
                 find_vault_markers(peers, key, genesis_challenge, MARKER_TIME_LIMIT).await?;
 
             return Ok(VaultSearch {
-                launcher_ids: markers.launcher_ids,
+                launcher_ids: markers.launcher_ids(),
                 configs: Vec::new(),
                 key: Some(key),
                 is_complete: markers.is_complete,
@@ -174,12 +175,18 @@ impl Sage {
         let info = vault_info(
             VaultFacts {
                 launcher_id: trace.launcher_id,
-                is_synced: true,
-                is_melted: trace.is_melted,
-                is_recovering: trace.recovery().is_some(),
+                state: if trace.is_melted {
+                    VaultState::Closed
+                } else if trace.recovery().is_some() {
+                    VaultState::Recovering
+                } else {
+                    VaultState::Active
+                },
                 layout,
                 config,
                 coin_timestamp: dates.last_used,
+                is_expected: false,
+                is_wait_over: None,
             },
             &keys,
         )?;
@@ -285,22 +292,33 @@ impl Sage {
         let info = vault_info(
             VaultFacts {
                 launcher_id,
-                is_synced: status.history.current().is_some(),
-                is_melted: status.history.is_melted(),
-                is_recovering: status.recovery.is_some(),
+                state: if status.history.is_melted() {
+                    VaultState::Closed
+                } else if status.history.current().is_none() {
+                    VaultState::NotSynced
+                } else if status.recovery.is_some() {
+                    VaultState::Recovering
+                } else {
+                    VaultState::Active
+                },
                 layout: status.layout.as_ref(),
                 config: status.config.as_ref(),
                 coin_timestamp: status
                     .history
                     .current()
                     .and_then(|current| current.created_timestamp),
+                is_expected: status
+                    .recovery
+                    .is_some_and(|recovery| recovery.origin != VaultRecoveryOrigin::Unknown),
+                is_wait_over: status.is_wait_over(wallet.db.chain_timestamp().await?),
             },
             &keys,
         )?;
 
         Ok(GetVaultResponse {
             vault: VaultInfo {
-                operation: self.vault_operation_info(&wallet.db, &keys).await?,
+                operation: self.vault_operation_info(&wallet, &status, &keys).await?,
+                can_be_found: can_be_found(&wallet.db, status.config.as_ref()).await?,
                 former_keys: self.former_vault_keys(&wallet.db, &status, &keys).await?,
                 offer_mode: status.offer_mode().map(|mode| match mode {
                     sage_wallet::VaultOfferMode::Normal => VaultOfferMode::Normal,
@@ -555,6 +573,25 @@ impl Sage {
 }
 
 /// Parses a key that has to be able to sign.
+/// Whether every recovery key that can have words has a marker.
+async fn can_be_found(db: &Database, config: Option<&VaultConfig>) -> Result<Option<bool>> {
+    let mut can_be_found = None;
+
+    for key in config.iter().flat_map(|config| config.recovery.bls_keys()) {
+        let Some(row) = db.vault_marker(key).await?.filter(|row| row.is_checked) else {
+            return Ok(None);
+        };
+
+        if row.coin_id.is_none() {
+            return Ok(Some(false));
+        }
+
+        can_be_found = Some(true);
+    }
+
+    Ok(can_be_found)
+}
+
 fn parse_signing_key(key: &str) -> Result<ParsedKey> {
     let key = parse_key(key.trim())?;
 

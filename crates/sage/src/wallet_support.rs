@@ -268,17 +268,23 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         "get_vault"
         | "raise_vault_operation_fee"
         | "cancel_vault_operation"
+        | "start_vault_recovery"
+        | "continue_vault_recovery"
+        | "finish_vault_recovery"
+        | "acknowledge_vault_recovery"
         | "add_vault_key"
         | "get_vault_recovery_kit"
         | "get_reserved_coins" => VAULT,
 
-        "take_back_reserved_coins" | "change_vault_keys" => EndpointSupport::PerWallet {
-            seed_phrase: Refused(Refusal::NotVault),
-            public_key: Refused(Refusal::NotVault),
-            vault: Works,
-            view_only_vault: Refused(Refusal::ViewOnlyVault),
-            watch: Refused(Refusal::NotVault),
-        },
+        "take_back_reserved_coins" | "change_vault_keys" | "stop_vault_recovery" => {
+            EndpointSupport::PerWallet {
+                seed_phrase: Refused(Refusal::NotVault),
+                public_key: Refused(Refusal::NotVault),
+                vault: Works,
+                view_only_vault: Refused(Refusal::ViewOnlyVault),
+                watch: Refused(Refusal::NotVault),
+            }
+        }
 
         "add_watch_addresses" | "remove_watch_addresses" => EndpointSupport::PerWallet {
             seed_phrase: Differs("refused if the fingerprint is for this kind of wallet"),

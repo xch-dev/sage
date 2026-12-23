@@ -43,10 +43,33 @@ pub fn vault_operation_step(
     let source = Some(attempt.inner_puzzle_hash);
     let target = Some(row.operation.inner_puzzle_hash);
 
+    // If it did what it was for, it's done, even if the vault went back to what it was before. That
+    // happens if somebody else stops a recovery, which must not be started again because of it.
+    let spent = history
+        .coins
+        .iter()
+        .position(|coin| coin.coin == attempt.coin)
+        .and_then(|index| history.coins.get(index + 1));
+
+    if let Some(next) = spent
+        && next.inner_puzzle_hash == target
+        && let Some(height) = next.created_height
+    {
+        return VaultOperationStep::Confirmed {
+            coin_id: next.coin.coin_id(),
+            height,
+        };
+    }
+
     if let Some(current) = history.current() {
         if current.inner_puzzle_hash == source {
+            // Finishing a recovery doesn't expire, but what pays for it does.
             let is_usable = current.coin == attempt.coin
-                && attempt.expires_at.is_none_or(|expires_at| expires_at > now);
+                && attempt
+                    .expires_at
+                    .into_iter()
+                    .chain(row.operation.expiration_timestamp)
+                    .all(|expires_at| expires_at > now);
 
             return match (row.is_cancelled, is_usable) {
                 (false, true) => VaultOperationStep::Submit,

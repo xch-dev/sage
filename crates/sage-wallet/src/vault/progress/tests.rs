@@ -1,7 +1,10 @@
 use chia_wallet_sdk::chia::puzzle_types::singleton::SingletonArgs;
 use sage_database::{VaultCoin, VaultConfig, VaultLayout, VaultOperation, VaultOperationKind};
 
-use crate::{VaultReplacement, VaultSpender, VaultStatus, config, key, vault_hashes};
+use crate::{
+    VaultReplacement, VaultSpender, VaultStatus, config, key, spend_recovery_side, vault_hashes,
+    vault_layout_hashes,
+};
 
 use super::*;
 
@@ -55,7 +58,7 @@ fn change(history: &VaultHistory, from: &VaultConfig, to: &VaultConfig) -> Vault
         config: Some(from.clone()),
     };
 
-    VaultSpender::for_replacement(LAUNCHER_ID, status, &keys)
+    VaultSpender::for_replacement(LAUNCHER_ID, &status, &keys)
         .and_then(|vault| {
             vault.finish_replacing(
                 &mut ctx,
@@ -136,4 +139,57 @@ fn test_steps_of_a_change() {
     assert_eq!(step(&row, &moved, 30, 0), VaultOperationStep::Cancelled);
     assert_eq!(step(&row, &after, 21, 0), confirmed);
     assert_eq!(step(&row, &elsewhere, 53, 0), VaultOperationStep::Cancelled);
+}
+
+/// The queue would start a recovery over and over again if it took one that was stopped for one that
+/// hasn't started yet.
+#[test]
+fn test_stopped_recovery_isnt_started_again() {
+    let config = config(1, 2);
+    let before = history(&[&config]);
+    let coin = before.coins[1].coin;
+
+    let mut ctx = SpendContext::new();
+    let status = VaultStatus {
+        history: before.clone(),
+        layout: Some(VaultLayout::Active(config.clone())),
+        recovery: None,
+        config: Some(config.clone()),
+    };
+    let vault = status.vault(LAUNCHER_ID).expect("synced");
+    let expiration = Conditions::new().assert_before_seconds_absolute(EXPIRES_AT);
+    let (spend, recovery) = spend_recovery_side(
+        &mut ctx,
+        &config,
+        VaultConfig::new(key(3).pk, key(2).pk, 60),
+        1,
+        expiration,
+        &[key(2).pk],
+    )
+    .expect("a valid start");
+    vault.spend(&mut ctx, &spend).expect("a valid spend");
+
+    let layout = VaultLayout::Recovering(Box::new(recovery));
+    let started_hash: Bytes32 = vault_layout_hashes(&layout)
+        .expect("valid layout")
+        .inner_puzzle_hash
+        .into();
+    let mut row = change(&before, &config, &config);
+    row.operation.kind = VaultOperationKind::StartRecovery;
+    row.operation.inner_puzzle_hash = started_hash;
+    row.operation.spend_bundle = SpendBundle::new(ctx.take(), Signature::default());
+
+    let step = |history: &VaultHistory| vault_operation_step(LAUNCHER_ID, &row, history, 40, 0);
+    assert_eq!(step(&before), VaultOperationStep::Submit);
+
+    let mut stopped = history(&[&config, &config, &config]);
+    stopped.coins[2].inner_puzzle_hash = Some(started_hash);
+    assert_eq!(stopped.coins[1].coin, coin);
+    assert_eq!(
+        step(&stopped),
+        VaultOperationStep::Confirmed {
+            coin_id: stopped.coins[2].coin.coin_id(),
+            height: 11
+        }
+    );
 }

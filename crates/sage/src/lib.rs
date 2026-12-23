@@ -10,7 +10,8 @@ mod utils;
 mod wallet_support;
 
 pub use endpoints::{
-    HandleLookup, HandleLookupOutcome, MakeOfferRoyalties, SplashError, run_vault_operations,
+    EnteredRecoveryKeys, HandleLookup, HandleLookupOutcome, MakeOfferRoyalties, SplashError,
+    run_vault_operations,
 };
 pub use error::*;
 pub use sage::*;

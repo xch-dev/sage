@@ -12,10 +12,6 @@ use crate::{
 /// meantime, which happens whenever a neighboring handle is registered or changed.
 pub const MAX_RESOLVE_ATTEMPTS: usize = 3;
 
-/// How far below the peak to look for a transaction block, which carries a timestamp.
-/// Transaction blocks are usually only a few blocks apart.
-const MAX_TIP_LOOKBACK: u32 = 16;
-
 /// The longest a complete lookup may take. Sage endpoints hold the Sage lock while they
 /// run, so a slow API or peer must not stall the rest of the wallet for long. A lookup that
 /// times out is treated as unavailable, and falls back to a recently verified mapping.
@@ -24,13 +20,12 @@ pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Finds the latest transaction block at or below the peak, whose timestamp is what
 /// on-chain time locks such as handle expiration are checked against.
 pub async fn chain_tip(peer: &WalletPeer, peak_height: u32) -> Result<ChainTip, WalletError> {
-    for height in (peak_height.saturating_sub(MAX_TIP_LOOKBACK)..=peak_height).rev() {
-        if let Some(timestamp) = peer.block_timestamp_if_transaction_block(height).await? {
-            return Ok(ChainTip { height, timestamp });
-        }
-    }
+    let block = peer.latest_transaction_block(peak_height).await?;
 
-    Err(WalletError::PeerMisbehaved)
+    Ok(ChainTip {
+        height: block.height,
+        timestamp: block.timestamp,
+    })
 }
 
 /// Fetches a handle from the index and verifies it against the chain.

@@ -18,8 +18,8 @@ use sage_database::{
 use sage_wallet::{
     FETCH_COINS_TIMEOUT, KeychainVaultSigner, NEW_VAULT_AMOUNT, NewVault, VaultAction, VaultCheck,
     VaultCreation, VaultMarker, VaultStatus, Wallet, WalletError, fetch_coins_from_peers,
-    insert_vault_layout, is_fully_signed, sign_vault_spends, vault_payment_coin_id,
-    vault_transaction_hash,
+    insert_vault_layout, is_fully_signed, missing_vault_markers, sign_vault_spends,
+    vault_payment_coin_id, vault_transaction_hash,
 };
 use sqlx::SqlitePool;
 use tracing::warn;
@@ -246,7 +246,8 @@ impl Sage {
             return Err(Error::UnknownVaultSetup);
         };
 
-        let markers = saved_markers(&wallet.db, launcher_id, config.recovery.bls_keys()).await?;
+        let markers =
+            missing_vault_markers(&wallet.db, launcher_id, config.recovery.bls_keys()).await?;
         let everyday_secrets = self.vault_secret_keys(&keys, &[&config.everyday])?;
 
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
@@ -305,8 +306,20 @@ impl Sage {
         // for something else or it expires. That doesn't take a transaction.
         if row.operation.kind != VaultOperationKind::Create {
             if req.auto_submit {
+                let is_too_early = row.operation.kind == VaultOperationKind::FinishRecovery
+                    && wallet
+                        .vault_status()
+                        .await?
+                        .is_wait_over(wallet.db.chain_timestamp().await?)
+                        == Some(false);
+
                 let mut tx = wallet.db.tx().await?;
-                tx.cancel_vault_operation(row.id, None).await?;
+                if is_too_early {
+                    // It hasn't been submitted yet.
+                    tx.delete_vault_operation(row.id).await?;
+                } else {
+                    tx.cancel_vault_operation(row.id, None).await?;
+                }
                 tx.commit().await?;
             }
 
@@ -354,6 +367,19 @@ impl Sage {
     /// Lets a wallet use the coins again that it held for vaults, once what it paid for is final or
     /// can't happen anymore, or if that was never saved.
     pub(crate) async fn release_held_coins(&self, db: &Database, fingerprint: u32) -> Result<()> {
+        for launcher_id in self.finished_payments(db, fingerprint).await? {
+            let mut tx = db.tx().await?;
+            tx.release_held_coins(launcher_id).await?;
+            tx.commit().await?;
+        }
+
+        Ok(())
+    }
+
+    /// The vaults that a wallet still holds coins for, even though nothing needs them anymore.
+    async fn finished_payments(&self, db: &Database, fingerprint: u32) -> Result<Vec<Bytes32>> {
+        let mut finished = Vec::new();
+
         for launcher_id in db.held_coin_launcher_ids().await? {
             if let Some(vault) = self.vault_wallet(launcher_id) {
                 match self.is_payment_over(vault.fingerprint, fingerprint).await {
@@ -366,12 +392,30 @@ impl Sage {
                 }
             }
 
-            let mut tx = db.tx().await?;
-            tx.release_held_coins(launcher_id).await?;
-            tx.commit().await?;
+            finished.push(launcher_id);
         }
 
-        Ok(())
+        Ok(finished)
+    }
+
+    /// Finds the change of what a wallet paid for vaults. It isn't synced while it's closed, so it
+    /// couldn't pay for the next step of a recovery otherwise.
+    async fn update_payer(&self, payer: &Wallet) -> Result<()> {
+        let mut coin_ids = Vec::new();
+
+        for launcher_id in self.finished_payments(&payer.db, payer.fingerprint).await? {
+            coin_ids.extend(payer.db.held_coin_ids(launcher_id).await?);
+        }
+
+        if coin_ids.is_empty() {
+            return Ok(());
+        }
+
+        payer
+            .update_payments(&self.vault_lookup_peers().await?, &coin_ids)
+            .await?;
+
+        self.release_held_coins(&payer.db, payer.fingerprint).await
     }
 
     async fn is_payment_over(&self, vault: u32, payer: u32) -> Result<bool> {
@@ -430,7 +474,17 @@ impl Sage {
     async fn payer_balance(&self, fingerprint: u32) -> Result<u128> {
         let db = match &self.wallet {
             Some(wallet) if wallet.fingerprint == fingerprint => wallet.db.clone(),
-            _ => Database::new(self.connect_to_database(fingerprint).await?),
+            _ => {
+                let db = Database::new(self.connect_to_database(fingerprint).await?);
+
+                if !db.held_coin_launcher_ids().await?.is_empty()
+                    && let Err(error) = self.vault_payer(fingerprint).await
+                {
+                    warn!("Failed to update wallet {fingerprint}, which paid for a vault: {error}");
+                }
+
+                db
+            }
         };
 
         Ok(db.selectable_xch_balance().await?)
@@ -457,7 +511,11 @@ impl Sage {
 
         Ok(match &self.wallet {
             Some(wallet) if wallet.fingerprint == fingerprint => wallet.clone(),
-            _ => Arc::new(self.load_wallet(fingerprint).await?),
+            _ => {
+                let wallet = self.load_wallet(fingerprint).await?;
+                self.update_payer(&wallet).await?;
+                Arc::new(wallet)
+            }
         })
     }
 
@@ -766,27 +824,6 @@ pub(super) async fn pending_operation(db: &Database) -> Result<VaultOperationRow
         .into_iter()
         .find(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
         .ok_or(Error::VaultNotPending)
-}
-
-/// The markers of these recovery keys, as far as they've been signed.
-pub(super) async fn saved_markers(
-    db: &Database,
-    launcher_id: Bytes32,
-    recovery_keys: impl Iterator<Item = PublicKey> + Send,
-) -> Result<Vec<VaultMarker>> {
-    let mut markers = Vec::new();
-
-    for recovery_key in recovery_keys {
-        if let Some(marker) = db.vault_marker(recovery_key).await? {
-            markers.push(VaultMarker {
-                recovery_key,
-                launcher_id,
-                signature: marker.signature,
-            });
-        }
-    }
-
-    Ok(markers)
 }
 
 /// The coins that pay for a vault, starting with the one that creates it.

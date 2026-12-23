@@ -28,7 +28,7 @@ impl Wallet {
     pub async fn replace_vault_keys(
         &self,
         ctx: &mut SpendContext,
-        status: VaultStatus,
+        status: &VaultStatus,
         replacement: VaultReplacement<'_>,
         fee: u64,
         coin_ids: &[Bytes32],

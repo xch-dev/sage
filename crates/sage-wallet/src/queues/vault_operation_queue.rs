@@ -13,8 +13,8 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    PeerState, Status, SyncEvent, VAULT_FINAL_BLOCKS, VaultOperationStep, WalletError, WalletPeer,
-    submit_to_peers, vault_operation_step, vault_payment_coin_id,
+    PeerState, Status, SyncEvent, VAULT_FINAL_BLOCKS, VaultOperationStep, VaultStatus, WalletError,
+    WalletPeer, submit_to_peers, vault_operation_step, vault_payment_coin_id,
 };
 
 /// How long to wait before submitting something again that nodes accepted.
@@ -123,17 +123,29 @@ impl VaultOperationQueue {
             return Ok(());
         };
 
-        let history = self.db.vault_history(self.launcher_id).await?;
+        let status = VaultStatus::load(&mut self.db.read_tx().await?, self.launcher_id).await?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let step = vault_operation_step(self.launcher_id, &row, &history, peak_height, now);
+        let step = vault_operation_step(self.launcher_id, &row, &status.history, peak_height, now);
 
         match step {
             VaultOperationStep::Submit => {
-                // It's only valid for one coin of the vault, which the vault's other transactions
-                // spend as well. Unlike this one, they can't be signed again.
-                if row.operation.kind == VaultOperationKind::ChangeKeys
-                    && self.db.is_vault_transaction_pending().await?
-                {
+                let has_to_wait = match row.operation.kind {
+                    // It's only valid for one coin of the vault, which the vault's other
+                    // transactions spend as well. Unlike this one, they can't be signed again.
+                    VaultOperationKind::ChangeKeys => {
+                        self.db.is_vault_transaction_pending().await?
+                    }
+                    // Nodes don't keep anything that can't be confirmed yet.
+                    VaultOperationKind::FinishRecovery => {
+                        status.is_wait_over(self.db.chain_timestamp().await?) == Some(false)
+                    }
+                    // Somebody else could be using the vault right now, so these can't wait.
+                    VaultOperationKind::Create
+                    | VaultOperationKind::StartRecovery
+                    | VaultOperationKind::StopRecovery => false,
+                };
+
+                if has_to_wait {
                     return self.update(row.id, None, false, None).await;
                 }
 

@@ -1,0 +1,511 @@
+//! Recovering a vault, and stopping a recovery that somebody else started.
+
+use anyhow::Result;
+use sage_api::{
+    AcknowledgeVaultRecovery, AddVaultKey, Amount, CancelVaultOperation, ContinueVaultRecovery,
+    DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys, GetVault, GetVaultPayers, NewVaultKey,
+    RaiseVaultOperationFee, StartVaultRecovery, StopVaultRecovery, VaultFinishOption, VaultInfo,
+    VaultKeyRole, VaultOperationKind, VaultOperationState, VaultState,
+};
+
+use super::{
+    vault_keys::{bury, delete, has_state, update_peak, vault, wait_for, wait_for_change},
+    vault_transactions::{pay, setup},
+    vaults::{WAIT, expect_error, import, mnemonic, secret_key, wait_until_confirmed},
+    *,
+};
+
+/// When the vault's current coin was created, as far as the wallet knows.
+const CREATED: i64 = 1_000_000;
+
+/// Starts a recovery with a new everyday key, and with recovery words unless Sage has them.
+fn start(words: Option<u8>) -> StartVaultRecovery {
+    StartVaultRecovery {
+        recovery_keys: words.map(|seed| vec![mnemonic(seed).to_string()]),
+        everyday_keys: vec![NewVaultKey::New],
+        everyday_threshold: 1,
+        payer: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    }
+}
+
+fn finish() -> FinishVaultRecovery {
+    FinishVaultRecovery {
+        payer: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        accept_unknown_keys: false,
+        when_ready: false,
+        auto_submit: true,
+    }
+}
+
+fn stop(new_words: Option<u8>) -> StopVaultRecovery {
+    StopVaultRecovery {
+        recovery_keys: new_words.map(|seed| vec![mnemonic(seed).to_string()]),
+        recovery_threshold: None,
+        save_recovery_keys: true,
+        payer: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    }
+}
+
+fn has_kind(info: &VaultInfo, kind: VaultOperationKind) -> bool {
+    info.operation
+        .as_ref()
+        .is_some_and(|operation| operation.kind == kind)
+}
+
+async fn wait_for_recovery(app: &TestApp) -> Result<VaultInfo> {
+    wait_for(app, |info| {
+        info.recovery.is_some() && has_state(info, VaultOperationState::Confirming)
+    })
+    .await
+}
+
+/// Waits until nothing is left to do. The recovery is either finished or stopped.
+async fn wait_until_final(app: &TestApp) -> Result<VaultInfo> {
+    bury(app).await?;
+    wait_for(app, |info| info.operation.is_none()).await
+}
+
+/// Sets how long ago the recovery started, which wallets can't find out from the simulator.
+async fn set_elapsed(app: &TestApp, elapsed: u64) -> Result<()> {
+    let wallet = app.sage.read().await.wallet()?;
+    let status = wallet.vault_status().await?;
+    let height = status
+        .history
+        .current()
+        .and_then(|current| current.created_height)
+        .expect("on chain");
+    let hash = Bytes32::default();
+    let now = CREATED + i64::try_from(elapsed)?;
+    wallet
+        .db
+        .insert_block(height, hash, Some(CREATED), false)
+        .await?;
+    wallet
+        .db
+        .insert_block(height + 1, hash, Some(now), false)
+        .await?;
+    Ok(())
+}
+
+/// Lets the recovery wait pass.
+async fn pass_wait(app: &TestApp) -> Result<()> {
+    let mut sim = app.sim.lock().await;
+    sim.pass_time(WAIT);
+    sim.create_block();
+    drop(sim);
+    update_peak(app).await;
+    set_elapsed(app, WAIT).await
+}
+
+/// How many vaults the recovery words find.
+async fn count_found(app: &TestApp, seed: u8) -> Result<usize> {
+    Ok(app
+        .find_vaults(FindVaults {
+            query: mnemonic(seed).to_string(),
+        })
+        .await?
+        .vaults
+        .len())
+}
+
+#[tokio::test]
+async fn test_recover_a_vault() -> Result<()> {
+    let (mut app, vault_fingerprint, coins) = setup().await?;
+    let before = vault(&app).await?;
+    let old_key = secret_key(1).public_key().get_fingerprint();
+
+    expect_error(app.start_vault_recovery(start(None)).await, "takes 1 of")?;
+    let added = app
+        .add_vault_key(AddVaultKey {
+            key: mnemonic(2).to_string(),
+        })
+        .await?;
+    assert_eq!(added.role, VaultKeyRole::Recovery);
+
+    // The vault can't pay for its own recovery.
+    let with_fee = || StartVaultRecovery {
+        fee: Amount::u64(100),
+        ..start(None)
+    };
+    expect_error(
+        app.start_vault_recovery(with_fee()).await,
+        "can pay for a vault",
+    )?;
+
+    let payer = app.setup_bls(500).await?;
+    app.login(Login {
+        fingerprint: vault_fingerprint,
+    })
+    .await?;
+    wait_until_confirmed(&app, 2000).await?;
+
+    let keys = app.get_keys(GetKeys {}).await?.keys.len();
+    let preview = app
+        .start_vault_recovery(StartVaultRecovery {
+            auto_submit: false,
+            ..with_fee()
+        })
+        .await?;
+    assert_eq!(preview.fee, Amount::u64(100));
+    assert_eq!(preview.payer.expect("it pays").fingerprint, payer);
+    assert_eq!(app.get_keys(GetKeys {}).await?.keys.len(), keys);
+    expect_error(app.finish_vault_recovery(finish()).await, "being recovered")?;
+    expect_error(app.stop_vault_recovery(stop(None)).await, "being recovered")?;
+
+    app.start_vault_recovery(with_fee()).await?;
+    let info = wait_for_recovery(&app).await?;
+    assert_eq!(app.get_keys(GetKeys {}).await?.keys.len(), keys + 1);
+    assert_eq!(info.state, VaultState::Recovering);
+    assert_eq!(info.offer_mode, None);
+    assert!(has_kind(&info, VaultOperationKind::StartRecovery));
+    let recovery = info.recovery.expect("it started");
+    let target = recovery.target.expect("known");
+    let old_setup = before.setup.expect("known");
+    assert!(recovery.is_sealed && recovery.is_expected && recovery.can_stop);
+    assert_eq!(recovery.finish, VaultFinishOption::Available);
+    assert_eq!(target.recovery.keys[0].key, old_setup.recovery.keys[0].key);
+    assert_eq!(target.recovery_wait, WAIT);
+    assert_ne!(target.everyday, old_setup.everyday);
+    assert_eq!(info.setup.expect("known").everyday, old_setup.everyday);
+
+    // The fee's coin leaves what the recovery words need to find the vault.
+    wait_for(&app, |info| info.can_be_found == Some(true)).await?;
+    assert_eq!(count_found(&app, 2).await?, 1);
+
+    // The wallet that paid isn't open, but its change can pay for the next step once it's final.
+    wait_until_final(&app).await?;
+    let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
+    assert_eq!(payers[0].balance, Amount::u64(400));
+
+    // The old everyday key could still stop it, but it can't send anything.
+    assert!(pay(&app, coins[0], true).await.is_err());
+    expect_error(app.start_vault_recovery(start(None)).await, "")?;
+
+    set_elapsed(&app, 0).await?;
+    expect_error(app.finish_vault_recovery(finish()).await, "wait is over")?;
+    let when_ready = || FinishVaultRecovery {
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    };
+    app.finish_vault_recovery(when_ready()).await?;
+    let info = vault(&app).await?;
+    assert!(has_kind(&info, VaultOperationKind::FinishRecovery));
+    assert!(has_state(&info, VaultOperationState::Waiting));
+
+    // It wasn't submitted yet, so nothing is left once it's cancelled.
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    assert!(vault(&app).await?.operation.is_none());
+
+    app.finish_vault_recovery(when_ready()).await?;
+    assert!(has_state(&vault(&app).await?, VaultOperationState::Waiting));
+    pass_wait(&app).await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
+    assert!(info.recovery.is_none());
+    assert_eq!(info.setup, Some(target));
+
+    let info = wait_until_final(&app).await?;
+    assert_eq!(info.former_keys, [old_key]);
+    app.delete_key(delete(old_key)).await?;
+    pay(&app, coins[0], true).await?;
+    wait_until_confirmed(&app, 1000).await?;
+
+    app.login(Login { fingerprint: payer }).await?;
+    wait_until_confirmed(&app, 300).await
+}
+
+/// Words that are only typed in are never saved, so they may be needed again.
+#[tokio::test]
+async fn test_recover_with_typed_words() -> Result<()> {
+    let (app, _, coins) = setup().await?;
+    let recovery_key = secret_key(2).public_key().get_fingerprint();
+
+    let not_recovery_key = "aren't this vault's recovery key";
+    expect_error(
+        app.start_vault_recovery(start(Some(3))).await,
+        not_recovery_key,
+    )?;
+    expect_error(
+        app.start_vault_recovery(start(Some(1))).await,
+        "You don't need to recover",
+    )?;
+
+    let again = |seed| ContinueVaultRecovery {
+        recovery_keys: vec![mnemonic(seed).to_string()],
+    };
+    assert!(app.continue_vault_recovery(again(2)).await.is_err());
+
+    // Something that was signed before can still be confirmed first.
+    let signed = pay(&app, coins[0], false).await?;
+    let mut sage = app.sage.write().await;
+    sage.start_vault_recovery(start(Some(2))).await?;
+    let mut sim = app.sim.lock().await;
+    assert!(has_state(
+        &sage.get_vault(GetVault {}).await?.vault,
+        VaultOperationState::Pending
+    ));
+
+    // The same as restarting Sage.
+    sage.entered_recovery_keys
+        .lock()
+        .expect("lock poisoned")
+        .clear();
+    drop(sage);
+    sim.new_transaction(sage::rust_bundle(signed)?)?;
+    drop(sim);
+    update_peak(&app).await;
+    app.sage.write().await.switch_wallet().await?;
+
+    wait_for(&app, |info| has_state(info, VaultOperationState::NeedsKey)).await?;
+    expect_error(
+        app.continue_vault_recovery(again(3)).await,
+        not_recovery_key,
+    )?;
+    app.continue_vault_recovery(again(2)).await?;
+    wait_for_recovery(&app).await?;
+
+    let keys = app.get_keys(GetKeys {}).await?.keys;
+    assert!(keys.iter().all(|key| key.fingerprint != recovery_key));
+
+    // They aren't needed anymore, so they're forgotten.
+    wait_until_forgotten(&app).await
+}
+
+async fn wait_until_forgotten(app: &TestApp) -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let sage = app.sage.read().await;
+            let is_empty = sage
+                .entered_recovery_keys
+                .lock()
+                .expect("lock poisoned")
+                .is_empty();
+            drop(sage);
+
+            if is_empty {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?
+}
+
+/// Stopping a recovery keeps the everyday key, and can replace the recovery key at the same time.
+#[tokio::test]
+async fn test_stop_a_recovery() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let before = vault(&app).await?.setup.expect("known");
+
+    app.start_vault_recovery(start(Some(2))).await?;
+    let info = wait_for_recovery(&app).await?;
+    assert!(info.recovery.expect("it started").is_expected);
+
+    // It can be stopped even though Sage is about to finish it.
+    set_elapsed(&app, 0).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+    app.stop_vault_recovery(StopVaultRecovery {
+        fee: Amount::u64(100),
+        ..stop(None)
+    })
+    .await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.setup.as_ref(), Some(&before));
+    assert!(info.recovery.is_none());
+    wait_until_final(&app).await?;
+    wait_until_confirmed(&app, 1900).await?;
+
+    // The recovery key can start it again, unless it's replaced.
+    app.start_vault_recovery(start(Some(2))).await?;
+    let target = wait_for_recovery(&app)
+        .await?
+        .recovery
+        .and_then(|recovery| recovery.target)
+        .expect("known");
+    expect_error(
+        app.stop_vault_recovery(stop(Some(1))).await,
+        "can't be both",
+    )?;
+    wait_until_final(&app).await?;
+
+    // Without the new key, finishing it would lock Sage out of the vault.
+    let new_key = target.everyday.keys[0].fingerprint.expect("Sage made it");
+    app.delete_key(delete(new_key)).await?;
+    let recovery = vault(&app).await?.recovery.expect("it's running");
+    assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
+    expect_error(
+        app.finish_vault_recovery(FinishVaultRecovery {
+            accept_unknown_keys: true,
+            ..finish()
+        })
+        .await,
+        "can be stopped instead",
+    )?;
+
+    app.stop_vault_recovery(stop(Some(5))).await?;
+    let setup = wait_for_change(&app).await?.setup.expect("known");
+    assert_eq!(setup.everyday, before.everyday);
+    assert_ne!(setup.recovery, before.recovery);
+    assert!(setup.recovery.can_sign);
+    expect_error(
+        app.start_vault_recovery(start(Some(2))).await,
+        "aren't this vault's recovery key",
+    )?;
+    assert_eq!(count_found(&app, 5).await?, 1);
+
+    Ok(())
+}
+
+/// The device that started the recovery is gone, along with the new everyday key.
+#[tokio::test]
+async fn test_recover_again_after_losing_the_device() -> Result<()> {
+    let (app, fingerprint, coins) = setup().await?;
+    let vault_id = vault(&app).await?.vault_id;
+
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: true,
+    })
+    .await?;
+    assert!(app.get_keys(GetKeys {}).await?.keys.is_empty());
+
+    app.import_vault(import(vault_id, Some(mnemonic(2))))
+        .await?;
+    let info = wait_for(&app, |info| info.recovery.is_some()).await?;
+    let recovery = info.recovery.expect("it's running");
+    assert!(!recovery.is_expected && !recovery.can_stop && recovery.is_sealed);
+    assert_eq!(recovery.finish, VaultFinishOption::RecoverAgain);
+    expect_error(app.stop_vault_recovery(stop(None)).await, "")?;
+
+    app.acknowledge_vault_recovery(AcknowledgeVaultRecovery {})
+        .await?;
+    let info = vault(&app).await?;
+    assert!(info.recovery.expect("it's running").is_expected);
+
+    pass_wait(&app).await?;
+    expect_error(
+        app.finish_vault_recovery(finish()).await,
+        "has to be confirmed",
+    )?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        accept_unknown_keys: true,
+        ..finish()
+    })
+    .await?;
+    let info = wait_for(&app, |info| {
+        info.recovery.is_none() && has_state(info, VaultOperationState::Confirming)
+    })
+    .await?;
+    assert!(!info.setup.expect("known").everyday.can_sign);
+
+    // The recovery key still works, so it doesn't matter who has the everyday key.
+    app.start_vault_recovery(start(None)).await?;
+    let info = wait_for_recovery(&app).await?;
+    let recovery = info.recovery.expect("it started");
+    assert_eq!(recovery.finish, VaultFinishOption::Available);
+    pass_wait(&app).await?;
+    app.finish_vault_recovery(finish()).await?;
+    let info = wait_for_change(&app).await?;
+    assert!(info.setup.expect("known").everyday.can_sign);
+
+    wait_for(&app, |info| info.can_be_found == Some(true)).await?;
+    pay(&app, coins[0], true).await?;
+    wait_until_confirmed(&app, 1000).await
+}
+
+/// Somebody else created the vault without leaving what the recovery words need to find it.
+#[tokio::test]
+async fn test_missing_markers_are_added_later() -> Result<()> {
+    let (app, _, coins) = setup().await?;
+    wait_for(&app, |info| info.can_be_found == Some(false)).await?;
+    assert_eq!(count_found(&app, 2).await?, 0);
+
+    app.add_vault_key(AddVaultKey {
+        key: mnemonic(2).to_string(),
+    })
+    .await?;
+    let recovery_key = secret_key(2).public_key().get_fingerprint();
+
+    timeout(Duration::from_secs(10), async {
+        let wallet = app.sage.read().await.wallet()?;
+        while wallet
+            .db
+            .vault_marker(secret_key(2).public_key())
+            .await?
+            .is_none_or(|marker| marker.signature.is_none())
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    // It's signed already, so it doesn't matter if the key is gone by the next transaction.
+    app.delete_key(delete(recovery_key)).await?;
+    pay(&app, coins[0], true).await?;
+    wait_until_confirmed(&app, 1000).await?;
+    wait_for(&app, |info| info.can_be_found == Some(true)).await?;
+    assert_eq!(count_found(&app, 2).await?, 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cancel_a_recovery() -> Result<()> {
+    let (app, _, coins) = setup().await?;
+    let signed = pay(&app, coins[0], false).await?;
+
+    let mut sage = app.sage.write().await;
+    sage.start_vault_recovery(start(Some(2))).await?;
+    let mut sim = app.sim.lock().await;
+
+    // The vault can't pay for this, and no wallet does.
+    let raised = sage
+        .raise_vault_operation_fee(RaiseVaultOperationFee {
+            fee: Amount::u64(200),
+            fee_per_cost: None,
+            auto_submit: true,
+        })
+        .await;
+    assert!(raised.is_err_and(|error| error.to_string().contains("can pay for a vault")));
+
+    sage.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    let info = sage.get_vault(GetVault {}).await?.vault;
+    assert!(has_state(&info, VaultOperationState::Cancelling));
+    drop(sage);
+
+    // It can't happen anymore once the vault is used for something else.
+    sim.new_transaction(sage::rust_bundle(signed)?)?;
+    drop(sim);
+    update_peak(&app).await;
+    app.sage.write().await.switch_wallet().await?;
+    let info = wait_for(&app, |info| info.operation.is_none()).await?;
+    assert!(info.recovery.is_none());
+    wait_until_forgotten(&app).await
+}

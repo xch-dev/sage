@@ -255,7 +255,7 @@ impl Wallet {
         }
 
         if let Some(vault) = vault {
-            vault.finish(ctx, expires_at)?;
+            vault.finish(ctx, expires_at, &[])?;
         }
 
         Ok(())

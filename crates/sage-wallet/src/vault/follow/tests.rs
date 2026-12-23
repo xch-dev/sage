@@ -7,12 +7,12 @@ use chia_wallet_sdk::{
 };
 use sage_database::{VaultLayout, VaultRecoveryOrigin};
 use test_log::test;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::{
     SyncEvent, TestVault, TestWallet, WAIT, WalletError, WalletPeer, announce, build_vault, change,
     config, create, finish, key, melt, parse_vault_coin_spend, push, reorg, snapshot,
-    spend_everyday_side, spend_recovery_side, start, touch, vault_hashes, vault_layout_hashes,
+    spend_everyday_side, start, start_without_memo, touch, vault_hashes, vault_layout_hashes,
     vault_p2_puzzle_hash, wait_for_vault,
 };
 
@@ -222,26 +222,8 @@ async fn test_recovery_without_a_memo_is_noticed() -> anyhow::Result<()> {
     let wallet = test.vault(created.launcher_id(), Vec::new()).await?;
     let peer = WalletPeer::new(test.peer.clone());
 
-    // The wrapper around the delegated puzzle forces the new state, whether or not there's a memo.
-    let mut ctx = SpendContext::new();
-    let recovery_key = key(2);
-    let (mut spend, recovery) = spend_recovery_side(
-        &mut ctx,
-        created.config(),
-        config(3, 2),
-        1,
-        None,
-        &[recovery_key.pk],
-    )?;
-    let started = created.child(VaultLayout::Recovering(Box::new(recovery)));
+    let started = start_without_memo(&test, &created, 2, config(3, 2)).await?;
     let hashes = vault_layout_hashes(&started.layout)?;
-    spend.delegated = ctx.delegated_spend(
-        Conditions::new()
-            .create_coin(hashes.inner_puzzle_hash.into(), 1, Memos::None)
-            .assert_my_amount(1),
-    )?;
-    created.vault.spend(&mut ctx, &spend)?;
-    push(&test, ctx.take(), &[recovery_key.sk]).await?;
 
     wallet.wallet.follow_vault(&peer, None).await?;
     let db = &wallet.wallet.db;
@@ -431,15 +413,17 @@ async fn test_reorg_undoes_the_creation() -> anyhow::Result<()> {
 
     let fork = reorg(&test, &chain).await?;
     announce(&wallet, fork).await?;
-    wallet
-        .consume_until(|event| matches!(event, SyncEvent::VaultUpdated))
-        .await;
-    let history = wallet
-        .wallet
-        .db
-        .vault_history(created.launcher_id())
-        .await?;
-    assert_eq!(history.tip(), None);
+    let launcher_id = created.launcher_id();
+    let history = timeout(Duration::from_secs(30), async {
+        loop {
+            let history = wallet.wallet.db.vault_history(launcher_id).await?;
+            if history.tip().is_none() {
+                return anyhow::Ok(history);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
     assert!(!history.is_melted());
 
     // The same transaction creates the same vault again.

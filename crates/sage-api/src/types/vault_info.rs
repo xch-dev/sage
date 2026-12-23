@@ -90,6 +90,36 @@ pub struct VaultRecoveryInfo {
     /// Whether finishing it can only do what was decided when it started. If not, whoever finishes
     /// it can add to that without a signature. It's `false` if `target` is unknown
     pub is_sealed: bool,
+    /// Whether Sage started it, or the user said that they did on another device. If not, somebody
+    /// else may have the recovery key
+    pub is_expected: bool,
+    /// Whether the recovery wait is over, going by the time on chain. It's `null` if that can't be
+    /// told yet
+    pub is_wait_over: Option<bool>,
+    /// Whether Sage has enough of the vault's everyday keys to stop it
+    pub can_stop: bool,
+    /// Whether it makes sense to finish it
+    pub finish: VaultFinishOption,
+}
+
+/// What finishing a recovery means for the user, which depends on the keys that Sage has
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultFinishOption {
+    /// Sage can sign for the vault once it's finished
+    Available,
+    /// It's refused, since the recovery can be stopped instead. Finishing it would hand the vault to
+    /// keys that Sage doesn't have, or could let whoever finishes it add to it
+    StopInstead,
+    /// Somebody else's keys control the vault once it's finished, but Sage can recover it again right
+    /// away. This only makes sense if the user started the recovery
+    RecoverAgain,
+    /// Sage has none of the keys that control the vault once it's finished
+    UnknownKeys,
+    /// It's refused, since it isn't known what the recovery leads to
+    Unknown,
 }
 
 /// Which of a vault's keys a key is
@@ -210,9 +240,13 @@ pub enum VaultOperationKind {
 pub enum VaultOperationState {
     /// It isn't in a block yet. Sage keeps submitting it
     Pending,
-    /// It's submitted once the vault's other pending transactions are confirmed or have expired,
-    /// since nothing that was signed before it could be confirmed after it
+    /// It's submitted once that's possible. A recovery can only be finished after its wait. The keys
+    /// are changed once the vault's other pending transactions are confirmed or have expired, since
+    /// nothing that was signed before it could be confirmed after it
     Waiting,
+    /// It has to be signed again, but Sage doesn't have the recovery words anymore. They have to be
+    /// entered again
+    NeedsKey,
     /// It's in a block, but a reorg could still undo that. If it does, Sage submits it again
     Confirming,
     /// The user cancelled it, but it could still happen until something else rules it out
@@ -263,4 +297,8 @@ pub struct VaultInfo {
     /// The fingerprints of keys that Sage still has, but which the vault doesn't use anymore. They
     /// can be deleted, since a reorg can't bring them back
     pub former_keys: Vec<u32>,
+    /// Whether the recovery words alone are enough to find the vault. If not, Sage takes care of that
+    /// with the vault's next transaction, or already did but it isn't confirmed. It's `null` if that
+    /// hasn't been checked yet, or if none of the recovery keys can have words
+    pub can_be_found: Option<bool>,
 }

@@ -103,13 +103,13 @@ async fn test_markers_are_found_among_decoys() -> anyhow::Result<()> {
 
     let found =
         find_vault_markers(slice::from_ref(&peer), recovery.pk, genesis(), TIME_LIMIT).await?;
-    assert_eq!(found.launcher_ids, [second, first]);
+    assert_eq!(found.launcher_ids(), [second, first]);
     assert!(found.is_complete);
 
     // Another key has none.
     let found =
         find_vault_markers(slice::from_ref(&peer), key(4).pk, genesis(), TIME_LIMIT).await?;
-    assert_eq!(found.launcher_ids, []);
+    assert_eq!(found.launcher_ids(), []);
     assert!(found.is_complete);
 
     // Running out of time isn't the same as finding nothing.
@@ -138,7 +138,7 @@ async fn test_markers_are_found_even_if_a_peer_hides_them() -> anyhow::Result<()
         TIME_LIMIT,
     )
     .await?;
-    assert_eq!(found.launcher_ids, [launcher_id]);
+    assert_eq!(found.launcher_ids(), [launcher_id]);
 
     // No answer isn't the same as there being none.
     let result = find_vault_markers(&[closed], recovery.pk, genesis(), TIME_LIMIT).await;
