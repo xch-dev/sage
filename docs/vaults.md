@@ -33,6 +33,8 @@ recovery state
   (fast forward). That lets several transactions and offers be open at once. Sage also reads and
   spends vaults whose keys sign with `AGG_SIG_ME`, but those can only do one thing at a time. secp256r1
   keys and passkeys are recognized, but Sage can't sign with them.
+- An everyday key can come from an existing wallet's seed phrase. It's derived from the master key with
+  the hardened path `m/12381'/8444'/12'/index'`, so the vault never uses the wallet's own key.
 - The finish step needs no signature. Everything about it is fixed when the recovery starts, so
   whoever finishes it can only do what was planned.
 - Everything a vault owns is at a P2 singleton address, which depends only on the vault ID and a
@@ -82,7 +84,7 @@ one of them can be confirmed.
 
 | Kind     | How it's made                                                                 | What ends it                                      |
 | -------- | ----------------------------------------------------------------------------- | ------------------------------------------------- |
-| Normal   | Signed by the vault, without a transaction                                    | Cancelling it or changing the keys                |
+| Normal   | Signed by the vault, without a transaction unless coins are split for it      | Cancelling it or changing the keys                |
 | Reserved | First moves the exact amounts into coins that are only for this offer         | Cancelling it, which takes the coins back         |
 | Partial  | Locks the amount in a [CHIP-0052](https://github.com/Chia-Network/chips) coin | Cancelling it, which takes back what's left of it |
 
@@ -113,7 +115,7 @@ says in its documentation what it does for a vault. The ones that are only for v
 | `add_vault_key`                                                              | Lets Sage sign with one of the open vault's keys           |
 | `change_vault_keys`                                                          | Changes the keys right away, with the everyday key         |
 | `start_vault_recovery`, `continue_vault_recovery`                            | Starts to replace the everyday key, with the recovery key  |
-| `stop_vault_recovery`, `finish_vault_recovery`, `acknowledge_vault_recovery` | Ends a recovery, or hides the notice about it              |
+| `stop_vault_recovery`, `finish_vault_recovery`, `acknowledge_vault_recovery` | Ends a recovery, or says that it's the user's              |
 | `raise_vault_operation_fee`, `cancel_vault_operation`                        | For what's still being done to the vault itself            |
 | `get_reserved_coins`, `take_back_reserved_coins`                             | The coins that were set aside for offers                   |
 

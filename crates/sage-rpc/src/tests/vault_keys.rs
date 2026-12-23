@@ -7,7 +7,7 @@ use sage_api::{
     NewVaultKey, RaiseVaultOperationFee, SendXch, VaultInfo, VaultOperationState,
 };
 use sage_database::VaultOperation;
-use sage_wallet::{VAULT_FINAL_BLOCKS, vault_p2_puzzle_hash};
+use sage_wallet::{VAULT_FINAL_BLOCKS, Wallet, vault_p2_puzzle_hash};
 use tokio::time::{sleep, timeout};
 
 use super::{
@@ -53,6 +53,23 @@ pub async fn wait_for(app: &TestApp, is_done: impl Fn(&VaultInfo) -> bool) -> Re
 
             sleep(Duration::from_millis(50)).await;
         }
+    })
+    .await?
+}
+
+/// Waits until nothing can bring back the vault's old keys.
+pub async fn wait_until_settled(wallet: &Wallet) -> Result<()> {
+    timeout(Duration::from_secs(30), async {
+        while !wallet
+            .vault_status()
+            .await?
+            .history
+            .current()
+            .is_some_and(|current| current.is_settled)
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
     })
     .await?
 }
@@ -591,20 +608,8 @@ async fn test_words_of_the_new_key_are_not_former() -> Result<()> {
         delete_keys: true,
     })
     .await?;
-    timeout(Duration::from_secs(30), async {
-        let wallet = app.sage.read().await.wallet()?;
-        while !wallet
-            .vault_status()
-            .await?
-            .history
-            .current()
-            .is_some_and(|current| current.is_settled)
-        {
-            sleep(Duration::from_millis(50)).await;
-        }
-        anyhow::Ok(())
-    })
-    .await??;
+    let wallet = app.sage.read().await.wallet()?;
+    wait_until_settled(&wallet).await?;
 
     let info = vault(&app).await?;
     assert!(info.former_keys.is_empty());

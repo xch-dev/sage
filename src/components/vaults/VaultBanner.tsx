@@ -2,6 +2,7 @@ import { VaultInfo } from '@/bindings';
 import { Banner } from '@/components/Banner';
 import { useVault } from '@/contexts/VaultContext';
 import {
+  canAddEverydayKeys,
   hasEverydayKeys,
   isChangingVault,
   isEndingRecovery,
@@ -64,11 +65,17 @@ function vaultStatus(
       }
       return hasEverydayKeys(vault)
         ? null
-        : {
-            message: t`View-only vault. Add its everyday key to send from here.`,
-            icon: Eye,
-          };
+        : { message: viewOnlyMessage(vault), icon: Eye };
   }
+}
+
+function viewOnlyMessage(vault: VaultInfo): string {
+  if (canAddEverydayKeys(vault)) {
+    return t`View-only vault. Add its everyday key to send from here.`;
+  }
+  return vault.setup === null
+    ? t`View-only vault. Sage doesn't know how it's set up.`
+    : t`View-only vault. Sage can't use its kind of everyday key yet.`;
 }
 
 function endingMessage({ operation }: VaultInfo): string {

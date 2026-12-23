@@ -22,6 +22,7 @@ import { toCustomError } from '@/lib/errors';
 import {
   countMissingKeys,
   hasEverydayKeys,
+  hasSameKeys,
   isPossibleKey,
   saveRecoveryKit,
 } from '@/lib/vaults';
@@ -105,7 +106,7 @@ function Pending({ operation }: { operation: VaultOperationInfo }) {
       </p>
       {error && (
         <p className='mt-2 wrap-anywhere text-muted-foreground'>
-          <Trans>Last answer from the network: {error}</Trans>
+          <Trans>Last problem: {error}</Trans>
         </p>
       )}
       <Actions>
@@ -245,14 +246,19 @@ function Cancelling() {
 
 function Confirming({
   vault,
-  operation: { kind, confirmations, required_confirmations: required },
+  operation: { kind, target, confirmations, required_confirmations: required },
 }: {
   vault: VaultInfo;
   operation: VaultOperationInfo;
 }) {
   if (kind === 'start_recovery') {
-    // A recovery that's running has a notice of its own.
-    return vault.recovery ? null : <StoppedElsewhere />;
+    // A recovery that's running has a notice of its own. Another device could also have finished it.
+    const isStopped =
+      !vault.recovery &&
+      vault.setup !== null &&
+      target !== null &&
+      !hasSameKeys(vault.setup.everyday, target.everyday);
+    return isStopped ? <StoppedElsewhere /> : null;
   }
 
   return (

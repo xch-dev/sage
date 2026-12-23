@@ -44,7 +44,7 @@ use tracing_subscriber::{
 
 use crate::{
     DataDirLock, EnteredRecoveryKeys, Error, PendingHandleSends, PreparedVaultSpends, Result,
-    peers::Peers,
+    VaultKeySearch, peers::Peers,
 };
 
 static LOGGING_SETUP: Once = Once::new();
@@ -75,6 +75,8 @@ pub struct Sage {
     /// Recovery keys that were only entered to start a recovery, by launcher. They're never saved,
     /// and are only needed until the recovery has started.
     pub entered_recovery_keys: Arc<std::sync::Mutex<EnteredRecoveryKeys>>,
+    /// What the keychain was last searched for, which doesn't have to be done again.
+    pub vault_key_search: Arc<std::sync::Mutex<Option<VaultKeySearch>>>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -102,6 +104,7 @@ impl Sage {
             prepared_vault_spends: Arc::default(),
             vault_previews: Arc::default(),
             entered_recovery_keys: Arc::default(),
+            vault_key_search: Arc::default(),
             fee_estimator: None,
             writable: false,
             data_dir_lock: None,

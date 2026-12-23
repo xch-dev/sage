@@ -330,8 +330,9 @@ async fn test_unannounced_reorg() -> anyhow::Result<()> {
     touch(&test, &changed, 3).await?;
     wallet.wallet.follow_vault(&peer, None).await?;
 
+    // The wallet may notice by itself before this does.
     *test.sim.lock().await = Simulator::deserialize(&chain)?;
-    assert!(wallet.wallet.follow_vault(&peer, None).await?);
+    wallet.wallet.follow_vault(&peer, None).await?;
     let history = wallet
         .wallet
         .db

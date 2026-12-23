@@ -613,13 +613,20 @@ it('says that a recovery was stopped from somewhere else', () => {
     error: null,
     started_at: 1,
   } as const;
-  renderPage('/notices', vault({ operation }));
+  const target = { ...setup, everyday: signers('cccc000000003333', 12) };
+  const stopped = { ...operation, target };
+  renderPage('/notices', vault({ operation: stopped }));
   screen.getByText('Your recovery was stopped');
   expect(screen.queryByRole('button', { name: /Recovery Kit/ })).toBeNull();
   cleanup();
 
   renderPage('/notices', { ...recovering(), operation });
   screen.getByText('Recovery in Progress');
+  expect(screen.queryByText('Your recovery was stopped')).toBeNull();
+  cleanup();
+
+  // Another device could also have finished it.
+  renderPage('/notices', vault({ setup: target, operation: stopped }));
   expect(screen.queryByText('Your recovery was stopped')).toBeNull();
   cleanup();
 
@@ -638,7 +645,17 @@ it("says on other pages why the vault can't send", () => {
   cleanup();
 
   renderPage('/offers', viewOnly());
-  screen.getByText(/^View-only vault/);
+  screen.getByText(/Add its everyday key/);
+  cleanup();
+
+  // Adding a key wouldn't help with these.
+  renderPage('/offers', vault({ setup: null }));
+  screen.getByText(/doesn't know how it's set up/);
+  cleanup();
+  const passkey = { ...setup.everyday.keys[0], kind: 'passkey' as const };
+  const everyday = { ...setup.everyday, keys: [passkey], can_sign: false };
+  renderPage('/offers', vault({ setup: { ...setup, everyday } }));
+  screen.getByText(/can't use its kind of everyday key/);
   cleanup();
 
   renderPage('/offers', recovering({ is_expected: false }));

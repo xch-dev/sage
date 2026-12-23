@@ -307,7 +307,7 @@ function ChangeForm({
               <Trans>None</Trans>
             </DetailLine>
             <DetailLine label={<Trans>Takes Effect</Trans>}>
-              <Trans>In about a minute</Trans>
+              <Trans>In about a minute, after any earlier transactions</Trans>
             </DetailLine>
             {payment.cost.cost?.replaces_everyday_key && (
               <Note>

@@ -506,6 +506,19 @@ fn approval_summary(
     }
 }
 
+/// The offer with what the user was shown, which may say more than the app did.
+fn approved_offer(
+    params: &WalletCreateOfferParams,
+    summary: &WalletCreateOfferApprovalSummary,
+    now: u64,
+) -> Result<ValidatedOffer, BridgeMethodHandleError> {
+    Ok(ValidatedOffer {
+        expires_at_second: summary.expires_at_second,
+        reserves_coins: summary.reserves_coins,
+        ..validate_params(params, now)?
+    })
+}
+
 /// Whether a label reads as "XCH", ignoring case, spaces, punctuation and invisible characters
 /// such as zero-width spaces, and with lookalike letters folded.
 fn is_xch_label(label: Option<&str>) -> bool {
@@ -706,9 +719,7 @@ impl BridgeMethod for WalletCreateOffer {
         // the lookup it's built from.
         let royalties = approved_royalties(summary)?;
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let mut offer = validate_params(&params, now_seconds())?;
-        offer.expires_at_second = summary.expires_at_second;
-        offer.reserves_coins = summary.reserves_coins;
+        let offer = approved_offer(&params, summary, now_seconds())?;
 
         let response = tools
             .lock_wallet()
@@ -765,6 +776,26 @@ mod tests {
             asset_id: asset_id.map(ToString::to_string),
             amount: 1000,
         }
+    }
+
+    /// A vault's offers expire and can reserve coins without the app asking for it.
+    #[test]
+    fn create_offer_makes_what_was_approved() {
+        let params = params(json!({
+            "offerAssets": [{ "assetId": "", "amount": 1000 }],
+            "requestAssets": [{ "assetId": CAT_ID, "amount": "250" }],
+        }));
+        let mut shown = validate_params(&params, NOW).expect("valid params");
+        assert_eq!(shown.expires_at_second, None);
+        shown.expires_at_second = Some(NOW + 100);
+        shown.reserves_coins = true;
+        let summary = approval_summary(&shown, Vec::new(), Vec::new());
+
+        let request = approved_offer(&params, &summary, NOW)
+            .expect("valid params")
+            .to_request();
+        assert_eq!(request.expires_at_second, Some(NOW + 100));
+        assert_eq!(request.reserve_coins, Some(true));
     }
 
     #[test]
