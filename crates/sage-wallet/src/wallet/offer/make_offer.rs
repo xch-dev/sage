@@ -332,7 +332,7 @@ impl Wallet {
         let deltas = spends.apply(&mut ctx, &actions)?;
 
         // The offer can be taken until its own expiration, if it has one.
-        self.complete_spends_without_expiration(&mut ctx, &deltas, spends)
+        self.complete_spends_with_vault_expiration(&mut ctx, &deltas, spends, expires_at)
             .await?;
 
         let coin_spends = ctx.take();

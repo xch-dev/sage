@@ -23,7 +23,8 @@ use tracing::{debug, info, warn};
 
 use crate::{
     SyncCommand, Transaction, Wallet, WalletError, insert_discovered_transaction,
-    is_wallet_transaction, remove_failed_transaction,
+    is_same_vault_transaction, is_vault_transaction_held, is_wallet_transaction,
+    remove_failed_transaction,
 };
 
 use super::{MempoolSource, PeerState, SyncEvent};
@@ -186,6 +187,11 @@ async fn discover_mempool_item(
         return Ok(false);
     }
 
+    if is_known_vault_transaction(wallet, &spend_bundle.coin_spends).await? {
+        debug!("Mempool item {transaction_id} is a pending transaction with a newer vault coin");
+        return Ok(false);
+    }
+
     let transaction = Transaction::from_coin_spends(spend_bundle.coin_spends)?;
 
     // Checked first, since inserting fetches puzzle information for the outputs from the peer.
@@ -229,6 +235,11 @@ async fn discover_mempool_item(
 
     if removed {
         debug!("Mempool item {transaction_id} left the mempool while it was being fetched");
+
+        if is_vault_transaction_held(&wallet.db, wallet.kind.launcher_id(), transaction_id).await? {
+            return Ok(true);
+        }
+
         remove_failed_transaction(&wallet.db, transaction_id).await?;
         return Ok(true);
     }
@@ -247,9 +258,31 @@ async fn discover_mempool_item(
     Ok(true)
 }
 
+/// Whether a transaction is one of the vault's pending ones, which got a new ID when it was moved to
+/// a newer coin of the vault.
+async fn is_known_vault_transaction(
+    wallet: &Wallet,
+    coin_spends: &[CoinSpend],
+) -> Result<bool, WalletError> {
+    let Some(launcher_id) = wallet.kind.launcher_id() else {
+        return Ok(false);
+    };
+
+    for item in wallet.db.mempool_items().await? {
+        let known = wallet.db.mempool_coin_spends(item.hash).await?;
+
+        if is_same_vault_transaction(launcher_id, &known, coin_spends) {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 /// Removes pending transactions that left the mempool for good. Ones that were included in a
 /// block are confirmed by their coin states instead, and ones dropped because the mempool was
-/// full can still be included, so they're left for the transaction queue to submit again.
+/// full can still be included, so they're left for the transaction queue to submit again. So are a
+/// vault's transactions, whose coins can't be used for anything else until they're final.
 pub(super) async fn remove_mempool_items(
     wallet: &Wallet,
     removed_items: Vec<RemovedMempoolItem>,
@@ -306,6 +339,11 @@ pub(super) async fn remove_mempool_items(
             continue;
         }
 
+        if is_vault_transaction_held(&wallet.db, wallet.kind.launcher_id(), transaction_id).await? {
+            info!("The vault's transaction {transaction_id} left the mempool, but it's kept");
+            continue;
+        }
+
         info!("Mempool item {transaction_id} left the mempool for good");
 
         remove_failed_transaction(&wallet.db, transaction_id).await?;
@@ -322,10 +360,14 @@ mod tests {
 
     use chia_traits::Streamable;
     use chia_wallet_sdk::chia::protocol::{MempoolItemsAdded, Message, ProtocolMessageTypes};
+    use sage_database::VaultCoin;
     use test_log::test;
     use tokio::time::timeout;
 
-    use crate::{FakeMempool, SyncEvent, TestWallet, WalletPeer};
+    use crate::{
+        FakeMempool, PendingVaultAction, PendingVaultSpend, SyncEvent, TestWallet, WalletPeer,
+        change, config, create, fund, key, sign_for_vault, start, wait_for_vault,
+    };
 
     use super::*;
 
@@ -847,6 +889,61 @@ mod tests {
                 assert_eq!(event, SyncEvent::CoinsUpdated);
             }
         }
+
+        Ok(())
+    }
+
+    /// What a vault signs could still be confirmed after it leaves the mempool, so its coins aren't
+    /// freed. And when it moves to a newer vault coin, it's still the same transaction.
+    #[test(tokio::test)]
+    async fn a_vault_transaction_is_kept_when_it_leaves_the_mempool() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let vault = create(&alice, config(1, 2), true).await?;
+        let mut test = alice.vault(vault.launcher_id(), vec![key(1).pk]).await?;
+        wait_for_vault(&mut test, &vault).await?;
+        fund(&mut test, &[1000]).await?;
+
+        let coin_spends = test
+            .wallet
+            .send_xch(vec![(alice.puzzle_hash, 1000)], 0, vec![], None)
+            .await?;
+        let spend_bundle = sign_for_vault(&test, coin_spends, &[key(1).sk]).await?;
+        let transaction_id = spend_bundle.name();
+
+        // The queue would submit it, so it's only inserted once it can't be anymore.
+        let started = start(&alice, &vault, 2, config(3, 2)).await?;
+        wait_for_vault(&mut test, &started).await?;
+        test.push_bundle(spend_bundle.clone()).await?;
+
+        let discovery = Discovery::new(&test).await;
+        for reason in [MempoolRemoveReason::Conflict, MempoolRemoveReason::Expired] {
+            discovery.remove(&test, transaction_id, reason).await?;
+        }
+        assert_eq!(test.wallet.db.mempool_items().await?.len(), 1);
+        assert!(test.wallet.db.selectable_xch_coins().await?.is_empty());
+
+        let stopped = change(&alice, &started, 1, config(1, 2), true).await?;
+        let mut history = test.wallet.db.vault_history(vault.launcher_id()).await?;
+        history.coins.last_mut().expect("a coin").spent_height = Some(1);
+        history.coins.push(VaultCoin {
+            coin: stopped.vault.coin,
+            inner_puzzle_hash: Some(stopped.inner_puzzle_hash()),
+            created_height: Some(1),
+            spent_height: None,
+            is_melted: false,
+            created_timestamp: None,
+        });
+
+        let pending = PendingVaultSpend::find(vault.launcher_id(), &spend_bundle.coin_spends)
+            .expect("a vault spend");
+        let PendingVaultAction::Submit(moved) =
+            pending.action(&history, spend_bundle.coin_spends, 0)?
+        else {
+            panic!("the vault has its keys back");
+        };
+        let moved = SpendBundle::new(moved, spend_bundle.aggregated_signature);
+        assert_ne!(moved.name(), transaction_id);
+        assert!(is_known_vault_transaction(&test.wallet, &moved.coin_spends).await?);
 
         Ok(())
     }

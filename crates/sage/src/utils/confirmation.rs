@@ -57,6 +57,16 @@ impl Sage {
         for input in transaction.inputs {
             let coin = input.coin_spend.coin;
 
+            // The vault itself is spent whenever something of it is. That's only worth showing if
+            // it does more than that, which a different vault coin or another output would be.
+            if wallet.is_vault_coin(coin).await?
+                && matches!(input.outputs.as_slice(), [output]
+                    if output.coin.puzzle_hash == coin.puzzle_hash
+                        && output.coin.amount == coin.amount)
+            {
+                continue;
+            }
+
             let mut p2_puzzle_hash = coin.puzzle_hash;
 
             let asset = match input.kind {

@@ -73,12 +73,15 @@ impl Wallet {
         let max_individual_amount = remaining_amount.div_ceil(output_count as u128);
         let derivations_needed = output_count.div_ceil(selected_coin_ids.len()) as u32;
 
-        let puzzle_hashes = if let Some(change_p2_puzzle_hash) = self.change_p2_puzzle_hash {
-            [change_p2_puzzle_hash].repeat(derivations_needed as usize)
-        } else {
-            self.p2_puzzle_hashes(derivations_needed, false, true)
-                .await?
-        };
+        // A vault's coins might as well all be at the same address, since it's the vault that says
+        // who owns them.
+        let puzzle_hashes =
+            if self.change_p2_puzzle_hash.is_some() || self.kind.launcher_id().is_some() {
+                [self.change_p2_puzzle_hash().await?].repeat(derivations_needed as usize)
+            } else {
+                self.p2_puzzle_hashes(derivations_needed, false, true)
+                    .await?
+            };
 
         for &puzzle_hash in &puzzle_hashes {
             for _ in 0..selected_coin_ids.len() {

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chia_wallet_sdk::prelude::*;
@@ -13,17 +13,26 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    PeerState, Status, SyncEvent, WalletError, remove_failed_transaction, submit_to_peers,
+    PeerState, PendingVaultAction, PendingVaultSpend, Status, SyncEvent, WalletError,
+    is_final_after, remove_failed_transaction, submit_to_peers,
 };
 
 const RESUBMIT_INTERVAL: Duration = Duration::from_mins(2);
 const BATCH_SIZE: usize = 3;
+
+/// How long to wait before submitting a vault's transaction again after it was turned down, unless
+/// the vault has moved on in the meantime.
+const VAULT_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct TransactionQueue {
     db: Database,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
+    /// The vault that the wallet is, if it's one.
+    launcher_id: Option<Bytes32>,
+    /// The vault coin that each of its transactions was last submitted with.
+    vault_attempts: HashMap<Bytes32, (Bytes32, Instant)>,
     /// When each due item was last submitted, whatever the outcome. Only `Status::Pending`
     /// updates the database timestamp, so without this an item that keeps coming back
     /// as `Status::Unknown` would be picked first every batch and starve the rest.
@@ -35,11 +44,14 @@ impl TransactionQueue {
         db: Database,
         state: Arc<Mutex<PeerState>>,
         sync_sender: mpsc::Sender<SyncEvent>,
+        launcher_id: Option<Bytes32>,
     ) -> Self {
         Self {
             db,
             state,
             sync_sender,
+            launcher_id,
+            vault_attempts: HashMap::new(),
             last_attempts: HashMap::new(),
         }
     }
@@ -80,6 +92,19 @@ impl TransactionQueue {
         }
 
         for (transaction_id, spend_bundle) in spend_bundles {
+            self.last_attempts.insert(transaction_id, Instant::now());
+
+            let pending = self.launcher_id.and_then(|launcher_id| {
+                PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends)
+            });
+
+            let Some(spend_bundle) = self
+                .prepare_submission(transaction_id, spend_bundle, pending.as_ref())
+                .await?
+            else {
+                continue;
+            };
+
             sleep(Duration::from_secs(1)).await;
 
             let peers = self.state.lock().await.peers();
@@ -97,8 +122,6 @@ impl TransactionQueue {
                     .collect::<Vec<_>>()
             );
 
-            self.last_attempts.insert(transaction_id, Instant::now());
-
             match submit_to_peers(&peers, spend_bundle).await? {
                 Status::Pending(_) => {
                     info!("Transaction inclusion in mempool successful, updating timestamp");
@@ -110,26 +133,122 @@ impl TransactionQueue {
                         .await
                         .ok();
                 }
+                Status::Failed(status, error)
+                    if pending.as_ref().is_some_and(PendingVaultSpend::is_held) =>
+                {
+                    info!(
+                        "The vault's transaction was turned down with status {status} and error {error:?}, but it could still be confirmed, so it's kept"
+                    );
+                }
                 Status::Failed(status, error) => {
                     info!(
                         "Transaction inclusion in mempool failed for all peers with status {status} and error {error:?}, removing transaction"
                     );
 
-                    remove_failed_transaction(&self.db, transaction_id).await?;
-
-                    self.sync_sender
-                        .send(SyncEvent::TransactionFailed {
-                            transaction_id,
-                            error,
-                        })
-                        .await
-                        .ok();
+                    self.fail(transaction_id, error).await?;
                 }
                 Status::Unknown => {
                     warn!("Transaction inclusion in mempool unknown, retrying later");
                 }
             }
         }
+
+        Ok(())
+    }
+
+    /// Returns what to submit, if it should be submitted now. A vault's transaction may have to
+    /// spend a newer coin of the vault than it did when it was signed.
+    async fn prepare_submission(
+        &mut self,
+        transaction_id: Bytes32,
+        spend_bundle: SpendBundle,
+        pending: Option<&PendingVaultSpend>,
+    ) -> Result<Option<SpendBundle>, WalletError> {
+        let (Some(launcher_id), Some(pending)) = (self.launcher_id, pending) else {
+            return Ok(Some(spend_bundle));
+        };
+
+        let (peer, peak) = {
+            let state = self.state.lock().await;
+            (state.acquire_peer(), state.peak())
+        };
+        let (Some(peer), Some((peak_height, _))) = (peer, peak) else {
+            return Ok(None);
+        };
+
+        if let Some(expires_at) = pending.expires_at
+            && SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expires_at
+        {
+            // If it's in a block, or in one that's yet to be synced, its coins say so.
+            let block_timestamp = |height| peer.block_timestamp_if_transaction_block(height);
+
+            match is_final_after(block_timestamp, peak_height, expires_at).await {
+                Ok(true) => {
+                    self.fail(
+                        transaction_id,
+                        Some(
+                            "The transaction expired before it was included in a block".to_string(),
+                        ),
+                    )
+                    .await?;
+                }
+                Ok(false) => {}
+                Err(error) => warn!("Failed to check whether a transaction expired: {error}"),
+            }
+            return Ok(None);
+        }
+
+        let history = self.db.vault_history(launcher_id).await?;
+        let current = history.current().map(|current| current.coin.coin_id());
+
+        let coin_spends = match pending.action(&history, spend_bundle.coin_spends, peak_height)? {
+            PendingVaultAction::Submit(coin_spends) => coin_spends,
+            PendingVaultAction::Wait => return Ok(None),
+            PendingVaultAction::Failed => {
+                self.fail(transaction_id, None).await?;
+                return Ok(None);
+            }
+        };
+
+        if let Some(current) = current {
+            let is_too_soon =
+                self.vault_attempts
+                    .get(&transaction_id)
+                    .is_some_and(|(coin_id, attempted)| {
+                        *coin_id == current && attempted.elapsed() < VAULT_RETRY_INTERVAL
+                    });
+
+            if is_too_soon {
+                return Ok(None);
+            }
+
+            self.vault_attempts
+                .insert(transaction_id, (current, Instant::now()));
+        }
+
+        Ok(Some(SpendBundle::new(
+            coin_spends,
+            spend_bundle.aggregated_signature,
+        )))
+    }
+
+    /// Frees the coins of a transaction that can't be confirmed anymore.
+    async fn fail(
+        &mut self,
+        transaction_id: Bytes32,
+        error: Option<String>,
+    ) -> Result<(), WalletError> {
+        self.vault_attempts.remove(&transaction_id);
+
+        remove_failed_transaction(&self.db, transaction_id).await?;
+
+        self.sync_sender
+            .send(SyncEvent::TransactionFailed {
+                transaction_id,
+                error,
+            })
+            .await
+            .ok();
 
         Ok(())
     }
