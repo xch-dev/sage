@@ -75,14 +75,14 @@ export function ReplaceRecoveryKey() {
 
   return (
     <VaultPage
-      title={<Trans>Stop the recovery</Trans>}
+      title={<Trans>Stop the Recovery</Trans>}
       onBack={() => (step === WORDS_STEP ? leave() : setStep(WORDS_STEP))}
       // It stays open while it's submitted, so that an error isn't lost.
       isPossible={pending || (vault !== null && canReplace(vault))}
     >
       <Steps
         current={step}
-        names={[t`New recovery key`, t`Check`, t`Review`]}
+        names={[t`New Recovery Key`, t`Verify`, t`Review`]}
       />
       {step === REVIEW_STEP ? (
         <>
@@ -93,20 +93,20 @@ export function ReplaceRecoveryKey() {
             <p className='text-sm text-muted-foreground'>
               <Trans>
                 Whoever has the old recovery key can&apos;t use it on this vault
-                anymore. Destroy your old written copy once this is done.
+                anymore. Destroy every copy of the old words once this is done.
               </Trans>
             </p>
-            <DetailLine label={<Trans>Recovery key</Trans>}>
+            <DetailLine label={<Trans>Recovery Key</Trans>}>
               {saveWords ? (
-                <Trans>24 new words, written down and in Sage</Trans>
+                <Trans>24 new words, backed up and in Sage</Trans>
               ) : (
-                <Trans>24 new words, written down</Trans>
+                <Trans>24 new words, backed up</Trans>
               )}
             </DetailLine>
-            <DetailLine label={<Trans>Everyday key</Trans>}>
-              <Trans>No change</Trans>
+            <DetailLine label={<Trans>Everyday Key</Trans>}>
+              <Trans>No Change</Trans>
             </DetailLine>
-            <DetailLine label={<Trans>Funds moved</Trans>}>
+            <DetailLine label={<Trans>Funds Moved</Trans>}>
               <Trans>None</Trans>
             </DetailLine>
           </Panel>
@@ -126,7 +126,7 @@ export function ReplaceRecoveryKey() {
               disabled={!payment.confirmed}
               onClick={stop}
             >
-              <Trans>Stop the recovery</Trans>
+              <Trans>Stop the Recovery</Trans>
             </LoadingButton>
           </ActionBar>
         </>

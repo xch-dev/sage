@@ -44,7 +44,7 @@ export function AddVaultKeyDialog({ onClose }: { onClose: () => void }) {
         <form onSubmit={add} className='space-y-4'>
           <DialogHeader>
             <DialogTitle>
-              <Trans>Add a key</Trans>
+              <Trans>Add a Key</Trans>
             </DialogTitle>
             <DialogDescription>
               <Trans>
@@ -54,7 +54,7 @@ export function AddVaultKeyDialog({ onClose }: { onClose: () => void }) {
             </DialogDescription>
           </DialogHeader>
           <WordsField
-            label={<Trans>Words of the everyday or recovery key</Trans>}
+            label={<Trans>Words of the Everyday or Recovery Key</Trans>}
             value={words}
             onChange={setWords}
             error={error}
@@ -74,7 +74,7 @@ export function AddVaultKeyDialog({ onClose }: { onClose: () => void }) {
               loadingText={t`Adding`}
               disabled={!isPossibleKey(words)}
             >
-              <Trans>Add key</Trans>
+              <Trans>Add Key</Trans>
             </LoadingButton>
           </DialogFooter>
         </form>

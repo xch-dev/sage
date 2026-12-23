@@ -383,7 +383,7 @@ describe('MakeOffer for a vault', () => {
   }
 
   const isReserving = () =>
-    toggle('Reserve exact coins first').getAttribute('aria-checked') === 'true';
+    toggle('Reserve Exact Coins First').getAttribute('aria-checked') === 'true';
 
   it('leaves it to the user whether coins are set aside', () => {
     openVault('normal');
@@ -391,7 +391,7 @@ describe('MakeOffer for a vault', () => {
     expect(screen.queryByText('Split coins first')).toBeNull();
     expect(dialog.props?.preSplitFee).toBeNull();
 
-    fireEvent.click(toggle('Reserve exact coins first'));
+    fireEvent.click(toggle('Reserve Exact Coins First'));
     expect(dialog.props?.preSplitFee).toBe('');
   });
 
@@ -399,14 +399,14 @@ describe('MakeOffer for a vault', () => {
     openVault('coin_signed');
     renderPage();
     expect(isReserving()).toBe(true);
-    expect(toggle('Reserve exact coins first').disabled).toBe(false);
+    expect(toggle('Reserve Exact Coins First').disabled).toBe(false);
   });
 
   it("always sets them aside if there's no other way", () => {
     openVault('not_used_yet');
     renderWithOfferedNfts(1);
     expect(isReserving()).toBe(true);
-    expect(toggle('Reserve exact coins first').disabled).toBe(true);
+    expect(toggle('Reserve Exact Coins First').disabled).toBe(true);
     expect(dialog.props?.preSplitFee).toBe('');
   });
 
@@ -424,7 +424,7 @@ describe('MakeOffer for a vault', () => {
   it('expires in a week unless told otherwise', () => {
     openVault('normal');
     renderPage();
-    fireEvent.click(toggle('Reserve exact coins first'));
+    fireEvent.click(toggle('Reserve Exact Coins First'));
     expect(useOfferState.getState()?.expiration).toEqual({
       days: '7',
       hours: '0',

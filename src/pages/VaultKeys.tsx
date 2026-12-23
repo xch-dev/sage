@@ -52,7 +52,7 @@ export function VaultKeys() {
 
   return (
     <>
-      <Header title={<Trans>Keys &amp; recovery</Trans>} />
+      <Header title={<Trans>Keys &amp; Recovery</Trans>} />
       <Container>
         <div className='mx-auto w-full max-w-2xl space-y-4'>
           <VaultNotices />
@@ -84,20 +84,20 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
                 size='sm'
                 onClick={() => navigate('/keys/change')}
               >
-                <Trans>Change keys</Trans>
+                <Trans>Change Keys</Trans>
               </Button>
             )
           }
         >
           <KeyGroup
             icon={KeyRound}
-            title={<Trans>Everyday key</Trans>}
+            title={<Trans>Everyday Key</Trans>}
             description={<Trans>Approves everything you send</Trans>}
             group={setup.everyday}
           />
           <KeyGroup
             icon={LifeBuoy}
-            title={<Trans>Recovery key</Trans>}
+            title={<Trans>Recovery Key</Trans>}
             description={
               <Trans>Replaces a lost everyday key, which takes {wait}</Trans>
             }
@@ -110,12 +110,12 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
                 className='h-11 w-full sm:h-9 sm:w-auto'
                 onClick={() => setIsAdding(true)}
               >
-                <Trans>Add a key you have</Trans>
+                <Trans>Add a Key You Have</Trans>
               </Button>
             )}
         </Panel>
       )}
-      <Panel title={<Trans>Recovery kit</Trans>}>
+      <Panel title={<Trans>Recovery Kit</Trans>}>
         <p className='text-sm text-muted-foreground'>
           <Trans>
             What you need to find this vault again. It has no secret words in
@@ -144,7 +144,7 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
             className='h-11 w-full sm:h-9 sm:w-auto'
             onClick={() => navigate('/keys/recover')}
           >
-            <Trans>Recover this vault</Trans>
+            <Trans>Recover This Vault</Trans>
           </Button>
         </Panel>
       )}
@@ -245,7 +245,7 @@ function KeyGroup({
                 aria-label={isSeveral ? t`Back up ${name}` : undefined}
                 onClick={() => fingerprint !== null && show(fingerprint)}
               >
-                <Trans>Back up</Trans>
+                <Trans>Back Up</Trans>
               </Button>
             </div>
           );
@@ -291,7 +291,7 @@ function FormerKeys({ fingerprints }: { fingerprints: number[] }) {
   };
 
   return (
-    <Panel title={<Trans>Old keys</Trans>}>
+    <Panel title={<Trans>Old Keys</Trans>}>
       <p className='text-sm text-muted-foreground'>
         <Plural
           value={fingerprints.length}
@@ -362,19 +362,17 @@ function TechnicalDetails({
   setup: VaultSetup | null;
 }) {
   return (
-    <Disclosure
-      label={<Trans>Technical details: launcher ID and public keys</Trans>}
-    >
+    <Disclosure label={<Trans>Technical Details</Trans>}>
       <div className='space-y-3'>
         <DetailLine label={<Trans>Launcher ID</Trans>}>
           <span className='font-mono text-xs'>{vault.launcher_id}</span>
         </DetailLine>
         {setup && (
           <>
-            <DetailLine label={<Trans>Everyday key</Trans>}>
+            <DetailLine label={<Trans>Everyday Key</Trans>}>
               <PublicKeys group={setup.everyday} />
             </DetailLine>
-            <DetailLine label={<Trans>Recovery key</Trans>}>
+            <DetailLine label={<Trans>Recovery Key</Trans>}>
               <PublicKeys group={setup.recovery} />
             </DetailLine>
           </>

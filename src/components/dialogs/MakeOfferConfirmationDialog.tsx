@@ -710,7 +710,7 @@ export function MakeOfferConfirmationDialog({
               </h3>
               <p className='text-sm'>
                 {isVault ? (
-                  <Trans>Fee to reserve them:</Trans>
+                  <Trans>Reserve Fee:</Trans>
                 ) : (
                   <Trans>Split Fee:</Trans>
                 )}{' '}

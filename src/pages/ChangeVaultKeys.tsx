@@ -62,7 +62,7 @@ export function ChangeVaultKeys() {
 
   return (
     <VaultPage
-      title={<Trans>Change keys</Trans>}
+      title={<Trans>Change Keys</Trans>}
       onBack={() =>
         step === CHOOSE_STEP ? navigate('/keys') : setStep(CHOOSE_STEP)
       }
@@ -187,7 +187,7 @@ function ChangeForm({
   };
 
   const names = changesRecovery
-    ? [t`Choose`, t`New recovery key`, t`Check`, t`Review`]
+    ? [t`Choose`, t`New Recovery Key`, t`Verify`, t`Review`]
     : [t`Choose`, t`Review`];
 
   return (
@@ -200,7 +200,7 @@ function ChangeForm({
             title={<Trans>What do you want to change?</Trans>}
           >
             <SwitchRow
-              label={<Trans>Everyday key</Trans>}
+              label={<Trans>Everyday Key</Trans>}
               description={
                 <Trans>
                   If you replace a device, or somebody else may have the key
@@ -210,24 +210,24 @@ function ChangeForm({
               onChange={setChangesEveryday}
             />
             <SwitchRow
-              label={<Trans>Recovery key</Trans>}
+              label={<Trans>Recovery Key</Trans>}
               description={
                 <Trans>
-                  If you lost the written copy, or somebody may have seen it
+                  If you lost your backup, or somebody may have seen it
                 </Trans>
               }
               checked={changesRecovery}
               onChange={setChangesRecovery}
             />
             <SwitchRow
-              label={<Trans>Recovery wait</Trans>}
+              label={<Trans>Recovery Wait</Trans>}
               description={currentWait}
               checked={changesWait}
               onChange={setChangesWait}
             />
           </Panel>
           {changesEveryday && (
-            <Panel title={<Trans>New everyday key</Trans>}>
+            <Panel title={<Trans>New Everyday Key</Trans>}>
               <EverydayKeysField
                 value={everyday}
                 onChange={setEveryday}
@@ -236,7 +236,7 @@ function ChangeForm({
             </Panel>
           )}
           {changesWait && (
-            <Panel title={<Trans>New recovery wait</Trans>}>
+            <Panel title={<Trans>New Recovery Wait</Trans>}>
               <RecoveryWaitField value={waitHours} onChange={setWaitHours} />
             </Panel>
           )}
@@ -276,7 +276,7 @@ function ChangeForm({
             ref={headingRef}
             title={<Trans>Change who controls this vault?</Trans>}
           >
-            <DetailLine label={<Trans>Everyday key</Trans>}>
+            <DetailLine label={<Trans>Everyday Key</Trans>}>
               {changesEveryday ? (
                 <Replaced group={setup.everyday}>
                   <NewEverydayKeys everyday={everyday} />
@@ -286,23 +286,23 @@ function ChangeForm({
                   <NewEverydayKeys everyday={NEW_EVERYDAY_KEY} />
                 </Replaced>
               ) : (
-                <Trans>No change</Trans>
+                <Trans>No Change</Trans>
               )}
             </DetailLine>
-            <DetailLine label={<Trans>Recovery key</Trans>}>
+            <DetailLine label={<Trans>Recovery Key</Trans>}>
               {changesRecovery ? (
                 <Replaced group={setup.recovery}>
                   {saveWords ? (
-                    <Trans>24 new words, written down and in Sage</Trans>
+                    <Trans>24 new words, backed up and in Sage</Trans>
                   ) : (
-                    <Trans>24 new words, written down</Trans>
+                    <Trans>24 new words, backed up</Trans>
                   )}
                 </Replaced>
               ) : (
-                <Trans>No change</Trans>
+                <Trans>No Change</Trans>
               )}
             </DetailLine>
-            <DetailLine label={<Trans>Recovery wait</Trans>}>
+            <DetailLine label={<Trans>Recovery Wait</Trans>}>
               {isNewWait && newWait !== null ? (
                 <>
                   <s className='font-normal text-muted-foreground'>
@@ -314,10 +314,10 @@ function ChangeForm({
                 <Trans>{currentWait}, no change</Trans>
               )}
             </DetailLine>
-            <DetailLine label={<Trans>Funds moved</Trans>}>
+            <DetailLine label={<Trans>Funds Moved</Trans>}>
               <Trans>None</Trans>
             </DetailLine>
-            <DetailLine label={<Trans>Takes effect</Trans>}>
+            <DetailLine label={<Trans>Takes Effect</Trans>}>
               <Trans>In about a minute</Trans>
             </DetailLine>
             {payment.cost.cost?.replaces_everyday_key && (
@@ -341,7 +341,7 @@ function ChangeForm({
               <Note>
                 <Trans>
                   The old recovery words can&apos;t recover this vault anymore.
-                  Destroy the written copy once this is done.
+                  Destroy every copy of them once this is done.
                 </Trans>
               </Note>
             )}
@@ -392,7 +392,7 @@ function ChangeForm({
               disabled={!isReady}
               onClick={change}
             >
-              <Trans>Change keys</Trans>
+              <Trans>Change Keys</Trans>
             </LoadingButton>
           </ActionBar>
         </>

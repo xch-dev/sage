@@ -41,7 +41,7 @@ export function AddWalletChoices() {
           icon={Vault}
           title={<Trans>Vault</Trans>}
           description={
-            <Trans>By its recovery words, vault ID or recovery kit</Trans>
+            <Trans>By its recovery words, vault ID, or recovery kit</Trans>
           }
           onClick={() => navigate('/import/vault')}
         />

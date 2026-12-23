@@ -57,7 +57,7 @@ function StateNotice({ vault }: { vault: VaultInfo }) {
       <Alert>
         <Clock className='h-4 w-4' />
         <AlertTitle>
-          <Trans>Looking for this vault</Trans>
+          <Trans>Looking for This Vault</Trans>
         </AlertTitle>
         <AlertDescription>
           <Trans>
@@ -126,7 +126,7 @@ function ViewOnly({ vault }: { vault: VaultInfo }) {
             className='h-11 sm:h-9'
             onClick={() => navigate('/keys/recover')}
           >
-            <Trans>Recover with my words</Trans>
+            <Trans>Recover With My Words</Trans>
           </Button>
         )}
         <Button
@@ -134,7 +134,7 @@ function ViewOnly({ vault }: { vault: VaultInfo }) {
           className='h-11 sm:h-9'
           onClick={() => setIsAdding(true)}
         >
-          <Trans>Add a key</Trans>
+          <Trans>Add a Key</Trans>
         </Button>
       </div>
       {isAdding && <AddVaultKeyDialog onClose={() => setIsAdding(false)} />}

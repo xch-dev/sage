@@ -88,7 +88,7 @@ it("lists what can't be got back through an offer", async () => {
   // It's cancelled like any other offer.
   expect(screen.queryByText('1 XCH')).toBeNull();
   // Coins of the same offer are taken back together.
-  expect(screen.getAllByRole('button', { name: 'Take back' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: 'Take Back' })).toHaveLength(2);
   expect(screen.getByText('The offer is over.')).toBeTruthy();
   expect(screen.getByText(/doesn't have the offer/)).toBeTruthy();
 });
@@ -97,7 +97,7 @@ it('shows nothing if there are none', async () => {
   host.coins = [];
   show();
   await waitFor(() => expect(host.getReservedCoins).toHaveBeenCalled());
-  expect(screen.queryByText('Set aside for other offers')).toBeNull();
+  expect(screen.queryByText('Set Aside for Other Offers')).toBeNull();
 });
 
 it("doesn't look for any in other wallets", () => {

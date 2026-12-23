@@ -20,7 +20,7 @@ export function StopRecoveryDialog({ onClose }: { onClose: () => void }) {
           instead, or they can start again.
         </Trans>
       }
-      submitLabel={<Trans>Stop recovery</Trans>}
+      submitLabel={<Trans>Stop Recovery</Trans>}
       isDestructive
       canVaultPay
       request={(params) => commands.stopVaultRecovery(params)}
@@ -69,9 +69,9 @@ export function FinishRecoveryDialog({
       }
       submitLabel={
         whenReady ? (
-          <Trans>Finish it for me</Trans>
+          <Trans>Finish It for Me</Trans>
         ) : (
-          <Trans>Finish recovery</Trans>
+          <Trans>Finish Recovery</Trans>
         )
       }
       canVaultPay={false}

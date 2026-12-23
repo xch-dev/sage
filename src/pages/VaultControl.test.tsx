@@ -195,13 +195,11 @@ const isDisabled = (name: string | RegExp) =>
 const waitForButton = (name: string) =>
   waitFor(() => expect(isDisabled(name)).toBe(false));
 
-async function writeDownWords() {
-  await waitForButton('I wrote them down');
-  fireEvent.click(button('I wrote them down'));
-  screen.getAllByRole('textbox').forEach((input) => {
-    const label = document.querySelector(`label[for="${input.id}"]`);
-    const number = label?.textContent?.replace(/\D/g, '');
-    fireEvent.change(input, { target: { value: `word${number}` } });
+async function backUpWords() {
+  await waitForButton('Continue');
+  fireEvent.click(button('Continue'));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Recovery Words' }), {
+    target: { value: words },
   });
   fireEvent.click(button('Continue'));
 }
@@ -209,13 +207,13 @@ async function writeDownWords() {
 it('recovers with typed words, which another wallet pays for', async () => {
   renderPage('/keys/recover', viewOnly());
   expect(mocks.startVaultRecovery).not.toHaveBeenCalled();
-  expect(isDisabled('Start recovery')).toBe(true);
+  expect(isDisabled('Start Recovery')).toBe(true);
 
-  fireEvent.change(screen.getByRole('textbox', { name: /24 recovery/ }), {
+  fireEvent.change(screen.getByRole('textbox', { name: /24 Recovery/ }), {
     target: { value: words },
   });
-  await waitForButton('Start recovery');
-  fireEvent.click(button('Start recovery'));
+  await waitForButton('Start Recovery');
+  fireEvent.click(button('Start Recovery'));
   await screen.findByText('at /wallet');
   expect(mocks.startVaultRecovery).toHaveBeenLastCalledWith({
     recovery_keys: [words],
@@ -233,12 +231,12 @@ it('recovers with the copy in Sage unless words are typed', async () => {
     '/keys/recover',
     viewOnly({ setup: { ...setup, recovery: signers('bbbb', 13) } }),
   );
-  await waitForButton('Start recovery');
+  await waitForButton('Start Recovery');
   expect(mocks.startVaultRecovery).toHaveBeenLastCalledWith(
     expect.objectContaining({ recovery_keys: null, auto_submit: false }),
   );
-  fireEvent.click(screen.getByRole('radio', { name: /Type the 24 words/ }));
-  await waitFor(() => expect(isDisabled('Start recovery')).toBe(true));
+  fireEvent.click(screen.getByRole('radio', { name: /Enter the 24 Words/ }));
+  await waitFor(() => expect(isDisabled('Start Recovery')).toBe(true));
 });
 
 it('only recovers without a fee if no wallet can pay', async () => {
@@ -251,7 +249,7 @@ it('only recovers without a fee if no wallet can pay', async () => {
     viewOnly({ setup: { ...setup, recovery: signers('bbbb', 13) } }),
   );
   await screen.findByText(/it may take longer/);
-  await waitForButton('Start recovery');
+  await waitForButton('Start Recovery');
   expect(mocks.startVaultRecovery).toHaveBeenLastCalledWith(
     expect.objectContaining({ fee: '0', payer: null }),
   );
@@ -260,17 +258,17 @@ it('only recovers without a fee if no wallet can pay', async () => {
 it("doesn't recover with the everyday key, but adds it", async () => {
   mocks.startVaultRecovery.mockRejectedValue({
     kind: 'vault_everyday_key',
-    reason: 'Everyday key',
+    reason: 'Everyday Key',
   });
   mocks.addVaultKey.mockResolvedValue({ role: 'everyday' });
   renderPage('/keys/recover', viewOnly());
-  fireEvent.change(screen.getByRole('textbox', { name: /24 recovery/ }), {
+  fireEvent.change(screen.getByRole('textbox', { name: /24 Recovery/ }), {
     target: { value: words },
   });
   await screen.findByText("That's your everyday key");
-  expect(screen.queryByRole('button', { name: 'Start recovery' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start Recovery' })).toBeNull();
 
-  fireEvent.click(button('Use it in Sage'));
+  fireEvent.click(button('Use It in Sage'));
   await screen.findByText('at /wallet');
   expect(mocks.addVaultKey).toHaveBeenCalledWith({ key: words });
 });
@@ -283,7 +281,7 @@ it('cancels the offers that could still be taken before it changes the keys', as
   renderPage('/keys/change', vault());
   fireEvent.click(button('Continue'));
   await screen.findByText('You have 2 open offers');
-  await waitForButton('Change keys');
+  await waitForButton('Change Keys');
   expect(mocks.cancelOffers).toHaveBeenCalledWith(
     expect.objectContaining({ offer_ids: ['reserved'] }),
   );
@@ -294,7 +292,7 @@ it('cancels the offers that could still be taken before it changes the keys', as
   // The offers are gone, but the keys didn't change.
   const failure = { kind: 'wallet', reason: 'No peers' };
   mocks.changeVaultKeys.mockRejectedValueOnce(failure);
-  fireEvent.click(button('Change keys'));
+  fireEvent.click(button('Change Keys'));
   await screen.findByText('Your offers are being cancelled');
   expect(mocks.addError).toHaveBeenCalledWith(failure);
   expect(mocks.cancelOffers).toHaveBeenLastCalledWith({
@@ -305,8 +303,8 @@ it('cancels the offers that could still be taken before it changes the keys', as
   });
   const cancellations = mocks.cancelOffers.mock.calls.length;
 
-  await waitForButton('Change keys');
-  fireEvent.click(button('Change keys'));
+  await waitForButton('Change Keys');
+  fireEvent.click(button('Change Keys'));
   await screen.findByRole('group', { name: 'Keys' });
   expect(mocks.cancelOffers).toHaveBeenCalledTimes(cancellations);
   expect(mocks.changeVaultKeys).toHaveBeenLastCalledWith({
@@ -330,19 +328,19 @@ it('changes only the recovery key and wait', async () => {
     replaces_everyday_key: true,
   });
   renderPage('/keys/change', vault());
-  fireEvent.click(screen.getByRole('switch', { name: 'Everyday key' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Everyday Key' }));
   expect(isDisabled('Continue')).toBe(true);
-  fireEvent.click(screen.getByRole('switch', { name: 'Recovery key' }));
-  fireEvent.click(screen.getByRole('switch', { name: 'Recovery wait' }));
-  const wait = screen.getByRole('textbox', { name: 'Recovery wait' });
+  fireEvent.click(screen.getByRole('switch', { name: 'Recovery Key' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Recovery Wait' }));
+  const wait = screen.getByRole('textbox', { name: 'Recovery Wait' });
   fireEvent.change(wait, { target: { value: '0.5' } });
   expect(isDisabled('Continue')).toBe(true);
   fireEvent.change(wait, { target: { value: '24' } });
   fireEvent.click(button('Continue'));
 
-  await writeDownWords();
+  await backUpWords();
   await screen.findByText(/set up exactly like that before/);
-  fireEvent.click(button('Change keys'));
+  fireEvent.click(button('Change Keys'));
   await screen.findByRole('group', { name: 'Keys' });
   expect(mocks.changeVaultKeys).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -358,17 +356,17 @@ it('changes only the recovery key and wait', async () => {
 it("doesn't change keys that Sage can't sign with", async () => {
   renderPage('/keys/change', viewOnly());
   await screen.findByRole('group', { name: 'Keys' });
-  expect(screen.queryByRole('button', { name: 'Change keys' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Change Keys' })).toBeNull();
 });
 
 it('stops a recovery that somebody else started with a new recovery key', async () => {
   renderPage('/notices', recovering({ is_expected: false }));
   screen.getByText('Someone started recovering this vault');
-  fireEvent.click(button('Stop and replace the recovery key'));
+  fireEvent.click(button('Stop and Replace Recovery Key'));
 
-  await writeDownWords();
-  await waitForButton('Stop the recovery');
-  fireEvent.click(button('Stop the recovery'));
+  await backUpWords();
+  await waitForButton('Stop the Recovery');
+  fireEvent.click(button('Stop the Recovery'));
   await screen.findByText('at /wallet');
   expect(mocks.stopVaultRecovery).toHaveBeenLastCalledWith({
     recovery_keys: [words],
@@ -383,21 +381,21 @@ it('stops a recovery that somebody else started with a new recovery key', async 
 
 it('asks for the everyday key if only that can stop a recovery', () => {
   renderPage('/notices', recovering({ is_expected: false, can_stop: false }));
-  button('Add the everyday key');
+  button('Add Everyday Key');
   expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
 });
 
 it('finishes a recovery once the wait is over', async () => {
   renderPage('/notices', recovering());
-  screen.getByText('Recovery in progress');
-  expect(screen.queryByRole('button', { name: 'Finish recovery' })).toBeNull();
+  screen.getByText('Recovery in Progress');
+  expect(screen.queryByRole('button', { name: 'Finish Recovery' })).toBeNull();
   cleanup();
 
   renderPage('/notices', recovering({ is_wait_over: true }));
   screen.getByText('Your recovery is ready to finish');
-  fireEvent.click(button('Finish recovery'));
-  await waitForButton('Finish recovery');
-  fireEvent.click(button('Finish recovery'));
+  fireEvent.click(button('Finish Recovery'));
+  await waitForButton('Finish Recovery');
+  fireEvent.click(button('Finish Recovery'));
   await waitFor(() =>
     expect(mocks.finishVaultRecovery).toHaveBeenLastCalledWith({
       when_ready: false,
@@ -421,7 +419,7 @@ it("doesn't offer to finish a recovery that should be stopped", () => {
   );
   screen.getByText(/Stop this recovery now/);
   expect(screen.queryByRole('button', { name: /Finish/ })).toBeNull();
-  button('Stop and replace the recovery key');
+  button('Stop and Replace Recovery Key');
 });
 
 it('makes sure that the user started a recovery that others share', async () => {
@@ -433,11 +431,11 @@ it('makes sure that the user started a recovery that others share', async () => 
       finish: 'shared_control',
     }),
   );
-  fireEvent.click(button('Finish recovery'));
+  fireEvent.click(button('Finish Recovery'));
   await waitFor(() => expect(mocks.finishVaultRecovery).toHaveBeenCalled());
-  expect(isDisabled('Finish recovery')).toBe(true);
+  expect(isDisabled('Finish Recovery')).toBe(true);
   fireEvent.click(screen.getByRole('checkbox'));
-  await waitForButton('Finish recovery');
+  await waitForButton('Finish Recovery');
 });
 
 it("shows what's in the way of a key change", async () => {
@@ -457,9 +455,9 @@ it("shows what's in the way of a key change", async () => {
       },
     }),
   );
-  screen.getByText('Waiting for an earlier transaction');
+  screen.getByText('Waiting for an Earlier Transaction');
   fireEvent.click(button('Cancel'));
-  fireEvent.click(await screen.findByRole('button', { name: /^Cancel it/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Cancel It/ }));
   await waitFor(() =>
     expect(mocks.cancelVaultOperation).toHaveBeenCalledWith({
       fee: '0',

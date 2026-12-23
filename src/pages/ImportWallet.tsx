@@ -213,7 +213,7 @@ export default function ImportWallet() {
                 add(form.getValues());
               }}
             >
-              <Trans>Add as a wallet anyway</Trans>
+              <Trans>Add as a Wallet Anyway</Trans>
             </Button>
             <Button
               onClick={() => {
@@ -226,7 +226,7 @@ export default function ImportWallet() {
                 });
               }}
             >
-              <Trans>Add the vault</Trans>
+              <Trans>Add the Vault</Trans>
             </Button>
           </DialogFooter>
         </DialogContent>
