@@ -38,7 +38,8 @@ use sage_database::VaultTransaction;
 
 use crate::{
     MAX_REQUEST_DURATION, Transaction, VAULT_MESSAGE_MODE, VaultStatus, Wallet, WalletError,
-    WalletPeer, insert_transaction, insert_vault_transaction, is_fully_signed, is_vault_offer_over,
+    WalletPeer, insert_transaction, insert_vault_transaction, is_fully_signed,
+    is_placeholder_spend, is_vault_offer_over,
 };
 
 /// How deep a block has to be before it's treated as final.
@@ -476,6 +477,15 @@ pub fn vault_transaction_coin_ids(
     launcher_id: Bytes32,
     coin_spends: &[CoinSpend],
 ) -> Result<Vec<Bytes32>, WalletError> {
+    Ok(tied_vault_coins(launcher_id, coin_spends)?.0)
+}
+
+/// The coins of [`vault_transaction_coin_ids`], and all of those that are only there if the vault's
+/// signature is used: the vault itself, what it approves the spends of, and what comes from those.
+pub(crate) fn tied_vault_coins(
+    launcher_id: Bytes32,
+    coin_spends: &[CoinSpend],
+) -> Result<(Vec<Bytes32>, HashSet<Bytes32>), WalletError> {
     let mut approved = IndexSet::new();
     let mut tied = HashSet::new();
 
@@ -494,8 +504,15 @@ pub fn vault_transaction_coin_ids(
 
     tied.extend(&approved);
 
+    // What an offer asks for isn't there yet, and can't always be run.
+    let coin_spends = coin_spends
+        .iter()
+        .filter(|spend| !is_placeholder_spend(spend))
+        .cloned()
+        .collect();
+
     // What comes from those coins can't be there before they're spent.
-    let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?.inputs;
+    let inputs = Transaction::from_coin_spends(coin_spends)?.inputs;
     let mut created = HashSet::new();
 
     loop {
@@ -515,10 +532,12 @@ pub fn vault_transaction_coin_ids(
         tied.extend(&created);
     }
 
-    Ok(approved
+    let coin_ids = approved
         .into_iter()
         .filter(|coin_id| !created.contains(coin_id))
-        .collect())
+        .collect();
+
+    Ok((coin_ids, tied))
 }
 
 /// Whether two transactions are the same one, other than which vault coin they spend.

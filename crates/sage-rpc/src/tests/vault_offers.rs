@@ -70,9 +70,26 @@ async fn make_with(
     never_expires: Option<bool>,
     reserve_coins: Option<bool>,
 ) -> Result<MakeOfferResponse> {
+    make_for(
+        app,
+        xch(200),
+        expires_at_second,
+        never_expires,
+        reserve_coins,
+    )
+    .await
+}
+
+async fn make_for(
+    app: &TestApp,
+    requested: OfferAmount,
+    expires_at_second: Option<u64>,
+    never_expires: Option<bool>,
+    reserve_coins: Option<bool>,
+) -> Result<MakeOfferResponse> {
     app.make_offer(MakeOffer {
         confirmed_handles: Vec::new(),
-        requested_assets: vec![xch(200)],
+        requested_assets: vec![requested],
         offered_assets: vec![xch(500)],
         fee: Amount::u64(0),
         receive_address: None,
@@ -85,6 +102,48 @@ async fn make_with(
         reserve_coins,
     })
     .await
+}
+
+/// Issues a token to the wallet that isn't a vault, and returns its ID.
+async fn issue(app: &mut TestApp, bob: u32) -> Result<String> {
+    app.login(Login { fingerprint: bob }).await?;
+    app.issue_cat(IssueCat {
+        name: "Offered".to_string(),
+        ticker: "OFR".to_string(),
+        amount: Amount::u64(1000),
+        revocable: false,
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.consume_until(|event| matches!(event, SyncEvent::CoinsUpdated))
+        .await;
+    wait_until_confirmed(app, 9000).await?;
+    Ok(app.get_cats(GetCats {}).await?.cats[0]
+        .asset_id
+        .clone()
+        .expect("an asset ID"))
+}
+
+async fn wait_for_token(app: &TestApp, asset_id: &str, balance: u64) -> Result<()> {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let token = app
+                .get_token(GetToken {
+                    asset_id: Some(asset_id.to_string()),
+                })
+                .await?
+                .token;
+
+            if token.is_some_and(|token| token.balance == Amount::u64(balance)) {
+                return Ok(());
+            }
+
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?
 }
 
 /// What an offer's maker signed, without the payments that it asks for.
@@ -322,28 +381,47 @@ async fn test_take_back_reserved_coins() -> Result<()> {
     Ok(())
 }
 
+/// What it asks for can't be run like a normal spend, which can't get in the way of any of this.
+#[tokio::test]
+async fn test_vault_offer_for_a_token() -> Result<()> {
+    let (mut app, vault, bob) = setup().await?;
+    let asset_id = issue(&mut app, bob).await?;
+    app.login(Login { fingerprint: vault }).await?;
+    use_vault(&app).await?;
+    wait_until_confirmed(&app, 2900).await?;
+
+    let requested = OfferAmount {
+        asset_id: Some(asset_id.clone()),
+        ..xch(200)
+    };
+    for (index, reserve_coins) in (1..).zip([false, true]) {
+        let made = make_for(
+            &app,
+            requested.clone(),
+            None,
+            Some(true),
+            Some(reserve_coins),
+        )
+        .await?;
+        assert_eq!(made.reserved_coins, reserve_coins);
+        wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+
+        app.login(Login { fingerprint: bob }).await?;
+        take(&app, &made.offer).await?;
+        wait_until_confirmed(&app, 9000 + 500 * index).await?;
+
+        app.login(Login { fingerprint: vault }).await?;
+        wait_for_status(&app, &made.offer_id, OfferRecordStatus::Completed).await?;
+        wait_for_token(&app, &asset_id, 200 * index).await?;
+    }
+
+    wait_for_balance(&app, 1900).await
+}
+
 #[tokio::test]
 async fn test_partial_vault_offer() -> Result<()> {
     let (mut app, vault, bob) = setup().await?;
-
-    app.login(Login { fingerprint: bob }).await?;
-    app.issue_cat(IssueCat {
-        name: "Partial".to_string(),
-        ticker: "PRT".to_string(),
-        amount: Amount::u64(1000),
-        revocable: false,
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.consume_until(|event| matches!(event, SyncEvent::CoinsUpdated))
-        .await;
-    wait_until_confirmed(&app, 9000).await?;
-    let asset_id = app.get_cats(GetCats {}).await?.cats[0]
-        .asset_id
-        .clone()
-        .expect("an asset ID");
+    let asset_id = issue(&mut app, bob).await?;
 
     app.login(Login { fingerprint: vault }).await?;
     let made = app
@@ -377,23 +455,7 @@ async fn test_partial_vault_offer() -> Result<()> {
     wait_until_confirmed(&app, 9100).await?;
 
     app.login(Login { fingerprint: vault }).await?;
-    timeout(Duration::from_secs(30), async {
-        loop {
-            let token = app
-                .get_token(GetToken {
-                    asset_id: Some(asset_id.clone()),
-                })
-                .await?
-                .token;
-
-            if token.is_some_and(|token| token.balance == Amount::u64(50)) {
-                return anyhow::Ok(());
-            }
-
-            sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await??;
+    wait_for_token(&app, &asset_id, 50).await?;
     app.cancel_offer(CancelOffer {
         offer_id: made.offer_id.clone(),
         fee: Amount::u64(0),

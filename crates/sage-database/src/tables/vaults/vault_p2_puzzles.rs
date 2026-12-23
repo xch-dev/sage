@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chia_wallet_sdk::{driver::P2ConditionsOrSingletonVersion, prelude::*};
 use sqlx::{Row, SqliteExecutor};
 
@@ -86,6 +88,29 @@ impl Database {
                 asset_hash: row.get::<Vec<u8>, _>("asset_hash").convert()?,
                 offer_id: row.get::<Option<Vec<u8>>, _>("reserved_for").convert()?,
             })
+        })
+        .collect()
+    }
+
+    /// What each of the coins that are reserved is reserved for, for as long as an offer could still
+    /// take it.
+    pub async fn vault_reserved_conditions_by_coin(&self) -> Result<HashMap<Bytes32, Program>> {
+        sqlx::query(
+            "
+            SELECT coins.hash AS coin_hash, fixed_conditions FROM coins
+            INNER JOIN p2_conditions_or_singletons
+            ON p2_conditions_or_singletons.p2_puzzle_id = coins.p2_puzzle_id
+            WHERE coins.spent_height IS NULL
+            ",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.get::<Vec<u8>, _>("coin_hash").convert()?,
+                Program::from(row.get::<Vec<u8>, _>("fixed_conditions")),
+            ))
         })
         .collect()
     }

@@ -1230,7 +1230,7 @@ async fn did_coin(
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1369,7 +1369,7 @@ async fn did(conn: impl SqliteExecutor<'_>, launcher_id: Bytes32) -> Result<Opti
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1415,7 +1415,7 @@ async fn spendable_did(
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
