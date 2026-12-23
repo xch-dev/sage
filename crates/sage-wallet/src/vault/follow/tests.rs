@@ -10,10 +10,10 @@ use test_log::test;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    SyncEvent, TestVault, TestWallet, WAIT, WalletError, WalletPeer, announce, build_vault, change,
-    config, create, finish, key, melt, parse_vault_coin_spend, push, reorg, snapshot,
-    spend_everyday_side, start, start_without_memo, touch, vault_hashes, vault_layout_hashes,
-    vault_p2_puzzle_hash, wait_for_vault,
+    SyncCommand, SyncEvent, TestVault, TestWallet, WAIT, WalletError, WalletPeer, announce,
+    build_vault, change, config, create, finish, key, melt, parse_vault_coin_spend, push, reorg,
+    snapshot, spend_everyday_side, start, start_without_memo, touch, vault_hashes,
+    vault_layout_hashes, vault_p2_puzzle_hash, wait_for_vault,
 };
 
 #[test(tokio::test)]
@@ -323,16 +323,27 @@ async fn test_unannounced_reorg() -> anyhow::Result<()> {
     let test = TestWallet::new(0).await?;
     let created = create(&test, config(1, 2), true).await?;
     let chain = snapshot(&test).await?;
-    let wallet = test.vault(created.launcher_id(), Vec::new()).await?;
+    let mut wallet = test.vault(created.launcher_id(), Vec::new()).await?;
     let peer = WalletPeer::new(test.peer.clone());
+
+    // The wallet's own sync also follows the vault, and could find out before this does.
+    wallet
+        .sender
+        .send(SyncCommand::SwitchWallet {
+            wallet: None,
+            delta_sync: false,
+        })
+        .await?;
+    wallet
+        .consume_until(|event| matches!(event, SyncEvent::WalletChanged { fingerprint: None }))
+        .await;
 
     let changed = change(&test, &created, 1, config(3, 2), true).await?;
     touch(&test, &changed, 3).await?;
-    wallet.wallet.follow_vault(&peer, None).await?;
+    assert!(wallet.wallet.follow_vault(&peer, None).await?);
 
-    // The wallet may notice by itself before this does.
     *test.sim.lock().await = Simulator::deserialize(&chain)?;
-    wallet.wallet.follow_vault(&peer, None).await?;
+    assert!(wallet.wallet.follow_vault(&peer, None).await?);
     let history = wallet
         .wallet
         .db
@@ -343,6 +354,9 @@ async fn test_unannounced_reorg() -> anyhow::Result<()> {
         history.current().map(|current| current.coin),
         Some(created.vault.coin)
     );
+
+    // Nothing is left to report.
+    assert!(!wallet.wallet.follow_vault(&peer, None).await?);
 
     Ok(())
 }
