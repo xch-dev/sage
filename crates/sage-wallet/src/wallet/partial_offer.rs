@@ -367,7 +367,8 @@ fn is_partial_offer_published(
 
     Ok(matches!(
         kind,
-        ChildKind::PartialOffer { published_info: Some(info), .. } if info == partial_offer.info
+        ChildKind::PartialOffer { published: Some(published), .. }
+            if published.info == partial_offer.info
     ))
 }
 

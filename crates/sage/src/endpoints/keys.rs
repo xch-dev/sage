@@ -271,6 +271,7 @@ impl Sage {
             let database = path.join(format!("{}.sqlite", req.network));
 
             ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
+            ensure_no_vault_transactions(slice::from_ref(&database)).await?;
 
             // Delete the specific SQLite file for this network
             remove_sqlite_database(&database)?;
@@ -299,6 +300,7 @@ impl Sage {
             }
 
             ensure_no_locked_partial_offers(&databases).await?;
+            ensure_no_vault_transactions(&databases).await?;
         }
 
         // A failed switch can leave the loaded wallet different from the selection.
@@ -943,6 +945,59 @@ async fn count_locked_partial_offers(
         "
         SELECT COUNT(*) FROM partial_offers
         WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .fetch_one(connection)
+    .await
+}
+
+/// Fails if a vault submitted a transaction that could still be confirmed. If the vault was imported
+/// again, it wouldn't know about it, so the user could make the same payment twice.
+async fn ensure_no_vault_transactions(databases: &[PathBuf]) -> Result<()> {
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let mut connection = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(Error::VaultTransactionCheck)?;
+        let result = count_vault_transactions(&mut connection).await;
+        connection.close().await.ok();
+
+        if result.map_err(Error::VaultTransactionCheck)? > 0 {
+            return Err(Error::PendingVaultTransaction);
+        }
+    }
+
+    Ok(())
+}
+
+/// How many of the vault's transactions could still be confirmed for the first time.
+async fn count_vault_transactions(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<i64, sqlx::Error> {
+    let has_transactions: i64 = query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vault_transactions'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+
+    if has_transactions == 0 {
+        return Ok(0);
+    }
+
+    query_scalar(
+        "
+        SELECT COUNT(*) FROM vault_transactions
+        WHERE expiration_timestamp > unixepoch()
+          AND NOT EXISTS (
+            SELECT 1 FROM vault_transaction_coins
+            INNER JOIN coins ON coins.hash = vault_transaction_coins.coin_hash
+            WHERE vault_transaction_coins.vault_transaction_id = vault_transactions.id
+              AND coins.spent_height IS NOT NULL
+          )
         ",
     )
     .fetch_one(connection)

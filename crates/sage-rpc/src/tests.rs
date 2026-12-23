@@ -7,6 +7,7 @@ mod recipients;
 mod rpc_server;
 mod spend_lock;
 mod vault_offers;
+mod vault_transactions;
 mod vaults;
 mod wallet_connect;
 mod wallets;
@@ -526,6 +527,7 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
             fee: Amount::u64(50),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: None,
@@ -582,6 +584,7 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second,
+        never_expires: None,
         auto_import: true,
         coin_ids: None,
         pre_split_fee: None,
@@ -652,6 +655,7 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: Some(expires_at),
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: None,
@@ -757,6 +761,7 @@ async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> 
                 fee: Amount::u64(0),
                 receive_address: None,
                 expires_at_second: Some(expires_at),
+                never_expires: None,
                 auto_import: true,
                 coin_ids: None,
                 pre_split_fee: None,
@@ -843,6 +848,7 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: Some(vec![coin_id.to_string()]),
             pre_split_fee: None,
@@ -961,6 +967,7 @@ async fn reused_cat_offers(
             fee: Amount::u64(1),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: Some(vec![cat_coin_id.to_string(), xch_coin_id.to_string()]),
             pre_split_fee: None,
@@ -1227,6 +1234,7 @@ async fn test_send_xch_with_coin_ids() -> Result<()> {
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second: None,
+        never_expires: None,
         auto_import: true,
         coin_ids: Some(vec![locked.coin_id().to_string()]),
     })
@@ -1266,6 +1274,7 @@ async fn test_pre_split_offer() -> Result<()> {
             fee: Amount::u64(50),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: Some(Amount::u64(10)),
@@ -1384,6 +1393,7 @@ async fn test_pre_split_cat_offer() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: Some(Amount::u64(10)),
@@ -2073,6 +2083,7 @@ async fn test_mutable_nft() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: true,
             coin_ids: None,
         })
@@ -2108,6 +2119,7 @@ async fn test_mutable_nft() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
         })
@@ -2248,6 +2260,7 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second: None,
+        never_expires: None,
         // As the Sage Apps bridge makes offers.
         auto_import: true,
         coin_ids: None,
@@ -2373,6 +2386,7 @@ async fn test_requested_mutable_nft() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
         })

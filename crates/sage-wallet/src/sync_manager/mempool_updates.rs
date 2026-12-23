@@ -23,8 +23,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     SyncCommand, Transaction, Wallet, WalletError, insert_discovered_transaction,
-    is_same_vault_transaction, is_vault_transaction_held, is_wallet_transaction,
-    remove_failed_transaction,
+    is_same_vault_transaction, is_wallet_transaction, remove_failed_transaction,
 };
 
 use super::{MempoolSource, PeerState, SyncEvent};
@@ -236,10 +235,6 @@ async fn discover_mempool_item(
     if removed {
         debug!("Mempool item {transaction_id} left the mempool while it was being fetched");
 
-        if is_vault_transaction_held(&wallet.db, wallet.kind.launcher_id(), transaction_id).await? {
-            return Ok(true);
-        }
-
         remove_failed_transaction(&wallet.db, transaction_id).await?;
         return Ok(true);
     }
@@ -276,13 +271,25 @@ async fn is_known_vault_transaction(
         }
     }
 
-    Ok(false)
+    // The transaction queue takes care of the ones that aren't pending at the moment.
+    Ok(wallet
+        .db
+        .vault_transactions()
+        .await?
+        .iter()
+        .any(|transaction| {
+            is_same_vault_transaction(
+                launcher_id,
+                &transaction.spend_bundle.coin_spends,
+                coin_spends,
+            )
+        }))
 }
 
 /// Removes pending transactions that left the mempool for good. Ones that were included in a
 /// block are confirmed by their coin states instead, and ones dropped because the mempool was
-/// full can still be included, so they're left for the transaction queue to submit again. So are a
-/// vault's transactions, whose coins can't be used for anything else until they're final.
+/// full can still be included, so they're left for the transaction queue to submit again. So are
+/// the transactions that a vault submitted, whose coins can't be used for anything else until they're final.
 pub(super) async fn remove_mempool_items(
     wallet: &Wallet,
     removed_items: Vec<RemovedMempoolItem>,
@@ -339,7 +346,7 @@ pub(super) async fn remove_mempool_items(
             continue;
         }
 
-        if is_vault_transaction_held(&wallet.db, wallet.kind.launcher_id(), transaction_id).await? {
+        if wallet.db.is_vault_transaction(transaction_id).await? {
             info!("The vault's transaction {transaction_id} left the mempool, but it's kept");
             continue;
         }
@@ -356,7 +363,7 @@ pub(super) async fn remove_mempool_items(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use chia_traits::Streamable;
     use chia_wallet_sdk::chia::protocol::{MempoolItemsAdded, Message, ProtocolMessageTypes};
@@ -365,8 +372,9 @@ mod tests {
     use tokio::time::timeout;
 
     use crate::{
-        FakeMempool, PendingVaultAction, PendingVaultSpend, SyncEvent, TestWallet, WalletPeer,
-        change, config, create, fund, key, sign_for_vault, start, wait_for_vault,
+        FakeMempool, Offered, PendingVaultAction, PendingVaultSpend, Requested, RequestedCat,
+        SyncEvent, TestWallet, WalletPeer, change, config, create, fund, key, open_vault,
+        sign_for_vault, start, wait_for_sync, wait_for_vault,
     };
 
     use super::*;
@@ -944,6 +952,77 @@ mod tests {
         let moved = SpendBundle::new(moved, spend_bundle.aggregated_signature);
         assert_ne!(moved.name(), transaction_id);
         assert!(is_known_vault_transaction(&test.wallet, &moved.coin_spends).await?);
+
+        Ok(())
+    }
+
+    /// Somebody else can take a vault's offer and then use their coins for something else. That's
+    /// not a transaction that the vault submitted, so its coins are free again right away.
+    #[test(tokio::test)]
+    async fn a_failed_taking_of_a_vault_offer_isnt_kept() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let (coin_spends, asset_id) = alice.wallet.issue_cat(1000, 0, None).await?;
+        alice.transact(coin_spends).await?;
+        wait_for_sync(&mut alice).await?;
+        let (_, test) = open_vault(&alice, &[500]).await?;
+
+        let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 1_000_000;
+        let requested = RequestedCat {
+            amount: 100,
+            hidden_puzzle_hash: None,
+        };
+        let offer = test
+            .wallet
+            .make_offer(
+                Offered {
+                    xch: 500,
+                    ..Default::default()
+                },
+                Requested {
+                    cats: [(asset_id, requested)].into_iter().collect(),
+                    ..Default::default()
+                },
+                Some(expires_at),
+            )
+            .await?;
+        let offer = sign_for_vault(&test, offer.coin_spends, &[key(1).sk]).await?;
+        let taken = alice.wallet.take_offer(offer, 0).await?;
+        let signed = alice
+            .wallet
+            .sign_transaction(
+                taken.spend_bundle,
+                &alice.agg_sig,
+                alice.master_sk.clone(),
+                false,
+            )
+            .await?;
+        let taken = taken.offer.take(signed);
+        let transaction_id = taken.name();
+
+        // The taker spends the same coin on something else.
+        let coin_spends = alice
+            .wallet
+            .send_cat(
+                asset_id,
+                vec![(Bytes32::new([5; 32]), 1000)],
+                0,
+                true,
+                vec![],
+                None,
+            )
+            .await?;
+        alice.transact(coin_spends).await?;
+        wait_for_sync(&mut alice).await?;
+
+        for reason in [MempoolRemoveReason::Conflict, MempoolRemoveReason::Expired] {
+            let discovery = Discovery::serving(&test, vec![taken.clone()]).await;
+            discovery.run(&test, &[transaction_id]).await?;
+            assert_eq!(test.wallet.db.selectable_xch_balance().await?, 0);
+
+            discovery.remove(&test, transaction_id, reason).await?;
+            assert!(test.wallet.db.mempool_items().await?.is_empty());
+            assert_eq!(test.wallet.db.selectable_xch_balance().await?, 500);
+        }
 
         Ok(())
     }

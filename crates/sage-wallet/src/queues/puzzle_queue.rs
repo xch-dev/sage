@@ -423,7 +423,7 @@ async fn fetch_puzzles(
                     maker_puzzle_hash: info.maker_puzzle_hash,
                     requested_asset: info.requested_asset,
                     info: Some(*info),
-                    published_info: None,
+                    published: None,
                 };
 
                 children.retain(|(coin, _)| *coin != child.coin);

@@ -18,7 +18,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Offered, PendingVaultSpend, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer,
-    Wallet, WalletError, combine_offers, offer_royalty_amounts, sort_offer,
+    Wallet, WalletError, WalletKind, combine_offers, offer_royalty_amounts, sort_offer,
 };
 use tracing::{debug, warn};
 
@@ -61,6 +61,9 @@ fn make_offer_royalties(offered: &Offered, requested: &Requested) -> Result<Make
     })
 }
 
+/// How long a vault's offers can be taken for by default, in seconds.
+const VAULT_OFFER_DURATION: u64 = 7 * 24 * 60 * 60;
+
 /// An offer that's ready to be saved to the wallet.
 #[derive(Debug, Clone)]
 struct PreparedOffer {
@@ -94,6 +97,23 @@ impl Sage {
         self.make_offer_checked(req, Some(expected)).await
     }
 
+    /// When an offer expires, given what was asked for. A vault's offers expire by default, since
+    /// one that's taken while the vault is being recovered moves the vault, which holds that up.
+    pub fn offer_expiration(
+        &self,
+        expires_at_second: Option<u64>,
+        never_expires: bool,
+    ) -> Result<Option<u64>> {
+        if expires_at_second.is_some()
+            || never_expires
+            || !matches!(self.wallet()?.kind, WalletKind::Vault { .. })
+        {
+            return Ok(expires_at_second);
+        }
+
+        Ok(Some(unix_time() + VAULT_OFFER_DURATION))
+    }
+
     async fn make_offer_checked(
         &self,
         req: MakeOffer,
@@ -101,8 +121,9 @@ impl Sage {
     ) -> Result<MakeOfferResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
+        let expires_at_second =
+            self.offer_expiration(req.expires_at_second, req.never_expires.unwrap_or(false))?;
         let MakeOffer {
-            expires_at_second,
             auto_import,
             pre_split_fee_per_cost,
             reserve_coins,

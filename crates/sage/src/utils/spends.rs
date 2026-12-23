@@ -1,7 +1,5 @@
 use chia_wallet_sdk::prelude::*;
-use sage_wallet::{
-    SpendGuard, SyncCommand, Transaction, WalletKind, insert_transaction, is_fully_signed,
-};
+use sage_wallet::{SpendGuard, SyncCommand, WalletKind, is_fully_signed};
 
 use crate::{Deadline, Error, Result, Sage, SpendOrigin};
 
@@ -106,15 +104,9 @@ impl Sage {
             .acquire_peer()
             .ok_or(Error::NoPeers)?;
 
-        let subscriptions = insert_transaction(
-            &wallet.db,
-            &peer,
-            wallet.genesis_challenge,
-            spend_bundle.name(),
-            Transaction::from_coin_spends(spend_bundle.coin_spends)?,
-            spend_bundle.aggregated_signature,
-        )
-        .await?;
+        let subscriptions = wallet
+            .insert_submitted_transaction(&peer, spend_bundle)
+            .await?;
 
         self.command_sender
             .send(SyncCommand::SubscribeCoins {

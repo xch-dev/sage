@@ -284,6 +284,13 @@ impl PeerState {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_block_timestamp(&mut self, timestamp: u64) {
+        for info in self.peers.values_mut() {
+            info.peer = info.peer.with_block_timestamp(timestamp);
+        }
+    }
+
     pub fn banned_peers(&mut self) -> &HashMap<IpAddr, u64> {
         self.banned_peers.retain(|_, ban_until| {
             let start = SystemTime::now();

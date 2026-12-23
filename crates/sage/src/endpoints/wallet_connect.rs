@@ -299,9 +299,19 @@ impl Sage {
 
         let transaction_id = spend_bundle.name();
 
+        // What a vault signed can still be confirmed after a peer turns it down, so it's saved
+        // whatever happens.
+        let is_vault_transaction = wallet.is_vault_transaction(&spend_bundle)?;
+
+        if is_vault_transaction {
+            self.submit_unchecked(spend_bundle.clone(), &spends).await?;
+        }
+
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
-                self.submit_unchecked(spend_bundle, &spends).await?;
+                if !is_vault_transaction {
+                    self.submit_unchecked(spend_bundle, &spends).await?;
+                }
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");
 

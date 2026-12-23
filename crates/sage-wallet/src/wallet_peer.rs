@@ -86,6 +86,9 @@ pub struct WalletPeer {
     /// Coins that the peer leaves out of its replies, as a faulty or dishonest one could.
     #[cfg(test)]
     hidden_coins: Vec<Bytes32>,
+    /// The timestamp of every block, since the simulator doesn't reply with block headers.
+    #[cfg(test)]
+    block_timestamp: Option<u64>,
 }
 
 impl WalletPeer {
@@ -105,6 +108,8 @@ impl WalletPeer {
             pending_coin_spends: HashMap::new(),
             #[cfg(test)]
             hidden_coins: Vec::new(),
+            #[cfg(test)]
+            block_timestamp: None,
         }
     }
 
@@ -113,6 +118,15 @@ impl WalletPeer {
     pub fn hiding(&self, hidden_coins: Vec<Bytes32>) -> Self {
         Self {
             hidden_coins,
+            ..self.clone()
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_block_timestamp(&self, block_timestamp: u64) -> Self {
+        Self {
+            block_timestamp: Some(block_timestamp),
             ..self.clone()
         }
     }
@@ -136,6 +150,8 @@ impl WalletPeer {
             pending_coin_spends,
             #[cfg(test)]
             hidden_coins: self.hidden_coins.clone(),
+            #[cfg(test)]
+            block_timestamp: self.block_timestamp,
         }
     }
 
@@ -643,6 +659,11 @@ impl WalletPeer {
         &self,
         height: u32,
     ) -> Result<(Bytes32, Option<u64>), WalletError> {
+        #[cfg(test)]
+        if self.block_timestamp.is_some() {
+            return Ok((Bytes32::default(), self.block_timestamp));
+        }
+
         let header_block = self
             .request_infallible::<RespondBlockHeader, _>(
                 Duration::from_secs(5),

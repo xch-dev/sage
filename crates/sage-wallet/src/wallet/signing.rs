@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, slice};
 
 use chia_wallet_sdk::{
     chia::{
@@ -8,7 +8,10 @@ use chia_wallet_sdk::{
         },
         puzzle_types::DeriveSynthetic,
     },
+    clvm_utils::tree_hash,
+    driver::{Puzzle, SingletonLayer},
     prelude::*,
+    types::puzzles::INDEX_WRAPPER_HASH,
 };
 use itertools::Itertools;
 
@@ -24,8 +27,9 @@ impl Wallet {
         master_sk: SecretKey,
         partial: bool,
     ) -> Result<SpendBundle, WalletError> {
+        let master_pk = master_sk.public_key();
         let required_signatures =
-            required_signatures(&spend_bundle.coin_spends, agg_sig_constants)?;
+            wallet_signatures(&spend_bundle.coin_spends, agg_sig_constants, master_pk)?;
 
         let mut derivations = HashMap::new();
 
@@ -63,7 +67,7 @@ impl Wallet {
                 continue;
             };
 
-            let sk = if required.public_key == master_sk.public_key() {
+            let sk = if required.public_key == master_pk {
                 master_sk.clone()
             } else if let Some(sk) = secret_keys.get(&required.public_key).cloned() {
                 sk
@@ -146,6 +150,55 @@ pub fn is_fully_signed(
     Ok(aggregate_verify(signature, pairs))
 }
 
+/// The signatures that a transaction needs, unless a wallet's keys shouldn't sign it.
+///
+/// Its master key can also be the key of a vault, whose spends are only signed once they've been
+/// checked, which happens when the vault itself is open. So it doesn't sign for vaults here, and
+/// since what a vault signs is only tied to its puzzle hash, every puzzle has to be the coin's.
+fn wallet_signatures(
+    coin_spends: &[CoinSpend],
+    agg_sig_constants: &AggSigConstants,
+    master_pk: PublicKey,
+) -> Result<Vec<RequiredSignature>, WalletError> {
+    let mut signatures = Vec::new();
+
+    for coin_spend in coin_spends {
+        if is_placeholder_spend(coin_spend) {
+            continue;
+        }
+
+        let mut allocator = Allocator::new();
+        let puzzle = coin_spend.puzzle_reveal.to_clvm(&mut allocator)?;
+
+        if tree_hash(&allocator, puzzle) != coin_spend.coin.puzzle_hash.into() {
+            return Err(WalletError::WrongPuzzle(coin_spend.coin.coin_id()));
+        }
+
+        let required = required_signatures(slice::from_ref(coin_spend), agg_sig_constants)?;
+
+        let needs_master_key = required.iter().any(|required| {
+            matches!(required, RequiredSignature::Bls(required) if required.public_key == master_pk)
+        });
+
+        if needs_master_key && is_vault_puzzle(&allocator, puzzle) {
+            return Err(WalletError::VaultKey);
+        }
+
+        signatures.extend(required);
+    }
+
+    Ok(signatures)
+}
+
+/// Whether it's a singleton with the kind of custody that vaults have.
+fn is_vault_puzzle(allocator: &Allocator, puzzle: NodePtr) -> bool {
+    SingletonLayer::<Puzzle>::parse_puzzle(allocator, Puzzle::parse(allocator, puzzle))
+        .ok()
+        .flatten()
+        .and_then(|singleton| singleton.inner_puzzle.as_curried())
+        .is_some_and(|inner_puzzle| inner_puzzle.mod_hash == INDEX_WRAPPER_HASH)
+}
+
 fn required_signatures(
     coin_spends: &[CoinSpend],
     agg_sig_constants: &AggSigConstants,
@@ -166,9 +219,13 @@ fn required_signatures(
 #[cfg(test)]
 mod tests {
     use chia_wallet_sdk::chia::bls::master_to_wallet_unhardened;
+    use sage_database::VaultConfig;
     use test_log::test;
 
-    use crate::{TestWallet, quoted_spend};
+    use crate::{
+        TestWallet, VAULT_MESSAGE_MODE, WAIT, config, create, key, quoted_spend,
+        spend_everyday_side, spend_recovery_side,
+    };
 
     use super::*;
 
@@ -264,6 +321,75 @@ mod tests {
             sign_spend(&alice, coin_spend, false).await,
             Err(WalletError::UnknownPublicKey)
         ));
+
+        Ok(())
+    }
+
+    /// A vault's spends have to be checked, which only happens when it's open.
+    #[test(tokio::test)]
+    async fn test_refuse_vault_spends_with_master_key() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let master_pk = alice.master_sk.public_key();
+        let mut ctx = SpendContext::new();
+
+        let everyday = VaultConfig::new(master_pk, key(2).pk, WAIT);
+        let vault = create(&alice, everyday, true).await?;
+        let delegated = ctx.delegated_spend(
+            Conditions::new()
+                .create_coin(Bytes32::new([66; 32]), 1, Memos::None)
+                .send_message(VAULT_MESSAGE_MODE, vec![1; 32].into(), Vec::new()),
+        )?;
+        let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[master_pk])?;
+        vault.vault.spend(&mut ctx, &spend)?;
+        let everyday_spend = ctx.take().remove(0);
+
+        let recovery = VaultConfig::new(key(1).pk, master_pk, WAIT);
+        let vault = create(&alice, recovery, true).await?;
+        let (spend, _) = spend_recovery_side(
+            &mut ctx,
+            vault.config(),
+            config(5, 6),
+            1,
+            None,
+            &[master_pk],
+        )?;
+        vault.vault.spend(&mut ctx, &spend)?;
+        let recovery_spend = ctx.take().remove(0);
+
+        for coin_spend in [everyday_spend, recovery_spend] {
+            for partial in [false, true] {
+                let result = sign_spend(&alice, coin_spend.clone(), partial).await;
+                assert!(matches!(result, Err(WalletError::VaultKey)), "{result:?}");
+            }
+        }
+
+        Ok(())
+    }
+
+    /// What a vault signs is only tied to its puzzle hash, so another puzzle could ask for it.
+    #[test(tokio::test)]
+    async fn test_refuse_wrong_puzzle() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let master_pk = alice.master_sk.public_key();
+        let vault = create(&alice, VaultConfig::new(master_pk, key(2).pk, WAIT), true).await?;
+
+        let mut coin_spend = quoted_spend(
+            Bytes32::new([1; 32]),
+            1,
+            Conditions::new().agg_sig_puzzle(master_pk, vec![7; 32].into()),
+        )?;
+        assert!(sign_spend(&alice, coin_spend.clone(), false).await.is_ok());
+
+        coin_spend.coin.puzzle_hash = vault.vault.coin.puzzle_hash;
+
+        for partial in [false, true] {
+            let result = sign_spend(&alice, coin_spend.clone(), partial).await;
+            assert!(
+                matches!(result, Err(WalletError::WrongPuzzle(coin_id))
+                    if coin_id == coin_spend.coin.coin_id()),
+                "{result:?}"
+            );
+        }
 
         Ok(())
     }

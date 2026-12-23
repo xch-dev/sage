@@ -250,7 +250,9 @@ async fn verify_resolved_singleton(
             &parent_puzzle,
             &parent_solution,
             coin,
-        )? {
+        )?
+        .without_purpose()
+        {
             ChildKind::Nft { info, clawback, .. } if info.launcher_id == launcher_id => {
                 if clawback.is_some() {
                     return Err(XchandlesError::ResolvedSingletonInClawback(launcher_id));

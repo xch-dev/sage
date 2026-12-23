@@ -217,7 +217,7 @@ pub async fn fetch_option(
         &parent.solution,
         underlying.coin,
     ) {
-        Ok(kind) => kind,
+        Ok(kind) => kind.without_purpose(),
         Err(error) => {
             warn!("Failed to parse underlying coin kind: {error}");
             return Ok(None);

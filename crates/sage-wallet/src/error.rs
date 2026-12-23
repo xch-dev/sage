@@ -157,6 +157,12 @@ pub enum WalletError {
     )]
     AggSigUnsafe,
 
+    #[error("The puzzle of the coin with ID {0} is wrong")]
+    WrongPuzzle(Bytes32),
+
+    #[error("This wallet's key is the key of a vault. Open the vault to sign for it")]
+    VaultKey,
+
     #[error("Missing XCH coin with id {0}")]
     MissingXchCoin(Bytes32),
 
@@ -304,6 +310,8 @@ impl WalletError {
             | Self::VaultSafety(..)
             | Self::UnknownPublicKey
             | Self::AggSigUnsafe
+            | Self::WrongPuzzle(..)
+            | Self::VaultKey
             | Self::MissingXchCoin(..)
             | Self::MissingCatCoin(..)
             | Self::MissingDidCoin(..)

@@ -92,7 +92,7 @@ pub struct WalletCreateOfferParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_split_fee: Option<WalletCreateOfferAmount>,
     /// Unix time in seconds. It must be in the future; omit it for an offer that
-    /// never expires.
+    /// never expires, or that expires after 7 days if the wallet is a vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_second: Option<u64>,
 }
@@ -373,6 +373,7 @@ impl ValidatedOffer {
             fee: Amount::Number(self.fee),
             receive_address: None,
             expires_at_second: self.expires_at_second,
+            never_expires: None,
             // Import it, so the offer is listed on the Offers page, can be cancelled
             // there, and its coins are reserved like any offer made in Sage.
             auto_import: true,
@@ -635,7 +636,14 @@ impl BridgeMethod for WalletCreateOffer {
         request: &RustBridgeRequest,
     ) -> BridgeApprovalRequestResult {
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let offer = validate_params(&params, now_seconds())?;
+        let mut offer = validate_params(&params, now_seconds())?;
+        // A vault's offers expire by default, which the approval has to show.
+        offer.expires_at_second = tools
+            .app_state
+            .read()
+            .await
+            .offer_expiration(offer.expires_at_second, false)
+            .map_err(|err| make_offer_error(self.name(), err))?;
         // Requesting a royalty NFT makes the offer pay its royalty on top of the offered XCH and
         // CATs, so the approval shows those totals rather than the app's amounts alone.
         let royalties = offer_royalties(&tools, &offer).await?;
@@ -684,7 +692,8 @@ impl BridgeMethod for WalletCreateOffer {
         // the lookup it's built from.
         let royalties = approved_royalties(summary)?;
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let offer = validate_params(&params, now_seconds())?;
+        let mut offer = validate_params(&params, now_seconds())?;
+        offer.expires_at_second = summary.expires_at_second;
 
         let response = tools
             .lock_wallet()

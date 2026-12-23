@@ -29,10 +29,16 @@ pub struct MakeOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub receive_address: Option<String>,
-    /// Optional expiration timestamp
+    /// Optional expiration timestamp. If the wallet is a vault, this is in 7 days unless it's set
+    /// or `never_expires` is
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub expires_at_second: Option<u64>,
+    /// Only for vaults. Whether the offer should last forever if it has no expiration timestamp.
+    /// While it can be taken, it can hold up a recovery of the vault
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub never_expires: Option<bool>,
     /// Whether to automatically import the offer
     #[serde(default = "yes")]
     #[cfg_attr(feature = "openapi", schema(default = true))]

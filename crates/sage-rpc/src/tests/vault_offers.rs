@@ -52,10 +52,20 @@ fn xch(amount: u64) -> OfferAmount {
     }
 }
 
-/// Offers 500 for 200.
+/// Offers 500 for 200. It never expires if there's no expiration.
 async fn make(
     app: &TestApp,
     expires_at_second: Option<u64>,
+    reserve_coins: Option<bool>,
+) -> Result<MakeOfferResponse> {
+    let never_expires = expires_at_second.is_none();
+    make_with(app, expires_at_second, Some(never_expires), reserve_coins).await
+}
+
+async fn make_with(
+    app: &TestApp,
+    expires_at_second: Option<u64>,
+    never_expires: Option<bool>,
     reserve_coins: Option<bool>,
 ) -> Result<MakeOfferResponse> {
     app.make_offer(MakeOffer {
@@ -65,6 +75,7 @@ async fn make(
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second,
+        never_expires,
         auto_import: true,
         coin_ids: None,
         pre_split_fee: None,
@@ -190,6 +201,7 @@ async fn test_normal_vault_offer() -> Result<()> {
     assert!(made.pre_split_transaction_id.is_none());
     let record = offer(&app, &made.offer_id).await?;
     assert_eq!(record.status, OfferRecordStatus::Active);
+    assert_eq!(record.summary.expiration_timestamp, None);
     assert!(!record.reserved_coins);
 
     // The vault can't take its own offer, since it can only be spent once in a transaction.
@@ -207,7 +219,17 @@ async fn test_normal_vault_offer() -> Result<()> {
     wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
     wait_until_confirmed(&app, 2890).await?;
 
-    let made = make(&app, Some(unix_time()? + 3600), Some(false)).await?;
+    // If nothing is said about it, a vault's offer expires in 7 days.
+    let week = 7 * 24 * 60 * 60;
+    let earliest = unix_time()? + week;
+    let made = make_with(&app, None, None, None).await?;
+    let expires_at = offer(&app, &made.offer_id)
+        .await?
+        .summary
+        .expiration_timestamp
+        .expect("an expiration");
+    assert!((earliest..=unix_time()? + week).contains(&expires_at));
+
     app.login(Login { fingerprint: bob }).await?;
     take(&app, &made.offer).await?;
     wait_until_confirmed(&app, 10_300).await?;

@@ -1,5 +1,7 @@
 //! Offers of coins that the vault has set aside for them.
 
+use std::collections::BTreeSet;
+
 use chia_wallet_sdk::{chia::puzzle_types::nft::NftMetadata, driver::Vault, prelude::*};
 use indexmap::indexmap;
 use sage_database::OfferStatus;
@@ -386,6 +388,184 @@ async fn test_forged_reserved_coins() -> anyhow::Result<()> {
     let other = reopen(&alice, &vault).await?;
     assert_eq!(other.wallet.db.xch_balance().await?, 1100);
     assert!(other.wallet.db.vault_reserved_coins().await?.is_empty());
+
+    Ok(())
+}
+
+/// Many kinds of assets at once, including a revocable token.
+#[test(tokio::test)]
+async fn test_reserve_many_kinds_of_assets() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(4000).await?;
+    let paid = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[2000]).await?;
+    let keys = [key(1).sk];
+
+    let hidden = wallet.puzzle_hash;
+    let (coin_spends, revocable) = wallet
+        .wallet
+        .issue_cat_with_hidden_puzzle_hash(500, 0, None, Some(hidden))
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let mint = |royalty| WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: None,
+        royalty_puzzle_hash: Some(royalty),
+        royalty_basis_points: 1000,
+    };
+    let (coin_spends, did) = wallet.wallet.create_did(0).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+    let (coin_spends, mine) = wallet
+        .wallet
+        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint(wallet.puzzle_hash)])
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let (coin_spends, did) = alice.wallet.create_did(0).await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(&mut alice).await?;
+    let (coin_spends, theirs) = alice
+        .wallet
+        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint(alice.puzzle_hash)])
+        .await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(&mut alice).await?;
+
+    let nft_id = theirs[0].info.launcher_id;
+    let info = alice.wallet.db.offer_nft_info(nft_id).await?.expect("NFT");
+    let requested = Requested {
+        nfts: indexmap! { nft_id => info },
+        ..requested_cat(paid, 100)
+    };
+    let offered = Offered {
+        xch: 200,
+        cats: indexmap! { revocable => 100 },
+        nfts: vec![mine[0].info.launcher_id],
+        fee: 7,
+        ..Default::default()
+    };
+
+    let PreSplitOffer {
+        offer,
+        split_coin_spends,
+    } = wallet
+        .wallet
+        .make_reserved_offer(offered, requested, Some(now() + 5000), 5, &wallet.agg_sig)
+        .await?;
+    transact_for_vault(&wallet, split_coin_spends.expect("coins"), &keys).await?;
+    let offer_id = save(&wallet, &offer, OfferStatus::Pending).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Active).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    // What each coin checks by itself.
+    let mut assertions = Vec::new();
+    for row in wallet.wallet.db.vault_reserved_coins().await? {
+        let spend = offer
+            .coin_spends
+            .iter()
+            .find(|spend| spend.coin.coin_id() == row.coin_id)
+            .expect("a spend");
+        let mut ctx = SpendContext::new();
+        let puzzle = ctx.alloc(&spend.puzzle_reveal)?;
+        let solution = ctx.alloc(&spend.solution)?;
+        let output = ctx.run(puzzle, solution)?;
+        let conditions = ctx.extract::<Vec<Condition>>(output)?;
+        let ids: BTreeSet<_> = conditions
+            .iter()
+            .filter_map(|condition| match condition {
+                Condition::AssertPuzzleAnnouncement(condition) => Some(condition.announcement_id),
+                _ => None,
+            })
+            .collect();
+        let expires = conditions
+            .iter()
+            .any(|c| matches!(c, Condition::AssertBeforeSecondsAbsolute(_)));
+        let signs = conditions
+            .iter()
+            .filter(|c| matches!(c, Condition::AggSigMe(_)))
+            .count();
+        assert!(expires && signs == 1);
+        assertions.push(ids);
+    }
+    assert_eq!(assertions.len(), 3);
+    let common = assertions
+        .iter()
+        .skip(1)
+        .fold(assertions[0].clone(), |a, b| {
+            a.intersection(b).copied().collect()
+        });
+    // The CAT, the NFT, and royalties in XCH and in the revocable token.
+    assert!(common.len() >= 4);
+
+    let taken = take(&alice, &offer).await?;
+    assert!(is_accepted(&alice, taken.clone()).await?);
+
+    // Any of the coins alone, with its own payments left as they are, isn't enough.
+    for index in 0..taken.coin_spends.len() {
+        let mut less = taken.clone();
+        less.coin_spends.remove(index);
+        assert!(!is_accepted(&alice, less).await?, "without {index}");
+    }
+
+    let coin_spends = wallet.wallet.cancel_offer(offer, 0).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Cancelled).await?;
+    wait_for_sync(&mut wallet).await?;
+    assert_eq!(
+        wallet.wallet.db.selectable_cat_balance(revocable).await?,
+        500
+    );
+    assert!(!is_accepted(&alice, taken).await?);
+    Ok(())
+}
+
+/// If some of the coins were taken back already, cancelling the offer takes back the others.
+#[test(tokio::test)]
+async fn test_cancel_after_taking_back_some_coins() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let paid = issue(&mut alice).await?;
+    let (_, mut wallet) = open_vault(&alice, &[1000]).await?;
+    let keys = [key(1).sk];
+    let (coin_spends, own) = wallet.wallet.issue_cat(500, 0, None).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let offered = Offered {
+        xch: 200,
+        cats: indexmap! { own => 100 },
+        ..Default::default()
+    };
+    let (offer, offer_id) = make(&mut wallet, offered, requested_cat(paid, 100), None).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let reserved = wallet.wallet.db.vault_reserved_coins().await?;
+    assert_eq!(reserved.len(), 2);
+    let taken_back = reserved[0].coin_id;
+    let coin_spends = wallet
+        .wallet
+        .take_back_reserved_coins(vec![taken_back], 0)
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Cancelled).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let coin_spends = wallet.wallet.cancel_offer(offer.clone(), 0).await?;
+    assert!(
+        !coin_spends
+            .iter()
+            .any(|spend| spend.coin.coin_id() == taken_back)
+    );
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+    assert!(wallet.wallet.db.vault_reserved_coins().await?.is_empty());
+
+    assert!(matches!(
+        wallet.wallet.cancel_offer(offer, 0).await,
+        Err(WalletError::UncancellableOffer)
+    ));
 
     Ok(())
 }

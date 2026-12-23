@@ -9,7 +9,16 @@ use sage_database::{
 };
 use tracing::{debug_span, warn};
 
-use crate::{WalletError, parse_published_partial_offer};
+use crate::{CoinKind, WalletError, parse_published_partial_offer};
+
+/// The terms that the spend which made a partial offer published. Anyone can write some that are
+/// true for a coin, with an offer that nobody would want to have made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishedPartialOffer {
+    pub info: PartialOfferInfo,
+    /// Whose spend it was, which has to be the maker's own to mean anything.
+    pub publisher_p2_puzzle_hash: Bytes32,
+}
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -57,7 +66,7 @@ pub enum ChildKind {
         info: Option<PartialOfferInfo>,
         /// The terms that the transaction which made the offer published, if they produce the
         /// coin. Vaults do this, so that the funds can be taken back without a saved offer.
-        published_info: Option<PartialOfferInfo>,
+        published: Option<PublishedPartialOffer>,
     },
     /// A coin that claims to be reserved for an offer by a vault, which could be any vault. The
     /// memos that say so can be written by anyone, so they have to be checked with
@@ -70,6 +79,9 @@ pub enum ChildKind {
         address: Bytes32,
         /// What the coin can do without the vault.
         fixed_conditions: Program,
+        /// Whose spend made the coin. Anyone can make one that the vault can take back, but as
+        /// long as it hasn't, the coin can also do whatever they decided.
+        parent_p2_puzzle_hash: Bytes32,
     },
 }
 
@@ -177,16 +189,20 @@ impl ChildKind {
 
         if let Self::PartialOffer {
             p2_puzzle_hash,
-            published_info,
+            published,
             ..
         } = &mut kind
-        {
-            *published_info = find_published_partial_offer(
+            && let Some(info) = find_published_partial_offer(
                 allocator,
                 parent_puzzle,
                 parent_solution,
                 *p2_puzzle_hash,
-            );
+            )
+        {
+            *published = Some(PublishedPartialOffer {
+                info,
+                publisher_p2_puzzle_hash: p2_puzzle_hash_of(allocator, parent_coin, parent_puzzle)?,
+            });
         }
 
         if let Some(p2_puzzle_hash) = kind.reservable_p2_puzzle_hash(create_coin.puzzle_hash)
@@ -198,10 +214,30 @@ impl ChildKind {
                 p2_puzzle_hash,
                 address,
                 fixed_conditions,
+                parent_p2_puzzle_hash: p2_puzzle_hash_of(allocator, parent_coin, parent_puzzle)?,
             });
         }
 
         Ok(kind)
+    }
+
+    /// What the coin is, apart from what its memos say that it's for. Those can be written by
+    /// anyone, so they can't be what decides whether a coin is what it should be.
+    #[must_use]
+    pub fn without_purpose(self) -> Self {
+        match self {
+            Self::VaultReserved { asset, .. } => *asset,
+            Self::PartialOffer {
+                cat: Some((info, lineage_proof)),
+                ..
+            } => Self::Cat {
+                info,
+                lineage_proof,
+                clawback: None,
+            },
+            Self::PartialOffer { cat: None, .. } => Self::Unknown,
+            _ => self,
+        }
     }
 
     /// The p2 puzzle hash of a coin that a vault could have reserved for an offer.
@@ -276,7 +312,7 @@ impl ChildKind {
                         maker_puzzle_hash,
                         requested_asset,
                         info: None,
-                        published_info: None,
+                        published: None,
                     });
                 }
 
@@ -459,7 +495,7 @@ impl ChildKind {
                 maker_puzzle_hash,
                 requested_asset,
                 info: None,
-                published_info: None,
+                published: None,
             });
         }
 
@@ -582,6 +618,21 @@ fn parse_partial_offer_memos(
 }
 
 /// Finds the terms of a partial offer in the conditions of the spend that made it.
+/// The p2 puzzle hash that a coin was spent with, which for XCH is its puzzle hash.
+fn p2_puzzle_hash_of(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+) -> Result<Bytes32, WalletError> {
+    Ok(match CoinKind::from_puzzle_cached(allocator, puzzle)? {
+        CoinKind::Launcher | CoinKind::Unknown => coin.puzzle_hash,
+        CoinKind::Cat { info } => info.p2_puzzle_hash,
+        CoinKind::Did { info, .. } => info.p2_puzzle_hash,
+        CoinKind::Nft { info, .. } => info.p2_puzzle_hash,
+        CoinKind::Option { info, .. } => info.p2_puzzle_hash,
+    })
+}
+
 fn find_published_partial_offer(
     allocator: &mut Allocator,
     parent_puzzle: Puzzle,

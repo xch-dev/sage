@@ -1,3 +1,5 @@
+mod requests;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,
     clvm_traits::{FromClvm, clvm_quote},
@@ -1204,60 +1206,31 @@ async fn test_issue_token() -> anyhow::Result<()> {
 }
 
 /// Requests that Sage didn't make also have to make sense to the SDK's parser.
+/// The solution can say something else than what's approved, which the puzzle ignores.
 #[test]
-fn test_requests_have_to_be_understood() -> anyhow::Result<()> {
-    let constants = AggSigConstants::from(&*TESTNET11_CONSTANTS);
-    let request = |test: &Test, coin_spends: Vec<CoinSpend>| {
-        VaultCheck {
-            launcher_id: test.launcher_id(),
-            status: &test.status,
-            keys: &[key(1).pk],
-            agg_sig_constants: &constants,
-            action: SPEND,
-        }
-        .check_request(coin_spends, 0..3)
-    };
-
+fn test_approvals_have_to_be_what_runs() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
-    let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
-    let (_, transaction) = request(&test, coin_spends)?;
-    assert_eq!(transaction.reserved_fee, 100);
-    assert_eq!(transaction.spends.len(), 1);
+    let coin = test.sim.new_coin(test.address().tree_hash().into(), 1000);
 
-    // A coin that isn't the vault's gets its approval, which could mean anything.
-    let approved = ctx.alloc(&clvm_quote!(Conditions::new().reserve_fee(1)))?;
-    let hash: Bytes32 = ctx.tree_hash(approved).into();
-    let sender = ctx.alloc(&test.vault.coin.puzzle_hash)?;
-    let puzzle = ctx.alloc(&clvm_quote!(Conditions::new().receive_message(
-        VAULT_MESSAGE_MODE,
-        hash.to_vec().into(),
-        vec![sender],
-    )))?;
-    let puzzle_hash = ctx.tree_hash(puzzle).into();
-    let coin = test.sim.new_coin(puzzle_hash, 1);
-    ctx.spend(coin, Spend::new(puzzle, approved))?;
+    let [approved, shown] = [[66; 32], [9; 32]].map(|puzzle_hash| {
+        ctx.delegated_spend(Conditions::new().create_coin(
+            Bytes32::new(puzzle_hash),
+            1000,
+            Memos::None,
+        ))
+    });
+    let (approved, shown) = (approved?, shown?);
+
+    test.use_coin_with(&mut ctx, coin, Spend::new(shown.puzzle, approved.puzzle))?;
+    let hash: Bytes32 = ctx.tree_hash(approved.puzzle).into();
     let approval = message(&mut ctx, coin.coin_id(), &hash)?;
     let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
-    test.check(SPEND, coin_spends.clone())?;
-    let error = request(&test, coin_spends).expect_err("the coin isn't understood");
-    assert!(
-        matches!(
-            error,
-            WalletError::VaultSafety(VaultSafetyError::Unverifiable(_))
-        ),
-        "{error:?}"
-    );
 
-    // The parser only handles vaults that are worth a single mojo.
-    let mut test = Test::with(VaultLayout::Active(config(1, 2)), 3)?;
-    let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
-    test.check(SPEND, coin_spends.clone())?;
     assert!(matches!(
-        request(&test, coin_spends),
-        Err(WalletError::VaultSafety(VaultSafetyError::Unverifiable(_)))
+        test.check(SPEND, coin_spends),
+        Err(WalletError::VaultSafety(VaultSafetyError::WrongApproval(coin_id)))
+            if coin_id == coin.coin_id()
     ));
 
     Ok(())

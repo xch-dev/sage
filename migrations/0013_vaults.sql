@@ -138,6 +138,32 @@ CREATE TABLE vault_operations (
 );
 
 /*
+ * Transactions that this wallet submitted for the vault, along with the coins that they spend,
+ * other than the vault itself. What a vault signs stays valid until it expires, so anyone who has
+ * seen it can submit it again, even after a peer turned it down or a reorg took it out of a block.
+ *
+ * So unlike mempool_items, these are kept until a coin that they spend was spent in a block that's
+ * final, or until a block that's final is past the expiration. Until then, the coins aren't used
+ * for anything else, since the user could end up paying twice.
+ */
+CREATE TABLE vault_transactions (
+  id INTEGER NOT NULL PRIMARY KEY,
+  hash BLOB NOT NULL UNIQUE,
+  spend_bundle BLOB NOT NULL,
+  expiration_timestamp INTEGER NOT NULL
+);
+
+CREATE TABLE vault_transaction_coins (
+  coin_hash BLOB NOT NULL,
+  vault_transaction_id INTEGER NOT NULL,
+  PRIMARY KEY (coin_hash, vault_transaction_id),
+  FOREIGN KEY (vault_transaction_id) REFERENCES vault_transactions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_vault_transaction_coins_transaction
+  ON vault_transaction_coins(vault_transaction_id);
+
+/*
  * The vault's addresses are a p2 puzzle with kind = 6. They're spent by a message from the vault,
  * so they stay the same whatever happens to its keys.
  */
@@ -189,12 +215,51 @@ WHERE 1=1
     SELECT 1 FROM mempool_coins
     WHERE mempool_coins.coin_id = wallet_coins.coin_id
   )
+  AND NOT EXISTS (
+    SELECT 1 FROM vault_transaction_coins
+    WHERE vault_transaction_coins.coin_hash = wallet_coins.coin_hash
+  )
   AND (
     clawback_expiration_seconds IS NULL
     OR (
       clawback_version = 2
       AND clawback_receiver_p2_puzzle_id IS NOT NULL
       AND unixepoch() >= clawback_expiration_seconds
+    )
+  )
+  AND (
+    option_expiration_seconds IS NULL
+    OR (option_creator_p2_puzzle_id IS NOT NULL AND unixepoch() >= option_expiration_seconds)
+  );
+
+DROP VIEW spendable_coins;
+
+CREATE VIEW spendable_coins AS
+SELECT *
+FROM wallet_coins
+WHERE 1=1
+  AND spent_height IS NULL
+  AND p2_puzzle_kind != 5
+  AND NOT EXISTS (
+    SELECT 1 FROM mempool_coins
+    WHERE mempool_coins.coin_id = wallet_coins.coin_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM vault_transaction_coins
+    WHERE vault_transaction_coins.coin_hash = wallet_coins.coin_hash
+  )
+  AND (
+    clawback_expiration_seconds IS NULL
+    OR (
+      clawback_version = 2
+      AND (
+        (clawback_receiver_p2_puzzle_id IS NOT NULL AND unixepoch() >= clawback_expiration_seconds)
+        OR (clawback_sender_p2_puzzle_id IS NOT NULL AND unixepoch() < clawback_expiration_seconds)
+      )
+    )
+    OR (
+      clawback_version = 1
+      AND clawback_sender_p2_puzzle_id IS NOT NULL
     )
   )
   AND (

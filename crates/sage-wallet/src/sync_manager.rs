@@ -950,6 +950,8 @@ impl SyncManager {
                         wallet.db.clone(),
                         self.state.clone(),
                         self.event_sender.clone(),
+                        self.command_sender.clone(),
+                        wallet.genesis_challenge,
                         wallet.kind.launcher_id(),
                     )
                     .start(self.options.timeouts.transaction_delay),

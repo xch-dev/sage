@@ -5,9 +5,14 @@
 //! again. If its coins were freed, the user could make the same payment again with other coins, and
 //! then both would go through.
 //!
-//! So Sage keeps the coins of a vault's transaction until it can't be confirmed anymore, which is
-//! once one of them is spent, or once it expired far enough in the past. Until then, it submits the
-//! transaction that was signed again, rather than another one like it.
+//! So Sage saves what it submits for a vault, and doesn't use its coins for anything else until it
+//! can't be confirmed anymore. That's once one of them was spent, or it expired, far enough in the
+//! past. Until then, it submits the transaction that was signed again, rather than another one like
+//! it. That's still the case if the transaction was in a block that a reorg took away, or if the
+//! wallet was resynced in between.
+//!
+//! Only transactions that Sage submitted are kept like this. Somebody who takes the vault's offer
+//! spends it too, but that's up to them.
 
 #[cfg(test)]
 mod tests;
@@ -22,9 +27,12 @@ use chia_wallet_sdk::{
     prelude::*,
     types::run_puzzle,
 };
-use sage_database::{Database, VaultHistory};
+use sage_database::{VaultHistory, VaultTransaction};
 
-use crate::{VAULT_MESSAGE_MODE, WalletError};
+use crate::{
+    Transaction, VAULT_MESSAGE_MODE, Wallet, WalletError, WalletPeer, insert_transaction,
+    insert_vault_transaction, is_fully_signed, is_placeholder_spend,
+};
 
 /// How deep a block has to be before it's treated as final.
 pub const VAULT_FINAL_BLOCKS: u32 = 32;
@@ -62,12 +70,6 @@ impl PendingVaultSpend {
             .iter()
             .enumerate()
             .find_map(|(index, spend)| parse_vault_spend(launcher_id, index, spend).ok().flatten())
-    }
-
-    /// Whether the transaction has to be kept until it's final. Sage only signs for a vault with an
-    /// expiration, so without one it's somebody else's, and nothing would ever free its coins.
-    pub fn is_held(&self) -> bool {
-        self.expires_at.is_some()
     }
 
     pub fn action(
@@ -179,20 +181,103 @@ fn parse_vault_spend(
     }))
 }
 
-/// Whether the coins of a pending transaction have to be kept, even though a peer says that it
-/// failed.
-pub async fn is_vault_transaction_held(
-    db: &Database,
-    launcher_id: Option<Bytes32>,
-    transaction_id: Bytes32,
-) -> Result<bool, WalletError> {
-    let Some(launcher_id) = launcher_id else {
-        return Ok(false);
+impl Wallet {
+    /// Whether a transaction has to be saved before it's submitted.
+    pub fn is_vault_transaction(&self, spend_bundle: &SpendBundle) -> Result<bool, WalletError> {
+        let Some(launcher_id) = self.kind.launcher_id() else {
+            return Ok(false);
+        };
+
+        Ok(
+            submitted_vault_transaction(launcher_id, spend_bundle, &self.agg_sig_constants)?
+                .is_some(),
+        )
+    }
+
+    /// Saves a transaction for the transaction queue to submit, and returns the coin IDs to
+    /// subscribe to. If a vault signed it, its coins are kept until it's final.
+    pub async fn insert_submitted_transaction(
+        &self,
+        peer: &WalletPeer,
+        spend_bundle: SpendBundle,
+    ) -> Result<Vec<Bytes32>, WalletError> {
+        if let Some(launcher_id) = self.kind.launcher_id()
+            && let Some(transaction) =
+                submitted_vault_transaction(launcher_id, &spend_bundle, &self.agg_sig_constants)?
+        {
+            return insert_vault_transaction(&self.db, peer, self.genesis_challenge, transaction)
+                .await;
+        }
+
+        insert_transaction(
+            &self.db,
+            peer,
+            self.genesis_challenge,
+            spend_bundle.name(),
+            Transaction::from_coin_spends(spend_bundle.coin_spends)?,
+            spend_bundle.aggregated_signature,
+        )
+        .await
+    }
+}
+
+/// What has to be saved about a transaction that's about to be submitted, if it could be confirmed
+/// long after that. Without an expiration, nothing would ever free its coins.
+pub fn submitted_vault_transaction(
+    launcher_id: Bytes32,
+    spend_bundle: &SpendBundle,
+    agg_sig_constants: &AggSigConstants,
+) -> Result<Option<VaultTransaction>, WalletError> {
+    let coin_spends = &spend_bundle.coin_spends;
+
+    let Some(expiration_timestamp) =
+        PendingVaultSpend::find(launcher_id, coin_spends).and_then(|pending| pending.expires_at)
+    else {
+        return Ok(None);
     };
 
-    let coin_spends = db.mempool_coin_spends(transaction_id).await?;
+    let coin_ids = vault_transaction_coin_ids(launcher_id, coin_spends)?;
 
-    Ok(PendingVaultSpend::find(launcher_id, &coin_spends).is_some_and(|pending| pending.is_held()))
+    if coin_ids.is_empty()
+        || !is_fully_signed(
+            coin_spends,
+            &spend_bundle.aggregated_signature,
+            agg_sig_constants,
+        )?
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(VaultTransaction {
+        hash: spend_bundle.name(),
+        spend_bundle: spend_bundle.clone(),
+        expiration_timestamp,
+        coin_ids,
+    }))
+}
+
+/// The coins that a transaction spends and doesn't create itself, other than the vault. Those have
+/// to be there for it to be confirmed, while the vault can move on.
+pub fn vault_transaction_coin_ids(
+    launcher_id: Bytes32,
+    coin_spends: &[CoinSpend],
+) -> Result<Vec<Bytes32>, WalletError> {
+    let created: HashSet<Bytes32> = Transaction::from_coin_spends(coin_spends.to_vec())?
+        .inputs
+        .into_iter()
+        .flat_map(|input| input.outputs)
+        .map(|output| output.coin.coin_id())
+        .collect();
+
+    Ok(coin_spends
+        .iter()
+        .filter(|&spend| {
+            !is_placeholder_spend(spend)
+                && !created.contains(&spend.coin.coin_id())
+                && PendingVaultSpend::find(launcher_id, slice::from_ref(spend)).is_none()
+        })
+        .map(|spend| spend.coin.coin_id())
+        .collect())
 }
 
 /// Whether two transactions are the same one, other than which vault coin they spend.

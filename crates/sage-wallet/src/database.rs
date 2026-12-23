@@ -11,13 +11,13 @@ use chia_wallet_sdk::{
 use sage_assets::base64_data_uri;
 use sage_database::{
     Asset, AssetKind, Database, DatabaseTx, DidCoinInfo, NftCoinInfo, OfferStatus, OptionCoinInfo,
-    ParsedNftMetadata, PartialOfferFillRow, PartialOfferRow, SerializedNftInfo,
+    ParsedNftMetadata, PartialOfferFillRow, PartialOfferRow, SerializedNftInfo, VaultTransaction,
 };
 use tracing::{error, warn};
 
 use crate::{
-    ChildKind, OptionContext, PartialOfferSpend, PuzzleContext, Transaction, WalletError,
-    WalletPeer, compute_nft_info, encode_partial_offer_coin, verify_vault_reserved,
+    ChildKind, OptionContext, PartialOfferSpend, PublishedPartialOffer, PuzzleContext, Transaction,
+    WalletError, WalletPeer, compute_nft_info, encode_partial_offer_coin, verify_vault_reserved,
 };
 
 /// Whether any of the custody p2 puzzle hashes of a coin of this kind belong to the wallet.
@@ -130,6 +130,13 @@ pub async fn insert_puzzle(
             .await?;
         return Ok(true);
     }
+
+    // The option says what this coin has to be, so its memos don't matter.
+    let info = if underlying_p2_puzzle_hash.is_some() {
+        info.without_purpose()
+    } else {
+        info
+    };
 
     match info {
         ChildKind::Launcher | ChildKind::Unknown => {
@@ -284,14 +291,8 @@ pub async fn insert_puzzle(
             maker_puzzle_hash,
             requested_asset,
             info,
-            published_info,
+            published,
         } => {
-            if underlying_p2_puzzle_hash.is_some() {
-                warn!("Deleting underlying coin {coin_id} because partial offers are unsupported");
-                tx.delete_coin(coin_id).await?;
-                return Ok(false);
-            }
-
             return insert_partial_offer_coin(
                 tx,
                 coin_state,
@@ -300,7 +301,7 @@ pub async fn insert_puzzle(
                 maker_puzzle_hash,
                 requested_asset,
                 info,
-                published_info,
+                published,
             )
             .await;
         }
@@ -309,22 +310,19 @@ pub async fn insert_puzzle(
             p2_puzzle_hash,
             address,
             fixed_conditions,
+            parent_p2_puzzle_hash,
         } => {
-            if underlying_p2_puzzle_hash.is_some() {
-                warn!("Deleting underlying coin {coin_id} because reserved coins are unsupported");
-                tx.delete_coin(coin_id).await?;
-                return Ok(false);
-            }
-
             let reserved = match tx.vault_launcher_id().await? {
-                Some(launcher_id) => {
+                Some(launcher_id)
+                    if tx.is_custody_p2_puzzle_hash(parent_p2_puzzle_hash).await? =>
+                {
                     verify_vault_reserved(launcher_id, p2_puzzle_hash, &fixed_conditions)?
                 }
-                None => None,
+                _ => None,
             };
 
-            // The memos mean nothing if they aren't true, so then the coin is what it would be
-            // without them.
+            // The memos mean nothing if they aren't true, or if it wasn't the vault that reserved
+            // the coin. Then it's what it would be without them.
             let Some(reserved) = reserved.filter(|_| address != p2_puzzle_hash) else {
                 if !validate_wallet_coin(tx, coin_id, &asset).await? {
                     return Ok(false);
@@ -383,7 +381,7 @@ async fn insert_partial_offer_coin(
     maker_puzzle_hash: Bytes32,
     requested_asset: PartialOfferAsset,
     info: Option<PartialOfferInfo>,
-    published_info: Option<PartialOfferInfo>,
+    published: Option<PublishedPartialOffer>,
 ) -> Result<bool, WalletError> {
     let coin = coin_state.coin;
     let coin_id = coin.coin_id();
@@ -405,9 +403,19 @@ async fn insert_partial_offer_coin(
 
     let asset_hash = cat.map_or(Bytes32::default(), |(cat, _)| cat.asset_id);
 
-    // These come from the chain as well, but they're only right if they produce the coin, and say
-    // the same thing as the memos.
-    let published_info = published_info.filter(|info| {
+    // These come from the chain as well, but they're only right if this wallet published them, they
+    // produce the coin, and they say the same thing as the memos.
+    let published_info = match published {
+        Some(published)
+            if tx
+                .is_custody_p2_puzzle_hash(published.publisher_p2_puzzle_hash)
+                .await? =>
+        {
+            Some(published.info)
+        }
+        _ => None,
+    }
+    .filter(|info| {
         info.puzzle_hash() == coin.puzzle_hash
             && info.maker_puzzle_hash == maker_puzzle_hash
             && info.offered_asset == offered_asset
@@ -1011,6 +1019,7 @@ pub async fn remove_failed_transaction(
     let mut tx = db.tx().await?;
     tx.set_transaction_children_unsynced(transaction_id).await?;
     tx.remove_mempool_item(transaction_id).await?;
+    tx.delete_vault_transaction(transaction_id).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1032,6 +1041,61 @@ pub async fn insert_transaction(
     tx.commit().await?;
 
     Ok(subscriptions)
+}
+
+/// Inserts a transaction that a vault submits, whose coins are kept until it's final.
+pub async fn insert_vault_transaction(
+    db: &Database,
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    vault_transaction: VaultTransaction,
+) -> Result<Vec<Bytes32>, WalletError> {
+    let coin_spends = vault_transaction.spend_bundle.coin_spends.clone();
+    let transaction = Transaction::from_coin_spends(coin_spends)?;
+    let prepared = prepare_transaction(peer, genesis_challenge, transaction).await?;
+
+    let mut tx = db.tx().await?;
+    tx.insert_vault_transaction(&vault_transaction).await?;
+    let subscriptions = write_transaction(
+        &mut tx,
+        vault_transaction.hash,
+        vault_transaction.spend_bundle.aggregated_signature,
+        prepared,
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(subscriptions)
+}
+
+/// Inserts a vault's transaction again after the wallet forgot that it's pending, so that it's
+/// submitted. Returns [`None`] if the wallet knows that it was confirmed.
+pub async fn restore_vault_transaction(
+    db: &Database,
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    vault_transaction: VaultTransaction,
+) -> Result<Option<Vec<Bytes32>>, WalletError> {
+    let spend_bundle = vault_transaction.spend_bundle;
+    let transaction = Transaction::from_coin_spends(spend_bundle.coin_spends)?;
+    let prepared = prepare_transaction(peer, genesis_challenge, transaction).await?;
+
+    let mut tx = db.tx().await?;
+
+    if is_confirmed(&mut tx, &prepared.transaction).await? {
+        return Ok(None);
+    }
+
+    let subscriptions = write_transaction(
+        &mut tx,
+        vault_transaction.hash,
+        spend_bundle.aggregated_signature,
+        prepared,
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Some(subscriptions))
 }
 
 /// Inserts a transaction found in a peer's mempool as already submitted, and returns the coin

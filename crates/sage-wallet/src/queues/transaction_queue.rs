@@ -5,7 +5,7 @@ use std::{
 };
 
 use chia_wallet_sdk::prelude::*;
-use sage_database::{Database, MempoolItem};
+use sage_database::{Database, MempoolItem, VaultTransaction};
 use tokio::{
     sync::{Mutex, mpsc},
     time::sleep,
@@ -13,8 +13,9 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    PeerState, PendingVaultAction, PendingVaultSpend, Status, SyncEvent, WalletError,
-    is_final_after, remove_failed_transaction, submit_to_peers,
+    PeerState, PendingVaultAction, PendingVaultSpend, Status, SyncCommand, SyncEvent,
+    VAULT_FINAL_BLOCKS, WalletError, WalletPeer, is_final_after, remove_failed_transaction,
+    restore_vault_transaction, submit_to_peers, vault_transaction_coin_ids,
 };
 
 const RESUBMIT_INTERVAL: Duration = Duration::from_mins(2);
@@ -24,13 +25,20 @@ const BATCH_SIZE: usize = 3;
 /// the vault has moved on in the meantime.
 const VAULT_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How many batches to wait before checking again on a vault's transactions that aren't pending.
+const VAULT_CHECK_BATCHES: u32 = 30;
+
 #[derive(Debug)]
 pub struct TransactionQueue {
     db: Database,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
+    command_sender: mpsc::Sender<SyncCommand>,
+    genesis_challenge: Bytes32,
     /// The vault that the wallet is, if it's one.
     launcher_id: Option<Bytes32>,
+    /// How many batches are left until the vault's transactions are checked on.
+    vault_check_countdown: u32,
     /// The vault coin that each of its transactions was last submitted with.
     vault_attempts: HashMap<Bytes32, (Bytes32, Instant)>,
     /// When each due item was last submitted, whatever the outcome. Only `Status::Pending`
@@ -44,13 +52,18 @@ impl TransactionQueue {
         db: Database,
         state: Arc<Mutex<PeerState>>,
         sync_sender: mpsc::Sender<SyncEvent>,
+        command_sender: mpsc::Sender<SyncCommand>,
+        genesis_challenge: Bytes32,
         launcher_id: Option<Bytes32>,
     ) -> Self {
         Self {
             db,
             state,
             sync_sender,
+            command_sender,
+            genesis_challenge,
             launcher_id,
+            vault_check_countdown: 0,
             vault_attempts: HashMap::new(),
             last_attempts: HashMap::new(),
         }
@@ -68,6 +81,10 @@ impl TransactionQueue {
 
         if peers.is_empty() {
             return Ok(());
+        }
+
+        if let Some(launcher_id) = self.launcher_id {
+            self.check_vault_transactions(launcher_id).await?;
         }
 
         let mut spend_bundles = Vec::new();
@@ -134,7 +151,7 @@ impl TransactionQueue {
                         .ok();
                 }
                 Status::Failed(status, error)
-                    if pending.as_ref().is_some_and(PendingVaultSpend::is_held) =>
+                    if self.db.is_vault_transaction(transaction_id).await? =>
                 {
                     info!(
                         "The vault's transaction was turned down with status {status} and error {error:?}, but it could still be confirmed, so it's kept"
@@ -179,11 +196,17 @@ impl TransactionQueue {
         if let Some(expires_at) = pending.expires_at
             && SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expires_at
         {
-            // If it's in a block, or in one that's yet to be synced, its coins say so.
             let block_timestamp = |height| peer.block_timestamp_if_transaction_block(height);
 
             match is_final_after(block_timestamp, peak_height, expires_at).await {
                 Ok(true) => {
+                    if self
+                        .may_be_confirmed(launcher_id, &peer, &spend_bundle.coin_spends)
+                        .await
+                    {
+                        return Ok(None);
+                    }
+
                     self.fail(
                         transaction_id,
                         Some(
@@ -201,11 +224,24 @@ impl TransactionQueue {
         let history = self.db.vault_history(launcher_id).await?;
         let current = history.current().map(|current| current.coin.coin_id());
 
-        let coin_spends = match pending.action(&history, spend_bundle.coin_spends, peak_height)? {
+        let action = pending.action(&history, spend_bundle.coin_spends.clone(), peak_height)?;
+
+        let coin_spends = match action {
             PendingVaultAction::Submit(coin_spends) => coin_spends,
-            PendingVaultAction::Wait => return Ok(None),
-            PendingVaultAction::Failed => {
-                self.fail(transaction_id, None).await?;
+            // Somebody else's transaction, which takes the vault's offer, is only worth waiting for
+            // while it can be confirmed.
+            PendingVaultAction::Wait
+                if current.is_none() || self.db.is_vault_transaction(transaction_id).await? =>
+            {
+                return Ok(None);
+            }
+            PendingVaultAction::Wait | PendingVaultAction::Failed => {
+                if !self
+                    .may_be_confirmed(launcher_id, &peer, &spend_bundle.coin_spends)
+                    .await
+                {
+                    self.fail(transaction_id, None).await?;
+                }
                 return Ok(None);
             }
         };
@@ -230,6 +266,176 @@ impl TransactionQueue {
             coin_spends,
             spend_bundle.aggregated_signature,
         )))
+    }
+
+    /// Whether a transaction that's over could have been confirmed, without the wallet knowing yet.
+    /// It may have happened while Sage was closed, and this can run before the coins are synced.
+    async fn may_be_confirmed(
+        &self,
+        launcher_id: Bytes32,
+        peer: &WalletPeer,
+        coin_spends: &[CoinSpend],
+    ) -> bool {
+        match self.is_spent(launcher_id, peer, coin_spends).await {
+            Ok(is_spent) => is_spent,
+            Err(error) => {
+                warn!("Failed to check whether a transaction was confirmed: {error}");
+                true
+            }
+        }
+    }
+
+    /// Whether a peer says that every coin which the wallet has in a transaction was spent. Syncing
+    /// those coins says what happened to the transaction.
+    async fn is_spent(
+        &self,
+        launcher_id: Bytes32,
+        peer: &WalletPeer,
+        coin_spends: &[CoinSpend],
+    ) -> Result<bool, WalletError> {
+        let mut coin_ids = vault_transaction_coin_ids(launcher_id, coin_spends)?;
+        let known = self.db.coin_heights_by_ids(&coin_ids).await?;
+        coin_ids.retain(|coin_id| known.contains_key(coin_id));
+
+        if coin_ids.is_empty() {
+            return Ok(false);
+        }
+
+        let count = coin_ids.len();
+        let coin_states = peer.fetch_coins(coin_ids, self.genesis_challenge).await?;
+
+        Ok(coin_states.len() == count
+            && coin_states
+                .iter()
+                .all(|coin_state| coin_state.spent_height.is_some()))
+    }
+
+    /// Checks on the vault's transactions that aren't pending, since they were in a block or the
+    /// wallet was resynced. A reorg can take them out of the block, and then they're pending again.
+    async fn check_vault_transactions(&mut self, launcher_id: Bytes32) -> Result<(), WalletError> {
+        if self.vault_check_countdown > 0 {
+            self.vault_check_countdown -= 1;
+            return Ok(());
+        }
+
+        // Until the vault is synced, it isn't clear whether they can be submitted.
+        if self
+            .db
+            .vault_history(launcher_id)
+            .await?
+            .current()
+            .is_none()
+        {
+            return Ok(());
+        }
+
+        self.vault_check_countdown = VAULT_CHECK_BATCHES;
+
+        let mut transactions = self.db.vault_transactions().await?;
+
+        if transactions.is_empty() {
+            return Ok(());
+        }
+
+        let pending: HashSet<Bytes32> = self
+            .db
+            .mempool_items()
+            .await?
+            .into_iter()
+            .map(|item| item.hash)
+            .collect();
+        transactions.retain(|transaction| !pending.contains(&transaction.hash));
+
+        for transaction in transactions {
+            let transaction_id = transaction.hash;
+
+            if let Err(error) = self.check_vault_transaction(transaction).await {
+                warn!("Failed to check on the vault's transaction {transaction_id}: {error}");
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn check_vault_transaction(
+        &mut self,
+        transaction: VaultTransaction,
+    ) -> Result<(), WalletError> {
+        let (peer, peak) = {
+            let state = self.state.lock().await;
+            (state.acquire_peer(), state.peak())
+        };
+        let (Some(peer), Some((peak_height, _))) = (peer, peak) else {
+            return Ok(());
+        };
+
+        let transaction_id = transaction.hash;
+        let count = transaction.coin_ids.len();
+        let coin_states = peer
+            .fetch_coins(transaction.coin_ids.clone(), self.genesis_challenge)
+            .await?;
+
+        if let Some(spent_height) = coin_states
+            .iter()
+            .filter_map(|coin_state| coin_state.spent_height)
+            .min()
+        {
+            // Either it was confirmed, or something else was that uses one of its coins.
+            if peak_height >= spent_height.saturating_add(VAULT_FINAL_BLOCKS) {
+                info!("The vault's transaction {transaction_id} is final");
+                self.forget_vault_transaction(transaction_id).await?;
+            }
+            return Ok(());
+        }
+
+        let block_timestamp = |height| peer.block_timestamp_if_transaction_block(height);
+        let expires_at = transaction.expiration_timestamp;
+
+        if SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expires_at {
+            if is_final_after(block_timestamp, peak_height, expires_at).await? {
+                info!("The vault's transaction {transaction_id} expired");
+                self.forget_vault_transaction(transaction_id).await?;
+            }
+            return Ok(());
+        }
+
+        // A reorg took one of its coins away, which can still come back.
+        if coin_states.len() < count {
+            return Ok(());
+        }
+
+        let Some(subscriptions) =
+            restore_vault_transaction(&self.db, &peer, self.genesis_challenge, transaction).await?
+        else {
+            return Ok(());
+        };
+
+        info!("The vault's transaction {transaction_id} is pending again");
+
+        self.vault_attempts.remove(&transaction_id);
+
+        self.command_sender
+            .send(SyncCommand::SubscribeCoins {
+                coin_ids: subscriptions,
+            })
+            .await
+            .ok();
+        self.sync_sender
+            .send(SyncEvent::TransactionUpdated { transaction_id })
+            .await
+            .ok();
+
+        Ok(())
+    }
+
+    async fn forget_vault_transaction(&self, transaction_id: Bytes32) -> Result<(), WalletError> {
+        let mut tx = self.db.tx().await?;
+        tx.delete_vault_transaction(transaction_id).await?;
+        tx.commit().await?;
+
+        self.sync_sender.send(SyncEvent::CoinsUpdated).await.ok();
+
+        Ok(())
     }
 
     /// Frees the coins of a transaction that can't be confirmed anymore.

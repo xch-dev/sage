@@ -174,6 +174,18 @@ pub enum Error {
     )]
     PartialOfferCheck(sqlx::Error),
 
+    #[error(
+        "One of this vault's transactions could still be confirmed. Its data can be deleted once \
+         that has happened, or once the transaction has expired."
+    )]
+    PendingVaultTransaction,
+
+    #[error(
+        "The wallet's database couldn't be checked for a vault's pending transactions, so it \
+         wasn't deleted: {0}"
+    )]
+    VaultTransactionCheck(sqlx::Error),
+
     #[error("A different key with fingerprint {0} is already in the keychain")]
     KeyConflict(u32),
 
@@ -488,6 +500,8 @@ impl Error {
             | Self::VaultChangeAddress
             | Self::PartialOffersHoldFunds(..)
             | Self::PartialOfferCheck(..)
+            | Self::PendingVaultTransaction
+            | Self::VaultTransactionCheck(..)
             | Self::KeyConflict(..)
             | Self::KeyExists(..)
             | Self::NoWatchAddresses

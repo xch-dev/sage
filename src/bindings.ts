@@ -3249,9 +3249,15 @@ fee: Amount;
  */
 receive_address?: string | null; 
 /**
- * Optional expiration timestamp
+ * Optional expiration timestamp. If the wallet is a vault, this is in 7 days unless it's set
+ * or `never_expires` is
  */
 expires_at_second?: number | null; 
+/**
+ * Only for vaults. Whether the offer should last forever if it has no expiration timestamp.
+ * While it can be taken, it can hold up a recovery of the vault
+ */
+never_expires?: boolean | null; 
 /**
  * Whether to automatically import the offer
  */

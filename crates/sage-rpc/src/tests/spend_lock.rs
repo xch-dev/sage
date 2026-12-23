@@ -46,6 +46,7 @@ fn offer(auto_import: bool) -> MakeOffer {
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second: None,
+        never_expires: None,
         auto_import,
         coin_ids: None,
         pre_split_fee: None,

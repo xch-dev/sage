@@ -26,6 +26,7 @@ pub use marker::*;
 pub use mempool_records::*;
 pub use offers::*;
 pub use pending::*;
+pub use request::*;
 pub use safety::*;
 pub use sides::*;
 pub use signer::*;
