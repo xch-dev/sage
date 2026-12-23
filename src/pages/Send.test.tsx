@@ -47,7 +47,12 @@ vi.mock('@/hooks/useDefaultClawback', () => ({
   useDefaultClawback: () => ({ clawback: { days: 1, hours: 0, minutes: 0 } }),
 }));
 vi.mock('@/hooks/usePrices', () => ({
-  usePrices: () => ({ fiatCurrency: null, getPriceInFiat: () => 0 }),
+  usePrices: () => ({
+    fiatCurrency: 'USD',
+    getPriceInFiat: (assetId: string | null) => (assetId === null ? 2 : 0),
+    getBalanceInFiat: (_: unknown, amount: string) =>
+      String(Number(amount) * 2),
+  }),
 }));
 vi.mock('@/hooks/useScannerOrClipboard', () => ({
   useScannerOrClipboard: () => ({}),
@@ -156,6 +161,7 @@ const type = (label: string, value: string) =>
 it('sends XCH to the recipient from the address book', async () => {
   await open(`/wallet/send/xch?to=${ADDRESS}`);
   type('Amount', '1.5');
+  expect(screen.getByText(/^About/).textContent).toBe('About $3.00');
   type('Network fee', '0.0001');
   fireEvent.click(review());
 
@@ -374,4 +380,39 @@ it("isn't blocked by a take-back window that several people can't have", async (
   fireEvent.click(review());
 
   await waitFor(() => expect(host.bulkSendXch).toHaveBeenCalledOnce());
+});
+
+it('keeps the take-back window after trying a send to several people', async () => {
+  vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] });
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network fee', '0');
+  showMore();
+  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.change(screen.getByLabelText(/^Days/), { target: { value: '3' } });
+  const bulk = screen.getByLabelText('Send to several people (airdrop)');
+  fireEvent.click(bulk);
+  expect(screen.queryByLabelText(/^Days/)).toBeNull();
+  fireEvent.click(bulk);
+  fireEvent.click(review());
+
+  await waitFor(() => expect(host.sendXch).toHaveBeenCalledOnce());
+  expect(host.sendXch).toHaveBeenCalledWith(
+    expect.objectContaining({ clawback: 1_800_000_000 + 3 * 24 * 60 * 60 }),
+  );
+});
+
+it('opens the options to show a take-back window that has already ended', async () => {
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network fee', '0');
+  showMore();
+  fireEvent.click(screen.getByLabelText('Take-back window (clawback)'));
+  fireEvent.change(screen.getByLabelText(/^Days/), { target: { value: '0' } });
+  showMore();
+  expect(screen.queryByLabelText(/^Days/)).toBeNull();
+  fireEvent.click(review());
+
+  expect(await screen.findByLabelText(/^Days/)).toBeTruthy();
+  expect(host.sendXch).not.toHaveBeenCalled();
 });

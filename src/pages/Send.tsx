@@ -188,8 +188,10 @@ export default function Send() {
         })
         // Checked on the field rather than the whole form so the error updates
         // even while other fields are invalid. The value is cleared when
-        // clawback is disabled, so it is only checked while enabled.
+        // clawback is disabled, so it is only checked while enabled. It's
+        // kept but not used for a bulk send, which can't have one.
         .superRefine((value, ctx) => {
+          if (bulk) return;
           const error = expirationError(value);
           if (error !== undefined) {
             ctx.addIssue({ code: z.ZodIssueCode.custom, message: error });
@@ -266,8 +268,7 @@ export default function Send() {
 
   const changeBulk = (enabled: boolean) => {
     setBulk(enabled);
-    // Can't be combined, and an error in it couldn't be seen.
-    if (enabled) setClawbackEnabled(false);
+    form.clearErrors('clawback');
   };
 
   const onSubmit = () => {
@@ -292,7 +293,7 @@ export default function Send() {
 
     let clawback: number | null = null;
 
-    if (values.clawbackEnabled && values.clawback) {
+    if (!bulk && values.clawbackEnabled && values.clawback) {
       try {
         clawback = futureExpirationTimestamp(values.clawback);
       } catch (error) {
@@ -371,7 +372,7 @@ export default function Send() {
 
   const activeOptions = [
     memo ? t`memo` : null,
-    clawbackEnabled ? t`take-back window` : null,
+    clawbackEnabled && !bulk ? t`take-back window` : null,
     bulk ? t`several people` : null,
   ]
     .filter((option) => option !== null)

@@ -432,7 +432,7 @@ function RemainingLines({
 }
 
 function TransactionCoins({
-  transaction: { spent, created },
+  transaction: { spent, created, unlistedCoins },
   fee,
 }: {
   transaction: CalculatedTransaction;
@@ -448,7 +448,11 @@ function TransactionCoins({
         </h3>
         {spent.length === 0 && (
           <p className='text-sm text-muted-foreground'>
-            <Trans>No coins being spent.</Trans>
+            {unlistedCoins > 0 ? (
+              <Trans>None that Sage recognizes as yours.</Trans>
+            ) : (
+              <Trans>No coins being spent.</Trans>
+            )}
           </p>
         )}
         {spent.map((coin) => (

@@ -125,6 +125,17 @@ vi.mock('@tauri-apps/api/window', () => ({
   UserAttentionType: { Critical: 1 },
 }));
 
+vi.mock('@/components/AddressLabels', () => ({
+  AddressLabels: ({ address }: { address: string }) => (
+    <p>Labels of {address}</p>
+  ),
+}));
+vi.mock('@/components/HandleResolution', () => ({
+  HandleResolution: ({ value }: { value: string }) => (
+    <p>Resolution of {value}</p>
+  ),
+}));
+
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
 
 let nextId = 1;
@@ -535,6 +546,36 @@ describe('WalletConnectProvider transaction requests', () => {
     expect(screen.getByText('$3.00')).toBeTruthy();
     expect(screen.getByText(ADDRESS)).toBeTruthy();
   });
+
+  it('shows who a recipient is known as and what a handle resolves to', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1, address: '@alex' }),
+    );
+    expect(await screen.findByText('Labels of @alex')).toBeTruthy();
+    expect(screen.getByText('Resolution of @alex')).toBeTruthy();
+  });
+
+  it.each([
+    ['\u202eppAd \u200bGood', 'ppAd Good is asking Alice'],
+    ['\u200b\u2066 ', 'An unnamed site is asking Alice'],
+  ])(
+    "doesn't let a site's name hide who is asking (%j)",
+    async (name, text) => {
+      await renderProvider();
+      const metadata = wc.sessions[0].peer.metadata;
+      const original = metadata.name;
+      metadata.name = name;
+      try {
+        await emit('session_request', signMessage());
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog.textContent).toContain(text);
+      } finally {
+        metadata.name = original;
+      }
+    },
+  );
 
   it("shows a token's own amount and its ID", async () => {
     await renderProvider();

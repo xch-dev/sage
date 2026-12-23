@@ -1761,7 +1761,10 @@ function RequestDialog({
   const commandInfo = walletConnectCommands[method];
   const peerMetadata = signClient?.session.get(request.topic)?.peer.metadata;
 
-  const siteName = peerMetadata?.name || t`An unnamed site`;
+  // The site picks its name, which mustn't be able to hide or reorder the text around it.
+  const siteName =
+    (peerMetadata?.name ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim() ||
+    t`An unnamed site`;
   const walletName = wallet?.name ?? t`your wallet`;
 
   // The component is selected by `method`, so its params always match `parsedParams`.
@@ -1826,8 +1829,8 @@ function RequestDialog({
           {peerMetadata && (
             <p className='text-sm wrap-anywhere'>
               <Trans>
-                <strong>{siteName}</strong> is asking{' '}
-                <strong>{walletName}</strong> to approve this.
+                <bdi className='font-bold'>{siteName}</bdi> is asking{' '}
+                <bdi className='font-bold'>{walletName}</bdi> to approve this.
               </Trans>
             </p>
           )}
