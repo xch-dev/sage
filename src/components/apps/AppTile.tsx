@@ -1,6 +1,7 @@
 import type { SageAppView } from '@/bindings';
 import type { SandboxLaunchDecision } from '@/lib/apps/sandboxPolicy';
 import { AppIcon } from '@/components/apps/AppIcon.tsx';
+import { AppNameButton } from '@/components/apps/AppNameButton';
 import React from 'react';
 
 interface Props {
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function AppTile({ app, launchDecision, onOpen, onContextMenu }: Props) {
+  const name = app.common.activeSnapshot.manifest.name;
   const isChecking =
     !launchDecision.allowed &&
     launchDecision.title === 'Sandbox tests are still running';
@@ -23,8 +25,8 @@ export function AppTile({ app, launchDecision, onOpen, onContextMenu }: Props) {
   }
 
   return (
-    <div
-      role='button'
+    <AppNameButton
+      name={name}
       tabIndex={launchDecision.allowed ? 0 : -1}
       onClick={handleOpen}
       onKeyDown={(event) => {
@@ -57,8 +59,8 @@ export function AppTile({ app, launchDecision, onOpen, onContextMenu }: Props) {
       </div>
 
       <div className='min-w-0 w-full'>
-        <div className='truncate text-sm font-medium'>
-          {app.common.activeSnapshot.manifest.name}
+        <div data-app-name className='truncate text-sm font-medium'>
+          {name}
         </div>
 
         {isBlocked ? (
@@ -73,6 +75,6 @@ export function AppTile({ app, launchDecision, onOpen, onContextMenu }: Props) {
           </div>
         ) : null}
       </div>
-    </div>
+    </AppNameButton>
   );
 }
