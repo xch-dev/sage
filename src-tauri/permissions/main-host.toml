@@ -15,6 +15,7 @@ commands.allow = [
     "create_vault",
     "raise_vault_operation_fee",
     "cancel_vault_operation",
+    "change_vault_keys",
     "import_vault",
     "get_vault",
     "add_vault_key",

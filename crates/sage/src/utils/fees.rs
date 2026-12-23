@@ -14,7 +14,7 @@ use sage_wallet::{MadePartialOffer, PreSplitOffer, TakenOffer, VaultCreation, co
 use tokio::time::timeout;
 use tracing::warn;
 
-use crate::{Error, Result, Sage};
+use crate::{Error, MadeVaultOperation, Result, Sage};
 
 /// The most times a transaction is rebuilt to find a fee that covers its cost. Each rebuild
 /// raises the fee by what the previous attempt was missing, and the fee never goes down, so it
@@ -92,6 +92,12 @@ impl PricedTransaction for MadePartialOffer {
 }
 
 impl PricedTransaction for VaultCreation {
+    fn priced_coin_spends(&self) -> Cow<'_, [CoinSpend]> {
+        Cow::Borrowed(&self.coin_spends)
+    }
+}
+
+impl PricedTransaction for MadeVaultOperation {
     fn priced_coin_spends(&self) -> Cow<'_, [CoinSpend]> {
         Cow::Borrowed(&self.coin_spends)
     }

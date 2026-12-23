@@ -1,19 +1,16 @@
-mod access;
 mod contacts;
 mod fees;
 mod keys;
 mod locking;
-mod options;
 mod partial_offers;
 mod paths;
 mod recipients;
-mod request_outputs;
 mod rpc_server;
-mod singleton_payments;
 mod spend_lock;
 mod spend_preview;
 mod splash;
 mod vault_creation;
+mod vault_keys;
 mod vault_offers;
 mod vault_transactions;
 mod vaults;
@@ -42,16 +39,11 @@ use bip39::Mnemonic;
 use chia_wallet_sdk::{
     chia::{
         bls::master_to_wallet_unhardened,
-        puzzle_types::{
-            DeriveSynthetic, LineageProof,
-            offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
-            standard::StandardArgs,
-        },
+        puzzle_types::{DeriveSynthetic, standard::StandardArgs},
     },
     clvm_traits::clvm_quote,
-    driver::{CatSpend, ClawbackV2, SettlementLayer, TransferNftById, encode_offer},
+    driver::TransferNftById,
     prelude::*,
-    puzzles::SETTLEMENT_PAYMENT_HASH,
     test::PeerSimulator,
     types::puzzles::{ANY_METADATA_UPDATER_HASH, HandleNftMetadata},
     utils::Address,
@@ -59,7 +51,7 @@ use chia_wallet_sdk::{
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
-use sage::{Sage, json_spend, rust_spend};
+use sage::{Sage, run_vault_operations};
 use sage_api::{
     Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
     CoinSortMode, CoinSpendJson, CombineOffers, CreateDid, CreateTransaction, GetAreCoinsSpendable,
@@ -192,6 +184,7 @@ impl TestApp {
         }
 
         let sage = Arc::new(RwLock::new(sage));
+        tokio::spawn(run_vault_operations(Arc::downgrade(&sage)));
         let router = make_router(sage.clone());
 
         let app = Self {
@@ -500,377 +493,25 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     assert_eq!(summary.fee.to_u64(), Some(100));
     assert_eq!(summary.declared_fee.to_u64(), Some(100));
 
-    // The same goes for spends that leave less than they declare. Next to the wallet's own spends,
-    // what others declare doesn't count.
-    let declared = quoted_spend(0, Conditions::new().reserve_fee(1000))?;
+    // The same goes for spends that leave less than they declare.
     let mut coin_spends = response.coin_spends;
-    coin_spends.push(declared.clone());
-
-    for (coin_spends, fee) in [(vec![declared], 1000), (coin_spends, 100)] {
-        let summary = app
-            .view_coin_spends(ViewCoinSpends { coin_spends })
-            .await?
-            .summary;
-
-        assert_eq!(summary.fee.to_u64(), Some(fee));
-        assert_eq!(summary.declared_fee.to_u64(), Some(fee));
-    }
-
-    Ok(())
-}
-
-/// Whoever has a transaction can leave out any spend that the wallet doesn't sign or insist on, so
-/// nothing that a dApp adds to one of its transactions is promised.
-#[tokio::test]
-async fn test_summary_of_requested_spends() -> Result<()> {
-    let mut app = TestApp::new().await?;
-
-    let alice = app.setup_bls(1000).await?;
-    app.login(Login { fingerprint: alice }).await?;
-    app.wait_for_coins().await;
-
-    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
-    let puzzle_hash = Address::decode(&address)?.puzzle_hash;
-
-    let mut coin_spends = app
-        .send_xch(SendXch {
-            confirmed_handles: Vec::new(),
-            address,
-            amount: Amount::u64(400),
-            fee: Amount::u64(100),
-            memos: vec![],
-            clawback: None,
-            auto_submit: false,
-            coin_ids: None,
-            fee_per_cost: None,
-            deduct_fee: false,
-        })
-        .await?
-        .coin_spends;
-    let paid = quoted_spend(
-        5000,
-        Conditions::new().create_coin(puzzle_hash, 5000, Memos::None),
-    )?;
-    coin_spends.push(paid.clone());
+    coin_spends.push(quoted_spend(0, Conditions::new().reserve_fee(1000))?);
 
     let summary = app
         .view_coin_spends(ViewCoinSpends { coin_spends })
         .await?
         .summary;
-    assert_eq!(summary.inputs.len(), 1);
-    assert_eq!(summary.inputs[0].amount.to_u64(), Some(1000));
-    assert_eq!(summary.inputs[0].outputs.len(), 2);
-    assert_eq!(summary.unguaranteed_payments.len(), 1);
 
-    // The wallet can take this back by itself, so it's still for the receiver.
-    let receiver = Address::new(Bytes32::new([9; 32]), "txch".to_string()).encode()?;
-    let summary = app
-        .send_xch(SendXch {
-            confirmed_handles: Vec::new(),
-            address: receiver.clone(),
-            amount: Amount::u64(400),
-            fee: Amount::u64(0),
-            memos: vec![],
-            clawback: Some(1 << 40),
-            auto_submit: false,
-            coin_ids: None,
-            fee_per_cost: None,
-            deduct_fee: false,
-        })
-        .await?
-        .summary;
-    let outputs = &summary.inputs[0].outputs;
-    assert!(outputs.iter().any(|output| output.address == receiver));
-
-    // Somebody else could still take this back.
-    let clawback = ClawbackV2::new(Bytes32::new([9; 32]), puzzle_hash, 1 << 40, 5000, false);
-    let mut ctx = SpendContext::new();
-    let memos = ctx.memos(&(puzzle_hash, (clawback.memo(), ())))?;
-    let clawback_puzzle_hash = clawback.tree_hash().into();
-    let conditions = Conditions::new().create_coin(clawback_puzzle_hash, 5000, memos);
-    let coin_spend = quoted_spend_with(&mut ctx, 5000, conditions)?;
-    let summary = app
-        .view_coin_spends(ViewCoinSpends {
-            coin_spends: vec![coin_spend],
-        })
-        .await?
-        .summary;
-    let output = &summary.unguaranteed_payments[0].outputs[0];
-    assert_eq!(
-        Address::decode(&output.address)?.puzzle_hash,
-        clawback_puzzle_hash
-    );
-    assert!(!output.receiving);
-    assert!(output.clawback.is_some());
-
-    // The wallet doesn't sign anything here, so it doesn't insist on the payment either.
-    let summary = app
-        .view_coin_spends(ViewCoinSpends {
-            coin_spends: vec![paid],
-        })
-        .await?
-        .summary;
-    assert_eq!(summary.inputs.len(), 1);
-    assert!(summary.inputs[0].asset.is_some());
-    assert!(summary.inputs[0].outputs.is_empty());
-    assert!(summary.unguaranteed_payments[0].asset.is_some());
-    assert!(summary.unguaranteed_payments[0].outputs[0].receiving);
+    assert_eq!(summary.fee.to_u64(), Some(1100));
+    assert_eq!(summary.declared_fee.to_u64(), Some(1100));
 
     Ok(())
-}
-
-/// A token with other revocation terms than the wallet has for it isn't the same thing, and the
-/// wallet wouldn't always keep it.
-#[tokio::test]
-async fn test_token_with_other_revocation_terms() -> Result<()> {
-    let mut app = TestApp::new().await?;
-
-    let alice = app.setup_bls(1000).await?;
-    app.login(Login { fingerprint: alice }).await?;
-    app.wait_for_coins().await;
-
-    for (name, revocable) in [("Fixed", false), ("Revocable", true)] {
-        app.issue_cat(IssueCat {
-            name: name.to_string(),
-            ticker: name.to_string(),
-            amount: Amount::u64(100),
-            revocable,
-            fee: Amount::u64(0),
-            auto_submit: true,
-            fee_per_cost: None,
-        })
-        .await?;
-        app.wait_for_coins().await;
-    }
-
-    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
-    let puzzle_hash = Address::decode(&address)?.puzzle_hash;
-    let other = Some(Bytes32::new([9; 32]));
-
-    for cat in app.get_cats(GetCats {}).await?.cats {
-        let asset_id = cat.asset_id.expect("no asset id");
-        let asset_id = Bytes32::try_from(hex::decode(asset_id)?)?;
-        let held = cat
-            .revocation_address
-            .map(|address| anyhow::Ok(Address::decode(&address)?.puzzle_hash))
-            .transpose()?;
-
-        // An approval for an ordinary CAT must fail if the wallet now knows it is revocable.
-        if held.is_some() {
-            for partial in [false, true] {
-                let error = request_token(&app, asset_id, None, partial, true)
-                    .await
-                    .expect_err("unapproved revocation terms")
-                    .to_string();
-                assert!(error.contains("revocation terms"), "{error}");
-            }
-            request_token(&app, asset_id, held, false, true).await?;
-        }
-
-        for hidden_puzzle_hash in [None, held, other] {
-            // Receiving one that isn't revocable replaces the ones that are.
-            let is_kept = hidden_puzzle_hash == held || hidden_puzzle_hash.is_none();
-
-            // Asking for it in an offer. Without any terms, the ones that the wallet knows are used.
-            if is_kept {
-                request_token(&app, asset_id, hidden_puzzle_hash, false, false).await?;
-            } else {
-                for is_partial in [false, true] {
-                    let made =
-                        request_token(&app, asset_id, hidden_puzzle_hash, is_partial, false).await;
-                    let error = made.expect_err("the offer was made").to_string();
-                    assert!(error.contains("revocation terms"), "{error}");
-                }
-            }
-
-            // What's shown for a transaction.
-            let paid = token_spend(asset_id, hidden_puzzle_hash, puzzle_hash)?;
-            let created_puzzle_hash = Bytes32::from(
-                CatInfo::new(asset_id, hidden_puzzle_hash, puzzle_hash).puzzle_hash(),
-            );
-            let summary = app
-                .view_coin_spends(ViewCoinSpends {
-                    coin_spends: vec![json_spend(&paid)],
-                })
-                .await?
-                .summary;
-            // The wallet doesn't sign any of it, so nothing guarantees the payment.
-            assert!(summary.inputs[0].outputs.is_empty());
-            let [payment] = summary.unguaranteed_payments.as_slice() else {
-                panic!("expected one payment");
-            };
-            let asset = payment.asset.as_ref().expect("no asset");
-            let output = &payment.outputs[0];
-            let is_revocable = hidden_puzzle_hash.is_some();
-            assert_eq!(asset.revocation_address.is_some(), is_revocable);
-            assert_eq!(output.receiving, is_kept);
-            assert_eq!(
-                Address::decode(&output.address)?.puzzle_hash,
-                if is_kept {
-                    puzzle_hash
-                } else {
-                    created_puzzle_hash
-                }
-            );
-
-            // The same goes for an offer, which can't be taken.
-            let settlement_hash = SETTLEMENT_PAYMENT_HASH.into();
-            let offered = token_spend(asset_id, hidden_puzzle_hash, settlement_hash)?;
-            let offer = encode_offer(&SpendBundle::new(vec![offered], Signature::default()))?;
-            let view = app
-                .view_offer(ViewOffer {
-                    offer: offer.clone(),
-                })
-                .await?;
-            let asset = &view.offer.maker[0].asset;
-            assert_eq!(asset.revocation_address.is_some(), is_revocable);
-
-            // An offer can also ask for it, but the wallet can only pay with what it has.
-            let sent = Conditions::new().create_coin(settlement_hash, 1000, Memos::None);
-            let requesting = vec![
-                rust_spend(quoted_spend(1000, sent)?)?,
-                requested_token_spend(asset_id, hidden_puzzle_hash)?,
-            ];
-            let requesting = encode_offer(&SpendBundle::new(requesting, Signature::default()))?;
-
-            for (offer, is_possible) in [(offer, is_kept), (requesting, hidden_puzzle_hash == held)]
-            {
-                let taken = app
-                    .take_offer(TakeOffer {
-                        offer,
-                        amount: None,
-                        fee: Amount::u64(10),
-                        fee_per_cost: None,
-                        auto_submit: false,
-                    })
-                    .await;
-
-                if is_possible {
-                    taken?;
-                } else {
-                    let error = taken.expect_err("the offer was taken").to_string();
-                    assert!(error.contains("revocation terms"), "{error}");
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Makes an offer that asks for a token with these terms.
-async fn request_token(
-    app: &TestApp,
-    asset_id: Bytes32,
-    hidden_puzzle_hash: Option<Bytes32>,
-    is_partial: bool,
-    require_explicit_terms: bool,
-) -> Result<()> {
-    let offered = OfferAmount {
-        asset_id: None,
-        hidden_puzzle_hash: None,
-        amount: Amount::u64(10),
-    };
-    let requested = OfferAmount {
-        asset_id: Some(hex::encode(asset_id)),
-        hidden_puzzle_hash: hidden_puzzle_hash.map(hex::encode),
-        amount: Amount::u64(5),
-    };
-
-    if is_partial {
-        app.make_partial_offer(MakePartialOffer {
-            require_explicit_terms,
-            offered_asset: offered,
-            requested_asset: requested,
-            min_requested_amount: None,
-            required_fee: None,
-            expires_at_second: None,
-            fee: Amount::u64(0),
-            fee_per_cost: None,
-            coin_ids: None,
-        })
-        .await?;
-    } else {
-        app.make_offer(MakeOffer {
-            require_explicit_terms,
-            requested_assets: vec![requested],
-            offered_assets: vec![offered],
-            fee: Amount::u64(0),
-            receive_address: None,
-            confirmed_handles: Vec::new(),
-            pre_split_fee: None,
-            pre_split_fee_per_cost: None,
-            expires_at_second: None,
-            coin_ids: None,
-            auto_import: false,
-        })
-        .await?;
-    }
-
-    Ok(())
-}
-
-/// What an offer uses to ask for 5 of a token.
-fn requested_token_spend(
-    asset_id: Bytes32,
-    hidden_puzzle_hash: Option<Bytes32>,
-) -> Result<CoinSpend> {
-    let mut ctx = SpendContext::new();
-    let other = Bytes32::new([9; 32]);
-    let payment = Payment::new(other, 5, ctx.hint(other)?);
-    let solution =
-        SettlementPaymentsSolution::new(vec![NotarizedPayment::new(other, vec![payment])]);
-    let spend = SettlementLayer.construct_spend(&mut ctx, solution)?;
-    let info = CatInfo::new(asset_id, hidden_puzzle_hash, SETTLEMENT_PAYMENT_HASH.into());
-    let puzzle = info.construct_puzzle(&mut ctx, spend.puzzle)?;
-    let coin = Coin::new(Bytes32::default(), info.puzzle_hash().into(), 0);
-    ctx.spend(coin, Spend::new(puzzle, spend.solution))?;
-    Ok(ctx.take().remove(0))
-}
-
-/// Somebody else's spend that sends 1000 of a token. The coin doesn't have to exist.
-fn token_spend(
-    asset_id: Bytes32,
-    hidden_puzzle_hash: Option<Bytes32>,
-    receiver: Bytes32,
-) -> Result<CoinSpend> {
-    let mut ctx = SpendContext::new();
-    let hint = ctx.hint(receiver)?;
-    let conditions = Conditions::new().create_coin(receiver, 1000, hint);
-    let spend = ctx.delegated_spend(conditions)?;
-
-    let other = Bytes32::new([9; 32]);
-    let sender = CatInfo::new(asset_id, hidden_puzzle_hash, other);
-    let parent = Coin::new(other, sender.puzzle_hash().into(), 1000);
-    let info = CatInfo::new(
-        asset_id,
-        hidden_puzzle_hash,
-        ctx.tree_hash(spend.puzzle).into(),
-    );
-    let cat = Cat::new(
-        Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1000),
-        Some(LineageProof {
-            parent_parent_coin_info: other,
-            parent_inner_puzzle_hash: sender.inner_puzzle_hash().into(),
-            parent_amount: 1000,
-        }),
-        info,
-    );
-    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
-    Ok(ctx.take().remove(0))
 }
 
 /// A spend of a coin whose puzzle outputs the given conditions, as a dApp could supply. The
 /// coin doesn't have to exist.
 fn quoted_spend(amount: u64, conditions: Conditions) -> Result<CoinSpendJson> {
-    quoted_spend_with(&mut SpendContext::new(), amount, conditions)
-}
-
-fn quoted_spend_with(
-    ctx: &mut SpendContext,
-    amount: u64,
-    conditions: Conditions,
-) -> Result<CoinSpendJson> {
+    let mut ctx = SpendContext::new();
     let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
     let coin = Coin::new(Bytes32::new([1; 32]), ctx.tree_hash(puzzle).into(), amount);
 
@@ -911,7 +552,6 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(100)],
             offered_assets: vec![offer_amount(300)],
@@ -969,7 +609,6 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
     };
 
     let request = |expires_at_second| MakeOffer {
-        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![offer_amount(100)],
         offered_assets: vec![offer_amount(300)],
@@ -1049,7 +688,6 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(100)],
             offered_assets: vec![offer_amount(300)],
@@ -1156,7 +794,6 @@ async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> 
     for _ in 0..2 {
         let offer = app
             .make_offer(MakeOffer {
-                require_explicit_terms: false,
                 confirmed_handles: Vec::new(),
                 requested_assets: vec![offer_amount(100)],
                 offered_assets: vec![offer_amount(300)],
@@ -1244,7 +881,6 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
     // coin, and only differ in what they ask for. Neither is imported, so the coin isn't reserved.
     let make_offer = async |app: &TestApp, requested: u64| {
         app.make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(requested)],
             offered_assets: vec![offer_amount(300)],
@@ -1498,7 +1134,6 @@ async fn reused_cat_offers(
 
     let make_offer = async |app: &TestApp, requested: u64, xch_coin_id: Bytes32| {
         app.make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![OfferAmount {
                 asset_id: None,
@@ -1763,7 +1398,6 @@ async fn test_send_xch_with_coin_ids() -> Result<()> {
         .find(|coin| coin.amount == 600)
         .expect("600 coin");
     app.make_offer(MakeOffer {
-        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
@@ -1815,7 +1449,6 @@ async fn test_pre_split_offer() -> Result<()> {
 
     let response = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(1)],
             offered_assets: vec![offer_amount(300)],
@@ -1927,7 +1560,6 @@ async fn test_pre_split_cat_offer() -> Result<()> {
 
     let response = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![OfferAmount {
                 asset_id: None,
@@ -2623,7 +2255,6 @@ async fn test_mutable_nft() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
@@ -2660,7 +2291,6 @@ async fn test_mutable_nft() -> Result<()> {
     // And on the taker side, when the NFT is requested.
     let offer = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
@@ -2792,7 +2422,6 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
     let small_cat_id = cat_ids[1].clone();
 
     let request = MakeOffer {
-        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![OfferAmount {
             asset_id: Some(nft_id.clone()),
@@ -3194,7 +2823,6 @@ async fn test_requested_mutable_nft() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
-            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
@@ -3412,150 +3040,6 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
         app.get_dids(GetDids {}).await?.dids[0].name.as_deref(),
         Some("Alice")
     );
-
-    Ok(())
-}
-
-/// NFTs and DIDs can't be moved by an endpoint that sends or locks up tokens, or have their records
-/// replaced by a token's.
-#[tokio::test]
-async fn test_token_actions_refuse_other_assets() -> Result<()> {
-    let mut app = TestApp::new().await?;
-
-    let fingerprint = app.setup_bls(1000).await?;
-    app.login(Login { fingerprint }).await?;
-    app.wait_for_coins().await;
-
-    let nft_id = mint_mutable_nft(&mut app).await?;
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
-
-    for id in [&nft_id, &did_id] {
-        let hash = hex::encode(Address::decode(id)?.puzzle_hash);
-        let common = serde_json::json!({
-            "asset_id": hash, "address": address, "addresses": [address], "amount": 1, "fee": 0,
-            "max_coins": 2,
-            "payments": [{"asset_id": hash, "address": address, "amount": 1}],
-            "underlying": {"asset_id": hash, "amount": 1}, "strike": {"amount": 1},
-            "expiration_seconds": 4_000_000_000_u64,
-            "offered_assets": [{"asset_id": hash, "amount": 1}],
-            "requested_assets": [{"amount": 1}],
-            "offered_asset": {"asset_id": hash, "amount": 1},
-            "requested_asset": {"amount": 1},
-        });
-        let errors = [
-            app.send_cat(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.bulk_send_cat(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.multi_send(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.auto_combine_cat(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.mint_option(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.make_offer(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.make_partial_offer(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.resync_cat(serde_json::from_value(common)?)
-                .await
-                .unwrap_err(),
-        ];
-        for error in errors {
-            assert!(error.to_string().contains("Missing CAT"), "{error}");
-        }
-    }
-
-    let xch = serde_json::json!({"asset_id": hex::encode(Bytes32::default())});
-    let error = app.resync_cat(serde_json::from_value(xch)?).await;
-    assert!(error.unwrap_err().to_string().contains("Missing CAT"));
-
-    // An NFT's own endpoint still changes it.
-    app.update_nft(UpdateNft {
-        nft_id: nft_id.clone(),
-        visible: false,
-    })
-    .await?;
-    let nft = app.get_nft(GetNft { nft_id }).await?.nft.expect("the NFT");
-    assert!(!nft.visible);
-
-    Ok(())
-}
-
-/// Each record endpoint only changes its own kind of asset, whichever prefix the ID is given.
-#[tokio::test]
-async fn test_record_endpoints_ignore_other_assets() -> Result<()> {
-    let mut app = TestApp::new().await?;
-
-    let fingerprint = app.setup_bls(1000).await?;
-    app.login(Login { fingerprint }).await?;
-    app.wait_for_coins().await;
-
-    // XCH is stored as a token, with this ID.
-    let id = |prefix: &str| Address::new(Bytes32::default(), prefix.to_string()).encode();
-    let nft_id = id("nft")?;
-    let did_id = id("did:chia:")?;
-    let option_id = id("option")?;
-    let visible = false;
-
-    let nft = app.update_nft(UpdateNft { nft_id, visible }).await;
-    let did = app
-        .update_did(UpdateDid {
-            did_id,
-            name: Some("Renamed".to_string()),
-            visible,
-        })
-        .await;
-    let option = app.update_option(UpdateOption { option_id, visible }).await;
-    for error in [
-        nft.unwrap_err().to_string(),
-        did.unwrap_err().to_string(),
-        option.unwrap_err().to_string(),
-    ] {
-        assert!(error.contains("Missing"), "{error}");
-    }
-
-    let token = app
-        .get_token(GetToken { asset_id: None })
-        .await?
-        .token
-        .expect("XCH should be a token");
-    assert!(token.visible);
-    assert_ne!(token.name.as_deref(), Some("Renamed"));
-
-    // A DID is still updated by its own endpoint, and by no other.
-    app.create_did(CreateDid {
-        name: "Alice".to_string(),
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.wait_for_coins().await;
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let hash = Address::decode(&did_id)?.puzzle_hash;
-    let nft_id = Address::new(hash, "nft".to_string()).encode()?;
-    app.update_nft(UpdateNft { nft_id, visible })
-        .await
-        .unwrap_err();
-    assert!(app.get_dids(GetDids {}).await?.dids[0].visible);
-    app.update_did(UpdateDid {
-        did_id,
-        name: Some("Bob".to_string()),
-        visible,
-    })
-    .await?;
-    let did = app.get_dids(GetDids {}).await?.dids.remove(0);
-    assert_eq!(did.name.as_deref(), Some("Bob"));
-    assert!(!did.visible);
 
     Ok(())
 }

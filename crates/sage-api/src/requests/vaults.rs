@@ -155,7 +155,7 @@ pub struct CreateVaultResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Replace the transaction that creates the open vault with one that has a higher fee. The vault stays the same. It's refused once that's confirmed."
+        description = "Replace the transaction that creates or changes the open vault with one that has a higher fee. What it does stays the same. It's refused once that's confirmed."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,7 +191,7 @@ pub struct RaiseVaultOperationFeeResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Cancel the creation of the open vault, by returning the coin that would create it to the wallet that pays. It's refused once the vault is confirmed. The vault can still end up being created if nodes already have its transaction. Its wallet can only be deleted once it's certain which of them happened."
+        description = "Cancel the creation of the open vault, by returning the coin that would create it to the wallet that pays. The vault can still end up being created if nodes already have its transaction, and its wallet can only be deleted once it's certain which of them happened. Cancelling a change of the vault's keys only stops submitting it, which has no fee. It can still happen until the vault is used for something else, or until it expires. It's refused once it's confirmed."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +220,79 @@ pub struct CancelVaultOperation {
 pub struct CancelVaultOperationResponse {
     /// The transaction fee
     pub fee: Amount,
+}
+
+/// Change a vault's keys
+#[cfg_attr(
+    feature = "openapi",
+    crate::openapi_attr(
+        tag = "Vaults",
+        description = "Replace the open vault's keys or its recovery wait, signed by its everyday keys. Whatever isn't given stays the same. The vault's address and everything in it stay where they are. It takes effect in the next block, and the vault can't be used for anything else until then. Everything that the old keys signed stops working, except for offers that coins were set aside for. The old keys stay in the keychain, and `former_keys` lists them once they aren't needed anymore. Recovery kits from before this no longer match."
+    )
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ChangeVaultKeys {
+    /// The new everyday keys, which replace all of the old ones
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub everyday_keys: Option<Vec<NewVaultKey>>,
+    /// How many of the everyday keys have to sign. By default, it's one of the new keys, or the same
+    /// as before if the keys stay the same
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub everyday_threshold: Option<u32>,
+    /// The 24 words of each new recovery key, which replace all of the old ones. They can't be the
+    /// words of a wallet
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub recovery_keys: Option<Vec<String>>,
+    /// How many of the recovery keys have to sign. By default, it's one of the new keys, or the same
+    /// as before if the keys stay the same
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub recovery_threshold: Option<u32>,
+    /// Whether to keep the new recovery keys in the keychain. If not, they aren't saved anywhere
+    #[serde(default = "yes")]
+    #[cfg_attr(feature = "openapi", schema(default = true))]
+    pub save_recovery_keys: bool,
+    /// How long a recovery takes, in seconds, which is at least an hour
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub recovery_wait: Option<u64>,
+    /// The fingerprint of the wallet that pays. By default, the vault pays with its own coins
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub payer: Option<u32>,
+    /// Transaction fee
+    pub fee: Amount,
+    /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
+    /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
+    /// least it pays
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub fee_per_cost: Option<f64>,
+    /// Whether to change the keys. If not, nothing is saved, and only what would happen is returned
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub auto_submit: bool,
+}
+
+/// Response with what changing the keys costs
+#[cfg_attr(feature = "openapi", crate::openapi_attr(tag = "Vaults"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ChangeVaultKeysResponse {
+    /// The transaction fee
+    pub fee: Amount,
+    /// The wallet that pays, or `null` if the vault does
+    pub payer: Option<VaultPayer>,
+    /// Whether the everyday key is replaced even though that wasn't asked for. That's necessary if
+    /// the vault would otherwise be set up exactly like it was before, since what was signed back
+    /// then could be used again
+    pub replaces_everyday_key: bool,
 }
 
 /// Import an existing vault as a wallet

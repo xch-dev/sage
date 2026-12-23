@@ -31,6 +31,8 @@ pub struct VaultOperation {
 pub struct VaultOperationRow {
     pub id: i64,
     pub operation: VaultOperation,
+    /// Whether it was cancelled, though it could still be confirmed.
+    pub is_cancelled: bool,
     /// What's submitted instead, so that the operation can never happen.
     pub cancel_spend_bundle: Option<SpendBundle>,
     pub confirmed_height: Option<u32>,
@@ -55,6 +57,21 @@ impl Database {
     pub async fn is_vault_missing(&self) -> Result<bool> {
         Ok(sqlx::query(
             "SELECT 1 FROM vault_operations WHERE kind = ? AND confirmed_height IS NULL",
+        )
+        .bind(VaultOperationKind::Create as u8)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
+    /// Whether something that changes who controls the vault is waiting to be confirmed.
+    pub async fn is_vault_changing(&self) -> Result<bool> {
+        Ok(sqlx::query(
+            "
+            SELECT 1 FROM vault_operations
+            WHERE kind != ? AND confirmed_height IS NULL
+                AND is_failed = FALSE AND is_cancelled = FALSE
+            ",
         )
         .bind(VaultOperationKind::Create as u8)
         .fetch_optional(&self.pool)
@@ -124,16 +141,21 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
-    /// Submits something else from now on, so that the operation can never happen.
+    /// Stops submitting the operation. If something else can keep it from ever happening, that's
+    /// submitted from now on.
     pub async fn cancel_vault_operation(
         &mut self,
         id: i64,
-        cancel_spend_bundle: &SpendBundle,
+        cancel_spend_bundle: Option<&SpendBundle>,
     ) -> Result<()> {
         sqlx::query(
-            "UPDATE vault_operations SET cancel_spend_bundle = ?, error = NULL WHERE id = ?",
+            "
+            UPDATE vault_operations
+            SET is_cancelled = TRUE, cancel_spend_bundle = ?, error = NULL
+            WHERE id = ?
+            ",
         )
-        .bind(cancel_spend_bundle.to_bytes()?)
+        .bind(cancel_spend_bundle.map(Streamable::to_bytes).transpose()?)
         .bind(id)
         .execute(&mut *self.tx)
         .await?;
@@ -206,6 +228,7 @@ fn vault_operation_from_row(row: &SqliteRow) -> Result<VaultOperationRow> {
                 .get::<Option<i64>, _>("expiration_timestamp")
                 .convert()?,
         },
+        is_cancelled: row.get("is_cancelled"),
         cancel_spend_bundle: row
             .get::<Option<&[u8]>, _>("cancel_spend_bundle")
             .map(SpendBundle::from_bytes)

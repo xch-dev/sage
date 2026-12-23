@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chia_wallet_sdk::prelude::*;
@@ -13,8 +13,8 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    PeerState, Status, SyncEvent, VAULT_FINAL_BLOCKS, WalletError, WalletPeer, submit_to_peers,
-    vault_payment_coin_id,
+    PeerState, Status, SyncEvent, VAULT_FINAL_BLOCKS, VaultOperationStep, WalletError, WalletPeer,
+    submit_to_peers, vault_operation_step, vault_payment_coin_id,
 };
 
 /// How long to wait before submitting something again that nodes accepted.
@@ -79,6 +79,8 @@ impl VaultOperationQueue {
         for row in self.db.vault_operations().await? {
             if row.operation.kind == VaultOperationKind::Create {
                 self.process_creation(row).await?;
+            } else {
+                self.process_change(row).await?;
             }
         }
 
@@ -100,12 +102,7 @@ impl VaultOperationQueue {
             }
             Progress::Final => {
                 info!("Vault {} is final", self.launcher_id);
-
-                let mut tx = self.db.tx().await?;
-                tx.delete_vault_operation(row.id).await?;
-                tx.commit().await?;
-                self.sync_sender.send(SyncEvent::VaultUpdated).await.ok();
-                Ok(())
+                self.delete(row.id).await
             }
             Progress::Failed => self.update(row.id, None, true, row.error.as_deref()).await,
             Progress::Unclear => {
@@ -115,6 +112,84 @@ impl VaultOperationQueue {
                 Ok(())
             }
         }
+    }
+
+    async fn process_change(&mut self, row: VaultOperationRow) -> Result<(), WalletError> {
+        let (peers, peak) = {
+            let state = self.state.lock().await;
+            (state.peers_with_heights(), state.peak())
+        };
+        let Some((peak_height, _)) = peak else {
+            return Ok(());
+        };
+
+        let history = self.db.vault_history(self.launcher_id).await?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let step = vault_operation_step(self.launcher_id, &row, &history, peak_height, now);
+
+        match step {
+            VaultOperationStep::Submit => {
+                // It's only valid for one coin of the vault, which the vault's other transactions
+                // spend as well. Unlike this one, they can't be signed again.
+                if row.operation.kind == VaultOperationKind::ChangeKeys
+                    && self.db.is_vault_transaction_pending().await?
+                {
+                    return self.update(row.id, None, false, None).await;
+                }
+
+                let error = self.submit(&row).await?;
+                self.update(row.id, None, false, error.as_deref()).await
+            }
+            VaultOperationStep::Sign | VaultOperationStep::Wait => {
+                self.update(row.id, None, false, row.error.as_deref()).await
+            }
+            VaultOperationStep::Confirmed { coin_id, height } => {
+                self.submit_at.clear();
+                self.update(row.id, Some(height), false, None).await?;
+
+                if peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS)
+                    && self.is_final_coin(coin_id, &peers).await
+                {
+                    info!("What was changed about vault {} is final", self.launcher_id);
+                    self.delete(row.id).await?;
+                }
+                Ok(())
+            }
+            VaultOperationStep::Failed => {
+                self.update(row.id, None, true, row.error.as_deref()).await
+            }
+            VaultOperationStep::Cancelled => self.delete(row.id).await,
+        }
+    }
+
+    /// Whether every peer that answers has a coin, deep enough that it can't disappear. The user can
+    /// delete the vault's old keys once this is the case.
+    async fn is_final_coin(&self, coin_id: Bytes32, peers: &[(WalletPeer, u32)]) -> bool {
+        let mut is_final = false;
+
+        for (peer, peak_height) in peers {
+            let coins = match peer
+                .fetch_coins(vec![coin_id], self.genesis_challenge)
+                .await
+            {
+                Ok(coins) => coins,
+                Err(error) => {
+                    warn!("Failed to check on the vault's change: {error}");
+                    continue;
+                }
+            };
+
+            is_final = coins
+                .first()
+                .and_then(|state| state.created_height)
+                .is_some_and(|height| *peak_height >= height.saturating_add(VAULT_FINAL_BLOCKS));
+
+            if !is_final {
+                return false;
+            }
+        }
+
+        is_final
     }
 
     /// The vault exists if its launcher does, and it can't exist anymore once the coin that would
@@ -203,6 +278,14 @@ impl VaultOperationQueue {
 
         self.submit_at.insert(transaction_id, now + interval);
         Ok(error)
+    }
+
+    async fn delete(&self, id: i64) -> Result<(), WalletError> {
+        let mut tx = self.db.tx().await?;
+        tx.delete_vault_operation(id).await?;
+        tx.commit().await?;
+        self.sync_sender.send(SyncEvent::VaultUpdated).await.ok();
+        Ok(())
     }
 
     async fn update(

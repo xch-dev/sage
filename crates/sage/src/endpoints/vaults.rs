@@ -12,9 +12,9 @@ use sage_api::{
 use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
 use sage_database::{Database, VaultConfig, VaultLayout};
 use sage_wallet::{
-    MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, VaultStatus, Wallet,
-    WalletError, WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner,
-    find_vault_markers, write_vault_kit,
+    MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, Wallet, WalletError,
+    WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner, find_vault_markers,
+    write_vault_kit,
 };
 
 use crate::{
@@ -280,7 +280,7 @@ impl Sage {
     pub async fn get_vault(&self, _req: GetVault) -> Result<GetVaultResponse> {
         let wallet = self.wallet()?;
         let (launcher_id, keys) = self.open_vault(&wallet)?;
-        let status = vault_status(&wallet, launcher_id).await?;
+        let status = wallet.vault_status().await?;
 
         let info = vault_info(
             VaultFacts {
@@ -300,7 +300,8 @@ impl Sage {
 
         Ok(GetVaultResponse {
             vault: VaultInfo {
-                operation: self.vault_operation_info(&wallet.db).await?,
+                operation: self.vault_operation_info(&wallet.db, &keys).await?,
+                former_keys: self.former_vault_keys(&wallet.db, &status, &keys).await?,
                 offer_mode: status.offer_mode().map(|mode| match mode {
                     sage_wallet::VaultOfferMode::Normal => VaultOfferMode::Normal,
                     sage_wallet::VaultOfferMode::CoinSigned => VaultOfferMode::CoinSigned,
@@ -357,10 +358,10 @@ impl Sage {
 
     pub async fn add_vault_key(&mut self, req: AddVaultKey) -> Result<AddVaultKeyResponse> {
         let wallet = self.wallet()?;
-        let (launcher_id, _keys) = self.open_vault(&wallet)?;
+        self.open_vault(&wallet)?;
         let key = parse_signing_key(&req.key)?;
 
-        let status = vault_status(&wallet, launcher_id).await?;
+        let status = wallet.vault_status().await?;
         let role = check_vault_key(
             status.config.as_ref(),
             status.layout.as_ref(),
@@ -378,21 +379,14 @@ impl Sage {
         let fingerprint = key.master_pk.get_fingerprint();
         let public_key = Bytes48::new(key.master_pk.to_bytes());
 
-        if let Some(ConfigWalletKind::Vault { keys, .. }) = self
-            .wallet_config
-            .wallets
-            .iter_mut()
-            .find(|entry| entry.fingerprint == wallet.fingerprint)
-            .map(|entry| &mut entry.kind)
-        {
-            keys.retain(|key| key.public_key != public_key);
-            keys.push(VaultKey {
+        self.add_vault_keys(
+            wallet.fingerprint,
+            [VaultKey {
                 fingerprint,
                 public_key,
                 derivation_index: None,
-            });
-        }
-
+            }],
+        );
         self.save_config()?;
 
         // The open wallet has to know which keys it can sign with.
@@ -407,7 +401,8 @@ impl Sage {
     ) -> Result<GetVaultRecoveryKitResponse> {
         let wallet = self.wallet()?;
         let (launcher_id, _keys) = self.open_vault(&wallet)?;
-        let config = vault_status(&wallet, launcher_id)
+        let config = wallet
+            .vault_status()
             .await?
             .config
             .ok_or(Error::UnknownVaultSetup)?;
@@ -489,6 +484,26 @@ impl Sage {
         Ok((*launcher_id, keys))
     }
 
+    /// Adds keys that a vault's wallet can sign with. They have to be in the keychain already.
+    pub(super) fn add_vault_keys(
+        &mut self,
+        fingerprint: u32,
+        new_keys: impl IntoIterator<Item = VaultKey>,
+    ) {
+        if let Some(ConfigWalletKind::Vault { keys, .. }) = self
+            .wallet_config
+            .wallets
+            .iter_mut()
+            .find(|entry| entry.fingerprint == fingerprint)
+            .map(|entry| &mut entry.kind)
+        {
+            for new_key in new_keys {
+                keys.retain(|key| key.public_key != new_key.public_key);
+                keys.push(new_key);
+            }
+        }
+    }
+
     /// Finds which of a vault's keys the keychain can sign with, including ones that are derived
     /// from a wallet's key.
     fn find_vault_keys(&self, public_keys: &[PublicKey]) -> Result<Vec<VaultKey>> {
@@ -537,11 +552,6 @@ impl Sage {
 
         Ok(found)
     }
-}
-
-async fn vault_status(wallet: &Wallet, launcher_id: Bytes32) -> Result<VaultStatus> {
-    let mut tx = wallet.db.read_tx().await?;
-    Ok(VaultStatus::load(&mut tx, launcher_id).await?)
 }
 
 /// Parses a key that has to be able to sign.

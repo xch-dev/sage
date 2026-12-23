@@ -10,10 +10,14 @@ mod splash;
 mod themes;
 mod transactions;
 mod vault_creation;
+mod vault_operations;
 mod vaults;
 mod wallet_connect;
 mod xchandles;
 
 pub use offers::MakeOfferRoyalties;
 pub use splash::SplashError;
+pub use vault_operations::run_vault_operations;
 pub use xchandles::{HandleLookup, HandleLookupOutcome};
+
+pub(crate) use vault_operations::MadeVaultOperation;

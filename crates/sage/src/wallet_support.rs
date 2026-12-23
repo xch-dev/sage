@@ -272,7 +272,7 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         | "get_vault_recovery_kit"
         | "get_reserved_coins" => VAULT,
 
-        "take_back_reserved_coins" => EndpointSupport::PerWallet {
+        "take_back_reserved_coins" | "change_vault_keys" => EndpointSupport::PerWallet {
             seed_phrase: Refused(Refusal::NotVault),
             public_key: Refused(Refusal::NotVault),
             vault: Works,

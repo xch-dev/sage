@@ -164,7 +164,7 @@ pub struct ReservedCoin {
     pub offer_id: Option<String>,
 }
 
-/// An everyday key for a vault that's about to be created
+/// An everyday key that a vault is about to have
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -210,6 +210,9 @@ pub enum VaultOperationKind {
 pub enum VaultOperationState {
     /// It isn't in a block yet. Sage keeps submitting it
     Pending,
+    /// It's submitted once the vault's other pending transactions are confirmed or have expired,
+    /// since nothing that was signed before it could be confirmed after it
+    Waiting,
     /// It's in a block, but a reorg could still undo that. If it does, Sage submits it again
     Confirming,
     /// The user cancelled it, but it could still happen until something else rules it out
@@ -225,6 +228,8 @@ pub enum VaultOperationState {
 pub struct VaultOperationInfo {
     pub kind: VaultOperationKind,
     pub state: VaultOperationState,
+    /// How the vault will be set up once it's done. It's `null` if that's how it's set up already
+    pub target: Option<VaultSetup>,
     /// The transaction fee
     pub fee: Amount,
     /// The fingerprint of the wallet that pays for it, or `null` if the vault does
@@ -255,4 +260,7 @@ pub struct VaultInfo {
     pub offer_mode: Option<VaultOfferMode>,
     /// What Sage is doing to the vault itself, such as creating it, until that's final
     pub operation: Option<VaultOperationInfo>,
+    /// The fingerprints of keys that Sage still has, but which the vault doesn't use anymore. They
+    /// can be deleted, since a reorg can't bring them back
+    pub former_keys: Vec<u32>,
 }

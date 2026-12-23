@@ -28,7 +28,7 @@ use super::{
 const TARGET: Bytes32 = Bytes32::new([1; 32]);
 
 /// An app with an open vault that has two coins of 1000.
-async fn setup() -> Result<(TestApp, u32, [Coin; 2])> {
+pub async fn setup() -> Result<(TestApp, u32, [Coin; 2])> {
     let mut app = connected_app().await?;
     let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
     let launcher_id = create_vault(&app, &config, &[]).await?;
@@ -50,7 +50,7 @@ async fn setup() -> Result<(TestApp, u32, [Coin; 2])> {
 }
 
 /// Pays with a coin, and returns what was signed.
-async fn pay(app: &TestApp, coin: Coin, auto_submit: bool) -> Result<SpendBundleJson> {
+pub async fn pay(app: &TestApp, coin: Coin, auto_submit: bool) -> Result<SpendBundleJson> {
     let made = app
         .send_xch(SendXch {
             address: Address::new(TARGET, "txch".to_string()).encode()?,

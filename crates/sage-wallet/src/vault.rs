@@ -8,7 +8,10 @@ mod marker;
 #[cfg(test)]
 mod mempool_records;
 mod offers;
+mod payment;
 mod pending;
+mod progress;
+mod replace;
 mod request;
 mod safety;
 mod sides;
@@ -29,7 +32,10 @@ pub use marker::*;
 #[cfg(test)]
 pub use mempool_records::*;
 pub use offers::*;
+pub use payment::*;
 pub use pending::*;
+pub use progress::*;
+pub use replace::*;
 pub use request::*;
 pub use safety::*;
 pub use sides::*;
