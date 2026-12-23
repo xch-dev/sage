@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, iter, sync::Arc, time::Duration};
 
 use chia_wallet_sdk::{chia::protocol::Bytes48, prelude::*};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -231,7 +231,7 @@ impl Sage {
         let (config, layout) = (preview.trace.config(), preview.trace.layout());
 
         if let Some(key) = &key {
-            check_vault_key(config, layout, key.master_pk)?;
+            check_vault_key(config, layout, key)?;
         }
 
         let fingerprint = assign_fingerprint(&launcher_id, |fingerprint| {
@@ -317,7 +317,7 @@ impl Sage {
             vault: VaultInfo {
                 operation: self.vault_operation_info(&wallet, &status, &keys).await?,
                 can_be_found: can_be_found(&wallet.db, status.config.as_ref()).await?,
-                former_keys: self.former_vault_keys(&wallet.db, &status, &keys).await?,
+                former_keys: self.former_vault_keys(&wallet, &status, &keys).await?,
                 offer_mode: status.offer_mode().map(|mode| match mode {
                     sage_wallet::VaultOfferMode::Normal => VaultOfferMode::Normal,
                     sage_wallet::VaultOfferMode::CoinSigned => VaultOfferMode::CoinSigned,
@@ -378,11 +378,8 @@ impl Sage {
         let key = parse_signing_key(&req.key)?;
 
         let status = wallet.vault_status().await?;
-        let role = check_vault_key(
-            status.config.as_ref(),
-            status.layout.as_ref(),
-            key.master_pk,
-        )?;
+        let (role, vault_key) =
+            check_vault_key(status.config.as_ref(), status.layout.as_ref(), &key)?;
 
         self.store_key(
             &key.master_pk,
@@ -392,24 +389,17 @@ impl Sage {
         )?;
         self.save_keychain()?;
 
-        let fingerprint = key.master_pk.get_fingerprint();
-        let public_key = Bytes48::new(key.master_pk.to_bytes());
-
-        self.add_vault_keys(
-            wallet.fingerprint,
-            [VaultKey {
-                fingerprint,
-                public_key,
-                derivation_index: None,
-            }],
-        );
+        self.add_vault_keys(wallet.fingerprint, [vault_key]);
         self.save_config()?;
 
         // The open wallet has to know which keys it can sign with.
         self.switch_wallet().await?;
         self.reconsider_finishing().await?;
 
-        Ok(AddVaultKeyResponse { fingerprint, role })
+        Ok(AddVaultKeyResponse {
+            fingerprint: vault_key.fingerprint,
+            role,
+        })
     }
 
     pub async fn get_vault_recovery_kit(
@@ -601,15 +591,37 @@ fn parse_signing_key(key: &str) -> Result<ParsedKey> {
     Ok(key)
 }
 
-/// Makes sure that a key is one of a vault's, before it's saved as one.
+/// Makes sure that a key is one of a vault's before it's saved as one, or that it's of a wallet which
+/// one of them is derived from.
 fn check_vault_key(
     config: Option<&VaultConfig>,
     layout: Option<&VaultLayout>,
-    key: PublicKey,
-) -> Result<VaultKeyRole> {
-    match vault_key_role(config, layout, key) {
-        VaultKeyRole::None if config.is_none() => Err(Error::UnknownVaultSetup),
-        VaultKeyRole::None => Err(Error::NotVaultKey),
-        role => Ok(role),
+    key: &ParsedKey,
+) -> Result<(VaultKeyRole, VaultKey)> {
+    let fingerprint = key.master_pk.get_fingerprint();
+    let own = (None, key.master_pk);
+    let derived = key
+        .master_sk
+        .iter()
+        .flat_map(|master_sk| find_derived_vault_keys(master_sk, &vault_bls_keys(config, layout)))
+        .map(|(index, public_key)| (Some(index), public_key));
+
+    for (derivation_index, public_key) in iter::once(own).chain(derived) {
+        let role = vault_key_role(config, layout, public_key);
+
+        if role != VaultKeyRole::None {
+            let vault_key = VaultKey {
+                fingerprint,
+                public_key: Bytes48::new(public_key.to_bytes()),
+                derivation_index,
+            };
+            return Ok((role, vault_key));
+        }
     }
+
+    Err(if config.is_none() {
+        Error::UnknownVaultSetup
+    } else {
+        Error::NotVaultKey
+    })
 }

@@ -18,19 +18,29 @@ use sage_database::{
 use sage_wallet::{VaultMarker, VaultSafetyError, VaultStatus, Wallet, WalletError};
 
 use crate::{
-    Error, Result, Sage, check_separate_vault_keys, parse_amount, parse_key, vault_finish_option,
+    Error, Result, Sage, check_separate_vault_keys, find_vault_key, parse_amount, parse_key,
+    vault_finish_option,
 };
 
 use super::{
     vault_creation::{lowest_replacement_fee, pending_operation, replacement_fee},
     vault_operations::{
-        OperationPayment, PlannedOperation, ensure_not_changing, has_had, replace_signers,
-        replaceable_config,
+        DoneOperation, OperationRequest, PlannedOperation, ensure_not_changing, has_had,
+        replace_signers, replaceable_config,
     },
 };
 
 /// Recovery keys that were only entered to start a recovery, by launcher.
 pub type EnteredRecoveryKeys = HashMap<Bytes32, Vec<SecretKey>>;
+
+impl From<DoneOperation> for VaultRecoveryResponse {
+    fn from(done: DoneOperation) -> Self {
+        Self {
+            fee: Amount::u64(done.fee),
+            payer: done.payer,
+        }
+    }
+}
 
 impl Sage {
     pub async fn start_vault_recovery(
@@ -91,56 +101,27 @@ impl Sage {
         };
 
         let fee = parse_amount(req.fee)?;
-        let payer = self
-            .recovery_payer(req.payer, fee, req.fee_per_cost)
-            .await?;
-        let (payer, payer_info) = self.operation_payer(payer).await?;
-        let _payer_guard = match &payer {
-            Some(payer) => Some(payer.lock_spends().await),
-            None => None,
+        let request = OperationRequest {
+            payer: self
+                .recovery_payer(req.payer, fee, req.fee_per_cost)
+                .await?,
+            fee,
+            fee_per_cost: req.fee_per_cost,
+            new_keys: everyday_keys,
+            auto_submit: req.auto_submit,
         };
 
-        let made = self
-            .make_vault_operation(
-                &wallet,
-                &status,
-                &plan,
-                OperationPayment {
-                    payer: payer.as_deref(),
-                    fee,
-                    fee_per_cost: req.fee_per_cost,
-                    coin_ids: Vec::new(),
-                },
-            )
-            .await?;
-        let fee = self.cost_rules().await?.fee(&made.coin_spends)?;
-
-        let response = VaultRecoveryResponse {
-            fee: Amount::u64(fee),
-            payer: payer_info,
-        };
-
-        if !req.auto_submit {
-            return Ok(response);
+        // Nothing can be submitted yet, but this has to be there by then. They're forgotten if it
+        // doesn't get that far.
+        if req.auto_submit {
+            self.keep_entered_keys(launcher_id, entered_keys);
         }
 
-        let spend_bundle = self
-            .sign_vault_operation(&wallet, &status, &plan, payer.as_deref(), &made)
+        let done = self
+            .do_vault_operation(&wallet, &status, &plan, request)
             .await?;
 
-        // Once it's submitted, the new keys are the only ones that will control the vault.
-        self.save_vault_keys(&everyday_keys)?;
-        self.add_vault_keys(wallet.fingerprint, everyday_keys.iter().map(|key| key.key));
-        self.save_config()?;
-        self.keep_entered_keys(launcher_id, entered_keys);
-
-        self.insert_vault_operation(&wallet, &plan, payer.as_deref(), &made, spend_bundle, fee)
-            .await?;
-
-        // The open wallet has to know the new keys. The transaction is submitted from here on.
-        self.switch_wallet().await?;
-
-        Ok(response)
+        Ok(done.into())
     }
 
     pub async fn continue_vault_recovery(
@@ -234,64 +215,29 @@ impl Sage {
             expires_at: None,
         };
 
-        let (payer, payer_info) = self.operation_payer(req.payer).await?;
-        let _payer_guard = match &payer {
-            Some(payer) => Some(payer.lock_spends().await),
-            None => None,
-        };
-
-        // Whatever the paying wallet still holds coins for spends the same coin of the vault, so it
-        // can't happen anymore once the recovery is stopped.
-        let coin_ids = match &payer {
-            Some(payer) => payer.db.held_coin_ids(launcher_id).await?,
-            None => Vec::new(),
-        };
-
         // Nodes may already have what finishes the recovery, which they only replace for more.
         // Stopping it is too important to insist on that if the user picked another fee.
         let lowest_fee = replaced
             .filter(|row| row.operation.kind == VaultOperationKind::FinishRecovery)
             .map_or(0, |row| lowest_replacement_fee(row.operation.fee));
 
-        let made = self
-            .make_vault_operation(
-                &wallet,
-                &status,
-                &plan,
-                OperationPayment {
-                    payer: payer.as_deref(),
-                    fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
-                    fee_per_cost: req.fee_per_cost,
-                    coin_ids,
-                },
-            )
-            .await?;
-        let fee = self.cost_rules().await?.fee(&made.coin_spends)?;
-
-        let response = VaultRecoveryResponse {
-            fee: Amount::u64(fee),
-            payer: payer_info,
+        let request = OperationRequest {
+            payer: req.payer,
+            fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
+            fee_per_cost: req.fee_per_cost,
+            new_keys: if req.save_recovery_keys {
+                recovery_keys
+            } else {
+                Vec::new()
+            },
+            auto_submit: req.auto_submit,
         };
 
-        if !req.auto_submit {
-            return Ok(response);
-        }
-
-        let spend_bundle = self
-            .sign_vault_operation(&wallet, &status, &plan, payer.as_deref(), &made)
+        let done = self
+            .do_vault_operation(&wallet, &status, &plan, request)
             .await?;
 
-        if req.save_recovery_keys {
-            self.save_vault_keys(&recovery_keys)?;
-            self.add_vault_keys(wallet.fingerprint, recovery_keys.iter().map(|key| key.key));
-            self.save_config()?;
-        }
-
-        self.insert_vault_operation(&wallet, &plan, payer.as_deref(), &made, spend_bundle, fee)
-            .await?;
-        self.switch_wallet().await?;
-
-        Ok(response)
+        Ok(done.into())
     }
 
     pub async fn finish_vault_recovery(
@@ -351,45 +297,21 @@ impl Sage {
         };
 
         let fee = parse_amount(req.fee)?;
-        let payer = self
-            .recovery_payer(req.payer, fee, req.fee_per_cost)
-            .await?;
-        let (payer, payer_info) = self.operation_payer(payer).await?;
-        let _payer_guard = match &payer {
-            Some(payer) => Some(payer.lock_spends().await),
-            None => None,
+        let request = OperationRequest {
+            payer: self
+                .recovery_payer(req.payer, fee, req.fee_per_cost)
+                .await?,
+            fee,
+            fee_per_cost: req.fee_per_cost,
+            new_keys: Vec::new(),
+            auto_submit: req.auto_submit,
         };
 
-        let made = self
-            .make_vault_operation(
-                &wallet,
-                &status,
-                &plan,
-                OperationPayment {
-                    payer: payer.as_deref(),
-                    fee,
-                    fee_per_cost: req.fee_per_cost,
-                    coin_ids: Vec::new(),
-                },
-            )
+        let done = self
+            .do_vault_operation(&wallet, &status, &plan, request)
             .await?;
-        let fee = self.cost_rules().await?.fee(&made.coin_spends)?;
 
-        let response = VaultRecoveryResponse {
-            fee: Amount::u64(fee),
-            payer: payer_info,
-        };
-
-        if req.auto_submit {
-            let spend_bundle = self
-                .sign_vault_operation(&wallet, &status, &plan, payer.as_deref(), &made)
-                .await?;
-
-            self.insert_vault_operation(&wallet, &plan, payer.as_deref(), &made, spend_bundle, fee)
-                .await?;
-        }
-
-        Ok(response)
+        Ok(done.into())
     }
 
     pub async fn acknowledge_vault_recovery(
@@ -449,12 +371,23 @@ impl Sage {
         Ok(merge_keys(keys, &entered))
     }
 
-    pub(super) fn has_recovery_keys(&self, wallet: &Wallet, status: &VaultStatus) -> Result<bool> {
-        let Some(config) = &status.config else {
+    /// Whether an operation can't be signed again until the user enters the recovery keys, since Sage
+    /// doesn't have them.
+    pub(super) fn needs_recovery_keys(
+        &self,
+        wallet: &Wallet,
+        status: &VaultStatus,
+        row: &VaultOperationRow,
+    ) -> Result<bool> {
+        if row.operation.kind != VaultOperationKind::StartRecovery {
             return Ok(false);
+        }
+
+        let Some(config) = &status.config else {
+            return Ok(true);
         };
         let keys = self.recovery_secret_keys(wallet, status)?;
-        Ok(ensure_enough(&config.recovery, &keys).is_ok())
+        Ok(ensure_enough(&config.recovery, &keys).is_err())
     }
 
     fn keep_entered_keys(&self, launcher_id: Bytes32, keys: Vec<SecretKey>) {
@@ -556,10 +489,7 @@ impl Sage {
                 continue;
             }
 
-            let Some(key) = keys
-                .iter()
-                .find(|key| key.public_key.to_bytes() == public_key.to_bytes())
-            else {
+            let Some(key) = find_vault_key(&keys, public_key) else {
                 continue;
             };
 

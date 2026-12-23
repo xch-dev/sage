@@ -281,6 +281,8 @@ pub struct VaultOperationInfo {
     pub required_confirmations: u32,
     /// Why nodes turned it down the last time that it was submitted
     pub error: Option<String>,
+    /// When it was started, in seconds since the Unix epoch
+    pub started_at: u64,
 }
 
 /// The vault of an open wallet

@@ -259,7 +259,7 @@ pub enum Error {
     #[error("Couldn't tell whether a vault is still being created: {0}")]
     VaultCreationCheck(#[source] sqlx::Error),
 
-    #[error("A vault's addresses don't have public keys. Sign by address instead")]
+    #[error("A vault can't sign messages, since its addresses don't have public keys")]
     VaultPublicKeys,
 
     #[error("A vault's change always returns to the vault")]

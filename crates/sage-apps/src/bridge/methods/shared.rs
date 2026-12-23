@@ -49,6 +49,12 @@ pub(crate) trait BridgeMethod: Send + Sync {
         false
     }
 
+    /// Whether the method signs with the key of one of the wallet's addresses, which a vault's don't
+    /// have.
+    fn signs_with_public_key(&self) -> bool {
+        false
+    }
+
     /// Override only when approved execution differs from the normal request path.
     async fn handle_approved(
         &self,

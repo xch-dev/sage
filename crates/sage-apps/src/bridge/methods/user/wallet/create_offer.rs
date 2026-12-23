@@ -387,7 +387,8 @@ impl ValidatedOffer {
             // A fixed fee, so the approval shows exactly what the split may cost.
             pre_split_fee: self.pre_split_fee.map(Amount::Number),
             pre_split_fee_per_cost: None,
-            reserve_coins: self.reserves_coins.then_some(true),
+            // What the approval showed, even if the vault's default has changed since.
+            reserve_coins: Some(self.reserves_coins),
         }
     }
 }

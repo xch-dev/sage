@@ -188,6 +188,10 @@ async fn process_shared(
                 "view_only_vault",
                 "This vault's everyday keys aren't in Sage, so it can't sign",
             )),
+            Some(WalletAccess::Vault) if method.signs_with_public_key() => Some((
+                "vault_public_keys",
+                "A vault can't sign messages, since its addresses don't have public keys",
+            )),
             // A wallet with only a public key can still create a transaction for the app to use.
             Some(WalletAccess::SeedPhrase | WalletAccess::PublicKey | WalletAccess::Vault)
             | None => None,

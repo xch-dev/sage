@@ -71,7 +71,7 @@ refuses a spend unless:
 - Every message goes to a coin whose spend is part of the transaction and is exactly what the message
   allows. Otherwise somebody could add the missing spend later.
 - The vault's keys stay the same, unless it's from one of the commands that change them.
-- It expires, other than when a vault is created.
+- It expires, other than when a vault is created, or for an offer that's meant to last.
 - It makes no coins other than the vault itself, a recovery marker, or the launcher for a mint.
 
 Sage also refuses to go back to keys that the vault had before, since that could bring back old
@@ -87,7 +87,8 @@ one of them can be confirmed.
 | Partial  | Locks the amount in a [CHIP-0052](https://github.com/Chia-Network/chips) coin | Cancelling it, which takes back what's left of it |
 
 - Offers from a vault expire after 7 days by default. Somebody who takes a normal offer can hold up a
-  recovery for a block, so one that never expires comes with a warning.
+  recovery for a block, so one that never expires comes with a warning. `make_partial_offer` has no
+  default, since taking a partial offer doesn't involve the vault.
 - Reserved and partial offers don't depend on the vault's keys, so they can still be taken after the
   keys change. Changing them offers to cancel these first.
 - A vault that hasn't been used since its keys were set, or whose keys sign with `AGG_SIG_ME`,
@@ -118,9 +119,8 @@ says in its documentation what it does for a vault. The ones that are only for v
 
 Over WalletConnect and in Sage Apps:
 
-- `chip0002_getPublicKeys` returns nothing, and `chip0002_signMessage` is refused, since a vault's
-  address has no public key. `chia_signMessageByAddress` works. Its signature is by the vault, so
-  only apps that know about those can verify it.
+- `chip0002_getPublicKeys` returns nothing. `chip0002_signMessage` and `chia_signMessageByAddress`
+  are refused, since a vault's address has no public key.
 - `chip0002_signCoinSpends` works if the app builds the vault's spend itself, and it passes the check
   above. If it doesn't, it's refused before the user is asked.
 - Offers without an expiration get the default of 7 days, which the user sees before approving it.

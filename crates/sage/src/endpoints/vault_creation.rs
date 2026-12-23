@@ -16,10 +16,9 @@ use sage_database::{
     VaultOperationKind, VaultOperationRow, VaultSigners,
 };
 use sage_wallet::{
-    FETCH_COINS_TIMEOUT, KeychainVaultSigner, NEW_VAULT_AMOUNT, NewVault, VaultAction, VaultCheck,
-    VaultCreation, VaultMarker, VaultStatus, Wallet, WalletError, fetch_coins_from_peers,
-    insert_vault_layout, is_fully_signed, missing_vault_markers, sign_vault_spends,
-    vault_payment_coin_id, vault_transaction_hash,
+    FETCH_COINS_TIMEOUT, NEW_VAULT_AMOUNT, NewVault, VaultAction, VaultCreation, VaultMarker,
+    VaultStatus, Wallet, fetch_coins_from_peers, insert_vault_layout, missing_vault_markers,
+    vault_payment_coin_id,
 };
 use sqlx::SqlitePool;
 use tracing::warn;
@@ -69,6 +68,15 @@ impl CreatedKey {
 
     pub(super) fn public_key(&self) -> PublicKey {
         self.secret_key.public_key()
+    }
+}
+
+pub(super) fn vault_payer_info(wallet: &WalletEntry, balance: u128) -> VaultPayer {
+    VaultPayer {
+        fingerprint: wallet.fingerprint,
+        name: wallet.name.clone(),
+        emoji: wallet.emoji.clone(),
+        balance: Amount::u128(balance),
     }
 }
 
@@ -502,15 +510,7 @@ impl Sage {
                 }
             };
 
-            payers.push((
-                balance,
-                VaultPayer {
-                    fingerprint: wallet.fingerprint,
-                    name: wallet.name.clone(),
-                    emoji: wallet.emoji.clone(),
-                    balance: Amount::u128(balance),
-                },
-            ));
+            payers.push((balance, vault_payer_info(wallet, balance)));
         }
 
         payers.sort_by(|(a, _), (b, _)| b.cmp(a));
@@ -783,45 +783,15 @@ impl Sage {
         creation: &VaultCreation,
         keys: &[SecretKey],
     ) -> Result<SpendBundle> {
-        let agg_sig_constants = AggSigConstants::new(self.network().agg_sig_me());
-        let public_keys = keys.iter().map(SecretKey::public_key).collect_vec();
-        let status = VaultStatus::missing();
-
-        let checked = VaultCheck {
-            launcher_id: creation.launcher_id,
-            status: &status,
-            keys: &public_keys,
-            agg_sig_constants: &agg_sig_constants,
-            action: VaultAction::Create { target: config },
-        }
-        .check(creation.coin_spends.clone())?;
-
-        let spend_bundle = sign_vault_spends(
-            &KeychainVaultSigner::new(keys.to_vec()),
-            checked,
-            vault_transaction_hash(&creation.coin_spends),
-            true,
+        self.sign_checked(
+            creation.launcher_id,
+            &VaultStatus::missing(),
+            VaultAction::Create { target: config },
+            keys,
+            &creation.coin_spends,
+            Some(payer),
         )
-        .await?;
-
-        let spend_bundle = payer
-            .sign_transaction(
-                spend_bundle,
-                &agg_sig_constants,
-                self.master_secret_key(payer)?,
-                true,
-            )
-            .await?;
-
-        if !is_fully_signed(
-            &spend_bundle.coin_spends,
-            &spend_bundle.aggregated_signature,
-            &agg_sig_constants,
-        )? {
-            return Err(WalletError::UnknownPublicKey.into());
-        }
-
-        Ok(spend_bundle)
+        .await
     }
 
     async fn save_vault_creation(

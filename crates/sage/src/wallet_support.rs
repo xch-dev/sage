@@ -247,21 +247,11 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
             watch: Refused(Refusal::WatchOnly),
         },
 
-        "sign_message_with_public_key" => EndpointSupport::PerWallet {
+        "sign_message_with_public_key" | "sign_message_by_address" => EndpointSupport::PerWallet {
             seed_phrase: Works,
             public_key: Refused(Refusal::PublicKeyOnly),
             vault: Refused(Refusal::NoPublicKeys),
             view_only_vault: Refused(Refusal::NoPublicKeys),
-            watch: Refused(Refusal::WatchOnly),
-        },
-
-        "sign_message_by_address" => EndpointSupport::PerWallet {
-            seed_phrase: Works,
-            public_key: Refused(Refusal::PublicKeyOnly),
-            vault: Differs(
-                "signs as the vault, which only apps that know about vault signatures can verify",
-            ),
-            view_only_vault: Refused(Refusal::ViewOnlyVault),
             watch: Refused(Refusal::WatchOnly),
         },
 
@@ -484,6 +474,22 @@ mod tests {
             missing.is_empty(),
             "decide what these do for each kind of wallet: {missing:?}"
         );
+    }
+
+    /// There's no key that a message could be signed with, whether or not Sage has the vault's keys.
+    #[test]
+    fn test_vaults_dont_sign_messages() {
+        for endpoint in ["sign_message_by_address", "sign_message_with_public_key"] {
+            let support = endpoint_support(endpoint).expect("in the table");
+
+            for access in [WalletAccess::Vault, WalletAccess::ViewOnlyVault] {
+                assert_eq!(
+                    support.for_wallet(access),
+                    Refused(Refusal::NoPublicKeys),
+                    "{endpoint} for {access:?}"
+                );
+            }
+        }
     }
 
     /// Everything that spends or signs is refused for wallets without keys.

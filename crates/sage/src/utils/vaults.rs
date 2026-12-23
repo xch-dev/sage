@@ -34,6 +34,12 @@ pub fn find_derived_vault_keys(
         .collect()
 }
 
+/// What Sage has for one of a vault's keys, if anything.
+pub fn find_vault_key(keys: &[VaultKey], public_key: PublicKey) -> Option<&VaultKey> {
+    keys.iter()
+        .find(|key| key.public_key.to_bytes() == public_key.to_bytes())
+}
+
 /// Every BLS key that could sign for a vault, now or once a running recovery finishes.
 pub fn vault_bls_keys(
     config: Option<&VaultConfig>,
@@ -108,10 +114,7 @@ fn vault_key_group(signers: &VaultSigners, keys: &[VaultKey]) -> Result<VaultKey
     for member in &signers.members {
         let (kind, key, fingerprint) = match *member {
             VaultMember::Bls { public_key, .. } => {
-                let fingerprint = keys
-                    .iter()
-                    .find(|key| key.public_key.to_bytes() == public_key.to_bytes())
-                    .map(|key| key.fingerprint);
+                let fingerprint = find_vault_key(keys, public_key).map(|key| key.fingerprint);
 
                 if fingerprint.is_some() {
                     available.push(public_key);
@@ -237,10 +240,7 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
 fn can_sign_side(signers: &VaultSigners, keys: &[VaultKey]) -> bool {
     let available: Vec<PublicKey> = signers
         .bls_keys()
-        .filter(|public_key| {
-            keys.iter()
-                .any(|key| key.public_key.to_bytes() == public_key.to_bytes())
-        })
+        .filter(|&public_key| find_vault_key(keys, public_key).is_some())
         .collect();
 
     signers.can_sign_with(&available)
@@ -250,10 +250,7 @@ fn can_sign_side(signers: &VaultSigners, keys: &[VaultKey]) -> bool {
 fn can_others_sign(signers: &VaultSigners, keys: &[VaultKey]) -> bool {
     let ours = signers
         .bls_keys()
-        .filter(|public_key| {
-            keys.iter()
-                .any(|key| key.public_key.to_bytes() == public_key.to_bytes())
-        })
+        .filter(|&public_key| find_vault_key(keys, public_key).is_some())
         .count();
 
     signers.members.len() - ours >= signers.threshold
