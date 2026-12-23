@@ -26,14 +26,13 @@ import { UnitAmount } from '@/components/vaults/VaultCostPanel';
 import { VaultPage } from '@/components/vaults/VaultPage';
 import { VaultPaymentPanel } from '@/components/vaults/VaultPaymentPanel';
 import { useVault } from '@/contexts/VaultContext';
-import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { useNewWords } from '@/hooks/useNewWords';
 import { useOpenVaultOffers } from '@/hooks/useOpenVaultOffers';
 import { useStepFocus } from '@/hooks/useStepFocus';
 import { useVaultCost } from '@/hooks/useVaultCost';
 import { useVaultPayment, VaultPaymentParams } from '@/hooks/useVaultPayment';
-import { toCustomError } from '@/lib/errors';
+import { useVaultSubmit, VaultSubmission } from '@/hooks/useVaultSubmit';
 import {
   canUseVault,
   describeKeys,
@@ -57,8 +56,9 @@ const REVIEW_STEP = 3;
 export function ChangeVaultKeys() {
   const navigate = useNavigate();
   const { vault } = useVault();
+  const { addError } = useErrors();
   const [step, setStep] = useState(CHOOSE_STEP);
-  const [pending, setPending] = useState(false);
+  const submission = useVaultSubmit(addError);
 
   return (
     <VaultPage
@@ -67,15 +67,14 @@ export function ChangeVaultKeys() {
         step === CHOOSE_STEP ? navigate('/keys') : setStep(CHOOSE_STEP)
       }
       // It stays open while it's submitted, so that an error isn't lost.
-      isPossible={pending || (vault !== null && canChange(vault))}
+      isPossible={submission.pending || (vault !== null && canChange(vault))}
     >
       {vault?.setup && (
         <ChangeForm
           setup={vault.setup}
           step={step}
           setStep={setStep}
-          pending={pending}
-          setPending={setPending}
+          submission={submission}
         />
       )}
     </VaultPage>
@@ -89,21 +88,17 @@ interface ChangeFormProps {
   setup: VaultSetup;
   step: number;
   setStep: (step: number) => void;
-  pending: boolean;
-  setPending: (pending: boolean) => void;
+  submission: VaultSubmission;
 }
 
 function ChangeForm({
   setup,
   step,
   setStep,
-  pending,
-  setPending,
+  submission: { pending, submit },
 }: ChangeFormProps) {
   const navigate = useNavigate();
   const { refreshVault } = useVault();
-  const { addError } = useErrors();
-  const { promptIfEnabled } = useBiometric();
   const headingRef = useStepFocus(step);
   const { mnemonic, regenerate } = useNewWords(true);
   const offers = useOpenVaultOffers();
@@ -158,12 +153,11 @@ function ChangeForm({
     offers !== null &&
     (offer_ids.length === 0 || cancelCost.cost !== null);
 
-  const change = async () => {
-    const { confirmed } = payment;
-    if (!isReady || !confirmed || !(await promptIfEnabled())) return;
-    setPending(true);
+  const change = () =>
+    submit(async () => {
+      const { confirmed } = payment;
+      if (!isReady || !confirmed) return;
 
-    try {
       if (cancelCost.cost) {
         await commands.cancelOffers({
           offer_ids,
@@ -179,12 +173,7 @@ function ChangeForm({
       );
       navigate('/keys');
       void refreshVault();
-    } catch (error) {
-      addError(toCustomError(error));
-    } finally {
-      setPending(false);
-    }
-  };
+    });
 
   const names = changesRecovery
     ? [t`Choose`, t`New Recovery Key`, t`Verify`, t`Review`]
@@ -364,6 +353,8 @@ function ChangeForm({
               <OpenOffers
                 ending={offers.ending.length}
                 takeable={takeable.length}
+                stuck={offers.stuck.length}
+                hasLeftovers={offers.hasLeftovers}
                 cancels={cancelsOffers}
                 onCancelsChange={setCancelsOffers}
                 cost={
@@ -445,6 +436,8 @@ function NewEverydayKeys({ everyday }: { everyday: EverydayKeys }) {
 function OpenOffers({
   ending,
   takeable,
+  stuck,
+  hasLeftovers,
   cancels,
   onCancelsChange,
   cost,
@@ -452,23 +445,29 @@ function OpenOffers({
 }: {
   ending: number;
   takeable: number;
+  stuck: number;
+  hasLeftovers: boolean;
   cancels: boolean;
   onCancelsChange: (cancels: boolean) => void;
   cost: ReactNode;
   error: string | null;
 }) {
-  const count = ending + takeable;
-  if (count === 0) return null;
+  const count = ending + takeable + stuck;
+  if (count === 0 && !hasLeftovers) return null;
 
   return (
     <Alert>
       <TriangleAlert className='h-4 w-4' />
       <AlertTitle>
-        <Plural
-          value={count}
-          one='You have # open offer'
-          other='You have # open offers'
-        />
+        {count > 0 ? (
+          <Plural
+            value={count}
+            one='You have # open offer'
+            other='You have # open offers'
+          />
+        ) : (
+          <Trans>Coins are set aside for other offers</Trans>
+        )}
       </AlertTitle>
       <AlertDescription className='space-y-2'>
         {ending > 0 && (
@@ -494,8 +493,8 @@ function OpenOffers({
                 label={
                   <Plural
                     value={takeable}
-                    one='Cancel it first'
-                    other='Cancel them first'
+                    one='Cancel It First'
+                    other='Cancel Them First'
                   />
                 }
                 description={
@@ -518,6 +517,24 @@ function OpenOffers({
               </p>
             )}
           </>
+        )}
+        {stuck > 0 && (
+          <p>
+            <Plural
+              value={stuck}
+              one="# offer can't be cancelled yet, so somebody could still take it afterwards."
+              other="# offers can't be cancelled yet, so somebody could still take them afterwards."
+            />
+          </p>
+        )}
+        {hasLeftovers && (
+          <p>
+            <Trans>
+              The Offers page lists coins that are set aside for offers which
+              are over or which this wallet doesn&apos;t have. Take them back
+              there, or somebody may still be able to take those offers.
+            </Trans>
+          </p>
         )}
       </AlertDescription>
     </Alert>

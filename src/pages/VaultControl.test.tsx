@@ -27,7 +27,10 @@ const mocks = vi.hoisted(() => ({
   changeVaultKeys: vi.fn(),
   deleteKey: vi.fn(),
   finishVaultRecovery: vi.fn(),
+  continueVaultRecovery: vi.fn(),
   getOffers: vi.fn(),
+  getOffer: vi.fn(),
+  getReservedCoins: vi.fn(),
   getVaultPayers: vi.fn(),
   startVaultRecovery: vi.fn(),
   stopVaultRecovery: vi.fn(),
@@ -36,6 +39,7 @@ const mocks = vi.hoisted(() => ({
 
 // Not a real phrase.
 const words = Array.from({ length: 24 }, (_, i) => `word${i + 1}`).join(' ');
+const otherWords = words.replace(/word/g, 'other');
 
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('@/bindings', () => ({
@@ -133,18 +137,29 @@ const viewOnly = (info: Partial<VaultInfo> = {}) =>
     ...info,
   });
 
-const offer = (offer_id: string, reserved_coins: boolean) =>
+const offer = (
+  offer_id: string,
+  reserved_coins: boolean,
+  status: OfferRecord['status'] = 'active',
+) =>
   ({
     offer_id,
     reserved_coins,
     kind: 'full',
-    status: 'active',
+    status,
     summary: { partial: null },
   }) as unknown as OfferRecord;
 
+const mockOffers = (offers: OfferRecord[]) =>
+  mocks.getOffers.mockImplementation(async ({ status }) => {
+    const found = offers.filter((offer) => offer.status === status);
+    return { offers: found, total: found.length };
+  });
+
 beforeEach(() => {
   mocks.getVaultPayers.mockResolvedValue({ payers: [payer] });
-  mocks.getOffers.mockResolvedValue({ offers: [], total: 0 });
+  mockOffers([]);
+  mocks.getReservedCoins.mockResolvedValue({ coins: [] });
   mocks.startVaultRecovery.mockResolvedValue({ fee: '100', payer });
   mocks.stopVaultRecovery.mockResolvedValue({ fee: '100', payer: null });
   mocks.finishVaultRecovery.mockResolvedValue({ fee: '100', payer });
@@ -274,10 +289,7 @@ it("doesn't recover with the everyday key, but adds it", async () => {
 });
 
 it('cancels the offers that could still be taken before it changes the keys', async () => {
-  mocks.getOffers.mockResolvedValue({
-    offers: [offer('normal', false), offer('reserved', true)],
-    total: 2,
-  });
+  mockOffers([offer('normal', false), offer('reserved', true)]);
   renderPage('/keys/change', vault());
   fireEvent.click(button('Continue'));
   await screen.findByText('You have 2 open offers');
@@ -319,6 +331,20 @@ it('cancels the offers that could still be taken before it changes the keys', as
     fee_per_cost: null,
     auto_submit: true,
   });
+});
+
+it("says which offers it can't cancel before it changes the keys", async () => {
+  mockOffers([offer('unconfirmed', true, 'pending')]);
+  mocks.getReservedCoins.mockResolvedValue({
+    coins: [{ coin_id: '01', asset: {}, amount: '5', offer_id: null }],
+  });
+  renderPage('/keys/change', vault());
+  fireEvent.click(button('Continue'));
+  await screen.findByText('You have 1 open offer');
+  screen.getByText(/can't be cancelled yet/);
+  screen.getByText(/The Offers page lists coins/);
+  await waitForButton('Change Keys');
+  expect(mocks.cancelOffers).not.toHaveBeenCalled();
 });
 
 it('changes only the recovery key and wait', async () => {
@@ -377,6 +403,79 @@ it('stops a recovery that somebody else started with a new recovery key', async 
     fee_per_cost: null,
     auto_submit: true,
   });
+});
+
+it('stops a recovery even while something else is being done to the vault', async () => {
+  const waiting = {
+    kind: 'finish_recovery',
+    state: 'waiting',
+    target: null,
+    fee: '1',
+    payer: null,
+    confirmations: 0,
+    required_confirmations: 32,
+    error: null,
+    started_at: 1,
+  } as const;
+  renderPage('/keys/replace-recovery', {
+    ...recovering({ is_expected: false }),
+    operation: waiting,
+  });
+  await backUpWords();
+  await waitForButton('Stop the Recovery');
+  cleanup();
+
+  renderPage('/keys/replace-recovery', {
+    ...recovering({ is_expected: false }),
+    operation: { ...waiting, kind: 'stop_recovery', state: 'pending' },
+  });
+  expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+});
+
+it("warns about an open recovery that Sage can't stop", () => {
+  renderPage('/notices', recovering({ is_sealed: false, can_stop: false }));
+  expect(screen.getByRole('alert').textContent).toContain('left it open');
+  button('Add Everyday Key');
+});
+
+it('asks for each of the recovery keys that are needed again', async () => {
+  mocks.continueVaultRecovery.mockResolvedValue({});
+  const key = (key: string) => signers(key, null).keys[0];
+  renderPage(
+    '/notices',
+    viewOnly({
+      setup: {
+        ...setup,
+        recovery: {
+          keys: [key('01'), key('02'), key('03')],
+          threshold: 2,
+          can_sign: false,
+        },
+      },
+      operation: {
+        kind: 'start_recovery',
+        state: 'needs_key',
+        target: null,
+        fee: '1',
+        payer: 7,
+        confirmations: 0,
+        required_confirmations: 32,
+        error: null,
+        started_at: 1,
+      },
+    }),
+  );
+  const fields = screen.getAllByRole('textbox');
+  expect(fields).toHaveLength(2);
+  fireEvent.change(fields[0], { target: { value: words } });
+  expect(isDisabled('Continue')).toBe(true);
+  fireEvent.change(fields[1], { target: { value: otherWords } });
+  fireEvent.click(button('Continue'));
+  await waitFor(() =>
+    expect(mocks.continueVaultRecovery).toHaveBeenCalledWith({
+      recovery_keys: [words, otherWords],
+    }),
+  );
 });
 
 it('asks for the everyday key if only that can stop a recovery', () => {
@@ -452,6 +551,7 @@ it("shows what's in the way of a key change", async () => {
         confirmations: 0,
         required_confirmations: 32,
         error: null,
+        started_at: 1,
       },
     }),
   );

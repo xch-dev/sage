@@ -1,7 +1,6 @@
 import {
   commands,
   events,
-  OfferRecord,
   ReservedCoin,
   TransactionResponse,
 } from '@/bindings';
@@ -14,8 +13,7 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
 import { feeParams, feeWithinBalance } from '@/lib/fees';
-import { fetchOfferRecords } from '@/lib/offers';
-import { canCancelOffer } from '@/lib/partialOffers';
+import { fetchLeftoverCoins } from '@/lib/reservedCoins';
 import { formatFungibleAmount } from '@/lib/transactionSummary';
 import { useWalletState } from '@/state';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -32,12 +30,6 @@ interface ReservedGroup {
   coins: ReservedCoin[];
 }
 
-/** Whether what's done with the offer itself doesn't give its coins back. */
-function isLeftOver(coin: ReservedCoin, offers: Map<string, OfferRecord>) {
-  const offer = coin.offer_id === null ? null : offers.get(coin.offer_id);
-  return !offer || (offer.status !== 'pending' && !canCancelOffer(offer));
-}
-
 /** The coins that the open vault set aside for offers which are over, or which this wallet doesn't
  *  have. Otherwise they'd be missing from the balance without anything to explain it. */
 export function ReservedCoins() {
@@ -48,17 +40,8 @@ export function ReservedCoins() {
 
   const refresh = useCallback(async () => {
     try {
-      const { coins } = await commands.getReservedCoins({});
-      const offerIds = [...new Set(coins.flatMap((c) => c.offer_id ?? []))];
-      const offers = new Map(
-        (await fetchOfferRecords(offerIds, addError)).map((offer) => [
-          offer.offer_id,
-          offer,
-        ]),
-      );
-
       const groups = new Map<string, ReservedGroup>();
-      for (const coin of coins.filter((coin) => isLeftOver(coin, offers))) {
+      for (const coin of await fetchLeftoverCoins(addError)) {
         // It isn't known which of the others belong together.
         const key = coin.offer_id ?? coin.coin_id;
         const group = groups.get(key) ?? { offerId: coin.offer_id, coins: [] };

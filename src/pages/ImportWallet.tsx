@@ -30,12 +30,13 @@ import { LoadingButton } from '@/components/ui/loading-button';
 import { Textarea } from '@/components/ui/textarea';
 import { WalletNameField } from '@/components/WalletNameField';
 import { useAddWallet } from '@/hooks/useAddWallet';
+import { isCurrentKey } from '@/lib/vaults';
 import { cleanKey, recognizeKey, RecognizedKey } from '@/lib/walletKey';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Check, Info } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link, useNavigate } from 'react-router-dom';
 import * as z from 'zod';
@@ -44,6 +45,9 @@ import Container from '../components/Container';
 import type { ImportVaultLocationState } from './ImportVault';
 
 const MAX_ADDRESSES = 200_000;
+
+/** Looking for a vault shouldn't hold up an ordinary import for long. */
+const VAULT_CHECK_TIMEOUT = 10_000;
 
 export default function ImportWallet() {
   const navigate = useNavigate();
@@ -75,9 +79,19 @@ export default function ImportWallet() {
 
   const recognized = recognizeKey(form.watch('key'));
 
+  const isOpen = useRef(false);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
+
   const submit = async (values: z.infer<typeof formSchema>) => {
     setIsChecking(true);
     const isVaultKey = await recoversVault(values.key);
+    // Nothing should be added after the user went back.
+    if (!isOpen.current) return;
     setIsChecking(false);
 
     if (isVaultKey) {
@@ -235,20 +249,25 @@ export default function ImportWallet() {
   );
 }
 
-/** Whether these words are a vault's recovery key. Without a connection, that can't be told. */
+/** Whether these words are a vault's recovery key. If that can't be told in time, it's taken as a no. */
 async function recoversVault(key: string): Promise<boolean> {
   const recognized = recognizeKey(key);
   if (recognized?.type !== 'seed_phrase' || recognized.words !== 24) {
     return false;
   }
 
-  try {
-    const { vaults } = await commands.findVaults({ query: cleanKey(key) });
-    return vaults.length > 0;
-  } catch (error) {
-    console.error('Failed to check whether the words recover a vault', error);
-    return false;
-  }
+  const check = commands
+    .findVaults({ query: cleanKey(key) })
+    .then(({ vaults }) => vaults.some((vault) => isCurrentKey(vault.key_role)))
+    .catch((error) => {
+      console.error('Failed to check whether the words recover a vault', error);
+      return false;
+    });
+  const timeout = new Promise<boolean>((resolve) => {
+    setTimeout(() => resolve(false), VAULT_CHECK_TIMEOUT);
+  });
+
+  return Promise.race([check, timeout]);
 }
 
 function isImportable(recognized: RecognizedKey | null): boolean {

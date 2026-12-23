@@ -413,12 +413,12 @@ describe('MakeOffer for a vault', () => {
   it("only offers NFTs separately if that doesn't cancel the first offer", () => {
     openVault('normal');
     renderWithOfferedNfts(2);
-    expect(screen.getByRole('group', { name: 'NFT offers' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'NFT Offers' })).toBeTruthy();
 
     cleanup();
     openVault('coin_signed');
     renderWithOfferedNfts(2);
-    expect(screen.queryByRole('group', { name: 'NFT offers' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'NFT Offers' })).toBeNull();
   });
 
   it('expires in a week unless told otherwise', () => {

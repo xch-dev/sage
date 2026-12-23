@@ -6,12 +6,11 @@ import { RecoveryWordsSteps } from '@/components/vaults/RecoveryWordsPanel';
 import { VaultPage } from '@/components/vaults/VaultPage';
 import { VaultPaymentPanel } from '@/components/vaults/VaultPaymentPanel';
 import { useVault } from '@/contexts/VaultContext';
-import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { useNewWords } from '@/hooks/useNewWords';
 import { useStepFocus } from '@/hooks/useStepFocus';
 import { useVaultPayment, VaultPaymentParams } from '@/hooks/useVaultPayment';
-import { toCustomError } from '@/lib/errors';
+import { useVaultSubmit } from '@/hooks/useVaultSubmit';
 import { isChangingVault } from '@/lib/vaults';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -25,7 +24,8 @@ const REVIEW_STEP = 2;
 const canReplace = (vault: VaultInfo) =>
   vault.state === 'recovering' &&
   vault.recovery?.can_stop === true &&
-  !isChangingVault(vault);
+  // It takes the place of anything else that's still being done.
+  !(vault.operation?.kind === 'stop_recovery' && isChangingVault(vault));
 
 /** Stops a recovery and replaces the recovery key at once, so that whoever has the old one can't
  *  start over. */
@@ -33,11 +33,10 @@ export function ReplaceRecoveryKey() {
   const navigate = useNavigate();
   const { vault, refreshVault } = useVault();
   const { addError } = useErrors();
-  const { promptIfEnabled } = useBiometric();
   const { mnemonic, regenerate } = useNewWords(true);
   const [step, setStep] = useState(WORDS_STEP);
   const [saveWords, setSaveWords] = useState(true);
-  const [pending, setPending] = useState(false);
+  const { pending, submit } = useVaultSubmit(addError);
   const headingRef = useStepFocus(step);
 
   const request = (params: VaultPaymentParams): StopVaultRecovery => ({
@@ -53,23 +52,16 @@ export function ReplaceRecoveryKey() {
     request: (params) => commands.stopVaultRecovery(request(params)),
   });
 
-  const stop = async () => {
-    const { confirmed } = payment;
-    if (!confirmed || !(await promptIfEnabled())) return;
-    setPending(true);
-
-    try {
+  const stop = () =>
+    submit(async () => {
+      const { confirmed } = payment;
+      if (!confirmed) return;
       await commands.stopVaultRecovery(
         request({ ...confirmed, auto_submit: true }),
       );
       navigate('/wallet');
       void refreshVault();
-    } catch (error) {
-      addError(toCustomError(error));
-    } finally {
-      setPending(false);
-    }
-  };
+    });
 
   const leave = () => navigate('/wallet');
 

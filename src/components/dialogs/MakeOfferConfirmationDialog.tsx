@@ -641,35 +641,36 @@ export function MakeOfferConfirmationDialog({
             </div>
           )}
 
-          <div>
-            <h3 className='text-md font-semibold mb-1'>
-              <Trans>Expiration</Trans>
-            </h3>
-            {offerState.expiration ? (
-              <p className='text-sm'>
-                {formatTimestamp(
-                  expirationTimestamp(offerState.expiration),
-                  'medium',
-                  'short',
-                )}
-              </p>
-            ) : (
-              <p className='text-sm'>
-                <Trans>Never expires</Trans>
-              </p>
-            )}
-            {isVault &&
-              !offerState.expiration &&
-              !offerState.partial &&
-              preSplitFee === null && (
-                <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
-                  <Trans>
-                    Until you cancel it, anyone who has this offer can hold up a
-                    recovery of the vault by taking it.
-                  </Trans>
+          {isVault && (
+            <div>
+              <h3 className='text-md font-semibold mb-1'>
+                <Trans>Expiration</Trans>
+              </h3>
+              {offerState.expiration ? (
+                <p className='text-sm'>
+                  {formatTimestamp(
+                    expirationTimestamp(offerState.expiration),
+                    'medium',
+                    'short',
+                  )}
+                </p>
+              ) : (
+                <p className='text-sm'>
+                  <Trans>Never expires</Trans>
                 </p>
               )}
-          </div>
+              {!offerState.expiration &&
+                !offerState.partial &&
+                preSplitFee === null && (
+                  <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
+                    <Trans>
+                      Until you cancel it, anyone who has this offer can hold up
+                      a recovery of the vault by taking it.
+                    </Trans>
+                  </p>
+                )}
+            </div>
+          )}
 
           {offerState.partial && (
             <div>

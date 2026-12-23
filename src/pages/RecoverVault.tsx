@@ -12,16 +12,22 @@ import {
   EverydayKeysField,
   NEW_EVERYDAY_KEY,
 } from '@/components/vaults/EverydayKeysField';
-import { VaultPaymentParams, useVaultPayment } from '@/hooks/useVaultPayment';
+import { RecoveryWordsFields } from '@/components/vaults/RecoveryWordsFields';
 import { VaultPage } from '@/components/vaults/VaultPage';
 import { VaultPaymentPanel } from '@/components/vaults/VaultPaymentPanel';
-import { WordsField } from '@/components/vaults/WordsField';
 import { useVault } from '@/contexts/VaultContext';
 import { useAttachVaultKey } from '@/hooks/useAttachVaultKey';
-import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
+import { useOpenVaultOffers } from '@/hooks/useOpenVaultOffers';
+import { useVaultPayment, VaultPaymentParams } from '@/hooks/useVaultPayment';
+import { useVaultSubmit, VaultSubmission } from '@/hooks/useVaultSubmit';
 import { toCustomError } from '@/lib/errors';
-import { formatWait, isChangingVault, isPossibleKey } from '@/lib/vaults';
+import {
+  countMissingKeys,
+  formatWait,
+  isChangingVault,
+  isPossibleKey,
+} from '@/lib/vaults';
 import { cleanKey } from '@/lib/walletKey';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -36,42 +42,49 @@ const canStart = (vault: VaultInfo) =>
 export function RecoverVault() {
   const navigate = useNavigate();
   const { vault } = useVault();
+  const { addError } = useErrors();
+  const submission = useVaultSubmit(addError);
   const back = () => navigate('/keys');
 
   return (
     <VaultPage
       title={<Trans>Recover This Vault</Trans>}
       onBack={back}
-      isPossible={vault !== null && canStart(vault)}
+      // It stays open while it's submitted, so that an error isn't lost.
+      isPossible={submission.pending || (vault !== null && canStart(vault))}
     >
-      {vault?.setup && <RecoveryForm setup={vault.setup} onBack={back} />}
+      {vault?.setup && (
+        <RecoveryForm
+          setup={vault.setup}
+          submission={submission}
+          onBack={back}
+        />
+      )}
     </VaultPage>
   );
 }
 
 function RecoveryForm({
   setup,
+  submission: { pending, submit },
   onBack,
 }: {
   setup: VaultSetup;
+  submission: VaultSubmission;
   onBack: () => void;
 }) {
   const navigate = useNavigate();
   const { refreshVault } = useVault();
   const { addError } = useErrors();
-  const { promptIfEnabled } = useBiometric();
   const { attach, pending: attaching } = useAttachVaultKey();
+  const offers = useOpenVaultOffers();
   const { recovery } = setup;
-  const inSage = recovery.keys.filter((key) => key.fingerprint !== null).length;
 
   const [useCopy, setUseCopy] = useState(recovery.can_sign);
-  // Sage adds the keys that it has, so only the others have to be entered.
-  const missing = Math.max(1, recovery.threshold - inSage);
   const [words, setWords] = useState<string[]>(() =>
-    Array.from({ length: missing }, () => ''),
+    Array.from({ length: countMissingKeys(recovery) }, () => ''),
   );
   const [everyday, setEveryday] = useState(NEW_EVERYDAY_KEY);
-  const [pending, setPending] = useState(false);
 
   const isComplete = useCopy || words.every(isPossibleKey);
   const recovery_keys = useCopy ? null : words.map(cleanKey);
@@ -91,23 +104,22 @@ function RecoveryForm({
   const wait = formatWait(setup.recovery_wait);
   const isEverydayKey = payment.cost.errorKind === 'vault_everyday_key';
 
-  const start = async () => {
-    const { confirmed } = payment;
-    if (!confirmed || !(await promptIfEnabled())) return;
-    setPending(true);
+  const isStillTakeable =
+    offers !== null &&
+    (offers.takeable.length > 0 ||
+      offers.stuck.length > 0 ||
+      offers.hasLeftovers);
 
-    try {
+  const start = () =>
+    submit(async () => {
+      const { confirmed } = payment;
+      if (!confirmed) return;
       await commands.startVaultRecovery(
         request({ ...confirmed, auto_submit: true }),
       );
       navigate('/wallet');
       void refreshVault();
-    } catch (error) {
-      addError(toCustomError(error));
-    } finally {
-      setPending(false);
-    }
-  };
+    });
 
   const useAsEverydayKey = async () => {
     try {
@@ -147,6 +159,15 @@ function RecoveryForm({
             </Trans>
           </p>
         )}
+        {isStillTakeable && (
+          <p className='tone-warning rounded-md border px-3 py-2 text-sm'>
+            <Trans>
+              Coins are set aside for some of this vault&apos;s offers. Somebody
+              can still take those offers during the recovery and after it,
+              until you cancel them.
+            </Trans>
+          </p>
+        )}
       </Panel>
       <Panel title={<Trans>Recovery Key</Trans>}>
         {recovery.can_sign && (
@@ -167,27 +188,7 @@ function RecoveryForm({
             />
           </div>
         )}
-        {!useCopy &&
-          words.map((value, index) => {
-            const number = index + 1;
-            return (
-              <WordsField
-                // eslint-disable-next-line react/no-array-index-key
-                key={index}
-                label={
-                  words.length > 1 ? (
-                    <Trans>Words of Recovery Key {number}</Trans>
-                  ) : (
-                    <Trans>Your 24 Recovery Words</Trans>
-                  )
-                }
-                value={value}
-                onChange={(value) =>
-                  setWords(words.map((old, i) => (i === index ? value : old)))
-                }
-              />
-            );
-          })}
+        {!useCopy && <RecoveryWordsFields words={words} onChange={setWords} />}
       </Panel>
       {isEverydayKey ? (
         <Alert>

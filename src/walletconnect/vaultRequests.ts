@@ -12,9 +12,8 @@ export async function assertVaultCanAnswer(
 ) {
   switch (method) {
     case 'chip0002_signMessage':
-      throw new Error(
-        'This wallet is a vault, whose address has no public key. Use chia_signMessageByAddress instead',
-      );
+    case 'chia_signMessageByAddress':
+      throw new Error("This wallet is a vault, which can't sign messages");
     case 'chip0002_signCoinSpends':
       await commands.viewCoinSpends({
         coin_spends: signedCoinSpends(

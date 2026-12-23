@@ -714,12 +714,16 @@ describe('WalletConnectProvider with a vault', () => {
       ],
     });
 
-  it("refuses to sign as a key that the vault doesn't have, without asking", async () => {
+  it.each([
+    () => signMessage(),
+    () =>
+      request('chia_signMessageByAddress', { message: 'hi', address: 'xch1' }),
+  ])('refuses to sign messages, without asking', async (makeRequest) => {
     await renderProvider();
-    const req = signMessage();
+    const req = makeRequest();
     await emit('session_request', req);
 
-    const message = expect.stringContaining('chia_signMessageByAddress');
+    const message = expect.stringContaining("can't sign messages");
     expect(responses()).toEqual([
       expect.objectContaining({
         id: req.id,

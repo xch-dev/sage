@@ -1,4 +1,10 @@
-import { commands, VaultInfo, VaultKeyGroup, VaultKeyInfo } from '@/bindings';
+import {
+  commands,
+  VaultInfo,
+  VaultKeyGroup,
+  VaultKeyInfo,
+  VaultKeyRole,
+} from '@/bindings';
 import { exportText, ExportType } from '@/lib/exportText';
 import { cleanKey, recognizeKey } from '@/lib/walletKey';
 import { plural, t } from '@lingui/core/macro';
@@ -89,6 +95,26 @@ export function describeKeys(group: VaultKeyGroup): string {
   const count = group.keys.length;
   const kinds = [...new Set(group.keys.map(describeKeyKind))].join(', ');
   return count > 1 ? t`${threshold} of ${count} keys (${kinds})` : kinds;
+}
+
+/** How many of these keys have to be entered to sign with them. Sage adds the ones that it has. */
+export function countMissingKeys({ keys, threshold }: VaultKeyGroup): number {
+  const inSage = keys.filter((key) => key.fingerprint !== null).length;
+  return Math.max(1, threshold - inSage);
+}
+
+/** Whether a key with this role still does something for the vault. */
+export function isCurrentKey(role: VaultKeyRole | null): boolean {
+  switch (role) {
+    case 'everyday':
+    case 'recovery':
+    case 'replaced_recovery':
+      return true;
+    case 'former_recovery':
+    case 'none':
+    case null:
+      return false;
+  }
 }
 
 export function describeKeyKind(key: VaultKeyInfo): string {

@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label';
 import { LoadingButton } from '@/components/ui/loading-button';
 import { Textarea } from '@/components/ui/textarea';
 import { UnitAmount } from '@/components/vaults/VaultCostPanel';
+import { WordsField } from '@/components/vaults/WordsField';
 import {
   WalletNameField,
   WalletNameValues,
@@ -29,10 +30,12 @@ import {
   cleanVaultQuery,
   describeKeys,
   formatWait,
+  isCurrentKey,
+  isPossibleKey,
   recognizeVaultQuery,
   VaultQuery,
 } from '@/lib/vaults';
-import { cleanKey, recognizeKey } from '@/lib/walletKey';
+import { cleanKey } from '@/lib/walletKey';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Check, FileUp, Info, TriangleAlert, Vault } from 'lucide-react';
@@ -416,7 +419,6 @@ function FoundVaultForm({
   query: string;
   name: WalletNameValues;
 }) {
-  const id = useId();
   const headingRef = useStepFocus(0);
   const { addWallet, pending } = useAddWallet();
   const [enteredKey, setEnteredKey] = useState('');
@@ -428,18 +430,14 @@ function FoundVaultForm({
 
   const queryType = recognizeVaultQuery(query)?.type;
   const { setup, recovery } = vault;
-  const isQueryKey =
-    queryType === 'words' &&
-    vault.key_role !== null &&
-    vault.key_role !== 'former_recovery' &&
-    vault.key_role !== 'none';
-  const canSign = setup?.everyday.can_sign || vault.key_role === 'everyday';
-
-  const recognizedKey = recognizeKey(enteredKey);
-  const isKeyValid =
-    recognizedKey === null ||
-    recognizedKey.type === 'seed_phrase' ||
-    recognizedKey.type === 'private_key';
+  const isQueryKey = queryType === 'words' && isCurrentKey(vault.key_role);
+  // If several keys have to sign, it isn't known whether this is one that Sage already has.
+  const canSign =
+    setup?.everyday.can_sign ||
+    (isQueryKey &&
+      vault.key_role === 'everyday' &&
+      setup?.everyday.threshold === 1);
+  const hasEnteredKey = enteredKey.trim() !== '';
 
   const add = ({ name, emoji }: WalletNameValues) =>
     addWallet(
@@ -460,7 +458,7 @@ function FoundVaultForm({
         <p className='text-sm text-muted-foreground'>
           <Trans>
             This vault is one of your wallets in Sage. You can add keys to it
-            under Keys & recovery.
+            under Keys &amp; Recovery.
           </Trans>
         </p>
         <ActionBar>
@@ -558,7 +556,12 @@ function FoundVaultForm({
           </Alert>
         )}
         {isQueryKey || canSign ? (
-          <KeyRoleNote role={canSign ? 'everyday' : vault.key_role} />
+          <KeyRoleNote
+            role={canSign ? 'everyday' : vault.key_role}
+            canSign={canSign}
+            threshold={setup?.everyday.threshold ?? 1}
+            isKept={isQueryKey}
+          />
         ) : (
           vault.state !== 'closed' && (
             <Panel title={<Trans>Do you have a key for it?</Trans>}>
@@ -570,32 +573,19 @@ function FoundVaultForm({
                   </Trans>
                 </p>
               )}
-              <div className='space-y-1.5'>
-                <Label htmlFor={`${id}-key`}>
-                  <Trans>Recovery or Everyday Key (Optional)</Trans>
-                </Label>
-                <Textarea
-                  id={`${id}-key`}
-                  className='h-24 resize-none'
-                  autoComplete='off'
-                  autoCapitalize='none'
-                  autoCorrect='off'
-                  spellCheck={false}
-                  value={enteredKey}
-                  onChange={(event) => setEnteredKey(event.target.value)}
-                  aria-describedby={`${id}-key-description`}
-                />
-                <p
-                  id={`${id}-key-description`}
-                  className='text-sm text-muted-foreground'
-                >
-                  <Trans>
-                    The recovery key&apos;s 24 words let you recover the vault
-                    to a new key in Sage. Without a key, you can only see its
-                    balance and address. You can add one later.
-                  </Trans>
-                </p>
-              </div>
+              <p className='text-sm text-muted-foreground'>
+                <Trans>
+                  The recovery key&apos;s 24 words let you recover the vault to
+                  a new key in Sage. Without a key, you can only see its balance
+                  and address. Sage keeps the words on this device. You can also
+                  add them later.
+                </Trans>
+              </p>
+              <WordsField
+                label={<Trans>Recovery or Everyday Key (Optional)</Trans>}
+                value={enteredKey}
+                onChange={setEnteredKey}
+              />
             </Panel>
           )
         )}
@@ -607,9 +597,12 @@ function FoundVaultForm({
             type='submit'
             loading={pending}
             loadingText={t`Adding`}
-            disabled={!form.watch('name').trim() || !isKeyValid}
+            disabled={
+              !form.watch('name').trim() ||
+              (hasEnteredKey && !isPossibleKey(enteredKey))
+            }
           >
-            {canSign || isQueryKey || recognizedKey !== null ? (
+            {canSign || isQueryKey || hasEnteredKey ? (
               <Trans>Add Vault</Trans>
             ) : (
               <Trans>Add Without a Key</Trans>
@@ -622,26 +615,46 @@ function FoundVaultForm({
 }
 
 /** What the key that the vault was found with is good for. */
-function KeyRoleNote({ role }: { role: VaultKeyRole | null }) {
+function KeyRoleNote({
+  role,
+  canSign,
+  threshold,
+  isKept,
+}: {
+  role: VaultKeyRole | null;
+  canSign: boolean;
+  /** How many everyday keys have to sign. */
+  threshold: number;
+  /** Whether adding the vault saves the words that it was found with. */
+  isKept: boolean;
+}) {
   return (
     <Alert>
       <Info className='h-4 w-4' />
       <AlertTitle>
-        {role === 'everyday' ? (
+        {canSign ? (
           <Trans>You have its everyday key</Trans>
+        ) : role === 'everyday' ? (
+          <Trans>You have one of its everyday keys</Trans>
         ) : (
           <Trans>You have its recovery key</Trans>
         )}
       </AlertTitle>
       <AlertDescription>
-        {role === 'everyday' ? (
+        {canSign ? (
           <Trans>You can send from it as soon as it&apos;s added.</Trans>
+        ) : role === 'everyday' ? (
+          <Trans>
+            Sending from it takes {threshold} of them. You can add the others
+            under Keys &amp; Recovery.
+          </Trans>
         ) : (
           <Trans>
             You can see the vault right away, and recover it to a new everyday
             key once it&apos;s added.
           </Trans>
-        )}
+        )}{' '}
+        {isKept && <Trans>Sage keeps these words on this device.</Trans>}
       </AlertDescription>
     </Alert>
   );

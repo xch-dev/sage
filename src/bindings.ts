@@ -5514,7 +5514,11 @@ required_confirmations: number;
 /**
  * Why nodes turned it down the last time that it was submitted
  */
-error: string | null }
+error: string | null; 
+/**
+ * When it was started, in seconds since the Unix epoch
+ */
+started_at: number }
 /**
  * Something that decides who controls a vault
  */

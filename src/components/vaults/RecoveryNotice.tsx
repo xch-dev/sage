@@ -124,12 +124,13 @@ function UnexpectedRecovery({ recovery }: RecoveryNoticeProps) {
 
 function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
   const navigate = useNavigate();
-  const [dialog, setDialog] = useState<'stop' | 'finish' | 'later' | null>(
-    null,
-  );
+  const [dialog, setDialog] = useState<
+    'add' | 'stop' | 'finish' | 'later' | null
+  >(null);
   const now = useNowSeconds();
   const left = useTimeLeft(recovery);
-  const { finish, can_stop, started_at, finishes_at, target } = recovery;
+  const { finish, can_stop, is_sealed, started_at, finishes_at, target } =
+    recovery;
 
   const isReady = recovery.is_wait_over === true;
   const isAutomatic =
@@ -139,6 +140,8 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
     finish === 'available' ||
     finish === 'shared_control' ||
     finish === 'recover_again';
+  const shouldStop =
+    finish === 'stop_instead' || finish === 'unknown' || !is_sealed;
   const progress =
     started_at !== null && finishes_at !== null && finishes_at > started_at
       ? Math.min(
@@ -234,6 +237,11 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
             label={<Trans>Don&apos;t Finish It Automatically</Trans>}
           />
         )}
+        {shouldStop && !can_stop && (
+          <Button onClick={() => setDialog('add')}>
+            <Trans>Add Everyday Key</Trans>
+          </Button>
+        )}
         {can_stop && vault.setup && (
           <Button variant='outline' onClick={() => setDialog('stop')}>
             <Trans>Stop Recovery</Trans>
@@ -266,7 +274,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
             )}
           </DetailLine>
           <DetailLine label={<Trans>Can Only Do What Was Decided</Trans>}>
-            {recovery.is_sealed ? <Trans>Yes</Trans> : <Trans>No</Trans>}
+            {is_sealed ? <Trans>Yes</Trans> : <Trans>No</Trans>}
           </DetailLine>
         </div>
         {finish === 'unknown_keys' && (
@@ -282,6 +290,9 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
           </>
         )}
       </Disclosure>
+      {dialog === 'add' && (
+        <AddVaultKeyDialog onClose={() => setDialog(null)} />
+      )}
       {dialog === 'stop' && (
         <StopRecoveryDialog onClose={() => setDialog(null)} />
       )}
@@ -307,6 +318,19 @@ function StopReason({ recovery }: { recovery: VaultRecoveryInfo }) {
         Sage can&apos;t tell which keys this recovery leads to, so it won&apos;t
         finish it.
       </Trans>
+    );
+  } else if (!is_sealed && !can_stop) {
+    reason = (
+      <>
+        <Trans>
+          The app that started this recovery left it open, so whoever finishes
+          it first can take what&apos;s in the vault. If you have the everyday
+          key, add it now and stop the recovery.
+        </Trans>{' '}
+        {finish !== 'unknown_keys' && (
+          <Trans>Otherwise, finish it as soon as the wait is over.</Trans>
+        )}
+      </>
     );
   } else if (finish !== 'stop_instead') {
     return null;
@@ -336,7 +360,7 @@ function StopReason({ recovery }: { recovery: VaultRecoveryInfo }) {
   return (
     <p
       role='alert'
-      className={`${can_stop ? 'tone-danger' : 'tone-warning'} flex gap-2 rounded-md border px-3 py-2 text-sm`}
+      className={`${can_stop || !is_sealed ? 'tone-danger' : 'tone-warning'} flex gap-2 rounded-md border px-3 py-2 text-sm`}
     >
       <TriangleAlert className='mt-0.5 h-4 w-4 shrink-0' aria-hidden='true' />
       <span>{reason}</span>

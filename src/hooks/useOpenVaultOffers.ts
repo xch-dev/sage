@@ -2,6 +2,7 @@ import { commands, OfferRecord } from '@/bindings';
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
 import { canCancelOffer, isPartialOffer } from '@/lib/partialOffers';
+import { fetchLeftoverCoins } from '@/lib/reservedCoins';
 import { useEffect, useState } from 'react';
 
 interface OpenOffers {
@@ -9,7 +10,14 @@ interface OpenOffers {
   ending: OfferRecord[];
   /** The ones that somebody could still take afterwards, since their coins were set aside. */
   takeable: OfferRecord[];
+  /** Takeable ones that can't be cancelled yet, such as while their coins are being set aside. */
+  stuck: OfferRecord[];
+  /** Whether coins are set aside for offers that aren't listed. */
+  hasLeftovers: boolean;
 }
+
+const isTakeable = (offer: OfferRecord) =>
+  offer.reserved_coins === true || isPartialOffer(offer);
 
 /** The open vault's offers, by what changing its keys does to them. It's `null` while they load. */
 export function useOpenVaultOffers(): OpenOffers | null {
@@ -19,17 +27,20 @@ export function useOpenVaultOffers(): OpenOffers | null {
   useEffect(() => {
     let isCancelled = false;
 
-    commands
-      .getOffers({ status: 'active' })
-      .then(({ offers }) => {
+    Promise.all([
+      commands.getOffers({ status: 'active' }),
+      commands.getOffers({ status: 'pending' }),
+      fetchLeftoverCoins(addError),
+    ])
+      .then(([active, pending, leftovers]) => {
         if (isCancelled) return;
-        const isTakeable = (offer: OfferRecord) =>
-          offer.reserved_coins === true || isPartialOffer(offer);
+        const offers = [...active.offers, ...pending.offers];
+        const takeable = offers.filter(isTakeable);
         setOffers({
           ending: offers.filter((offer) => !isTakeable(offer)),
-          takeable: offers.filter(
-            (offer) => isTakeable(offer) && canCancelOffer(offer),
-          ),
+          takeable: takeable.filter(canCancelOffer),
+          stuck: takeable.filter((offer) => !canCancelOffer(offer)),
+          hasLeftovers: leftovers.length > 0,
         });
       })
       .catch((error) => addError(toCustomError(error)));
