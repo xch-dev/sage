@@ -3,7 +3,11 @@ import { Panel } from '@/components/PageLayout';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useVault } from '@/contexts/VaultContext';
-import { describeKeyKind, hasEverydayKeys } from '@/lib/vaults';
+import {
+  describeKeyKind,
+  hasEverydayKeys,
+  isEndingRecovery,
+} from '@/lib/vaults';
 import { Trans } from '@lingui/react/macro';
 import { Clock, Info, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
@@ -17,17 +21,11 @@ export function VaultNotices() {
   const { vault } = useVault();
   if (!vault) return null;
 
-  // Once one of these is on its way, there's nothing left to decide about the recovery.
-  const isEndingRecovery =
-    vault.operation?.state === 'pending' &&
-    (vault.operation.kind === 'stop_recovery' ||
-      vault.operation.kind === 'finish_recovery');
-
   return (
     <>
       <StateNotice vault={vault} />
       <OperationNotice vault={vault} />
-      {vault.recovery && !isEndingRecovery && (
+      {vault.recovery && !isEndingRecovery(vault) && (
         <RecoveryNotice vault={vault} recovery={vault.recovery} />
       )}
     </>

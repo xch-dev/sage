@@ -231,7 +231,7 @@ impl Sage {
         let (config, layout) = (preview.trace.config(), preview.trace.layout());
 
         if let Some(key) = &key {
-            check_vault_key(config, layout, key)?;
+            match_vault_keys(config, layout, key)?;
         }
 
         let fingerprint = assign_fingerprint(&launcher_id, |fingerprint| {
@@ -378,8 +378,7 @@ impl Sage {
         let key = parse_signing_key(&req.key)?;
 
         let status = wallet.vault_status().await?;
-        let (role, vault_key) =
-            check_vault_key(status.config.as_ref(), status.layout.as_ref(), &key)?;
+        let matches = match_vault_keys(status.config.as_ref(), status.layout.as_ref(), &key)?;
 
         self.store_key(
             &key.master_pk,
@@ -389,7 +388,8 @@ impl Sage {
         )?;
         self.save_keychain()?;
 
-        self.add_vault_keys(wallet.fingerprint, [vault_key]);
+        let (role, vault_key) = matches[0];
+        self.add_vault_keys(wallet.fingerprint, matches.into_iter().map(|(_, key)| key));
         self.save_config()?;
 
         // The open wallet has to know which keys it can sign with.
@@ -561,7 +561,6 @@ impl Sage {
     }
 }
 
-/// Parses a key that has to be able to sign.
 /// Whether every recovery key that can have words has a marker.
 async fn can_be_found(db: &Database, config: Option<&VaultConfig>) -> Result<Option<bool>> {
     let mut can_be_found = None;
@@ -581,6 +580,7 @@ async fn can_be_found(db: &Database, config: Option<&VaultConfig>) -> Result<Opt
     Ok(can_be_found)
 }
 
+/// Parses a key that has to be able to sign.
 fn parse_signing_key(key: &str) -> Result<ParsedKey> {
     let key = parse_key(key.trim())?;
 
@@ -591,13 +591,13 @@ fn parse_signing_key(key: &str) -> Result<ParsedKey> {
     Ok(key)
 }
 
-/// Makes sure that a key is one of a vault's before it's saved as one, or that it's of a wallet which
-/// one of them is derived from.
-fn check_vault_key(
+/// Finds which of a vault's keys are this one, or come from it if it's a wallet's, before it's saved
+/// as one of them. There's always at least one, and everyday keys come first.
+fn match_vault_keys(
     config: Option<&VaultConfig>,
     layout: Option<&VaultLayout>,
     key: &ParsedKey,
-) -> Result<(VaultKeyRole, VaultKey)> {
+) -> Result<Vec<(VaultKeyRole, VaultKey)>> {
     let fingerprint = key.master_pk.get_fingerprint();
     let own = (None, key.master_pk);
     let derived = key
@@ -606,17 +606,22 @@ fn check_vault_key(
         .flat_map(|master_sk| find_derived_vault_keys(master_sk, &vault_bls_keys(config, layout)))
         .map(|(index, public_key)| (Some(index), public_key));
 
-    for (derivation_index, public_key) in iter::once(own).chain(derived) {
-        let role = vault_key_role(config, layout, public_key);
-
-        if role != VaultKeyRole::None {
+    let matches = iter::once(own)
+        .chain(derived)
+        .map(|(derivation_index, public_key)| {
             let vault_key = VaultKey {
                 fingerprint,
                 public_key: Bytes48::new(public_key.to_bytes()),
                 derivation_index,
             };
-            return Ok((role, vault_key));
-        }
+            (vault_key_role(config, layout, public_key), vault_key)
+        })
+        .filter(|(role, _)| *role != VaultKeyRole::None)
+        .sorted_by_key(|(role, _)| *role != VaultKeyRole::Everyday)
+        .collect_vec();
+
+    if !matches.is_empty() {
+        return Ok(matches);
     }
 
     Err(if config.is_none() {

@@ -140,8 +140,6 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
     finish === 'available' ||
     finish === 'shared_control' ||
     finish === 'recover_again';
-  const shouldStop =
-    finish === 'stop_instead' || finish === 'unknown' || !is_sealed;
   const progress =
     started_at !== null && finishes_at !== null && finishes_at > started_at
       ? Math.min(
@@ -237,7 +235,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
             label={<Trans>Don&apos;t Finish It Automatically</Trans>}
           />
         )}
-        {shouldStop && !can_stop && (
+        {!is_sealed && !can_stop && (
           <Button onClick={() => setDialog('add')}>
             <Trans>Add Everyday Key</Trans>
           </Button>
@@ -360,7 +358,7 @@ function StopReason({ recovery }: { recovery: VaultRecoveryInfo }) {
   return (
     <p
       role='alert'
-      className={`${can_stop || !is_sealed ? 'tone-danger' : 'tone-warning'} flex gap-2 rounded-md border px-3 py-2 text-sm`}
+      className='tone-danger flex gap-2 rounded-md border px-3 py-2 text-sm'
     >
       <TriangleAlert className='mt-0.5 h-4 w-4 shrink-0' aria-hidden='true' />
       <span>{reason}</span>

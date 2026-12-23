@@ -1,6 +1,9 @@
 //! Changing who controls the open vault, and how that's going.
 
-use std::sync::{Arc, Weak};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Weak},
+};
 
 use chia_wallet_sdk::{driver::VaultVersion, prelude::*};
 use itertools::Itertools;
@@ -28,8 +31,8 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    Error, Result, Sage, build_with_fee, check_separate_vault_keys, parse_amount, unix_time,
-    vault_bls_keys, vault_setup,
+    Error, Result, Sage, build_with_fee, check_separate_vault_keys, find_vault_key, parse_amount,
+    unix_time, vault_bls_keys, vault_setup,
 };
 
 use super::vault_creation::{
@@ -847,19 +850,20 @@ impl Sage {
             return Ok(Vec::new());
         }
 
-        let used = vault_bls_keys(status.config.as_ref(), status.layout.as_ref());
+        // The vault can also use a key that's derived from one that it doesn't use anymore.
+        let used: HashSet<u32> = vault_bls_keys(status.config.as_ref(), status.layout.as_ref())
+            .into_iter()
+            .filter_map(|public_key| find_vault_key(keys, public_key))
+            .map(|key| key.fingerprint)
+            .collect();
 
         // Deleting a key takes it away from every wallet that uses it. One that's derived from a
         // wallet's key can't be deleted by itself.
         Ok(keys
             .iter()
             .filter(|key| key.derivation_index.is_none())
-            .filter(|key| {
-                !used
-                    .iter()
-                    .any(|used| used.to_bytes() == key.public_key.to_bytes())
-            })
             .map(|key| key.fingerprint)
+            .filter(|fingerprint| !used.contains(fingerprint))
             .filter(|&key| {
                 self.wallets_using_key(key)
                     .all(|other| other.fingerprint == wallet.fingerprint)

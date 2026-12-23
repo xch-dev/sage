@@ -188,7 +188,7 @@ impl TransactionQueue {
 
         let (peers, peak) = {
             let state = self.state.lock().await;
-            (state.peers_with_heights(), state.peak())
+            (state.peers_up_to_date(), state.peak())
         };
         let Some((peak_height, _)) = peak else {
             return Ok(None);
@@ -377,11 +377,7 @@ impl TransactionQueue {
     ) -> Result<(), WalletError> {
         let (peer, peers, peak) = {
             let state = self.state.lock().await;
-            (
-                state.acquire_peer(),
-                state.peers_with_heights(),
-                state.peak(),
-            )
+            (state.acquire_peer(), state.peers_up_to_date(), state.peak())
         };
         let (Some(peer), Some((peak_height, _))) = (peer, peak) else {
             return Ok(());

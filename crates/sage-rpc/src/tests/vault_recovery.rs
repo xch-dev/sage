@@ -23,7 +23,10 @@ use super::{
         update_peak, vault, wait_for, wait_for_change,
     },
     vault_transactions::{pay, setup},
-    vaults::{WAIT, expect_error, import, mnemonic, secret_key, wait_until_confirmed},
+    vaults::{
+        WAIT, connected_app, create_vault, expect_error, import, mnemonic, secret_key, vault_id,
+        wait_until_confirmed,
+    },
     *,
 };
 
@@ -874,5 +877,38 @@ async fn test_failed_start_never_comes_back() -> Result<()> {
         last_operation(&app).await?.inner_puzzle_hash,
         ours.inner_puzzle_hash
     );
+    Ok(())
+}
+
+/// The key that a recovery leads to can come from the same words as the one that it replaces.
+#[tokio::test]
+async fn test_add_words_of_several_keys() -> Result<()> {
+    let derived = |index: u32| {
+        [12381, 8444, 12, index]
+            .into_iter()
+            .fold(secret_key(1), |key, index| key.derive_hardened(index))
+            .public_key()
+    };
+    let app = connected_app().await?;
+    let config = VaultConfig::new(derived(0), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+    app.import_vault(import(vault_id(launcher_id), Some(mnemonic(2))))
+        .await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    let target = VaultConfig::new(derived(1), secret_key(2).public_key(), WAIT);
+    start_elsewhere(&app, target).await?;
+    refresh(&app).await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+
+    let added = app
+        .add_vault_key(AddVaultKey {
+            key: mnemonic(1).to_string(),
+        })
+        .await?;
+    assert_eq!(added.role, VaultKeyRole::Everyday);
+    let recovery = vault(&app).await?.recovery.expect("it's running");
+    assert!(recovery.can_stop);
+    assert!(recovery.target.expect("known").everyday.can_sign);
     Ok(())
 }

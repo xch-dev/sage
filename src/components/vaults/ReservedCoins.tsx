@@ -13,7 +13,7 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
 import { feeParams, feeWithinBalance } from '@/lib/fees';
-import { fetchLeftoverCoins } from '@/lib/reservedCoins';
+import { fetchLeftoverCoins, LeftoverCoin } from '@/lib/reservedCoins';
 import { formatFungibleAmount } from '@/lib/transactionSummary';
 import { useWalletState } from '@/state';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -26,8 +26,8 @@ import { z } from 'zod';
 
 /** Coins that were set aside for the same offer. */
 interface ReservedGroup {
-  offerId: string | null;
-  coins: ReservedCoin[];
+  isTakeable: boolean;
+  coins: LeftoverCoin[];
 }
 
 /** The coins that the open vault set aside for offers which are over, or which this wallet doesn't
@@ -44,7 +44,10 @@ export function ReservedCoins() {
       for (const coin of await fetchLeftoverCoins(addError)) {
         // It isn't known which of the others belong together.
         const key = coin.offer_id ?? coin.coin_id;
-        const group = groups.get(key) ?? { offerId: coin.offer_id, coins: [] };
+        const group = groups.get(key) ?? {
+          isTakeable: coin.isTakeable,
+          coins: [],
+        };
         group.coins.push(coin);
         groups.set(key, group);
       }
@@ -88,7 +91,7 @@ export function ReservedCoins() {
                   <ReservedAsset key={coin.coin_id} coin={coin} />
                 ))}
                 <p className='text-sm text-muted-foreground'>
-                  {group.offerId === null ? (
+                  {group.isTakeable ? (
                     <Trans>
                       This wallet doesn&apos;t have the offer, but somebody else
                       may still be able to take it.

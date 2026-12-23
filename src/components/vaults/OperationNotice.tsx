@@ -250,8 +250,10 @@ function Confirming({
   vault: VaultInfo;
   operation: VaultOperationInfo;
 }) {
-  // The recovery has a notice of its own.
-  if (kind === 'start_recovery' && vault.recovery) return null;
+  if (kind === 'start_recovery') {
+    // A recovery that's running has a notice of its own.
+    return vault.recovery ? null : <StoppedElsewhere />;
+  }
 
   return (
     <Notice
@@ -278,20 +280,34 @@ function Confirming({
   );
 }
 
+/** The everyday key can stop a recovery from anywhere. */
+function StoppedElsewhere() {
+  return (
+    <Notice
+      variant='warning'
+      icon={<TriangleAlert className='h-4 w-4' aria-hidden='true' />}
+      title={<Trans>Your recovery was stopped</Trans>}
+    >
+      <Trans>
+        Somebody stopped it with the vault&apos;s everyday key. If that
+        wasn&apos;t you, they can also send from the vault.
+      </Trans>
+    </Notice>
+  );
+}
+
 function ConfirmedTitle({
   vault,
   kind,
 }: {
   vault: VaultInfo;
-  kind: VaultOperationKind;
+  kind: Exclude<VaultOperationKind, 'start_recovery'>;
 }) {
   switch (kind) {
     case 'create':
       return <Trans>Your vault is new</Trans>;
     case 'change_keys':
       return <Trans>The keys have changed</Trans>;
-    case 'start_recovery':
-      return <Trans>The recovery has started</Trans>;
     case 'stop_recovery':
       return <Trans>The recovery was stopped</Trans>;
     case 'finish_recovery':

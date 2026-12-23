@@ -347,6 +347,26 @@ it("says which offers it can't cancel before it changes the keys", async () => {
   expect(mocks.cancelOffers).not.toHaveBeenCalled();
 });
 
+it("only warns about coins of offers that aren't over", async () => {
+  const over = { ...offer('over', true), status: 'expired' };
+  mocks.getOffer.mockResolvedValue({ offer: over });
+  const reserve = (offer_id: string | null) =>
+    mocks.getReservedCoins.mockResolvedValue({
+      coins: [{ coin_id: '01', asset: {}, amount: '5', offer_id }],
+    });
+
+  reserve('over');
+  renderPage('/keys/recover', viewOnly());
+  await waitFor(() => expect(mocks.getOffer).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByText(/Coins are set aside/)).toBeNull();
+  cleanup();
+
+  reserve(null);
+  renderPage('/keys/recover', viewOnly());
+  await screen.findByText(/set aside for offers that this wallet doesn't have/);
+});
+
 it('changes only the recovery key and wait', async () => {
   mocks.changeVaultKeys.mockResolvedValue({
     fee: '100',
@@ -579,6 +599,37 @@ it('offers to delete old keys, but nothing that the vault needs', async () => {
       delete_vault_key: true,
     }),
   );
+});
+
+it('says that a recovery was stopped from somewhere else', () => {
+  const operation = {
+    kind: 'start_recovery',
+    state: 'confirming',
+    target: null,
+    fee: '1',
+    payer: 7,
+    confirmations: 3,
+    required_confirmations: 32,
+    error: null,
+    started_at: 1,
+  } as const;
+  renderPage('/notices', vault({ operation }));
+  screen.getByText('Your recovery was stopped');
+  expect(screen.queryByRole('button', { name: /Recovery Kit/ })).toBeNull();
+  cleanup();
+
+  renderPage('/notices', { ...recovering(), operation });
+  screen.getByText('Recovery in Progress');
+  expect(screen.queryByText('Your recovery was stopped')).toBeNull();
+  cleanup();
+
+  // Nobody has to be told to stop what's already being stopped.
+  renderPage('/offers', {
+    ...recovering({ is_expected: false }),
+    operation: { ...operation, kind: 'stop_recovery', state: 'pending' },
+  });
+  screen.getByText(/The recovery is being stopped/);
+  expect(screen.queryByText(/Someone started recovering/)).toBeNull();
 });
 
 it("says on other pages why the vault can't send", () => {

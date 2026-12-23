@@ -54,7 +54,7 @@ enum Progress {
     Pending,
     /// It's in a block, which isn't deep enough yet to be final.
     Confirmed(u32),
-    Final,
+    Final(u32),
     /// Something else that's final made it impossible.
     Failed,
     /// Peers don't agree, or something else that isn't final yet is in its way.
@@ -123,7 +123,7 @@ impl VaultOperationQueue {
         };
         let (peers, peak) = {
             let state = self.state.lock().await;
-            (state.peers_with_heights(), state.peak())
+            (state.peers_up_to_date(), state.peak())
         };
         let is_deep = replaced
             .spent_height
@@ -166,7 +166,7 @@ impl VaultOperationQueue {
     }
 
     async fn process_creation(&mut self, row: VaultOperationRow) -> Result<(), WalletError> {
-        let peers = self.state.lock().await.peers_with_heights();
+        let peers = self.state.lock().await.peers_up_to_date();
 
         match self.creation_progress(&row, &peers).await {
             Progress::Pending => {
@@ -178,7 +178,7 @@ impl VaultOperationQueue {
                 self.submit_at.clear();
                 self.update(row.id, Some(height), false, None).await
             }
-            Progress::Final => {
+            Progress::Final(_) => {
                 info!("Vault {} is final", self.launcher_id);
                 self.delete(row.id).await
             }
@@ -199,7 +199,7 @@ impl VaultOperationQueue {
     ) -> Result<(), WalletError> {
         let (peers, peak) = {
             let state = self.state.lock().await;
-            (state.peers_with_heights(), state.peak())
+            (state.peers_up_to_date(), state.peak())
         };
         let Some((peak_height, _)) = peak else {
             return Ok(());
@@ -353,7 +353,7 @@ impl VaultOperationQueue {
     /// create the launcher was used for something else.
     ///
     /// Saying that it's final frees the coins that pay for it, or lets the user delete what they
-    /// have of it, so every peer that answers has to agree.
+    /// have of it, so most peers have to say so, and none of the others can disagree.
     async fn creation_progress(
         &self,
         row: &VaultOperationRow,
@@ -367,6 +367,7 @@ impl VaultOperationQueue {
         };
 
         let mut agreed = None;
+        let mut answers = 0;
 
         for (peer, peak_height) in peers {
             let coin_ids = vec![self.launcher_id, payment_coin_id];
@@ -379,12 +380,14 @@ impl VaultOperationQueue {
                 }
             };
 
+            answers += 1;
+
             let coin = |coin_id| coins.iter().find(|state| state.coin.coin_id() == coin_id);
             let created_height = coin(self.launcher_id).and_then(|state| state.created_height);
             let spent_height = coin(payment_coin_id).and_then(|state| state.spent_height);
 
             let progress = match (created_height, spent_height) {
-                (Some(height), _) if is_final(height, *peak_height) => Progress::Final,
+                (Some(height), _) if is_final(height, *peak_height) => Progress::Final(height),
                 (Some(height), _) => Progress::Confirmed(height),
                 (None, Some(height)) if is_final(height, *peak_height) => Progress::Failed,
                 (None, Some(_)) => Progress::Unclear,
@@ -395,15 +398,21 @@ impl VaultOperationQueue {
                 (None, progress) => progress,
                 (Some(agreed), progress) if agreed == progress => agreed,
                 // It isn't as deep for some of them.
-                (Some(Progress::Final), Progress::Confirmed(height))
-                | (Some(Progress::Confirmed(height)), Progress::Final) => {
+                (Some(Progress::Final(_)), Progress::Confirmed(height))
+                | (Some(Progress::Confirmed(height)), Progress::Final(_)) => {
                     Progress::Confirmed(height)
                 }
                 _ => Progress::Unclear,
             });
         }
 
-        agreed.unwrap_or(Progress::Unclear)
+        let is_most = answers * 2 > peers.len();
+
+        match agreed {
+            Some(Progress::Final(height)) if !is_most => Progress::Confirmed(height),
+            Some(Progress::Failed) if !is_most => Progress::Unclear,
+            agreed => agreed.unwrap_or(Progress::Unclear),
+        }
     }
 
     /// Submits an operation if it's time to, and returns why it was turned down the last time.

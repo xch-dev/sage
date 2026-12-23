@@ -165,6 +165,14 @@ export function isChangingVault(vault: VaultInfo): boolean {
   }
 }
 
+/** Whether the running recovery is about to be over, so there's nothing left to decide about it. */
+export function isEndingRecovery({ operation }: VaultInfo): boolean {
+  return (
+    operation?.state === 'pending' &&
+    (operation.kind === 'stop_recovery' || operation.kind === 'finish_recovery')
+  );
+}
+
 /** Shortens a public key, so that two of them can be told apart. */
 export function shortKey(key: string): string {
   return key.length > 12 ? `${key.slice(0, 4)}…${key.slice(-4)}` : key;

@@ -161,7 +161,7 @@ invoke() { curl -s -X POST "$bridge/$1/invoke/$2" -H 'content-type: application/
 words=$(invoke alice generate_mnemonic '{"use_24_words": true}' | jq -r .mnemonic)
 invoke alice create_vault "{\"name\": \"Savings\", \"recovery_keys\": [\"$words\"], \"fee\": \"0\", \"auto_submit\": true}"
 
-# Whatever is done to a vault has to be final before the next thing can be.
+# Whatever is done to a vault has to be in a block before the next thing can be done.
 sleep 3 && curl -s -X POST "$bridge/time" -H 'content-type: application/json' -d '{"blocks": 40}'
 
 sleep 3 && vault=$(invoke alice get_sync_status '{}' | jq -r .receive_address)

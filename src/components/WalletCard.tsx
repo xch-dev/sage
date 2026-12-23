@@ -20,6 +20,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { CopyButton } from '@/components/CopyButton';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -416,8 +417,8 @@ export function WalletCard({
                 <Trans>You can watch these addresses again later.</Trans>
               ) : vault ? (
                 <Trans>
-                  The vault itself isn&apos;t closed. You can import it again
-                  with its vault ID or recovery words.
+                  The vault itself isn&apos;t closed. To add it again, keep its
+                  vault ID or recovery kit.
                 </Trans>
               ) : (
                 <Trans>
@@ -427,6 +428,18 @@ export function WalletCard({
               )}
             </DialogDescription>
           </DialogHeader>
+          {vault && (
+            <div className='flex items-center gap-2'>
+              <span className='min-w-0 flex-1 font-mono text-xs break-all'>
+                {vault.vault_id}
+              </span>
+              <CopyButton
+                value={vault.vault_id}
+                className='shrink-0'
+                aria-label={t`Copy Vault ID`}
+              />
+            </div>
+          )}
           {hasKeys && (
             <div className='flex flex-col gap-1'>
               <div className='flex items-center gap-2'>
@@ -451,9 +464,10 @@ export function WalletCard({
               {vault && deleteKeys && (
                 <p className='text-sm text-destructive'>
                   <Trans>
-                    The vault&apos;s keys on this device will be removed, unless
-                    another wallet uses them. Without a backup of them, you can
-                    only get back into the vault by recovering it.
+                    Sage&apos;s copies of the vault&apos;s keys will be removed,
+                    unless another wallet uses them. That includes the recovery
+                    words, if Sage has them. Without a backup of its everyday or
+                    recovery key, nobody can get back into the vault.
                   </Trans>
                 </p>
               )}

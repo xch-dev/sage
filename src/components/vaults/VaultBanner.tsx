@@ -1,7 +1,11 @@
 import { VaultInfo } from '@/bindings';
 import { Banner } from '@/components/Banner';
 import { useVault } from '@/contexts/VaultContext';
-import { hasEverydayKeys, isChangingVault } from '@/lib/vaults';
+import {
+  hasEverydayKeys,
+  isChangingVault,
+  isEndingRecovery,
+} from '@/lib/vaults';
 import { t } from '@lingui/core/macro';
 import { Clock, Eye, LucideIcon, ShieldAlert } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
@@ -41,6 +45,9 @@ function vaultStatus(
     case 'not_synced':
       return { message: t`Still looking for this vault`, icon: Clock };
     case 'recovering':
+      if (isEndingRecovery(vault)) {
+        return { message: endingMessage(vault), icon: Clock };
+      }
       return vault.recovery?.is_expected
         ? {
             message: t`Recovery in progress. You can receive, but not send.`,
@@ -62,6 +69,12 @@ function vaultStatus(
             icon: Eye,
           };
   }
+}
+
+function endingMessage({ operation }: VaultInfo): string {
+  return operation?.kind === 'stop_recovery'
+    ? t`The recovery is being stopped. You can't send until then.`
+    : t`The recovery is being finished. You can't send until then.`;
 }
 
 function changeMessage({ operation }: VaultInfo): string {

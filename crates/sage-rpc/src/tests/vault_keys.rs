@@ -3,8 +3,8 @@
 use anyhow::Result;
 use sage_api::{
     Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey, DeleteWallet,
-    FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, Logout, NewVaultKey,
-    RaiseVaultOperationFee, SendXch, VaultInfo, VaultOperationState,
+    FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, ImportWallet, Logout,
+    NewVaultKey, RaiseVaultOperationFee, SendXch, VaultInfo, VaultOperationState,
 };
 use sage_database::VaultOperation;
 use sage_wallet::{VAULT_FINAL_BLOCKS, vault_p2_puzzle_hash};
@@ -555,6 +555,59 @@ async fn test_cancelled_change_keeps_its_key() -> Result<()> {
             .is_some_and(|setup| setup.everyday.keys[0].fingerprint == Some(new_key))
     })
     .await?;
+    assert!(info.setup.expect("known").everyday.can_sign);
+    Ok(())
+}
+
+/// The same words can be the old key and what the new one is derived from.
+#[tokio::test]
+async fn test_words_of_the_new_key_are_not_former() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let fingerprint = app
+        .import_wallet(ImportWallet {
+            name: "Alice".to_string(),
+            key: mnemonic(1).to_string(),
+            derivation_index: 0,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: false,
+            emoji: None,
+        })
+        .await?
+        .fingerprint;
+    app.change_vault_keys(ChangeVaultKeys {
+        everyday_keys: Some(vec![NewVaultKey::Wallet { fingerprint }]),
+        ..request()
+    })
+    .await?;
+    wait_for_change(&app).await?;
+    bury(&app).await?;
+    wait_for(&app, |info| info.operation.is_none()).await?;
+
+    // The vault is all that still uses them.
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: true,
+    })
+    .await?;
+    timeout(Duration::from_secs(30), async {
+        let wallet = app.sage.read().await.wallet()?;
+        while !wallet
+            .vault_status()
+            .await?
+            .history
+            .current()
+            .is_some_and(|current| current.is_settled)
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    let info = vault(&app).await?;
+    assert!(info.former_keys.is_empty());
     assert!(info.setup.expect("known").everyday.can_sign);
     Ok(())
 }
