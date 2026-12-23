@@ -13,12 +13,12 @@ use sage_api::{
 use sage_config::{VaultKey, Wallet as WalletEntry, WalletKind as ConfigWalletKind};
 use sage_database::{Database, VaultConfig, VaultLayout};
 use sage_wallet::{
-    MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, Wallet, WalletError,
-    WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner, find_vault_markers,
-    write_vault_kit,
+    MAX_PEER_ATTEMPTS, VaultAddressOwner, VaultDates, VaultKit, VaultPreview, VaultStatus, Wallet,
+    WalletError, WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner,
+    find_vault_markers, write_vault_kit,
 };
 use tokio::sync::RwLock;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     Error, ParsedKey, Result, Sage, VaultFacts, assign_fingerprint, build_with_fee,
@@ -40,6 +40,13 @@ type HashedConfigs = Vec<(Bytes32, VaultConfig)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultKeySearch {
     public_keys: Vec<PublicKey>,
+    fingerprints: Vec<u32>,
+}
+
+/// The wallet that's open, and the keychain entries that the other vaults' keys could be from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedVaultKeySearch {
+    open: Option<u32>,
     fingerprints: Vec<u32>,
 }
 
@@ -537,15 +544,7 @@ impl Sage {
         let wallet = self.wallet()?;
         let (_, keys) = self.open_vault(&wallet)?;
         let status = wallet.vault_status().await?;
-        let (config, layout) = (status.config.as_ref(), status.layout.as_ref());
-
-        let public_keys = vault_bls_keys(config, layout)
-            .into_iter()
-            .filter(|&key| {
-                vault_key_role(config, layout, key) == VaultKeyRole::Everyday
-                    && find_vault_key(&keys, key).is_none()
-            })
-            .collect_vec();
+        let public_keys = missing_everyday_keys(&status, &keys);
 
         if public_keys.is_empty() {
             return Ok(None);
@@ -593,12 +592,12 @@ impl Sage {
             return Ok(());
         }
 
-        *sage
-            .vault_key_search
-            .lock()
-            .expect("vault key search lock poisoned") = Some(search);
-
+        // What was found could be missing again later, so only this is remembered.
         if found.is_empty() {
+            *sage
+                .vault_key_search
+                .lock()
+                .expect("vault key search lock poisoned") = Some(search);
             return Ok(());
         }
 
@@ -608,6 +607,88 @@ impl Sage {
         sage.save_config()?;
         sage.switch_wallet().await?;
         sage.reconsider_finishing().await
+    }
+
+    /// Does the same for the vaults that aren't open, whenever the keychain or which one is open
+    /// changes. Otherwise a key that one of them needs would seem to be unused.
+    pub(super) async fn link_keys_of_closed_vaults(sage: &RwLock<Self>) -> Result<()> {
+        let (search, found) = {
+            let sage = sage.read().await;
+
+            if sage.has_linked_closed_vaults() {
+                return Ok(());
+            }
+
+            let mut found = Vec::new();
+
+            for entry in &sage.wallet_config.wallets {
+                if sage.is_open(entry.fingerprint) {
+                    continue;
+                }
+
+                match sage.find_keys_of_closed_vault(entry).await {
+                    Ok(keys) => found.push((entry.fingerprint, keys)),
+                    Err(error) => warn!("Failed to look for the keys of a vault: {error}"),
+                }
+            }
+
+            (sage.closed_vault_key_search(), found)
+        };
+
+        let mut sage = sage.write().await;
+
+        // A key could have been deleted, or a vault closed.
+        if sage.closed_vault_key_search() != search {
+            return Ok(());
+        }
+
+        for (fingerprint, keys) in found {
+            // Once a vault is open, it has to be opened again to use a new key.
+            if !keys.is_empty() && !sage.is_open(fingerprint) {
+                sage.add_vault_keys(fingerprint, keys);
+                sage.save_config()?;
+            }
+        }
+
+        sage.linked_closed_vaults = Some(search);
+        Ok(())
+    }
+
+    /// Whether every vault that isn't open is linked to the keys that the keychain has for it.
+    pub(super) fn has_linked_closed_vaults(&self) -> bool {
+        self.linked_closed_vaults.as_ref() == Some(&self.closed_vault_key_search())
+    }
+
+    /// What the search for the keys of closed vaults depends on.
+    fn closed_vault_key_search(&self) -> ClosedVaultKeySearch {
+        ClosedVaultKeySearch {
+            open: self.wallet.as_ref().map(|wallet| wallet.fingerprint),
+            fingerprints: self.signing_fingerprints(),
+        }
+    }
+
+    fn is_open(&self, fingerprint: u32) -> bool {
+        self.wallet
+            .as_ref()
+            .is_some_and(|wallet| wallet.fingerprint == fingerprint)
+    }
+
+    async fn find_keys_of_closed_vault(&self, entry: &WalletEntry) -> Result<Vec<VaultKey>> {
+        let ConfigWalletKind::Vault { launcher_id, keys } = &entry.kind else {
+            return Ok(Vec::new());
+        };
+
+        // Connecting to a database would create it.
+        if !self.wallet_db_path(entry.fingerprint)?.try_exists()? {
+            return Ok(Vec::new());
+        }
+
+        let pool = self.connect_to_database(entry.fingerprint).await?;
+        let db = Database::new(pool.clone());
+        let status = VaultStatus::load(&mut db.read_tx().await?, *launcher_id).await;
+        pool.close().await;
+
+        self.find_vault_keys(&missing_everyday_keys(&status?, keys))
     }
 
     /// The keychain entries that can sign.
@@ -662,6 +743,19 @@ impl Sage {
 
         Ok(found)
     }
+}
+
+/// The vault's everyday keys that aren't among these.
+fn missing_everyday_keys(status: &VaultStatus, keys: &[VaultKey]) -> Vec<PublicKey> {
+    let (config, layout) = (status.config.as_ref(), status.layout.as_ref());
+
+    vault_bls_keys(config, layout)
+        .into_iter()
+        .filter(|&key| {
+            vault_key_role(config, layout, key) == VaultKeyRole::Everyday
+                && find_vault_key(keys, key).is_none()
+        })
+        .collect()
 }
 
 /// Whether every recovery key that can have words has a marker.

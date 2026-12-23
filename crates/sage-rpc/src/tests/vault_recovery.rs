@@ -17,7 +17,7 @@ use sage_database::{VaultConfig, VaultMember, VaultSigners};
 use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
 
 use super::{
-    vault_creation::add_payer,
+    vault_creation::{self, add_payer},
     vault_keys::{
         bury, delete, disconnect, has_state, last_operation, new_everyday_key, reconnect,
         update_peak, vault, wait_for, wait_for_change, wait_until_settled,
@@ -332,6 +332,48 @@ async fn test_forget_typed_words_in_another_wallet() -> Result<()> {
     assert_eq!(count().await, 1);
     app.login(Login { fingerprint: payer }).await?;
     assert_eq!(count().await, 0);
+    Ok(())
+}
+
+/// The wallet that pays can use its coins for something else until the wait is over.
+#[tokio::test]
+async fn test_payment_is_spent_during_the_wait() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, coins) = add_payer(&mut app, &[1000, 1000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+    set_elapsed(&app, 0).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+
+    let operation = last_operation(&app).await?;
+    let coin_ids: Vec<_> = operation
+        .spend_bundle
+        .coin_spends
+        .iter()
+        .map(|spend| spend.coin.coin_id())
+        .collect();
+    let [paid] = coins
+        .iter()
+        .filter(|coin| coin_ids.contains(&coin.coin_id()))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one coin is enough");
+    };
+    vault_creation::spend_elsewhere(&mut *app.sim.lock().await, *paid)?;
+
+    pass_wait(&app).await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
     Ok(())
 }
 

@@ -26,7 +26,7 @@ use super::{
     vault_creation::{lowest_replacement_fee, pending_operation, replacement_fee},
     vault_operations::{
         DoneOperation, OperationRequest, PlannedOperation, ensure_not_changing, has_had,
-        replace_signers, replaceable_config,
+        known_everyday_keys, replace_signers, replaceable_config,
     },
 };
 
@@ -66,7 +66,8 @@ impl Sage {
         );
         ensure_enough(&config.recovery, &recovery_keys)?;
 
-        let everyday_keys = self.new_everyday_keys(&req.everyday_keys)?;
+        let earlier_keys = known_everyday_keys(&wallet.db).await?;
+        let everyday_keys = self.new_everyday_keys(&req.everyday_keys, &earlier_keys)?;
         let target = VaultConfig {
             everyday: VaultSigners {
                 members: everyday_keys

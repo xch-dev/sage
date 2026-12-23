@@ -2,17 +2,20 @@
 
 use anyhow::Result;
 use sage_api::{
-    Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey, DeleteWallet,
+    AddKey, Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey, DeleteWallet,
     FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, ImportWallet, Logout,
     NewVaultKey, RaiseVaultOperationFee, Resync, SendXch, VaultInfo, VaultOperationState,
 };
-use sage_database::VaultOperation;
+use sage_database::{VaultConfig, VaultOperation};
 use sage_wallet::{VAULT_FINAL_BLOCKS, Wallet, vault_p2_puzzle_hash};
 use tokio::time::{sleep, timeout};
 
 use super::{
     vault_transactions::{pay, setup, submit_from_app},
-    vaults::{expect_error, mnemonic, secret_key, wait_until_confirmed},
+    vaults::{
+        WAIT, connected_app, create_vault, expect_error, import, mnemonic, secret_key, vault_id,
+        wait_until_confirmed,
+    },
     *,
 };
 
@@ -632,5 +635,122 @@ async fn test_words_of_the_new_key_are_not_former() -> Result<()> {
     let info = vault(&app).await?;
     assert!(info.former_keys.is_empty());
     assert!(info.setup.expect("known").everyday.can_sign);
+    Ok(())
+}
+
+/// Nothing says which keys of a wallet the vault has had once it's imported again, other than its
+/// history.
+#[tokio::test]
+async fn test_use_a_key_of_the_same_wallet_again() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let payer = app.setup_bls(500).await?;
+    app.login(Login { fingerprint }).await?;
+    let vault_id = wait_for(&app, |info| info.setup.is_some()).await?.vault_id;
+    let derive_key = || ChangeVaultKeys {
+        everyday_keys: Some(vec![NewVaultKey::Wallet { fingerprint: payer }]),
+        ..request()
+    };
+
+    app.change_vault_keys(derive_key()).await?;
+    let first = wait_for_change(&app).await?.setup.expect("known").everyday;
+    bury(&app).await?;
+    wait_for(&app, |info| info.operation.is_none()).await?;
+    app.change_vault_keys(new_everyday_key()).await?;
+    let second = wait_for_change(&app).await?.setup.expect("known").everyday;
+    bury(&app).await?;
+    wait_for(&app, |info| info.operation.is_none()).await?;
+
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: false,
+    })
+    .await?;
+    app.import_vault(import(vault_id, None)).await?;
+    wait_for(&app, can_sign).await?;
+
+    app.change_vault_keys(derive_key()).await?;
+    let third = wait_for_change(&app).await?.setup.expect("known").everyday;
+    assert!(third.can_sign);
+    assert!(third != first && third != second);
+    Ok(())
+}
+
+/// Two vaults can have the same key, which Sage gets while only one of them is open.
+#[tokio::test]
+async fn test_key_of_two_vaults() -> Result<()> {
+    let mut app = connected_app().await?;
+    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+    let mut fingerprints = Vec::new();
+
+    for _ in 0..2 {
+        let launcher_id = create_vault(&app, &config, &[]).await?;
+        update_peak(&app).await;
+        fingerprints.push(
+            app.import_vault(import(vault_id(launcher_id), None))
+                .await?
+                .fingerprint,
+        );
+        app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+        assert!(!can_sign(&vault(&app).await?));
+    }
+
+    let [first, second] = fingerprints[..] else {
+        panic!("there are two");
+    };
+    let key = secret_key(1).public_key().get_fingerprint();
+    let add = || {
+        app.add_key(AddKey {
+            key: mnemonic(1).to_string(),
+        })
+    };
+
+    // The second one is open.
+    add().await?;
+    wait_for(&app, can_sign).await?;
+    wait_until_linked(&app, key, &[first, second]).await?;
+
+    // The same key can also be lost and added again.
+    app.delete_key(delete(key)).await?;
+    wait_until_linked(&app, key, &[]).await?;
+    app.logout(Logout {}).await?;
+    add().await?;
+    wait_until_linked(&app, key, &[first, second]).await?;
+    app.login(Login { fingerprint: first }).await?;
+    wait_for(&app, can_sign).await?;
+
+    // Once this vault has another key, the other one still needs the old one.
+    app.change_vault_keys(new_everyday_key()).await?;
+    wait_for_change(&app).await?;
+    bury(&app).await?;
+    wait_for(&app, |info| info.operation.is_none()).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    wait_until_settled(&wallet).await?;
+    assert!(vault(&app).await?.former_keys.is_empty());
+
+    Ok(())
+}
+
+fn can_sign(info: &VaultInfo) -> bool {
+    info.setup
+        .as_ref()
+        .is_some_and(|setup| setup.everyday.can_sign)
+}
+
+/// Waits until exactly these wallets use a key.
+async fn wait_until_linked(app: &TestApp, key: u32, wallets: &[u32]) -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        while !app
+            .sage
+            .read()
+            .await
+            .wallets_using_key(key)
+            .map(|wallet| wallet.fingerprint)
+            .eq(wallets.iter().copied())
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
     Ok(())
 }

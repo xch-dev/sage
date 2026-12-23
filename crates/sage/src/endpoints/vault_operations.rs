@@ -121,10 +121,11 @@ impl Sage {
             .as_deref()
             .map(|keys| self.parse_recovery_keys(keys))
             .transpose()?;
+        let earlier_keys = known_everyday_keys(&wallet.db).await?;
         let mut everyday_keys = req
             .everyday_keys
             .as_deref()
-            .map(|keys| self.new_everyday_keys(keys))
+            .map(|keys| self.new_everyday_keys(keys, &earlier_keys))
             .transpose()?;
 
         let mut target = VaultConfig {
@@ -157,7 +158,7 @@ impl Sage {
                 return Err(Error::EarlierVaultKeys);
             }
 
-            let new_keys = self.new_everyday_keys(&[NewVaultKey::New])?;
+            let new_keys = self.new_everyday_keys(&[NewVaultKey::New], &earlier_keys)?;
             target.everyday = replace_signers(
                 Some(&config.everyday),
                 Some(&new_keys),
@@ -396,14 +397,21 @@ impl Sage {
         let step =
             vault_operation_step(launcher_id, &row, &status.history, peak_height, unix_time());
 
-        if step != VaultOperationStep::Sign {
+        if !matches!(step, VaultOperationStep::Sign | VaultOperationStep::Submit) {
             return Ok(());
         }
 
         // Until then, it would only expire or become invalid again.
-        if is_vault_operation_waiting(&wallet.db, &status, row.operation.kind).await?
-            || self.needs_recovery_keys(&wallet, &status, &row)?
-        {
+        if is_vault_operation_waiting(&wallet.db, &status, row.operation.kind).await? {
+            return Ok(());
+        }
+
+        let has_to_sign = match step {
+            VaultOperationStep::Submit => self.has_lost_payment(launcher_id, &row).await?,
+            _ => !self.needs_recovery_keys(&wallet, &status, &row)?,
+        };
+
+        if !has_to_sign {
             return Ok(());
         }
 
@@ -422,6 +430,54 @@ impl Sage {
         }
 
         Ok(())
+    }
+
+    /// Whether what pays for finishing a recovery was spent on something else, which it can be until
+    /// the wait is over. If it wasn't, it's kept for that from now on.
+    async fn has_lost_payment(
+        &self,
+        launcher_id: Bytes32,
+        row: &VaultOperationRow,
+    ) -> Result<bool> {
+        let (VaultOperationKind::FinishRecovery, Some(payer)) =
+            (row.operation.kind, row.operation.payer)
+        else {
+            return Ok(false);
+        };
+
+        let payer = self.vault_payer(payer).await?;
+        let _guard = payer.lock_spends().await;
+        let held = payer.db.held_coin_ids(launcher_id).await?;
+        let mut coin_ids = Vec::new();
+
+        for spend in &row.operation.spend_bundle.coin_spends {
+            let coin_id = spend.coin.coin_id();
+
+            if payer.db.coin_kind(coin_id).await?.is_some() {
+                coin_ids.push(coin_id);
+            }
+        }
+
+        // Nothing else uses them once they're held, unless they were part of an offer.
+        if row.error.is_none() && coin_ids.iter().all(|coin_id| held.contains(coin_id)) {
+            return Ok(false);
+        }
+
+        for &coin_id in &coin_ids {
+            if payer.db.is_being_spent(coin_id).await? {
+                return Ok(true);
+            }
+        }
+
+        if !self.spent_payments(&coin_ids).await?.is_empty() {
+            return Ok(true);
+        }
+
+        let mut tx = payer.db.tx().await?;
+        tx.hold_coins(launcher_id, &coin_ids).await?;
+        tx.commit().await?;
+
+        Ok(false)
     }
 
     /// Makes another transaction for the same operation, and returns its fee. If it's supposed to
@@ -848,8 +904,9 @@ impl Sage {
             return Ok(Vec::new());
         }
 
-        // One of them could turn out to be what a current key is derived from.
-        if self.next_vault_key_search().await?.is_some() {
+        // One of them could turn out to be what a current key is derived from, or what another vault
+        // needs.
+        if !self.has_linked_closed_vaults() || self.next_vault_key_search().await?.is_some() {
             return Ok(Vec::new());
         }
 
@@ -882,7 +939,9 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
 
     while let Some(sage) = Weak::upgrade(&sage) {
         let interval = {
-            let linked = Sage::link_vault_keys(&sage).await;
+            let linked = Sage::link_vault_keys(&sage)
+                .await
+                .and(Sage::link_keys_of_closed_vaults(&sage).await);
             let sage = sage.read().await;
 
             // The same thing usually keeps going wrong.
@@ -1043,6 +1102,26 @@ async fn hold_payment(
     }
 
     Ok(())
+}
+
+/// Every everyday key that the vault is known to have had, including the ones that a recovery leads
+/// to.
+pub(super) async fn known_everyday_keys(db: &Database) -> Result<HashSet<PublicKey>> {
+    let mut tx = db.tx().await?;
+    let mut keys = HashSet::new();
+
+    for inner_puzzle_hash in tx.vault_config_inner_puzzle_hashes().await? {
+        match tx.vault_layout(inner_puzzle_hash).await? {
+            Some(VaultLayout::Active(config)) => keys.extend(config.everyday.bls_keys()),
+            Some(VaultLayout::Recovering(recovery)) => {
+                keys.extend(recovery.everyday.bls_keys());
+                keys.extend(recovery.target.everyday.bls_keys());
+            }
+            None => {}
+        }
+    }
+
+    Ok(keys)
 }
 
 /// Only one thing can be done to a vault at a time.

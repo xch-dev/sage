@@ -311,8 +311,13 @@ mod tests {
         let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
 
         let keys = [0, 3].map(|index| derive_vault_key(&master_sk, index).public_key());
-        assert_ne!(keys[0], keys[1]);
-        assert_ne!(keys[0], master_sk.public_key());
+        assert_eq!(
+            keys.map(|key| hex::encode(key.to_bytes())),
+            [
+                "8a3f180072d0ff7d0f3e20336b8c3577c044ae9b720aa38ef6ee1519283afbe9d3d823ad5568bb26970af2282d8b2b43",
+                "ab5020edd9438856e187cc4da32469d9c7e04700122799e4cb6f9c2786823341269c6bfc724202df1b57d24a610cd7d0",
+            ]
+        );
 
         assert_eq!(
             find_derived_vault_keys(&master_sk, &keys),

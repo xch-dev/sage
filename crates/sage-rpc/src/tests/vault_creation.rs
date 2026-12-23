@@ -79,7 +79,7 @@ pub async fn add_payer(app: &mut TestApp, amounts: &[u64]) -> Result<(u32, Vec<C
 }
 
 /// Spends a coin of the paying wallet without Sage knowing about it.
-fn spend_elsewhere(sim: &mut Simulator, coin: Coin) -> Result<()> {
+pub fn spend_elsewhere(sim: &mut Simulator, coin: Coin) -> Result<()> {
     let key = payer_key();
     let mut ctx = SpendContext::new();
     StandardLayer::new(key.public_key()).spend(

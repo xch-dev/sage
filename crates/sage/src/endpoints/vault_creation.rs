@@ -1,4 +1,4 @@
-use std::{fs, iter, sync::Arc};
+use std::{collections::HashSet, fs, iter, sync::Arc};
 
 use bip39::Mnemonic;
 use chia_wallet_sdk::{chia::protocol::Bytes48, driver::VaultVersion, prelude::*};
@@ -101,7 +101,7 @@ impl Sage {
         check_recovery_wait(req.recovery_wait)?;
 
         let recovery_keys = self.parse_recovery_keys(&req.recovery_keys)?;
-        let everyday_keys = self.new_everyday_keys(&req.everyday_keys)?;
+        let everyday_keys = self.new_everyday_keys(&req.everyday_keys, &HashSet::new())?;
 
         let config = VaultConfig {
             everyday: VaultSigners {
@@ -606,7 +606,13 @@ impl Sage {
             .collect()
     }
 
-    pub(super) fn new_everyday_keys(&self, keys: &[NewVaultKey]) -> Result<Vec<CreatedKey>> {
+    /// Creates or derives everyday keys. A vault can't go back to a setup that it had before, so none
+    /// of the ones that it has had are derived again.
+    pub(super) fn new_everyday_keys(
+        &self,
+        keys: &[NewVaultKey],
+        earlier: &HashSet<PublicKey>,
+    ) -> Result<Vec<CreatedKey>> {
         let mut rng = ChaCha20Rng::try_from_rng(&mut SysRng)
             .expect("failed to seed the mnemonic RNG from the OS");
         let mut created: Vec<CreatedKey> = Vec::new();
@@ -622,7 +628,7 @@ impl Sage {
                     }
                 },
                 NewVaultKey::Wallet { fingerprint } => {
-                    self.derive_everyday_key(fingerprint, &created)?
+                    self.derive_everyday_key(fingerprint, &created, earlier)?
                 }
             };
 
@@ -648,8 +654,13 @@ impl Sage {
         self.save_keychain()
     }
 
-    /// Derives the first key of a wallet that no vault in Sage uses.
-    fn derive_everyday_key(&self, fingerprint: u32, created: &[CreatedKey]) -> Result<CreatedKey> {
+    /// Derives the first key of a wallet that no vault in Sage uses, and that isn't an earlier one.
+    fn derive_everyday_key(
+        &self,
+        fingerprint: u32,
+        created: &[CreatedKey],
+        earlier: &HashSet<PublicKey>,
+    ) -> Result<CreatedKey> {
         if !self
             .wallet_entry(fingerprint)
             .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls))
@@ -676,10 +687,11 @@ impl Sage {
             .collect_vec();
 
         // Keys after these wouldn't be found when the vault is imported somewhere else.
-        let index = (0..VAULT_KEY_SEARCH_COUNT)
-            .find(|index| !used.contains(index))
+        let (index, secret_key) = (0..VAULT_KEY_SEARCH_COUNT)
+            .filter(|index| !used.contains(index))
+            .map(|index| (index, derive_vault_key(&master_sk, index)))
+            .find(|(_, secret_key)| !earlier.contains(&secret_key.public_key()))
             .ok_or(Error::TooManyVaultKeys(fingerprint))?;
-        let secret_key = derive_vault_key(&master_sk, index);
 
         Ok(CreatedKey {
             key: VaultKey {
