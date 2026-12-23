@@ -124,7 +124,11 @@ CREATE TABLE vault_markers (
  *
  * inner_puzzle_hash is what the vault has once the operation is done, and spend_bundle is the
  * latest attempt at it. payer is the fingerprint of the wallet that pays for it, if it isn't the
- * vault itself.
+ * vault itself. If cancel_spend_bundle is set, that's submitted instead, so that the operation can
+ * never happen.
+ *
+ * It's deleted once it's final, which is when confirmed_height is deep enough. If something else
+ * made it impossible, is_failed is set once that's final. error is why it was last turned down.
  */
 CREATE TABLE vault_operations (
   id INTEGER NOT NULL PRIMARY KEY,
@@ -134,6 +138,10 @@ CREATE TABLE vault_operations (
   payer INTEGER,
   fee BLOB NOT NULL,
   expiration_timestamp INTEGER,
+  cancel_spend_bundle BLOB,
+  confirmed_height INTEGER,
+  is_failed BOOLEAN NOT NULL DEFAULT FALSE,
+  error TEXT,
   inserted_timestamp INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -166,6 +174,19 @@ CREATE TABLE vault_transaction_coins (
 
 CREATE INDEX idx_vault_transaction_coins_transaction
   ON vault_transaction_coins(vault_transaction_id);
+
+/*
+ * Coins of this wallet that pay for another wallet's vault. If a reorg brought one back and it was
+ * used for something else, the vault would never exist again, along with anything sent to it. So
+ * they aren't used until that's final.
+ */
+CREATE TABLE held_coins (
+  id INTEGER NOT NULL PRIMARY KEY,
+  coin_hash BLOB NOT NULL UNIQUE,
+  launcher_id BLOB NOT NULL
+);
+
+CREATE INDEX idx_held_coins_launcher_id ON held_coins(launcher_id);
 
 /*
  * The vault's addresses are a p2 puzzle with kind = 6. They're spent by a message from the vault,
@@ -222,6 +243,10 @@ WHERE 1=1
   AND NOT EXISTS (
     SELECT 1 FROM vault_transaction_coins
     WHERE vault_transaction_coins.coin_hash = wallet_coins.coin_hash
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM held_coins
+    WHERE held_coins.coin_hash = wallet_coins.coin_hash
   )
   AND (
     clawback_expiration_seconds IS NULL

@@ -13,6 +13,7 @@ mod singleton_payments;
 mod spend_lock;
 mod spend_preview;
 mod splash;
+mod vault_creation;
 mod vault_offers;
 mod vault_transactions;
 mod vaults;

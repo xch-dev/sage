@@ -1,3 +1,4 @@
+mod held_coins;
 mod vault_coins;
 mod vault_configs;
 mod vault_markers;

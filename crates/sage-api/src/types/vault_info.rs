@@ -164,6 +164,79 @@ pub struct ReservedCoin {
     pub offer_id: Option<String>,
 }
 
+/// An everyday key for a vault that's about to be created
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NewVaultKey {
+    /// A new key with its own words, which are kept in the keychain
+    New,
+    /// A key that's derived from a wallet's secret key, so the wallet's words back it up. The
+    /// wallet's own key isn't used, since a vault's keys are public
+    Wallet { fingerprint: u32 },
+}
+
+/// A wallet that can pay for a vault
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultPayer {
+    pub fingerprint: u32,
+    pub name: String,
+    pub emoji: Option<String>,
+    /// The XCH that it can spend, as of when it was last synced
+    pub balance: Amount,
+}
+
+/// Something that decides who controls a vault
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultOperationKind {
+    Create,
+    ChangeKeys,
+    StartRecovery,
+    StopRecovery,
+    FinishRecovery,
+}
+
+/// How far an operation has come
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VaultOperationState {
+    /// It isn't in a block yet. Sage keeps submitting it
+    Pending,
+    /// It's in a block, but a reorg could still undo that. If it does, Sage submits it again
+    Confirming,
+    /// The user cancelled it, but it could still happen until something else rules it out
+    Cancelling,
+    /// Something else ruled it out, so it never will happen
+    Failed,
+}
+
+/// Something that Sage does to a vault, until it's final
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VaultOperationInfo {
+    pub kind: VaultOperationKind,
+    pub state: VaultOperationState,
+    /// The transaction fee
+    pub fee: Amount,
+    /// The fingerprint of the wallet that pays for it, or `null` if the vault does
+    pub payer: Option<u32>,
+    /// How many blocks deep it is
+    pub confirmations: u32,
+    /// How many blocks deep it has to be to be final
+    pub required_confirmations: u32,
+    /// Why nodes turned it down the last time that it was submitted
+    pub error: Option<String>,
+}
+
 /// The vault of an open wallet
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
@@ -180,4 +253,6 @@ pub struct VaultInfo {
     pub recovery: Option<VaultRecoveryInfo>,
     /// How the vault makes offers. It's `null` if it can't at the moment
     pub offer_mode: Option<VaultOfferMode>,
+    /// What Sage is doing to the vault itself, such as creating it, until that's final
+    pub operation: Option<VaultOperationInfo>,
 }

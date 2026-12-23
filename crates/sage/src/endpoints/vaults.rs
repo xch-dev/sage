@@ -300,6 +300,7 @@ impl Sage {
 
         Ok(GetVaultResponse {
             vault: VaultInfo {
+                operation: self.vault_operation_info(&wallet.db).await?,
                 offer_mode: status.offer_mode().map(|mode| match mode {
                     sage_wallet::VaultOfferMode::Normal => VaultOfferMode::Normal,
                     sage_wallet::VaultOfferMode::CoinSigned => VaultOfferMode::CoinSigned,
@@ -416,7 +417,7 @@ impl Sage {
         })
     }
 
-    async fn vault_lookup_peers(&self) -> Result<Vec<WalletPeer>> {
+    pub(crate) async fn vault_lookup_peers(&self) -> Result<Vec<WalletPeer>> {
         let peers = self
             .peer_state
             .lock()

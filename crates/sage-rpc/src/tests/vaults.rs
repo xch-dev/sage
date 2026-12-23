@@ -112,7 +112,7 @@ pub fn unix_time() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn expect_error<T>(result: Result<T>, message: &str) -> Result<()> {
+pub fn expect_error<T>(result: Result<T>, message: &str) -> Result<()> {
     match result {
         Ok(_) => bail!("expected an error with \"{message}\""),
         Err(error) if error.to_string().contains(message) => Ok(()),

@@ -43,6 +43,13 @@ const PublicKeyCell = ({ row }: { row: DataTableRow<DerivationRecord> }) => {
   );
 };
 
+const publicKeyColumn: DataTableColumnDef<DerivationRecord> = {
+  id: 'public_key',
+  accessorFn: (row) => row.public_key,
+  header: PublicKeyHeader,
+  cell: PublicKeyCell,
+};
+
 const ActionsHeader = () => <span className='sr-only'>{t`Actions`}</span>;
 
 const signMessageColumn = (
@@ -83,6 +90,11 @@ export default function AddressList(props: AddressListProps) {
     onSignMessage,
   } = props;
 
+  // A vault's addresses don't have public keys.
+  const hasPublicKeys = derivations.some(
+    (derivation) => derivation.public_key !== null,
+  );
+
   const columns: DataTableColumnDef<DerivationRecord>[] = useMemo(
     () => [
       {
@@ -98,15 +110,10 @@ export default function AddressList(props: AddressListProps) {
         header: AddressHeader,
         cell: AddressCell,
       },
-      {
-        id: 'public_key',
-        accessorFn: (row) => row.public_key,
-        header: PublicKeyHeader,
-        cell: PublicKeyCell,
-      },
+      ...(hasPublicKeys ? [publicKeyColumn] : []),
       ...(onSignMessage ? [signMessageColumn(onSignMessage)] : []),
     ],
-    [onSignMessage],
+    [hasPublicKeys, onSignMessage],
   );
 
   const shownDerivations = derivations.length;

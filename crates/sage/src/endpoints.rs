@@ -9,6 +9,7 @@ mod settings;
 mod splash;
 mod themes;
 mod transactions;
+mod vault_creation;
 mod vaults;
 mod wallet_connect;
 mod xchandles;

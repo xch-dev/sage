@@ -1,3 +1,5 @@
+mod create;
+mod first_spend;
 mod follow;
 mod kit;
 mod layout;
@@ -17,6 +19,8 @@ mod status;
 #[cfg(test)]
 mod testing;
 
+pub use create::*;
+pub use first_spend::*;
 pub use follow::*;
 pub use kit::*;
 pub use layout::*;

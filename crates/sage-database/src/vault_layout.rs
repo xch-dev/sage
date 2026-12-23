@@ -65,8 +65,9 @@ impl VaultMember {
     }
 }
 
-/// The members of one side of a vault, of which `threshold` must sign.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The members of one side of a vault, of which `threshold` must sign. Their order means nothing, and
+/// isn't kept on chain, so it's ignored when these are compared.
+#[derive(Debug, Clone, Eq)]
 pub struct VaultSigners {
     pub members: Vec<VaultMember>,
     pub threshold: usize,
@@ -91,9 +92,24 @@ impl VaultSigners {
     }
 }
 
+impl PartialEq for VaultSigners {
+    fn eq(&self, other: &Self) -> bool {
+        let count = |members: &[VaultMember], member| {
+            members.iter().filter(|other| *other == member).count()
+        };
+
+        self.threshold == other.threshold
+            && self.members.len() == other.members.len()
+            && self
+                .members
+                .iter()
+                .all(|member| count(&self.members, member) == count(&other.members, member))
+    }
+}
+
 /// A vault in its normal state. The everyday side can spend it at any time, and the recovery side
 /// can only start replacing the everyday side, which takes at least the recovery wait.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultConfig {
     pub everyday: VaultSigners,
     pub recovery: VaultSigners,
@@ -116,7 +132,7 @@ impl VaultConfig {
 
 /// A vault whose recovery has started. The everyday side can still stop it, and once the wait is
 /// over anyone can finish it, which turns the vault into the target.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultRecoveryConfig {
     pub everyday: VaultSigners,
     /// The recovery wait, in seconds.
@@ -131,7 +147,7 @@ pub struct VaultRecoveryConfig {
 }
 
 /// Everything about a vault coin's inner puzzle.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultLayout {
     Active(VaultConfig),
     Recovering(Box<VaultRecoveryConfig>),
