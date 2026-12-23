@@ -35,7 +35,7 @@ and brings over #1019's policy table, caller IDs and approval binding.
   approvals and so on) stay in Apps. A built-in app that uses wallet methods, as Donation does, is an
   ordinary app caller for those.
 - **Moving app installs into a shared store.** Apps keep their install records and manifests.
-- **Scoped RPC tokens, pairing and agent signing.** This design leaves room for them (see Phase 4)
+- **Scoped RPC tokens, pairing and agent signing.** This design leaves room for them (see Phase 5)
   but they get their own design.
 
 ## Anti-goals
@@ -71,14 +71,15 @@ appendix.
 
 `sage-auth` holds one table with a row per operation:
 
-| Column          | Values                                                |
-| --------------- | ----------------------------------------------------- |
-| Capability      | The capability it needs, or owner-only                |
-| Wallet rule     | `None`, `Active`, `Target` or `List`                  |
-| Approval        | `Never`, `Always`, or `Unless(capability, condition)` |
-| Signs           | Whether it needs the wallet's keys                    |
-| Extra check     | Optional: refuses certain request contents            |
-| Response filter | Optional: removes data the capability doesn't cover   |
+| Column          | Values                                                  |
+| --------------- | ------------------------------------------------------- |
+| Capability      | The capability it needs, or owner-only                  |
+| Wallet rule     | `None`, `Active`, `Target` or `List`                    |
+| Approval        | `Never`, `Always`, or `Unless(capability, condition)`   |
+| Signs           | Whether it needs the wallet's keys                      |
+| Preparable      | Whether it can be used to build an unsigned transaction |
+| Extra check     | Optional: refuses certain request contents              |
+| Response filter | Optional: removes data the capability doesn't cover     |
 
 **Wallet rules:**
 
@@ -123,6 +124,31 @@ entries (storage, network, lifecycle, theme and so on) and its app-only flags. E
 maps to a shared `Capability` and takes its key and security flags from it. App-only entries are
 never passed to the shared layer.
 
+### Permission sets
+
+A **permission set** is a named list of capabilities that a user can pick instead of choosing them one
+by one. The gate knows nothing about sets; it only checks the capabilities.
+
+- **Read-only:** every read, except the secret key and the two capabilities that let the caller choose
+  what is sent to an outside server (`wallet.resolve_handle` and `wallet.inspect`).
+- **Prepare only:** read-only plus `wallet.prepare_transactions`.
+
+**Full access** isn't a set. It means acting as the owner, so only RPC can offer it.
+
+`wallet.prepare_transactions` allows an operation marked preparable while `auto_submit` is `false`,
+without approval, because the result is unsigned. With `auto_submit` on, the operation's own capability and
+approval are needed as usual. There is no set for signing without submitting: a signed transaction can be
+submitted through any node, so signing always needs approval.
+
+Preparable operations are `send_xch` and the ones under `wallet.send_assets`, `wallet.manage_coins`,
+`wallet.manage_assets` and `wallet.cancel_offers`. Offers aren't, because they come back signed. Neither
+is minting, including through `create_transaction`: it can save asset records or fetch web addresses the
+caller supplies before anything is signed.
+
+RPC offers the sets and full access as one setting for its certificate, which `sage-cli` shares. Agents use
+them as a starting point for choosing permissions. Apps don't use them, because each manifest asks for the
+capabilities it needs.
+
 ### Callers
 
 A **caller** is `Owner`, or a grantee with an ID, a set of capabilities and a wallet scope. The ID
@@ -144,7 +170,8 @@ hand for host operations. Each method:
 1. Takes the read or write lock the endpoint needs.
 2. Looks up the caller. `Owner` skips to step 7.
 3. Finds the operation in the table. Owner-only or missing: `permission_denied`.
-4. Checks the capability, then any extra check on the request.
+4. Checks the capability, or that the call only prepares a transaction, then any extra check on the
+   request.
 5. Applies the wallet rule: `no_wallet` or `wallet_not_in_scope`.
 6. Refuses signing operations on a watch-only wallet (`watch_only`). If approval is needed and none
    was given, returns "needs approval" without running. If one was given, checks and uses it up.
@@ -234,13 +261,15 @@ Two details are easy to break when porting:
 
 Each is its own PR, stacked in order.
 
-1. **Shared layer.** `sage-auth` with the table, capabilities, callers, gate and approvals, and RPC
-   calling the gate as owner. No visible change.
-2. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the two stricter approvals and a few error codes in rare cases, listed in the phase 2 plan.
-3. **MCP (#1005).** Rebased onto 1 and 2. Keeps the server, agent store, token handling and UI. The
+1. **Shared layer.** `sage-auth` with the table, capabilities, permission sets, callers, gate and
+   approvals, and RPC calling the gate as owner. No visible change.
+2. **RPC access setting.** The user picks full access (the default), prepare only or read-only for the RPC
+   certificate. It comes before Apps because it's small and is the first real use of a limited caller.
+3. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the two stricter approvals and a few error codes in rare cases, listed in that PR.
+4. **MCP (#1005).** Rebased onto the others. Keeps the server, agent store, token handling and UI. The
    agent store moves out of `sage-auth` if that keeps phase 1 free of agents. Still read-only: it
    offers the same 12 tools.
-4. **Scoped RPC tokens and signing for agents.** Separate design. It adds `Service` callers and an
+5. **Scoped RPC tokens and signing for agents.** Separate design. It adds `Service` callers and an
    approval dialog for callers without a webview, and settles whether a waiting call holds its
    connection or returns "pending". MCP clients' timeouts need checking first. #1019's pairing flow
    and credential screens are the starting point. One credential store should serve both kinds, and
@@ -251,7 +280,8 @@ Each is its own PR, stacked in order.
 ## Testing
 
 - **Table:** every endpoint in `endpoints.json` has a row, and every row is a real operation. Every
-  capability has at least one operation, except `wallet.send_xch_auto_submit`.
+  capability has at least one operation, except `wallet.send_xch_auto_submit` and
+  `wallet.prepare_transactions`.
 - **Compatibility:** every wallet key and alias Apps have on `main` still parses, and gives access
   to the same data and actions as before.
 - **Same rules for everyone:** each check runs with an `App` and an `Agent` caller holding the same
@@ -274,9 +304,9 @@ Each is its own PR, stacked in order.
 
 ## Appendix: policy for every operation
 
-Approval is `Never` unless stated. In phases 1 to 3 only the operations Apps and the MCP tools
-already use can be reached by a grantee. The rest are classified now so the table is complete, and
-can be revised in phase 4.
+Approval is `Never` unless stated. In phases 1 to 4 only the operations that Apps, the MCP tools
+and RPC's permission sets use can be reached by a grantee. The rest are classified now so the table is complete, and
+can be revised in phase 5.
 
 ### Reads
 
@@ -348,10 +378,10 @@ All use the `Active` rule and `Always` need approval, except as noted.
 
 `wallet.send_transaction` broadcasts a bundle that is already signed, and Apps don't ask for approval
 today, so it stays `Never`. Its endpoint counterpart, `submit_transaction`, has its own key and does
-ask. Phase 4 should decide whether they become one.
+ask. Phase 5 should decide whether they become one.
 
 `wallet.send_xch_auto_submit` has no operation of its own; it only waives the approval for
-`send_xch`. `wallet.listen_selected_wallet_changed` is an event subscription and stays in Apps.
+`send_xch`. `wallet.prepare_transactions` (new) has none either; see Permission sets. `wallet.listen_selected_wallet_changed` is an event subscription and stays in Apps.
 
 ### Secrets
 

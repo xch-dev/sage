@@ -21,8 +21,8 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::{
-    Access, Approval, ApprovalRequest, Caller, CallerSource, GateError, Policy, Refusal,
-    WalletRule, policy_for,
+    Access, Approval, ApprovalRequest, Caller, CallerSource, Capability, GateError, Policy,
+    Refusal, WalletRule, policy_for,
 };
 
 /// The only way for a grantee to reach the wallet.
@@ -130,13 +130,17 @@ async fn authorize(
 ) -> Result<(Caller, &'static Policy), GateError> {
     let caller = source.resolve().await.map_err(Refusal::from)?;
     let policy = grant_for(&caller, operation)?;
+    let prepares = policy.prepares(&caller, request);
+    if !prepares && !caller.capabilities.contains(&policy.capability) {
+        return Err(permission_denied(operation).into());
+    }
     if let Some(check) = policy.check {
         check(request).map_err(|reason| Refusal::InvalidRequest(reason.to_string()))?;
     }
     check_wallet(&caller, policy, sage, request)?;
     check_can_sign(policy, sage)?;
     // An approval names the wallet the user saw, so it's checked even if none is needed any more.
-    if approval.is_some() || policy.approval.is_required(&caller, request) {
+    if approval.is_some() || (!prepares && policy.approval.is_required(&caller, request)) {
         let current = ApprovalRequest {
             caller: caller.id.clone(),
             operation,
@@ -164,21 +168,28 @@ fn unix_time_ms() -> u64 {
 fn refuse_owner_only(subject: &Subject, operation: &str) -> Result<(), Refusal> {
     match (subject, policy_for(operation)) {
         (Subject::Owner, _) | (_, Some(Access::Grant(_))) => Ok(()),
-        (Subject::Grantee(_), Some(Access::OwnerOnly) | None) => Err(Refusal::PermissionDenied {
-            operation: operation.to_string(),
-        }),
+        (Subject::Grantee(_), Some(Access::OwnerOnly) | None) => Err(permission_denied(operation)),
     }
 }
 
-/// The operation's policy, if the caller holds the capability it needs.
+fn permission_denied(operation: &str) -> Refusal {
+    Refusal::PermissionDenied {
+        operation: operation.to_string(),
+    }
+}
+
+/// The operation's policy, if the caller holds a capability that can allow it. Preparing a
+/// transaction also depends on the request, which [`authorize`] checks.
 fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusal> {
+    let holds = |capability| caller.capabilities.contains(&capability);
     match policy_for(operation) {
-        Some(Access::Grant(policy)) if caller.capabilities.contains(&policy.capability) => {
+        Some(Access::Grant(policy))
+            if holds(policy.capability)
+                || (policy.preparable && holds(Capability::WalletPrepareTransactions)) =>
+        {
             Ok(policy)
         }
-        _ => Err(Refusal::PermissionDenied {
-            operation: operation.to_string(),
-        }),
+        _ => Err(permission_denied(operation)),
     }
 }
 
@@ -331,8 +342,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerLookupError, Capability, Pendable,
-        TestSource, WalletScope, caller, login, login_watch_wallet, operations, two_wallets,
+        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerLookupError, Pendable, TestSource,
+        WalletScope, caller, login, login_watch_wallet, operations, two_wallets,
     };
 
     type MakeId = fn(String) -> CallerId;
@@ -892,6 +903,46 @@ mod tests {
             to_handle.address = "@alice".to_string();
             let request = approval_request(session(&sage, caller).send_xch(to_handle).await);
             assert_eq!(request.request["address"], "@alice");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn preparing_a_send_needs_no_approval_but_cannot_submit() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let submit = || SendXch {
+            auto_submit: true,
+            ..send_xch()
+        };
+        for_each_kind(async |make_id| {
+            let prepare = grantee(make_id, &[Capability::WalletPrepareTransactions]);
+            session(&sage, prepare.clone())
+                .precheck("send_xch")
+                .await
+                .unwrap();
+            // The address is invalid, so a wallet error shows that it ran.
+            let result = session(&sage, prepare.clone()).send_xch(send_xch()).await;
+            assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
+            let result = session(&sage, prepare.clone()).send_xch(submit()).await;
+            assert_eq!(refusal(result).code(), "permission_denied");
+
+            for operation in [
+                "issue_cat",
+                "create_transaction",
+                "take_offer",
+                "make_offer",
+            ] {
+                let result = session(&sage, prepare.clone()).precheck(operation).await;
+                assert_eq!(refusal(result).code(), "permission_denied", "{operation}");
+            }
+
+            // Submitting still needs approval if the caller may also send.
+            let mut both = prepare;
+            both.capabilities.insert(Capability::WalletSendXch);
+            let result = session(&sage, both.clone()).send_xch(send_xch()).await;
+            assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
+            approval_request(session(&sage, both).send_xch(submit()).await);
         })
         .await;
     }

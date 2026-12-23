@@ -59,6 +59,9 @@ pub struct Policy {
     pub approval: ApprovalRule,
     /// Whether the operation needs the wallet's keys.
     pub signs: bool,
+    /// Whether [`Capability::WalletPrepareTransactions`] allows it while `auto_submit` is off. Only
+    /// for endpoints that then do nothing but build an unsigned transaction.
+    pub preparable: bool,
     pub check: Option<Check>,
     /// Returns false if the response isn't the type it expects.
     pub filter: Option<fn(&Caller, &mut dyn Any) -> bool>,
@@ -77,6 +80,7 @@ impl Policy {
             wallet,
             approval: ApprovalRule::Never,
             signs: false,
+            preparable: false,
             check: None,
             filter: None,
         }
@@ -90,6 +94,18 @@ impl Policy {
     const fn signs(mut self) -> Self {
         self.signs = true;
         self
+    }
+
+    const fn preparable(mut self) -> Self {
+        self.preparable = true;
+        self
+    }
+
+    /// Whether the caller may run this request because it only prepares a transaction.
+    pub fn prepares(&self, caller: &Caller, request: &Value) -> bool {
+        self.preparable
+            && caller.capabilities.contains(&WalletPrepareTransactions)
+            && request.get("auto_submit") == Some(&Value::Bool(false))
     }
 
     const fn check(mut self, check: Check) -> Self {
@@ -120,6 +136,16 @@ const fn write(capability: Capability, signs: bool) -> Access {
     Access::Grant(if signs { policy.signs() } else { policy })
 }
 
+/// A write that signs, unless it only prepares a transaction.
+const fn write_preparable(capability: Capability) -> Access {
+    Access::Grant(
+        Policy::new(capability, Active)
+            .approval(ApprovalRule::Always)
+            .signs()
+            .preparable(),
+    )
+}
+
 const fn write_contacts(filter: fn(&Caller, &mut dyn Any) -> bool) -> Access {
     Access::Grant(
         Policy::new(WalletEditContacts, Active)
@@ -143,7 +169,8 @@ const SEND_XCH: Policy = Policy::new(WalletSendXch, Active)
         waiver: WalletSendXchAutoSubmit,
         condition: is_plain_address,
     })
-    .signs();
+    .signs()
+    .preparable();
 
 /// `Sage` methods that have no endpoint.
 pub const HOST_OPERATIONS: &[&str] = &[
@@ -278,7 +305,7 @@ static TABLE: &[(&[&str], Access)] = &[
             "finalize_clawback",
             "claim_clawback",
         ],
-        write(WalletSendAssets, true),
+        write_preparable(WalletSendAssets),
     ),
     (
         &[
@@ -288,7 +315,7 @@ static TABLE: &[(&[&str], Access)] = &[
             "auto_combine_cat",
             "normalize_dids",
         ],
-        write(WalletManageCoins, true),
+        write_preparable(WalletManageCoins),
     ),
     (
         &["issue_cat", "create_did", "bulk_mint_nfts", "mint_option"],
@@ -301,7 +328,7 @@ static TABLE: &[(&[&str], Access)] = &[
             "exercise_options",
             "cancel_options",
         ],
-        write(WalletManageAssets, true),
+        write_preparable(WalletManageAssets),
     ),
     (
         &["create_transaction"],
@@ -319,7 +346,7 @@ static TABLE: &[(&[&str], Access)] = &[
     (&["take_offer"], write(WalletTakeOffers, true)),
     (
         &["cancel_offer", "cancel_offers"],
-        write(WalletCancelOffers, true),
+        write_preparable(WalletCancelOffers),
     ),
     (
         &["import_offer", "delete_offer"],
@@ -481,13 +508,11 @@ mod tests {
 
     #[test]
     fn every_capability_is_used() {
+        // These change how other rows are checked instead of having their own.
+        let modifiers = [WalletSendXchAutoSubmit, WalletPrepareTransactions];
         for c in Capability::ALL {
-            if *c == Capability::WalletSendXchAutoSubmit {
-                continue;
-            }
-            assert!(!ops_for(*c).is_empty(), "{c:?} is on no row");
+            assert_eq!(ops_for(*c).is_empty(), modifiers.contains(c), "{c:?}");
         }
-        assert!(ops_for(Capability::WalletSendXchAutoSubmit).is_empty());
     }
 
     #[test]
@@ -1046,6 +1071,59 @@ mod tests {
             }
         }
         assert_eq!(listed, grantable());
-        assert_eq!(APPENDIX.len(), Capability::ALL.len() - 1);
+        assert_eq!(APPENDIX.len(), Capability::ALL.len() - 2);
+    }
+
+    /// Minting is left out: it can save asset records or fetch web addresses before signing.
+    #[test]
+    fn only_these_operations_can_be_prepared() {
+        let expected: BTreeSet<&str> = [
+            "send_xch",
+            "bulk_send_xch",
+            "send_cat",
+            "bulk_send_cat",
+            "multi_send",
+            "transfer_nfts",
+            "transfer_dids",
+            "transfer_options",
+            "finalize_clawback",
+            "claim_clawback",
+            "combine",
+            "split",
+            "auto_combine_xch",
+            "auto_combine_cat",
+            "normalize_dids",
+            "add_nft_uri",
+            "assign_nfts_to_did",
+            "exercise_options",
+            "cancel_options",
+            "cancel_offer",
+            "cancel_offers",
+        ]
+        .into();
+        let actual: BTreeSet<&str> = operations()
+            .filter(|op| matches!(policy_for(op), Some(Access::Grant(p)) if p.preparable))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn preparing_needs_auto_submit_to_be_off() {
+        let Some(Access::Grant(policy)) = policy_for("send_cat") else {
+            panic!("send_cat has no grant policy");
+        };
+        let with = caller(&[WalletPrepareTransactions]);
+        assert!(policy.prepares(&with, &json!({"auto_submit": false})));
+        assert!(!policy.prepares(&caller(&[]), &json!({"auto_submit": false})));
+        for request in [
+            json!({"auto_submit": true}),
+            json!({"auto_submit": null}),
+            json!({"auto_submit": "false"}),
+            json!({"auto_submit": 0}),
+            json!({}),
+            json!(null),
+        ] {
+            assert!(!policy.prepares(&with, &request), "{request}");
+        }
     }
 }

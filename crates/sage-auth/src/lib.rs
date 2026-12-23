@@ -10,6 +10,7 @@ mod caller;
 mod capability;
 mod error;
 mod gate;
+mod permission_set;
 mod policy;
 mod rules;
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub use caller::*;
 pub use capability::*;
 pub use error::*;
 pub use gate::*;
+pub use permission_set::*;
 pub use policy::*;
 
 use rules::*;

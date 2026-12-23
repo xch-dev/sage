@@ -104,6 +104,7 @@ capabilities! {
     WalletSendTransaction, "wallet.send_transaction", "Broadcast wallet transactions", "Submit an already signed spend bundle to the Chia network.", false, true;
     WalletGetSecretKey, "wallet.get_secret_key", "Read wallet secret key", "Read wallet secrets, including the mnemonic or private key when available.", true, false;
     WalletSendXchAutoSubmit, "wallet.send_xch_auto_submit", "Automatic XCH send", "Submit XCH transactions without asking for approval each time.", false, false;
+    WalletPrepareTransactions, "wallet.prepare_transactions", "Prepare transactions", "Build unsigned sends, coin, asset and offer cancellation transactions, without signing or submitting them. Sending to a handle looks it up with the XCHandles API.", false, true;
 }
 
 impl Capability {
@@ -238,6 +239,7 @@ mod tests {
                 "wallet.create_offer",
                 "wallet.sign_message",
                 "wallet.send_transaction",
+                "wallet.prepare_transactions",
             ])
         );
     }
@@ -246,7 +248,7 @@ mod tests {
     fn every_capability_is_complete_and_unique() {
         let keys: BTreeSet<_> = Capability::ALL.iter().map(|c| c.key()).collect();
         assert_eq!(keys.len(), Capability::ALL.len());
-        assert_eq!(keys.len(), 49);
+        assert_eq!(keys.len(), 50);
         for c in Capability::ALL {
             assert_eq!(Capability::from_key(c.key()), Some(*c));
             assert_eq!(serde_json::to_value(c).unwrap(), json!(c.key()));
