@@ -296,7 +296,17 @@ async fn test_recover_with_typed_words() -> Result<()> {
     assert!(keys.iter().all(|key| key.fingerprint != recovery_key));
 
     // They aren't needed anymore, so they're forgotten.
-    wait_until_forgotten(&app).await
+    wait_until_forgotten(&app).await?;
+
+    // What they need to find the vault was signed before that. Without a fee, it's only left once
+    // the recovery is finished.
+    assert_eq!(vault(&app).await?.can_be_found, Some(false));
+    pass_wait(&app).await?;
+    app.finish_vault_recovery(finish()).await?;
+    wait_for_change(&app).await?;
+    wait_for(&app, |info| info.can_be_found == Some(true)).await?;
+    assert_eq!(count_found(&app, 2).await?, 1);
+    Ok(())
 }
 
 /// They're only for the vault that was open when they were entered.
@@ -719,6 +729,75 @@ async fn test_finish_with_somebody_elses_key() -> Result<()> {
     app.stop_vault_recovery(stop(Some(5))).await?;
     let setup = wait_for_change(&app).await?.setup.expect("known");
     assert_eq!((setup.everyday.keys.len(), setup.recovery_wait), (1, WAIT));
+    Ok(())
+}
+
+/// Without the everyday key, all that Sage can do is to finish what somebody else started, and then
+/// recover the vault again.
+#[tokio::test]
+async fn test_finishing_is_reconsidered() -> Result<()> {
+    let (app, fingerprint, _) = setup().await?;
+    let vault_id = vault(&app).await?.vault_id;
+    let target = VaultConfig::new(
+        secret_key(66).public_key(),
+        secret_key(2).public_key(),
+        WAIT,
+    );
+    start_elsewhere(&app, target).await?;
+    refresh(&app).await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: true,
+    })
+    .await?;
+
+    app.import_vault(import(vault_id, Some(mnemonic(2))))
+        .await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+    set_elapsed(&app, 0).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        accept_unknown_keys: true,
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+    assert!(has_kind(
+        &vault(&app).await?,
+        VaultOperationKind::FinishRecovery
+    ));
+
+    app.add_vault_key(AddVaultKey {
+        key: mnemonic(1).to_string(),
+    })
+    .await?;
+    let info = vault(&app).await?;
+    assert!(info.operation.is_none());
+    let recovery = info.recovery.expect("it's still running");
+    assert!(recovery.can_stop);
+    assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
+    Ok(())
+}
+
+/// A key isn't needed anymore if another device replaced it, but only once that's final.
+#[tokio::test]
+async fn test_key_replaced_elsewhere() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let old_key = secret_key(1).public_key().get_fingerprint();
+    let target = VaultConfig::new(secret_key(3).public_key(), secret_key(2).public_key(), WAIT);
+    replace_elsewhere(&app, &target).await?;
+    refresh(&app).await?;
+    let info = wait_for(&app, |info| {
+        info.setup
+            .as_ref()
+            .is_some_and(|setup| !setup.everyday.can_sign)
+    })
+    .await?;
+    assert!(info.operation.is_none() && info.former_keys.is_empty());
+
+    bury(&app).await?;
+    let info = wait_for(&app, |info| !info.former_keys.is_empty()).await?;
+    assert_eq!(info.former_keys, [old_key]);
     Ok(())
 }
 

@@ -198,6 +198,7 @@ async fn test_cancel_what_is_shown() -> Result<()> {
 
     let shown = vault(&app).await?.operation.expect("it's pending");
     assert_eq!(shown.fee, Amount::u64(5));
+    assert!(shown.started_at > 0);
     app.cancel_vault_operation(CancelVaultOperation {
         fee: Amount::u64(0),
         fee_per_cost: None,
@@ -266,6 +267,29 @@ async fn test_change_everyday_key() -> Result<()> {
     let info = timeout(Duration::from_secs(1), vault(&app)).await??;
     assert_eq!(info.former_keys, [old_key]);
     drop(sim);
+
+    // Deleting it would take it away from a wallet that has the same key.
+    let wallet = app
+        .import_wallet(ImportWallet {
+            name: "Alice".to_string(),
+            key: mnemonic(1).to_string(),
+            derivation_index: 0,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: false,
+            emoji: None,
+        })
+        .await?
+        .fingerprint;
+    assert!(vault(&app).await?.former_keys.is_empty());
+    app.delete_wallet(DeleteWallet {
+        fingerprint: wallet,
+        delete_keys: false,
+    })
+    .await?;
+    assert_eq!(vault(&app).await?.former_keys, [old_key]);
+
     app.delete_key(delete(old_key)).await?;
     assert!(vault(&app).await?.former_keys.is_empty());
 

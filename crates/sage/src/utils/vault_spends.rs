@@ -1,5 +1,6 @@
 use chia_wallet_sdk::prelude::*;
 use indexmap::IndexSet;
+use itertools::Itertools;
 use sage_config::VaultKey;
 use sage_database::VaultSigners;
 use sage_wallet::{
@@ -7,7 +8,7 @@ use sage_wallet::{
     WalletKind, is_fully_signed, sign_vault_spends, vault_transaction_hash,
 };
 
-use crate::{Error, Result, Sage, derive_vault_key, unix_time};
+use crate::{Error, Result, Sage, derive_vault_key, find_vault_key, unix_time};
 
 /// How many transactions that were made but not signed yet are remembered.
 const MAX_PREPARED_SPENDS: usize = 100;
@@ -184,13 +185,11 @@ impl Sage {
         keys: &[VaultKey],
         sides: &[&VaultSigners],
     ) -> Result<Vec<SecretKey>> {
-        keys.iter()
-            .filter(|key| {
-                sides
-                    .iter()
-                    .flat_map(|side| side.bls_keys())
-                    .any(|public_key| public_key.to_bytes() == key.public_key.to_bytes())
-            })
+        sides
+            .iter()
+            .flat_map(|side| side.bls_keys())
+            .unique_by(PublicKey::to_bytes)
+            .filter_map(|public_key| find_vault_key(keys, public_key))
             .map(|key| self.vault_secret_key(key))
             .collect()
     }

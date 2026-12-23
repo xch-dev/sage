@@ -238,6 +238,20 @@ async fn use_vault(app: &TestApp) -> Result<()> {
     Ok(())
 }
 
+/// Uses the vault, which leaves it with 2900. Its newest coin syncs after its balance does.
+async fn allow_normal_offers(app: &TestApp) -> Result<()> {
+    use_vault(app).await?;
+    wait_until_confirmed(app, 2900).await?;
+
+    timeout(Duration::from_secs(30), async {
+        while offer_mode(app).await? != Some(VaultOfferMode::Normal) {
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    })
+    .await?
+}
+
 #[tokio::test]
 async fn test_reserved_vault_offer() -> Result<()> {
     let (app, vault, bob) = setup().await?;
@@ -276,9 +290,7 @@ async fn test_reserved_vault_offer() -> Result<()> {
 #[tokio::test]
 async fn test_normal_vault_offer() -> Result<()> {
     let (app, vault, bob) = setup().await?;
-    use_vault(&app).await?;
-    wait_until_confirmed(&app, 2900).await?;
-    assert_eq!(offer_mode(&app).await?, Some(VaultOfferMode::Normal));
+    allow_normal_offers(&app).await?;
 
     // It only has to expire if the user wants it to.
     let made = make(&app, None, None).await?;
@@ -339,6 +351,48 @@ async fn test_normal_vault_offer() -> Result<()> {
     app.login(Login { fingerprint: vault }).await?;
     wait_for_status(&app, &made.offer_id, OfferRecordStatus::Completed).await?;
     wait_for_balance(&app, 2590).await?;
+
+    Ok(())
+}
+
+/// Splitting the coins first uses the vault, but that doesn't cancel the offer.
+#[tokio::test]
+async fn test_normal_vault_offer_with_split_coins() -> Result<()> {
+    let (app, _vault, _bob) = setup().await?;
+    allow_normal_offers(&app).await?;
+
+    let made = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![xch(200)],
+            offered_assets: vec![xch(500)],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: None,
+            never_expires: None,
+            auto_import: true,
+            coin_ids: None,
+            pre_split_fee: Some(Amount::u64(0)),
+            pre_split_fee_per_cost: None,
+            reserve_coins: Some(false),
+        })
+        .await?;
+    assert!(!made.reserved_coins);
+    assert!(made.pre_split_transaction_id.is_some());
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+
+    wait_for_balance(&app, 2400).await?;
+
+    app.cancel_offer(CancelOffer {
+        offer_id: made.offer_id.clone(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        coin_ids: None,
+        fee_per_cost: None,
+    })
+    .await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
+    wait_for_balance(&app, 2900).await?;
 
     Ok(())
 }
@@ -404,8 +458,7 @@ async fn test_vault_offer_for_a_token() -> Result<()> {
     let (mut app, vault, bob) = setup().await?;
     let asset_id = issue(&mut app, bob).await?;
     app.login(Login { fingerprint: vault }).await?;
-    use_vault(&app).await?;
-    wait_until_confirmed(&app, 2900).await?;
+    allow_normal_offers(&app).await?;
 
     let requested = OfferAmount {
         asset_id: Some(asset_id.clone()),
@@ -492,8 +545,7 @@ async fn test_partial_vault_offer() -> Result<()> {
 #[tokio::test]
 async fn test_app_submits_an_open_vault_offer() -> Result<()> {
     let (app, _, _) = setup().await?;
-    use_vault(&app).await?;
-    wait_until_confirmed(&app, 2900).await?;
+    allow_normal_offers(&app).await?;
     let made = make(&app, Some(unix_time()? + 10_000), None).await?;
     let balance = app
         .get_sync_status(GetSyncStatus {})
@@ -574,8 +626,7 @@ async fn test_unsubmitted_taking_holds_its_coins() -> Result<()> {
 #[tokio::test]
 async fn test_deleted_offer_cant_hold_its_coins() -> Result<()> {
     let (app, _, _) = setup().await?;
-    use_vault(&app).await?;
-    wait_until_confirmed(&app, 2900).await?;
+    allow_normal_offers(&app).await?;
 
     let made = make(&app, Some(unix_time()? + 365 * 24 * 60 * 60), None).await?;
     app.delete_offer(DeleteOffer {

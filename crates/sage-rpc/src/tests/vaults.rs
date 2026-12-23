@@ -20,7 +20,7 @@ use sage_wallet::{
     vault_p2_puzzle_hash,
 };
 
-use super::*;
+use super::{vault_keys::new_everyday_key, *};
 
 pub const WAIT: u64 = 43200;
 
@@ -365,6 +365,44 @@ async fn test_import_uses_keys_that_sage_has() -> Result<()> {
     assert_eq!(setup.everyday.keys[0].fingerprint, Some(fingerprint));
     assert!(setup.everyday.can_sign);
     assert!(setup.recovery.can_sign);
+
+    Ok(())
+}
+
+/// The words of a wallet stand for the everyday key that's derived from them, whether they're
+/// entered along with the vault or later.
+#[tokio::test]
+async fn test_enter_the_words_that_an_everyday_key_is_derived_from() -> Result<()> {
+    let everyday = [12381, 8444, 12, 4]
+        .into_iter()
+        .fold(secret_key(1), |key, index| key.derive_hardened(index));
+    let config = VaultConfig::new(everyday.public_key(), secret_key(2).public_key(), WAIT);
+
+    for is_imported_with_words in [true, false] {
+        let app = connected_app().await?;
+        let launcher_id = create_vault(&app, &config, &[]).await?;
+        let words = is_imported_with_words.then(|| mnemonic(1));
+        app.import_vault(import(vault_id(launcher_id), words))
+            .await?;
+
+        if !is_imported_with_words {
+            let added = app
+                .add_vault_key(AddVaultKey {
+                    key: mnemonic(1).to_string(),
+                })
+                .await?;
+            assert_eq!(added.role, VaultKeyRole::Everyday);
+        }
+
+        let fingerprint = secret_key(1).public_key().get_fingerprint();
+        let setup = app.get_vault(GetVault {}).await?.vault.setup;
+        let everyday = setup.expect("setup").everyday;
+        assert_eq!(everyday.keys[0].fingerprint, Some(fingerprint));
+        assert!(everyday.can_sign);
+
+        // What it signs is checked before it's submitted.
+        app.change_vault_keys(new_everyday_key()).await?;
+    }
 
     Ok(())
 }
