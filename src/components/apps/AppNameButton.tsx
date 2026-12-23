@@ -16,6 +16,7 @@ export function AppNameButton({
   name,
   isTab = false,
   dragging = false,
+  className,
   ...props
 }: Props) {
   const buttonRef = useRef<HTMLDivElement>(null);
@@ -35,7 +36,15 @@ export function AppNameButton({
       disableHoverableContent
     >
       <TooltipTrigger asChild>
-        <div ref={buttonRef} role='button' {...props} />
+        <div
+          ref={buttonRef}
+          role='button'
+          className={cn(
+            'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+            className,
+          )}
+          {...props}
+        />
       </TooltipTrigger>
       {/* Stay above the native app webview and leave the tab close button visible. */}
       <TooltipContent
