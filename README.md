@@ -11,6 +11,7 @@ Sage is a fast, open source light wallet for [Chia](https://www.chia.net). It sy
 - **DIDs** - Create and manage Decentralized Identifiers.
 - **Offers** - Make, take, and manage Chia offer files for trustless peer-to-peer trading.
 - **Options** - Mint and exercise option contracts.
+- **Vaults** - Keep funds behind an everyday key and a [recovery key](docs/vaults.md) that can replace it if it's lost.
 - **WalletConnect** - Connect to dApps and DeFi services.
 - **Apps** - Run sandboxed apps inside the wallet, built with the Sage App SDK.
 - **RPC and CLI** - Run Sage headless and automate it via its RPC server, with an OpenAPI spec.

@@ -150,6 +150,27 @@ Sage's backend and UI still go by the computer's clock wherever they would outsi
 So the time that's left until a recovery can be finished is shown as almost over from the start,
 even though it only is once time was skipped.
 
+## Vaults
+
+Alice can create a [vault](vaults.md) with her own funds, in the UI or through the bridge. It's open
+once it's made. This also gives it 5 TXCH:
+
+```bash
+invoke() { curl -s -X POST "$bridge/$1/invoke/$2" -H 'content-type: application/json' -d "{\"req\": $3}"; }
+
+words=$(invoke alice generate_mnemonic '{"use_24_words": true}' | jq -r .mnemonic)
+invoke alice create_vault "{\"name\": \"Savings\", \"recovery_keys\": [\"$words\"], \"fee\": \"0\", \"auto_submit\": true}"
+
+# Whatever is done to a vault has to be final before the next thing can be.
+sleep 3 && curl -s -X POST "$bridge/time" -H 'content-type: application/json' -d '{"blocks": 40}'
+
+sleep 3 && vault=$(invoke alice get_sync_status '{}' | jq -r .receive_address)
+invoke bob send_xch "{\"address\": \"$vault\", \"amount\": \"5000000000000\", \"fee\": \"0\", \"auto_submit\": true}"
+```
+
+To see a recovery that somebody else started, import the vault into bob's wallet with the same words
+(`import_vault`), and start it there. To finish one, [pass the time](#passing-time) that it takes.
+
 ## Inspecting the page
 
 `window.__SAGE_SANDBOX__` has:
