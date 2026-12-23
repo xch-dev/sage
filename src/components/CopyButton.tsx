@@ -20,42 +20,27 @@ export function CopyButton({
   const label = copied ? t`Copied` : (ariaLabel ?? t`Copy ${value}`);
 
   return (
-    <>
-      <Button
-        type='button'
-        size='icon'
-        variant='outline'
-        onClick={copy}
-        className={className}
-        aria-label={label}
-        title={label}
-      >
-        {copied ? (
-          <CopyCheckIcon
-            className='h-4 w-4 text-emerald-500'
-            aria-hidden='true'
-          />
-        ) : (
-          <CopyIcon
-            className='h-4 w-4 text-muted-foreground'
-            aria-hidden='true'
-          />
-        )}
-      </Button>
-      <CopiedStatus copied={copied} />
-    </>
-  );
-}
-
-/**
- * Announces that something was copied. It's next to the button, since screen readers don't reliably
- * announce that a button's name changed, or what's inside one.
- */
-function CopiedStatus({ copied }: { copied: boolean }) {
-  return (
-    <span className='sr-only' aria-live='polite'>
-      {copied ? t`Copied` : ''}
-    </span>
+    <Button
+      type='button'
+      size='icon'
+      variant='outline'
+      onClick={copy}
+      className={className}
+      aria-label={label}
+      title={label}
+    >
+      {copied ? (
+        <CopyCheckIcon
+          className='h-4 w-4 text-emerald-500'
+          aria-hidden='true'
+        />
+      ) : (
+        <CopyIcon
+          className='h-4 w-4 text-muted-foreground'
+          aria-hidden='true'
+        />
+      )}
+    </Button>
   );
 }
 
@@ -75,12 +60,9 @@ export function CopyTextButton({
   const Icon = copied ? CopyCheckIcon : CopyIcon;
 
   return (
-    <>
-      <Button type='button' {...props} onClick={copy}>
-        <Icon className='mr-1.5 h-4 w-4' aria-hidden='true' />
-        {copied ? <Trans>Copied</Trans> : children}
-      </Button>
-      <CopiedStatus copied={copied} />
-    </>
+    <Button type='button' {...props} onClick={copy}>
+      <Icon className='mr-1.5 h-4 w-4' aria-hidden='true' />
+      {copied ? <Trans>Copied</Trans> : children}
+    </Button>
   );
 }

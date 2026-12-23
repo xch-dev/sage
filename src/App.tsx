@@ -63,6 +63,7 @@ import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
+import { Announcer } from '@/components/Announcer';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
 import { Apps } from '@/pages/Apps.tsx';
@@ -188,6 +189,7 @@ export default function App() {
               <AppInner />
               <HandleChangeDialog />
               <ThemeAwareToastContainer />
+              <Announcer />
             </BiometricProvider>
           </ErrorProvider>
         </SafeAreaProvider>

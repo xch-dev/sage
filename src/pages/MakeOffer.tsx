@@ -325,11 +325,11 @@ export function MakeOffer() {
                   </div>
                   <div className='flex flex-col gap-1.5'>
                     <Label htmlFor='partial-required-fee'>
-                      <Trans>Taker Fee Per Fill (optional)</Trans>
+                      <Trans>Taker Fee per Fill (optional)</Trans>
                     </Label>
                     <TokenAmountInput
                       id='partial-required-fee'
-                      aria-label={t`Taker Fee Per Fill`}
+                      aria-label={t`Taker Fee per Fill`}
                       precision={walletState.sync.unit.precision}
                       ticker={walletState.sync.unit.ticker}
                       hideMaxButton

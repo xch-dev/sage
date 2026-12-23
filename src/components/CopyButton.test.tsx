@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
 import {
   act,
   cleanup,
@@ -9,7 +10,8 @@ import {
   screen,
 } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { CopyButton } from './CopyButton';
+import { Announcer } from './Announcer';
+import { CopyButton, CopyTextButton } from './CopyButton';
 
 const { writeText, addError } = vi.hoisted(() => ({
   writeText: vi.fn(),
@@ -43,7 +45,6 @@ it('says it copied for two seconds after the last press', async () => {
   await press();
   expect(writeText).toHaveBeenCalledWith('abc');
   expect(label()).toBe('Copied');
-  expect(announced()).toBe('Copied');
 
   act(() => vi.advanceTimersByTime(1500));
   await press();
@@ -52,7 +53,6 @@ it('says it copied for two seconds after the last press', async () => {
 
   act(() => vi.advanceTimersByTime(500));
   expect(label()).toBe('Copy address');
-  expect(announced()).toBe('');
 });
 
 it("shows the error when it can't copy", async () => {
@@ -79,4 +79,33 @@ it("stops saying it copied when copying again doesn't work", async () => {
   writeText.mockRejectedValue(new Error('No clipboard'));
   await press();
   expect(label()).toBe('Copy abc');
+});
+
+it.each([
+  ['an icon', <CopyButton key='icon' value='abc' />],
+  [
+    'words',
+    <CopyTextButton key='words' value='abc'>
+      Copy
+    </CopyTextButton>,
+  ],
+])('tells screen readers that a button with %s copied', async (_, button) => {
+  render(
+    <I18nProvider i18n={i18n}>
+      {button}
+      <Announcer />
+    </I18nProvider>,
+  );
+  expect(announced()).toBe('');
+  await press();
+  expect(announced()).toBe('Copied');
+
+  // Pressing it again says so again.
+  const said = document.querySelector('[aria-live] span');
+  await press();
+  expect(announced()).toBe('Copied');
+  expect(document.querySelector('[aria-live] span')).not.toBe(said);
+
+  act(() => vi.advanceTimersByTime(2000));
+  expect(announced()).toBe('');
 });

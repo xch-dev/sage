@@ -1,5 +1,7 @@
+import { announce } from '@/components/Announcer';
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
+import { t } from '@lingui/core/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { useRef, useState } from 'react';
 
@@ -27,6 +29,7 @@ export function useCopied(
       return;
     }
     setCopiedText(text);
+    announce(t`Copied`);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopiedText(null), COPIED_MS);
   };
