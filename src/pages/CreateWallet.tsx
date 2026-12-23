@@ -122,7 +122,7 @@ export default function CreateWallet() {
       />
       <Container>
         <Column>
-          <Steps current={step} names={[t`Name`, t`Back up`, t`Verify`]} />
+          <Steps current={step} names={[t`Name`, t`Back Up`, t`Verify`]} />
           {step === NAME_STEP && (
             <Form {...form}>
               <form
