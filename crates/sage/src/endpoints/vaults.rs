@@ -22,7 +22,7 @@ use sage_wallet::{
     WalletError, WalletPeer, fetch_vault_dates, find_vault, find_vault_address_owner,
     find_vault_markers, write_vault_kit,
 };
-use tokio::sync::RwLock;
+use tokio::{sync::RwLock, time::timeout};
 use tracing::{info, warn};
 
 use crate::{
@@ -89,7 +89,16 @@ impl VaultSearch {
 
 impl Sage {
     pub async fn find_vaults(&self, req: FindVaults) -> Result<FindVaultsResponse> {
-        let query = req.query.trim();
+        let search = self.look_for_vaults(req.query.trim());
+
+        // Nothing that needs exclusive access to Sage can run until this is done.
+        match req.time_limit {
+            Some(time_limit) => timeout(Duration::from_secs(time_limit), search).await?,
+            None => search.await,
+        }
+    }
+
+    async fn look_for_vaults(&self, query: &str) -> Result<FindVaultsResponse> {
         let genesis_challenge = self.network().genesis_challenge;
         let peers = self.vault_lookup_peers().await?;
         let search = self.search_vaults(query, &peers).await?;

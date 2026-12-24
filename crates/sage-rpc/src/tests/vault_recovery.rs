@@ -130,6 +130,7 @@ async fn count_found(app: &TestApp, seed: u8) -> Result<usize> {
     Ok(app
         .find_vaults(FindVaults {
             query: mnemonic(seed).to_string(),
+            time_limit: None,
         })
         .await?
         .vaults

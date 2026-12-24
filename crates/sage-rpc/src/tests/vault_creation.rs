@@ -261,6 +261,7 @@ async fn test_create_vault() -> Result<()> {
     let found = app
         .find_vaults(FindVaults {
             query: mnemonic(2).to_string(),
+            time_limit: None,
         })
         .await?
         .vaults;
