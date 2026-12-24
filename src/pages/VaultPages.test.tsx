@@ -94,7 +94,7 @@ const payer = {
 };
 
 const setup = {
-  everyday: {
+  custody: {
     keys: [
       {
         kind: 'bls',
@@ -207,8 +207,8 @@ it('only creates a vault for the fee that was shown', async () => {
   expect(mocks.createVault).toHaveBeenLastCalledWith({
     name: 'Savings',
     emoji: null,
-    everyday_keys: [{ kind: 'new' }],
-    everyday_threshold: 1,
+    custody_keys: [{ kind: 'new' }],
+    custody_threshold: 1,
     recovery_keys: [words],
     recovery_threshold: 1,
     save_recovery_keys: true,
@@ -345,7 +345,7 @@ it("doesn't promise what a key can't do during a recovery", async () => {
   find(words);
   await screen.findByText('You have its recovery key');
   screen.getByText('Sage keeps these words on this device.');
-  expect(screen.queryByText(/recover it to a new everyday key/)).toBeNull();
+  expect(screen.queryByText(/recover it to a new custody key/)).toBeNull();
 });
 
 it('adds a key that was entered for a vault found by its ID', async () => {
@@ -356,7 +356,7 @@ it('adds a key that was entered for a vault found by its ID', async () => {
   fireEvent.change(await screen.findByRole('textbox', { name: 'Name' }), {
     target: { value: 'Savings' },
   });
-  const key = screen.getByRole('textbox', { name: /^Recovery or Everyday/ });
+  const key = screen.getByRole('textbox', { name: /^Recovery or Custody/ });
   fireEvent.change(key, { target: { value: 'word word' } });
   expect(isDisabled('Add Vault')).toBe(true);
   fireEvent.change(key, { target: { value: otherWords } });

@@ -14,7 +14,7 @@ use crate::{
 
 use super::*;
 
-/// Changes the everyday key from 1 to 3, paid for by the vault.
+/// Changes the custody key from 1 to 3, paid for by the vault.
 async fn make(
     wallet: &TestWallet,
     target: &VaultConfig,

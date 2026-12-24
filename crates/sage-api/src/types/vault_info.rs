@@ -11,7 +11,7 @@ pub enum VaultState {
     /// The vault isn't known to be on chain yet, or hasn't been synced
     NotSynced,
     Active,
-    /// The recovery key has started to replace the vault's keys. The everyday key can still stop it
+    /// The recovery key has started to replace the vault's keys. The custody key can still stop it
     Recovering,
     /// The vault was ended for good, so nothing at its addresses can be spent anymore
     Closed,
@@ -69,8 +69,8 @@ pub struct VaultKeyGroup {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct VaultSetup {
     /// The keys that send, trade and change keys
-    pub everyday: VaultKeyGroup,
-    /// The keys that can replace the everyday keys if they're lost, after the recovery wait
+    pub custody: VaultKeyGroup,
+    /// The keys that can replace the custody keys if they're lost, after the recovery wait
     pub recovery: VaultKeyGroup,
     /// How long a recovery takes, in seconds
     #[cfg_attr(feature = "openapi", schema(example = 43200))]
@@ -98,7 +98,7 @@ pub struct VaultRecoveryInfo {
     /// Whether the recovery wait is over, going by the time on chain. It's `null` if that can't be
     /// told yet
     pub is_wait_over: Option<bool>,
-    /// Whether Sage has enough of the vault's everyday keys to stop it. If how the vault was set up
+    /// Whether Sage has enough of the vault's custody keys to stop it. If how the vault was set up
     /// before isn't known, stopping it takes new recovery keys
     pub can_stop: bool,
     /// Whether it makes sense to finish it
@@ -135,7 +135,7 @@ pub enum VaultFinishOption {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum VaultKeyRole {
-    Everyday,
+    Custody,
     Recovery,
     /// It's still the recovery key, but a recovery is running that replaces it
     ReplacedRecovery,
@@ -201,7 +201,7 @@ pub struct ReservedCoin {
     pub offer_id: Option<String>,
 }
 
-/// An everyday key that a vault is about to have
+/// A custody key that a vault is about to have
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -308,7 +308,7 @@ pub struct VaultInfo {
     /// can be deleted, since a reorg can't bring them back
     pub former_keys: Vec<u32>,
     /// The coin ID that the vault had during the last recovery that the user started, if it was
-    /// stopped by something other than Sage. Whoever did that has the vault's everyday keys
+    /// stopped by something other than Sage. Whoever did that has the vault's custody keys
     pub stopped_recovery: Option<String>,
     /// Whether the recovery words alone are enough to find the vault. If not, Sage takes care of that
     /// with the vault's next transaction, or already did but it isn't confirmed. It's `null` if that

@@ -39,9 +39,9 @@ fn child(parent: Coin, puzzle_hash: u8) -> Coin {
 
 fn config() -> VaultConfig {
     VaultConfig {
-        everyday: VaultSigners::new(
+        custody: VaultSigners::new(
             vec![
-                VaultMember::everyday(BlsPair::new(1).pk),
+                VaultMember::custody(BlsPair::new(1).pk),
                 VaultMember::Secp256r1 {
                     public_key: R1Pair::new(2).pk,
                     puzzle_signed: true,
@@ -209,7 +209,7 @@ async fn test_recent_vault_coins() -> anyhow::Result<()> {
 async fn test_layouts_round_trip() -> anyhow::Result<()> {
     let db = database().await?;
     let recovery = VaultRecoveryConfig {
-        everyday: VaultSigners::single(VaultMember::recovery(BlsPair::new(9).pk)),
+        custody: VaultSigners::single(VaultMember::recovery(BlsPair::new(9).pk)),
         wait: 60,
         version: VaultVersion::Legacy,
         target: config(),
@@ -246,7 +246,7 @@ async fn test_recovery_origin() -> anyhow::Result<()> {
     let db = database().await?;
     let row = |byte, origin| VaultRecoveryRow {
         inner_puzzle_hash: hash(byte),
-        everyday_hash: hash(20),
+        custody_side_hash: hash(20),
         finish_hash: hash(21),
         origin,
     };

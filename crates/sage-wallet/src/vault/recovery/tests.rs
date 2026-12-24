@@ -322,7 +322,7 @@ async fn test_time_on_chain_during_a_recovery() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// If the new everyday key is lost during the wait, the recovery key is still enough.
+/// If the new custody key is lost during the wait, the recovery key is still enough.
 #[test(tokio::test)]
 async fn test_recover_again_without_the_new_key() -> anyhow::Result<()> {
     let alice = TestWallet::new(1000).await?;
@@ -370,7 +370,7 @@ async fn test_recover_again_without_the_new_key() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whoever starts a recovery can leave out what it leads to. The everyday key can stop it anyway.
+/// Whoever starts a recovery can leave out what it leads to. The custody key can stop it anyway.
 #[test(tokio::test)]
 async fn test_stop_an_unknown_recovery() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
@@ -450,7 +450,7 @@ async fn test_stop_an_unknown_recovery() -> anyhow::Result<()> {
 }
 
 /// If another app replaced the recovery key without saying how, what the vault was before that must
-/// not be brought back. The everyday key can still stop a recovery by replacing the recovery key.
+/// not be brought back. The custody key can still stop a recovery by replacing the recovery key.
 #[test(tokio::test)]
 async fn test_stop_never_goes_back_further() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
@@ -518,7 +518,7 @@ async fn test_recover_with_another_apps_keys() -> anyhow::Result<()> {
         })
     };
     let before = VaultConfig {
-        everyday: puzzle_signed(key(1).pk),
+        custody: puzzle_signed(key(1).pk),
         recovery: puzzle_signed(key(2).pk),
         ..config(1, 2)
     };
@@ -527,9 +527,9 @@ async fn test_recover_with_another_apps_keys() -> anyhow::Result<()> {
     let mut wallet = alice.vault(launcher_id, Vec::new()).await?;
     wait_for_vault(&mut wallet, &vault).await?;
 
-    // The recovery key stays the way it is, and only the everyday key is Sage's.
+    // The recovery key stays the way it is, and only the custody key is Sage's.
     let target = VaultConfig {
-        everyday: config(3, 2).everyday,
+        custody: config(3, 2).custody,
         ..before
     };
     let (started, bundle) = start_paid(&alice, &wallet, &vault, &target).await?;

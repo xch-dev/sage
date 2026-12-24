@@ -23,8 +23,8 @@ use super::{
 
 fn request() -> ChangeVaultKeys {
     ChangeVaultKeys {
-        everyday_keys: None,
-        everyday_threshold: None,
+        custody_keys: None,
+        custody_threshold: None,
         recovery_keys: None,
         recovery_threshold: None,
         save_recovery_keys: true,
@@ -36,9 +36,9 @@ fn request() -> ChangeVaultKeys {
     }
 }
 
-pub fn new_everyday_key() -> ChangeVaultKeys {
+pub fn new_custody_key() -> ChangeVaultKeys {
     ChangeVaultKeys {
-        everyday_keys: Some(vec![NewVaultKey::New]),
+        custody_keys: Some(vec![NewVaultKey::New]),
         ..request()
     }
 }
@@ -241,7 +241,7 @@ pub fn delete(fingerprint: u32) -> DeleteKey {
 async fn test_keep_database_during_a_change() -> Result<()> {
     let (app, fingerprint, _) = setup().await?;
     disconnect(&app).await;
-    app.change_vault_keys(new_everyday_key()).await?;
+    app.change_vault_keys(new_custody_key()).await?;
 
     // Resyncing doesn't forget it either, although it starts over with what's on chain.
     let operation = last_operation(&app).await?;
@@ -277,7 +277,7 @@ async fn test_keep_database_during_a_change() -> Result<()> {
 async fn test_cancel_what_is_shown() -> Result<()> {
     let (app, _, _) = setup().await?;
     disconnect(&app).await;
-    app.change_vault_keys(new_everyday_key()).await?;
+    app.change_vault_keys(new_custody_key()).await?;
     let wallet = app.sage.read().await.wallet()?;
     let second = VaultOperation {
         fee: 5,
@@ -307,7 +307,7 @@ async fn test_cancel_what_is_shown() -> Result<()> {
 }
 
 #[tokio::test]
-async fn test_change_everyday_key() -> Result<()> {
+async fn test_change_custody_key() -> Result<()> {
     let (app, _, coins) = setup().await?;
     let old_key = secret_key(1).public_key().get_fingerprint();
     let before = vault(&app).await?;
@@ -317,11 +317,11 @@ async fn test_change_everyday_key() -> Result<()> {
         .change_vault_keys(ChangeVaultKeys {
             auto_submit: false,
             fee: Amount::u64(100),
-            ..new_everyday_key()
+            ..new_custody_key()
         })
         .await?;
     assert_eq!(preview.fee, Amount::u64(100));
-    assert!(preview.payer.is_none() && !preview.replaces_everyday_key);
+    assert!(preview.payer.is_none() && !preview.replaces_custody_key);
     assert_eq!(app.get_keys(GetKeys {}).await?.keys.len(), keys);
     assert_eq!(vault(&app).await?, before);
 
@@ -330,15 +330,15 @@ async fn test_change_everyday_key() -> Result<()> {
 
     app.change_vault_keys(ChangeVaultKeys {
         fee: Amount::u64(100),
-        ..new_everyday_key()
+        ..new_custody_key()
     })
     .await?;
     let info = wait_for_change(&app).await?;
     assert_eq!(app.get_keys(GetKeys {}).await?.keys.len(), keys + 1);
     let setup = info.setup.expect("known");
     let old_setup = before.setup.expect("known");
-    assert!(setup.everyday.can_sign);
-    assert_ne!(setup.everyday, old_setup.everyday);
+    assert!(setup.custody.can_sign);
+    assert_ne!(setup.custody, old_setup.custody);
     assert_eq!(setup.recovery, old_setup.recovery);
     assert_eq!(setup.recovery_wait, old_setup.recovery_wait);
     assert_eq!(info.vault_id, before.vault_id);
@@ -476,7 +476,7 @@ async fn test_vault_never_goes_back() -> Result<()> {
 
     // Another change doesn't have to wait until the first one is final.
     let response = app.change_vault_keys(wait(43200)).await?;
-    assert!(response.replaces_everyday_key);
+    assert!(response.replaces_custody_key);
     let second = wait_for(&app, |info| {
         info.setup
             .as_ref()
@@ -485,9 +485,9 @@ async fn test_vault_never_goes_back() -> Result<()> {
     .await?
     .setup
     .expect("known");
-    assert_ne!(first.everyday, second.everyday);
+    assert_ne!(first.custody, second.custody);
     assert_eq!(first.recovery, second.recovery);
-    assert!(second.everyday.can_sign);
+    assert!(second.custody.can_sign);
 
     bury(&app).await?;
     wait_for(&app, |info| info.operation.is_none()).await?;
@@ -503,14 +503,14 @@ async fn test_change_is_signed_again() -> Result<()> {
     let mut sage = app.sage.write().await;
     // Nothing can be submitted while this is held.
     let mut sim = app.sim.lock().await;
-    sage.change_vault_keys(new_everyday_key()).await?;
+    sage.change_vault_keys(new_custody_key()).await?;
     let info = sage.get_vault(GetVault {}).await?.vault;
     assert!(has_state(&info, VaultOperationState::Pending));
     drop(sage);
 
     expect_error(pay(&app, coins[1], true).await, "keys are being changed")?;
     expect_error(
-        app.change_vault_keys(new_everyday_key()).await,
+        app.change_vault_keys(new_custody_key()).await,
         "already changing the vault",
     )?;
 
@@ -535,7 +535,7 @@ async fn test_raise_the_fee_of_a_change_and_cancel_it() -> Result<()> {
     let mut sim = app.sim.lock().await;
     sage.change_vault_keys(ChangeVaultKeys {
         fee: Amount::u64(100),
-        ..new_everyday_key()
+        ..new_custody_key()
     })
     .await?;
 
@@ -585,7 +585,7 @@ async fn test_raise_the_fee_of_a_change_and_cancel_it() -> Result<()> {
     bury(&app).await?;
     let info = wait_for(&app, |info| info.operation.is_none()).await?;
     assert_eq!(
-        info.setup.expect("known").everyday.keys[0].key,
+        info.setup.expect("known").custody.keys[0].key,
         hex::encode(secret_key(1).public_key().to_bytes())
     );
     Ok(())
@@ -604,10 +604,10 @@ async fn test_cancelled_change_keeps_its_key() -> Result<()> {
         .await
         .wallet()?
         .set_transaction_expiration(2);
-    app.change_vault_keys(new_everyday_key()).await?;
+    app.change_vault_keys(new_custody_key()).await?;
     let operation = last_operation(&app).await?;
     let target = vault(&app).await?.operation.and_then(|info| info.target);
-    let new_key = target.expect("known").everyday.keys[0]
+    let new_key = target.expect("known").custody.keys[0]
         .fingerprint
         .expect("Sage has it");
     app.cancel_vault_operation(CancelVaultOperation {
@@ -643,10 +643,10 @@ async fn test_cancelled_change_keeps_its_key() -> Result<()> {
     let info = wait_for(&app, |info| {
         info.setup
             .as_ref()
-            .is_some_and(|setup| setup.everyday.keys[0].fingerprint == Some(new_key))
+            .is_some_and(|setup| setup.custody.keys[0].fingerprint == Some(new_key))
     })
     .await?;
-    assert!(info.setup.expect("known").everyday.can_sign);
+    assert!(info.setup.expect("known").custody.can_sign);
     Ok(())
 }
 
@@ -668,7 +668,7 @@ async fn test_words_of_the_new_key_are_not_former() -> Result<()> {
         .await?
         .fingerprint;
     app.change_vault_keys(ChangeVaultKeys {
-        everyday_keys: Some(vec![NewVaultKey::Wallet { fingerprint }]),
+        custody_keys: Some(vec![NewVaultKey::Wallet { fingerprint }]),
         ..request()
     })
     .await?;
@@ -687,7 +687,7 @@ async fn test_words_of_the_new_key_are_not_former() -> Result<()> {
 
     let info = vault(&app).await?;
     assert!(info.former_keys.is_empty());
-    assert!(info.setup.expect("known").everyday.can_sign);
+    assert!(info.setup.expect("known").custody.can_sign);
     Ok(())
 }
 
@@ -700,16 +700,16 @@ async fn test_use_a_key_of_the_same_wallet_again() -> Result<()> {
     app.login(Login { fingerprint }).await?;
     let vault_id = wait_for(&app, |info| info.setup.is_some()).await?.vault_id;
     let derive_key = || ChangeVaultKeys {
-        everyday_keys: Some(vec![NewVaultKey::Wallet { fingerprint: payer }]),
+        custody_keys: Some(vec![NewVaultKey::Wallet { fingerprint: payer }]),
         ..request()
     };
 
     app.change_vault_keys(derive_key()).await?;
-    let first = wait_for_change(&app).await?.setup.expect("known").everyday;
+    let first = wait_for_change(&app).await?.setup.expect("known").custody;
     bury(&app).await?;
     wait_for(&app, |info| info.operation.is_none()).await?;
-    app.change_vault_keys(new_everyday_key()).await?;
-    let second = wait_for_change(&app).await?.setup.expect("known").everyday;
+    app.change_vault_keys(new_custody_key()).await?;
+    let second = wait_for_change(&app).await?.setup.expect("known").custody;
     bury(&app).await?;
     wait_for(&app, |info| info.operation.is_none()).await?;
 
@@ -722,7 +722,7 @@ async fn test_use_a_key_of_the_same_wallet_again() -> Result<()> {
     wait_for(&app, can_sign).await?;
 
     app.change_vault_keys(derive_key()).await?;
-    let third = wait_for_change(&app).await?.setup.expect("known").everyday;
+    let third = wait_for_change(&app).await?.setup.expect("known").custody;
     assert!(third.can_sign);
     assert!(third != first && third != second);
     Ok(())
@@ -773,7 +773,7 @@ async fn test_key_of_two_vaults() -> Result<()> {
     wait_for(&app, can_sign).await?;
 
     // Once this vault has another key, the other one still needs the old one.
-    app.change_vault_keys(new_everyday_key()).await?;
+    app.change_vault_keys(new_custody_key()).await?;
     wait_for_change(&app).await?;
     bury(&app).await?;
     wait_for(&app, |info| info.operation.is_none()).await?;
@@ -803,9 +803,9 @@ async fn test_recovery_key_of_two_vaults() -> Result<()> {
     .await?;
 
     app.change_vault_keys(ChangeVaultKeys {
-        everyday_keys: None,
+        custody_keys: None,
         recovery_keys: Some(vec![mnemonic(5).to_string()]),
-        ..new_everyday_key()
+        ..new_custody_key()
     })
     .await?;
     wait_for_change(&app).await?;
@@ -852,7 +852,7 @@ async fn wait_until_searched(app: &TestApp) -> Result<()> {
 fn can_sign(info: &VaultInfo) -> bool {
     info.setup
         .as_ref()
-        .is_some_and(|setup| setup.everyday.can_sign)
+        .is_some_and(|setup| setup.custody.can_sign)
 }
 
 /// Waits until exactly these wallets use a key.
@@ -927,9 +927,9 @@ async fn former_key_with_unknown_vault(is_deleted: bool) -> Result<()> {
     }
 
     app.change_vault_keys(ChangeVaultKeys {
-        everyday_keys: None,
+        custody_keys: None,
         recovery_keys: Some(vec![mnemonic(5).to_string()]),
-        ..new_everyday_key()
+        ..new_custody_key()
     })
     .await?;
     wait_for_change(&app).await?;

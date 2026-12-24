@@ -1709,17 +1709,17 @@ mod tests {
             })
         };
 
-        let everyday = add_key(1)?;
+        let custody = add_key(1)?;
         let shared = add_key(2)?;
         let missing = VaultKey {
             fingerprint: 1,
-            ..everyday
+            ..custody
         };
 
         let launcher_id = Bytes32::new([4; 32]);
 
         for (fingerprint, keys) in [
-            (VAULT, vec![everyday, shared, missing]),
+            (VAULT, vec![custody, shared, missing]),
             (VAULT + 1, vec![shared]),
         ] {
             sage.wallet_config.wallets.push(WalletEntry {
@@ -1737,7 +1737,7 @@ mod tests {
             WalletKind::Vault {
                 launcher_id,
                 keys: vec![
-                    PublicKey::from_bytes(&everyday.public_key.to_bytes())?,
+                    PublicKey::from_bytes(&custody.public_key.to_bytes())?,
                     PublicKey::from_bytes(&shared.public_key.to_bytes())?,
                 ],
             }
@@ -1755,11 +1755,11 @@ mod tests {
             delete_vault_key,
         };
         assert!(matches!(
-            sage.delete_key(delete(everyday.fingerprint, false)).await,
+            sage.delete_key(delete(custody.fingerprint, false)).await,
             Err(Error::KeyUsedByVault(..))
         ));
-        sage.delete_key(delete(everyday.fingerprint, true)).await?;
-        assert!(!sage.is_key_used(everyday.fingerprint));
+        sage.delete_key(delete(custody.fingerprint, true)).await?;
+        assert!(!sage.is_key_used(custody.fingerprint));
 
         let keys = sage.get_keys(sage_api::GetKeys {})?.keys;
         assert_eq!(keys.len(), 1);

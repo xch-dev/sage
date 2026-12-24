@@ -110,7 +110,7 @@ fn fixture(name: &str, version: &str) -> VaultConfig {
         puzzle_signed: version == "FAST_FORWARD_SINGLETON_MEMBERS",
     };
 
-    let (everyday, recovery, wait) = match name {
+    let (custody, recovery, wait) = match name {
         "oneOfOne" => (
             VaultSigners::single(r1(R1_A)),
             VaultSigners::single(recovery_key),
@@ -150,7 +150,7 @@ fn fixture(name: &str, version: &str) -> VaultConfig {
     };
 
     VaultConfig {
-        everyday,
+        custody,
         recovery,
         wait,
         version: match version {
@@ -164,7 +164,7 @@ fn recovering(name: &str, version: &str, is_sealed: bool) -> VaultRecoveryConfig
     let config = fixture(name, version);
 
     VaultRecoveryConfig {
-        everyday: config.everyday,
+        custody: config.custody,
         wait: config.wait,
         version: config.version,
         target: fixture("mixedMofN", version),
@@ -186,7 +186,7 @@ fn sorted_signers(signers: &VaultSigners) -> VaultSigners {
 
 fn sorted_config(config: &VaultConfig) -> VaultConfig {
     VaultConfig {
-        everyday: sorted_signers(&config.everyday),
+        custody: sorted_signers(&config.custody),
         recovery: sorted_signers(&config.recovery),
         ..config.clone()
     }
@@ -196,7 +196,7 @@ fn sorted_layout(layout: &VaultLayout) -> VaultLayout {
     match layout {
         VaultLayout::Active(config) => VaultLayout::Active(sorted_config(config)),
         VaultLayout::Recovering(config) => VaultLayout::Recovering(Box::new(VaultRecoveryConfig {
-            everyday: sorted_signers(&config.everyday),
+            custody: sorted_signers(&config.custody),
             target: sorted_config(&config.target),
             ..config.as_ref().clone()
         })),
@@ -235,11 +235,11 @@ fn read_memo(
     read_vault_memos(allocator, memos, inner_puzzle_hash)
 }
 
-fn one_of_two(everyday: InnerPuzzleMemo, recovery: InnerPuzzleMemo) -> InnerPuzzleMemo {
+fn one_of_two(custody: InnerPuzzleMemo, recovery: InnerPuzzleMemo) -> InnerPuzzleMemo {
     InnerPuzzleMemo::new(
         0,
         vec![],
-        MemoKind::MofN(MofNMemo::new(1, vec![everyday, recovery])),
+        MemoKind::MofN(MofNMemo::new(1, vec![custody, recovery])),
     )
 }
 
@@ -304,16 +304,16 @@ fn test_address_vectors() {
 fn test_member_order_does_not_matter() -> anyhow::Result<()> {
     let config = fixture("mixedMofN", "LEGACY");
     let mut reversed = config.clone();
-    reversed.everyday.members.reverse();
+    reversed.custody.members.reverse();
     reversed.recovery.members.reverse();
 
     // The chain has them in an order of its own, so the config that's read from it has to be equal.
-    assert_ne!(config.everyday.members, reversed.everyday.members);
+    assert_ne!(config.custody.members, reversed.custody.members);
     assert_eq!(config, reversed);
 
-    reversed.everyday.members[0] = reversed.everyday.members[1];
+    reversed.custody.members[0] = reversed.custody.members[1];
     assert_ne!(config, reversed);
-    reversed.everyday = config.everyday.clone();
+    reversed.custody = config.custody.clone();
 
     assert_eq!(
         build(&VaultLayout::Active(config))?,
@@ -327,10 +327,10 @@ fn test_member_order_does_not_matter() -> anyhow::Result<()> {
 #[test]
 fn test_recovery_restrictions_match_the_sdk() {
     let delegated_puzzle_hash = Bytes32::new([7; 32]);
-    let everyday_hash = TreeHash::new([8; 32]);
+    let custody_side_hash = TreeHash::new([8; 32]);
 
     for version in [VaultVersion::Legacy, VaultVersion::ForceSingletonRecreation] {
-        let wrapped = recovery_restrictions(everyday_hash, 100, version)
+        let wrapped = recovery_restrictions(custody_side_hash, 100, version)
             .into_iter()
             .rev()
             .fold(
@@ -345,7 +345,7 @@ fn test_recovery_restrictions_match_the_sdk() {
             Bytes32::from(wrapped),
             vault_recovery_delegated_puzzle_hash(
                 delegated_puzzle_hash,
-                everyday_hash.into(),
+                custody_side_hash.into(),
                 100,
                 version,
             )
@@ -417,7 +417,7 @@ fn test_tampered_memos_are_rejected() -> anyhow::Result<()> {
 
     for (name, tampered) in [
         (
-            "everyday key",
+            "custody key",
             memos.replace(&hex::encode(R1_A), &hex::encode(R1_B)),
         ),
         (
@@ -486,13 +486,13 @@ fn test_recovery_to_a_recovery_is_rejected() -> anyhow::Result<()> {
     let (target, _) = build_vault_recovery(&mut allocator, &config)?;
     let finish = build_finish(&mut allocator, &config, &target)?;
 
-    let everyday = signers_memo(&mut allocator, &config.everyday, vec![])?;
+    let custody = signers_memo(&mut allocator, &config.custody, vec![])?;
     let wait = RestrictionMemo::timelock(&mut allocator, config.wait, true)?;
     let finish = MemberMemo::new(finish.conditions_hash.into(), finish.conditions);
     let recovery = InnerPuzzleMemo::new(0, vec![wait], MemoKind::Member(finish));
 
     assert!(matches!(
-        read_memo(&mut allocator, one_of_two(everyday, recovery)),
+        read_memo(&mut allocator, one_of_two(custody, recovery)),
         Err(VaultLayoutError::UnsupportedMemo)
     ));
 
@@ -529,13 +529,13 @@ fn test_finish_with_more_conditions_is_rejected() -> anyhow::Result<()> {
             false,
         ),
     ] {
-        let everyday = signers_memo(&mut allocator, &config.everyday, vec![])?;
+        let custody = signers_memo(&mut allocator, &config.custody, vec![])?;
         let wait = RestrictionMemo::timelock(&mut allocator, config.wait, true)?;
         let puzzle = clvm_quote!(conditions).to_clvm(&mut allocator)?;
         let finish = MemberMemo::new(tree_hash(&allocator, puzzle).into(), puzzle);
         let recovery = InnerPuzzleMemo::new(0, vec![wait], MemoKind::Member(finish));
 
-        let result = read_memo(&mut allocator, one_of_two(everyday, recovery));
+        let result = read_memo(&mut allocator, one_of_two(custody, recovery));
         assert_eq!(result.is_ok(), is_accepted, "{result:?}");
     }
 
@@ -550,12 +550,12 @@ fn test_other_layouts_are_rejected() -> anyhow::Result<()> {
     let hashes = vault_hashes(&config)?;
 
     // Starting a recovery could send messages.
-    let everyday = signers_memo(&mut allocator, &config.everyday, vec![])?;
+    let custody = signers_memo(&mut allocator, &config.custody, vec![])?;
     let wait = RestrictionMemo::timelock(&mut allocator, config.wait, true)?;
     let wrappers = vec![
         WrapperMemo::force_1_of_2_restricted_variable(
             &mut allocator,
-            hashes.everyday_hash.into(),
+            hashes.custody_side_hash.into(),
             0,
             vec![wait],
         )?,
@@ -567,21 +567,21 @@ fn test_other_layouts_are_rejected() -> anyhow::Result<()> {
     let recovery = signers_memo(&mut allocator, &config.recovery, vec![restriction])?;
 
     assert!(matches!(
-        read_memo(&mut allocator, one_of_two(everyday.clone(), recovery)),
+        read_memo(&mut allocator, one_of_two(custody.clone(), recovery)),
         Err(VaultLayoutError::HashMismatch)
     ));
 
     // The recovery side isn't restricted at all.
     let recovery = signers_memo(&mut allocator, &config.recovery, vec![])?;
     assert!(matches!(
-        read_memo(&mut allocator, one_of_two(everyday, recovery)),
+        read_memo(&mut allocator, one_of_two(custody, recovery)),
         Err(VaultLayoutError::UnsupportedMemo)
     ));
 
     // There's no recovery side.
-    let everyday = signers_memo(&mut allocator, &config.everyday, vec![])?;
+    let custody = signers_memo(&mut allocator, &config.custody, vec![])?;
     assert!(matches!(
-        read_memo(&mut allocator, everyday),
+        read_memo(&mut allocator, custody),
         Err(VaultLayoutError::UnsupportedMemo)
     ));
 
@@ -594,7 +594,7 @@ fn test_invalid_configs() {
 
     for threshold in [0, 4] {
         let mut config = config.clone();
-        config.everyday.threshold = threshold;
+        config.custody.threshold = threshold;
         assert!(matches!(
             vault_hashes(&config),
             Err(VaultLayoutError::InvalidSigners)
@@ -602,7 +602,7 @@ fn test_invalid_configs() {
     }
 
     let many = (0..=MAX_VAULT_MEMBERS as u64)
-        .map(|index| VaultMember::everyday(BlsPair::new(index).pk))
+        .map(|index| VaultMember::custody(BlsPair::new(index).pk))
         .collect();
 
     for members in [vec![], many] {
@@ -618,7 +618,7 @@ fn test_invalid_configs() {
 
     // One key would be enough for a 2 of 2.
     let repeated = VaultConfig {
-        everyday: VaultSigners::new(vec![bls(BLS_A, true), bls(BLS_A, true)], 2),
+        custody: VaultSigners::new(vec![bls(BLS_A, true), bls(BLS_A, true)], 2),
         ..config.clone()
     };
     assert!(matches!(

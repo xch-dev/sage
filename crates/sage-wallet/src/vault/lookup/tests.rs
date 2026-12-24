@@ -9,8 +9,8 @@ use test_log::test;
 
 use crate::{
     TestVault, TestWallet, VaultKit, WAIT, build_vault, change, closed_peer, config, create,
-    finish, insert_vault_layout, key, melt, push, spend_everyday_side, start, test_databases,
-    touch, unresponsive_peer, vault_hashes, write_vault_kit,
+    finish, insert_vault_layout, key, melt, push, spend_custody_side, start, test_databases, touch,
+    unresponsive_peer, vault_hashes, write_vault_kit,
 };
 
 use super::*;
@@ -347,7 +347,7 @@ async fn test_address_owner_is_known_once_it_spends() -> anyhow::Result<()> {
         )
         .send_message(0x17, approved.into(), vec![receiver]);
     let delegated = ctx.delegated_spend(conditions)?;
-    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
+    let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
     vault.vault.spend(&mut ctx, &spend)?;
 
     let payer = key(500);

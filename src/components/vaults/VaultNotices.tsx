@@ -4,9 +4,9 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useVault } from '@/contexts/VaultContext';
 import {
-  canAddEverydayKeys,
+  canAddCustodyKeys,
   describeKeyKind,
-  hasEverydayKeys,
+  hasCustodyKeys,
   isEndingRecovery,
 } from '@/lib/vaults';
 import { Trans } from '@lingui/react/macro';
@@ -45,7 +45,7 @@ function StateNotice({ vault }: { vault: VaultInfo }) {
         </AlertTitle>
         <AlertDescription>
           <Trans>
-            Its everyday key ended it for good. Nothing at its address can be
+            Its custody key ended it for good. Nothing at its address can be
             spent anymore, so don&apos;t send anything to it.
           </Trans>
         </AlertDescription>
@@ -70,7 +70,7 @@ function StateNotice({ vault }: { vault: VaultInfo }) {
     );
   }
 
-  if (vault.state !== 'active' || hasEverydayKeys(vault)) return null;
+  if (vault.state !== 'active' || hasCustodyKeys(vault)) return null;
 
   return vault.setup === null ? <UnknownSetup /> : <ViewOnly vault={vault} />;
 }
@@ -98,10 +98,10 @@ function ViewOnly({ vault }: { vault: VaultInfo }) {
   const [isAdding, setIsAdding] = useState(false);
   if (!vault.setup) return null;
 
-  const { everyday, recovery } = vault.setup;
-  const other = canAddEverydayKeys(vault)
+  const { custody, recovery } = vault.setup;
+  const other = canAddCustodyKeys(vault)
     ? undefined
-    : everyday.keys.find((key) => key.kind !== 'bls');
+    : custody.keys.find((key) => key.kind !== 'bls');
   const otherKind = other && describeKeyKind(other);
   const canRecover = recovery.keys.some((key) => key.kind === 'bls');
 
@@ -114,7 +114,7 @@ function ViewOnly({ vault }: { vault: VaultInfo }) {
             {otherKind}).
           </Trans>
         ) : (
-          <Trans>Sage doesn&apos;t have its everyday key.</Trans>
+          <Trans>Sage doesn&apos;t have its custody key.</Trans>
         )}{' '}
         {canRecover && (
           <Trans>

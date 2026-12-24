@@ -3,7 +3,7 @@
 use chia_wallet_sdk::{chia::puzzle_types::Memos, driver::Vault, prelude::*};
 use sage_database::{VaultConfig, VaultLayout};
 
-use crate::{VaultMarker, WalletError, spend_everyday_side};
+use crate::{VaultMarker, WalletError, spend_custody_side};
 
 /// Spends a vault for the first time with the keys that were just put in charge.
 ///
@@ -38,7 +38,7 @@ pub fn spend_vault_first(
 
     let delegated = ctx.delegated_spend(conditions)?;
     let layout = VaultLayout::Active(config.clone());
-    let spend = spend_everyday_side(ctx, &layout, delegated, keys)?;
+    let spend = spend_custody_side(ctx, &layout, delegated, keys)?;
     vault.spend(ctx, &spend)?;
 
     Ok(())

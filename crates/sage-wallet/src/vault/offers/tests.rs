@@ -396,7 +396,7 @@ async fn test_coin_signed_vault() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1000).await?;
     let asset_id = issue(&mut alice).await?;
     let coin_signed = VaultConfig {
-        everyday: VaultSigners::single(VaultMember::Bls {
+        custody: VaultSigners::single(VaultMember::Bls {
             public_key: key(1).pk,
             puzzle_signed: false,
         }),

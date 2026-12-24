@@ -1,8 +1,8 @@
 # Vaults
 
-A vault is a wallet with two kinds of keys. The **everyday key** spends from it. The **recovery key**
-can't spend anything. All it can do is replace the everyday key, which takes effect after a wait
-(12 hours by default) during which the everyday key can stop it.
+A vault is a wallet with two kinds of keys. The **custody key** spends from it. The **recovery key**
+can't spend anything. All it can do is replace the custody key, which takes effect after a wait
+(12 hours by default) during which the custody key can stop it.
 
 This describes how Sage builds, finds, and spends vaults, for people who work on Sage or on something
 that has to understand its vaults. The code is in `crates/sage-wallet/src/vault/`, and the endpoints
@@ -15,12 +15,12 @@ A vault is a singleton. Its launcher ID, encoded with the prefix `vault`, is the
 ```
 vault singleton
 └─ 1 of 2
-   ├─ everyday: one key, or M of N
+   ├─ custody: one key, or M of N
    └─ recovery: one key, or M of N
       can only move the vault to the recovery state
 recovery state
 └─ 1 of 2
-   ├─ everyday: the same as before, so it can stop the recovery
+   ├─ custody: the same as before, so it can stop the recovery
    └─ finish: after the wait, becomes the vault that was planned at the start, and nothing else
 ```
 
@@ -29,13 +29,13 @@ recovery state
   and have to have the hash that's on chain.
 - Sage writes only the newest version of the layout (`VaultVersion::ForceSingletonRecreation`), and
   reads all of them.
-- Everyday BLS keys sign with `AGG_SIG_PUZZLE`, so a node can move a spend to the vault's newest coin
+- Custody BLS keys sign with `AGG_SIG_PUZZLE`, so a node can move a spend to the vault's newest coin
   (fast forward). That lets several transactions and offers be open at once. Sage also reads and
   spends vaults whose keys sign with `AGG_SIG_ME`, but those can only do one thing at a time. secp256r1
   keys and passkeys are recognized, but Sage can't sign with them.
-- An everyday key can come from an existing wallet's seed phrase. It's derived from the master key with
+- A custody key can come from an existing wallet's seed phrase. It's derived from the master key with
   the hardened path `m/12381'/8444'/12'/index'`, so the vault never uses the wallet's own key.
-- If the keychain has an everyday key of a vault, or a wallet that it's derived from (the first few
+- If the keychain has a custody key of a vault, or a wallet that it's derived from (the first few
   indexes), Sage links it to the vault by itself, also when it's added later. `add_vault_key` is for
   keys that aren't in the keychain yet.
 - The finish step needs no signature. Everything about it is fixed when the recovery starts, so
@@ -121,8 +121,8 @@ says in its documentation what it does for a vault. The ones that are only for v
 | `get_vault`, `get_vault_recovery_kit`                                        | What the open vault is doing, and a file that describes it |
 | `get_vault_payers`, `create_vault`                                           | Creates a vault with another wallet's funds                |
 | `add_vault_key`                                                              | Lets Sage sign with one of the open vault's keys           |
-| `change_vault_keys`                                                          | Changes the keys right away, with the everyday key         |
-| `start_vault_recovery`, `continue_vault_recovery`                            | Starts to replace the everyday key, with the recovery key  |
+| `change_vault_keys`                                                          | Changes the keys right away, with the custody key          |
+| `start_vault_recovery`, `continue_vault_recovery`                            | Starts to replace the custody key, with the recovery key   |
 | `stop_vault_recovery`, `finish_vault_recovery`, `acknowledge_vault_recovery` | Ends a recovery, or says that it's the user's              |
 | `raise_vault_operation_fee`, `cancel_vault_operation`                        | For what's still being done to the vault itself            |
 | `get_reserved_coins`, `take_back_reserved_coins`                             | The coins that were set aside for offers                   |
@@ -140,9 +140,9 @@ Over WalletConnect and in Sage Apps:
 ## Limits
 
 - Several keys, or keys of different kinds, can be read from the chain, but the screens for creating
-  a vault only make ones with a single everyday key and a single recovery key. The endpoints can do
+  a vault only make ones with a single custody key and a single recovery key. The endpoints can do
   more.
-- If the everyday and the recovery key are both lost, nobody can help.
+- If the custody and the recovery key are both lost, nobody can help.
 - Sage follows a recovery that somebody else started only while it's running, and only shows it in
   that vault.
 

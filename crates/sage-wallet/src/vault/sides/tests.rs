@@ -8,7 +8,7 @@ use chia_wallet_sdk::{
 use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultRecoveryConfig, VaultSigners};
 
 use crate::{
-    WalletError, build_vault, spend_everyday_side, spend_finish_side, spend_recovery_side,
+    WalletError, build_vault, spend_custody_side, spend_finish_side, spend_recovery_side,
     vault_layout_hashes,
 };
 
@@ -50,7 +50,7 @@ fn recovering(is_sealed: bool, version: VaultVersion) -> VaultRecoveryConfig {
     let config = VaultConfig::new(BlsPair::new(1).pk, BlsPair::new(2).pk, WAIT);
 
     VaultRecoveryConfig {
-        everyday: config.everyday,
+        custody: config.custody,
         wait: WAIT,
         version,
         target: target(),
@@ -227,7 +227,7 @@ fn test_recovery_start_expires() -> anyhow::Result<()> {
 
 #[test]
 fn test_several_keys_on_each_side() -> anyhow::Result<()> {
-    let everyday = BlsPair::range_vec(3);
+    let custody = BlsPair::range_vec(3);
     let recovery = [BlsPair::new(10), BlsPair::new(11), BlsPair::new(12)];
 
     for (threshold, puzzle_signed) in [(1, true), (2, true), (2, false), (3, false)] {
@@ -237,8 +237,8 @@ fn test_several_keys_on_each_side() -> anyhow::Result<()> {
             puzzle_signed,
         };
         let config = VaultConfig {
-            everyday: VaultSigners::new(
-                everyday
+            custody: VaultSigners::new(
+                custody
                     .iter()
                     .map(|pair| member(pair, puzzle_signed))
                     .collect(),
@@ -257,17 +257,17 @@ fn test_several_keys_on_each_side() -> anyhow::Result<()> {
             Conditions::new().create_coin(vault.info.custody_hash.into(), 1, Memos::None);
 
         // The last keys are used, so that it doesn't depend on the order.
-        let keys = &everyday[3 - threshold..];
+        let keys = &custody[3 - threshold..];
         let public_keys: Vec<PublicKey> = keys.iter().map(|pair| pair.pk).collect();
         let secret_keys: Vec<SecretKey> = keys.iter().map(|pair| pair.sk.clone()).collect();
 
         let mut ctx = SpendContext::new();
         let delegated = ctx.delegated_spend(conditions.clone())?;
         assert!(matches!(
-            spend_everyday_side(&mut ctx, &layout, delegated, &public_keys[1..]),
+            spend_custody_side(&mut ctx, &layout, delegated, &public_keys[1..]),
             Err(WalletError::ViewOnlyVault)
         ));
-        let touch = spend_everyday_side(&mut ctx, &layout, delegated, &public_keys)?;
+        let touch = spend_custody_side(&mut ctx, &layout, delegated, &public_keys)?;
         spend(&mut sim, ctx, &vault, &touch, &secret_keys)?;
         let vault = vault.child(vault.info.custody_hash, 1);
 
@@ -297,10 +297,10 @@ fn test_several_keys_on_each_side() -> anyhow::Result<()> {
         )?;
         spend(&mut sim, ctx, &vault, &start, &secret_keys)?;
 
-        // The everyday keys can still stop it.
+        // The custody keys can still stop it.
         let layout = VaultLayout::Recovering(Box::new(started));
         let vault = vault.child(vault_layout_hashes(&layout)?.inner_puzzle_hash, 1);
-        let keys = &everyday[..threshold];
+        let keys = &custody[..threshold];
         let public_keys: Vec<PublicKey> = keys.iter().map(|pair| pair.pk).collect();
         let secret_keys: Vec<SecretKey> = keys.iter().map(|pair| pair.sk.clone()).collect();
 
@@ -311,7 +311,7 @@ fn test_several_keys_on_each_side() -> anyhow::Result<()> {
             1,
             Memos::Some(built.memos),
         ))?;
-        let stop = spend_everyday_side(&mut ctx, &layout, delegated, &public_keys)?;
+        let stop = spend_custody_side(&mut ctx, &layout, delegated, &public_keys)?;
         spend(&mut sim, ctx, &vault, &stop, &secret_keys)?;
     }
 

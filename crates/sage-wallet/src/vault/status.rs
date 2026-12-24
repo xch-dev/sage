@@ -9,7 +9,7 @@ use sage_database::{
     VaultRecoveryRow,
 };
 
-use crate::{VaultEverydaySide, VaultHashes, VaultSafetyError, WalletError, vault_hashes};
+use crate::{VaultCustodySide, VaultHashes, VaultSafetyError, WalletError, vault_hashes};
 
 /// Blocks can be a bit later than the time that a transaction in them is compared with, in seconds.
 const MAX_BLOCK_DELAY: u64 = 10 * 60;
@@ -40,25 +40,28 @@ impl VaultStatus {
 
     /// Whether the keys are enough to spend the vault as it is now.
     pub fn can_sign_with(&self, keys: &[PublicKey]) -> bool {
-        self.everyday_side()
+        self.custody_side()
             .is_some_and(|side| side.signers.can_sign_with(keys))
     }
 
     /// What it takes to spend the vault now. A recovery leaves that as it was before, so it doesn't
     /// matter whether it's known what the recovery leads to.
-    pub fn everyday_side(&self) -> Option<VaultEverydaySide> {
+    pub fn custody_side(&self) -> Option<VaultCustodySide> {
         if let Some(layout) = &self.layout {
-            return VaultEverydaySide::new(layout).ok();
+            return VaultCustodySide::new(layout).ok();
         }
 
         let recovery = self.recovery?;
-        let hashes = VaultHashes::new(recovery.everyday_hash.into(), recovery.finish_hash.into());
+        let hashes = VaultHashes::new(
+            recovery.custody_side_hash.into(),
+            recovery.finish_hash.into(),
+        );
 
         (hashes.inner_puzzle_hash == recovery.inner_puzzle_hash.into()).then_some(())?;
 
-        Some(VaultEverydaySide {
+        Some(VaultCustodySide {
             hashes,
-            signers: self.config.as_ref()?.everyday.clone(),
+            signers: self.config.as_ref()?.custody.clone(),
         })
     }
 
@@ -219,7 +222,7 @@ pub(super) fn vault_config<'a>(
     }
     .filter(|config| {
         vault_hashes(config)
-            .is_ok_and(|hashes| hashes.everyday_hash == recovery.everyday_hash.into())
+            .is_ok_and(|hashes| hashes.custody_side_hash == recovery.custody_side_hash.into())
     })
 }
 
@@ -335,7 +338,7 @@ mod tests {
         let [config, other] = [config(1, 2), config(3, 2)];
         let recovery = VaultRecoveryRow {
             inner_puzzle_hash: RECOVERY,
-            everyday_hash: vault_hashes(&config)?.everyday_hash.into(),
+            custody_side_hash: vault_hashes(&config)?.custody_side_hash.into(),
             finish_hash: Bytes32::default(),
             origin: VaultRecoveryOrigin::Unknown,
         };

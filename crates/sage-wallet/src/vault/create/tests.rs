@@ -20,7 +20,7 @@ fn genesis_challenge() -> Bytes32 {
     TESTNET11_CONSTANTS.genesis_challenge
 }
 
-/// Signs what creates a vault with everyday key 1 the way that Sage does: the vault's part once it
+/// Signs what creates a vault with custody key 1 the way that Sage does: the vault's part once it
 /// has been checked, and the rest with the paying wallet's keys.
 async fn sign_creation(
     payer: &TestWallet,

@@ -20,7 +20,7 @@ pub const NEW_VAULT_AMOUNT: u64 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct NewVault<'a> {
     pub config: &'a VaultConfig,
-    /// The everyday keys that will sign the vault's first spend.
+    /// The custody keys that will sign the vault's first spend.
     pub keys: &'a [PublicKey],
     pub fee: u64,
     /// Coins of the paying wallet that have to be spent, starting with the one that creates the

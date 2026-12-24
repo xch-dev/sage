@@ -162,7 +162,7 @@ pub enum Error {
     )]
     VaultKeyIsWallet(u32),
 
-    #[error("A key can't be both an everyday key and a recovery key")]
+    #[error("A key can't be both a custody key and a recovery key")]
     SharedVaultKey,
 
     #[error("The recovery wait has to be at least an hour")]
@@ -195,7 +195,7 @@ pub enum Error {
     VaultUnchanged,
 
     #[error(
-        "The vault had exactly these keys before. Whatever they signed back then could be used again, so at least one everyday key has to be new"
+        "The vault had exactly these keys before. Whatever they signed back then could be used again, so at least one custody key has to be new"
     )]
     EarlierVaultKeys,
 
@@ -210,8 +210,8 @@ pub enum Error {
     #[error("These words aren't this vault's recovery key")]
     NotRecoveryKey,
 
-    #[error("That's this vault's everyday key. You don't need to recover it")]
-    EverydayKeyForRecovery,
+    #[error("That's this vault's custody key. You don't need to recover it")]
+    CustodyKeyForRecovery,
 
     #[error(
         "Recovering this vault takes {needed} of its recovery keys, and there are only {found}"
@@ -573,7 +573,7 @@ impl Error {
             | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
-            Self::EverydayKeyForRecovery => ErrorKind::VaultEverydayKey,
+            Self::CustodyKeyForRecovery => ErrorKind::VaultCustodyKey,
             Self::UnknownFingerprint
             | Self::UnknownNetwork
             | Self::MissingCoin(..)

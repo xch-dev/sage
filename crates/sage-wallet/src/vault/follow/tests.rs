@@ -12,7 +12,7 @@ use tokio::time::{sleep, timeout};
 use crate::{
     SyncCommand, SyncEvent, TestVault, TestWallet, WAIT, WalletError, WalletPeer, announce,
     build_vault, change, config, create, finish, key, melt, parse_vault_coin_spend, push, reorg,
-    snapshot, spend_everyday_side, start, start_without_memo, touch, vault_hashes,
+    snapshot, spend_custody_side, start, start_without_memo, touch, vault_hashes,
     vault_layout_hashes, vault_p2_puzzle_hash, wait_for_vault,
 };
 
@@ -187,10 +187,10 @@ async fn test_false_memo_is_ignored() -> anyhow::Result<()> {
     let memos = build_vault(&mut ctx, &config(4, 2))?.memos;
     let delegated =
         ctx.delegated_spend(Conditions::new().create_coin(real.into(), 1, Memos::Some(memos)))?;
-    let everyday = key(1);
-    let spend = spend_everyday_side(&mut ctx, &created.layout, delegated, &[everyday.pk])?;
+    let custody = key(1);
+    let spend = spend_custody_side(&mut ctx, &created.layout, delegated, &[custody.pk])?;
     created.vault.spend(&mut ctx, &spend)?;
-    push(&test, ctx.take(), &[everyday.sk]).await?;
+    push(&test, ctx.take(), &[custody.sk]).await?;
 
     let wallet = test.vault(created.launcher_id(), Vec::new()).await?;
     let history = wallet
@@ -233,7 +233,7 @@ async fn test_recovery_without_a_memo_is_noticed() -> anyhow::Result<()> {
         .vault_recovery(started.inner_puzzle_hash())
         .await?
         .expect("the recovery should be known");
-    assert_eq!(recovery.everyday_hash, hashes.everyday_hash.into());
+    assert_eq!(recovery.custody_side_hash, hashes.custody_side_hash.into());
     assert_eq!(recovery.finish_hash, hashes.recovery_hash.into());
 
     Ok(())

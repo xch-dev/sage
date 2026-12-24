@@ -22,7 +22,7 @@ use sage_database::{
 use crate::{
     CheckedVaultSpends, KeychainVaultSigner, VAULT_MESSAGE_MODE, VaultAction, VaultCheck,
     VaultMarker, VaultSafetyError, VaultStatus, WAIT, WalletError, build_vault, config, key,
-    sign_vault_spends, spend_everyday_side, spend_finish_side, spend_recovery_side, vault_hashes,
+    sign_vault_spends, spend_custody_side, spend_finish_side, spend_recovery_side, vault_hashes,
     vault_layout_hashes, vault_transaction_hash,
 };
 
@@ -59,7 +59,7 @@ fn hash_of(config: &VaultConfig) -> Bytes32 {
 }
 
 impl Test {
-    /// A vault with everyday key 1 and recovery key 2.
+    /// A vault with custody key 1 and recovery key 2.
     fn new() -> anyhow::Result<Self> {
         Self::with(VaultLayout::Active(config(1, 2)), 1)
     }
@@ -82,14 +82,14 @@ impl Test {
             VaultLayout::Active(config) => (config.clone(), None),
             VaultLayout::Recovering(recovery) => (
                 VaultConfig {
-                    everyday: recovery.everyday.clone(),
+                    custody: recovery.custody.clone(),
                     recovery: config(1, 2).recovery,
                     wait: recovery.wait,
                     version: recovery.version,
                 },
                 Some(VaultRecoveryRow {
                     inner_puzzle_hash: hashes.inner_puzzle_hash.into(),
-                    everyday_hash: hashes.everyday_hash.into(),
+                    custody_side_hash: hashes.custody_side_hash.into(),
                     finish_hash: hashes.recovery_hash.into(),
                     origin: VaultRecoveryOrigin::Unknown,
                 }),
@@ -118,7 +118,7 @@ impl Test {
         let config = config(1, 2);
         Self::with(
             VaultLayout::Recovering(Box::new(VaultRecoveryConfig {
-                everyday: config.everyday,
+                custody: config.custody,
                 wait: WAIT,
                 version: config.version,
                 target: crate::config(3, 2),
@@ -195,17 +195,17 @@ impl Test {
         Condition::AssertMyCoinId(AssertMyCoinId::new(self.coin_id()))
     }
 
-    /// Finishes a transaction with a spend of the vault by everyday key 1.
-    fn everyday(
+    /// Finishes a transaction with a spend of the vault by custody key 1.
+    fn custody(
         &self,
         ctx: &mut SpendContext,
         conditions: &[Condition],
     ) -> anyhow::Result<Vec<CoinSpend>> {
-        spend_everyday(ctx, &self.vault, &self.layout, 1, conditions)?;
+        spend_custody(ctx, &self.vault, &self.layout, 1, conditions)?;
         Ok(ctx.take())
     }
 
-    /// Changes the vault to a new layout, and spends it once more with the new everyday key.
+    /// Changes the vault to a new layout, and spends it once more with the new custody key.
     fn change(
         &self,
         ctx: &mut SpendContext,
@@ -227,7 +227,7 @@ impl Test {
             expires(),
         ];
         edit(&mut conditions);
-        spend_everyday(ctx, &self.vault, &self.layout, 1, &conditions)?;
+        spend_custody(ctx, &self.vault, &self.layout, 1, &conditions)?;
 
         let child = self.vault.child(hash, self.vault.coin.amount);
         first_spend(ctx, &child, target, new_key, edit_first)?;
@@ -294,7 +294,7 @@ fn message(ctx: &mut SpendContext, coin_id: Bytes32, message: &[u8]) -> anyhow::
     )))
 }
 
-fn spend_everyday(
+fn spend_custody(
     ctx: &mut SpendContext,
     vault: &Vault,
     layout: &VaultLayout,
@@ -303,7 +303,7 @@ fn spend_everyday(
 ) -> anyhow::Result<()> {
     let puzzle = ctx.alloc(&clvm_quote!(conditions.to_vec()))?;
     let delegated = Spend::new(puzzle, NodePtr::NIL);
-    let spend = spend_everyday_side(ctx, layout, delegated, &[key(seed).pk])?;
+    let spend = spend_custody_side(ctx, layout, delegated, &[key(seed).pk])?;
     vault.spend(ctx, &spend)?;
     Ok(())
 }
@@ -325,7 +325,7 @@ fn first_spend(
         expires(),
     ];
     edit(&mut conditions);
-    spend_everyday(
+    spend_custody(
         ctx,
         vault,
         &VaultLayout::Active(config.clone()),
@@ -341,7 +341,7 @@ async fn test_send() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     let bundle = test.accept(SPEND, coin_spends, &[1]).await?;
 
     // The vault moves on, and the same signature can't be used again.
@@ -358,7 +358,7 @@ fn test_rule_1_conditions_are_quoted() -> anyhow::Result<()> {
     // It returns its solution, so what's signed isn't what it does.
     let puzzle = ctx.alloc(&1)?;
     let solution = ctx.alloc(&conditions)?;
-    let spend = spend_everyday_side(
+    let spend = spend_custody_side(
         &mut ctx,
         &test.layout,
         Spend::new(puzzle, solution),
@@ -376,7 +376,7 @@ fn test_rule_1_conditions_are_quoted() -> anyhow::Result<()> {
     }
     list.push(ctx.alloc(&(85, (EXPIRES_AT, (1, ()))))?);
     let puzzle = ctx.alloc(&clvm_quote!(list))?;
-    let spend = spend_everyday_side(
+    let spend = spend_custody_side(
         &mut ctx,
         &test.layout,
         Spend::new(puzzle, NodePtr::NIL),
@@ -393,16 +393,16 @@ async fn test_rule_2_spends_work_once() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = [test.recreate(), expires()];
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::Reusable);
 
     // Naming the wrong coin doesn't help.
     let wrong = Condition::AssertMyCoinId(AssertMyCoinId::new(Bytes32::new([3; 32])));
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), wrong, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), wrong, expires()])?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::WrongCoinNamed);
 
     let conditions = [test.recreate(), test.names_coin(), expires()];
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.accept(SPEND, coin_spends, &[1]).await?;
     Ok(())
 }
@@ -421,7 +421,7 @@ fn test_rule_2_messages_are_accounted_for() -> anyhow::Result<()> {
         other.delegated_spend(Conditions::new().create_coin(address, 1, Memos::None))?;
     let hash: Bytes32 = other.tree_hash(delegated.puzzle).into();
     conditions.push(message(&mut ctx, hidden.coin_id(), &hash)?);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(
         SPEND,
         coin_spends,
@@ -433,7 +433,7 @@ fn test_rule_2_messages_are_accounted_for() -> anyhow::Result<()> {
     let coin = test.sim.new_coin(address, 5000);
     test.use_coin(&mut ctx, coin, Conditions::new().reserve_fee(1))?;
     conditions.push(message(&mut ctx, coin.coin_id(), &hash)?);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(
         SPEND,
         coin_spends,
@@ -445,7 +445,7 @@ fn test_rule_2_messages_are_accounted_for() -> anyhow::Result<()> {
     let coin = test.sim.new_coin(address, 5000);
     test.use_coin(&mut ctx, coin, Conditions::new().reserve_fee(1))?;
     conditions.push(message(&mut ctx, coin.coin_id(), b"hello")?);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(
         SPEND,
         coin_spends,
@@ -468,7 +468,7 @@ fn test_rule_2_messages_name_one_coin() -> anyhow::Result<()> {
         };
         conditions[1] = Condition::SendMessage(SendMessage { mode, ..approval });
         // Not all of these are valid, but they're refused before that matters.
-        let coin_spends = test.everyday(&mut ctx, &conditions)?;
+        let coin_spends = test.custody(&mut ctx, &conditions)?;
         test.refuse(SPEND, coin_spends, VaultSafetyError::UnsupportedMessage);
     }
 
@@ -486,7 +486,7 @@ fn test_rule_2_approved_puzzles_are_quoted() -> anyhow::Result<()> {
     let puzzle = ctx.alloc(&1)?;
     let solution = ctx.alloc(&Conditions::new().reserve_fee(1000))?;
     let approval = test.use_coin_with(&mut ctx, coin, Spend::new(puzzle, solution))?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::NotQuoted);
 
     Ok(())
@@ -586,7 +586,7 @@ async fn test_rule_4_everything_expires() -> anyhow::Result<()> {
 
     let mut conditions = test.send(&mut ctx)?;
     forever(&mut conditions);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(SPEND, coin_spends.clone(), VaultSafetyError::NoExpiration);
 
     // An offer can last forever, if that's what the user chose.
@@ -624,7 +624,7 @@ fn test_rule_5_nothing_else_is_allowed() -> anyhow::Result<()> {
             let mut conditions = test.send(&mut ctx)?;
             conditions.push(condition.clone());
             conditions.extend(named);
-            let coin_spends = test.everyday(&mut ctx, &conditions)?;
+            let coin_spends = test.custody(&mut ctx, &conditions)?;
             test.refuse(SPEND, coin_spends, VaultSafetyError::UnexpectedCondition);
         }
     }
@@ -632,7 +632,7 @@ fn test_rule_5_nothing_else_is_allowed() -> anyhow::Result<()> {
     // An unknown condition does nothing yet, but it could after a fork.
     let mut conditions = test.send(&mut ctx)?;
     conditions.push(Condition::Other(ctx.alloc(&(200, ()))?));
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::UnexpectedCondition);
 
     Ok(())
@@ -647,7 +647,7 @@ async fn test_rule_5_coins_are_markers_or_launchers() -> anyhow::Result<()> {
     let coin = Condition::CreateCoin(CreateCoin::new(Bytes32::new([4; 32]), 0, Memos::None));
     let mut conditions = test.send(&mut ctx)?;
     conditions.extend([coin, test.names_coin()]);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::UnexpectedCoin);
 
     // Markers of another vault, network or key, and one that's worth something.
@@ -660,7 +660,7 @@ async fn test_rule_5_coins_are_markers_or_launchers() -> anyhow::Result<()> {
         let marker = Condition::CreateCoin(marker.create_coin(&mut ctx)?);
         let mut conditions = test.send(&mut ctx)?;
         conditions.extend([marker, test.names_coin()]);
-        let coin_spends = test.everyday(&mut ctx, &conditions)?;
+        let coin_spends = test.custody(&mut ctx, &conditions)?;
         test.refuse(SPEND, coin_spends, VaultSafetyError::UnexpectedCoin);
     }
 
@@ -669,19 +669,19 @@ async fn test_rule_5_coins_are_markers_or_launchers() -> anyhow::Result<()> {
     worth_more.amount = 2;
     let mut conditions = test.send(&mut ctx)?;
     conditions.extend([Condition::CreateCoin(worth_more), test.names_coin()]);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::UnexpectedCoin);
 
     // The right one has to name the vault coin.
     let marker = Condition::CreateCoin(marker.create_coin(&mut ctx)?);
     let mut conditions = test.send(&mut ctx)?;
     conditions.push(marker.clone());
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::CoinNotNamed);
 
     let mut conditions = test.send(&mut ctx)?;
     conditions.extend([marker, test.names_coin()]);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.accept(SPEND, coin_spends, &[1]).await?;
     Ok(())
 }
@@ -702,7 +702,7 @@ async fn test_rule_5_launchers_are_spent_as_planned() -> anyhow::Result<()> {
     // Its spend is missing, so anyone could decide what it becomes.
     let mut conditions = test.send(&mut ctx)?;
     conditions.extend([create.clone(), test.names_coin()]);
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(
         SPEND,
         coin_spends,
@@ -716,7 +716,7 @@ async fn test_rule_5_launchers_are_spent_as_planned() -> anyhow::Result<()> {
         let (mint, _coin) = launcher.spend(&mut ctx, Bytes32::new([5; 32]), ())?;
         let asserts = if is_asserted { mint } else { Conditions::new() };
         let approval = test.use_coin(&mut ctx, coin, asserts.reserve_fee(1))?;
-        let coin_spends = test.everyday(
+        let coin_spends = test.custody(
             &mut ctx,
             &[
                 test.recreate(),
@@ -864,7 +864,7 @@ fn test_keys_only_change_when_asked() -> anyhow::Result<()> {
 
     // Neither can the vault be closed, or change its amount.
     let melt = Condition::MeltSingleton(MeltSingleton {});
-    let coin_spends = test.everyday(&mut ctx, &[melt, test.names_coin(), expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[melt, test.names_coin(), expires()])?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::Melted);
 
     let more = Condition::CreateCoin(CreateCoin::new(
@@ -872,7 +872,7 @@ fn test_keys_only_change_when_asked() -> anyhow::Result<()> {
         3,
         Memos::None,
     ));
-    let coin_spends = test.everyday(&mut ctx, &[more, test.names_coin(), expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[more, test.names_coin(), expires()])?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::KeysChanged);
 
     Ok(())
@@ -883,7 +883,7 @@ fn test_vault_has_to_be_current_and_known() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     let known = test.status.clone();
 
     // The vault has moved on.
@@ -940,7 +940,7 @@ fn test_vault_is_spent_once() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    spend_everyday(&mut ctx, &test.vault, &test.layout, 1, &conditions)?;
+    spend_custody(&mut ctx, &test.vault, &test.layout, 1, &conditions)?;
     let child = test.vault.child(test.vault.info.custody_hash, 1);
     first_spend(&mut ctx, &child, &config(1, 2), 1, unchanged)?;
     test.refuse(SPEND, ctx.take(), VaultSafetyError::ExtraVaultSpend);
@@ -966,7 +966,7 @@ fn test_keys_sign_nothing_else() -> anyhow::Result<()> {
             ctx.spend(coin, Spend::new(puzzle, NodePtr::NIL))?;
 
             let conditions = test.send(&mut ctx)?;
-            let coin_spends = test.everyday(&mut ctx, &conditions)?;
+            let coin_spends = test.custody(&mut ctx, &conditions)?;
             test.refuse(SPEND, coin_spends, VaultSafetyError::UnexpectedSignature);
         }
     }
@@ -979,7 +979,7 @@ async fn test_signer_only_signs_what_was_confirmed() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     let hash = vault_transaction_hash(&coin_spends);
     let checked = test.check(SPEND, coin_spends.clone())?;
     let signer = KeychainVaultSigner::new(vec![key(1).sk]);
@@ -989,7 +989,7 @@ async fn test_signer_only_signs_what_was_confirmed() -> anyhow::Result<()> {
         Err(WalletError::VaultSafety(VaultSafetyError::NotConfirmed))
     ));
 
-    // The recovery key can't sign for the everyday key.
+    // The recovery key can't sign for the custody key.
     let other = KeychainVaultSigner::new(vec![key(2).sk]);
     assert!(matches!(
         sign_vault_spends(&other, checked.clone(), hash, true).await,
@@ -1159,7 +1159,7 @@ async fn test_start_and_finish_a_recovery() -> anyhow::Result<()> {
 #[test]
 fn test_puzzle_signed_recovery_keys_name_the_coin() -> anyhow::Result<()> {
     let vault_config = VaultConfig {
-        recovery: VaultSigners::single(VaultMember::everyday(key(2).pk)),
+        recovery: VaultSigners::single(VaultMember::custody(key(2).pk)),
         ..config(1, 2)
     };
     let test = Test::with(VaultLayout::Active(vault_config.clone()), 1)?;
@@ -1215,7 +1215,7 @@ async fn test_issue_token() -> anyhow::Result<()> {
         let approval = test.use_coin(&mut ctx, funds, issue)?;
         let amount = message(&mut ctx, eve_id, &amount)?;
         let coin_spends =
-            test.everyday(&mut ctx, &[test.recreate(), approval, amount, expires()])?;
+            test.custody(&mut ctx, &[test.recreate(), approval, amount, expires()])?;
 
         if is_right {
             test.accept(SPEND, coin_spends, &[1]).await?;
@@ -1263,7 +1263,7 @@ fn test_issued_token_goes_where_its_puzzle_says() -> anyhow::Result<()> {
         Conditions::new().create_coin(coin.puzzle_hash, coin.amount, Memos::None),
     )?;
     let amount = message(&mut ctx, coin.coin_id(), &[])?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, amount, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, amount, expires()])?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::NotQuoted);
 
     Ok(())
@@ -1289,7 +1289,7 @@ fn test_approvals_have_to_be_what_runs() -> anyhow::Result<()> {
     test.use_coin_with(&mut ctx, coin, Spend::new(shown.puzzle, approved.puzzle))?;
     let hash: Bytes32 = ctx.tree_hash(approved.puzzle).into();
     let approval = message(&mut ctx, coin.coin_id(), &hash)?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
     assert!(matches!(
         test.check(SPEND, coin_spends),
@@ -1322,7 +1322,7 @@ fn test_changed_sends_are_refused() -> anyhow::Result<()> {
             }
 
             let puzzle = ctx.alloc(&clvm_quote!(changed))?;
-            let spend = spend_everyday_side(
+            let spend = spend_custody_side(
                 &mut ctx,
                 &test.layout,
                 Spend::new(puzzle, NodePtr::NIL),

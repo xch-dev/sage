@@ -79,7 +79,7 @@ pub struct GetVaultPayersResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Create a vault with an everyday key, which is what Sage signs with, and a recovery key, which can replace the everyday key if it's lost. Another wallet pays for it. The vault's address can't be seen until the vault is confirmed, since anything that's sent to a vault that never comes to exist is lost. Logs into the vault. Needs a connected peer."
+        description = "Create a vault with a custody key, which is what Sage signs with, and a recovery key, which can replace the custody key if it's lost. Another wallet pays for it. The vault's address can't be seen until the vault is confirmed, since anything that's sent to a vault that never comes to exist is lost. Logs into the vault. Needs a connected peer."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,13 +88,13 @@ pub struct GetVaultPayersResponse {
 pub struct CreateVault {
     /// Display name for the wallet
     pub name: String,
-    /// The everyday keys. By default, Sage makes a new one
+    /// The custody keys. By default, Sage makes a new one
     #[serde(default = "one_new_key")]
-    pub everyday_keys: Vec<NewVaultKey>,
-    /// How many of the everyday keys have to sign
+    pub custody_keys: Vec<NewVaultKey>,
+    /// How many of the custody keys have to sign
     #[serde(default = "one")]
     #[cfg_attr(feature = "openapi", schema(default = 1))]
-    pub everyday_threshold: u32,
+    pub custody_threshold: u32,
     /// The 24 words of each recovery key. They can't be the words of a wallet, since the vault makes
     /// their public key known to everyone
     pub recovery_keys: Vec<String>,
@@ -106,7 +106,7 @@ pub struct CreateVault {
     #[serde(default = "yes")]
     #[cfg_attr(feature = "openapi", schema(default = true))]
     pub save_recovery_keys: bool,
-    /// How long a recovery takes, in seconds, which is at least an hour. The everyday key can stop a
+    /// How long a recovery takes, in seconds, which is at least an hour. The custody key can stop a
     /// recovery during that time
     #[serde(default = "default_recovery_wait")]
     #[cfg_attr(feature = "openapi", schema(default = 43200))]
@@ -227,22 +227,22 @@ pub struct CancelVaultOperationResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Replace the open vault's keys or its recovery wait, signed by its everyday keys. Whatever isn't given stays the same. The vault's address and everything in it stay where they are. It takes effect once the vault's pending transactions are confirmed or have expired, and the vault can't be used for anything else until then. Everything that the old keys signed stops working, except for offers that coins were set aside for. The old keys stay in the keychain, and `former_keys` lists them once they aren't needed anymore. Recovery kits from before this no longer match."
+        description = "Replace the open vault's keys or its recovery wait, signed by its custody keys. Whatever isn't given stays the same. The vault's address and everything in it stay where they are. It takes effect once the vault's pending transactions are confirmed or have expired, and the vault can't be used for anything else until then. Everything that the old keys signed stops working, except for offers that coins were set aside for. The old keys stay in the keychain, and `former_keys` lists them once they aren't needed anymore. Recovery kits from before this no longer match."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ChangeVaultKeys {
-    /// The new everyday keys, which replace all of the old ones
+    /// The new custody keys, which replace all of the old ones
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
-    pub everyday_keys: Option<Vec<NewVaultKey>>,
-    /// How many of the everyday keys have to sign. By default, it's one of the new keys, or the same
+    pub custody_keys: Option<Vec<NewVaultKey>>,
+    /// How many of the custody keys have to sign. By default, it's one of the new keys, or the same
     /// as before if the keys stay the same
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
-    pub everyday_threshold: Option<u32>,
+    pub custody_threshold: Option<u32>,
     /// The 24 words of each new recovery key, which replace all of the old ones. They can't be the
     /// words of a wallet
     #[serde(default)]
@@ -289,10 +289,10 @@ pub struct ChangeVaultKeysResponse {
     pub fee: Amount,
     /// The wallet that pays, or `null` if the vault does
     pub payer: Option<VaultPayer>,
-    /// Whether the everyday key is replaced even though that wasn't asked for. That's necessary if
+    /// Whether the custody key is replaced even though that wasn't asked for. That's necessary if
     /// the vault would otherwise be set up exactly like it was before, since what was signed back
     /// then could be used again
-    pub replaces_everyday_key: bool,
+    pub replaces_custody_key: bool,
 }
 
 /// Start recovering a vault
@@ -300,7 +300,7 @@ pub struct ChangeVaultKeysResponse {
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Replace the everyday keys of the open vault with new ones, signed by its recovery keys. The recovery keys stay the same. It's only done once the recovery wait is over and `finish_vault_recovery` is called. Until then, the vault can receive but not send, and the old everyday keys can still stop it. Nothing is submitted until the new everyday key is saved. Recovery words that are given are kept in memory until the recovery has started. If Sage is restarted before that, they may be needed again, which `continue_vault_recovery` is for.",
+        description = "Replace the custody keys of the open vault with new ones, signed by its recovery keys. The recovery keys stay the same. It's only done once the recovery wait is over and `finish_vault_recovery` is called. Until then, the vault can receive but not send, and the old custody keys can still stop it. Nothing is submitted until the new custody key is saved. Recovery words that are given are kept in memory until the recovery has started. If Sage is restarted before that, they may be needed again, which `continue_vault_recovery` is for.",
         response_type = "VaultRecoveryResponse"
     )
 )]
@@ -313,13 +313,13 @@ pub struct StartVaultRecovery {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub recovery_keys: Option<Vec<String>>,
-    /// The new everyday keys. By default, there's a new one with its own words
+    /// The new custody keys. By default, there's a new one with its own words
     #[serde(default = "one_new_key")]
-    pub everyday_keys: Vec<NewVaultKey>,
-    /// How many of the everyday keys have to sign
+    pub custody_keys: Vec<NewVaultKey>,
+    /// How many of the custody keys have to sign
     #[serde(default = "one")]
     #[cfg_attr(feature = "openapi", schema(default = 1))]
-    pub everyday_threshold: u32,
+    pub custody_threshold: u32,
     /// The fingerprint of the wallet that pays. By default, it's the one with the most XCH. The vault
     /// can't pay, since its recovery keys aren't allowed to spend anything
     #[serde(default)]
@@ -382,7 +382,7 @@ pub struct ContinueVaultRecoveryResponse {}
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Stop the recovery of the open vault, signed by its everyday keys, which stay the same. Whoever started it can start it again right away, unless the recovery keys are replaced at the same time. This can be done even while Sage is trying to finish the recovery.",
+        description = "Stop the recovery of the open vault, signed by its custody keys, which stay the same. Whoever started it can start it again right away, unless the recovery keys are replaced at the same time. This can be done even while Sage is trying to finish the recovery.",
         response_type = "VaultRecoveryResponse"
     )
 )]
@@ -429,7 +429,7 @@ pub type StopVaultRecoveryResponse = VaultRecoveryResponse;
     feature = "openapi",
     crate::openapi_attr(
         tag = "Vaults",
-        description = "Put the new everyday keys of the open vault in charge, once the recovery wait is over. That doesn't take a signature, since it was decided when the recovery started. Which cases it's refused in, or has to be confirmed in, is up to the recovery's `finish` option.",
+        description = "Put the new custody keys of the open vault in charge, once the recovery wait is over. That doesn't take a signature, since it was decided when the recovery started. Which cases it's refused in, or has to be confirmed in, is up to the recovery's `finish` option.",
         response_type = "VaultRecoveryResponse"
     )
 )]

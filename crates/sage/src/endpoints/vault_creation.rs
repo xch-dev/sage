@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The shortest recovery wait. Without enough time to stop a recovery, whoever finds the recovery
-/// words has as much control as the everyday key does.
+/// words has as much control as the custody key does.
 const MIN_RECOVERY_WAIT: u64 = 60 * 60;
 
 /// The longest recovery wait. Anything above this is more likely to be a typo, which could make it
@@ -101,15 +101,15 @@ impl Sage {
         check_recovery_wait(req.recovery_wait)?;
 
         let recovery_keys = self.parse_recovery_keys(&req.recovery_keys)?;
-        let everyday_keys = self.new_everyday_keys(&req.everyday_keys, &HashSet::new())?;
+        let custody_keys = self.new_custody_keys(&req.custody_keys, &HashSet::new())?;
 
         let config = VaultConfig {
-            everyday: VaultSigners {
-                members: everyday_keys
+            custody: VaultSigners {
+                members: custody_keys
                     .iter()
-                    .map(|key| VaultMember::everyday(key.public_key()))
+                    .map(|key| VaultMember::custody(key.public_key()))
                     .collect(),
-                threshold: req.everyday_threshold.try_into()?,
+                threshold: req.custody_threshold.try_into()?,
             },
             recovery: VaultSigners {
                 members: recovery_keys
@@ -136,7 +136,7 @@ impl Sage {
         let guard = payer.lock_spends().await;
         let genesis_challenge = self.network().genesis_challenge;
 
-        let everyday_secrets = everyday_keys
+        let custody_secrets = custody_keys
             .iter()
             .map(|key| key.secret_key.clone())
             .collect_vec();
@@ -145,7 +145,7 @@ impl Sage {
                 &payer,
                 CreationRequest {
                     config: &config,
-                    keys: &everyday_secrets,
+                    keys: &custody_secrets,
                     fee: parse_amount(req.fee)?,
                     fee_per_cost: req.fee_per_cost,
                     coin_ids: Vec::new(),
@@ -174,10 +174,10 @@ impl Sage {
         }
 
         let spend_bundle = self
-            .sign_vault_creation(&payer, &config, &creation, &everyday_secrets)
+            .sign_vault_creation(&payer, &config, &creation, &custody_secrets)
             .await?;
 
-        let mut new_keys = everyday_keys;
+        let mut new_keys = custody_keys;
 
         if req.save_recovery_keys {
             new_keys.extend(recovery_keys);
@@ -261,7 +261,7 @@ impl Sage {
 
         let markers =
             missing_vault_markers(&wallet.db, launcher_id, config.recovery.bls_keys()).await?;
-        let everyday_secrets = self.vault_secret_keys(&keys, &[&config.everyday])?;
+        let custody_secrets = self.vault_secret_keys(&keys, &[&config.custody])?;
 
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
         let payer = self.vault_payer(payer_fingerprint).await?;
@@ -275,7 +275,7 @@ impl Sage {
                 &payer,
                 CreationRequest {
                     config: &config,
-                    keys: &everyday_secrets,
+                    keys: &custody_secrets,
                     fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
                     fee_per_cost: req.fee_per_cost,
                     coin_ids,
@@ -291,7 +291,7 @@ impl Sage {
 
         if req.auto_submit {
             let spend_bundle = self
-                .sign_vault_creation(&payer, &config, &creation, &everyday_secrets)
+                .sign_vault_creation(&payer, &config, &creation, &custody_secrets)
                 .await?;
 
             let mut tx = payer.db.tx().await?;
@@ -671,9 +671,9 @@ impl Sage {
             .collect()
     }
 
-    /// Creates or derives everyday keys. A vault can't go back to a setup that it had before, so none
+    /// Creates or derives custody keys. A vault can't go back to a setup that it had before, so none
     /// of the ones that it has had are derived again.
-    pub(super) fn new_everyday_keys(
+    pub(super) fn new_custody_keys(
         &self,
         keys: &[NewVaultKey],
         earlier: &HashSet<PublicKey>,
@@ -693,7 +693,7 @@ impl Sage {
                     }
                 },
                 NewVaultKey::Wallet { fingerprint } => {
-                    self.derive_everyday_key(fingerprint, &created, earlier)?
+                    self.derive_custody_key(fingerprint, &created, earlier)?
                 }
             };
 
@@ -720,7 +720,7 @@ impl Sage {
     }
 
     /// Derives the first key of a wallet that no vault in Sage uses, and that isn't an earlier one.
-    fn derive_everyday_key(
+    fn derive_custody_key(
         &self,
         fingerprint: u32,
         created: &[CreatedKey],

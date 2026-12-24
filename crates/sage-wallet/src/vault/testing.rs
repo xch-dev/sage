@@ -34,7 +34,7 @@ use tokio::time::{sleep, timeout};
 use crate::{
     KeychainVaultSigner, PendingVaultSpend, SyncCommand, SyncEvent, TestWallet, VAULT_MESSAGE_MODE,
     VaultAction, VaultCheck, VaultMarker, WalletPeer, build_vault, insert_vault_layout,
-    record_reuse, record_signed, sign_vault_spends, spend_everyday_side, spend_finish_side,
+    record_reuse, record_signed, sign_vault_spends, spend_custody_side, spend_finish_side,
     spend_recovery_side, vault_layout_hashes, vault_transaction_hash,
 };
 
@@ -105,8 +105,8 @@ pub async fn push(
     Ok(())
 }
 
-pub fn config(everyday: u64, recovery: u64) -> VaultConfig {
-    VaultConfig::new(key(everyday).pk, key(recovery).pk, WAIT)
+pub fn config(custody: u64, recovery: u64) -> VaultConfig {
+    VaultConfig::new(key(custody).pk, key(recovery).pk, WAIT)
 }
 
 /// Creates a vault with a coin that isn't the wallet's. The launcher only says what the vault's
@@ -140,11 +140,11 @@ pub async fn create(
     })
 }
 
-/// Spends the vault with its everyday key, which turns it into the next layout.
+/// Spends the vault with its custody key, which turns it into the next layout.
 pub async fn change(
     test: &TestWallet,
     vault: &TestVault,
-    everyday: u64,
+    custody: u64,
     next: VaultConfig,
     has_memo: bool,
 ) -> anyhow::Result<TestVault> {
@@ -161,10 +161,10 @@ pub async fn change(
         memos,
     );
     let delegated = ctx.delegated_spend(conditions)?;
-    let everyday = key(everyday);
-    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[everyday.pk])?;
+    let custody = key(custody);
+    let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[custody.pk])?;
     vault.vault.spend(&mut ctx, &spend)?;
-    push(test, ctx.take(), slice::from_ref(&everyday.sk)).await?;
+    push(test, ctx.take(), slice::from_ref(&custody.sk)).await?;
 
     Ok(vault.child(VaultLayout::Active(next)))
 }
@@ -173,9 +173,9 @@ pub async fn change(
 pub async fn touch(
     test: &TestWallet,
     vault: &TestVault,
-    everyday: u64,
+    custody: u64,
 ) -> anyhow::Result<TestVault> {
-    change(test, vault, everyday, vault.config().clone(), true).await
+    change(test, vault, custody, vault.config().clone(), true).await
 }
 
 pub async fn start(
@@ -240,13 +240,13 @@ pub async fn finish(test: &TestWallet, vault: &TestVault) -> anyhow::Result<Test
     Ok(vault.child(VaultLayout::Active(vault.recovery().target.clone())))
 }
 
-pub async fn melt(test: &TestWallet, vault: &TestVault, everyday: u64) -> anyhow::Result<()> {
+pub async fn melt(test: &TestWallet, vault: &TestVault, custody: u64) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
     let delegated = ctx.delegated_spend(Conditions::new().melt_singleton())?;
-    let everyday = key(everyday);
-    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[everyday.pk])?;
+    let custody = key(custody);
+    let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[custody.pk])?;
     vault.vault.spend(&mut ctx, &spend)?;
-    push(test, ctx.take(), slice::from_ref(&everyday.sk)).await
+    push(test, ctx.take(), slice::from_ref(&custody.sk)).await
 }
 
 /// Waits until the wallet has followed the vault to a coin.
@@ -440,7 +440,7 @@ pub async fn transact_for_vault(
     wallet.push_bundle(spend_bundle).await
 }
 
-/// A vault with everyday key 1 and recovery key 2, opened as a wallet with its everyday key.
+/// A vault with custody key 1 and recovery key 2, opened as a wallet with its custody key.
 pub async fn open_vault(
     test: &TestWallet,
     amounts: &[u64],
@@ -515,7 +515,7 @@ pub fn spend_vault_coin(
             .send_message(VAULT_MESSAGE_MODE, approved.to_vec().into(), vec![coin_id])
             .assert_before_seconds_absolute(expires_at),
     )?;
-    let spend = spend_everyday_side(ctx, &vault.layout, delegated, &[key(1).pk])?;
+    let spend = spend_custody_side(ctx, &vault.layout, delegated, &[key(1).pk])?;
     vault.vault.spend(ctx, &spend)?;
     Ok(())
 }

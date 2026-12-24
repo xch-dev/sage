@@ -163,19 +163,19 @@ impl Sage {
             .as_deref()
             .map(|keys| self.parse_recovery_keys(keys))
             .transpose()?;
-        let earlier_keys = known_everyday_keys(&wallet.db).await?;
-        let mut everyday_keys = req
-            .everyday_keys
+        let earlier_keys = known_custody_keys(&wallet.db).await?;
+        let mut custody_keys = req
+            .custody_keys
             .as_deref()
-            .map(|keys| self.new_everyday_keys(keys, &earlier_keys))
+            .map(|keys| self.new_custody_keys(keys, &earlier_keys))
             .transpose()?;
 
         let mut target = VaultConfig {
-            everyday: replace_signers(
-                Some(&config.everyday),
-                everyday_keys.as_deref(),
-                req.everyday_threshold,
-                VaultMember::everyday,
+            custody: replace_signers(
+                Some(&config.custody),
+                custody_keys.as_deref(),
+                req.custody_threshold,
+                VaultMember::custody,
             )?,
             recovery: replace_signers(
                 Some(&config.recovery),
@@ -191,36 +191,36 @@ impl Sage {
             return Err(Error::VaultUnchanged);
         }
 
-        let replaces_everyday_key = has_had(&status, &target)?;
+        let replaces_custody_key = has_had(&status, &target)?;
 
-        if replaces_everyday_key {
+        if replaces_custody_key {
             // Choosing a key for the user is only reasonable if they didn't choose any themselves,
             // and there's nobody else who would have to agree to it.
-            if everyday_keys.is_some() || config.everyday.members.len() != 1 {
+            if custody_keys.is_some() || config.custody.members.len() != 1 {
                 return Err(Error::EarlierVaultKeys);
             }
 
-            let new_keys = self.new_everyday_keys(&[NewVaultKey::New], &earlier_keys)?;
-            target.everyday = replace_signers(
-                Some(&config.everyday),
+            let new_keys = self.new_custody_keys(&[NewVaultKey::New], &earlier_keys)?;
+            target.custody = replace_signers(
+                Some(&config.custody),
                 Some(&new_keys),
                 None,
-                VaultMember::everyday,
+                VaultMember::custody,
             )?;
-            everyday_keys = Some(new_keys);
+            custody_keys = Some(new_keys);
         }
 
         check_separate_vault_keys(&target)?;
 
-        let everyday_keys = everyday_keys.unwrap_or_default();
+        let custody_keys = custody_keys.unwrap_or_default();
         let recovery_keys = recovery_keys.unwrap_or_default();
 
         let plan = PlannedOperation {
             kind: VaultOperationKind::ChangeKeys,
             keys: self
-                .vault_secret_keys(&keys, &[&config.everyday, &target.everyday])?
+                .vault_secret_keys(&keys, &[&config.custody, &target.custody])?
                 .into_iter()
-                .chain(everyday_keys.iter().map(|key| key.secret_key.clone()))
+                .chain(custody_keys.iter().map(|key| key.secret_key.clone()))
                 .collect(),
             markers: self
                 .recovery_markers(
@@ -235,7 +235,7 @@ impl Sage {
             expires_at: None,
         };
 
-        let mut new_keys = everyday_keys;
+        let mut new_keys = custody_keys;
 
         if req.save_recovery_keys {
             new_keys.extend(recovery_keys);
@@ -259,7 +259,7 @@ impl Sage {
         Ok(ChangeVaultKeysResponse {
             fee: Amount::u64(done.fee),
             payer: done.payer,
-            replaces_everyday_key,
+            replaces_custody_key,
         })
     }
 
@@ -448,7 +448,7 @@ impl Sage {
             return Ok(());
         }
 
-        // If Sage turns out to have an everyday key, the recovery is stopped instead.
+        // If Sage turns out to have a custody key, the recovery is stopped instead.
         if row.operation.kind == VaultOperationKind::FinishRecovery
             && (!self.is_open_vault_searched().await? || self.should_stop_instead().await?)
         {
@@ -630,13 +630,13 @@ impl Sage {
         let secret_keys = match row.operation.kind {
             VaultOperationKind::StartRecovery => self.recovery_secret_keys(wallet, &status)?,
             VaultOperationKind::FinishRecovery => {
-                self.vault_secret_keys(&keys, &[&target.everyday])?
+                self.vault_secret_keys(&keys, &[&target.custody])?
             }
             VaultOperationKind::Create
             | VaultOperationKind::ChangeKeys
             | VaultOperationKind::StopRecovery => {
-                let side = status.everyday_side().ok_or(Error::UnknownVaultSetup)?;
-                self.vault_secret_keys(&keys, &[&side.signers, &target.everyday])?
+                let side = status.custody_side().ok_or(Error::UnknownVaultSetup)?;
+                self.vault_secret_keys(&keys, &[&side.signers, &target.custody])?
             }
         };
         let plan = PlannedOperation {
@@ -911,7 +911,7 @@ impl Sage {
 
             tx.upsert_vault_recovery(VaultRecoveryRow {
                 inner_puzzle_hash,
-                everyday_hash: hashes.everyday_hash.into(),
+                custody_side_hash: hashes.custody_side_hash.into(),
                 finish_hash: hashes.recovery_hash.into(),
                 origin: VaultRecoveryOrigin::Sage,
             })
@@ -1255,7 +1255,7 @@ async fn build_vault_operation(
             VaultLayout::Recovering(Box::new(recovery))
         }
         VaultOperationKind::FinishRecovery => {
-            let first_spend = plan.target.everyday.can_sign_with(&public_keys).then_some(
+            let first_spend = plan.target.custody.can_sign_with(&public_keys).then_some(
                 VaultRecoveryFirstSpend {
                     keys: &public_keys,
                     markers: vault_markers,
@@ -1291,18 +1291,18 @@ async fn hold_payment(
     Ok(())
 }
 
-/// Every everyday key that the vault is known to have had, including the ones that a recovery leads
+/// Every custody key that the vault is known to have had, including the ones that a recovery leads
 /// to.
-pub(super) async fn known_everyday_keys(db: &Database) -> Result<HashSet<PublicKey>> {
+pub(super) async fn known_custody_keys(db: &Database) -> Result<HashSet<PublicKey>> {
     let mut tx = db.tx().await?;
     let mut keys = HashSet::new();
 
     for inner_puzzle_hash in tx.vault_config_inner_puzzle_hashes().await? {
         match tx.vault_layout(inner_puzzle_hash).await? {
-            Some(VaultLayout::Active(config)) => keys.extend(config.everyday.bls_keys()),
+            Some(VaultLayout::Active(config)) => keys.extend(config.custody.bls_keys()),
             Some(VaultLayout::Recovering(recovery)) => {
-                keys.extend(recovery.everyday.bls_keys());
-                keys.extend(recovery.target.everyday.bls_keys());
+                keys.extend(recovery.custody.bls_keys());
+                keys.extend(recovery.target.custody.bls_keys());
             }
             None => {}
         }
@@ -1320,7 +1320,7 @@ pub(super) async fn ensure_not_changing(db: &Database) -> Result<()> {
     }
 }
 
-/// How the vault is set up, if its everyday keys can change that now.
+/// How the vault is set up, if its custody keys can change that now.
 pub(super) fn replaceable_config(status: &VaultStatus) -> Result<&VaultConfig> {
     if status.history.current().is_none() {
         return Err(WalletError::from(VaultSafetyError::NotSynced).into());

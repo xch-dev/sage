@@ -33,8 +33,8 @@ export function useAttachVaultKey() {
 
 function addedMessage(role: VaultKeyRole): string {
   switch (role) {
-    case 'everyday':
-      return t`Everyday key added`;
+    case 'custody':
+      return t`Custody key added`;
     case 'recovery':
       return t`Recovery key added`;
     case 'replaced_recovery':

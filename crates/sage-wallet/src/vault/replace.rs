@@ -1,4 +1,4 @@
-//! Giving a vault new keys, which its everyday keys can do at any time.
+//! Giving a vault new keys, which its custody keys can do at any time.
 
 #[cfg(test)]
 mod tests;
@@ -8,7 +8,7 @@ use sage_database::VaultConfig;
 
 use crate::{VaultMarker, VaultSpender, VaultStatus, Wallet, WalletError};
 
-/// What the everyday keys turn a vault into.
+/// What the custody keys turn a vault into.
 #[derive(Debug, Clone, Copy)]
 pub struct VaultReplacement<'a> {
     pub target: &'a VaultConfig,

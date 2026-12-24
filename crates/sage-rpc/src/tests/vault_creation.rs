@@ -28,8 +28,8 @@ const PAYER: u8 = 50;
 fn request() -> CreateVault {
     CreateVault {
         name: "Savings".to_string(),
-        everyday_keys: vec![NewVaultKey::New],
-        everyday_threshold: 1,
+        custody_keys: vec![NewVaultKey::New],
+        custody_threshold: 1,
         recovery_keys: vec![mnemonic(2).to_string()],
         recovery_threshold: 1,
         save_recovery_keys: true,
@@ -453,17 +453,17 @@ async fn test_create_vaults_with_wallet_keys() -> Result<()> {
         app.sim.lock().await.create_block();
         app.create_vault(CreateVault {
             name: name.to_string(),
-            everyday_keys: vec![NewVaultKey::Wallet { fingerprint: payer }, NewVaultKey::New],
-            everyday_threshold: 2,
+            custody_keys: vec![NewVaultKey::Wallet { fingerprint: payer }, NewVaultKey::New],
+            custody_threshold: 2,
             ..request()
         })
         .await?;
         wait_for_creation(&app, is_confirming).await?;
 
         let setup = app.get_vault(GetVault {}).await?.vault.setup;
-        let everyday = setup.expect("the setup is known").everyday;
-        assert!(everyday.can_sign);
-        public_keys.extend(everyday.keys.into_iter().map(|key| key.key));
+        let custody = setup.expect("the setup is known").custody;
+        assert!(custody.can_sign);
+        public_keys.extend(custody.keys.into_iter().map(|key| key.key));
 
         app.login(Login { fingerprint: payer }).await?;
         wait_until_confirmed(&app, balance).await?;
@@ -510,9 +510,9 @@ async fn test_refuse_to_create_vault() -> Result<()> {
     };
     expect_error(app.create_vault(unknown_payer).await, "pay")?;
 
-    for (everyday_threshold, recovery_threshold) in [(0, 1), (2, 1), (1, 0), (1, 2)] {
+    for (custody_threshold, recovery_threshold) in [(0, 1), (2, 1), (1, 0), (1, 2)] {
         let thresholds = CreateVault {
-            everyday_threshold,
+            custody_threshold,
             recovery_threshold,
             ..request()
         };

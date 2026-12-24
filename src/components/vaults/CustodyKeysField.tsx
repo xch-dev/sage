@@ -14,13 +14,13 @@ import { Trans } from '@lingui/react/macro';
 import { Plus, X } from 'lucide-react';
 import { useId } from 'react';
 
-export interface EverydayKeys {
+export interface CustodyKeys {
   keys: NewVaultKey[];
   /** How many of them have to sign. */
   threshold: number;
 }
 
-export const NEW_EVERYDAY_KEY: EverydayKeys = {
+export const NEW_CUSTODY_KEY: CustodyKeys = {
   keys: [{ kind: 'new' }],
   threshold: 1,
 };
@@ -32,13 +32,13 @@ const keyValue = (key: NewVaultKey) =>
   key.kind === 'new' ? NEW_KEY : key.fingerprint.toString();
 
 /** Which keys approve what a vault sends. By default, there's a single new one. */
-export function EverydayKeysField({
+export function CustodyKeysField({
   value,
   onChange,
   wallets,
 }: {
-  value: EverydayKeys;
-  onChange: (value: EverydayKeys) => void;
+  value: CustodyKeys;
+  onChange: (value: CustodyKeys) => void;
   /** The wallets whose words can back up a key. */
   wallets: VaultPayer[];
 }) {
@@ -66,11 +66,7 @@ export function EverydayKeysField({
     <>
       <div className='space-y-2'>
         <Label htmlFor={`${id}-0`}>
-          {isSeveral ? (
-            <Trans>Everyday Keys</Trans>
-          ) : (
-            <Trans>Everyday Key</Trans>
-          )}
+          {isSeveral ? <Trans>Custody Keys</Trans> : <Trans>Custody Key</Trans>}
         </Label>
         {keys.map((key, index) => {
           const number = index + 1;
@@ -84,7 +80,7 @@ export function EverydayKeysField({
               >
                 <SelectTrigger
                   id={`${id}-${index}`}
-                  aria-label={isSeveral ? t`Everyday Key ${number}` : undefined}
+                  aria-label={isSeveral ? t`Custody Key ${number}` : undefined}
                 >
                   <SelectValue />
                 </SelectTrigger>

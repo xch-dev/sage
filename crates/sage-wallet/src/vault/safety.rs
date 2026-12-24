@@ -1,6 +1,6 @@
 //! What Sage checks before it signs anything for a vault.
 //!
-//! A vault's everyday key signs for the vault's puzzle rather than one of its coins, so a signature
+//! A vault's custody key signs for the vault's puzzle rather than one of its coins, so a signature
 //! stays valid for as long as the vault has the same keys, unless what it signs rules that out.
 //! These are the rules that do:
 //!
@@ -55,7 +55,7 @@ use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultRecoveryConfig, 
 use thiserror::Error;
 
 use crate::{
-    VaultEverydaySide, VaultMarker, VaultStatus, WalletError, is_placeholder_spend,
+    VaultCustodySide, VaultMarker, VaultStatus, WalletError, is_placeholder_spend,
     parse_vault_coin_spend, run_conditions, vault_hashes, vault_layout_hashes,
     vault_marker_puzzle_hash,
 };
@@ -287,7 +287,7 @@ pub fn vault_transaction_hash(coin_spends: &[CoinSpend]) -> Bytes32 {
 #[derive(Debug, Clone)]
 struct VaultPoint {
     coin: Coin,
-    side: VaultEverydaySide,
+    side: VaultCustodySide,
     /// `None` if it's in a recovery that leads to something unknown.
     layout: Option<VaultLayout>,
 }
@@ -296,7 +296,7 @@ impl VaultPoint {
     fn new(coin: Coin, layout: VaultLayout) -> Result<Self, WalletError> {
         Ok(Self {
             coin,
-            side: VaultEverydaySide::new(&layout)?,
+            side: VaultCustodySide::new(&layout)?,
             layout: Some(layout),
         })
     }
@@ -306,9 +306,9 @@ impl VaultPoint {
     }
 }
 
-/// What a spend by the everyday side has to do.
+/// What a spend by the custody side has to do.
 #[derive(Debug, Clone, Copy)]
-struct EverydayRules<'a> {
+struct CustodyRules<'a> {
     /// The vault's inner puzzle hash afterwards.
     inner_puzzle_hash: Bytes32,
     /// Whoever can recover the vault afterwards, who can have markers.
@@ -376,14 +376,14 @@ impl VaultCheck<'_> {
                 return Err(VaultSafetyError::Recovering.into());
             };
 
-            let rules = EverydayRules {
+            let rules = CustodyRules {
                 inner_puzzle_hash: point.inner_puzzle_hash(),
                 recovery: &config.recovery,
                 names_coin: true,
                 expires: !matches!(self.action, VaultAction::Create { .. }),
             };
 
-            self.check_everyday(&spends, &point, spend, rules, &mut requests)?;
+            self.check_custody(&spends, &point, spend, rules, &mut requests)?;
         } else if !matches!(self.action, VaultAction::FinishRecovery { .. }) {
             return Err(VaultSafetyError::MissingFirstSpend.into());
         }
@@ -403,27 +403,27 @@ impl VaultCheck<'_> {
         match (self.action, &point.layout) {
             (VaultAction::Create { .. }, _) => Err(VaultSafetyError::ExtraVaultSpend.into()),
             (VaultAction::Spend { can_last_forever }, Some(VaultLayout::Active(config))) => {
-                let rules = EverydayRules {
+                let rules = CustodyRules {
                     inner_puzzle_hash: point.inner_puzzle_hash(),
                     recovery: &config.recovery,
                     names_coin: false,
                     expires: !can_last_forever,
                 };
 
-                self.check_everyday(spends, point, spend, rules, requests)?;
+                self.check_custody(spends, point, spend, rules, requests)?;
                 Ok(None)
             }
             (VaultAction::ChangeKeys { target }, Some(VaultLayout::Active(_)))
             | (VaultAction::StopRecovery { target }, Some(VaultLayout::Recovering(_)) | None) => {
                 let target_hash = self.check_target(target)?;
-                let rules = EverydayRules {
+                let rules = CustodyRules {
                     inner_puzzle_hash: target_hash,
                     recovery: &target.recovery,
                     names_coin: true,
                     expires: true,
                 };
 
-                self.check_everyday(spends, point, spend, rules, requests)?;
+                self.check_custody(spends, point, spend, rules, requests)?;
                 let layout = VaultLayout::Active(target.clone());
                 self.next_point(spend, layout, spend.coin.amount, true)
                     .map(Some)
@@ -472,12 +472,12 @@ impl VaultCheck<'_> {
         let mut vault_keys = self.keys.to_vec();
         vault_keys.extend(requests.iter().map(|request| request.public_key));
 
-        if let Some(side) = self.status.everyday_side() {
+        if let Some(side) = self.status.custody_side() {
             vault_keys.extend(side.signers.bls_keys());
         }
 
         for config in self.status.config.iter().chain(self.target()) {
-            vault_keys.extend(config.everyday.bls_keys());
+            vault_keys.extend(config.custody.bls_keys());
             vault_keys.extend(config.recovery.bls_keys());
         }
 
@@ -540,7 +540,7 @@ impl VaultCheck<'_> {
             .ok_or(VaultSafetyError::UnknownLayout)?;
         let side = self
             .status
-            .everyday_side()
+            .custody_side()
             .ok_or(VaultSafetyError::UnknownLayout)?;
 
         let is_known = side.hashes.inner_puzzle_hash == inner_puzzle_hash.into()
@@ -623,19 +623,19 @@ impl VaultCheck<'_> {
         Ok(hash)
     }
 
-    /// Checks a spend that the everyday keys sign.
-    fn check_everyday(
+    /// Checks a spend that the custody keys sign.
+    fn check_custody(
         &self,
         spends: &Spends<'_>,
         point: &VaultPoint,
         spend: &CoinSpend,
-        rules: EverydayRules<'_>,
+        rules: CustodyRules<'_>,
         requests: &mut Vec<VaultSignatureRequest>,
     ) -> Result<(), WalletError> {
         let mut allocator = Allocator::new();
         let opened = open_vault_spend(&mut allocator, spend)?;
 
-        if opened.side_hash != point.side.hashes.everyday_hash {
+        if opened.side_hash != point.side.hashes.custody_side_hash {
             return Err(VaultSafetyError::UnexpectedSide.into());
         }
 
@@ -871,7 +871,7 @@ impl VaultCheck<'_> {
         // What's signed is the whole thing, so the wrappers have to be the usual ones.
         let expected = vault_recovery_delegated_puzzle_hash(
             tree_hash(&allocator, quoted).into(),
-            hashes.everyday_hash.into(),
+            hashes.custody_side_hash.into(),
             config.wait,
             config.version,
         );

@@ -1131,14 +1131,14 @@ fee: Amount }
  */
 export type ChangeVaultKeys = { 
 /**
- * The new everyday keys, which replace all of the old ones
+ * The new custody keys, which replace all of the old ones
  */
-everyday_keys?: NewVaultKey[] | null; 
+custody_keys?: NewVaultKey[] | null; 
 /**
- * How many of the everyday keys have to sign. By default, it's one of the new keys, or the same
+ * How many of the custody keys have to sign. By default, it's one of the new keys, or the same
  * as before if the keys stay the same
  */
-everyday_threshold?: number | null; 
+custody_threshold?: number | null; 
 /**
  * The 24 words of each new recovery key, which replace all of the old ones. They can't be the
  * words of a wallet
@@ -1188,11 +1188,11 @@ fee: Amount;
  */
 payer: VaultPayer | null; 
 /**
- * Whether the everyday key is replaced even though that wasn't asked for. That's necessary if
+ * Whether the custody key is replaced even though that wasn't asked for. That's necessary if
  * the vault would otherwise be set up exactly like it was before, since what was signed back
  * then could be used again
  */
-replaces_everyday_key: boolean }
+replaces_custody_key: boolean }
 /**
  * Validate and check an address
  */
@@ -1475,13 +1475,13 @@ export type CreateVault = {
  */
 name: string; 
 /**
- * The everyday keys. By default, Sage makes a new one
+ * The custody keys. By default, Sage makes a new one
  */
-everyday_keys?: NewVaultKey[]; 
+custody_keys?: NewVaultKey[]; 
 /**
- * How many of the everyday keys have to sign
+ * How many of the custody keys have to sign
  */
-everyday_threshold?: number; 
+custody_threshold?: number; 
 /**
  * The 24 words of each recovery key. They can't be the words of a wallet, since the vault makes
  * their public key known to everyone
@@ -1496,7 +1496,7 @@ recovery_threshold?: number;
  */
 save_recovery_keys?: boolean; 
 /**
- * How long a recovery takes, in seconds, which is at least an hour. The everyday key can stop a
+ * How long a recovery takes, in seconds, which is at least an hour. The custody key can stop a
  * recovery during that time
  */
 recovery_wait?: number; 
@@ -1663,9 +1663,9 @@ export type ErrorKind = "wallet" | "api" | "not_found" | "unauthorized" | "inter
  */
 "recipient" | "already_running" | 
 /**
- * The words that were entered to recover a vault are its everyday key, which can still be used.
+ * The words that were entered to recover a vault are its custody key, which can still be used.
  */
-"vault_everyday_key"
+"vault_custody_key"
 /**
  * Exercise options
  */
@@ -3776,7 +3776,7 @@ kind: NftUriKind;
  */
 uri: string }
 /**
- * An everyday key that a vault is about to have
+ * A custody key that a vault is about to have
  */
 export type NewVaultKey = 
 /**
@@ -4907,13 +4907,13 @@ export type StartVaultRecovery = {
  */
 recovery_keys?: string[] | null; 
 /**
- * The new everyday keys. By default, there's a new one with its own words
+ * The new custody keys. By default, there's a new one with its own words
  */
-everyday_keys?: NewVaultKey[]; 
+custody_keys?: NewVaultKey[]; 
 /**
- * How many of the everyday keys have to sign
+ * How many of the custody keys have to sign
  */
-everyday_threshold?: number; 
+custody_threshold?: number; 
 /**
  * The fingerprint of the wallet that pays. By default, it's the one with the most XCH. The vault
  * can't pay, since its recovery keys aren't allowed to spend anything
@@ -5384,7 +5384,7 @@ operation: VaultOperationInfo | null;
 former_keys: number[]; 
 /**
  * The coin ID that the vault had during the last recovery that the user started, if it was
- * stopped by something other than Sage. Whoever did that has the vault's everyday keys
+ * stopped by something other than Sage. Whoever did that has the vault's custody keys
  */
 stopped_recovery: string | null; 
 /**
@@ -5461,7 +5461,7 @@ export type VaultKeyKind =
 /**
  * Which of a vault's keys a key is
  */
-export type VaultKeyRole = "everyday" | "recovery" | 
+export type VaultKeyRole = "custody" | "recovery" | 
 /**
  * It's still the recovery key, but a recovery is running that replaces it
  */
@@ -5602,7 +5602,7 @@ is_expected: boolean;
  */
 is_wait_over: boolean | null; 
 /**
- * Whether Sage has enough of the vault's everyday keys to stop it. If how the vault was set up
+ * Whether Sage has enough of the vault's custody keys to stop it. If how the vault was set up
  * before isn't known, stopping it takes new recovery keys
  */
 can_stop: boolean; 
@@ -5629,9 +5629,9 @@ export type VaultSetup = {
 /**
  * The keys that send, trade and change keys
  */
-everyday: VaultKeyGroup; 
+custody: VaultKeyGroup; 
 /**
- * The keys that can replace the everyday keys if they're lost, after the recovery wait
+ * The keys that can replace the custody keys if they're lost, after the recovery wait
  */
 recovery: VaultKeyGroup; 
 /**
@@ -5647,7 +5647,7 @@ export type VaultState =
  */
 "not_synced" | "active" | 
 /**
- * The recovery key has started to replace the vault's keys. The everyday key can still stop it
+ * The recovery key has started to replace the vault's keys. The custody key can still stop it
  */
 "recovering" | 
 /**

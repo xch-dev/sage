@@ -9,9 +9,9 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
 import {
-  EverydayKeysField,
-  NEW_EVERYDAY_KEY,
-} from '@/components/vaults/EverydayKeysField';
+  CustodyKeysField,
+  NEW_CUSTODY_KEY,
+} from '@/components/vaults/CustodyKeysField';
 import { RecoveryWordsFields } from '@/components/vaults/RecoveryWordsFields';
 import { VaultPage } from '@/components/vaults/VaultPage';
 import { VaultPaymentPanel } from '@/components/vaults/VaultPaymentPanel';
@@ -38,7 +38,7 @@ import { useNavigate } from 'react-router-dom';
 const canStart = (vault: VaultInfo) =>
   vault.state === 'active' && vault.setup !== null && !isChangingVault(vault);
 
-/** Starts replacing the open vault's everyday key with its recovery key. */
+/** Starts replacing the open vault's custody key with its recovery key. */
 export function RecoverVault() {
   const navigate = useNavigate();
   const { vault } = useVault();
@@ -84,25 +84,25 @@ function RecoveryForm({
   const [words, setWords] = useState<string[]>(() =>
     Array.from({ length: countMissingKeys(recovery) }, () => ''),
   );
-  const [everyday, setEveryday] = useState(NEW_EVERYDAY_KEY);
+  const [custody, setCustody] = useState(NEW_CUSTODY_KEY);
 
   const isComplete = useCopy || words.every(isPossibleKey);
   const recovery_keys = useCopy ? null : words.map(cleanKey);
 
   const request = (params: VaultPaymentParams): StartVaultRecovery => ({
     recovery_keys,
-    everyday_keys: everyday.keys,
-    everyday_threshold: everyday.threshold,
+    custody_keys: custody.keys,
+    custody_threshold: custody.threshold,
     ...params,
   });
 
   const payment = useVaultPayment({
     canVaultPay: false,
-    key: isComplete ? JSON.stringify([recovery_keys, everyday]) : null,
+    key: isComplete ? JSON.stringify([recovery_keys, custody]) : null,
     request: (params) => commands.startVaultRecovery(request(params)),
   });
   const wait = formatWait(setup.recovery_wait);
-  const isEverydayKey = payment.cost.errorKind === 'vault_everyday_key';
+  const isCustodyKey = payment.cost.errorKind === 'vault_custody_key';
 
   const isStillTakeable =
     offers !== null && (offers.takeable.length > 0 || offers.stuck.length > 0);
@@ -118,9 +118,9 @@ function RecoveryForm({
       void refreshVault();
     });
 
-  const useAsEverydayKey = async () => {
+  const useAsCustodyKey = async () => {
     try {
-      // Only one of them may be the everyday key, and adding the others does no harm.
+      // Only one of them may be the custody key, and adding the others does no harm.
       for (const key of words.map(cleanKey)) await attach(key);
       navigate('/wallet');
     } catch (error) {
@@ -133,7 +133,7 @@ function RecoveryForm({
       <Panel title={<Trans>What Happens</Trans>}>
         <ol className='space-y-2 text-sm'>
           <Step number={1}>
-            <Trans>Sage makes a new everyday key.</Trans>
+            <Trans>Sage makes a new custody key.</Trans>
           </Step>
           <Step number={2}>
             <Trans>
@@ -148,10 +148,10 @@ function RecoveryForm({
             </Trans>
           </Step>
         </ol>
-        {setup.everyday.can_sign && (
+        {setup.custody.can_sign && (
           <p className='tone-warning rounded-md border px-3 py-2 text-sm'>
             <Trans>
-              Sage has this vault&apos;s everyday key, so you don&apos;t need to
+              Sage has this vault&apos;s custody key, so you don&apos;t need to
               recover. Changing the keys is faster and has no wait.
             </Trans>
           </p>
@@ -172,7 +172,7 @@ function RecoveryForm({
               Somebody may still be able to take those offers, until you take
               the coins back on the Offers page.
             </Trans>{' '}
-            {!setup.everyday.can_sign && (
+            {!setup.custody.can_sign && (
               <Trans>That has to wait until the recovery is finished.</Trans>
             )}
           </p>
@@ -203,11 +203,11 @@ function RecoveryForm({
         )}
         {!useCopy && <RecoveryWordsFields words={words} onChange={setWords} />}
       </Panel>
-      {isEverydayKey ? (
+      {isCustodyKey ? (
         <Alert>
           <Info className='h-4 w-4' />
           <AlertTitle>
-            <Trans>That&apos;s your everyday key</Trans>
+            <Trans>That&apos;s your custody key</Trans>
           </AlertTitle>
           <AlertDescription>
             <p>
@@ -220,7 +220,7 @@ function RecoveryForm({
               className='mt-3'
               loading={attaching}
               loadingText={t`Adding`}
-              onClick={useAsEverydayKey}
+              onClick={useAsCustodyKey}
             >
               <Trans>Use It in Sage</Trans>
             </LoadingButton>
@@ -229,9 +229,9 @@ function RecoveryForm({
       ) : (
         <>
           <Disclosure label={<Trans>Advanced</Trans>}>
-            <EverydayKeysField
-              value={everyday}
-              onChange={setEveryday}
+            <CustodyKeysField
+              value={custody}
+              onChange={setCustody}
               wallets={payment.wallets}
             />
           </Disclosure>

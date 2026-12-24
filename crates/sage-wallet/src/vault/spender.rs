@@ -12,7 +12,7 @@ use chia_wallet_sdk::{
 use sage_database::VaultReservedP2;
 
 use crate::{
-    VAULT_MESSAGE_MODE, VaultEverydaySide, VaultMarker, VaultReplacement, VaultSafetyError,
+    VAULT_MESSAGE_MODE, VaultCustodySide, VaultMarker, VaultReplacement, VaultSafetyError,
     VaultStatus, WalletError, build_vault, spend_vault_first,
 };
 
@@ -20,7 +20,7 @@ use crate::{
 #[derive(Debug)]
 pub struct VaultSpender {
     vault: Vault,
-    side: VaultEverydaySide,
+    side: VaultCustodySide,
     keys: Vec<PublicKey>,
     approvals: Vec<(Bytes32, Bytes32)>,
 }
@@ -47,7 +47,7 @@ impl VaultSpender {
     ) -> Result<Self, WalletError> {
         let vault = status.vault(launcher_id)?;
         let side = status
-            .everyday_side()
+            .custody_side()
             .ok_or(VaultSafetyError::UnknownLayout)?;
 
         if !side.signers.can_sign_with(keys) {

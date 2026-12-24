@@ -91,19 +91,19 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
         >
           <KeyGroup
             icon={KeyRound}
-            title={<Trans>Everyday Key</Trans>}
+            title={<Trans>Custody Key</Trans>}
             description={<Trans>Approves everything you send</Trans>}
-            group={setup.everyday}
+            group={setup.custody}
           />
           <KeyGroup
             icon={LifeBuoy}
             title={<Trans>Recovery Key</Trans>}
             description={
-              <Trans>Replaces a lost everyday key, which takes {wait}</Trans>
+              <Trans>Replaces a lost custody key, which takes {wait}</Trans>
             }
             group={setup.recovery}
           />
-          {!(setup.everyday.can_sign && setup.recovery.can_sign) &&
+          {!(setup.custody.can_sign && setup.recovery.can_sign) &&
             vault.state !== 'closed' && (
               <Button
                 variant='outline'
@@ -143,7 +143,7 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
         )}
       </Panel>
       {canRecover && (
-        <Panel title={<Trans>Lost your everyday key?</Trans>}>
+        <Panel title={<Trans>Lost your custody key?</Trans>}>
           <p className='text-sm text-muted-foreground'>
             <Trans>
               Use your recovery key to choose a new one. It takes {wait}.
@@ -171,7 +171,7 @@ function Details({ vault, name }: { vault: VaultInfo; name: string }) {
             <Trans>
               This vault was made by another app. Its key only works for one
               transaction at a time, so Sage sets coins aside for offers. A new
-              everyday key from Sage doesn&apos;t have that limit.
+              custody key from Sage doesn&apos;t have that limit.
             </Trans>
           </AlertDescription>
         </Alert>
@@ -379,8 +379,8 @@ function TechnicalDetails({
         </DetailLine>
         {setup && (
           <>
-            <DetailLine label={<Trans>Everyday Key</Trans>}>
-              <PublicKeys group={setup.everyday} />
+            <DetailLine label={<Trans>Custody Key</Trans>}>
+              <PublicKeys group={setup.custody} />
             </DetailLine>
             <DetailLine label={<Trans>Recovery Key</Trans>}>
               <PublicKeys group={setup.recovery} />

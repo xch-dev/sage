@@ -16,13 +16,13 @@ use sage_api::{
     VaultOperationKind, VaultOperationState, VaultState, ViewCoinSpends,
 };
 use sage_database::{VaultConfig, VaultMember, VaultOperation, VaultSigners};
-use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
+use sage_wallet::{VaultStatus, build_vault, spend_custody_side, spend_recovery_side};
 use tokio::time::{sleep, timeout};
 
 use super::{
     vault_creation::{self, add_payer},
     vault_keys::{
-        bury, delete, disconnect, has_state, last_operation, new_everyday_key, reconnect,
+        bury, delete, disconnect, has_state, last_operation, new_custody_key, reconnect,
         update_peak, vault, wait_for, wait_for_change, wait_for_peak, wait_until_linked,
         wait_until_settled,
     },
@@ -37,12 +37,12 @@ use super::{
 /// When the vault's current coin was created, as far as the wallet knows.
 const CREATED: i64 = 1_000_000;
 
-/// Starts a recovery with a new everyday key, and with recovery words unless Sage has them.
+/// Starts a recovery with a new custody key, and with recovery words unless Sage has them.
 fn start(words: Option<u8>) -> StartVaultRecovery {
     StartVaultRecovery {
         recovery_keys: words.map(|seed| vec![mnemonic(seed).to_string()]),
-        everyday_keys: vec![NewVaultKey::New],
-        everyday_threshold: 1,
+        custody_keys: vec![NewVaultKey::New],
+        custody_threshold: 1,
         payer: None,
         fee: Amount::u64(0),
         fee_per_cost: None,
@@ -193,8 +193,8 @@ async fn test_recover_a_vault() -> Result<()> {
     assert_eq!(recovery.finish, VaultFinishOption::Available);
     assert_eq!(target.recovery.keys[0].key, old_setup.recovery.keys[0].key);
     assert_eq!(target.recovery_wait, WAIT);
-    assert_ne!(target.everyday, old_setup.everyday);
-    assert_eq!(info.setup.expect("known").everyday, old_setup.everyday);
+    assert_ne!(target.custody, old_setup.custody);
+    assert_eq!(info.setup.expect("known").custody, old_setup.custody);
 
     // The fee's coin leaves what the recovery words need to find the vault.
     wait_for(&app, |info| info.can_be_found == Some(true)).await?;
@@ -205,7 +205,7 @@ async fn test_recover_a_vault() -> Result<()> {
     let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
     assert_eq!(payers[0].balance, Amount::u64(400));
 
-    // The old everyday key could still stop it, but it can't send anything.
+    // The old custody key could still stop it, but it can't send anything.
     assert!(pay(&app, coins[0], true).await.is_err());
     expect_error(app.start_vault_recovery(start(None)).await, "")?;
 
@@ -397,7 +397,7 @@ async fn test_stop_with_coins_held_for_a_change() -> Result<()> {
     let change = sage.change_vault_keys(ChangeVaultKeys {
         payer: Some(payer),
         fee: Amount::u64(100),
-        ..new_everyday_key()
+        ..new_custody_key()
     });
     // The payment has to be looked up first, but after that, nothing can be submitted.
     let disconnect = async {
@@ -451,7 +451,7 @@ async fn wait_until_forgotten(app: &TestApp) -> Result<()> {
     .await?
 }
 
-/// Stopping a recovery keeps the everyday key, and can replace the recovery key at the same time.
+/// Stopping a recovery keeps the custody key, and can replace the recovery key at the same time.
 #[tokio::test]
 async fn test_stop_a_recovery() -> Result<()> {
     let (app, _, _) = setup().await?;
@@ -494,7 +494,7 @@ async fn test_stop_a_recovery() -> Result<()> {
     wait_until_final(&app).await?;
 
     // Without the new key, finishing it would lock Sage out of the vault.
-    let new_key = target.everyday.keys[0].fingerprint.expect("Sage made it");
+    let new_key = target.custody.keys[0].fingerprint.expect("Sage made it");
     app.delete_key(delete(new_key)).await?;
     let recovery = vault(&app).await?.recovery.expect("it's running");
     assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
@@ -509,7 +509,7 @@ async fn test_stop_a_recovery() -> Result<()> {
 
     app.stop_vault_recovery(stop(Some(5))).await?;
     let setup = wait_for_change(&app).await?.setup.expect("known");
-    assert_eq!(setup.everyday, before.everyday);
+    assert_eq!(setup.custody, before.custody);
     assert_ne!(setup.recovery, before.recovery);
     assert!(setup.recovery.can_sign);
     expect_error(
@@ -521,7 +521,7 @@ async fn test_stop_a_recovery() -> Result<()> {
     Ok(())
 }
 
-/// The device that started the recovery is gone, along with the new everyday key.
+/// The device that started the recovery is gone, along with the new custody key.
 #[tokio::test]
 async fn test_recover_again_after_losing_the_device() -> Result<()> {
     let (app, fingerprint, coins) = setup().await?;
@@ -577,9 +577,9 @@ async fn test_recover_again_after_losing_the_device() -> Result<()> {
         info.recovery.is_none() && has_state(info, VaultOperationState::Confirming)
     })
     .await?;
-    assert!(!info.setup.expect("known").everyday.can_sign);
+    assert!(!info.setup.expect("known").custody.can_sign);
 
-    // The recovery key still works, so it doesn't matter who has the everyday key.
+    // The recovery key still works, so it doesn't matter who has the custody key.
     app.start_vault_recovery(start(None)).await?;
     let info = wait_for_recovery(&app).await?;
     let recovery = info.recovery.expect("it started");
@@ -587,7 +587,7 @@ async fn test_recover_again_after_losing_the_device() -> Result<()> {
     pass_wait(&app).await?;
     app.finish_vault_recovery(finish()).await?;
     let info = wait_for_change(&app).await?;
-    assert!(info.setup.expect("known").everyday.can_sign);
+    assert!(info.setup.expect("known").custody.can_sign);
 
     wait_for(&app, |info| info.can_be_found == Some(true)).await?;
     pay(&app, coins[0], true).await?;
@@ -707,7 +707,7 @@ async fn spend_elsewhere(
     Ok(())
 }
 
-/// An everyday key that comes from a wallet's key.
+/// A custody key that comes from a wallet's key.
 fn derived_key(seed: u8, index: u32) -> PublicKey {
     [12381, 8444, 12, index]
         .into_iter()
@@ -735,7 +735,7 @@ async fn replace_elsewhere(app: &TestApp, target: &VaultConfig) -> Result<()> {
             Memos::Some(built.memos),
         ))?;
         let layout = status.layout.as_ref().expect("known");
-        let spend = spend_everyday_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
+        let spend = spend_custody_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
         vault.spend(ctx, &spend)?;
         Ok(())
     })
@@ -754,10 +754,10 @@ async fn refresh(app: &TestApp) -> Result<()> {
 async fn test_finish_with_somebody_elses_key() -> Result<()> {
     let (app, _, _) = setup().await?;
     let target = VaultConfig {
-        everyday: VaultSigners::new(
+        custody: VaultSigners::new(
             vec![
-                VaultMember::everyday(secret_key(1).public_key()),
-                VaultMember::everyday(secret_key(66).public_key()),
+                VaultMember::custody(secret_key(1).public_key()),
+                VaultMember::custody(secret_key(66).public_key()),
             ],
             1,
         ),
@@ -787,11 +787,11 @@ async fn test_finish_with_somebody_elses_key() -> Result<()> {
 
     app.stop_vault_recovery(stop(Some(5))).await?;
     let setup = wait_for_change(&app).await?.setup.expect("known");
-    assert_eq!((setup.everyday.keys.len(), setup.recovery_wait), (1, WAIT));
+    assert_eq!((setup.custody.keys.len(), setup.recovery_wait), (1, WAIT));
     Ok(())
 }
 
-/// Whoever has the everyday key can stop the user's recovery. The user finds out even if Sage never
+/// Whoever has the custody key can stop the user's recovery. The user finds out even if Sage never
 /// saw it running.
 #[tokio::test]
 async fn test_recovery_stopped_elsewhere() -> Result<()> {
@@ -811,7 +811,7 @@ async fn test_recovery_stopped_elsewhere() -> Result<()> {
 
     // It doesn't matter what happens to the vault after that.
     wait_until_final(&app).await?;
-    app.change_vault_keys(new_everyday_key()).await?;
+    app.change_vault_keys(new_custody_key()).await?;
     let info = wait_for_change(&app).await?;
     assert_eq!(info.stopped_recovery, Some(hex::encode(recovery)));
 
@@ -860,8 +860,8 @@ async fn test_payment_is_held_for_another_vault() -> Result<()> {
     let mut sage = app.sage.write().await;
     let create = sage.create_vault(CreateVault {
         name: "Other".to_string(),
-        everyday_keys: vec![NewVaultKey::New],
-        everyday_threshold: 1,
+        custody_keys: vec![NewVaultKey::New],
+        custody_threshold: 1,
         recovery_keys: vec![mnemonic(9).to_string()],
         recovery_threshold: 1,
         save_recovery_keys: true,
@@ -907,7 +907,7 @@ async fn test_payment_is_held_for_another_vault() -> Result<()> {
     Ok(())
 }
 
-/// Without the everyday key, all that Sage can do is to finish what somebody else started, and then
+/// Without the custody key, all that Sage can do is to finish what somebody else started, and then
 /// recover the vault again.
 #[tokio::test]
 async fn test_finishing_is_reconsidered() -> Result<()> {
@@ -921,7 +921,7 @@ async fn test_finishing_is_reconsidered() -> Result<()> {
     Ok(())
 }
 
-/// The everyday key can also be added while another wallet is open.
+/// The custody key can also be added while another wallet is open.
 #[tokio::test]
 async fn test_finishing_is_reconsidered_later() -> Result<()> {
     let (app, fingerprint) = finish_for_somebody_else().await?;
@@ -1001,7 +1001,7 @@ async fn test_key_replaced_elsewhere() -> Result<()> {
     let info = wait_for(&app, |info| {
         info.setup
             .as_ref()
-            .is_some_and(|setup| !setup.everyday.can_sign)
+            .is_some_and(|setup| !setup.custody.can_sign)
     })
     .await?;
     assert!(info.operation.is_none() && info.former_keys.is_empty());
@@ -1019,15 +1019,15 @@ async fn test_key_derived_elsewhere() -> Result<()> {
     let target = VaultConfig::new(derived_key(1, 0), secret_key(2).public_key(), WAIT);
     replace_elsewhere(&app, &target).await?;
     refresh(&app).await?;
-    let new_key = hex::encode(target.everyday.bls_keys().next().expect("one").to_bytes());
+    let new_key = hex::encode(target.custody.bls_keys().next().expect("one").to_bytes());
     let info = wait_for(&app, |info| {
         info.setup
             .as_ref()
-            .is_some_and(|setup| setup.everyday.keys[0].key == new_key && setup.everyday.can_sign)
+            .is_some_and(|setup| setup.custody.keys[0].key == new_key && setup.custody.can_sign)
     })
     .await?;
     assert_eq!(
-        info.setup.expect("known").everyday.keys[0].fingerprint,
+        info.setup.expect("known").custody.keys[0].fingerprint,
         Some(secret_key(1).public_key().get_fingerprint())
     );
 
@@ -1045,8 +1045,8 @@ async fn test_outdated_change_is_not_signed_again() -> Result<()> {
     let (app, _, _) = setup().await?;
     disconnect(&app).await;
     app.change_vault_keys(ChangeVaultKeys {
-        everyday_keys: Some(vec![NewVaultKey::New]),
-        everyday_threshold: None,
+        custody_keys: Some(vec![NewVaultKey::New]),
+        custody_threshold: None,
         recovery_keys: None,
         recovery_threshold: None,
         save_recovery_keys: true,
@@ -1134,10 +1134,10 @@ async fn test_add_words_of_several_keys() -> Result<()> {
             key: mnemonic(1).to_string(),
         })
         .await?;
-    assert_eq!(added.role, VaultKeyRole::Everyday);
+    assert_eq!(added.role, VaultKeyRole::Custody);
     let recovery = vault(&app).await?.recovery.expect("it's running");
     assert!(recovery.can_stop);
-    assert!(recovery.target.expect("known").everyday.can_sign);
+    assert!(recovery.target.expect("known").custody.can_sign);
     Ok(())
 }
 
@@ -1327,7 +1327,7 @@ async fn test_stop_is_signed_again() -> Result<()> {
     app.stop_vault_recovery(stop(None)).await?;
     let signed_first = last_operation(&app).await?.spend_bundle;
 
-    // Another app with the everyday key moves the vault's coin, but the recovery goes on.
+    // Another app with the custody key moves the vault's coin, but the recovery goes on.
     spend_elsewhere(&app, 1, |ctx, vault, status| {
         let inner_puzzle_hash = status
             .history
@@ -1337,7 +1337,7 @@ async fn test_stop_is_signed_again() -> Result<()> {
         let delegated =
             ctx.delegated_spend(Conditions::new().create_coin(inner_puzzle_hash, 1, Memos::None))?;
         let layout = status.layout.as_ref().expect("known");
-        let spend = spend_everyday_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
+        let spend = spend_custody_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
         vault.spend(ctx, &spend)?;
         Ok(())
     })

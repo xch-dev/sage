@@ -12,9 +12,9 @@ pub enum WalletAccess {
     SeedPhrase,
     /// A wallet whose secret key is somewhere else.
     PublicKey,
-    /// A vault that Sage has enough everyday keys for.
+    /// A vault that Sage has enough custody keys for.
     Vault,
-    /// A vault whose everyday keys are somewhere else.
+    /// A vault whose custody keys are somewhere else.
     ViewOnlyVault,
     /// A list of addresses.
     Watch,
@@ -45,7 +45,7 @@ impl Refusal {
         match self {
             Self::WatchOnly => "it only has addresses, and can't sign",
             Self::PublicKeyOnly => "its secret key isn't in Sage",
-            Self::ViewOnlyVault => "its everyday keys aren't in Sage",
+            Self::ViewOnlyVault => "its custody keys aren't in Sage",
             Self::NotVault => "it isn't a vault",
             Self::NoPublicKeys => "a vault's addresses don't have public keys",
         }
@@ -83,7 +83,7 @@ const UNSIGNED: Support =
     Differs("creates transactions, but can't sign them, so `auto_submit` is refused");
 
 const RECOVERY_PAUSES: Support = Differs(
-    "signs as the vault, with its everyday keys. Refused while a recovery is running, or if the \
+    "signs as the vault, with its custody keys. Refused while a recovery is running, or if the \
      vault hasn't been synced",
 );
 

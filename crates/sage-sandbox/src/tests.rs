@@ -633,8 +633,8 @@ async fn test_recover_vault_after_time_passes() -> Result<()> {
     bridge
         .wait_for_vault(|vault| {
             vault["state"] == "active"
-                && vault["setup"]["everyday"]["can_sign"] == true
-                && vault["setup"]["everyday"]["keys"] != json!([])
+                && vault["setup"]["custody"]["can_sign"] == true
+                && vault["setup"]["custody"]["keys"] != json!([])
         })
         .await?;
 

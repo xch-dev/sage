@@ -22,7 +22,7 @@ import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
 import {
   countMissingKeys,
-  hasEverydayKeys,
+  hasCustodyKeys,
   isPossibleKey,
   saveRecoveryKit,
 } from '@/lib/vaults';
@@ -294,8 +294,8 @@ function ConfirmedTitle({
     case 'stop_recovery':
       return <Trans>The recovery was stopped</Trans>;
     case 'finish_recovery':
-      return hasEverydayKeys(vault) ? (
-        <Trans>Your new everyday key is in charge</Trans>
+      return hasCustodyKeys(vault) ? (
+        <Trans>Your new custody key is in charge</Trans>
       ) : (
         <Trans>The recovery is finished</Trans>
       );
