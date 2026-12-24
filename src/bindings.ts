@@ -3688,6 +3688,15 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
 /**
+ * What a coin is for that a transaction creates, if it isn't simply sent to somebody
+ */
+export type OutputPurpose = 
+/**
+ * It's offered in a trade, or goes through a coin that others can spend differently. Whoever
+ * completes that decides where it goes, even if the transaction already has an address for it
+ */
+"trade"
+/**
  * One fill of a partial offer
  */
 export type PartialOfferFill = { 
@@ -4592,7 +4601,11 @@ transaction_id: string }
 export type TokenRecord = { asset_id: string | null; name: string | null; ticker: string | null; precision: number; description: string | null; icon_url: string | null; visible: boolean; balance: Amount; selectable_balance: Amount; revocation_address: string | null }
 export type TransactionCoinRecord = { coin_id: string; amount: Amount; address: string | null; address_kind: AddressKind; asset: Asset }
 export type TransactionInput = { coin_id: string; amount: Amount; address: string; asset: Asset | null; outputs: TransactionOutput[] }
-export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean }
+export type TransactionOutput = { coin_id: string; amount: Amount; address: string; receiving: boolean; burning: boolean; 
+/**
+ * What the coin is for, if it isn't simply sent to the address
+ */
+purpose?: OutputPurpose | null }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
  * Standard transaction response

@@ -13,7 +13,7 @@ import { useErrors } from '@/hooks/useErrors';
 import { useFeeRates } from '@/hooks/useFeeRates';
 import { useWallet } from '@/contexts/WalletContext';
 import { IDENTITY_SIGNATURE, stringifySpendBundle } from '@/lib/spendBundle';
-import { fromMojos } from '@/lib/utils';
+import { fromMojos, isAddress } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -384,19 +384,17 @@ export default function ConfirmationDialog({
                                       {address}
                                     </div>
                                     <AddressLabels address={address} compact />
-                                    {address !== t`Permanently Burned` &&
-                                      address !== t`You` &&
-                                      address !== t`Change` && (
-                                        <CopyButton
-                                          value={address}
-                                          className='h-4 w-4 shrink-0'
-                                          onCopy={() =>
-                                            toast.success(
-                                              t`Address copied to clipboard`,
-                                            )
-                                          }
-                                        />
-                                      )}
+                                    {isAddress(address) && (
+                                      <CopyButton
+                                        value={address}
+                                        className='h-4 w-4 shrink-0'
+                                        onCopy={() =>
+                                          toast.success(
+                                            t`Address copied to clipboard`,
+                                          )
+                                        }
+                                      />
+                                    )}
                                   </div>
                                 ))}
                               </div>
@@ -518,19 +516,17 @@ export default function ConfirmationDialog({
                                 {item.address}
                               </div>
                               <AddressLabels address={item.address} compact />
-                              {item.address !== t`Permanently Burned` &&
-                                item.address !== t`You` &&
-                                item.address !== t`Change` && (
-                                  <CopyButton
-                                    value={item.address}
-                                    className='h-4 w-4 shrink-0'
-                                    onCopy={() =>
-                                      toast.success(
-                                        t`Address copied to clipboard`,
-                                      )
-                                    }
-                                  />
-                                )}
+                              {isAddress(item.address) && (
+                                <CopyButton
+                                  value={item.address}
+                                  className='h-4 w-4 shrink-0'
+                                  onCopy={() =>
+                                    toast.success(
+                                      t`Address copied to clipboard`,
+                                    )
+                                  }
+                                />
+                              )}
                             </div>
                           </div>
                         ))}

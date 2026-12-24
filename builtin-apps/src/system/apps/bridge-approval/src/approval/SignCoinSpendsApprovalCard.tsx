@@ -118,12 +118,19 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                     label='Amount'
                     value={String(output.amount)}
                   />
-                  <ApprovalDetailRow
-                    label='To'
-                    value={output.address}
-                    mono
-                    breakAll
-                  />
+                  {output.purpose === 'trade' ? (
+                    <ApprovalDetailRow
+                      label='To'
+                      value='Whoever completes the trade'
+                    />
+                  ) : (
+                    <ApprovalDetailRow
+                      label='To'
+                      value={output.address}
+                      mono
+                      breakAll
+                    />
+                  )}
                 </div>
               ))}
             </div>

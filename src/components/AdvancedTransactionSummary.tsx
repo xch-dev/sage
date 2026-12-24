@@ -190,8 +190,8 @@ export function calculateTransaction(
   };
 
   const addXch = (
-    output: TransactionOutput,
-    mojos = BigNumber(output.amount),
+    recipient: ReturnType<typeof outputRecipient>,
+    mojos: BigNumber,
   ) => {
     const fungible = {
       mojos,
@@ -204,7 +204,7 @@ export function calculateTransaction(
       label: formatFungibleAmount(fungible),
       assetKey: 'xch',
       fungible,
-      ...outputRecipient(output),
+      ...recipient,
       sort: 1,
     });
   };
@@ -226,15 +226,20 @@ export function calculateTransaction(
     output: TransactionOutput,
   ) => {
     const amount = BigNumber(output.amount);
+    const isXch = amount.mod(2).eq(0);
 
-    if (amount.mod(2).eq(0)) {
-      if (!amount.isZero()) addXch(output);
+    if (inputCoinIds.has(output.coin_id)) return;
+
+    const recipient = outputRecipient(output);
+
+    if (isXch) {
+      if (!amount.isZero()) addXch(recipient, amount);
       return;
     }
 
-    created.push({ ...coin, ...outputRecipient(output) });
+    created.push({ ...coin, ...recipient });
 
-    if (amount.gt(1)) addXch(output, amount.minus(1));
+    if (amount.gt(1)) addXch(recipient, amount.minus(1));
   };
 
   for (const input of inputs) {
@@ -250,7 +255,7 @@ export function calculateTransaction(
           continue;
         }
 
-        addXch(output);
+        addXch(outputRecipient(output), BigNumber(output.amount));
       }
     }
 
@@ -306,10 +311,6 @@ export function calculateTransaction(
       if (!isEphemeral) spendSingleton(coin, input);
 
       for (const output of input.outputs) {
-        if (inputCoinIds.has(output.coin_id)) {
-          continue;
-        }
-
         addSingletonOutput({ ...coin, assetKey }, output);
       }
     }
@@ -325,10 +326,6 @@ export function calculateTransaction(
       if (!isEphemeral) spendSingleton(coin, input);
 
       for (const output of input.outputs) {
-        if (inputCoinIds.has(output.coin_id)) {
-          continue;
-        }
-
         addSingletonOutput({ ...coin, assetKey }, output);
       }
     }
@@ -344,10 +341,6 @@ export function calculateTransaction(
       if (!isEphemeral) spendSingleton(coin, input);
 
       for (const output of input.outputs) {
-        if (inputCoinIds.has(output.coin_id)) {
-          continue;
-        }
-
         addSingletonOutput({ ...coin, assetKey }, output);
       }
     }
@@ -358,16 +351,13 @@ export function calculateTransaction(
 
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
+  let address = output.address;
 
-  return {
-    coinId: output.coin_id,
-    address: output.burning
-      ? t`Permanently Burned`
-      : toSelf
-        ? t`You`
-        : output.address,
-    toSelf,
-  };
+  if (output.burning) address = t`Permanently Burned`;
+  else if (toSelf) address = t`You`;
+  else if (output.purpose === 'trade') address = t`Whoever completes the trade`;
+
+  return { coinId: output.coin_id, address, toSelf };
 }
 
 function formatFungibleAmount({ mojos, precision, ticker }: FungibleAmount) {
@@ -396,7 +386,11 @@ export interface SentAssetGroup {
 export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
   const groups = new Map<
     string,
-    { coin: CreatedCoin; total?: FungibleAmount; recipients: Set<string> }
+    {
+      coin: CreatedCoin;
+      total?: FungibleAmount;
+      recipients: Set<string>;
+    }
   >();
 
   for (const coin of [...created].sort((a, b) => a.sort - b.sort)) {

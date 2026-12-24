@@ -156,6 +156,26 @@ function cat(asset_id: string, name = 'Token', ticker = 'TKN') {
   return { asset_id, name, ticker, kind: 'token' };
 }
 
+describe('what others can do with an output', () => {
+  const outputs = (kind: string, sent: unknown) => {
+    const { created } = calculateTransaction(xch, {
+      fee: 0,
+      handles: [],
+      inputs: [spend({ asset_id: 'id', name: 'Name', kind }, [sent])],
+    } as unknown as TransactionSummary);
+    return { created };
+  };
+
+  it('says that anyone can claim a coin for a trade', () => {
+    const { created } = outputs('token', {
+      ...send('settlement', 1000),
+      purpose: 'trade',
+    });
+
+    expect(created[0].address).toBe('Whoever completes the trade');
+  });
+});
+
 describe('groupSentAssets', () => {
   afterEach(() => {
     vi.restoreAllMocks();

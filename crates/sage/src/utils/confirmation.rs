@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
-    Amount, CoinJson, CoinSpendJson, HandleRecord, SpendBundleJson, TransactionInput,
-    TransactionOutput, TransactionSummary,
+    Amount, CoinJson, CoinSpendJson, HandleRecord, OutputPurpose, SpendBundleJson,
+    TransactionInput, TransactionOutput, TransactionSummary,
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
@@ -161,34 +161,47 @@ impl Sage {
                 ),
             };
 
-            let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
+            let address = self.encode_address(p2_puzzle_hash)?;
 
             let mut outputs = Vec::new();
 
             for output in input.outputs {
+                let coin_id = output.coin.coin_id();
+                let own_p2_puzzle_hash = output
+                    .kind
+                    .p2_puzzle_hash()
+                    .unwrap_or(output.coin.puzzle_hash);
+
                 // If somebody else can take the coin back, it isn't the receiver's yet.
                 let can_be_taken_back = match output.kind.clawback_sender_puzzle_hash() {
                     Some(sender) => !wallet.db.is_custody_p2_puzzle_hash(sender).await?,
                     None => false,
                 };
+
                 let p2_puzzle_hash = if has_other_revocation_terms {
                     // The wallet wouldn't keep it, since it isn't the same as what it has.
-                    None
+                    output.coin.puzzle_hash
                 } else if can_be_taken_back {
-                    output.kind.p2_puzzle_hash()
+                    own_p2_puzzle_hash
                 } else {
-                    output.kind.receiver_custody_p2_puzzle_hash()
-                }
-                .unwrap_or(output.coin.puzzle_hash);
+                    output
+                        .kind
+                        .receiver_custody_p2_puzzle_hash()
+                        .unwrap_or(output.coin.puzzle_hash)
+                };
 
-                let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
+                // Anyone can claim it, unless it's already used in this transaction.
+                let is_traded = own_p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+                    && !input_coins.contains_key(&coin_id);
+                let is_own = wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?;
 
                 outputs.push(TransactionOutput {
-                    coin_id: hex::encode(output.coin.coin_id()),
+                    coin_id: hex::encode(coin_id),
                     amount: Amount::u64(output.coin.amount),
-                    address,
-                    receiving: wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
+                    address: self.encode_address(p2_puzzle_hash)?,
+                    receiving: is_own,
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
+                    purpose: is_traded.then_some(OutputPurpose::Trade),
                 });
             }
 
@@ -211,6 +224,10 @@ impl Sage {
             inputs,
             handles: cache.handles,
         })
+    }
+
+    fn encode_address(&self, puzzle_hash: Bytes32) -> Result<String> {
+        Ok(Address::new(puzzle_hash, self.network().prefix()).encode()?)
     }
 }
 

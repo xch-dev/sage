@@ -6,6 +6,7 @@ mod options;
 mod partial_offers;
 mod paths;
 mod recipients;
+mod request_outputs;
 mod rpc_server;
 mod singleton_payments;
 mod spend_lock;
