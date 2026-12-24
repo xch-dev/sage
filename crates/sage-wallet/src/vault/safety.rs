@@ -8,7 +8,8 @@
 //! 2. Every spend works once. It either sends a message to a coin that's spent with it, or names
 //!    its own coin. Every message goes to a coin whose spend is in the transaction, and approves
 //!    exactly what that spend does, which has to be quoted too. That spend can't take any message
-//!    that's from another transaction.
+//!    that's from another transaction. All conditions are ones that Sage knows, and are written the
+//!    usual way, so that a node reads them the same way.
 //! 3. Spends that change the vault's keys, or that are the first with new ones, name their coin.
 //! 4. Everything expires, except for creating a vault and offers that are meant to last.
 //! 5. Other than that, the vault only recreates itself. The coins it can create are recovery
@@ -37,7 +38,9 @@ use chia_wallet_sdk::{
         traits::Streamable,
     },
     clvm_traits::{FromClvm, ToClvm, match_quote},
-    clvm_utils::{TreeHash, tree_hash, tree_hash_atom, tree_hash_pair},
+    clvm_utils::{
+        TreeCache, TreeHash, tree_hash, tree_hash_atom, tree_hash_cached, tree_hash_pair,
+    },
     clvmr::{Allocator, NodePtr, SExp},
     driver::{
         Cat, Layer, Puzzle, SingletonLayer, get_extra_delta_message,
@@ -48,6 +51,7 @@ use chia_wallet_sdk::{
     types::{
         Mod, announcement_id,
         puzzles::{AddDelegatedPuzzleWrapper, DelegatedPuzzleFeederSolution, OneOfNSolution},
+        run_puzzle,
     },
 };
 use itertools::Itertools;
@@ -56,8 +60,7 @@ use thiserror::Error;
 
 use crate::{
     VaultCustodySide, VaultMarker, VaultStatus, WalletError, is_placeholder_spend,
-    parse_vault_coin_spend, run_conditions, vault_hashes, vault_layout_hashes,
-    vault_marker_puzzle_hash,
+    parse_vault_coin_spend, vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
 };
 
 use super::{
@@ -120,6 +123,11 @@ pub enum VaultSafetyError {
 
     #[error("the vault does something that it shouldn't")]
     UnexpectedCondition,
+
+    #[error(
+        "the coin with ID {0} has a condition that isn't known, or isn't written the usual way"
+    )]
+    UnusualCondition(Bytes32),
 
     #[error("the vault sends a message that isn't to one specific coin")]
     UnsupportedMessage,
@@ -762,7 +770,8 @@ impl VaultCheck<'_> {
             .ok_or(VaultSafetyError::MissingSpend(coin_id))?;
 
         // The solution can have more in it than what the coin's puzzle uses.
-        let receives_message = run_conditions(&spend.puzzle_reveal, &spend.solution)?
+        let receives_message = run_usual_conditions(spend)?
+            .ok_or(VaultSafetyError::UnusualCondition(coin_id))?
             .into_iter()
             .any(|condition| {
                 matches!(condition, Condition::ReceiveMessage(received)
@@ -1053,25 +1062,52 @@ fn open_vault_spend(
     })
 }
 
-/// Reads a quoted list of conditions. They have to be written the usual way, so that there's
-/// nothing in them that Sage reads differently than a node does.
+/// Reads a quoted list of conditions, which have to be written the usual way.
 fn quoted_conditions(
     allocator: &mut Allocator,
     puzzle: NodePtr,
 ) -> Result<Vec<Condition>, VaultSafetyError> {
     let (_, output) = <match_quote!(NodePtr)>::from_clvm(allocator, puzzle)
         .map_err(|_| VaultSafetyError::NotQuoted)?;
-    let conditions = Vec::<Condition>::from_clvm(allocator, output)
-        .map_err(|_| VaultSafetyError::UnexpectedCondition)?;
+
+    usual_conditions(allocator, output)?.ok_or(VaultSafetyError::UnexpectedCondition)
+}
+
+/// What a spend does, or nothing if any of its conditions aren't written the usual way.
+pub(super) fn run_usual_conditions(
+    spend: &CoinSpend,
+) -> Result<Option<Vec<Condition>>, WalletError> {
+    let mut allocator = Allocator::new();
+    let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let solution = spend.solution.to_clvm(&mut allocator)?;
+    let output = run_puzzle(&mut allocator, puzzle, solution)?;
+
+    Ok(usual_conditions(&mut allocator, output)?)
+}
+
+/// Reads a list of conditions, or nothing if any of them aren't known, or aren't written the usual
+/// way. Sage could read those differently than a node does.
+fn usual_conditions(
+    allocator: &mut Allocator,
+    output: NodePtr,
+) -> Result<Option<Vec<Condition>>, VaultSafetyError> {
+    let Ok(conditions) = Vec::<Condition>::from_clvm(allocator, output) else {
+        return Ok(None);
+    };
     let rewritten = conditions
         .to_clvm(allocator)
         .map_err(|_| VaultSafetyError::UnexpectedCondition)?;
 
-    if tree_hash(allocator, rewritten) != tree_hash(allocator, output) {
-        return Err(VaultSafetyError::UnexpectedCondition);
-    }
+    // What a puzzle returns can share its parts, so that it's huge once it's written out.
+    let mut cache = TreeCache::default();
 
-    Ok(conditions)
+    let is_usual = !conditions
+        .iter()
+        .any(|condition| matches!(condition, Condition::Other(_)))
+        && tree_hash_cached(allocator, rewritten, &mut cache)
+            == tree_hash_cached(allocator, output, &mut cache);
+
+    Ok(is_usual.then_some(conditions))
 }
 
 /// Removes the wrappers which limit what a recovery key can do.
@@ -1142,7 +1178,8 @@ fn check_received_messages(spends: &Spends<'_>, approvals: &[Approval]) -> Resul
             .get(&coin_id)
             .ok_or(VaultSafetyError::MissingSpend(coin_id))?;
 
-        let received = run_conditions(&spend.puzzle_reveal, &spend.solution)?
+        let received = run_usual_conditions(spend)?
+            .ok_or(VaultSafetyError::UnusualCondition(coin_id))?
             .iter()
             .filter_map(Condition::as_receive_message)
             .filter(|received| received.mode == VAULT_MESSAGE_MODE)

@@ -1338,6 +1338,84 @@ fn test_nft_with_the_same_puzzle_twice() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A coin in between can insist on the price, but only with a condition that nodes know too.
+#[test]
+fn test_conditions_in_between_are_written_the_usual_way() -> anyhow::Result<()> {
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+
+    for (opcode, is_usual) in [(vec![63], true), (vec![0, 63], false), (vec![1, 63], false)] {
+        let mut test = Test::new()?;
+        let mut ctx = SpendContext::new();
+        let address: Bytes32 = test.address().tree_hash().into();
+        let coin = test.sim.new_coin(address, 1000);
+        let incoming = test.sim.new_coin(settlement, 5000);
+
+        let price = payment(3, address, 5000);
+        let assertion = insist_on(&ctx, settlement, &price);
+        let opcode = ctx.new_atom(&opcode)?;
+        let assertion = ctx.alloc(&clvm_list!(opcode, assertion.announcement_id))?;
+        let puzzle = ctx.alloc(&clvm_quote!(
+            Conditions::new()
+                .create_coin(settlement, 1000, Memos::None)
+                .with(Condition::Other(assertion))
+        ))?;
+        let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+        let between = Coin::new(coin.coin_id(), puzzle_hash, 1000);
+
+        let approval = test.use_coin(
+            &mut ctx,
+            coin,
+            Conditions::new()
+                .create_coin(puzzle_hash, 1000, Memos::None)
+                .assert_concurrent_spend(between.coin_id()),
+        )?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+        ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
+        coin_spends.extend(ctx.take());
+
+        let offered = Coin::new(between.coin_id(), settlement, 1000);
+        coin_spends.push(settle(
+            &mut ctx,
+            offered,
+            vec![payment(3, MERCHANT, offered.amount)],
+        )?);
+        coin_spends.push(settle(&mut ctx, incoming, vec![price])?);
+
+        let result = request(&test, coin_spends);
+
+        if is_usual {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainSpend(between.coin_id()));
+        }
+    }
+
+    Ok(())
+}
+
+/// What a coin does can share its parts, so that it would take forever to go through all of it.
+#[test]
+fn test_conditions_can_share_their_parts() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let conditions = test.send(&mut ctx)?;
+    let mut coin_spends = test.custody(&mut ctx, &conditions)?;
+
+    let mut shared = ctx.alloc(&clvm_quote!(5))?;
+    for _ in 0..60 {
+        shared = ctx.alloc(&clvm_list!(2, clvm_quote!(clvm_list!(4, 1, 1)), shared))?;
+    }
+    let puzzle = ctx.alloc(&clvm_list!(4, clvm_list!(4, clvm_quote!(1), shared), ()))?;
+    let puzzle_hash = ctx.tree_hash(puzzle).into();
+    let coin = test.sim.new_coin(puzzle_hash, 0);
+    ctx.spend(coin, Spend::new(puzzle, NodePtr::NIL))?;
+    coin_spends.extend(ctx.take());
+
+    request(&test, coin_spends)?;
+
+    Ok(())
+}
+
 /// The review only shows the coins at addresses that Sage knows as the vault's.
 #[test]
 fn test_requests_only_use_known_addresses() -> anyhow::Result<()> {

@@ -5,6 +5,7 @@ use chia_wallet_sdk::{
         LineageProof, Memos,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
+    clvm_traits::{clvm_list, clvm_quote},
     clvm_utils::ToTreeHash,
     driver::{Cat, CatInfo, CatSpend, ClawbackV2},
     prelude::*,
@@ -264,6 +265,72 @@ fn test_rule_2_coins_take_nothing_else() -> anyhow::Result<()> {
         coin_spends,
         VaultSafetyError::WrongApproval(coin.coin_id()),
     );
+
+    Ok(())
+}
+
+/// Another coin can insist on the fee, but only with a condition that nodes know too.
+#[test]
+fn test_rule_9_fee_of_another_coin() -> anyhow::Result<()> {
+    for (opcode, is_usual) in [(vec![52], true), (vec![0, 52], false)] {
+        let (mut test, mut coin_spends, _) = both(pay(100), pay(990))?;
+        let mut ctx = SpendContext::new();
+        let opcode = ctx.new_atom(&opcode)?;
+        let puzzle = ctx.alloc(&clvm_quote!(clvm_list!(clvm_list!(opcode, 10))))?;
+        let puzzle_hash = ctx.tree_hash(puzzle).into();
+        let coin = test.sim.new_coin(puzzle_hash, 0);
+        ctx.spend(coin, Spend::new(puzzle, NodePtr::NIL))?;
+        coin_spends.extend(ctx.take());
+
+        if is_usual {
+            test.check(SPEND, coin_spends)?;
+        } else {
+            test.refuse(SPEND, coin_spends, VaultSafetyError::LeftOver);
+        }
+    }
+
+    Ok(())
+}
+
+/// A node could read a condition differently than Sage if it isn't written the usual way.
+#[test]
+fn test_rule_2_coins_have_the_usual_conditions() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let sender = test.vault.coin.puzzle_hash;
+    let message = Bytes32::new([1; 32]);
+    let padded_opcode = ctx.new_atom(&[0, 60])?;
+    let one = ctx.one();
+
+    let unusual = [
+        // A list that doesn't end with nil.
+        ctx.alloc(&(67, (VAULT_MESSAGE_MODE, (message, (sender, one)))))?,
+        ctx.alloc(&(1, (padded_opcode, (message, ()))))?,
+        ctx.alloc(&(padded_opcode, (message, ())))?,
+        // More than what it needs.
+        ctx.alloc(&(60, (message, (message, ()))))?,
+        // One that isn't known.
+        ctx.alloc(&(99, (message, ())))?,
+    ];
+
+    for (index, condition) in unusual.into_iter().enumerate() {
+        let coin = test.sim.new_coin(address, 1000);
+        let approval =
+            test.use_coin(&mut ctx, coin, pay(1000).with(Condition::Other(condition)))?;
+        let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+
+        // The rest of a remark can be anything.
+        if index == 1 {
+            test.check(SPEND, coin_spends)?;
+        } else {
+            test.refuse(
+                SPEND,
+                coin_spends,
+                VaultSafetyError::UnusualCondition(coin.coin_id()),
+            );
+        }
+    }
 
     Ok(())
 }

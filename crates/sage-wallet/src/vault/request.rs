@@ -25,8 +25,8 @@ use itertools::Itertools;
 use crate::{
     Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
     TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError,
-    authorizing_spend, p2_spend, parse_payments, parse_vault_address, run_conditions,
-    vault::token_rules::has_unknown_rules,
+    authorizing_spend, p2_spend, parse_payments, parse_vault_address,
+    vault::{safety::run_usual_conditions, token_rules::has_unknown_rules},
 };
 
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
@@ -712,7 +712,8 @@ struct OpenedInput {
     /// Whether anyone can spend it, as part of an offer.
     is_settlement: bool,
     /// Whether its puzzle ignores the solution, and nothing else about the spend makes a difference
-    /// either, so it always does the same thing.
+    /// either, so it always does the same thing. All of its conditions have to be written the usual
+    /// way as well.
     is_fixed: bool,
     /// Whether nodes accept it without anything else, such as somebody's signature. It could still
     /// assert what other spends announce.
@@ -748,7 +749,10 @@ impl OpenedInput {
         let mut assertions = Vec::new();
         let mut asserted_spends = Vec::new();
 
-        for condition in run_conditions(&spend.puzzle_reveal, &spend.solution)? {
+        let conditions = run_usual_conditions(spend)?;
+        let is_usual = conditions.is_some();
+
+        for condition in conditions.into_iter().flatten() {
             announcements.extend(Announcement::made(coin, &condition));
             assertions.extend(Announcement::asserted(&condition));
             asserted_spends.extend(
@@ -785,7 +789,7 @@ impl OpenedInput {
             is_settlement: p2_puzzle.is_some_and(|puzzle| {
                 puzzle.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into()
             }),
-            is_fixed,
+            is_fixed: is_fixed && is_usual,
             is_accepted: is_fixed && !needs_more && do_nodes_accept(spend),
             launch_announcement: is_launcher.then(|| {
                 Announcement::Coin(announcement_id(

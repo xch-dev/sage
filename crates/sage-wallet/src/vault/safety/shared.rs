@@ -12,11 +12,11 @@ use chia_wallet_sdk::{
 use indexmap::IndexMap;
 
 use crate::{
-    WalletError, parse_vault_address, run_conditions,
+    WalletError, parse_vault_address,
     vault::{request::added_amount, token_rules::has_unknown_rules},
 };
 
-use super::{Approval, Spends, VaultCheck, VaultSafetyError};
+use super::{Approval, Spends, VaultCheck, VaultSafetyError, run_usual_conditions};
 
 /// Who can spend a coin that the vault approves the spend of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,8 +118,9 @@ impl VaultCheck<'_> {
         // Another coin can insist on the fee as well, such as one that's part of a partial offer.
         // It's shown as the fee, no matter which one does.
         for spend in &coin_spends {
-            xch.output += run_conditions(&spend.puzzle_reveal, &spend.solution)?
+            xch.output += run_usual_conditions(spend)?
                 .iter()
+                .flatten()
                 .filter_map(Condition::as_reserve_fee)
                 .map(|fee| i128::from(fee.amount))
                 .sum::<i128>();
