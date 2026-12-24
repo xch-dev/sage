@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO options (\n                asset_id, underlying_coin_id, underlying_delegated_puzzle_hash, strike_asset_id,\n                strike_hidden_puzzle_hash, strike_amount, is_verified\n            )\n            VALUES (\n                (SELECT id FROM assets WHERE hash = ?),\n                (SELECT id FROM coins WHERE hash = ?),\n                ?,\n                (SELECT id FROM assets WHERE hash = ?),\n                ?,\n                ?,\n                TRUE\n            )\n            ON CONFLICT(asset_id) DO UPDATE SET\n                underlying_coin_id = excluded.underlying_coin_id,\n                underlying_delegated_puzzle_hash = excluded.underlying_delegated_puzzle_hash,\n                strike_asset_id = excluded.strike_asset_id,\n                strike_hidden_puzzle_hash = excluded.strike_hidden_puzzle_hash,\n                strike_amount = excluded.strike_amount,\n                is_verified = excluded.is_verified\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "80b862f99dd465bf09fe69795649f822612687238dea59b9b86521b5c8b4ae9c"
+}

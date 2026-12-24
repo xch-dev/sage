@@ -25,10 +25,10 @@ use sage_wallet::{
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Deadline, Error, Result, Sage, amounts_with_royalty_cats, build_with_fee,
-    decode_offer_status, encode_nft_updater_kind, encode_offer_status, is_partial_offer,
-    json_bundle, offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_nft_id, parse_offer_id, parse_option_id, parse_token_id, selectable_coin_ids,
+    ConfirmationInfo, Deadline, Error, Result, Sage, amounts_with_royalty_cats, build_with_fee, decode_offer_status,
+    encode_nft_updater_kind, encode_offer_status, is_partial_offer, json_bundle, offer_expiration,
+    offered_option_info, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash,
+    parse_nft_id, parse_offer_id, parse_option_id, requested_option_info, selectable_coin_ids,
     unix_time,
 };
 
@@ -243,8 +243,7 @@ impl Sage {
             let amount = parse_amount(raw_amount.clone())?;
 
             if let Some(asset_id) = asset_id {
-                if parse_asset_id(asset_id.clone()).is_ok() {
-                    let asset_id = parse_token_id(wallet, asset_id).await?;
+                if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
                     add_offer_amount(offered.cats.entry(asset_id).or_insert(0), amount)?;
                 } else if let Ok(nft_id) = parse_nft_id(asset_id.clone()) {
                     if amount != 1 {
@@ -341,6 +340,15 @@ impl Sage {
             }
         }
 
+        self.check_received_options(
+            requested
+                .options
+                .iter()
+                .map(|(&id, &info)| (id, info))
+                .collect(),
+        )
+        .await?;
+
         Ok((offered, requested, info))
     }
 
@@ -409,6 +417,17 @@ impl Sage {
                 return Err(Error::OfferRevocationTerms);
             }
         }
+
+        // The offered options are checked again as well.
+        self.check_received_options(
+            parsed
+                .offered_coins()
+                .options
+                .iter()
+                .map(|(&launcher_id, option)| (launcher_id, offered_option_info(option)))
+                .collect(),
+        )
+        .await?;
 
         let taken = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .take_offer(offer.clone(), fee)
@@ -627,6 +646,9 @@ impl Sage {
         }
 
         for option in offer.offered_coins().options.values() {
+            self.offer_option(option.info.launcher_id, offered_option_info(option))
+                .await?;
+
             option_rows.push(AssetToOffer {
                 offer_id,
                 is_requested: false,
@@ -667,7 +689,8 @@ impl Sage {
         }
 
         for &launcher_id in offer.requested_payments().options.keys() {
-            self.cache_option(launcher_id).await?;
+            self.offer_option(launcher_id, requested_option_info(&offer, launcher_id)?)
+                .await?;
 
             nft_rows.push(AssetToOffer {
                 offer_id,
@@ -960,21 +983,22 @@ impl Sage {
                 )
             });
 
+            // What an option holds isn't known if it couldn't be verified, but the offer still is.
             let option_assets = if asset.kind == AssetKind::Option {
-                let Some(row) = wallet.db.option_assets(asset.hash).await? else {
-                    return Err(Error::MissingOfferOption {
-                        offer_id: offer.offer_id,
-                        option_id: asset.hash,
-                    });
-                };
-
-                Some(OptionAssets {
-                    underlying_asset: self.encode_asset(row.underlying_asset)?,
-                    underlying_amount: Amount::u64(row.underlying_amount),
-                    strike_asset: self.encode_asset(row.strike_asset)?,
-                    strike_amount: Amount::u64(row.strike_amount),
-                    expiration_seconds: row.expiration_seconds,
-                })
+                wallet
+                    .db
+                    .option_assets(asset.hash)
+                    .await?
+                    .map(|row| {
+                        Result::Ok(OptionAssets {
+                            underlying_asset: self.encode_asset(row.underlying_asset)?,
+                            underlying_amount: Amount::u64(row.underlying_amount),
+                            strike_asset: self.encode_asset(row.strike_asset)?,
+                            strike_amount: Amount::u64(row.strike_amount),
+                            expiration_seconds: row.expiration_seconds,
+                        })
+                    })
+                    .transpose()?
             } else {
                 None
             };

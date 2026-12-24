@@ -149,6 +149,21 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
+    /// Sets what an asset is, once one of its coins shows it. It may have been saved as something
+    /// else because of what an offer or option says.
+    pub async fn update_asset_kind(&mut self, asset_hash: Bytes32, kind: AssetKind) -> Result<()> {
+        let precision = if kind == AssetKind::Token { 3 } else { 1 };
+
+        sqlx::query("UPDATE assets SET kind = ?1, precision = ?2 WHERE hash = ?3 AND kind != ?1")
+            .bind(kind as i64)
+            .bind(precision)
+            .bind(asset_hash.as_ref())
+            .execute(&mut *self.tx)
+            .await?;
+
+        Ok(())
+    }
+
     pub async fn existing_hidden_puzzle_hash(
         &mut self,
         asset_hash: Bytes32,

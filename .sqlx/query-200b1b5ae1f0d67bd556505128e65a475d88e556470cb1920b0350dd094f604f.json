@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                underlying_assets.kind, underlying_assets.id\n            FROM coins\n            INNER JOIN options ON options.underlying_coin_id = coins.id\n            INNER JOIN assets AS option_assets ON option_assets.id = options.asset_id\n            INNER JOIN assets AS underlying_assets ON underlying_assets.id = coins.asset_id\n            WHERE option_assets.hash = ?\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "200b1b5ae1f0d67bd556505128e65a475d88e556470cb1920b0350dd094f604f"
+}

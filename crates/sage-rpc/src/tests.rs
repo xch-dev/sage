@@ -3,6 +3,7 @@ mod contacts;
 mod fees;
 mod keys;
 mod locking;
+mod options;
 mod partial_offers;
 mod paths;
 mod recipients;

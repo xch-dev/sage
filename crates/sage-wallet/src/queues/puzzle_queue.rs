@@ -445,6 +445,12 @@ async fn fetch_puzzles(
                 context,
             });
         } else {
+            // A farming reward has no parent, but a peer that doesn't have the coin either just
+            // hasn't caught up yet.
+            if !is_custody_p2_puzzle_hash {
+                peer.fetch_coin(coin.coin_id(), genesis_challenge).await?;
+            }
+
             synced_coins.push(SyncedCoin {
                 coin_state: unsynced_coin.coin_state,
                 kind: None,
@@ -530,19 +536,29 @@ async fn fetch_puzzles(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{collections::HashMap, time::Duration};
 
     use chia_wallet_sdk::{
-        chia::puzzle_types::nft::NftMetadata,
-        driver::{HashedPtr, Launcher, NftMint, OptionLauncher, OptionLauncherInfo, OptionType},
+        chia::puzzle_types::{
+            EveProof, LineageProof, Proof, nft::NftMetadata, singleton::SingletonSolution,
+        },
+        driver::{
+            HashedPtr, InnerPuzzleSpend, Launcher, MipsSpend, NftMint, OptionMetadata, OptionType,
+            OptionUnderlying, P2OneOfManyLayer, SingletonInfo, SingletonLayer,
+        },
         prelude::*,
         test::{BlsPair, sign_transaction},
+        types::puzzles::{P2OneOfManySolution, SingletonMember, SingletonMemberSolution},
     };
-    use sage_database::{NftFilter, NftSortMode};
+    use sage_database::{
+        Asset, AssetKind, NftFilter, NftSortMode, OptionCoinInfo, OptionFilter, OptionSortMode,
+        UnsyncedCoin,
+    };
     use test_log::test;
     use tokio::time::{sleep, timeout};
 
-    use crate::TestWallet;
+    use super::fetch_puzzles;
+    use crate::{TestWallet, WalletPeer};
 
     fn payer() -> BlsPair {
         BlsPair::new(1000)
@@ -601,35 +617,196 @@ mod tests {
     }
 
     async fn send_option(alice: &TestWallet, seconds: u64) -> anyhow::Result<Bytes32> {
+        let strike = OptionType::Xch { amount: 5 };
+        let sent = send_option_with(alice, seconds, strike, strike, Backing::Xch).await?;
+        Ok(sent.option.info.launcher_id)
+    }
+
+    /// The coin that an option points at.
+    #[derive(Debug, Clone, Copy)]
+    enum Backing {
+        /// XCH that's locked for the option.
+        Xch,
+        /// A CAT that's locked for the option.
+        Cat,
+        /// A CAT that somebody else can spend.
+        UnlockedCat,
+        /// A coin that has nothing to do with the option.
+        Other(Coin),
+        /// XCH that was locked for the option, but was taken back before it became one.
+        TakenBack,
+    }
+
+    struct SentOption {
+        option: OptionContract,
+        /// What's needed to exercise the option.
+        underlying: OptionUnderlying,
+        underlying_coin: Coin,
+        underlying_p2_puzzle_hash: Bytes32,
+    }
+
+    /// Sends an option for 500 of something to Alice, which says that its strike is `claimed`.
+    async fn send_option_with(
+        alice: &TestWallet,
+        seconds: u64,
+        strike: OptionType,
+        claimed: OptionType,
+        backing: Backing,
+    ) -> anyhow::Result<SentOption> {
         let layer = payer_layer();
+        let own: Bytes32 = layer.tree_hash().into();
         let coin = payer_coin(alice, 1).await;
-        let underlying_parent = payer_coin(alice, 500).await;
         let mut ctx = SpendContext::new();
-        let launcher = OptionLauncher::new(
+
+        let launcher = Launcher::with_memos(coin.coin_id(), 1, ctx.hint(own)?);
+        let launcher_coin = launcher.coin();
+        let launcher_id = launcher_coin.coin_id();
+        let underlying = OptionUnderlying::new(launcher_id, own, seconds, 500, strike);
+        let locked: Bytes32 = underlying.tree_hash().into();
+
+        let underlying_coin = match backing {
+            Backing::Xch | Backing::TakenBack => {
+                let parent = payer_coin(alice, 500).await;
+                let conditions = Conditions::new().create_coin(locked, 500, Memos::None);
+                layer.spend(&mut ctx, parent, conditions)?;
+                Coin::new(parent.coin_id(), locked, 500)
+            }
+            Backing::Cat | Backing::UnlockedCat => {
+                let is_locked = matches!(backing, Backing::Cat);
+                let puzzle_hash = if is_locked { locked } else { own };
+                let parent = payer_coin(alice, 500).await;
+                let hint = ctx.hint(puzzle_hash)?;
+                let (issue, cats) = Cat::single_issuance(
+                    &mut ctx,
+                    parent.coin_id(),
+                    None,
+                    500,
+                    Conditions::new().create_coin(puzzle_hash, 500, hint),
+                )?;
+                layer.spend(&mut ctx, parent, issue)?;
+                cats[0].coin
+            }
+            Backing::Other(coin) => coin,
+        };
+
+        if matches!(backing, Backing::TakenBack) {
+            let option = take_back(&mut ctx, launcher, coin, &underlying, underlying_coin)?;
+            let option = option.transfer(&mut ctx, &layer, alice.puzzle_hash, Conditions::new())?;
+            push(alice, ctx.take()).await?;
+
+            return Ok(SentOption {
+                option,
+                underlying,
+                underlying_coin,
+                underlying_p2_puzzle_hash: locked,
+            });
+        }
+
+        let hint = ctx.hint(alice.puzzle_hash)?;
+        let conditions = Conditions::new().create_coin(alice.puzzle_hash, 1, hint);
+        let eve_spend = ctx.delegated_spend(conditions)?;
+        let eve_info = OptionInfo::new(
+            launcher_id,
+            underlying_coin.coin_id(),
+            underlying.delegated_puzzle().tree_hash().into(),
+            ctx.tree_hash(eve_spend.puzzle).into(),
+        );
+        let (launch, eve_coin) = launcher.spend(
             &mut ctx,
-            coin.coin_id(),
-            OptionLauncherInfo::new(
-                layer.tree_hash().into(),
-                alice.puzzle_hash,
-                seconds,
-                500,
-                OptionType::Xch { amount: 5 },
-            ),
-            1,
+            eve_info.inner_puzzle_hash().into(),
+            OptionMetadata::new(seconds, claimed),
         )?;
-        let p2_puzzle_hash = launcher.p2_puzzle_hash();
-        layer.spend(
-            &mut ctx,
-            underlying_parent,
-            Conditions::new().create_coin(p2_puzzle_hash, 500, Memos::None),
-        )?;
-        let underlying = Coin::new(underlying_parent.coin_id(), p2_puzzle_hash, 500);
-        let (mint, option) = launcher
-            .with_underlying(underlying.coin_id())
-            .mint(&mut ctx)?;
-        layer.spend(&mut ctx, coin, mint)?;
+        layer.spend(&mut ctx, coin, launch)?;
+
+        let proof = Proof::Eve(EveProof {
+            parent_parent_coin_info: launcher_coin.parent_coin_info,
+            parent_amount: launcher_coin.amount,
+        });
+        let eve = OptionContract::new(eve_coin, proof, eve_info);
+        eve.spend(&mut ctx, eve_spend)?;
         push(alice, ctx.take()).await?;
-        Ok(option.info.launcher_id)
+
+        Ok(SentOption {
+            option: eve.child(alice.puzzle_hash, 1),
+            underlying,
+            underlying_coin,
+            underlying_p2_puzzle_hash: match backing {
+                Backing::Xch | Backing::Cat | Backing::TakenBack => locked,
+                Backing::UnlockedCat => own,
+                Backing::Other(coin) => coin.puzzle_hash,
+            },
+        })
+    }
+
+    /// Launches a singleton that spends the underlying coin, and only then becomes the option.
+    fn take_back(
+        ctx: &mut SpendContext,
+        launcher: Launcher,
+        coin: Coin,
+        underlying: &OptionUnderlying,
+        underlying_coin: Coin,
+    ) -> anyhow::Result<OptionContract> {
+        let layer = payer_layer();
+        let own: Bytes32 = layer.tree_hash().into();
+        let launcher_id = underlying.launcher_id;
+        let info = OptionInfo::new(
+            launcher_id,
+            underlying_coin.coin_id(),
+            underlying.delegated_puzzle().tree_hash().into(),
+            own,
+        );
+
+        let taken = ctx.delegated_spend(Conditions::new().create_coin(own, 500, Memos::None))?;
+        let taken_hash = ctx.tree_hash(taken.puzzle);
+        let receiver = ctx.alloc(&underlying_coin.coin_id())?;
+        let eve_inner = ctx.delegated_spend(
+            Conditions::new()
+                .send_message(23, taken_hash.to_vec().into(), vec![receiver])
+                .create_coin(info.inner_puzzle_hash().into(), 1, Memos::None),
+        )?;
+        let eve_inner_hash: Bytes32 = ctx.tree_hash(eve_inner.puzzle).into();
+
+        let launcher_coin = launcher.coin();
+        let metadata = OptionMetadata::new(underlying.seconds, underlying.strike_type);
+        let (launch, eve_coin) = launcher.spend(ctx, eve_inner_hash, metadata)?;
+        layer.spend(ctx, coin, launch)?;
+        let eve_spend = SingletonLayer::new(launcher_id, eve_inner.puzzle).construct_spend(
+            ctx,
+            SingletonSolution {
+                lineage_proof: Proof::Eve(EveProof {
+                    parent_parent_coin_info: launcher_coin.parent_coin_info,
+                    parent_amount: launcher_coin.amount,
+                }),
+                amount: 1,
+                inner_solution: eve_inner.solution,
+            },
+        )?;
+        ctx.spend(eve_coin, eve_spend)?;
+
+        let member_puzzle = ctx.curry(SingletonMember::new(launcher_id))?;
+        let member_solution = ctx.alloc(&SingletonMemberSolution::new(eve_inner_hash, 1))?;
+        let path_hash = underlying.exercise_path_hash();
+        let mut mips = MipsSpend::new(taken);
+        mips.members.insert(
+            path_hash.into(),
+            InnerPuzzleSpend::new(0, Vec::new(), Spend::new(member_puzzle, member_solution)),
+        );
+        let path = mips.spend(ctx, path_hash.into())?;
+        let merkle_tree = underlying.merkle_tree();
+        let merkle_proof = merkle_tree.proof(path_hash).expect("no such path");
+        let spend = P2OneOfManyLayer::new(merkle_tree.root()).construct_spend(
+            ctx,
+            P2OneOfManySolution::new(merkle_proof, path.puzzle, path.solution),
+        )?;
+        ctx.spend(underlying_coin, spend)?;
+
+        let proof = Proof::Lineage(LineageProof {
+            parent_parent_coin_info: launcher_id,
+            parent_inner_puzzle_hash: eve_inner_hash,
+            parent_amount: 1,
+        });
+        let option_coin = Coin::new(eve_coin.coin_id(), info.puzzle_hash().into(), 1);
+        Ok(OptionContract::new(option_coin, proof, info))
     }
 
     /// Waits until the puzzle queue has nothing left to do.
@@ -698,6 +875,461 @@ mod tests {
             wait_for_did(&alice, launcher_id).await?;
         }
         wait_until_synced(&alice).await?;
+
+        Ok(())
+    }
+
+    const EXPIRATION: u64 = 1 << 40;
+    const TOKEN: Bytes32 = Bytes32::new([6; 32]);
+
+    /// An option is only worth something if its underlying coin can't be spent without it, and if
+    /// it can be exercised for what it says.
+    #[test(tokio::test)]
+    async fn test_only_backed_options_are_saved() -> anyhow::Result<()> {
+        let alice = TestWallet::new(1000).await?;
+        let own_coin = alice.wallet.db.selectable_xch_coins().await?[0];
+        let peer = alice.state.lock().await.acquire_peer().expect("no peer");
+        let strike = OptionType::Xch { amount: 5 };
+        let asset_id = Bytes32::new([7; 32]);
+
+        let cat = |asset_id| OptionType::Cat {
+            asset_id,
+            amount: 5,
+        };
+        let nonexistent = cat(Bytes32::default());
+
+        for (strike, claimed, backing) in [
+            (strike, strike, Backing::UnlockedCat),
+            (strike, strike, Backing::Other(own_coin)),
+            (strike, strike, Backing::TakenBack),
+            (strike, OptionType::Xch { amount: 4 }, Backing::Xch),
+            (strike, cat(asset_id), Backing::Cat),
+            (nonexistent, nonexistent, Backing::Cat),
+        ] {
+            let sent = send_option_with(&alice, EXPIRATION, strike, claimed, backing).await?;
+            let launcher_id = sent.option.info.launcher_id;
+            wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+            wait_until_synced(&alice).await?;
+
+            let db = &alice.wallet.db;
+            assert!(db.option(launcher_id).await?.is_none(), "{backing:?}");
+            assert!(db.option_assets(launcher_id).await?.is_none());
+            assert!(db.offer_option_info(launcher_id).await?.is_none());
+
+            // The same goes for looking it up, such as for an offer.
+            let info = alice
+                .wallet
+                .fetch_offer_option_info(Some(&peer), launcher_id)
+                .await?;
+            assert!(info.is_none(), "{backing:?}");
+            assert!(db.option_assets(launcher_id).await?.is_none());
+
+            // Whatever an option points at, the wallet's own coins aren't forgotten.
+            assert_eq!(db.xch_balance().await?, 1000);
+        }
+
+        for backing in [Backing::Xch, Backing::Cat] {
+            let sent = send_option_with(&alice, EXPIRATION, strike, strike, backing).await?;
+            wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+            wait_until_synced(&alice).await?;
+            assert_is_saved(&alice, &sent).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Checks that the wallet has everything it needs to exercise the option.
+    async fn assert_is_saved(alice: &TestWallet, sent: &SentOption) -> anyhow::Result<()> {
+        let db = &alice.wallet.db;
+        let launcher_id = sent.option.info.launcher_id;
+        assert_eq!(db.option(launcher_id).await?, Some(sent.option));
+        assert_eq!(
+            db.option_underlying(launcher_id).await?,
+            Some(sent.underlying)
+        );
+
+        let hidden_puzzle_hash = match sent.underlying.strike_type {
+            OptionType::RevocableCat {
+                hidden_puzzle_hash, ..
+            } => Some(hidden_puzzle_hash),
+            _ => None,
+        };
+        let row = db.wallet_option(launcher_id).await?.expect("no option");
+        assert_eq!(row.strike_asset.hidden_puzzle_hash, hidden_puzzle_hash);
+        assert_eq!(row.underlying_coin_id, sent.underlying_coin.coin_id());
+
+        let row = db.option_assets(launcher_id).await?.expect("no assets");
+        assert_eq!(row.strike_asset.hidden_puzzle_hash, hidden_puzzle_hash);
+        assert_eq!(row.strike_amount, sent.underlying.strike_type.amount());
+        assert_eq!(row.underlying_amount, 500);
+
+        let (rows, _) = db
+            .owned_options(
+                100,
+                0,
+                OptionSortMode::Name,
+                true,
+                None,
+                true,
+                OptionFilter::All,
+            )
+            .await?;
+        let row = rows
+            .iter()
+            .find(|row| row.asset.hash == launcher_id)
+            .expect("the option isn't listed");
+        assert_eq!(row.strike_asset.hidden_puzzle_hash, hidden_puzzle_hash);
+
+        Ok(())
+    }
+
+    /// The option says whether its strike is paid in a revocable CAT, which isn't necessarily what
+    /// the wallet knows about the CAT. An option can't change that either.
+    #[test(tokio::test)]
+    async fn test_option_with_revocable_strike() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let asset_id = Bytes32::new([7; 32]);
+
+        for hidden_puzzle_hash in [Bytes32::new([8; 32]), Bytes32::new([9; 32])] {
+            let strike = OptionType::RevocableCat {
+                asset_id,
+                hidden_puzzle_hash,
+                amount: 5,
+            };
+            let sent = send_option_with(&alice, EXPIRATION, strike, strike, Backing::Cat).await?;
+            wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+            wait_until_synced(&alice).await?;
+            assert_is_saved(&alice, &sent).await?;
+
+            let asset = alice.wallet.db.asset(asset_id).await?.expect("no asset");
+            assert_eq!(asset.hidden_puzzle_hash, None);
+        }
+
+        Ok(())
+    }
+
+    /// Anyone can name any asset in an option, before the wallet knows what it really is.
+    #[test(tokio::test)]
+    async fn test_option_does_not_decide_the_kind_of_an_asset() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1).await?;
+        let coin = payer_coin(&alice, 1).await;
+        let nft_id = Launcher::new(coin.coin_id(), 1).coin().coin_id();
+        let strike = OptionType::Cat {
+            asset_id: nft_id,
+            amount: 5,
+        };
+
+        let sent = send_option_with(&alice, EXPIRATION, strike, strike, Backing::Xch).await?;
+        wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+        wait_until_synced(&alice).await?;
+        assert_is_saved(&alice, &sent).await?;
+
+        let layer = payer_layer();
+        let mut ctx = SpendContext::new();
+        let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+        let mint = NftMint::new(metadata, alice.puzzle_hash, 0, None);
+        let (mint_nft, _nft) = Launcher::new(coin.coin_id(), 1).mint_nft(&mut ctx, &mint)?;
+        layer.spend(&mut ctx, coin, mint_nft)?;
+        push(&alice, ctx.take()).await?;
+        wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+        wait_until_synced(&alice).await?;
+
+        let db = &alice.wallet.db;
+        let asset = db.asset(nft_id).await?.expect("no asset");
+        assert_eq!((asset.kind, asset.precision), (AssetKind::Nft, 1));
+        let coin_spends = alice
+            .wallet
+            .transfer_nfts(vec![nft_id], alice.puzzle_hash, 0, None)
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        // Now that it's known, it can't be the strike of an option.
+        let sent = send_option_with(&alice, EXPIRATION, strike, strike, Backing::Xch).await?;
+        wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+        wait_until_synced(&alice).await?;
+        let launcher_id = sent.option.info.launcher_id;
+        assert!(alice.wallet.db.option(launcher_id).await?.is_none());
+
+        // An offer can say that a CAT is an NFT, but that doesn't make the option invalid.
+        let asset_id = Bytes32::new([5; 32]);
+        let mut asset = alice.wallet.db.asset(nft_id).await?.expect("no asset");
+        asset.hash = asset_id;
+        alice.wallet.db.insert_asset(asset).await?;
+        let strike = OptionType::Cat {
+            asset_id,
+            amount: 5,
+        };
+        let sent = send_option_with(&alice, EXPIRATION, strike, strike, Backing::Xch).await?;
+        wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+        wait_until_synced(&alice).await?;
+        assert_is_saved(&alice, &sent).await?;
+
+        Ok(())
+    }
+
+    /// Saves an option the way it was before the migration.
+    async fn save_unchecked(
+        alice: &TestWallet,
+        sent: &SentOption,
+        claimed: OptionType,
+    ) -> anyhow::Result<()> {
+        let info = sent.option.info;
+        let claimed = OptionUnderlying {
+            strike_type: claimed,
+            ..sent.underlying
+        };
+        let coin_states = {
+            let sim = alice.sim.lock().await;
+            [sent.underlying_coin, sent.option.coin]
+                .map(|coin| sim.coin_state(coin.coin_id()).expect("no coin"))
+        };
+        let Proof::Lineage(lineage_proof) = sent.option.proof else {
+            anyhow::bail!("the option has no lineage proof");
+        };
+
+        let mut tx = alice.wallet.db.tx().await?;
+        for (hash, kind) in [
+            (info.launcher_id, AssetKind::Option),
+            (TOKEN, AssetKind::Token),
+        ] {
+            tx.insert_asset(Asset {
+                hash,
+                name: None,
+                ticker: None,
+                precision: 1,
+                icon_url: None,
+                description: None,
+                is_sensitive_content: false,
+                is_visible: true,
+                hidden_puzzle_hash: None,
+                kind,
+            })
+            .await?;
+        }
+        for coin_state in coin_states {
+            tx.insert_height(coin_state.created_height.expect("not created"))
+                .await?;
+            tx.insert_coin(coin_state).await?;
+        }
+        let coin_info = OptionCoinInfo {
+            underlying_coin_hash: info.underlying_coin_id,
+            underlying_delegated_puzzle_hash: claimed.delegated_puzzle().tree_hash().into(),
+            strike_asset_hash: Bytes32::default(),
+            strike_hidden_puzzle_hash: None,
+            strike_amount: claimed.strike_type.amount(),
+        };
+        tx.insert_option(info.launcher_id, &coin_info).await?;
+        tx.insert_option_p2_puzzle(claimed).await?;
+        // The database only knows this p2 puzzle hash if the coin is locked for the option.
+        tx.update_coin(
+            info.underlying_coin_id,
+            TOKEN,
+            sent.underlying_p2_puzzle_hash,
+        )
+        .await?;
+        tx.insert_lineage_proof(sent.option.coin.coin_id(), lineage_proof)
+            .await?;
+        tx.update_coin(
+            sent.option.coin.coin_id(),
+            info.launcher_id,
+            alice.puzzle_hash,
+        )
+        .await?;
+        tx.commit().await?;
+
+        Ok(())
+    }
+
+    type OptionCoin = (Vec<u8>, i64, i64, Option<i64>, Option<i64>, bool);
+
+    /// What the wallet lists, and every option coin that it has or had.
+    async fn saved_options(alice: &TestWallet) -> anyhow::Result<(String, Vec<OptionCoin>)> {
+        let sort_mode = OptionSortMode::CreatedHeight;
+        let filter = OptionFilter::All;
+        let options = alice
+            .wallet
+            .db
+            .owned_options(100, 0, sort_mode, true, None, true, filter)
+            .await?;
+        let coins = sqlx::query_as(
+            "SELECT hash, asset_id, p2_puzzle_id, created_height, spent_height, is_children_synced
+            FROM coins WHERE asset_id IN (SELECT id FROM assets WHERE kind = 3) ORDER BY id",
+        )
+        .fetch_all(&alice.pool)
+        .await?;
+        Ok((format!("{options:#?}"), coins))
+    }
+
+    /// Updates a wallet that was last used before options were checked.
+    async fn update_wallet(alice: &TestWallet) -> anyhow::Result<()> {
+        sqlx::raw_sql(
+            "ALTER TABLE options DROP COLUMN strike_hidden_puzzle_hash;
+            ALTER TABLE options DROP COLUMN is_verified;",
+        )
+        .execute(&alice.pool)
+        .await?;
+        sqlx::raw_sql(include_str!(
+            "../../../../migrations/0013_verified_options.sql"
+        ))
+        .execute(&alice.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Waits until the wallet's transactions are confirmed, and their coins are synced.
+    async fn wait_until_confirmed(alice: &TestWallet) -> anyhow::Result<()> {
+        timeout(Duration::from_secs(20), async {
+            while sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mempool_items")
+                .fetch_one(&alice.pool)
+                .await?
+                > 0
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        wait_until_synced(alice).await
+    }
+
+    /// Options that were saved before these checks are checked once the wallet is updated.
+    #[test(tokio::test)]
+    async fn test_saved_options_are_looked_up_again() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let strike = OptionType::Xch { amount: 5 };
+        let hidden_puzzle_hash = Bytes32::new([8; 32]);
+
+        let mut genuine = Vec::new();
+        for (strike, backing) in [
+            (strike, Backing::Xch),
+            (strike, Backing::Cat),
+            (
+                OptionType::Cat {
+                    asset_id: Bytes32::new([1; 32]),
+                    amount: 5,
+                },
+                Backing::Cat,
+            ),
+            (
+                OptionType::RevocableCat {
+                    asset_id: Bytes32::new([2; 32]),
+                    hidden_puzzle_hash,
+                    amount: 5,
+                },
+                Backing::Xch,
+            ),
+        ] {
+            genuine.push(send_option_with(&alice, EXPIRATION, strike, strike, backing).await?);
+        }
+        wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+        wait_until_synced(&alice).await?;
+
+        // Some of them have been moved since, or can still be clawed back.
+        for (index, clawback) in [(0, None), (1, Some(EXPIRATION))] {
+            let sent = &mut genuine[index];
+            let id = sent.option.info.launcher_id;
+            let coin_spends = alice
+                .wallet
+                .transfer_options(vec![id], alice.puzzle_hash, 0, clawback)
+                .await?;
+            alice.transact(coin_spends).await?;
+            wait_until_confirmed(&alice).await?;
+            sent.option = alice.wallet.db.option(id).await?.expect("no option");
+        }
+        let saved = saved_options(&alice).await?;
+
+        // This is how options used to be saved, along with the terms of their strike.
+        let mut fake = Vec::new();
+        for (claimed, backing) in [
+            (strike, Backing::UnlockedCat),
+            (strike, Backing::TakenBack),
+            (OptionType::Xch { amount: 4 }, Backing::Xch),
+        ] {
+            let sent = send_option_with(&alice, EXPIRATION, strike, claimed, backing).await?;
+            wait_for_did(&alice, send_did(&alice, 1).await?).await?;
+            wait_until_synced(&alice).await?;
+            save_unchecked(&alice, &sent, claimed).await?;
+            let launcher_id = sent.option.info.launcher_id;
+            assert!(alice.wallet.db.option(launcher_id).await?.is_some());
+            fake.push(launcher_id);
+        }
+        update_wallet(&alice).await?;
+        wait_until_synced(&alice).await?;
+        let db = &alice.wallet.db;
+
+        for sent in &genuine {
+            assert_is_saved(&alice, sent).await?;
+        }
+        for launcher_id in fake {
+            assert!(db.option(launcher_id).await?.is_none());
+            assert!(db.wallet_option(launcher_id).await?.is_none());
+            assert!(db.option_assets(launcher_id).await?.is_none());
+            assert!(db.offer_option_info(launcher_id).await?.is_none());
+        }
+
+        // Nothing else about the genuine ones has changed, including the coins they had before.
+        assert_eq!(saved_options(&alice).await?, saved);
+
+        // One can also be in the middle of a transaction.
+        let id = genuine[2].option.info.launcher_id;
+        let coin_spends = alice
+            .wallet
+            .transfer_options(vec![id], alice.puzzle_hash, 0, None)
+            .await?;
+        alice.transact(coin_spends).await?;
+        update_wallet(&alice).await?;
+        wait_until_confirmed(&alice).await?;
+        let previous = genuine[2].option.coin.coin_id();
+        genuine[2].option = db.option(id).await?.expect("no option");
+        assert_eq!(genuine[2].option.coin.parent_coin_info, previous);
+        assert_is_saved(&alice, &genuine[2]).await?;
+
+        Ok(())
+    }
+
+    /// A peer that hasn't caught up yet doesn't know what a coin is, which isn't the same as the
+    /// coin being something else.
+    #[test(tokio::test)]
+    async fn test_coins_that_a_peer_does_not_have_yet() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let other = TestWallet::new(0).await?;
+        let genesis_challenge = alice.wallet.genesis_challenge;
+        let peer = WalletPeer::new(alice.peer.clone());
+        let behind = WalletPeer::new(other.peer.clone());
+
+        let strike = OptionType::Xch { amount: 5 };
+        let sent = send_option_with(&alice, EXPIRATION, strike, strike, Backing::Xch).await?;
+        let eve_id = sent.option.coin.parent_coin_info;
+        let eve = peer.fetch_coin_spend(eve_id, genesis_challenge).await?;
+        let reward = {
+            let mut sim = alice.sim.lock().await;
+            sim.new_coin(Bytes32::new([9; 32]), 1)
+        };
+        let unsynced = |coin| UnsyncedCoin {
+            coin_state: CoinState::new(coin, None, Some(1)),
+            is_asset_unsynced: true,
+            is_children_unsynced: false,
+        };
+
+        // It has either none of the coins, or only the last ones.
+        for peer in [
+            behind.clone(),
+            behind.with_pending(HashMap::new(), HashMap::from([(eve_id, eve)])),
+        ] {
+            let row = unsynced(sent.option.coin);
+            let error = fetch_puzzles(&peer, genesis_challenge, row, false, None)
+                .await
+                .expect_err("the option was looked up");
+            assert!(!error.is_peer_fault(), "{error}");
+        }
+
+        for (coin, is_option) in [(sent.option.coin, true), (reward, false)] {
+            let row = unsynced(coin);
+            let fetched = fetch_puzzles(&peer, genesis_challenge, row, false, None).await?;
+            let kind = &fetched.synced_coins[0].kind;
+            assert_eq!(kind.is_some(), is_option);
+        }
 
         Ok(())
     }

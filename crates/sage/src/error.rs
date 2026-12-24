@@ -237,9 +237,6 @@ pub enum Error {
     #[error("Missing NFT: {0}")]
     MissingNft(Bytes32),
 
-    #[error("Missing option: {0}")]
-    MissingOption(Bytes32),
-
     #[error("Missing CAT coin: {0}")]
     MissingCatCoin(Bytes32),
 
@@ -251,14 +248,6 @@ pub enum Error {
 
     #[error("Missing offer: {0}")]
     MissingOffer(Bytes32),
-
-    /// A saved offer whose option details aren't stored. The offer itself exists, so this
-    /// isn't reported as not found.
-    #[error("Missing option {option_id} of saved offer {offer_id}")]
-    MissingOfferOption {
-        offer_id: Bytes32,
-        option_id: Bytes32,
-    },
 
     #[error(
         "Offer {0} can't be cancelled on-chain until the transaction splitting its coins is confirmed"
@@ -362,6 +351,21 @@ pub enum Error {
         wallet"
     )]
     OfferRevocationTerms,
+
+    #[error(
+        "Option {0} couldn't be verified, so it might not hold what it says. Make sure you're \
+        connected to a peer and try again"
+    )]
+    UnverifiedOption(Bytes32),
+
+    #[error(
+        "Option {0} can't be exercised by this wallet: its strike CAT has other revocation terms \
+        than the same CAT in this wallet"
+    )]
+    OptionRevocationTerms(Bytes32),
+
+    #[error("Option {0} doesn't hold anything anymore, so it can't be exercised")]
+    EmptyOption(Bytes32),
 }
 
 fn recipient_errors_message(errors: &[RecipientError]) -> String {
@@ -439,7 +443,6 @@ impl Error {
             | Self::NotInitialized
             | Self::InvalidConfig { .. }
             | Self::FingerprintCollision(..)
-            | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
             Self::UnknownFingerprint
@@ -451,7 +454,6 @@ impl Error {
             | Self::MissingCat(..)
             | Self::MissingDid(..)
             | Self::MissingNft(..)
-            | Self::MissingOption(..)
             | Self::MissingOffer(..)
             | Self::MissingContact(..) => ErrorKind::NotFound,
             Self::Bls(..)
@@ -509,6 +511,9 @@ impl Error {
             | Self::ContactNetworkMismatch(..)
             | Self::OfferHandleNft(..)
             | Self::OfferRevocationTerms
+            | Self::UnverifiedOption(..)
+            | Self::OptionRevocationTerms(..)
+            | Self::EmptyOption(..)
             | Self::OfferPending(..) => ErrorKind::Api,
         }
     }

@@ -178,7 +178,7 @@ impl Wallet {
 
         let mut tx = self.db.tx().await?;
 
-        insert_option(
+        let is_inserted = insert_option(
             &mut tx,
             CoinState::new(option.coin, None, None),
             None,
@@ -188,6 +188,10 @@ impl Wallet {
         .await?;
 
         tx.commit().await?;
+
+        if !is_inserted {
+            return Ok(None);
+        }
 
         let offer_details = Some(OptionOfferInfo {
             underlying_coin_hash: option.info.underlying_coin_id,

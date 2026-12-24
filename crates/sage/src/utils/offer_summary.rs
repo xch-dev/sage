@@ -4,7 +4,7 @@ use chia_wallet_sdk::prelude::*;
 use itertools::Itertools;
 use sage_api::OptionAssets;
 use sage_api::{Amount, NftRoyalty, OfferAsset, OfferSummary};
-use sage_database::{NftUpdaterKindExt, OfferStatus};
+use sage_database::{NftUpdaterKindExt, OfferStatus, OptionOfferInfo};
 use sage_wallet::{
     FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, OfferSettlement, WalletError, fetch_coins_from_peers,
 };
@@ -26,6 +26,25 @@ pub fn amounts_with_royalty_cats(
     }
 
     amounts
+}
+
+pub fn offered_option_info(option: &OptionContract) -> OptionOfferInfo {
+    OptionOfferInfo {
+        underlying_coin_hash: option.info.underlying_coin_id,
+        underlying_delegated_puzzle_hash: option.info.underlying_delegated_puzzle_hash,
+    }
+}
+
+pub fn requested_option_info(offer: &Offer, launcher_id: Bytes32) -> Result<OptionOfferInfo> {
+    let option = offer
+        .asset_info()
+        .option(launcher_id)
+        .ok_or(DriverError::MissingAssetInfo)?;
+
+    Ok(OptionOfferInfo {
+        underlying_coin_hash: option.underlying_coin_id,
+        underlying_delegated_puzzle_hash: option.underlying_delegated_puzzle_hash,
+    })
 }
 
 impl Sage {
@@ -119,11 +138,9 @@ impl Sage {
         }
 
         for (&launcher_id, option) in &offer.offered_coins().options {
-            let asset = self.cache_option(launcher_id).await?;
-
-            let Some(row) = wallet.db.option_assets(launcher_id).await? else {
-                return Err(Error::MissingOption(launcher_id));
-            };
+            let (asset, row) = self
+                .offer_option(launcher_id, offered_option_info(option))
+                .await?;
 
             maker.push(OfferAsset {
                 amount: Amount::u64(option.coin.amount),
@@ -230,11 +247,9 @@ impl Sage {
                 })
                 .sum::<u128>();
 
-            let asset = self.cache_option(launcher_id).await?;
-
-            let Some(row) = wallet.db.option_assets(launcher_id).await? else {
-                return Err(Error::MissingOption(launcher_id));
-            };
+            let (asset, row) = self
+                .offer_option(launcher_id, requested_option_info(&offer, launcher_id)?)
+                .await?;
 
             taker.push(OfferAsset {
                 amount: Amount::u128(amount),
@@ -251,6 +266,13 @@ impl Sage {
                 nft_metadata_updater_kind: None,
             });
         }
+
+        let offered_options = offer
+            .offered_coins()
+            .options
+            .iter()
+            .map(|(&launcher_id, option)| (launcher_id, offered_option_info(option)))
+            .collect_vec();
 
         let summary = OfferSummary {
             fee: Amount::u64(offer.offered_coins().fee),
@@ -313,6 +335,11 @@ impl Sage {
             if settlement.is_settled_on_peers(&peers, &coin_states).await? {
                 offer_status = OfferStatus::Completed;
             }
+        }
+
+        // The options in an offer that was already taken may have been exercised since.
+        if offer_status == OfferStatus::Active && !peers.is_empty() {
+            self.check_options_are_held(&offered_options).await?;
         }
 
         Ok((summary, offer_status))
