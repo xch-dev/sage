@@ -141,7 +141,13 @@ it.each([
       );
     }
 
-    fireEvent.click(screen.getByRole('button', { name: 'Disposable' }));
+    const open = screen.getByRole('button', { name: 'Disposable' });
+    // A hover background would need text colors to match in every theme.
+    const card = open.closest('.bg-card')?.className;
+    expect(card).toMatch(/:hover\]:border-/);
+    expect(card).not.toMatch(/:hover\]:bg-/);
+
+    fireEvent.click(open);
     expect(await screen.findByText('Wallet page')).toBeTruthy();
     expect(login).toHaveBeenCalledWith(7);
     expect(setWallet).toHaveBeenCalledWith('opened');
