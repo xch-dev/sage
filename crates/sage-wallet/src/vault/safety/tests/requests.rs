@@ -20,7 +20,7 @@ use chia_wallet_sdk::{
     },
 };
 
-use crate::{ChildKind, MAX_REQUEST_DURATION, Transaction, replaceable_coin_ids};
+use crate::{ChildKind, MAX_REQUEST_DURATION, Transaction, replaceable_coin_ids, with_descendants};
 
 use super::*;
 
@@ -1059,4 +1059,25 @@ fn test_requests_cant_last_for_long() -> anyhow::Result<()> {
     );
 
     Ok(())
+}
+
+#[test]
+fn test_coins_that_come_from_others() {
+    let coin = |parent: Bytes32| Coin::new(parent, Bytes32::default(), 1);
+    let first = coin(Bytes32::new([1; 32]));
+    let second = coin(first.coin_id());
+    let third = coin(second.coin_id());
+    let other = coin(Bytes32::new([2; 32]));
+    let after_other = coin(other.coin_id());
+    let coins = [third, after_other, second, other, first];
+    let ids = |coins: &[Coin]| coins.iter().map(Coin::coin_id).collect::<HashSet<_>>();
+
+    assert_eq!(
+        with_descendants(ids(&[first]), coins),
+        ids(&[first, second, third])
+    );
+    assert_eq!(
+        with_descendants(ids(&[after_other]), coins),
+        ids(&[after_other])
+    );
 }

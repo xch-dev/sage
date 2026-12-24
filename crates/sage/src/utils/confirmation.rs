@@ -7,7 +7,10 @@ use sage_api::{
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
-use sage_wallet::{CoinKind, Transaction, Wallet, compute_nft_info, replaceable_coin_ids};
+use sage_wallet::{
+    CoinKind, Transaction, compute_nft_info, deciding_p2_puzzle_hash, replaceable_coin_ids,
+    replaceable_own_coin_ids, with_descendants,
+};
 
 use crate::{Error, HandleSend, Result, Sage};
 
@@ -22,6 +25,8 @@ pub struct ConfirmationInfo {
     /// The handle recipients to check again before the transaction is submitted, and to
     /// record once it is.
     pub handle_sends: Vec<HandleSend>,
+    /// Whether somebody else made the transaction, such as an app that wants it to be signed.
+    pub is_request: bool,
 }
 
 impl Sage {
@@ -33,11 +38,7 @@ impl Sage {
         let wallet = self.wallet()?;
 
         let cost = self.cost_rules().await?.cost(&coin_spends);
-        let replaceable = match wallet.kind.launcher_id() {
-            Some(launcher_id) => replaceable_coin_ids(launcher_id, &coin_spends)?,
-            None => HashSet::new(),
-        };
-        let transaction = Transaction::from_coin_spends(coin_spends)?;
+        let transaction = Transaction::from_coin_spends(coin_spends.clone())?;
         let declared_fee = transaction.fee;
         // A transaction that leaves less than its declared fee can't be valid on its own, so
         // the rest must come from spends that aren't here, like one that creates more than it
@@ -47,15 +48,53 @@ impl Sage {
             .filter(|actual_fee| *actual_fee >= declared_fee)
             .unwrap_or(declared_fee);
 
-        let input_coins: HashMap<Bytes32, SpentCoin> = transaction
+        let input_coins: HashSet<Bytes32> = transaction
             .inputs
             .iter()
-            .map(|input| {
-                let coin = input.coin_spend.coin;
-                (coin.coin_id(), SpentCoin::new(coin, &input.kind))
-            })
+            .map(|input| input.coin_spend.coin.coin_id())
             .collect();
-        let own_coin_ids = own_coin_ids(&wallet, &input_coins).await?;
+
+        let mut own_coin_ids = HashSet::new();
+        let mut decided_coin_ids = Vec::new();
+
+        for input in &transaction.inputs {
+            let coin = input.coin_spend.coin;
+            let p2_puzzle_hash = p2_puzzle_hash(coin, &input.kind);
+
+            if !wallet.db.is_p2_puzzle_hash(p2_puzzle_hash).await?
+                && !wallet.is_vault_coin(coin).await?
+            {
+                continue;
+            }
+
+            own_coin_ids.insert(coin.coin_id());
+
+            let is_in_between = input_coins.contains(&coin.parent_coin_info);
+
+            if cache.is_request
+                && let Ok(Some(owner)) = deciding_p2_puzzle_hash(&input.coin_spend, is_in_between)
+                && wallet.db.is_custody_p2_puzzle_hash(owner).await?
+            {
+                decided_coin_ids.push(coin.coin_id());
+            }
+        }
+
+        let replaceable = match wallet.kind.launcher_id() {
+            Some(launcher_id) => replaceable_coin_ids(launcher_id, &coin_spends)?,
+            None if cache.is_request => replaceable_own_coin_ids(
+                own_coin_ids.iter().copied(),
+                decided_coin_ids,
+                &coin_spends,
+            )?,
+            None => HashSet::new(),
+        };
+
+        // A coin in between can have any puzzle, but what it's worth is still what the wallet put
+        // into it.
+        let own_coin_ids = with_descendants(
+            own_coin_ids,
+            transaction.inputs.iter().map(|input| input.coin_spend.coin),
+        );
 
         let marker_puzzle_hashes = wallet.vault_marker_puzzle_hashes().await?;
         let is_marker =
@@ -92,7 +131,7 @@ impl Sage {
                         || input
                             .outputs
                             .iter()
-                            .all(|output| input_coins.contains_key(&output.coin.coin_id())) =>
+                            .all(|output| input_coins.contains(&output.coin.coin_id())) =>
                 {
                     None
                 }
@@ -166,7 +205,7 @@ impl Sage {
                 let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
 
                 let is_unspent_offer = p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
-                    && !input_coins.contains_key(&output.coin.coin_id());
+                    && !input_coins.contains(&output.coin.coin_id());
                 let is_replaceable = replaceable.contains(&output.coin.coin_id());
 
                 let purpose = if is_marker(output.coin) {
@@ -181,7 +220,8 @@ impl Sage {
                     coin_id: hex::encode(output.coin.coin_id()),
                     amount: Amount::u64(output.coin.amount),
                     address,
-                    receiving: wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
+                    receiving: !is_replaceable
+                        && wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH && !is_replaceable,
                     purpose,
                 });
@@ -206,70 +246,14 @@ impl Sage {
     }
 }
 
-/// A coin that's spent, and who it belongs to.
-#[derive(Debug, Clone, Copy)]
-struct SpentCoin {
-    coin: Coin,
-    p2_puzzle_hash: Bytes32,
-}
-
-impl SpentCoin {
-    fn new(coin: Coin, kind: &CoinKind) -> Self {
-        Self {
-            coin,
-            p2_puzzle_hash: match kind {
-                CoinKind::Unknown | CoinKind::Launcher => coin.puzzle_hash,
-                CoinKind::Cat { info } => info.p2_puzzle_hash,
-                CoinKind::Nft { info, .. } => info.p2_puzzle_hash,
-                CoinKind::Did { info, .. } => info.p2_puzzle_hash,
-                CoinKind::Option { info, .. } => info.p2_puzzle_hash,
-            },
-        }
+fn p2_puzzle_hash(coin: Coin, kind: &CoinKind) -> Bytes32 {
+    match kind {
+        CoinKind::Unknown | CoinKind::Launcher => coin.puzzle_hash,
+        CoinKind::Cat { info } => info.p2_puzzle_hash,
+        CoinKind::Nft { info, .. } => info.p2_puzzle_hash,
+        CoinKind::Did { info, .. } => info.p2_puzzle_hash,
+        CoinKind::Option { info, .. } => info.p2_puzzle_hash,
     }
-}
-
-/// The spent coins that are the wallet's, or that come from those in the same transaction. A coin in
-/// between can have any puzzle, but what it's worth is still what the wallet put into it.
-async fn own_coin_ids(
-    wallet: &Wallet,
-    input_coins: &HashMap<Bytes32, SpentCoin>,
-) -> Result<HashSet<Bytes32>> {
-    let mut own = HashSet::new();
-
-    for (coin_id, coin) in input_coins {
-        if wallet.db.is_p2_puzzle_hash(coin.p2_puzzle_hash).await?
-            || wallet.is_vault_coin(coin.coin).await?
-        {
-            own.insert(*coin_id);
-        }
-    }
-
-    Ok(with_descendants(own, input_coins))
-}
-
-fn with_descendants(
-    mut coin_ids: HashSet<Bytes32>,
-    input_coins: &HashMap<Bytes32, SpentCoin>,
-) -> HashSet<Bytes32> {
-    let mut children = HashMap::<Bytes32, Vec<Bytes32>>::new();
-
-    for (coin_id, coin) in input_coins {
-        children
-            .entry(coin.coin.parent_coin_info)
-            .or_default()
-            .push(*coin_id);
-    }
-
-    let mut remaining: Vec<Bytes32> = coin_ids.iter().copied().collect();
-
-    while let Some(coin_id) = remaining.pop() {
-        for child in children.remove(&coin_id).unwrap_or_default() {
-            coin_ids.insert(child);
-            remaining.push(child);
-        }
-    }
-
-    coin_ids
 }
 
 #[derive(Debug, Default)]
@@ -381,34 +365,4 @@ pub fn rust_coin(coin: CoinJson) -> Result<Coin> {
             .to_u64()
             .ok_or(Error::InvalidCoinAmount(coin.amount.to_string()))?,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_coins_that_come_from_others() {
-        let coin = |parent: u8| SpentCoin {
-            coin: Coin::new(Bytes32::new([parent; 32]), Bytes32::default(), 1),
-            p2_puzzle_hash: Bytes32::default(),
-        };
-        let id = |byte: u8| Bytes32::new([byte; 32]);
-        let input_coins = HashMap::from([
-            (id(1), coin(0)),
-            (id(2), coin(1)),
-            (id(3), coin(2)),
-            (id(4), coin(0)),
-            (id(5), coin(4)),
-        ]);
-
-        assert_eq!(
-            with_descendants(HashSet::from([id(1)]), &input_coins),
-            HashSet::from([id(1), id(2), id(3)])
-        );
-        assert_eq!(
-            with_descendants(HashSet::from([id(5)]), &input_coins),
-            HashSet::from([id(5)])
-        );
-    }
 }

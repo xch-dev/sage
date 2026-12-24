@@ -4047,8 +4047,8 @@ export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
  */
 export type OutputPurpose = 
 /**
- * It's offered in a trade. Whoever completes that decides where it goes, even if the
- * transaction already has an address for it
+ * It's offered in a trade, or goes through a coin that others can spend differently. Whoever
+ * completes that decides where it goes, even if the transaction already has an address for it
  */
 "trade" | 
 /**

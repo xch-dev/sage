@@ -8,8 +8,8 @@ use chia_wallet_sdk::{
     clvm_utils::{tree_hash, tree_hash_from_bytes},
     clvmr::{Allocator, NodePtr},
     driver::{
-        CatInfo, ClearSigningAsset, Layer, Puzzle, Reveals, SingletonLayer, VaultTransaction,
-        parse_vault_transaction,
+        CatInfo, ClearSigningAsset, Layer, P2DelegatedConditionsLayer, Puzzle, Reveals,
+        SingletonLayer, VaultTransaction, parse_vault_transaction,
     },
     prelude::*,
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
@@ -19,8 +19,9 @@ use itertools::Itertools;
 
 use crate::{
     Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
-    TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError, p2_spend,
-    parse_payments, run_conditions, vault::token_rules::has_unknown_rules,
+    TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError,
+    authorizing_spend, p2_spend, parse_payments, run_conditions,
+    vault::token_rules::has_unknown_rules,
 };
 
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
@@ -301,6 +302,140 @@ pub fn replaceable_coin_ids(
     }
 
     Ok(replaceable)
+}
+
+/// The coins that a request pays from an ordinary wallet's coins, but which could be replaced with
+/// others after the wallet signs. It only signs for what some of its own coins do, which are the
+/// decided ones. Whatever they pay to a coin in between can end up somewhere else, unless that coin
+/// can't do anything else either.
+///
+/// Another coin could insist on a payment, but not that this is the coin which makes it, and the other
+/// coin could be left out as well. So unlike for vaults, that doesn't count.
+pub fn replaceable_own_coin_ids(
+    own_coin_ids: impl IntoIterator<Item = Bytes32>,
+    decided_coin_ids: impl IntoIterator<Item = Bytes32>,
+    coin_spends: &[CoinSpend],
+) -> Result<HashSet<Bytes32>, WalletError> {
+    let from_own = with_descendants(own_coin_ids, coin_spends.iter().map(|spend| spend.coin));
+    let inputs: Vec<_> = Transaction::from_coin_spends(coin_spends.to_vec())?
+        .inputs
+        .into_iter()
+        .filter(|input| from_own.contains(&input.coin_spend.coin.coin_id()))
+        .collect();
+
+    // Only one of the spends of a coin can happen. That could be any of them.
+    let counts = coin_spends.iter().counts_by(|spend| spend.coin.coin_id());
+
+    // Anything that can't be understood isn't certain either.
+    let opened: Vec<_> = inputs
+        .iter()
+        .filter(|input| counts[&input.coin_spend.coin.coin_id()] == 1)
+        .filter_map(|input| OpenedInput::new(input.clone()).ok())
+        .collect();
+    let parents: HashMap<Bytes32, Bytes32> = opened
+        .iter()
+        .map(|input| (input.coin.coin_id(), input.coin.parent_coin_info))
+        .collect();
+    let mut decided: Vec<_> = decided_coin_ids
+        .into_iter()
+        .filter(|coin_id| parents.contains_key(coin_id))
+        .collect();
+    let mut certain = HashSet::<Bytes32>::new();
+
+    // One that comes from another coin here is only there if that's what the other one does.
+    loop {
+        let (reached, remaining): (Vec<_>, Vec<_>) = decided.into_iter().partition(|coin_id| {
+            let parent = parents[coin_id];
+            !counts.contains_key(&parent) || certain.contains(&parent)
+        });
+
+        if reached.is_empty() {
+            break;
+        }
+
+        for coin_id in reached {
+            certain
+                .extend(CertainSpends::from_approved(HashSet::from([coin_id]), &opened).coin_ids);
+        }
+
+        decided = remaining;
+    }
+
+    Ok(inputs
+        .iter()
+        .filter(|input| !certain.contains(&input.coin_spend.coin.coin_id()))
+        .flat_map(|input| &input.outputs)
+        .map(|output| output.coin.coin_id())
+        .collect())
+}
+
+/// These coins, and all of the others that come from them.
+pub fn with_descendants(
+    coin_ids: impl IntoIterator<Item = Bytes32>,
+    coins: impl IntoIterator<Item = Coin>,
+) -> HashSet<Bytes32> {
+    let mut coin_ids: HashSet<Bytes32> = coin_ids.into_iter().collect();
+    let mut children = coins
+        .into_iter()
+        .map(|coin| (coin.parent_coin_info, coin.coin_id()))
+        .into_group_map();
+    let mut remaining: Vec<Bytes32> = coin_ids.iter().copied().collect();
+
+    while let Some(coin_id) = remaining.pop() {
+        for child in children.remove(&coin_id).unwrap_or_default() {
+            coin_ids.insert(child);
+            remaining.push(child);
+        }
+    }
+
+    coin_ids
+}
+
+/// The address whose owner decides everything which the spend of a coin does, by signing its
+/// conditions. There isn't one if the solution or a token's own rules can change what happens, since
+/// nobody signs those, or if the coin is spent in a way that doesn't take a signature. The same goes
+/// for a coin in between that has another owner as well, who could spend it first.
+pub fn deciding_p2_puzzle_hash(
+    spend: &CoinSpend,
+    is_in_between: bool,
+) -> Result<Option<Bytes32>, WalletError> {
+    let mut allocator = Allocator::new();
+    let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let puzzle = Puzzle::parse(&allocator, puzzle);
+    let solution = spend.solution.to_clvm(&mut allocator)?;
+
+    // A revocable token's issuer can always take it, no matter where it comes from.
+    let is_shared = is_in_between
+        && Cat::parse(&allocator, spend.coin, puzzle, solution)?.is_none()
+        && has_other_owner(&allocator, spend.coin, puzzle, solution)?;
+
+    if is_shared || has_unknown_rules(&mut allocator, spend.coin, puzzle, solution)? {
+        return Ok(None);
+    }
+
+    let authorizing = if is_in_between {
+        p2_spend(&allocator, spend.coin, puzzle, solution)?
+    } else {
+        authorizing_spend(&allocator, spend.coin, puzzle, solution)
+    };
+    let Some((puzzle, solution)) = authorizing else {
+        return Ok(None);
+    };
+    let p2_puzzle_hash: Bytes32 = puzzle.curried_puzzle_hash().into();
+
+    if P2DelegatedConditionsLayer::parse_puzzle(&allocator, puzzle)?.is_some() {
+        return Ok(Some(p2_puzzle_hash));
+    }
+
+    if StandardLayer::parse_puzzle(&allocator, puzzle)?.is_none() {
+        return Ok(None);
+    }
+
+    let solution = StandardLayer::parse_solution(&allocator, solution)?;
+    let is_decided = solution.original_public_key.is_none()
+        && <match_quote!(NodePtr)>::from_clvm(&allocator, solution.delegated_puzzle).is_ok();
+
+    Ok(is_decided.then_some(p2_puzzle_hash))
 }
 
 /// Every payment to the vault which is shown has to be one that the vault insists on, or one from
