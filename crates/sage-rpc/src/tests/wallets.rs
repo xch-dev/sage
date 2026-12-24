@@ -3,7 +3,7 @@ use bip39::Mnemonic;
 use chia_wallet_sdk::prelude::*;
 use sage_api::{
     DeleteWallet, GetKey, GetKeys, GetSyncStatus, GetWallet, GetWallets, ImportWallet, Login,
-    SetTransactionExpiration, WalletKind,
+    Resync, SetTransactionExpiration, WalletKind,
 };
 use serde_json::{Value, json};
 
@@ -383,6 +383,35 @@ async fn sets_the_transaction_expiration() -> Result<()> {
     // A wallet that logs in later uses it too.
     app.setup_bls(0).await?;
     assert_eq!(app.sage.read().await.wallet()?.transaction_expiration(), 0);
+
+    Ok(())
+}
+
+/// A sync that was still running when the wallet's data was deleted would otherwise put some of it
+/// back, and the next one would only look for what came after that.
+#[tokio::test]
+async fn a_resync_ends_the_sync_before_it() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let fingerprint = app.setup_bls(1000).await?;
+    let before = app.sage.read().await.wallet()?;
+
+    app.resync(Resync {
+        fingerprint,
+        delete_coins: true,
+        delete_assets: false,
+        delete_files: false,
+        delete_offers: false,
+        delete_addresses: false,
+        delete_blocks: true,
+    })
+    .await?;
+
+    assert!(before.db.tx().await.is_err());
+    app.wait_for_coins().await;
+    assert_eq!(
+        app.sage.read().await.wallet()?.db.xch_balance().await?,
+        1000
+    );
 
     Ok(())
 }
