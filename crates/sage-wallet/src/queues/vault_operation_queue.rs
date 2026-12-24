@@ -216,10 +216,13 @@ impl VaultOperationQueue {
 
         match step {
             VaultOperationStep::Submit => {
-                if !row.is_payment_held
-                    || is_vault_operation_waiting(&self.db, status, row.operation.kind).await?
-                {
+                if is_vault_operation_waiting(&self.db, status, row.operation.kind).await? {
                     return self.update(row.id, None, false, None).await;
+                }
+
+                // If that's because of an error, it has yet to be solved.
+                if !row.is_ready {
+                    return self.update(row.id, None, false, row.error.as_deref()).await;
                 }
 
                 let error = self.submit(&row).await?;

@@ -13,8 +13,9 @@ use sage_api::{
 };
 use sage_config::VaultKey;
 use sage_database::{
-    Database, VaultConfig, VaultConfigSource, VaultLayout, VaultMember, VaultOperation,
-    VaultOperationKind, VaultOperationRow, VaultRecoveryOrigin, VaultRecoveryRow, VaultSigners,
+    Database, DatabaseTx, SignedVaultStop, VaultConfig, VaultConfigSource, VaultLayout,
+    VaultMember, VaultOperation, VaultOperationKind, VaultOperationRow, VaultRecoveryOrigin,
+    VaultRecoveryRow, VaultSigners,
 };
 use sage_wallet::{
     KeychainVaultSigner, PendingVaultSpend, VAULT_FINAL_BLOCKS, VaultAction, VaultCheck,
@@ -406,26 +407,35 @@ impl Sage {
             return Ok(());
         }
 
-        let has_to_sign = match step {
-            VaultOperationStep::Submit => self.has_lost_payment(launcher_id, &row).await?,
-            _ => !self.needs_recovery_keys(&wallet, &status, &row)?,
-        };
-
-        if !has_to_sign {
-            if step == VaultOperationStep::Submit && !row.is_payment_held {
-                let mut tx = wallet.db.tx().await?;
-                tx.set_vault_operation_payment_held(row.id, true).await?;
-                tx.commit().await?;
-            }
-
+        // If Sage turns out to have an everyday key, the recovery is stopped instead.
+        if row.operation.kind == VaultOperationKind::FinishRecovery
+            && !self.is_open_vault_searched().await?
+        {
             return Ok(());
         }
 
-        info!("Signing what's being done to vault {launcher_id} again");
+        let is_signed = step == VaultOperationStep::Submit;
 
-        let result = self
-            .remake_vault_operation(&wallet, &row, row.operation.fee, None, None, true)
-            .await;
+        let result: Result<()> = async {
+            let has_to_sign = if is_signed {
+                self.has_lost_payment(launcher_id, &row).await?
+            } else {
+                !self.needs_recovery_keys(&wallet, &status, &row)?
+            };
+
+            if has_to_sign {
+                info!("Signing what's being done to vault {launcher_id} again");
+                self.remake_vault_operation(&wallet, &row, row.operation.fee, None, None, true)
+                    .await?;
+            } else if is_signed && !row.is_ready {
+                let mut tx = wallet.db.tx().await?;
+                tx.set_vault_operation_ready(row.id, true).await?;
+                tx.commit().await?;
+            }
+
+            Ok(())
+        }
+        .await;
 
         if let Err(error) = result {
             let mut tx = wallet.db.tx().await?;
@@ -450,6 +460,11 @@ impl Sage {
         else {
             return Ok(false);
         };
+
+        // Without the wallet, nothing else here can use its coins.
+        if !self.is_vault_payer(payer) {
+            return Ok(false);
+        }
 
         let payer = self.vault_payer(payer).await?;
         let _guard = payer.lock_spends().await;
@@ -606,12 +621,26 @@ impl Sage {
                 .sign_vault_operation(wallet, &status, &plan, payer.as_deref(), &made)
                 .await?;
 
+            let is_waiting =
+                is_vault_operation_waiting(&wallet.db, &status, row.operation.kind).await?;
+
             hold_payment(launcher_id, payer.as_deref(), &made).await?;
 
             let mut tx = wallet.db.tx().await?;
             tx.update_vault_operation(row.id, &spend_bundle, fee, made.expires_at)
                 .await?;
-            tx.set_vault_operation_payment_held(row.id, true).await?;
+            tx.set_vault_operation_ready(row.id, !is_waiting).await?;
+
+            if plan.kind == VaultOperationKind::StopRecovery {
+                remember_vault_stop(
+                    &mut tx,
+                    launcher_id,
+                    &spend_bundle.coin_spends,
+                    row.operation.inner_puzzle_hash,
+                )
+                .await?;
+            }
+
             tx.commit().await?;
         }
 
@@ -790,12 +819,14 @@ impl Sage {
         }
 
         // Nor does it if the user stops one.
-        if plan.kind == VaultOperationKind::StopRecovery
-            && let Some(current) = tx.vault_history(wallet.launcher_id()?).await?.current()
-            && let Some(recovery) = current.inner_puzzle_hash
-        {
-            tx.set_vault_recovery_stopped(recovery, current.coin.coin_id())
-                .await?;
+        if plan.kind == VaultOperationKind::StopRecovery {
+            remember_vault_stop(
+                &mut tx,
+                wallet.launcher_id()?,
+                &spend_bundle.coin_spends,
+                inner_puzzle_hash,
+            )
+            .await?;
         }
 
         for marker in &plan.markers {
@@ -814,8 +845,8 @@ impl Sage {
             })
             .await?;
 
-        if plan.is_for_later && payer.is_some() {
-            tx.set_vault_operation_payment_held(id, false).await?;
+        if plan.is_for_later {
+            tx.set_vault_operation_ready(id, false).await?;
         }
 
         // It takes the place of whatever was cancelled or didn't work out before.
@@ -970,20 +1001,20 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
 
     while let Some(sage) = Weak::upgrade(&sage) {
         let interval = {
-            let linked = Sage::link_vault_keys(&sage)
-                .await
-                .and(Sage::link_keys_of_closed_vaults(&sage).await);
+            let linked = Sage::link_vault_keys(&sage).await;
+            let others = Sage::link_keys_of_closed_vaults(&sage).await;
             let sage = sage.read().await;
 
-            // The same thing usually keeps going wrong.
-            let error = async {
-                linked?;
-                sage.sign_missing_markers().await?;
-                sage.forget_entered_keys().await?;
-                sage.continue_vault_operation().await
-            }
-            .await
-            .err()
+            // None of these keeps the others from being done. The same thing usually keeps going wrong.
+            let error = [
+                linked,
+                others,
+                sage.sign_missing_markers().await,
+                sage.forget_entered_keys().await,
+                sage.continue_vault_operation().await,
+            ]
+            .into_iter()
+            .find_map(Result::err)
             .map(|error| error.to_string());
 
             if let Some(error) = &error
@@ -1004,6 +1035,27 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
         drop::<Arc<_>>(sage);
         sleep(interval).await;
     }
+}
+
+/// Remembers what stops the running recovery, so that it isn't mistaken for somebody else doing that.
+async fn remember_vault_stop(
+    tx: &mut DatabaseTx<'_>,
+    launcher_id: Bytes32,
+    coin_spends: &[CoinSpend],
+    inner_puzzle_hash: Bytes32,
+) -> Result<()> {
+    if let Some(spend) = PendingVaultSpend::find(launcher_id, coin_spends) {
+        tx.set_vault_recovery_stopped(
+            spend.inner_puzzle_hash,
+            SignedVaultStop {
+                coin_id: spend.coin.coin_id(),
+                inner_puzzle_hash,
+            },
+        )
+        .await?;
+    }
+
+    Ok(())
 }
 
 async fn build_vault_operation(

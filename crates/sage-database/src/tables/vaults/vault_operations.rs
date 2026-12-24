@@ -37,8 +37,9 @@ pub struct VaultOperationRow {
     pub is_cancelled: bool,
     /// What's submitted instead, so that the operation can never happen.
     pub cancel_spend_bundle: Option<SpendBundle>,
-    /// Whether nothing else can use the coins that pay for it. It isn't submitted before that.
-    pub is_payment_held: bool,
+    /// Whether it doesn't have to be checked again first, as it does once a recovery's wait is over. It
+    /// isn't submitted before that.
+    pub is_ready: bool,
     pub confirmed_height: Option<u32>,
     /// Whether it can never happen anymore.
     pub is_failed: bool,
@@ -152,9 +153,9 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
-    pub async fn set_vault_operation_payment_held(&mut self, id: i64, is_held: bool) -> Result<()> {
-        sqlx::query("UPDATE vault_operations SET is_payment_held = ? WHERE id = ?")
-            .bind(is_held)
+    pub async fn set_vault_operation_ready(&mut self, id: i64, is_ready: bool) -> Result<()> {
+        sqlx::query("UPDATE vault_operations SET is_ready = ? WHERE id = ?")
+            .bind(is_ready)
             .bind(id)
             .execute(&mut *self.tx)
             .await?;
@@ -257,7 +258,7 @@ fn vault_operation_from_row(row: &SqliteRow) -> Result<VaultOperationRow> {
             .get::<Option<&[u8]>, _>("cancel_spend_bundle")
             .map(SpendBundle::from_bytes)
             .transpose()?,
-        is_payment_held: row.get("is_payment_held"),
+        is_ready: row.get("is_ready"),
         confirmed_height: row.get("confirmed_height"),
         is_failed: row.get("is_failed"),
         error: row.get("error"),

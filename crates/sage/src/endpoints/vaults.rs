@@ -63,7 +63,7 @@ pub struct LinkedVaults {
     closed: ClosedVaults,
     /// Every key that one of them has now, including its recovery keys.
     public_keys: HashSet<PublicKey>,
-    /// When to do it again, if one of them couldn't be read.
+    /// When to do it again, if it isn't known which keys one of them has.
     retry_at: Option<Instant>,
 }
 
@@ -609,6 +609,11 @@ impl Sage {
         Ok(self.next_vault_key_search(missing_everyday_keys(&status, &keys)))
     }
 
+    /// Whether every key of the open vault that the keychain has is linked to it.
+    pub(super) async fn is_open_vault_searched(&self) -> Result<bool> {
+        Ok(self.open_vault_key_search().await?.public_keys.is_empty())
+    }
+
     /// Lets Sage sign with everyday keys of the open vault that the keychain turns out to have.
     pub(super) async fn link_vault_keys(sage: &RwLock<Self>) -> Result<()> {
         let (fingerprint, search) = {
@@ -677,6 +682,7 @@ impl Sage {
 
                 match sage.closed_vault_keys(entry).await {
                     Ok(keys) => {
+                        has_failed |= !keys.is_known;
                         public_keys.extend(keys.all);
                         missing.push((entry.fingerprint, keys.missing));
                     }
@@ -738,8 +744,10 @@ impl Sage {
             return Ok(None);
         };
 
-        let is_searched = self.open_vault_key_search().await?.public_keys.is_empty();
-        Ok(is_searched.then_some(&linked.public_keys))
+        Ok(self
+            .is_open_vault_searched()
+            .await?
+            .then_some(&linked.public_keys))
     }
 
     fn closed_vaults(&self) -> ClosedVaults {
@@ -779,6 +787,8 @@ impl Sage {
         let status = status?;
 
         Ok(ClosedVaultKeys {
+            is_known: status.history.is_melted()
+                || (status.config.is_some() && status.layout.is_some()),
             all: vault_bls_keys(status.config.as_ref(), status.layout.as_ref()),
             missing: missing_everyday_keys(&status, keys),
         })
@@ -890,6 +900,8 @@ impl Sage {
 /// The keys that a vault has while it isn't open.
 #[derive(Debug, Default)]
 struct ClosedVaultKeys {
+    /// Whether these are all of them, which they aren't if the vault has yet to be synced.
+    is_known: bool,
     all: Vec<PublicKey>,
     /// Its everyday keys that Sage can't sign with yet.
     missing: Vec<PublicKey>,

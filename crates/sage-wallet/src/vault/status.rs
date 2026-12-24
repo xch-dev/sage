@@ -5,7 +5,8 @@ use chia_wallet_sdk::{
     prelude::*,
 };
 use sage_database::{
-    DatabaseTx, ExpectedVaultRecovery, VaultConfig, VaultHistory, VaultLayout, VaultRecoveryRow,
+    DatabaseTx, ExpectedVaultRecovery, SignedVaultStop, VaultConfig, VaultHistory, VaultLayout,
+    VaultRecoveryRow,
 };
 
 use crate::{VaultEverydaySide, VaultHashes, VaultSafetyError, WalletError, vault_hashes};
@@ -79,9 +80,13 @@ impl VaultStatus {
                     Some((index, recovery))
                 })?;
         let coin_id = self.history.coins[index].coin.coin_id();
-        let next = self.history.coins.get(index + 1)?.inner_puzzle_hash?;
+        let inner_puzzle_hash = self.history.coins.get(index + 1)?.inner_puzzle_hash?;
+        let stop = SignedVaultStop {
+            coin_id,
+            inner_puzzle_hash,
+        };
 
-        (next != recovery.target_inner_puzzle_hash? && recovery.stopped_coin_id != Some(coin_id))
+        (inner_puzzle_hash != recovery.target_inner_puzzle_hash? && recovery.stop != Some(stop))
             .then_some(coin_id)
     }
 
@@ -248,7 +253,7 @@ mod tests {
         let expected = ExpectedVaultRecovery {
             inner_puzzle_hash: RECOVERY,
             target_inner_puzzle_hash: Some(TARGET),
-            stopped_coin_id: None,
+            stop: None,
         };
         let find = |hashes: &[Bytes32]| {
             let status = status(&hashes.iter().copied().map(Some).collect::<Vec<_>>());
@@ -273,15 +278,24 @@ mod tests {
         assert_eq!(find(&[BEFORE, RECOVERY, BEFORE, RECOVERY, BEFORE]), Some(4));
 
         let stopped = status(&[Some(BEFORE), Some(RECOVERY), Some(BEFORE)]);
-        let coin_id = stopped.stopped_recovery(&[expected]);
-        assert!(coin_id.is_some());
+        let coin_id = stopped
+            .stopped_recovery(&[expected])
+            .expect("stopped elsewhere");
         let is_reported =
             |status: &VaultStatus, recovery| status.stopped_recovery(&[recovery]).is_some();
 
-        // This wallet stopped it, or the one before.
-        for (stopped_coin_id, reported) in [(coin_id, false), (Some(BEFORE), true)] {
+        // This wallet stopped it, or the one before, or somebody else was faster and changed it to
+        // something else.
+        for (coin_id, inner_puzzle_hash, reported) in [
+            (coin_id, BEFORE, false),
+            (BEFORE, BEFORE, true),
+            (coin_id, TARGET, true),
+        ] {
             let recovery = ExpectedVaultRecovery {
-                stopped_coin_id,
+                stop: Some(SignedVaultStop {
+                    coin_id,
+                    inner_puzzle_hash,
+                }),
                 ..expected
             };
             assert_eq!(is_reported(&stopped, recovery), reported);

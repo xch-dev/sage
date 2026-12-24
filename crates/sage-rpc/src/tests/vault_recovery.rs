@@ -883,7 +883,11 @@ async fn test_payment_is_held_for_another_vault() -> Result<()> {
             sleep(Duration::from_millis(1)).await;
         }
     };
-    let (created, cut) = tokio::join!(create, cut);
+    let (created, cut) = timeout(
+        Duration::from_secs(30),
+        Box::pin(async { tokio::join!(create, cut) }),
+    )
+    .await?;
     let other = created?.fingerprint.expect("submitted");
     cut?;
     drop(sage);
@@ -1134,5 +1138,182 @@ async fn test_add_words_of_several_keys() -> Result<()> {
     let recovery = vault(&app).await?.recovery.expect("it's running");
     assert!(recovery.can_stop);
     assert!(recovery.target.expect("known").everyday.can_sign);
+    Ok(())
+}
+
+/// Schedules the end of the user's recovery, which another wallet pays for.
+async fn schedule_paid_finish(
+    app: &mut TestApp,
+    fingerprint: u32,
+    amounts: &[u64],
+) -> Result<(u32, Vec<Coin>)> {
+    let (payer, coins) = add_payer(app, amounts).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(app, |info| info.setup.is_some()).await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(app).await?;
+    wait_until_final(app).await?;
+    set_elapsed(app, 0).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+    Ok((payer, coins))
+}
+
+/// What was signed can still be confirmed if the paying wallet is gone.
+#[tokio::test]
+async fn test_finish_after_deleting_the_payer() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = schedule_paid_finish(&mut app, fingerprint, &[1000]).await?;
+    app.delete_wallet(DeleteWallet {
+        fingerprint: payer,
+        delete_keys: true,
+    })
+    .await?;
+
+    pass_wait(&app).await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
+    Ok(())
+}
+
+/// The user can see why a scheduled finish can't be paid for.
+#[tokio::test]
+async fn test_error_of_a_finish_that_cannot_be_paid() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (_, coins) = schedule_paid_finish(&mut app, fingerprint, &[1000]).await?;
+    vault_creation::spend_elsewhere(&mut *app.sim.lock().await, coins[0])?;
+
+    pass_wait(&app).await?;
+    let has_error = |info: &VaultInfo| {
+        info.operation
+            .as_ref()
+            .is_some_and(|operation| operation.error.is_some())
+    };
+    wait_for(&app, has_error).await?;
+
+    for _ in 0..100 {
+        assert!(has_error(&vault(&app).await?), "the error is gone again");
+        sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+/// Finishing isn't submitted before Sage has checked whether it can stop the recovery instead.
+#[tokio::test]
+async fn test_free_finish_waits_for_the_key_search() -> Result<()> {
+    let (app, fingerprint) = finish_for_somebody_else().await?;
+    let wallet = app.sage.read().await.wallet()?;
+    let status = wallet.vault_status().await?;
+    let current = status.history.current().expect("on chain");
+    let created = current.created_height.expect("on chain");
+
+    // Outside of tests, it takes 3 seconds until Sage looks for keys again. Holding this has the
+    // same effect.
+    let mut sage = app.sage.write().await;
+    sage.import_wallet(ImportWallet {
+        name: "Main".to_string(),
+        key: mnemonic(1).to_string(),
+        derivation_index: 0,
+        hardened: None,
+        unhardened: None,
+        save_secrets: true,
+        login: true,
+        emoji: None,
+    })
+    .await?;
+
+    let (height, hash) = {
+        let mut sim = app.sim.lock().await;
+        sim.pass_time(WAIT);
+        sim.create_block();
+        (sim.height(), sim.header_hash())
+    };
+    sage.peer_state
+        .lock()
+        .await
+        .update_peak(app.sim.socket_addr().ip(), height, hash);
+    let now = CREATED + i64::try_from(WAIT)?;
+    wallet
+        .db
+        .insert_block(created + 1, Bytes32::default(), Some(now), false)
+        .await?;
+
+    sage.login(Login { fingerprint }).await?;
+    sleep(Duration::from_secs(2)).await;
+    drop(sage);
+
+    wait_until_linked(
+        &app,
+        secret_key(1).public_key().get_fingerprint(),
+        &[fingerprint, secret_key(1).public_key().get_fingerprint()],
+    )
+    .await?;
+    sleep(Duration::from_secs(1)).await;
+    expect_stopping(&vault(&app).await?);
+    Ok(())
+}
+
+/// The vault is used once more while Sage is about to stop the recovery, so that has to be signed again
+/// for another coin. It's still Sage that stops it.
+#[tokio::test]
+async fn test_stop_is_signed_again() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+
+    disconnect(&app).await;
+    app.stop_vault_recovery(stop(None)).await?;
+    let signed_first = last_operation(&app).await?.spend_bundle;
+
+    // Another app with the everyday key moves the vault's coin, but the recovery goes on.
+    spend_elsewhere(&app, 1, |ctx, vault, status| {
+        let inner_puzzle_hash = status
+            .history
+            .current()
+            .and_then(|current| current.inner_puzzle_hash)
+            .expect("known");
+        let delegated =
+            ctx.delegated_spend(Conditions::new().create_coin(inner_puzzle_hash, 1, Memos::None))?;
+        let layout = status.layout.as_ref().expect("known");
+        let spend = spend_everyday_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
+        vault.spend(ctx, &spend)?;
+        Ok(())
+    })
+    .await?;
+    reconnect(&app).await?;
+
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
+    assert_ne!(last_operation(&app).await?.spend_bundle, signed_first);
+    assert_eq!(info.stopped_recovery, None);
+    Ok(())
+}
+
+/// Sage was about to stop it, but somebody else did first, and to other keys.
+#[tokio::test]
+async fn test_stopped_elsewhere_before_sage_could() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+
+    disconnect(&app).await;
+    app.stop_vault_recovery(stop(None)).await?;
+    let target = VaultConfig::new(
+        secret_key(66).public_key(),
+        secret_key(67).public_key(),
+        WAIT,
+    );
+    replace_elsewhere(&app, &target).await?;
+    reconnect(&app).await?;
+
+    let info = wait_for(&app, |info| info.state == VaultState::Active).await?;
+    assert!(info.stopped_recovery.is_some());
     Ok(())
 }

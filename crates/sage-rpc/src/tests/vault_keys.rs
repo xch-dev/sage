@@ -872,3 +872,74 @@ pub async fn wait_until_linked(app: &TestApp, key: u32, wallets: &[u32]) -> Resu
     .await?;
     Ok(())
 }
+
+/// If it isn't known what a vault that isn't open needs, none of the keys are offered to be deleted.
+#[tokio::test]
+async fn test_former_key_of_a_resynced_vault() -> Result<()> {
+    former_key_with_unknown_vault(false).await
+}
+
+/// The same goes for one without a database, such as after copying the keychain and the config to
+/// another computer.
+#[tokio::test]
+async fn test_former_key_of_a_vault_without_a_database() -> Result<()> {
+    former_key_with_unknown_vault(true).await
+}
+
+async fn former_key_with_unknown_vault(is_deleted: bool) -> Result<()> {
+    let (app, fingerprint, _) = setup().await?;
+    let config = VaultConfig::new(secret_key(8).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+    update_peak(&app).await;
+    let other = app
+        .import_vault(import(vault_id(launcher_id), None))
+        .await?
+        .fingerprint;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    app.add_vault_key(AddVaultKey {
+        key: mnemonic(2).to_string(),
+    })
+    .await?;
+
+    if is_deleted {
+        let network = app.sage.read().await.network().name.clone();
+        app.delete_database(DeleteDatabase {
+            fingerprint: other,
+            network,
+            shared: false,
+        })
+        .await?;
+    } else {
+        app.sage
+            .write()
+            .await
+            .resync(Resync {
+                fingerprint: other,
+                delete_coins: true,
+                delete_assets: false,
+                delete_files: false,
+                delete_offers: false,
+                delete_addresses: false,
+                delete_blocks: false,
+            })
+            .await?;
+    }
+
+    app.change_vault_keys(ChangeVaultKeys {
+        everyday_keys: None,
+        recovery_keys: Some(vec![mnemonic(5).to_string()]),
+        ..new_everyday_key()
+    })
+    .await?;
+    wait_for_change(&app).await?;
+    bury(&app).await?;
+    wait_for(&app, |info| info.operation.is_none()).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    wait_until_settled(&wallet).await?;
+    wait_until_searched(&app).await?;
+
+    // It's the other vault's recovery key.
+    assert_eq!(vault(&app).await?.former_keys, Vec::<u32>::new());
+    Ok(())
+}
