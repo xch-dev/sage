@@ -22,7 +22,7 @@ use chia_wallet_sdk::{
 };
 use test_log::test;
 
-use crate::{TestWallet, WalletNftMint, WalletOptionMint, quoted_spend};
+use crate::{ChildKind, TestWallet, WalletNftMint, WalletOptionMint, quoted_spend};
 
 use super::*;
 
@@ -1581,6 +1581,74 @@ async fn test_revocable_child() -> anyhow::Result<()> {
         let transaction = certain(&alice, ctx.take()).await?;
         let is_shown = transaction.inputs.len() == 2;
         assert_eq!(is_shown, hidden_puzzle_hash.is_none());
+    }
+
+    Ok(())
+}
+
+/// Whoever holds an NFT or profile can pay XCH with it and keep it, which isn't the same as giving it
+/// away. An option can't, since its puzzle is around everything that it creates.
+#[test(tokio::test)]
+async fn test_xch_from_singletons() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+    let settlement = settlement_puzzle_hash();
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let nft = NftInfo::new(OTHER, metadata, OTHER, None, OTHER, 0, settlement);
+    let did = DidInfo::new(OTHER, None, 1, HashedPtr::NIL, settlement);
+    let option = OptionInfo::new(OTHER, OTHER, OTHER, settlement);
+    let proof = Proof::Lineage(LineageProof {
+        parent_parent_coin_info: OTHER,
+        parent_inner_puzzle_hash: OTHER,
+        parent_amount: 1,
+    });
+
+    for puzzle_hash in [nft.puzzle_hash(), did.puzzle_hash(), option.puzzle_hash()] {
+        let singleton = Coin::new(OTHER, puzzle_hash.into(), 1);
+        let paid = NotarizedPayment::new(
+            coin.coin_id(),
+            vec![Payment::new(
+                alice.puzzle_hash,
+                2,
+                ctx.hint(alice.puzzle_hash)?,
+            )],
+        );
+        let kept = NotarizedPayment::new(OTHER, vec![Payment::new(OTHER, 1, ctx.hint(OTHER)?)]);
+        let assertion = payment_assertion(
+            singleton.puzzle_hash,
+            tree_hash_notarized_payment(&ctx, &paid),
+        );
+        let settled = SettlementLayer
+            .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![paid, kept]))?;
+
+        if puzzle_hash == nft.puzzle_hash() {
+            let _ = Nft::new(singleton, proof, nft).spend(&mut ctx, settled)?;
+        } else if puzzle_hash == did.puzzle_hash() {
+            let _ = Did::new(singleton, proof, did).spend(&mut ctx, settled)?;
+        } else {
+            let _ = OptionContract::new(singleton, proof, option).spend(&mut ctx, settled)?;
+        }
+
+        let mut coin_spends = ctx.take();
+        coin_spends.push(spend(&alice, coin, Conditions::new().with(assertion))?);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        let paid = transaction
+            .inputs
+            .iter()
+            .find(|input| input.coin_spend.coin == singleton);
+
+        if puzzle_hash == option.puzzle_hash() {
+            assert!(paid.is_none());
+            continue;
+        }
+
+        let outputs = &paid.expect("the payment isn't shown").outputs;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].coin.puzzle_hash, alice.puzzle_hash);
+        assert_eq!(outputs[0].coin.amount, 2);
+        assert!(matches!(outputs[0].kind, ChildKind::Unknown));
     }
 
     Ok(())

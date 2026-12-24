@@ -8,6 +8,7 @@ mod partial_offers;
 mod paths;
 mod recipients;
 mod rpc_server;
+mod singleton_payments;
 mod spend_lock;
 mod spend_preview;
 mod splash;

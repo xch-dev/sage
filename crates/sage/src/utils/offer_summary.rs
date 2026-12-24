@@ -47,6 +47,24 @@ pub fn requested_option_info(offer: &Offer, launcher_id: Bytes32) -> Result<Opti
     })
 }
 
+/// Makes sure that an offer that asks for an NFT or option is paid with the NFT or option itself, once.
+pub fn check_requested_singletons(offer: &Offer) -> Result<()> {
+    let requested = offer.requested_payments();
+
+    for (&launcher_id, notarized_payments) in requested.nfts.iter().chain(&requested.options) {
+        let payment = notarized_payments
+            .iter()
+            .flat_map(|notarized_payment| &notarized_payment.payments)
+            .exactly_one();
+
+        if !payment.is_ok_and(|payment| payment.amount % 2 == 1) {
+            return Err(Error::OfferSingletonPayments(launcher_id));
+        }
+    }
+
+    Ok(())
+}
+
 impl Sage {
     pub(crate) async fn summarize_offer(
         &self,
@@ -57,6 +75,7 @@ impl Sage {
         let mut ctx = SpendContext::new();
 
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_requested_singletons(&offer)?;
         sage_wallet::check_aggregate_payment(&offer)?;
 
         // Get expiration information

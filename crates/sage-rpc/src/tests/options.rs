@@ -27,7 +27,7 @@ use super::TestApp;
 
 const EXPIRATION: u64 = 1 << 40;
 
-struct Seller(BlsPair);
+pub(super) struct Seller(pub(super) BlsPair);
 
 /// How the CAT that an option holds is kept.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,15 +39,15 @@ enum Backing {
 }
 
 impl Seller {
-    fn layer(&self) -> StandardLayer {
+    pub(super) fn layer(&self) -> StandardLayer {
         StandardLayer::new(self.0.pk)
     }
 
-    fn puzzle_hash(&self) -> Bytes32 {
+    pub(super) fn puzzle_hash(&self) -> Bytes32 {
         self.layer().tree_hash().into()
     }
 
-    fn sign(&self, coin_spends: Vec<CoinSpend>) -> Result<SpendBundle> {
+    pub(super) fn sign(&self, coin_spends: Vec<CoinSpend>) -> Result<SpendBundle> {
         let signature = sign_transaction(&coin_spends, from_ref(&self.0.sk))?;
         Ok(SpendBundle::new(coin_spends, signature))
     }
@@ -154,12 +154,12 @@ impl Seller {
     }
 }
 
-async fn view(app: &TestApp, offer: &str) -> Result<OfferSummary> {
+pub(super) async fn view(app: &TestApp, offer: &str) -> Result<OfferSummary> {
     let offer = offer.to_string();
     Ok(app.view_offer(ViewOffer { offer }).await?.offer)
 }
 
-async fn take(app: &TestApp, offer: &str) -> Result<()> {
+pub(super) async fn take(app: &TestApp, offer: &str) -> Result<()> {
     app.take_offer(TakeOffer {
         offer: offer.to_string(),
         amount: None,
@@ -182,7 +182,7 @@ async fn request(app: &TestApp, option: &OptionContract) -> Result<()> {
     Ok(())
 }
 
-async fn import(app: &TestApp, offer: &str) -> Result<()> {
+pub(super) async fn import(app: &TestApp, offer: &str) -> Result<()> {
     let offer = offer.to_string();
     app.import_offer(ImportOffer { offer }).await?;
     Ok(())

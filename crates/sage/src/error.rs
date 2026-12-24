@@ -353,6 +353,11 @@ pub enum Error {
     OfferRevocationTerms,
 
     #[error(
+        "The offer doesn't ask for NFT or option {0} itself, or asks for other payments made with it"
+    )]
+    OfferSingletonPayments(Bytes32),
+
+    #[error(
         "Option {0} couldn't be verified, so it might not hold what it says. Make sure you're \
         connected to a peer and try again"
     )]
@@ -511,6 +516,7 @@ impl Error {
             | Self::ContactNetworkMismatch(..)
             | Self::OfferHandleNft(..)
             | Self::OfferRevocationTerms
+            | Self::OfferSingletonPayments(..)
             | Self::UnverifiedOption(..)
             | Self::OptionRevocationTerms(..)
             | Self::EmptyOption(..)
