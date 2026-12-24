@@ -582,8 +582,14 @@ impl Sage {
             return Ok(!spent.is_empty() && vault_coin_id.is_some_and(|id| !spent.contains(&id)));
         }
 
-        // Nothing else uses them once they're held, unless they were part of an offer.
+        // Nothing else uses them once they're held, unless they were part of an offer. They could have
+        // been held for something that expires before this does.
         if row.error.is_none() && coin_ids.iter().all(|coin_id| held.contains(coin_id)) {
+            let mut tx = payer.db.tx().await?;
+            tx.hold_coins(launcher_id, &coin_ids, row.operation.expiration_timestamp)
+                .await?;
+            tx.commit().await?;
+
             return Ok(false);
         }
 

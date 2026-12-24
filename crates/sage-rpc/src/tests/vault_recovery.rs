@@ -1951,9 +1951,8 @@ async fn test_same_payer_after_cancelling() -> Result<()> {
     Ok(())
 }
 
-/// Finishing a recovery later doesn't need anything that was held before.
-#[tokio::test]
-async fn test_payment_expires_while_a_finish_waits() -> Result<()> {
+/// Schedules a finish that's paid for with a coin which is still held for a cancelled change.
+async fn finish_later_with_held_coin() -> Result<(TestApp, u32)> {
     let (mut app, fingerprint, coins) = setup().await?;
     let (payer, _) = add_payer(&mut app, &[6_000_000]).await?;
     app.login(Login { fingerprint }).await?;
@@ -1982,11 +1981,52 @@ async fn test_payment_expires_while_a_finish_waits() -> Result<()> {
     })
     .await??;
 
+    Ok((app, payer))
+}
+
+/// Finishing a recovery later doesn't need anything that was held before.
+#[tokio::test]
+async fn test_payment_expires_while_a_finish_waits() -> Result<()> {
+    let (app, payer) = finish_later_with_held_coin().await?;
     app.login(Login { fingerprint: payer }).await?;
     sleep(Duration::from_secs(1)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await
+}
+
+/// Once the finish is ready, the coin has to be held until that expires too.
+#[tokio::test]
+async fn test_ready_finish_holds_its_payment_longer() -> Result<()> {
+    let (app, payer) = finish_later_with_held_coin().await?;
+    let pool = connect(&app, payer).await?;
+    let expires_at = last_operation(&app).await?.expiration_timestamp;
+    wait_for_peak(&app).await;
+
+    // Nothing can be submitted for now, so nodes can't turn it down either.
+    let sim = app.sim.lock().await;
+    sqlx::query("UPDATE held_coins SET expires_at = unixepoch() + 60")
+        .execute(&pool)
+        .await?;
+    set_elapsed(&app, WAIT).await?;
+
+    let db = app.sage.read().await.wallet()?.db.clone();
+    timeout(Duration::from_secs(10), async {
+        while !db.vault_operations().await?.iter().all(|row| row.is_ready) {
+            sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    let held: Option<i64> = sqlx::query_scalar("SELECT expires_at FROM held_coins")
+        .fetch_one(&pool)
+        .await?;
+    drop(sim);
+
+    assert!(expires_at.is_some());
+    assert_eq!(held.map(u64::try_from).transpose()?, expires_at);
+
+    Ok(())
 }
 
 /// The change of what a wallet paid for is known without opening it, even if the vault is gone.
