@@ -347,8 +347,8 @@ pub enum Error {
     Splash(#[from] SplashError),
 
     #[error(
-        "The offer can't be taken: its CAT has other revocation terms than the same CAT in this \
-        wallet"
+        "A CAT in the offer has other revocation terms than the same CAT in this wallet, so it \
+        can't be traded"
     )]
     OfferRevocationTerms,
 

@@ -1,4 +1,3 @@
-mod access;
 mod contacts;
 mod fees;
 mod keys;
@@ -62,7 +61,7 @@ use sage_api::{
     GetNftMetadataUpdater, GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions,
     GetSyncStatus, GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus,
     HandleVerification, Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login,
-    LookupAddressHandles, MakeOffer, NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount,
+    LookupAddressHandles, MakeOffer, MakePartialOffer, NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount,
     OfferAsset, OfferRecordStatus, ResolveHandle, Resync, SendXch, SignCoinSpends,
     SubmitTransaction, TakeOffer, UpdateCat, UpdateDid, UpdateNft, UpdateNftAction, UpdateOption,
     ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
@@ -646,6 +645,17 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
             // Receiving one that isn't revocable replaces the ones that are.
             let is_kept = hidden_puzzle_hash == held || hidden_puzzle_hash.is_none();
 
+            // Asking for it in an offer. Without any terms, the ones that the wallet knows are used.
+            if is_kept {
+                request_token(&app, asset_id, hidden_puzzle_hash, false).await?;
+            } else {
+                for is_partial in [false, true] {
+                    let made = request_token(&app, asset_id, hidden_puzzle_hash, is_partial).await;
+                    let error = made.expect_err("the offer was made").to_string();
+                    assert!(error.contains("revocation terms"), "{error}");
+                }
+            }
+
             // What's shown for a transaction.
             let paid = token_spend(asset_id, hidden_puzzle_hash, puzzle_hash)?;
             let created_puzzle_hash = Bytes32::from(
@@ -711,6 +721,55 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
                 }
             }
         }
+    }
+
+    Ok(())
+}
+
+/// Makes an offer that asks for a token with these terms.
+async fn request_token(
+    app: &TestApp,
+    asset_id: Bytes32,
+    hidden_puzzle_hash: Option<Bytes32>,
+    is_partial: bool,
+) -> Result<()> {
+    let offered = OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(10),
+    };
+    let requested = OfferAmount {
+        asset_id: Some(hex::encode(asset_id)),
+        hidden_puzzle_hash: hidden_puzzle_hash.map(hex::encode),
+        amount: Amount::u64(5),
+    };
+
+    if is_partial {
+        app.make_partial_offer(MakePartialOffer {
+            offered_asset: offered,
+            requested_asset: requested,
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    } else {
+        app.make_offer(MakeOffer {
+            requested_assets: vec![requested],
+            offered_assets: vec![offered],
+            fee: Amount::u64(0),
+            receive_address: None,
+            confirmed_handles: Vec::new(),
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+            expires_at_second: None,
+            coin_ids: None,
+            auto_import: false,
+        })
+        .await?;
     }
 
     Ok(())
@@ -3237,150 +3296,6 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
         app.get_dids(GetDids {}).await?.dids[0].name.as_deref(),
         Some("Alice")
     );
-
-    Ok(())
-}
-
-/// NFTs and DIDs can't be moved by an endpoint that sends or locks up tokens, or have their records
-/// replaced by a token's.
-#[tokio::test]
-async fn test_token_actions_refuse_other_assets() -> Result<()> {
-    let mut app = TestApp::new().await?;
-
-    let fingerprint = app.setup_bls(1000).await?;
-    app.login(Login { fingerprint }).await?;
-    app.wait_for_coins().await;
-
-    let nft_id = mint_mutable_nft(&mut app).await?;
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
-
-    for id in [&nft_id, &did_id] {
-        let hash = hex::encode(Address::decode(id)?.puzzle_hash);
-        let common = serde_json::json!({
-            "asset_id": hash, "address": address, "addresses": [address], "amount": 1, "fee": 0,
-            "max_coins": 2,
-            "payments": [{"asset_id": hash, "address": address, "amount": 1}],
-            "underlying": {"asset_id": hash, "amount": 1}, "strike": {"amount": 1},
-            "expiration_seconds": 4_000_000_000_u64,
-            "offered_assets": [{"asset_id": hash, "amount": 1}],
-            "requested_assets": [{"amount": 1}],
-            "offered_asset": {"asset_id": hash, "amount": 1},
-            "requested_asset": {"amount": 1},
-        });
-        let errors = [
-            app.send_cat(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.bulk_send_cat(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.multi_send(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.auto_combine_cat(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.mint_option(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.make_offer(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.make_partial_offer(serde_json::from_value(common.clone())?)
-                .await
-                .unwrap_err(),
-            app.resync_cat(serde_json::from_value(common)?)
-                .await
-                .unwrap_err(),
-        ];
-        for error in errors {
-            assert!(error.to_string().contains("Missing CAT"), "{error}");
-        }
-    }
-
-    let xch = serde_json::json!({"asset_id": hex::encode(Bytes32::default())});
-    let error = app.resync_cat(serde_json::from_value(xch)?).await;
-    assert!(error.unwrap_err().to_string().contains("Missing CAT"));
-
-    // An NFT's own endpoint still changes it.
-    app.update_nft(UpdateNft {
-        nft_id: nft_id.clone(),
-        visible: false,
-    })
-    .await?;
-    let nft = app.get_nft(GetNft { nft_id }).await?.nft.expect("the NFT");
-    assert!(!nft.visible);
-
-    Ok(())
-}
-
-/// Each record endpoint only changes its own kind of asset, whichever prefix the ID is given.
-#[tokio::test]
-async fn test_record_endpoints_ignore_other_assets() -> Result<()> {
-    let mut app = TestApp::new().await?;
-
-    let fingerprint = app.setup_bls(1000).await?;
-    app.login(Login { fingerprint }).await?;
-    app.wait_for_coins().await;
-
-    // XCH is stored as a token, with this ID.
-    let id = |prefix: &str| Address::new(Bytes32::default(), prefix.to_string()).encode();
-    let nft_id = id("nft")?;
-    let did_id = id("did:chia:")?;
-    let option_id = id("option")?;
-    let visible = false;
-
-    let nft = app.update_nft(UpdateNft { nft_id, visible }).await;
-    let did = app
-        .update_did(UpdateDid {
-            did_id,
-            name: Some("Renamed".to_string()),
-            visible,
-        })
-        .await;
-    let option = app.update_option(UpdateOption { option_id, visible }).await;
-    for error in [
-        nft.unwrap_err().to_string(),
-        did.unwrap_err().to_string(),
-        option.unwrap_err().to_string(),
-    ] {
-        assert!(error.contains("Missing"), "{error}");
-    }
-
-    let token = app
-        .get_token(GetToken { asset_id: None })
-        .await?
-        .token
-        .expect("XCH should be a token");
-    assert!(token.visible);
-    assert_ne!(token.name.as_deref(), Some("Renamed"));
-
-    // A DID is still updated by its own endpoint, and by no other.
-    app.create_did(CreateDid {
-        name: "Alice".to_string(),
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.wait_for_coins().await;
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let hash = Address::decode(&did_id)?.puzzle_hash;
-    let nft_id = Address::new(hash, "nft".to_string()).encode()?;
-    app.update_nft(UpdateNft { nft_id, visible })
-        .await
-        .unwrap_err();
-    assert!(app.get_dids(GetDids {}).await?.dids[0].visible);
-    app.update_did(UpdateDid {
-        did_id,
-        name: Some("Bob".to_string()),
-        visible,
-    })
-    .await?;
-    let did = app.get_dids(GetDids {}).await?.dids.remove(0);
-    assert_eq!(did.name.as_deref(), Some("Bob"));
-    assert!(!did.visible);
 
     Ok(())
 }

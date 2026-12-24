@@ -133,6 +133,9 @@ impl Sage {
                         Some(hash) => Some(parse_hash(hash)?),
                         None => wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?,
                     };
+                    if self.has_other_revocation_terms(asset_id, hash, true).await? {
+                        return Err(Error::OfferRevocationTerms);
+                    }
                     self.cache_cat(asset_id, hash).await?;
                     hash
                 }

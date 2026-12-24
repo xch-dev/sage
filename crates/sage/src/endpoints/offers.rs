@@ -295,6 +295,13 @@ impl Sage {
                         wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?
                     };
 
+                    if self
+                        .has_other_revocation_terms(asset_id, hidden_puzzle_hash, true)
+                        .await?
+                    {
+                        return Err(Error::OfferRevocationTerms);
+                    }
+
                     let requested_cat = requested.cats.entry(asset_id).or_insert(RequestedCat {
                         amount: 0,
                         hidden_puzzle_hash,
