@@ -1134,3 +1134,132 @@ fn test_requests_cant_move_xch_into_a_did() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// If the vault doesn't insist on what a coin in between does, that has to be possible later too.
+#[test]
+fn test_coins_in_between_can_be_spent() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let announcement = |size| Bytes::from(vec![1; size]);
+    let back = |amount| Conditions::new().create_coin(address, amount, Memos::None);
+    let large = ctx.new_atom(&vec![1; 50_000])?;
+
+    // This only costs too much after the 3.0 hard fork.
+    let many = (0..8000u32)
+        .map(|value| ctx.alloc(&value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let many = ctx.alloc(&many)?;
+
+    for (conditions, is_possible) in [
+        (back(1000), true),
+        (
+            back(1000).create_coin_announcement(announcement(1024)),
+            true,
+        ),
+        (
+            back(1000).create_coin_announcement(announcement(1025)),
+            false,
+        ),
+        (back(500).create_coin(address, 500, Memos::None), false),
+        (
+            back(1000).extend((0..1025).map(|_| {
+                Condition::CreateCoinAnnouncement(CreateCoinAnnouncement::new(announcement(1)))
+            })),
+            false,
+        ),
+        (back(1000).remark(large), false),
+        (back(1000).remark(many), false),
+    ] {
+        let coin = test.sim.new_coin(address, 1000);
+        let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+        let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+        let between = Coin::new(coin.coin_id(), puzzle_hash, 1000);
+        let approval = test.use_coin(
+            &mut ctx,
+            coin,
+            Conditions::new().create_coin(puzzle_hash, 1000, Memos::None),
+        )?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+        ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
+        coin_spends.extend(ctx.take());
+
+        let result = request(&test, coin_spends);
+
+        if is_possible {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainPayment);
+        }
+    }
+
+    Ok(())
+}
+
+/// An NFT could have a program for its metadata that takes up more memory than nodes allow.
+#[test]
+fn test_nfts_in_between_can_be_spent() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+
+    for (rounds, is_possible) in [(0, true), (20_000, false)] {
+        let coin = test.sim.new_coin(address, 1001);
+
+        // Makes a lot of pairs that aren't used, again and again until there are no rounds left.
+        let mut pairs = ctx.one();
+        for _ in 0..20 {
+            pairs = ctx.alloc(&clvm_list!(4, 1, pairs))?;
+        }
+        let next = clvm_list!(2, 2, clvm_list!(4, 2, clvm_list!(17, 3, clvm_quote!(1))));
+        let again = ctx.alloc(&clvm_list!(4, pairs, next))?;
+        let round = ctx.alloc(&clvm_list!(
+            2,
+            clvm_list!(3, 3, clvm_quote!(again), clvm_quote!(())),
+            1
+        ))?;
+        let waste = clvm_list!(
+            2,
+            clvm_quote!(round),
+            clvm_list!(4, clvm_quote!(round), clvm_quote!(rounds))
+        );
+
+        // It returns the same metadata and program.
+        let updater = ctx.alloc(&clvm_list!(
+            4,
+            clvm_list!(4, 2, clvm_list!(4, 5, ())),
+            clvm_list!(4, clvm_list!(6, clvm_list!(4, waste, ())), ())
+        ))?;
+        let updater_hash = ctx.tree_hash(updater).into();
+
+        let hint = ctx.hint(address)?;
+        let conditions = Conditions::new()
+            .create_coin(address, 1, hint)
+            .create_coin(address, 1000, Memos::None)
+            .update_nft_metadata(updater, NodePtr::NIL);
+        let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+        let puzzle_hash = ctx.tree_hash(puzzle).into();
+        let metadata = ctx.alloc_hashed(&())?;
+        let (launch, nft) = Launcher::new(coin.coin_id(), 1001).mint_eve_nft(
+            &mut ctx,
+            puzzle_hash,
+            metadata,
+            updater_hash,
+            address,
+            0,
+        )?;
+        let _ = nft.spend(&mut ctx, Spend::new(puzzle, NodePtr::NIL))?;
+
+        let approval = test.use_coin(&mut ctx, coin, launch)?;
+        let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let result = request(&test, coin_spends);
+
+        if is_possible {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UncertainPayment);
+        }
+    }
+
+    Ok(())
+}

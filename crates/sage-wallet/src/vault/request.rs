@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::nft::NftIntermediateLauncherArgs,
+    chia::{
+        consensus::spendbundle_conditions::get_conditions_from_spendbundle,
+        puzzle_types::nft::NftIntermediateLauncherArgs,
+    },
     clvm_traits::{FromClvm, ToClvm, match_quote},
     clvm_utils::{tree_hash, tree_hash_from_bytes},
     clvmr::{Allocator, NodePtr},
@@ -13,7 +16,9 @@ use chia_wallet_sdk::{
     },
     prelude::*,
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
-    types::{announcement_id, puzzles::DelegatedPuzzleFeederSolution, run_puzzle},
+    types::{
+        MAINNET_CONSTANTS, announcement_id, puzzles::DelegatedPuzzleFeederSolution, run_puzzle,
+    },
 };
 use itertools::Itertools;
 
@@ -27,6 +32,13 @@ use crate::{
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
 /// has it can submit it, and the coins that it spends can't be used for anything else.
 pub const MAX_REQUEST_DURATION: u64 = 7 * 24 * 60 * 60;
+
+/// What a coin in between can cost if the vault doesn't insist on it, which is far more than it needs.
+/// Nodes allow half of a block, but they also turn down what takes them too long.
+const MAX_COST_IN_BETWEEN: u64 = 550_000_000;
+
+/// How many atoms, and how many pairs, nodes allow for the cost of a whole block.
+const MAX_BLOCK_NODES: u128 = 60_000_000;
 
 impl VaultCheck<'_> {
     /// Checks a transaction that Sage didn't make. On top of the usual rules, the SDK's parser has
@@ -672,8 +684,9 @@ struct OpenedInput {
     /// Whether its puzzle ignores the solution, and nothing else about the spend makes a difference
     /// either, so it always does the same thing.
     is_fixed: bool,
-    /// Whether it needs anything other than announcements, such as somebody's signature.
-    needs_more: bool,
+    /// Whether nodes accept it without anything else, such as somebody's signature. It could still
+    /// assert what other spends announce.
+    is_accepted: bool,
     /// The announcement that says everything about what a singleton launcher does.
     launch_announcement: Option<Announcement>,
     announcements: Vec<Announcement>,
@@ -743,7 +756,7 @@ impl OpenedInput {
                 puzzle.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into()
             }),
             is_fixed,
-            needs_more,
+            is_accepted: is_fixed && !needs_more && do_nodes_accept(spend),
             launch_announcement: is_launcher.then(|| {
                 Announcement::Coin(announcement_id(
                     coin.coin_id(),
@@ -787,7 +800,7 @@ impl OpenedInput {
 
         // Other spends could be missing by then. That goes for what they announce, and for anything
         // that they add to what this coin holds.
-        let can_happen_alone = !self.needs_more
+        let can_happen_alone = self.is_accepted
             && self.created_amount() <= i128::from(self.coin.amount)
             && self
                 .assertions
@@ -796,6 +809,36 @@ impl OpenedInput {
 
         is_insisted_on || can_happen_alone
     }
+}
+
+/// Whether nodes accept a spend that doesn't need a signature, before the 3.0 hard fork as well as
+/// after it. There are limits to what one can do, cost, and take up in memory.
+fn do_nodes_accept(spend: &CoinSpend) -> bool {
+    let constants = &*MAINNET_CONSTANTS;
+    let spend_bundle = SpendBundle::new(vec![spend.clone()], Signature::default());
+    let fork_height = constants.hard_fork2_height;
+
+    [fork_height.saturating_sub(1), fork_height]
+        .into_iter()
+        .all(|height| {
+            let mut allocator = Allocator::new();
+
+            get_conditions_from_spendbundle(
+                &mut allocator,
+                &spend_bundle,
+                MAX_COST_IN_BETWEEN,
+                height,
+                constants,
+            )
+            .is_ok_and(|conditions| {
+                let max_count = u128::from(conditions.cost) * MAX_BLOCK_NODES
+                    / u128::from(constants.max_block_cost_clvm);
+
+                [allocator.atom_count(), allocator.pair_count()]
+                    .into_iter()
+                    .all(|count| count as u128 <= max_count)
+            })
+        })
 }
 
 /// Whether it's what NFTs are minted through, with everything that decides what it does.
