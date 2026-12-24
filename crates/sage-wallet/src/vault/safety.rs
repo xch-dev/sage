@@ -7,7 +7,8 @@
 //! 1. The vault only runs quoted lists of conditions, so there's no solution to change later.
 //! 2. Every spend works once. It either sends a message to a coin that's spent with it, or names
 //!    its own coin. Every message goes to a coin whose spend is in the transaction, and approves
-//!    exactly what that spend does, which has to be quoted too.
+//!    exactly what that spend does, which has to be quoted too. That spend can't take any message
+//!    that's from another transaction.
 //! 3. Spends that change the vault's keys, or that are the first with new ones, name their coin.
 //! 4. Everything expires, except for creating a vault and offers that are meant to last.
 //! 5. Other than that, the vault only recreates itself. The coins it can create are recovery
@@ -53,6 +54,7 @@ use chia_wallet_sdk::{
         run_puzzle,
     },
 };
+use itertools::Itertools;
 use sage_database::{VaultConfig, VaultLayout, VaultMember, VaultRecoveryConfig, VaultSigners};
 use thiserror::Error;
 
@@ -704,6 +706,8 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::NoExpiration.into());
         }
 
+        check_received_messages(spends, &approvals)?;
+
         let only_vault = self.check_shared_coins(&mut allocator, spends, &approvals)?;
         approvals.retain(|approval| only_vault.contains(&approval.coin_id));
 
@@ -1125,6 +1129,33 @@ fn find_by_hash(allocator: &Allocator, root: NodePtr, hash: TreeHash) -> Option<
     }
 
     None
+}
+
+/// Checks that the coins only take what the vault approves here. If one of them also took what's
+/// approved in another transaction, both could happen at once.
+fn check_received_messages(spends: &Spends<'_>, approvals: &[Approval]) -> Result<(), WalletError> {
+    for coin_id in approvals.iter().map(|approval| approval.coin_id).unique() {
+        let spend = spends
+            .get(&coin_id)
+            .ok_or(VaultSafetyError::MissingSpend(coin_id))?;
+
+        let received = run_conditions(&spend.puzzle_reveal, &spend.solution)?
+            .iter()
+            .filter_map(Condition::as_receive_message)
+            .filter(|received| received.mode == VAULT_MESSAGE_MODE)
+            .count();
+
+        let approved = approvals
+            .iter()
+            .filter(|approval| approval.coin_id == coin_id)
+            .count();
+
+        if received > approved {
+            return Err(VaultSafetyError::WrongApproval(coin_id).into());
+        }
+    }
+
+    Ok(())
 }
 
 /// Checks that a launcher can only be used for what's in the transaction. Anyone can spend one, so

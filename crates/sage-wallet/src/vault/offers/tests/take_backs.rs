@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::nft::NftMetadata, driver::PartialOfferAsset, prelude::*,
+    chia::puzzle_types::nft::NftMetadata,
+    driver::{PartialOfferAsset, PartialOfferBundle},
+    prelude::*,
 };
 use indexmap::indexmap;
 use test_log::test;
@@ -285,6 +287,38 @@ async fn test_cancel_while_taking_back() -> anyhow::Result<()> {
         assert_eq!(coin_ids.contains(&first.coin_id), !is_submitted);
         assert!(coin_ids.contains(&second.coin_id));
     }
+
+    Ok(())
+}
+
+/// The coin that's for sale can insist on a fee itself, which comes from what the vault pays.
+#[test(tokio::test)]
+async fn test_fill_a_partial_offer_with_a_fee_after_a_take_back_is_over() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let made = alice
+        .wallet
+        .make_partial_offer(PartialOfferRequest {
+            offered_asset_id: Some(asset_id),
+            offered_amount: 100,
+            requested_asset: PartialOfferAsset::Xch,
+            requested_amount: 200,
+            min_requested_amount: Some(10),
+            expires_at: Some(now() + 1000),
+            required_fee: Some(3),
+            fee: 0,
+            selected_coin_ids: Vec::new(),
+        })
+        .await?;
+    alice.transact(made.coin_spends).await?;
+    wait_for_sync(&mut alice).await?;
+    let (_vault, wallet) = open_with_take_back(&mut alice).await?;
+
+    let bundle = PartialOfferBundle::from_coin(made.partial_offer);
+    let taken = wallet.wallet.take_partial_offer(&bundle, 100, 5).await?;
+    let coin_spends = taken.offer.take(taken.spend_bundle).coin_spends;
+    transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_cat(&wallet, asset_id, 50).await?;
 
     Ok(())
 }

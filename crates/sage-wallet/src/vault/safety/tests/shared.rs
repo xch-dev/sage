@@ -1,14 +1,18 @@
 //! Coins that somebody else can spend too, along with other coins.
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::{LineageProof, Memos},
+    chia::puzzle_types::{
+        LineageProof, Memos,
+        offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+    },
     clvm_utils::ToTreeHash,
     driver::{Cat, CatInfo, CatSpend, ClawbackV2},
     prelude::*,
-    puzzles::SINGLETON_LAUNCHER_HASH,
+    puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
+    types::{payment_assertion, tree_hash_notarized_payment},
 };
 
-use crate::VaultSafetyError;
+use crate::{VAULT_MESSAGE_MODE, VaultSafetyError};
 
 use super::{EXPIRES_AT, SPEND, Test, expires, message};
 
@@ -99,8 +103,10 @@ fn test_rule_9_nothing_depends_on_shared_coins() -> anyhow::Result<()> {
     }
 
     // What's missing isn't insisted on, so whoever changes the transaction could have it.
-    let (test, coin_spends, _) = both(pay(100), pay(990))?;
-    test.refuse(SPEND, coin_spends, VaultSafetyError::LeftOver);
+    for own in [pay(990), pay(990).reserve_fee(9)] {
+        let (test, coin_spends, _) = both(pay(100), own)?;
+        test.refuse(SPEND, coin_spends, VaultSafetyError::LeftOver);
+    }
 
     Ok(())
 }
@@ -231,6 +237,86 @@ fn test_rule_9_revocable_tokens() -> anyhow::Result<()> {
         shared
     );
     assert_eq!(check(&[(first, assertion())], Some(pay(1000)))?, shared);
+
+    Ok(())
+}
+
+/// If a coin also took what another transaction approves, both could happen at once.
+#[test]
+fn test_rule_2_coins_take_nothing_else() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let coin = test.sim.new_coin(test.address().tree_hash().into(), 1000);
+    let sender = ctx.alloc(&test.vault.coin.puzzle_hash)?;
+
+    let conditions = [
+        test.recreate(),
+        test.use_coin(
+            &mut ctx,
+            coin,
+            pay(1000).receive_message(VAULT_MESSAGE_MODE, vec![1; 32].into(), vec![sender]),
+        )?,
+        expires(),
+    ];
+    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    test.refuse(
+        SPEND,
+        coin_spends,
+        VaultSafetyError::WrongApproval(coin.coin_id()),
+    );
+
+    Ok(())
+}
+
+/// What the vault pays through a settlement coin can come from what's left over. But if another coin
+/// makes the same payment, nothing says that this one has to.
+#[tokio::test]
+async fn test_rule_9_payments_count_once() -> anyhow::Result<()> {
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let payment = NotarizedPayment::new(
+        Bytes32::new([1; 32]),
+        vec![Payment::new(STRANGER, 300, Memos::None)],
+    );
+    let assertion = payment_assertion(
+        settlement,
+        tree_hash_notarized_payment(&SpendContext::new(), &payment),
+    );
+    let pay = |left: u64| {
+        pay(left)
+            .create_coin(settlement, 0, Memos::None)
+            .with(assertion)
+    };
+    let settle = |coin: Coin| {
+        SettlementLayer.construct_coin_spend(
+            &mut SpendContext::new(),
+            coin,
+            SettlementPaymentsSolution::new(vec![payment.clone()]),
+        )
+    };
+
+    for (left, is_made_twice, is_accepted) in
+        [(700, false, true), (699, false, false), (700, true, false)]
+    {
+        let shared = Conditions::new().create_coin(Bytes32::new([9; 32]), 100, Memos::None);
+        let (mut test, mut coin_spends, shared_id) = both(shared, pay(left))?;
+        let own = coin_spends
+            .iter()
+            .find(|spend| spend.coin.amount == 1000)
+            .expect("a coin")
+            .coin;
+        assert_ne!(own.coin_id(), shared_id);
+        coin_spends.push(settle(Coin::new(own.coin_id(), settlement, 0))?);
+
+        if is_made_twice {
+            coin_spends.push(settle(test.sim.new_coin(settlement, 300))?);
+        }
+
+        if is_accepted {
+            test.accept(SPEND, coin_spends, &[1]).await?;
+        } else {
+            test.refuse(SPEND, coin_spends, VaultSafetyError::LeftOver);
+        }
+    }
 
     Ok(())
 }
