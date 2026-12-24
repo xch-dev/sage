@@ -4,7 +4,13 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { BadgeMinus, BadgePlus, BoxIcon, ForwardIcon } from 'lucide-react';
-import { TransactionOutput, TransactionSummary, Unit } from '../bindings';
+import {
+  Amount,
+  TransactionInput,
+  TransactionOutput,
+  TransactionSummary,
+  Unit,
+} from '../bindings';
 import { formatNumber } from '../i18n';
 import { AddressLabels } from './AddressLabels';
 import { RevocableWarning } from './RevocableWarning';
@@ -75,7 +81,7 @@ export function AdvancedTransactionSummary({
             .sort((a, b) => a.sort - b.sort)
             .map((spent) => (
               <div
-                key={spent.coinId}
+                key={`${spent.coinId}-${spent.badge}`}
                 className='flex flex-col gap-1 border border-border p-1.5 rounded-md bg-card/50'
               >
                 <div className='flex items-center gap-2'>
@@ -169,9 +175,25 @@ export function calculateTransaction(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
   );
 
-  const addXch = (output: TransactionOutput) => {
+  const spendXch = (coinId: string, mojos: Amount | BigNumber) => {
+    spent.push({
+      badge: 'Chia',
+      label: formatFungibleAmount({
+        mojos: BigNumber(mojos),
+        precision: xch.precision,
+        ticker: xch.ticker,
+      }),
+      coinId,
+      sort: 1,
+    });
+  };
+
+  const addXch = (
+    output: TransactionOutput,
+    mojos = BigNumber(output.amount),
+  ) => {
     const fungible = {
-      mojos: BigNumber(output.amount),
+      mojos,
       precision: xch.precision,
       ticker: xch.ticker,
     };
@@ -186,25 +208,40 @@ export function calculateTransaction(
     });
   };
 
+  // A singleton usually has 1 mojo. If it has more, that's XCH that goes wherever it does.
+  const spendSingleton = (
+    coin: Omit<SpentCoin, 'coinId'>,
+    input: TransactionInput,
+  ) => {
+    spent.push({ ...coin, coinId: input.coin_id });
+
+    const held = BigNumber(input.amount).minus(1);
+    if (held.gt(0)) spendXch(input.coin_id, held);
+  };
+
   // Only an odd amount is the singleton itself. Anything else it creates is XCH.
-  const isSingleton = (output: TransactionOutput) =>
-    BigNumber(output.amount).mod(2).eq(1);
+  const addSingletonOutput = (
+    coin: Pick<CreatedCoin, 'badge' | 'label' | 'assetKey' | 'sort'>,
+    output: TransactionOutput,
+  ) => {
+    const amount = BigNumber(output.amount);
+
+    if (amount.mod(2).eq(0)) {
+      if (!amount.isZero()) addXch(output);
+      return;
+    }
+
+    created.push({ ...coin, ...outputRecipient(output) });
+
+    if (amount.gt(1)) addXch(output, amount.minus(1));
+  };
 
   for (const input of inputs) {
     const isEphemeral = outputCoinIds.has(input.coin_id);
 
     if (input.asset && !input.asset.asset_id) {
       if (!isEphemeral) {
-        spent.push({
-          badge: 'Chia',
-          label: `${formatNumber({
-            value: fromMojos(input.amount, xch.precision),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: xch.precision,
-          })} ${xch.ticker}`,
-          coinId: input.coin_id,
-          sort: 1,
-        });
+        spendXch(input.coin_id, input.amount);
       }
 
       for (const output of input.outputs) {
@@ -258,92 +295,63 @@ export function calculateTransaction(
     }
 
     if (input.asset?.kind === 'did') {
-      if (!isEphemeral) {
-        spent.push({
-          badge: t`Profile`,
-          label: input.asset.name ?? t`Unnamed`,
-          coinId: input.coin_id,
-          sort: 3,
-        });
-      }
+      const coin = {
+        badge: t`Profile`,
+        label: input.asset.name ?? t`Unnamed`,
+        sort: 3,
+      };
+      const assetKey = `did:${input.asset.asset_id ?? input.coin_id}`;
+
+      if (!isEphemeral) spendSingleton(coin, input);
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
           continue;
         }
 
-        if (isSingleton(output)) {
-          created.push({
-            badge: t`Profile`,
-            label: input.asset.name ?? t`Unnamed`,
-            assetKey: `did:${input.asset.asset_id ?? input.coin_id}`,
-            ...outputRecipient(output),
-            sort: 3,
-          });
-        } else if (!BigNumber(output.amount).isZero()) {
-          addXch(output);
-        }
+        addSingletonOutput({ ...coin, assetKey }, output);
       }
     }
 
     if (input.asset?.kind === 'nft') {
-      if (!isEphemeral) {
-        spent.push({
-          badge: 'NFT',
-          label: input.asset.name ?? t`Unknown`,
-          coinId: input.coin_id,
-          sort: 4,
-        });
-      }
+      const coin = {
+        badge: 'NFT',
+        label: input.asset.name ?? t`Unknown`,
+        sort: 4,
+      };
+      const assetKey = `nft:${input.asset.asset_id ?? input.coin_id}`;
+
+      if (!isEphemeral) spendSingleton(coin, input);
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
           continue;
         }
 
-        if (isSingleton(output)) {
-          created.push({
-            badge: 'NFT',
-            label: input.asset.name ?? t`Unknown`,
-            assetKey: `nft:${input.asset.asset_id ?? input.coin_id}`,
-            ...outputRecipient(output),
-            sort: 4,
-          });
-        } else if (!BigNumber(output.amount).isZero()) {
-          addXch(output);
-        }
+        addSingletonOutput({ ...coin, assetKey }, output);
       }
     }
 
     if (input.asset?.kind === 'option') {
-      if (!isEphemeral) {
-        spent.push({
-          badge: 'Option',
-          label: input.asset.name ?? t`Untitled`,
-          coinId: input.coin_id,
-          sort: 5,
-        });
-      }
+      const coin = {
+        badge: 'Option',
+        label: input.asset.name ?? t`Untitled`,
+        sort: 5,
+      };
+      const assetKey = `option:${input.asset.asset_id ?? input.coin_id}`;
+
+      if (!isEphemeral) spendSingleton(coin, input);
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
           continue;
         }
 
-        if (isSingleton(output)) {
-          created.push({
-            badge: 'Option',
-            label: input.asset.name ?? t`Untitled`,
-            assetKey: `option:${input.asset.asset_id ?? input.coin_id}`,
-            ...outputRecipient(output),
-            sort: 5,
-          });
-        } else if (!BigNumber(output.amount).isZero()) {
-          addXch(output);
-        }
+        addSingletonOutput({ ...coin, assetKey }, output);
       }
     }
   }
+
   return { spent, created };
 }
 

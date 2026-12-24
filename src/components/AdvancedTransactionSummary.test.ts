@@ -90,6 +90,32 @@ describe('calculateTransaction', () => {
       expect(created[1].fungible?.mojos.toNumber()).toBe(5000);
     },
   );
+
+  it.each(['nft', 'did', 'option'])(
+    'reports XCH that is sent inside an %s',
+    (kind) => {
+      const singleton = { asset_id: 'launcher', kind, name: 'Singleton' };
+      const move = (from: number, to: number) => {
+        const moved = { ...input('singleton', from, [output('child', to)]) };
+        const { spent, created } = calculateTransaction(xch, {
+          fee: 0,
+          handles: [],
+          inputs: [{ ...moved, asset: singleton }],
+        } as unknown as TransactionSummary);
+        return [spent, created].map((coins) => coins.map((coin) => coin.label));
+      };
+
+      expect(move(1, 1)).toEqual([['Singleton'], ['Singleton']]);
+      expect(move(1, 500_000_000_001)).toEqual([
+        ['Singleton'],
+        ['Singleton', '0.5 XCH'],
+      ]);
+      expect(move(500_000_000_001, 1)).toEqual([
+        ['Singleton', '0.5 XCH'],
+        ['Singleton'],
+      ]);
+    },
+  );
 });
 
 function send(address: string, amount: number | string) {
