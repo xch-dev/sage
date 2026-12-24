@@ -359,7 +359,7 @@ impl Sage {
             return Ok(payer);
         }
 
-        let payers = self.vault_payers().await?;
+        let payers = self.vault_payers(self.open_vault_id()).await?;
         let richest = payers.first().ok_or(Error::NoVaultPayer)?;
         Ok(Some(richest.fingerprint))
     }

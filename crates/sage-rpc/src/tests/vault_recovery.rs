@@ -1682,9 +1682,9 @@ async fn connect(app: &TestApp, fingerprint: u32) -> Result<sqlx::SqlitePool> {
 async fn change_keys_later(app: &TestApp, coin: Coin, payer: u32) -> Result<()> {
     pay(app, coin, false).await?;
     let fingerprint = app.sage.read().await.wallet()?.fingerprint;
-    let pool = connect(app, fingerprint).await?;
+    let mut tx = connect(app, fingerprint).await?.begin().await?;
     sqlx::query("UPDATE vault_transactions SET is_submitted = TRUE")
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
     sqlx::query(
         "
@@ -1692,8 +1692,9 @@ async fn change_keys_later(app: &TestApp, coin: Coin, payer: u32) -> Result<()> 
         SELECT hash, zeroblob(96), zeroblob(8), unixepoch() + 1000 FROM vault_transactions
         ",
     )
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     app.change_vault_keys(ChangeVaultKeys {
         payer: Some(payer),
@@ -1859,4 +1860,163 @@ async fn test_cancelled_fee_of_a_free_finish() -> Result<()> {
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await
+}
+
+/// A free finish takes the place of one that was paid for and cancelled, and isn't kept once it's
+/// cancelled too. The first one could still be confirmed.
+#[tokio::test]
+async fn test_cancelled_payment_is_held_after_a_free_finish() -> Result<()> {
+    let (mut app, fingerprint) = finish_for_somebody_else().await?;
+    cancel(&app).await?;
+    let (payer, _) = add_payer(&mut app, &[1_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+    set_elapsed(&app, WAIT).await?;
+
+    for fee in [100, 0] {
+        app.finish_vault_recovery(FinishVaultRecovery {
+            accept_unknown_keys: true,
+            payer: (fee > 0).then_some(payer),
+            fee: Amount::u64(fee),
+            ..finish()
+        })
+        .await?;
+        cancel(&app).await?;
+    }
+
+    let db = app.sage.read().await.wallet()?.db.clone();
+    assert!(db.vault_operations().await?.is_empty());
+
+    app.login(Login { fingerprint: payer }).await?;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    expire_payment(&app, payer).await
+}
+
+/// The coin of a wallet that pays for the last operation. The wallet has to hold just that one.
+async fn paid_coin(app: &TestApp, payer: u32) -> Result<Bytes32> {
+    let pool = connect(app, payer).await?;
+    let held: Vec<u8> = sqlx::query_scalar("SELECT coin_hash FROM held_coins")
+        .fetch_one(&pool)
+        .await?;
+    let coin_id = Bytes32::try_from(held.as_slice())?;
+    let operation = last_operation(app).await?;
+    assert!(
+        operation
+            .spend_bundle
+            .coin_spends
+            .iter()
+            .any(|spend| spend.coin.coin_id() == coin_id)
+    );
+
+    Ok(coin_id)
+}
+
+/// Whatever a wallet paid for before spends the same coin of the vault, so the next attempt can use
+/// its coins again. Nodes would only replace the first one with something that does.
+#[tokio::test]
+async fn test_same_payer_after_cancelling() -> Result<()> {
+    let (mut app, fingerprint, coins) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[6_000_000, 6_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    change_keys_later(&app, coins[0], payer).await?;
+    let first = paid_coin(&app, payer).await?;
+    cancel(&app).await?;
+
+    let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
+    assert_eq!(payers[0].balance, Amount::u64(12_000_000));
+
+    app.change_vault_keys(ChangeVaultKeys {
+        payer: Some(payer),
+        fee: Amount::u64(200),
+        ..new_custody_key()
+    })
+    .await?;
+    assert_eq!(paid_coin(&app, payer).await?, first);
+    assert_eq!(count_held(&app, payer).await?, 1);
+    cancel(&app).await?;
+
+    let response = app
+        .start_vault_recovery(StartVaultRecovery {
+            payer: Some(payer),
+            fee: Amount::u64(300),
+            ..start(Some(2))
+        })
+        .await?;
+    assert_eq!(response.payer.map(|payer| payer.fingerprint), Some(payer));
+    assert_eq!(paid_coin(&app, payer).await?, first);
+
+    Ok(())
+}
+
+/// Finishing a recovery later doesn't need anything that was held before.
+#[tokio::test]
+async fn test_payment_expires_while_a_finish_waits() -> Result<()> {
+    let (mut app, fingerprint, coins) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[6_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    change_keys_later(&app, coins[0], payer).await?;
+    cancel(&app).await?;
+
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    set_elapsed(&app, 0).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+    bury(&app).await?;
+
+    let db = app.sage.read().await.wallet()?.db.clone();
+    timeout(Duration::from_secs(20), async {
+        while db.vault_operations().await?.len() > 1 {
+            sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    app.login(Login { fingerprint: payer }).await?;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    expire_payment(&app, payer).await
+}
+
+/// The change of what a wallet paid for is known without opening it, even if the vault is gone.
+#[tokio::test]
+async fn test_change_of_a_deleted_vault() -> Result<()> {
+    for is_deleted in [false, true] {
+        let (mut app, fingerprint, _) = setup().await?;
+        let (payer, _) = add_payer(&mut app, &[1_000_000]).await?;
+        app.login(Login { fingerprint }).await?;
+        wait_for(&app, |info| info.setup.is_some()).await?;
+        app.change_vault_keys(ChangeVaultKeys {
+            payer: Some(payer),
+            fee: Amount::u64(100),
+            ..new_custody_key()
+        })
+        .await?;
+        wait_for_change(&app).await?;
+        wait_until_final(&app).await?;
+
+        if is_deleted {
+            app.delete_wallet(DeleteWallet {
+                fingerprint,
+                delete_keys: true,
+            })
+            .await?;
+        }
+
+        let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
+        assert_eq!(payers[0].balance, Amount::u64(999_900));
+    }
+
+    Ok(())
 }
