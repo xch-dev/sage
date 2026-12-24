@@ -54,9 +54,13 @@ impl Wallet {
             .collect::<Result<Vec<_>, _>>()?;
         let certain = CertainSpends::find(&inputs, signed);
         // The coins that come from the wallet's own ones, directly or not. Their value is shown as
-        // leaving those.
-        let derived_coin_ids = derived_coin_ids(&inputs, |coin_id| {
-            certain.own_coin_ids.contains(coin_id) || signed.shared.contains(coin_id)
+        // leaving those. If a coin creates more than it has, that could be what the wallet's coins
+        // leave.
+        let derived_coin_ids = derived_coin_ids(&inputs, |input| {
+            let coin_id = input.coin_id();
+            certain.own_coin_ids.contains(&coin_id)
+                || signed.shared.contains(&coin_id)
+                || input.creates_more()
         });
 
         // Making a payment once is enough, no matter how many times it's asked for.
@@ -206,17 +210,14 @@ impl Wallet {
 /// The coins that come from some of the inputs, including through others.
 fn derived_coin_ids(
     inputs: &[OpenedInput],
-    is_source: impl Fn(&Bytes32) -> bool,
+    is_source: impl Fn(&OpenedInput) -> bool,
 ) -> HashSet<Bytes32> {
     let by_coin_id: HashMap<Bytes32, &OpenedInput> = inputs
         .iter()
         .map(|input| (input.coin_id(), input))
         .collect();
     let mut derived = HashSet::new();
-    let mut remaining: Vec<&OpenedInput> = inputs
-        .iter()
-        .filter(|input| is_source(&input.coin_id()))
-        .collect();
+    let mut remaining: Vec<&OpenedInput> = inputs.iter().filter(|input| is_source(input)).collect();
 
     while let Some(input) = remaining.pop() {
         for coin_id in input.created_coin_ids() {
@@ -446,6 +447,8 @@ struct OpenedInput {
     notarized_payments: Vec<CertainPayment>,
     /// Whether its puzzle ignores the solution, so it always does the same thing.
     is_fixed: bool,
+    /// Whether it's the coin between an NFT's launcher and the coin that mints it.
+    is_intermediate_launcher: bool,
     /// Whether it's a singleton launcher, whose announcement says everything about what it does.
     is_launcher: bool,
     /// Whether it's fixed and doesn't need anything else, so it can happen at any time.
@@ -470,8 +473,9 @@ impl OpenedInput {
         let notarized_payments = parse_payments(&allocator, spend, puzzle, p2_spend);
 
         let is_real = !is_placeholder_spend(spend);
+        let is_intermediate_launcher = is_intermediate_launcher(&allocator, puzzle);
         let mut is_fixed = is_real
-            && (is_intermediate_launcher(&allocator, puzzle)
+            && (is_intermediate_launcher
                 || (!input.kind.has_other_owner()
                     && p2_spend.is_some_and(|(puzzle, _)| {
                         <match_quote!(NodePtr)>::from_clvm(&allocator, puzzle.ptr()).is_ok()
@@ -515,6 +519,7 @@ impl OpenedInput {
         Ok(Self {
             notarized_payments,
             is_fixed,
+            is_intermediate_launcher,
             is_launcher: is_real && coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into(),
             stands_alone: is_fixed && stands_alone(spend)?,
             announcements,
@@ -526,6 +531,15 @@ impl OpenedInput {
 
     fn coin_id(&self) -> Bytes32 {
         self.input.coin_spend.coin.coin_id()
+    }
+
+    /// Whether it uses XCH that other coins leave. The coin that mints an NFT only ever needs a
+    /// single mojo for it.
+    fn creates_more(&self) -> bool {
+        !matches!(self.input.kind, CoinKind::Cat { .. })
+            && !self.is_intermediate_launcher
+            && !is_placeholder_spend(&self.input.coin_spend)
+            && created_amount(&self.input.outputs) > i128::from(self.input.coin_spend.coin.amount)
     }
 
     fn created_coin_ids(&self) -> impl Iterator<Item = Bytes32> {

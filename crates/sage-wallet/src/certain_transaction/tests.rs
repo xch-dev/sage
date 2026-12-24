@@ -794,6 +794,81 @@ async fn test_fee_with_uncertain_outputs() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Somebody else's coin can create more than it has out of what the wallet's coins leave, so that's
+/// the wallet's as well.
+#[test(tokio::test)]
+async fn test_fee_through_coins_that_create_more() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let returned = |amount: u64| {
+        Conditions::new()
+            .create_coin(alice.puzzle_hash, amount - 1, Memos::None)
+            .create_coin(OTHER, 1, Memos::None)
+    };
+
+    // A coin with nothing in it, directly and through another coin.
+    let puzzle_hash = quoted_spend(OTHER, 1000, returned(1000))?.coin.puzzle_hash;
+    let passed_on = Conditions::new().create_coin(puzzle_hash, 1000, Memos::None);
+    let passed_on_hash = quoted_spend(OTHER, 1000, passed_on.clone())?
+        .coin
+        .puzzle_hash;
+
+    for is_direct in [true, false] {
+        let next = if is_direct {
+            puzzle_hash
+        } else {
+            passed_on_hash
+        };
+        let given = Conditions::new().create_coin(next, 1000, Memos::None);
+        let other = quoted_spend(OTHER, 0, given)?;
+        let mut parent = other.coin.coin_id();
+        let spent = Conditions::new().assert_concurrent_spend(parent);
+        let mut coin_spends = vec![spend(&alice, coin, spent)?, other];
+
+        if !is_direct {
+            coin_spends.push(quoted_spend(parent, 1000, passed_on.clone())?);
+            parent = coin_spends[2].coin.coin_id();
+        }
+
+        let last = quoted_spend(parent, 1000, returned(1000))?;
+        let last_id = last.coin.coin_id();
+        coin_spends.push(last);
+
+        let transaction = certain(&alice, coin_spends).await?;
+        assert!(shown(&transaction).contains(&(last_id, vec![(OTHER, 1)])));
+        assert_eq!(transaction.actual_fee, Some(999));
+    }
+
+    // A settlement coin that pays more than it has.
+    let last = quoted_spend(OTHER, 1000, returned(1000))?.coin.puzzle_hash;
+    let (paid, assertion) = settle(OTHER, 0, coin.coin_id(), &[(last, 1000)])?;
+    let last = quoted_spend(paid.coin.coin_id(), 1000, returned(1000))?;
+    let spent = Conditions::new()
+        .with(assertion)
+        .assert_concurrent_spend(last.coin.coin_id());
+    let spent = spend(&alice, coin, spent)?;
+    let transaction = certain(&alice, vec![spent, paid, last]).await?;
+    assert_eq!(transaction.actual_fee, Some(999));
+
+    // Others can pay for something with several coins too, and one of them creates everything.
+    let (paid, assertion) = settle(OTHER, 8, coin.coin_id(), &[(alice.puzzle_hash, 8)])?;
+    let given = Conditions::new().create_coin(settlement_puzzle_hash(), 8, Memos::None);
+    let first = quoted_spend(OTHER, 5, given)?;
+    let second = quoted_spend(OTHER, 3, Conditions::new())?;
+    let mut paid = paid;
+    paid.coin.parent_coin_info = first.coin.coin_id();
+    let paid_id = paid.coin.coin_id();
+    let spent = Conditions::new()
+        .create_coin(OTHER, 1000, Memos::None)
+        .with(assertion);
+    let spent = spend(&alice, coin, spent)?;
+    let transaction = certain(&alice, vec![spent, first, second, paid]).await?;
+    assert_eq!(transaction.actual_fee, Some(0));
+    assert!(shown(&transaction).contains(&(paid_id, vec![(alice.puzzle_hash, 8)])));
+
+    Ok(())
+}
+
 /// What the wallet gives is still its own after it goes through other coins, so none of it can be left
 /// out without being a part of the fee.
 #[test(tokio::test)]
