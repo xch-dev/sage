@@ -421,6 +421,19 @@ impl Sage {
             return Err(Error::OfferExpired);
         }
 
+        let parsed_offer = Offer::from_spend_bundle(&mut Allocator::new(), &offer)?;
+        let asset_info = parsed_offer.asset_info();
+
+        for &asset_id in asset_info.cats() {
+            let hidden_puzzle_hash = asset_info
+                .cat(asset_id)
+                .and_then(|cat| cat.hidden_puzzle_hash);
+
+            if self.has_other_terms(asset_id, hidden_puzzle_hash).await? {
+                return Err(WalletError::OtherTokenTerms(asset_id).into());
+            }
+        }
+
         // The handle NFTs are checked right before the offer is taken, rather than relying
         // on the check made when it was viewed.
         if let Some(handle_nft) = self

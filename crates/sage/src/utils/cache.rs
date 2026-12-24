@@ -15,8 +15,13 @@ impl Sage {
     ) -> Result<Asset> {
         let wallet = self.wallet()?;
 
+        // What's saved could be from before a coin of it was seen, so this shows the terms of the one
+        // that it's asked for.
         if let Some(asset) = wallet.db.asset(asset_id).await? {
-            return Ok(asset);
+            return Ok(Asset {
+                hidden_puzzle_hash: hidden_puzzle_hash.or(asset.hidden_puzzle_hash),
+                ..asset
+            });
         }
 
         let testnet = self.network().genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
@@ -63,6 +68,22 @@ impl Sage {
         tx.commit().await?;
 
         Ok(asset)
+    }
+
+    /// A CAT is either revocable, with one hidden puzzle hash, or it isn't. If the wallet holds the CAT
+    /// as something else than what it's about to receive, the wallet wouldn't keep that, and what's
+    /// shown for the CAT wouldn't be what it gets.
+    pub(crate) async fn has_other_terms(
+        &self,
+        asset_id: Bytes32,
+        hidden_puzzle_hash: Option<Bytes32>,
+    ) -> Result<bool> {
+        let existing = self
+            .wallet()?
+            .db
+            .existing_hidden_puzzle_hash(asset_id)
+            .await?;
+        Ok(existing.is_some_and(|existing| existing != hidden_puzzle_hash))
     }
 
     pub async fn cache_nft(

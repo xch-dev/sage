@@ -210,9 +210,6 @@ impl Sage {
             return Err(Error::OfferExpired);
         }
 
-        // A CAT is either revocable, with one hidden puzzle hash, or it isn't. If the wallet
-        // holds the CAT as something else than the offer has it, the wallet wouldn't keep
-        // what it received, and what's shown for the CAT wouldn't be what's traded.
         for asset in [
             partial_offer.info.offered_asset,
             partial_offer.info.requested_asset,
@@ -221,12 +218,9 @@ impl Sage {
                 asset_id,
                 hidden_puzzle_hash,
             } = asset
-                && let Some(existing) = wallet.db.existing_hidden_puzzle_hash(asset_id).await?
-                && existing != hidden_puzzle_hash
+                && self.has_other_terms(asset_id, hidden_puzzle_hash).await?
             {
-                return Err(invalid(
-                    "the offer's CAT has other revocation terms than the same CAT in this wallet",
-                ));
+                return Err(WalletError::OtherTokenTerms(asset_id).into());
             }
         }
 

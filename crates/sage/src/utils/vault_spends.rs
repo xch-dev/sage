@@ -4,8 +4,8 @@ use itertools::Itertools;
 use sage_config::VaultKey;
 use sage_database::VaultSigners;
 use sage_wallet::{
-    CheckedVaultSpends, KeychainVaultSigner, VaultAction, VaultCheck, Wallet, WalletError,
-    WalletKind, is_fully_signed, sign_vault_spends, vault_transaction_hash,
+    CheckedVaultSpends, ChildKind, KeychainVaultSigner, Transaction, VaultAction, VaultCheck,
+    Wallet, WalletError, WalletKind, is_fully_signed, sign_vault_spends, vault_transaction_hash,
 };
 
 use crate::{Error, Result, Sage, derive_vault_key, find_vault_key, unix_time};
@@ -172,11 +172,35 @@ impl Sage {
         Ok(VaultTransactionCheck::Checked(match origin {
             SpendOrigin::Sage | SpendOrigin::LastingOffer => check.check(coin_spends)?,
             SpendOrigin::Request => {
+                self.ensure_same_token_terms(wallet, &coin_spends).await?;
                 check
                     .check_request(coin_spends, 0..address_count, unix_time())?
                     .0
             }
         }))
+    }
+
+    /// Whether a token can be revoked has to be the same for all that the vault has of it.
+    async fn ensure_same_token_terms(
+        &self,
+        wallet: &Wallet,
+        coin_spends: &[CoinSpend],
+    ) -> Result<()> {
+        let transaction = Transaction::from_coin_spends(coin_spends.to_vec())?;
+
+        for output in transaction.inputs.iter().flat_map(|input| &input.outputs) {
+            if let ChildKind::Cat { info, .. } = output.kind.asset()
+                && let Some(receiver) = output.kind.receiver_custody_p2_puzzle_hash()
+                && wallet.db.is_custody_p2_puzzle_hash(receiver).await?
+                && self
+                    .has_other_terms(info.asset_id, info.hidden_puzzle_hash)
+                    .await?
+            {
+                return Err(WalletError::OtherTokenTerms(info.asset_id).into());
+            }
+        }
+
+        Ok(())
     }
 
     /// The secrets of whichever of the keys can sign for one of these sides of a vault.

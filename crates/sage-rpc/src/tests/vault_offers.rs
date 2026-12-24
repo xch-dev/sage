@@ -488,6 +488,95 @@ async fn test_vault_offer_for_a_token() -> Result<()> {
     wait_for_balance(&app, 1900).await
 }
 
+/// Somebody can revoke one of these, and can't revoke the other. They have the same asset ID.
+#[tokio::test]
+async fn test_token_with_other_revocation_terms() -> Result<()> {
+    let (mut app, vault, bob) = setup().await?;
+    let asset_id = issue(&mut app, bob).await?;
+    app.login(Login { fingerprint: vault }).await?;
+    allow_normal_offers(&app).await?;
+    let requested = OfferAmount {
+        asset_id: Some(asset_id.clone()),
+        ..xch(200)
+    };
+    let made = make_for(&app, requested.clone(), None, Some(true), Some(false)).await?;
+    app.login(Login { fingerprint: bob }).await?;
+    take(&app, &made.offer).await?;
+    wait_until_confirmed(&app, 9500).await?;
+
+    app.login(Login { fingerprint: vault }).await?;
+    wait_for_token(&app, &asset_id, 200).await?;
+    let revocable = OfferAmount {
+        hidden_puzzle_hash: Some("07".repeat(32)),
+        ..requested
+    };
+    let made = make_for(&app, revocable, None, Some(true), Some(false)).await?;
+    app.login(Login { fingerprint: bob }).await?;
+    let error = take(&app, &made.offer)
+        .await
+        .expect_err("it isn't what the wallet has");
+    assert!(error.to_string().contains("revocation terms"), "{error}");
+    app.login(Login { fingerprint: vault }).await?;
+
+    // The same goes for what an app asks the vault to sign.
+    app.login(Login { fingerprint: bob }).await?;
+    let sold = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![xch(100)],
+            offered_assets: vec![OfferAmount {
+                asset_id: Some(asset_id.clone()),
+                ..xch(50)
+            }],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: None,
+            never_expires: None,
+            auto_import: false,
+            coin_ids: None,
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+            reserve_coins: None,
+        })
+        .await?;
+    app.login(Login { fingerprint: vault }).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    let taken = wallet.take_offer(decode_offer(&sold.offer)?, 0).await?;
+    let coin_spends: Vec<_> = taken
+        .spend_bundle
+        .coin_spends
+        .iter()
+        .chain(&taken.offer.spend_bundle().coin_spends)
+        .map(json_spend)
+        .collect();
+    let request = || SignCoinSpends {
+        coin_spends: coin_spends.clone(),
+        aggregated_signature: None,
+        auto_submit: false,
+        partial: true,
+    };
+    let token = Bytes32::try_from(hex::decode(&asset_id)?.as_slice())?;
+
+    for hidden_puzzle_hash in [Some(Bytes32::new([7; 32])), None] {
+        let mut tx = wallet.db.tx().await?;
+        tx.update_hidden_puzzle_hash(token, hidden_puzzle_hash)
+            .await?;
+        tx.commit().await?;
+        // Apps have to say what the vault pays for it, so neither of them is signed.
+        let error = app
+            .sign_coin_spends(request())
+            .await
+            .expect_err("it's refused");
+        assert_eq!(
+            error.to_string().contains("revocation terms"),
+            hidden_puzzle_hash.is_some(),
+            "{error}"
+        );
+    }
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_partial_vault_offer() -> Result<()> {
     let (mut app, vault, bob) = setup().await?;
