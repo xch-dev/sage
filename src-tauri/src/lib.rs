@@ -16,6 +16,8 @@ use tokio::sync::{Mutex, RwLock};
 mod app_state;
 mod commands;
 mod error;
+#[cfg(target_os = "linux")]
+mod linux_webview;
 
 #[cfg(not(mobile))]
 use sage_apps as apps;
@@ -485,7 +487,13 @@ fn create_main_window(
         let _ = data_store_identifier;
     }
 
-    builder.build()?;
+    let window = builder.build()?;
+
+    #[cfg(target_os = "linux")]
+    linux_webview::fit_to_window(&window)?;
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
 
     Ok(())
 }
