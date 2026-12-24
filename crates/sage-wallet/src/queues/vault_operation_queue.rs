@@ -217,6 +217,13 @@ impl VaultOperationQueue {
         match step {
             VaultOperationStep::Submit => {
                 if is_vault_operation_waiting(&self.db, status, row.operation.kind).await? {
+                    // It could have seemed to be over while the times of blocks weren't known.
+                    if row.is_ready && row.operation.kind == VaultOperationKind::FinishRecovery {
+                        let mut tx = self.db.tx().await?;
+                        tx.set_vault_operation_ready(row.id, false).await?;
+                        tx.commit().await?;
+                    }
+
                     return self.update(row.id, None, false, None).await;
                 }
 

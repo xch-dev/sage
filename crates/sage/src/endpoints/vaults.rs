@@ -993,5 +993,8 @@ fn match_vault_keys(
 /// The last recovery that the user started, if it was stopped from somewhere else.
 async fn stopped_recovery(db: &Database, status: &VaultStatus) -> Result<Option<String>> {
     let recoveries = db.expected_vault_recoveries().await?;
-    Ok(status.stopped_recovery(&recoveries).map(hex::encode))
+    let stops = db.signed_vault_stops().await?;
+    Ok(status
+        .stopped_recovery(&recoveries, &stops)
+        .map(hex::encode))
 }

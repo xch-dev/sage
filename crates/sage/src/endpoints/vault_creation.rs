@@ -299,7 +299,7 @@ impl Sage {
             tx.commit().await?;
 
             let mut tx = wallet.db.tx().await?;
-            tx.update_vault_operation(row.id, &spend_bundle, fee, None)
+            tx.update_vault_operation(row.id, &spend_bundle, row.operation.payer, fee, None)
                 .await?;
             tx.commit().await?;
         }

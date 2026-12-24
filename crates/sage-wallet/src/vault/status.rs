@@ -11,6 +11,9 @@ use sage_database::{
 
 use crate::{VaultEverydaySide, VaultHashes, VaultSafetyError, WalletError, vault_hashes};
 
+/// Blocks can be a bit later than the time that a transaction in them is compared with, in seconds.
+const MAX_BLOCK_DELAY: u64 = 10 * 60;
+
 /// A vault as it was when it was last synced.
 #[derive(Debug, Clone)]
 pub struct VaultStatus {
@@ -66,7 +69,12 @@ impl VaultStatus {
     }
 
     /// The coin of the last recovery that the user started, if it was stopped from somewhere else.
-    pub fn stopped_recovery(&self, expected: &[ExpectedVaultRecovery]) -> Option<Bytes32> {
+    /// The stops are the ones that this wallet has signed.
+    pub fn stopped_recovery(
+        &self,
+        expected: &[ExpectedVaultRecovery],
+        stops: &[SignedVaultStop],
+    ) -> Option<Bytes32> {
         let (index, recovery) =
             self.history
                 .coins
@@ -80,14 +88,18 @@ impl VaultStatus {
                     Some((index, recovery))
                 })?;
         let coin_id = self.history.coins[index].coin.coin_id();
-        let inner_puzzle_hash = self.history.coins.get(index + 1)?.inner_puzzle_hash?;
-        let stop = SignedVaultStop {
-            coin_id,
-            inner_puzzle_hash,
-        };
+        let next = self.history.coins.get(index + 1)?;
+        let inner_puzzle_hash = next.inner_puzzle_hash?;
 
-        (inner_puzzle_hash != recovery.target_inner_puzzle_hash? && recovery.stop != Some(stop))
-            .then_some(coin_id)
+        let is_own = stops.iter().any(|stop| {
+            stop.coin_id == coin_id
+                && stop.inner_puzzle_hash == inner_puzzle_hash
+                && next.created_timestamp.is_none_or(|timestamp| {
+                    timestamp <= stop.expiration_timestamp.saturating_add(MAX_BLOCK_DELAY)
+                })
+        });
+
+        (inner_puzzle_hash != recovery.target_inner_puzzle_hash? && !is_own).then_some(coin_id)
     }
 
     /// The vault's current coin, ready to be spent.
@@ -253,11 +265,10 @@ mod tests {
         let expected = ExpectedVaultRecovery {
             inner_puzzle_hash: RECOVERY,
             target_inner_puzzle_hash: Some(TARGET),
-            stop: None,
         };
         let find = |hashes: &[Bytes32]| {
             let status = status(&hashes.iter().copied().map(Some).collect::<Vec<_>>());
-            let coin_id = status.stopped_recovery(&[expected])?;
+            let coin_id = status.stopped_recovery(&[expected], &[])?;
             status
                 .history
                 .coins
@@ -279,38 +290,42 @@ mod tests {
 
         let stopped = status(&[Some(BEFORE), Some(RECOVERY), Some(BEFORE)]);
         let coin_id = stopped
-            .stopped_recovery(&[expected])
+            .stopped_recovery(&[expected], &[])
             .expect("stopped elsewhere");
-        let is_reported =
-            |status: &VaultStatus, recovery| status.stopped_recovery(&[recovery]).is_some();
 
         // This wallet stopped it, or the one before, or somebody else was faster and changed it to
-        // something else.
-        for (coin_id, inner_puzzle_hash, reported) in [
-            (coin_id, BEFORE, false),
-            (BEFORE, BEFORE, true),
-            (coin_id, TARGET, true),
+        // something else. Once what was signed has expired, it was somebody else as well.
+        let mut late = stopped.clone();
+        late.history.coins[3].created_timestamp = Some(1000 + MAX_BLOCK_DELAY);
+        let mut later = stopped.clone();
+        later.history.coins[3].created_timestamp = Some(1001 + MAX_BLOCK_DELAY);
+
+        for (status, coin_id, inner_puzzle_hash, is_reported) in [
+            (&stopped, coin_id, BEFORE, false),
+            (&stopped, BEFORE, BEFORE, true),
+            (&stopped, coin_id, TARGET, true),
+            (&late, coin_id, BEFORE, false),
+            (&later, coin_id, BEFORE, true),
         ] {
-            let recovery = ExpectedVaultRecovery {
-                stop: Some(SignedVaultStop {
-                    coin_id,
-                    inner_puzzle_hash,
-                }),
-                ..expected
-            };
-            assert_eq!(is_reported(&stopped, recovery), reported);
+            let stops = [TARGET, inner_puzzle_hash].map(|inner_puzzle_hash| SignedVaultStop {
+                coin_id,
+                inner_puzzle_hash,
+                expiration_timestamp: 1000,
+            });
+            let found = status.stopped_recovery(&[expected], &stops);
+            assert_eq!(found.is_some(), is_reported);
         }
 
         // It could have been finished.
         let unknown = status(&[Some(BEFORE), Some(RECOVERY), None]);
-        assert!(!is_reported(&unknown, expected));
+        assert_eq!(unknown.stopped_recovery(&[expected], &[]), None);
         let unknown_target = ExpectedVaultRecovery {
             target_inner_puzzle_hash: None,
             ..expected
         };
-        assert!(!is_reported(&stopped, unknown_target));
+        assert_eq!(stopped.stopped_recovery(&[unknown_target], &[]), None);
 
-        assert_eq!(stopped.stopped_recovery(&[]), None);
+        assert_eq!(stopped.stopped_recovery(&[], &[]), None);
     }
 
     /// The recovery key could have been replaced since an older layout, so it isn't used for a

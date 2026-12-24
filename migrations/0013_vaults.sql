@@ -92,19 +92,26 @@ CREATE TABLE vault_config_members (
  * Unknown = 0 (the user is warned about it)
  * Sage = 1 (this wallet started it)
  * Acknowledged = 2 (the user says that they started it elsewhere)
- *
- * stopped_coin_hash is the vault's coin when this wallet last signed something to stop the recovery,
- * and stopped_inner_puzzle_hash is what that leads to, so that it can be told apart from somebody else
- * stopping it.
  */
 CREATE TABLE vault_recoveries (
   id INTEGER NOT NULL PRIMARY KEY,
   inner_puzzle_hash BLOB NOT NULL UNIQUE,
   everyday_hash BLOB NOT NULL,
   finish_hash BLOB NOT NULL,
-  origin INTEGER NOT NULL,
-  stopped_coin_hash BLOB,
-  stopped_inner_puzzle_hash BLOB
+  origin INTEGER NOT NULL
+);
+
+/*
+ * What this wallet has signed to stop a recovery, so that it can be told apart from somebody else
+ * stopping it. coin_hash is the coin of the vault that's spent, and inner_puzzle_hash is what the
+ * vault has after that. It can't have been this once it has expired.
+ */
+CREATE TABLE vault_recovery_stops (
+  id INTEGER NOT NULL PRIMARY KEY,
+  coin_hash BLOB NOT NULL,
+  inner_puzzle_hash BLOB NOT NULL,
+  expiration_timestamp INTEGER NOT NULL,
+  UNIQUE (coin_hash, inner_puzzle_hash)
 );
 
 /*
