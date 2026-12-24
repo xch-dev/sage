@@ -143,7 +143,7 @@ export function ChoiceRow({
     <button
       type='button'
       onClick={onClick}
-      className='flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
+      className='flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
     >
       <span className='flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground'>
         <Icon className='h-4 w-4' aria-hidden='true' />

@@ -4,11 +4,9 @@ import Layout from '@/components/Layout';
 import { useInsets } from '@/contexts/SafeAreaContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
 import {
   ArrowLeftRightIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
   DatabaseIcon,
   GlobeIcon,
@@ -190,15 +188,6 @@ export default function Settings() {
       >
         {activePage ? (
           <div className='flex flex-col gap-4'>
-            {/* The header's back button is hidden on mobile. */}
-            <button
-              type='button'
-              onClick={backToIndex}
-              className='md:hidden self-start flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground'
-            >
-              <ChevronLeftIcon className='h-4 w-4' aria-hidden='true' />
-              <Trans>Settings</Trans>
-            </button>
             {activePage.render(wallet?.fingerprint ?? null)}
           </div>
         ) : (

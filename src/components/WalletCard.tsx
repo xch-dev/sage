@@ -251,7 +251,7 @@ export function WalletCard({
         ref={values.setNodeRef}
         {...values.listeners}
         style={style}
-        className='relative flex items-center gap-3 border p-4 transition-colors has-[[data-open-wallet]:hover]:bg-accent has-[[data-open-wallet]:focus-visible]:ring-2 has-[[data-open-wallet]:focus-visible]:ring-ring'
+        className='relative flex items-center gap-3 border p-4 transition-colors has-[[data-open-wallet]:hover]:bg-muted/50 has-[[data-open-wallet]:focus-visible]:ring-2 has-[[data-open-wallet]:focus-visible]:ring-ring'
       >
         <EmojiPicker value={info.emoji} onChange={updateEmoji}>
           <button
