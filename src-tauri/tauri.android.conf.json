@@ -3,6 +3,9 @@
     "beforeBuildCommand": "pnpm run build:frontend"
   },
   "bundle": {
-    "resources": []
+    "resources": [],
+    "android": {
+      "versionCode": 14001
+    }
   }
 }
