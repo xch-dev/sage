@@ -62,6 +62,9 @@ pub enum WalletError {
     #[error("Invalid partial offer: {0}")]
     InvalidPartialOffer(&'static str),
 
+    #[error("The CAT with ID {0} has other revocation terms than the same CAT in this wallet")]
+    OtherTokenTerms(Bytes32),
+
     #[error("The partial offer has been filled too many times to follow")]
     TooManyPartialOfferFills,
 
@@ -319,6 +322,7 @@ impl WalletError {
             | Self::MissingSpend(..)
             | Self::UnverifiedAggregatePayment
             | Self::InvalidPartialOffer(..)
+            | Self::OtherTokenTerms(..)
             | Self::TooManyPartialOfferFills
             | Self::MissingChild(..)
             | Self::NoPeers

@@ -17,7 +17,7 @@ use sage_wallet::{
 
 use crate::{
     Deadline, Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount,
-    parse_asset_id, parse_token_id, selectable_coin_ids, unix_time,
+    parse_asset_id, parse_hash, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
@@ -59,7 +59,6 @@ fn decode_bundle(offer: &str) -> Result<PartialOfferBundle> {
 
 /// What's known about a partial offer when it's summarized.
 struct PartialOfferState {
-    claw_back_coin_id: Option<Bytes32>,
     offered_asset: PartialOfferAsset,
     requested_asset: PartialOfferAsset,
     info: Option<PartialOfferInfo>,
@@ -106,10 +105,7 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
 
-        let offered_asset_id = match req.offered_asset.asset_id {
-            Some(asset_id) => Some(parse_token_id(&wallet, asset_id).await?),
-            None => None,
-        };
+        let offered_asset_id = req.offered_asset.asset_id.map(parse_asset_id).transpose()?;
 
         let requested_asset = if let Some(asset_id) = req.requested_asset.asset_id {
             let asset_id = parse_asset_id(asset_id)?;
@@ -273,19 +269,17 @@ impl Sage {
             return Err(Error::OfferExpired);
         }
 
-        for (asset, is_received) in [
-            (partial_offer.info.offered_asset, true),
-            (partial_offer.info.requested_asset, false),
+        for asset in [
+            partial_offer.info.offered_asset,
+            partial_offer.info.requested_asset,
         ] {
             if let PartialOfferAsset::Cat {
                 asset_id,
                 hidden_puzzle_hash,
             } = asset
-                && self
-                    .has_other_revocation_terms(asset_id, hidden_puzzle_hash, is_received)
-                    .await?
+                && self.has_other_terms(asset_id, hidden_puzzle_hash).await?
             {
-                return Err(Error::OfferRevocationTerms);
+                return Err(WalletError::OtherTokenTerms(asset_id).into());
             }
         }
 
@@ -358,7 +352,6 @@ impl Sage {
         // from the coin in the string onwards.
         let summary = self
             .partial_offer_summary(PartialOfferState {
-                claw_back_coin_id: None,
                 offered_asset: info.offered_asset,
                 requested_asset: info.requested_asset,
                 info: Some(info),
@@ -504,7 +497,6 @@ impl Sage {
 
         let summary = self
             .partial_offer_summary(PartialOfferState {
-                claw_back_coin_id: row.claw_back_coin_id,
                 offered_asset: row.offered_asset,
                 requested_asset: row.requested_asset,
                 info: row.info,
@@ -568,7 +560,6 @@ impl Sage {
             expiration_height: None,
             expiration_timestamp: info.and_then(|info| info.expiration),
             partial: Some(PartialOfferSummary {
-                claw_back_coin_id: state.claw_back_coin_id.map(hex::encode),
                 coin_id: state.current.map(|(coin, _)| hex::encode(coin.coin_id())),
                 is_verified: state.is_verified,
                 total_offered_amount: Amount::u64(state.total_offered_amount),
