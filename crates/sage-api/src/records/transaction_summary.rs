@@ -87,6 +87,10 @@ pub struct TransactionOutput {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub clawback: Option<OutputClawback>,
+    /// Whether it's a profile that others are able to recover, which would give them everything it
+    /// holds as well
+    #[serde(default)]
+    pub is_recoverable: bool,
 }
 
 /// What a coin is for that a transaction creates, if it isn't simply sent to somebody

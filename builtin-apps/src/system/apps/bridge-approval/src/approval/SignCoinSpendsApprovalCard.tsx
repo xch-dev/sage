@@ -154,6 +154,12 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                       </Warning>
                     </>
                   ) : null}
+                  {output.isRecoverable ? (
+                    <Warning>
+                      Others can take over this profile, along with everything
+                      it holds.
+                    </Warning>
+                  ) : null}
                 </div>
               ))}
             </div>

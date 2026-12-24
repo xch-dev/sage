@@ -4622,7 +4622,12 @@ purpose?: OutputPurpose | null;
  * Who can still take the coin back, if it's somebody other than this wallet. In that case, the
  * address is the coin's own, since nobody has received it yet
  */
-clawback?: OutputClawback | null }
+clawback?: OutputClawback | null; 
+/**
+ * Whether it's a profile that others are able to recover, which would give them everything it
+ * holds as well
+ */
+is_recoverable?: boolean }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
  * Standard transaction response

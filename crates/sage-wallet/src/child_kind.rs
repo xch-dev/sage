@@ -9,7 +9,7 @@ use sage_database::{
 };
 use tracing::{debug_span, warn};
 
-use crate::WalletError;
+use crate::{WalletError, coin_kind::is_did_recoverable};
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -479,6 +479,11 @@ impl ChildKind {
                 clawback.map(|info| (info.sender_puzzle_hash, info.receiver_puzzle_hash))
             }
         }
+    }
+
+    /// Whether it's a DID that others are able to recover.
+    pub fn is_recoverable(&self) -> bool {
+        matches!(self, Self::Did { info, .. } if is_did_recoverable(info))
     }
 
     pub fn receiver_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {

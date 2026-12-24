@@ -192,6 +192,8 @@ pub struct WalletSignCoinSpendsApprovalOutput {
     pub purpose: Option<OutputPurpose>,
     /// Who can still take the coin back, if it's somebody other than this wallet.
     pub clawback: Option<WalletSignCoinSpendsApprovalClawback>,
+    /// Whether it's a profile that others are able to recover.
+    pub is_recoverable: bool,
 }
 
 impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
@@ -204,6 +206,7 @@ impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
             burning: output.burning,
             purpose: output.purpose,
             clawback: output.clawback.map(Into::into),
+            is_recoverable: output.is_recoverable,
         }
     }
 }

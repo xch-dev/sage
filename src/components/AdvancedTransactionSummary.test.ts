@@ -188,6 +188,20 @@ describe('what others can do with an output', () => {
     ]);
     expect(sent[0].warnings).toEqual(created[0].warnings);
   });
+
+  it('warns about a profile that others can recover, and the XCH in it', () => {
+    const { created, sent } = outputs('did', {
+      ...send('me', 1001),
+      is_recoverable: true,
+    });
+
+    expect(created.map((coin) => coin.address)).toEqual(['me', 'me']);
+    for (const { warnings } of [...created, ...sent]) {
+      expect(warnings).toEqual([
+        'Others can take over this profile, along with everything it holds.',
+      ]);
+    }
+  });
 });
 
 describe('groupSentAssets', () => {

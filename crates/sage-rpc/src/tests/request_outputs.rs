@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
         Memos,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
-    driver::{ClawbackV2, SettlementLayer},
+    driver::{ClawbackV2, HashedPtr, Launcher, SettlementLayer},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     types::{payment_assertion, tree_hash_notarized_payment},
@@ -166,6 +166,47 @@ async fn coins_that_others_can_take_back_say_so() -> Result<()> {
                 assert_eq!(output.receiving, receiver == requester.puzzle_hash);
             }
         }
+    }
+
+    Ok(())
+}
+
+/// Whoever is able to recover a profile gets everything that it holds as well.
+#[tokio::test]
+async fn profiles_that_others_can_recover_say_so() -> Result<()> {
+    let requester = Requester::new().await?;
+    let own = requester.puzzle_hash;
+    let empty_list = Some(().tree_hash().into());
+
+    for (list, verifications, is_recoverable) in [
+        (Some(OTHER), 1, true),
+        (Some(OTHER), 0, false),
+        (empty_list, 1, false),
+        (None, 1, false),
+    ] {
+        let mut ctx = SpendContext::new();
+        let (_, did) = Launcher::new(OTHER, 1).create_eve_did(
+            &mut ctx,
+            own,
+            list,
+            verifications,
+            HashedPtr::NIL,
+        )?;
+        ctx.take();
+
+        let hint = ctx.hint(own)?;
+        let inner_puzzle_hash = did.info.inner_puzzle_hash().into();
+        let held = Conditions::new().create_coin(inner_puzzle_hash, 1001, hint);
+        did.spend_with(&mut ctx, &requester.layer, held)?;
+        let empty = Conditions::new();
+        requester.layer.spend(&mut ctx, requester.coin, empty)?;
+
+        let summary = requester.view(&ctx.take()).await?;
+        let outputs = outputs(&summary);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].address, address(own)?);
+        assert_eq!(outputs[0].is_recoverable, is_recoverable);
+        assert_eq!(outputs[0].receiving, !is_recoverable);
     }
 
     Ok(())

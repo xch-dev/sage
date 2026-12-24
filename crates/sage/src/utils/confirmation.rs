@@ -33,7 +33,7 @@ impl Sage {
         let cost = self.cost_rules().await?.cost(&coin_spends);
         let transaction = Transaction::from_coin_spends(coin_spends)?;
 
-        self.summarize_transaction(transaction, cost, cache, None)
+        self.summarize_transaction(transaction, cost, cache, false)
             .await
     }
 
@@ -52,10 +52,7 @@ impl Sage {
         let cost = self.cost_rules().await?.cost(&coin_spends);
         let transaction = wallet.certain_transaction(coin_spends, &signed).await?;
 
-        // Coins which aren't known to be anything else still hold XCH, so they aren't left out.
-        let xch = wallet.db.asset(Bytes32::default()).await?;
-
-        self.summarize_transaction(transaction, cost, ConfirmationInfo::default(), xch)
+        self.summarize_transaction(transaction, cost, ConfirmationInfo::default(), true)
             .await
     }
 
@@ -64,9 +61,15 @@ impl Sage {
         transaction: Transaction,
         cost: Option<u64>,
         mut cache: ConfirmationInfo,
-        default_asset: Option<Asset>,
+        is_request: bool,
     ) -> Result<TransactionSummary> {
         let wallet = self.wallet()?;
+        // Coins which aren't known to be anything else still hold XCH, so they aren't left out.
+        let default_asset = if is_request {
+            wallet.db.asset(Bytes32::default()).await?
+        } else {
+            None
+        };
         let declared_fee = transaction.fee;
         // A transaction that leaves less than its declared fee can't be valid on its own, so
         // the rest must come from spends that aren't here, like one that creates more than it
@@ -200,16 +203,19 @@ impl Sage {
                 // Anyone can claim it, unless it's already used in this transaction.
                 let is_traded = own_p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
                     && !input_coins.contains_key(&coin_id);
+                let is_recoverable = output.kind.is_recoverable();
                 let is_own = wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?;
 
                 outputs.push(TransactionOutput {
                     coin_id: hex::encode(coin_id),
                     amount: Amount::u64(output.coin.amount),
                     address: self.encode_address(p2_puzzle_hash)?,
-                    receiving: is_own,
+                    // Sage doesn't add anything to a profile, so it only holds more after a request.
+                    receiving: is_own && !(is_request && is_recoverable),
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
                     purpose: is_traded.then_some(OutputPurpose::Trade),
                     clawback,
+                    is_recoverable,
                 });
             }
 

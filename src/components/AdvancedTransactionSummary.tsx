@@ -369,6 +369,12 @@ function outputRecipient(output: TransactionOutput) {
     warnings.push(t`Until it's claimed, this can be taken back by ${sender}`);
   }
 
+  if (output.is_recoverable) {
+    warnings.push(
+      t`Others can take over this profile, along with everything it holds.`,
+    );
+  }
+
   return { coinId: output.coin_id, address, toSelf, warnings };
 }
 
