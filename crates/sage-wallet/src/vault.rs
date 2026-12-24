@@ -23,6 +23,7 @@ mod spender;
 mod status;
 #[cfg(test)]
 mod testing;
+mod token_rules;
 
 pub use create::*;
 pub use first_spend::*;

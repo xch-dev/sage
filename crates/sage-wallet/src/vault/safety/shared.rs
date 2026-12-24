@@ -11,7 +11,10 @@ use chia_wallet_sdk::{
 };
 use indexmap::IndexMap;
 
-use crate::{WalletError, parse_vault_address, run_conditions, vault::request::added_amount};
+use crate::{
+    WalletError, parse_vault_address, run_conditions,
+    vault::{request::added_amount, token_rules::has_foreign_rules},
+};
 
 use super::{Approval, Spends, VaultCheck, VaultSafetyError};
 
@@ -181,6 +184,10 @@ impl VaultCheck<'_> {
         let puzzle = spend.puzzle_reveal.to_clvm(allocator)?;
         let puzzle = Puzzle::parse(allocator, puzzle);
         let solution = spend.solution.to_clvm(allocator)?;
+
+        if has_foreign_rules(allocator, self.launcher_id, coin, puzzle, solution)? {
+            return Err(VaultSafetyError::UnknownTokenRules(coin.coin_id()).into());
+        }
 
         let mut asset_id = None;
         let mut issuer = None;
