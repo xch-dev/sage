@@ -10,6 +10,7 @@ import { AssetCoin } from './AssetCoin';
 import { AssetIcon } from './AssetIcon';
 import { CopyButton } from './CopyButton';
 import { MutableNftBadge } from './MutableNftBadge';
+import { RevocableWarning } from './RevocableWarning';
 import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
 import {
@@ -86,12 +87,6 @@ export function Assets({
 
               {catPresence && asset.kind === 'token' && asset.asset_id && (
                 <div className='ml-auto flex shrink-0 items-center gap-1'>
-                  {asset.revocation_address && (
-                    <p className='text-sm text-amber-500'>
-                      <Trans>Revocable</Trans>
-                    </p>
-                  )}
-
                   <TooltipProvider>
                     <Tooltip>
                       <TooltipTrigger>
@@ -110,7 +105,10 @@ export function Assets({
                           </p>
                         ) : asset.revocation_address ? (
                           <p>
-                            <Trans>This CAT can be revoked by the issuer</Trans>
+                            <Trans>
+                              This CAT is not in your wallet yet, and its issuer
+                              can take it back at any time
+                            </Trans>
                           </p>
                         ) : (
                           <p>
@@ -143,10 +141,12 @@ export function Assets({
               )}
             </div>
 
+            {asset.revocation_address && <RevocableWarning />}
+
             {asset.revocation_address && (
               <div className='flex gap-1.5 items-center text-sm text-muted-foreground min-w-0'>
                 <span className='truncate'>
-                  {t`Revocable by`}{' '}
+                  {t`Can be taken back by`}{' '}
                   <span className='font-mono'>
                     {asset.revocation_address.slice(0, 10) +
                       '...' +
@@ -212,6 +212,9 @@ export function Assets({
                       amount={option_assets.underlying_amount}
                       coinId={null}
                     />
+                    {option_assets.underlying_asset.revocation_address && (
+                      <RevocableWarning />
+                    )}
                   </div>
 
                   <div className='flex flex-col gap-2'>

@@ -8,6 +8,8 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { toAddress } from '@/lib/utils';
+import { useWalletState } from '@/state';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +60,7 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
+  getToken: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   viewCoinSpends: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
@@ -83,6 +86,7 @@ vi.mock('@/bindings', () => ({
     viewOffer: (args: unknown) => host.viewOffer(args),
     viewCoinSpends: (args: unknown) => host.viewCoinSpends(args),
     getOffer: async () => ({ offer: null }),
+    getToken: (args: unknown) => host.getToken(args),
   },
 }));
 
@@ -470,6 +474,54 @@ describe('WalletConnectProvider requests', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(responses()).toEqual([]);
+  });
+});
+
+describe('WalletConnectProvider create offer requests', () => {
+  const ISSUER = '07'.repeat(32);
+  const address = toAddress(ISSUER, 'txch');
+
+  beforeEach(() => {
+    const { sync } = useWalletState.getState();
+    useWalletState.setState({ sync: { ...sync, receive_address: address } });
+  });
+
+  async function requestOffer(assetId: string, hiddenPuzzleHash?: string) {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 100 }],
+        requestAssets: [{ assetId, amount: 5, hiddenPuzzleHash }],
+      }),
+    );
+    const button = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    return button;
+  }
+
+  it.each([undefined, ISSUER])(
+    'shows and signs the terms of a revocable token, given %s',
+    async (given) => {
+      host.getToken.mockResolvedValue({
+        token: { revocation_address: address },
+      });
+      const button = await requestOffer('01'.repeat(32), given);
+      await screen.findByText(/These assets can be taken back at any time/);
+      expect(screen.getByText(address)).toBeTruthy();
+
+      fireEvent.click(button);
+      await waitFor(() => expect(host.handleCommand).toHaveBeenCalledTimes(1));
+      expect(host.handleCommand.mock.calls[0][1]).toMatchObject({
+        requestAssets: [{ hiddenPuzzleHash: ISSUER }],
+      });
+    },
+  );
+
+  it("doesn't warn about a token that isn't revocable", async () => {
+    host.getToken.mockResolvedValue({ token: { revocation_address: null } });
+    await requestOffer('01'.repeat(32));
+    expect(screen.queryByText(/can be taken back/)).toBeNull();
   });
 });
 

@@ -1,6 +1,7 @@
 import { commands, NftRecord, OptionRecord, TokenRecord } from '@/bindings';
 import { AssetIcon } from '@/components/AssetIcon';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
+import { RevocableWarning } from '@/components/RevocableWarning';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -51,6 +52,7 @@ interface MakeOfferConfirmationDialogProps {
 interface TokenWithName extends TokenAmount {
   displayName?: string;
   iconUrl?: string | null;
+  revocationAddress?: string | null;
   precision?: number;
 }
 
@@ -109,6 +111,7 @@ function AssetDisplay({
                     'token',
                   ),
                   iconUrl: token.icon_url,
+                  revocationAddress: token.revocation_address,
                   precision: token.precision,
                 };
               } else {
@@ -267,8 +270,7 @@ function AssetDisplay({
                       asset={{
                         icon_url: token.iconUrl ?? null,
                         kind: 'token',
-                        revocation_address: null,
-                        // TODO: Use Asset here and use the actual revocation address
+                        revocation_address: token.revocationAddress ?? null,
                       }}
                       size='sm'
                     />
@@ -282,6 +284,7 @@ function AssetDisplay({
                         ? token.displayName ||
                           `${token.asset_id.slice(0, 8)}...`
                         : t`Chia`}
+                      {token.revocationAddress && <RevocableWarning />}
                     </span>
                   </li>
                 ))}

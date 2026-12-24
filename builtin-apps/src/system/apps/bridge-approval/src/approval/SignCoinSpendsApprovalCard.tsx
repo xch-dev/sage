@@ -79,8 +79,12 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
           >
             <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
               Input {inputIndex + 1} · {assetLabel(input.asset)}
-              {input.asset?.isRevocable ? ' · Revocable' : ''}
             </div>
+            {input.asset?.isRevocable ? (
+              <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+                The issuer can take this token back at any time.
+              </div>
+            ) : null}
             <ApprovalDetailRow label='Amount' value={String(input.amount)} />
             <ApprovalDetailRow
               label='From'

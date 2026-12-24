@@ -7,6 +7,7 @@ import { BadgeMinus, BadgePlus, BoxIcon, ForwardIcon } from 'lucide-react';
 import { TransactionOutput, TransactionSummary, Unit } from '../bindings';
 import { formatNumber } from '../i18n';
 import { AddressLabels } from './AddressLabels';
+import { RevocableWarning } from './RevocableWarning';
 import { Badge } from './ui/badge';
 import { UndeclaredFeeAlert } from './UndeclaredFeeAlert';
 
@@ -82,8 +83,8 @@ export function AdvancedTransactionSummary({
                     <span className='truncate'>{spent.badge}</span>
                   </Badge>
                   <span>{spent.label}</span>
-                  {spent.isRevocable && <RevocableLabel />}
                 </div>
+                {spent.isRevocable && <RevocableWarning />}
                 <div className='flex items-center gap-1'>
                   <BoxIcon
                     className='w-4 h-4 text-muted-foreground'
@@ -130,8 +131,8 @@ export function AdvancedTransactionSummary({
                     <span className='truncate'>{created.badge}</span>
                   </Badge>
                   <span>{created.label}</span>
-                  {created.isRevocable && <RevocableLabel />}
                 </div>
+                {created.isRevocable && <RevocableWarning />}
                 <div className='flex items-center gap-1'>
                   <ForwardIcon
                     className='w-4 h-4 text-muted-foreground'
@@ -147,14 +148,6 @@ export function AdvancedTransactionSummary({
         </div>
       </div>
     </div>
-  );
-}
-
-function RevocableLabel() {
-  return (
-    <span className='text-sm text-amber-500'>
-      <Trans>Revocable</Trans>
-    </span>
   );
 }
 
