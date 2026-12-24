@@ -318,6 +318,59 @@ it.each(['nft', 'did', 'option'])(
   },
 );
 
+it.each(['did', 'option'])('lists the XCH that goes along with %s', (kind) => {
+  const { created } = calculateTransaction(xch, {
+    fee: 0,
+    handles: [],
+    inputs: [
+      {
+        ...input('single', 1, [
+          { ...output('sent', 10_001), receiving: false },
+        ]),
+        asset: { asset_id: 'one', name: 'One', kind },
+      },
+    ],
+  } as unknown as TransactionSummary);
+
+  expect(groupSentAssets(created)).toMatchObject([
+    { badge: 'Chia', total: '0.00000001 XCH', recipients: ['xch1'] },
+    { asset: { kind }, recipients: ['xch1'] },
+  ]);
+  expect(new Set(created.map((coin) => coin.coinId)).size).toBe(2);
+});
+
+it.each([
+  ['a coin', input('base', 10_000, [output('token', 9000)])],
+  [
+    'an NFT',
+    {
+      ...input('base', 1, [output('token', 9000)]),
+      asset: { asset_id: 'one', name: 'One', kind: 'nft' },
+    },
+  ],
+])('lists the XCH that %s turns into tokens', (_, base) => {
+  const { created } = calculateTransaction(xch, {
+    fee: 0,
+    handles: [],
+    inputs: [
+      base,
+      {
+        ...input('token', 9000, [output('received', 9000)]),
+        asset: cat('a1'),
+      },
+    ],
+  } as unknown as TransactionSummary);
+
+  expect(created).toHaveLength(2);
+  expect(groupSentAssets(created)).toMatchObject([
+    {
+      badge: 'Chia',
+      total: '0.000000009 XCH',
+      recipients: ['New TKN tokens'],
+    },
+  ]);
+});
+
 describe('what outputs are for', () => {
   function created(purpose: string, amount: number) {
     const summary = {

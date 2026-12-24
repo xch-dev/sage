@@ -3,14 +3,24 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use chia_wallet_sdk::{
+    chia::puzzle_types::{
+        Memos,
+        offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+    },
+    clvm_traits::clvm_quote,
+    prelude::*,
+    puzzles::SETTLEMENT_PAYMENT_HASH,
+};
+use sage::rust_spend;
 use sage_api::{
     Amount, BulkMintNfts, CreateDid, GetCats, GetDids, GetSyncStatus, ImportWatchWallet, IssueCat,
-    Login, MakeOffer, OfferAmount, SendXch,
+    Login, MakeOffer, OfferAmount, SendXch, ViewCoinSpends,
     wallet_connect::{AssetCoinType, GetAssetBalance, GetAssetBalanceResponse, GetAssetCoins},
 };
 use tokio::time::sleep;
 
-use super::TestApp;
+use super::{TestApp, json_spend};
 
 async fn balance(
     app: &TestApp,
@@ -309,6 +319,90 @@ async fn asset_balance_shows_nothing_spendable_for_watch_wallets() -> Result<()>
     }
 
     assert_balance(&balance(&app, None, None).await?, 1_000, 0, 0);
+
+    Ok(())
+}
+
+/// What the wallet pays is listed no matter which coins it goes through, and how many.
+#[tokio::test]
+async fn requests_show_coins_in_between() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let alice = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let recipient = Bytes32::new([9; 32]);
+    let encode = |puzzle_hash| Address::new(puzzle_hash, "txch".to_string()).encode();
+
+    let mut coin_spends = app
+        .send_xch(SendXch {
+            confirmed_handles: Vec::new(),
+            address: encode(settlement)?,
+            amount: Amount::u64(900),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            deduct_fee: false,
+            memos: vec![],
+            clawback: None,
+            auto_submit: false,
+            coin_ids: None,
+        })
+        .await?
+        .coin_spends
+        .into_iter()
+        .map(rust_spend)
+        .collect::<sage::Result<Vec<_>>>()?;
+
+    // Each of these coins pays the next one, and only the last one pays the recipient.
+    let mut ctx = SpendContext::new();
+    let mut quoted = |puzzle_hash| -> Result<_> {
+        let puzzle = ctx.alloc(&clvm_quote!(Conditions::new().create_coin(
+            puzzle_hash,
+            900,
+            Memos::None
+        )))?;
+        Ok((ctx.serialize(&puzzle)?, ctx.tree_hash(puzzle).into()))
+    };
+    let (last_puzzle, last_hash): (_, Bytes32) = quoted(recipient)?;
+    let (first_puzzle, first_hash): (_, Bytes32) = quoted(last_hash)?;
+
+    let paid = Coin::new(coin_spends[0].coin.coin_id(), settlement, 900);
+    let first = Coin::new(paid.coin_id(), first_hash, 900);
+    let last = Coin::new(first.coin_id(), last_hash, 900);
+
+    coin_spends.push(SettlementLayer.construct_coin_spend(
+        &mut ctx,
+        paid,
+        SettlementPaymentsSolution::new(vec![NotarizedPayment::new(
+            Bytes32::default(),
+            vec![Payment::new(first_hash, 900, Memos::None)],
+        )]),
+    )?);
+    coin_spends.push(CoinSpend::new(first, first_puzzle, Program::default()));
+    coin_spends.push(CoinSpend::new(last, last_puzzle, Program::default()));
+
+    // The order that a request lists them in doesn't matter.
+    coin_spends.reverse();
+
+    let summary = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: coin_spends.iter().map(json_spend).collect(),
+            for_signing: true,
+        })
+        .await?
+        .summary;
+
+    assert_eq!(summary.fee.to_u64(), Some(0));
+    assert_eq!(summary.inputs.len(), 4);
+    assert!(summary.inputs.iter().all(|input| input.asset.is_some()));
+
+    let last = summary
+        .inputs
+        .iter()
+        .find(|input| input.coin_id == hex::encode(last.coin_id()))
+        .expect("the last coin");
+    assert_eq!(last.outputs[0].address, encode(recipient)?);
 
     Ok(())
 }

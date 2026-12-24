@@ -740,6 +740,52 @@ async fn test_requests_show_where_the_money_goes() -> Result<()> {
     Ok(())
 }
 
+/// What a vault pays is listed no matter which coins it goes through.
+#[tokio::test]
+async fn test_requests_show_coins_in_between() -> Result<()> {
+    let mut app = connected_app().await?;
+    let vault = OpenVault::new(&mut app).await?;
+    let [merchant, stranger] = [[8; 32], [9; 32]].map(Bytes32::new);
+    let coin = app.sim.lock().await.new_coin(vault.address(), 1000);
+
+    let mut ctx = SpendContext::new();
+    let puzzle = ctx.alloc(&clvm_quote!(Conditions::new().create_coin(
+        stranger,
+        900,
+        Memos::None
+    )))?;
+    let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+    let between = Coin::new(coin.coin_id(), puzzle_hash, 900);
+    let mut coin_spends = vault.spend(
+        coin,
+        Conditions::new()
+            .create_coin(merchant, 100, Memos::None)
+            .create_coin(puzzle_hash, 900, Memos::None),
+        vault.custody_hash,
+        Some(unix_time()? + 1000),
+    )?;
+    ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
+    coin_spends.extend(ctx.take());
+
+    let inputs = view_for_signing(&app, &coin_spends).await?;
+    let input = inputs
+        .iter()
+        .find(|input| input.coin_id == hex::encode(between.coin_id()))
+        .expect("the coin in between");
+    assert!(
+        input
+            .asset
+            .as_ref()
+            .is_some_and(|asset| asset.asset_id.is_none())
+    );
+    assert_eq!(
+        input.outputs[0].address,
+        Address::new(stranger, "txch".to_string()).encode()?
+    );
+    assert_eq!(input.outputs[0].purpose, None);
+    Ok(())
+}
+
 /// Whoever adds revocation terms to a token can take it back, and the vault has none of it that
 /// would tell it apart.
 #[tokio::test]
