@@ -202,7 +202,8 @@ async fn test_custom_puzzle_child() -> anyhow::Result<()> {
     let given = spend(&alice, coin, sent(custom.coin.puzzle_hash))?;
     let transaction = certain(&alice, vec![given, custom.clone()]).await?;
     assert_eq!(shown(&transaction), [(coin.coin_id(), vec![])]);
-    assert_eq!(transaction.actual_fee, Some(0));
+    // What isn't shown counts as a part of the fee instead.
+    assert_eq!(transaction.actual_fee, Some(1000));
 
     // Somebody else's coin doesn't have to be spent, so this could have been the wallet's before.
     let foreign = quoted_spend(OTHER, 1000, sent(custom.coin.puzzle_hash))?;
@@ -710,6 +711,46 @@ async fn test_spend_for_several_transactions() -> anyhow::Result<()> {
 
         let transaction = certain(&alice, vec![given, paid]).await?;
         assert_eq!(transaction.inputs.len() == 2, is_shown);
+    }
+
+    Ok(())
+}
+
+/// What the wallet pays for is a part of the fee if it isn't shown, but not what others pay for.
+#[test(tokio::test)]
+async fn test_fee_with_uncertain_outputs() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let clawback = ClawbackV2::new(alice.puzzle_hash, OTHER, 1, 500, false);
+
+    for (amount, fee) in [(0, 500), (200, 300), (500, 0), (600, 100)] {
+        for is_clawback in [false, true] {
+            // The memos only exist in the context that they're made in.
+            let mut ctx = SpendContext::new();
+            let created = if is_clawback {
+                let memos = ctx.memos(&(OTHER, (clawback.memo(), ())))?;
+                Conditions::new().create_coin(clawback.tree_hash().into(), 500, memos)
+            } else {
+                Conditions::new().create_coin(alice.puzzle_hash, 500, Memos::None)
+            };
+            let puzzle = ctx.alloc(&clvm_quote!(created))?;
+            let other = Coin::new(OTHER, ctx.tree_hash(puzzle).into(), amount);
+            ctx.spend(other, Spend::new(puzzle, NodePtr::NIL))?;
+            let other = ctx.take().remove(0);
+
+            let given = Conditions::new()
+                .create_coin(
+                    alice.puzzle_hash,
+                    1000 - 500_u64.saturating_sub(amount),
+                    Memos::None,
+                )
+                .assert_concurrent_spend(other.coin.coin_id());
+            let given = spend(&alice, coin, given)?;
+
+            let transaction = certain(&alice, vec![given, other]).await?;
+            assert_eq!(transaction.inputs.len(), 1);
+            assert_eq!(transaction.actual_fee, Some(fee));
+        }
     }
 
     Ok(())

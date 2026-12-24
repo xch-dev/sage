@@ -76,13 +76,13 @@ impl Wallet {
         {
             let coin = input.coin_spend.coin;
             let coin_id = coin.coin_id();
-            let is_token = matches!(input.kind, CoinKind::Cat { .. });
+            let is_own = signed.contains(&coin_id) || certain.own_coin_ids.contains(&coin_id);
+            let is_open = signed.open.contains(&coin_id);
+            // What the coin adds to the fee, if it isn't used by outputs that aren't shown.
+            let mut unused = 0;
 
             if certain.coin_ids.contains(&coin_id) || signed.shared.contains(&coin_id) {
-                // Tokens can't be used for the fee.
-                if !is_token {
-                    left_over += i128::from(coin.amount) - created_amount(&input.outputs);
-                }
+                unused = i128::from(coin.amount) - created_amount(&input.outputs);
 
                 // The same spend of somebody else's coin could count for another transaction too.
                 if !certain.own_coin_ids.contains(&coin_id) && !signed.shared.contains(&coin_id) {
@@ -96,7 +96,7 @@ impl Wallet {
 
                     input.outputs = outputs;
                 }
-            } else if signed.open.contains(&coin_id) {
+            } else if is_open {
                 // The coin is given away, but it isn't certain what for.
                 if created_coin_ids.contains(&coin_id) {
                     continue;
@@ -144,10 +144,7 @@ impl Wallet {
                 }
 
                 // Paying more than the coin has uses what others leave, such as the wallet's coins.
-                if !is_token && !is_placeholder_spend(&input.coin_spend) {
-                    left_over += left.min(0);
-                }
-
+                unused = left.min(0);
                 payments.retain(|announcement| !paid.contains(announcement));
             }
 
@@ -156,7 +153,21 @@ impl Wallet {
                 .outputs
                 .retain(|output| !signed.open.contains(&output.coin.coin_id()));
 
-            let is_own = signed.contains(&coin_id) || certain.own_coin_ids.contains(&coin_id);
+            // Tokens can't be used for the fee, and neither can placeholders.
+            if !is_open
+                && !matches!(input.kind, CoinKind::Cat { .. })
+                && !is_placeholder_spend(&input.coin_spend)
+            {
+                let left = i128::from(coin.amount) - created_amount(&input.outputs);
+
+                // The wallet pays for everything that its own coins don't show. Others can only use
+                // what it leaves if they create more than they have.
+                left_over += if is_own {
+                    left
+                } else {
+                    unused.max(left.min(0))
+                };
+            }
 
             if !is_own && input.outputs.is_empty() {
                 continue;
