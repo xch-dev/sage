@@ -17,6 +17,7 @@ import {
 import { LoadingButton } from '@/components/ui/loading-button';
 import { useVault } from '@/contexts/VaultContext';
 import { useWallet } from '@/contexts/WalletContext';
+import { useDismissedNotice } from '@/hooks/useDismissedNotice';
 import { useErrors } from '@/hooks/useErrors';
 import { toCustomError } from '@/lib/errors';
 import {
@@ -30,7 +31,6 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Check, Clock, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { PropsWithChildren, ReactNode, useState } from 'react';
-import { useLocalStorage } from 'usehooks-ts';
 import { RaiseFeeDialog } from './RaiseFeeDialog';
 import { RecoveryWordsFields } from './RecoveryWordsFields';
 
@@ -329,13 +329,13 @@ function Failed({
   vaultId: string;
   operation: VaultOperationInfo;
 }) {
-  const id = `${vaultId} ${kind} ${started_at}`;
-  const [dismissed, setDismissed] = useLocalStorage<string | null>(
-    'dismissedVaultFailure',
-    null,
+  const [isDismissed, dismiss] = useDismissedNotice(
+    'failed',
+    vaultId,
+    `${kind} ${started_at}`,
   );
 
-  if (dismissed === id) return null;
+  if (isDismissed) return null;
 
   return (
     <Notice
@@ -350,7 +350,7 @@ function Failed({
         </Trans>
       </p>
       <Actions>
-        <Button variant='outline' onClick={() => setDismissed(id)}>
+        <Button variant='outline' onClick={dismiss}>
           <Trans>Dismiss</Trans>
         </Button>
       </Actions>

@@ -25,6 +25,16 @@ impl Database {
             .collect()
     }
 
+    /// The vault that a coin is held for.
+    pub async fn held_coin_launcher_id(&self, coin_id: Bytes32) -> Result<Option<Bytes32>> {
+        sqlx::query("SELECT launcher_id FROM held_coins WHERE coin_hash = ?")
+            .bind(coin_id.as_ref())
+            .fetch_optional(&self.pool)
+            .await?
+            .map(|row| row.get::<Vec<u8>, _>("launcher_id").convert())
+            .transpose()
+    }
+
     pub async fn is_held_coin(&self, coin_id: Bytes32) -> Result<bool> {
         Ok(sqlx::query("SELECT 1 FROM held_coins WHERE coin_hash = ?")
             .bind(coin_id.as_ref())

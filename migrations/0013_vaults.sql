@@ -92,13 +92,17 @@ CREATE TABLE vault_config_members (
  * Unknown = 0 (the user is warned about it)
  * Sage = 1 (this wallet started it)
  * Acknowledged = 2 (the user says that they started it elsewhere)
+ *
+ * stopped_coin_hash is the vault's coin when this wallet last signed something to stop the recovery,
+ * so that it doesn't seem like somebody else did.
  */
 CREATE TABLE vault_recoveries (
   id INTEGER NOT NULL PRIMARY KEY,
   inner_puzzle_hash BLOB NOT NULL UNIQUE,
   everyday_hash BLOB NOT NULL,
   finish_hash BLOB NOT NULL,
-  origin INTEGER NOT NULL
+  origin INTEGER NOT NULL,
+  stopped_coin_hash BLOB
 );
 
 /*
@@ -135,6 +139,9 @@ CREATE TABLE vault_markers (
  * confirmed. If cancel_spend_bundle is set as well, that's submitted instead, so that the operation
  * can never happen.
  *
+ * is_payment_held isn't set while the paying wallet can still use its coins for something else, which
+ * is the case until a recovery can be finished. It isn't submitted before that.
+ *
  * It's deleted once it's final, which is when confirmed_height is deep enough. If something else
  * made it impossible, is_failed is set once that's final. error is why it was last turned down.
  */
@@ -149,6 +156,7 @@ CREATE TABLE vault_operations (
   last_expiration_timestamp INTEGER,
   is_cancelled BOOLEAN NOT NULL DEFAULT FALSE,
   cancel_spend_bundle BLOB,
+  is_payment_held BOOLEAN NOT NULL DEFAULT TRUE,
   confirmed_height INTEGER,
   is_failed BOOLEAN NOT NULL DEFAULT FALSE,
   error TEXT,

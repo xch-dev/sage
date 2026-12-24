@@ -43,8 +43,8 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    ClosedVaultKeySearch, DataDirLock, EnteredRecoveryKeys, Error, PendingHandleSends,
-    PreparedVaultSpends, Result, VaultKeySearch, peers::Peers,
+    DataDirLock, EnteredRecoveryKeys, Error, LinkedVaults, PendingHandleSends, PreparedVaultSpends,
+    Result, VaultKeySearch, peers::Peers,
 };
 
 static LOGGING_SETUP: Once = Once::new();
@@ -75,10 +75,10 @@ pub struct Sage {
     /// Recovery keys that were only entered to start a recovery, by launcher. They're never saved,
     /// and are only needed until the recovery has started.
     pub entered_recovery_keys: Arc<std::sync::Mutex<EnteredRecoveryKeys>>,
-    /// What the keychain was last searched for, which doesn't have to be done again.
-    pub vault_key_search: Arc<std::sync::Mutex<Option<VaultKeySearch>>>,
-    /// When the vaults that aren't open were last linked to their keys.
-    pub linked_closed_vaults: Option<ClosedVaultKeySearch>,
+    /// The keys that the keychain was searched for, but doesn't have.
+    pub missing_vault_keys: Arc<std::sync::Mutex<VaultKeySearch>>,
+    /// The vaults that aren't open, once they're linked to their keys.
+    pub linked_vaults: Option<LinkedVaults>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -106,8 +106,8 @@ impl Sage {
             prepared_vault_spends: Arc::default(),
             vault_previews: Arc::default(),
             entered_recovery_keys: Arc::default(),
-            vault_key_search: Arc::default(),
-            linked_closed_vaults: None,
+            missing_vault_keys: Arc::default(),
+            linked_vaults: None,
             fee_estimator: None,
             writable: false,
             data_dir_lock: None,
@@ -423,6 +423,14 @@ impl Sage {
             ticker: self.network().ticker.clone(),
             precision: self.network().precision,
         };
+
+        // The vault that was open until now could have changed.
+        self.linked_vaults = None;
+
+        // Sage could have more of the vault's keys than when it was last open.
+        if let Err(error) = self.reconsider_finishing().await {
+            warn!("Failed to check whether the vault's recovery should still be finished: {error}");
+        }
 
         self.command_sender
             .send(SyncCommand::SwitchWallet {

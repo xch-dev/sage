@@ -4,7 +4,9 @@ use chia_wallet_sdk::{
     driver::{Vault, VaultInfo},
     prelude::*,
 };
-use sage_database::{DatabaseTx, VaultConfig, VaultHistory, VaultLayout, VaultRecoveryRow};
+use sage_database::{
+    DatabaseTx, ExpectedVaultRecovery, VaultConfig, VaultHistory, VaultLayout, VaultRecoveryRow,
+};
 
 use crate::{VaultEverydaySide, VaultHashes, VaultSafetyError, WalletError, vault_hashes};
 
@@ -60,6 +62,27 @@ impl VaultStatus {
     pub fn hash_before_recovery(&self) -> Option<Bytes32> {
         self.recovery?;
         hash_before_current(self.history.coins.iter().map(|coin| coin.inner_puzzle_hash))
+    }
+
+    /// The coin of the last recovery that the user started, if it was stopped from somewhere else.
+    pub fn stopped_recovery(&self, expected: &[ExpectedVaultRecovery]) -> Option<Bytes32> {
+        let (index, recovery) =
+            self.history
+                .coins
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, coin)| {
+                    let recovery = expected.iter().find(|recovery| {
+                        coin.inner_puzzle_hash == Some(recovery.inner_puzzle_hash)
+                    })?;
+                    Some((index, recovery))
+                })?;
+        let coin_id = self.history.coins[index].coin.coin_id();
+        let next = self.history.coins.get(index + 1)?.inner_puzzle_hash?;
+
+        (next != recovery.target_inner_puzzle_hash? && recovery.stopped_coin_id != Some(coin_id))
+            .then_some(coin_id)
     }
 
     /// The vault's current coin, ready to be spent.
@@ -181,4 +204,124 @@ pub(super) fn vault_config<'a>(
         vault_hashes(config)
             .is_ok_and(|hashes| hashes.everyday_hash == recovery.everyday_hash.into())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use sage_database::{VaultCoin, VaultRecoveryOrigin};
+
+    use crate::config;
+
+    use super::*;
+
+    const BEFORE: Bytes32 = Bytes32::new([1; 32]);
+    const RECOVERY: Bytes32 = Bytes32::new([2; 32]);
+    const TARGET: Bytes32 = Bytes32::new([3; 32]);
+
+    /// A vault that has had these inner puzzles.
+    fn status(hashes: &[Option<Bytes32>]) -> VaultStatus {
+        let mut parent = Bytes32::default();
+        let mut coins = Vec::new();
+
+        for &inner_puzzle_hash in [None].iter().chain(hashes) {
+            let coin = Coin::new(parent, Bytes32::default(), 1);
+            parent = coin.coin_id();
+            coins.push(VaultCoin {
+                coin,
+                inner_puzzle_hash,
+                created_height: Some(1),
+                spent_height: None,
+                is_melted: false,
+                is_settled: false,
+                created_timestamp: None,
+            });
+        }
+
+        VaultStatus {
+            history: VaultHistory { coins },
+            ..VaultStatus::missing()
+        }
+    }
+
+    #[test]
+    fn test_stopped_recovery() {
+        let expected = ExpectedVaultRecovery {
+            inner_puzzle_hash: RECOVERY,
+            target_inner_puzzle_hash: Some(TARGET),
+            stopped_coin_id: None,
+        };
+        let find = |hashes: &[Bytes32]| {
+            let status = status(&hashes.iter().copied().map(Some).collect::<Vec<_>>());
+            let coin_id = status.stopped_recovery(&[expected])?;
+            status
+                .history
+                .coins
+                .iter()
+                .position(|coin| coin.coin.coin_id() == coin_id)
+        };
+
+        assert_eq!(find(&[BEFORE]), None);
+        assert_eq!(find(&[BEFORE, RECOVERY]), None);
+        assert_eq!(find(&[BEFORE, RECOVERY, BEFORE]), Some(2));
+        assert_eq!(find(&[BEFORE, RECOVERY, BEFORE, BEFORE]), Some(2));
+        assert_eq!(find(&[BEFORE, RECOVERY, TARGET]), None);
+        assert_eq!(find(&[BEFORE, RECOVERY, TARGET, BEFORE]), None);
+
+        // Only the last one matters.
+        assert_eq!(find(&[BEFORE, RECOVERY, BEFORE, RECOVERY]), None);
+        assert_eq!(find(&[BEFORE, RECOVERY, BEFORE, RECOVERY, TARGET]), None);
+        assert_eq!(find(&[BEFORE, RECOVERY, BEFORE, RECOVERY, BEFORE]), Some(4));
+
+        let stopped = status(&[Some(BEFORE), Some(RECOVERY), Some(BEFORE)]);
+        let coin_id = stopped.stopped_recovery(&[expected]);
+        assert!(coin_id.is_some());
+        let is_reported =
+            |status: &VaultStatus, recovery| status.stopped_recovery(&[recovery]).is_some();
+
+        // This wallet stopped it, or the one before.
+        for (stopped_coin_id, reported) in [(coin_id, false), (Some(BEFORE), true)] {
+            let recovery = ExpectedVaultRecovery {
+                stopped_coin_id,
+                ..expected
+            };
+            assert_eq!(is_reported(&stopped, recovery), reported);
+        }
+
+        // It could have been finished.
+        let unknown = status(&[Some(BEFORE), Some(RECOVERY), None]);
+        assert!(!is_reported(&unknown, expected));
+        let unknown_target = ExpectedVaultRecovery {
+            target_inner_puzzle_hash: None,
+            ..expected
+        };
+        assert!(!is_reported(&stopped, unknown_target));
+
+        assert_eq!(stopped.stopped_recovery(&[]), None);
+    }
+
+    /// The recovery key could have been replaced since an older layout, so it isn't used for a
+    /// recovery that it doesn't fit.
+    #[test]
+    fn test_config_before_a_recovery() -> anyhow::Result<()> {
+        let [config, other] = [config(1, 2), config(3, 2)];
+        let recovery = VaultRecoveryRow {
+            inner_puzzle_hash: RECOVERY,
+            everyday_hash: vault_hashes(&config)?.everyday_hash.into(),
+            finish_hash: Bytes32::default(),
+            origin: VaultRecoveryOrigin::Unknown,
+        };
+        let [layout, other_layout] =
+            [&config, &other].map(|config| VaultLayout::Active(config.clone()));
+
+        let find = |layout, recovery, earlier| vault_config(layout, recovery, earlier).cloned();
+        assert_eq!(
+            find(None, Some(&recovery), Some(&layout)),
+            Some(config.clone())
+        );
+        assert_eq!(find(None, Some(&recovery), Some(&other_layout)), None);
+        assert_eq!(find(None, Some(&recovery), None), None);
+        assert_eq!(find(None, None, Some(&layout)), None);
+        assert_eq!(find(Some(&layout), None, None), Some(config));
+        Ok(())
+    }
 }

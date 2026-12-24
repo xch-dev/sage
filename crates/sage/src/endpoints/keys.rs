@@ -789,7 +789,7 @@ impl Sage {
         }
 
         // If the key is added again, it has to be linked again.
-        self.linked_closed_vaults = None;
+        self.linked_vaults = None;
         self.save_config()?;
 
         Ok(DeleteKeyResponse {})

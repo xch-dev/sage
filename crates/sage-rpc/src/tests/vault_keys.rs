@@ -1,14 +1,16 @@
 //! Changing a vault's keys, and what happens to it while that isn't final.
 
-use anyhow::Result;
+use std::{fs, panic::Location};
+
+use anyhow::{Result, bail};
 use sage_api::{
-    AddKey, Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey, DeleteWallet,
-    FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, ImportWallet, Logout,
-    NewVaultKey, RaiseVaultOperationFee, Resync, SendXch, VaultInfo, VaultOperationState,
+    AddKey, AddVaultKey, Amount, CancelVaultOperation, ChangeVaultKeys, DeleteDatabase, DeleteKey,
+    DeleteWallet, FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, ImportWallet,
+    Logout, NewVaultKey, RaiseVaultOperationFee, Resync, SendXch, VaultInfo, VaultOperationState,
 };
 use sage_database::{VaultConfig, VaultOperation};
 use sage_wallet::{VAULT_FINAL_BLOCKS, Wallet, vault_p2_puzzle_hash};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::{
     vault_transactions::{pay, setup, submit_from_app},
@@ -45,19 +47,39 @@ pub async fn vault(app: &TestApp) -> Result<VaultInfo> {
     Ok(app.get_vault(GetVault {}).await?.vault)
 }
 
-pub async fn wait_for(app: &TestApp, is_done: impl Fn(&VaultInfo) -> bool) -> Result<VaultInfo> {
-    timeout(Duration::from_secs(30), async {
+#[track_caller]
+pub fn wait_for(
+    app: &TestApp,
+    is_done: impl Fn(&VaultInfo) -> bool,
+) -> impl Future<Output = Result<VaultInfo>> {
+    let caller = Location::caller();
+
+    async move {
+        let started_at = Instant::now();
+
         loop {
-            let info = vault(app).await?;
+            let info = timeout(Duration::from_secs(30), vault(app)).await??;
 
             if is_done(&info) {
                 return Ok(info);
             }
 
+            if started_at.elapsed() > Duration::from_secs(30) {
+                let peers = app
+                    .sage
+                    .read()
+                    .await
+                    .peer_state
+                    .lock()
+                    .await
+                    .peers_with_heights();
+                let peaks: Vec<u32> = peers.into_iter().map(|(_, peak)| peak).collect();
+                bail!("Timed out at {caller} with the peaks {peaks:?} and {info:#?}");
+            }
+
             sleep(Duration::from_millis(50)).await;
         }
-    })
-    .await?
+    }
 }
 
 /// Waits until nothing can bring back the vault's old keys.
@@ -110,6 +132,8 @@ pub async fn wait_for_change(app: &TestApp) -> Result<VaultInfo> {
 
 /// Adds enough blocks for everything that's in one now to be final.
 pub async fn bury(app: &TestApp) -> Result<()> {
+    wait_for_peak(app).await;
+
     let mut sim = app.sim.lock().await;
     for _ in 0..=VAULT_FINAL_BLOCKS {
         sim.create_block();
@@ -117,6 +141,34 @@ pub async fn bury(app: &TestApp) -> Result<()> {
     drop(sim);
     update_peak(app).await;
     Ok(())
+}
+
+/// Waits until the wallet knows the last block. If it's announced after ones that the wallet is told
+/// about directly, the chain looks shorter again.
+pub async fn wait_for_peak(app: &TestApp) {
+    let height = app.sim.lock().await.height();
+
+    let announced = timeout(Duration::from_secs(2), async {
+        while app
+            .sage
+            .read()
+            .await
+            .peer_state
+            .lock()
+            .await
+            .peers_with_heights()
+            .iter()
+            .any(|(_, peak)| *peak < height)
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    // Only blocks for transactions that went through a peer are announced.
+    if announced.is_err() {
+        update_peak(app).await;
+    }
 }
 
 /// Tells the wallet about blocks that weren't made for a transaction which went through a peer.
@@ -139,6 +191,7 @@ pub async fn fund(app: &TestApp, amount: u64) -> Result<()> {
         .get_sync_status(GetSyncStatus {})
         .await?
         .selectable_balance;
+    wait_for_peak(app).await;
     let mut sim = app.sim.lock().await;
     sim.new_coin(vault_p2_puzzle_hash(launcher_id, 0), amount);
     sim.create_block();
@@ -731,6 +784,71 @@ async fn test_key_of_two_vaults() -> Result<()> {
     Ok(())
 }
 
+/// The old recovery key of one vault can still be the only way back into another.
+#[tokio::test]
+async fn test_recovery_key_of_two_vaults() -> Result<()> {
+    let (app, fingerprint, _) = setup().await?;
+    let config = VaultConfig::new(secret_key(8).public_key(), secret_key(2).public_key(), WAIT);
+    let launcher_id = create_vault(&app, &config, &[]).await?;
+    update_peak(&app).await;
+    let other = app
+        .import_vault(import(vault_id(launcher_id), None))
+        .await?
+        .fingerprint;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    app.add_vault_key(AddVaultKey {
+        key: mnemonic(2).to_string(),
+    })
+    .await?;
+
+    app.change_vault_keys(ChangeVaultKeys {
+        everyday_keys: None,
+        recovery_keys: Some(vec![mnemonic(5).to_string()]),
+        ..new_everyday_key()
+    })
+    .await?;
+    wait_for_change(&app).await?;
+    bury(&app).await?;
+    wait_for(&app, |info| info.operation.is_none()).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    wait_until_settled(&wallet).await?;
+    wait_until_searched(&app).await?;
+    assert!(vault(&app).await?.former_keys.is_empty());
+
+    // If the other vault can't be read, it isn't known what it needs.
+    let path = app.sage.read().await.wallet_db_path(other)?;
+    let database = fs::read(&path)?;
+    fs::write(&path, "nothing")?;
+    app.login(Login { fingerprint }).await?;
+    wait_until_searched(&app).await?;
+    assert!(vault(&app).await?.former_keys.is_empty());
+
+    fs::write(&path, database)?;
+    app.delete_wallet(DeleteWallet {
+        fingerprint: other,
+        delete_keys: false,
+    })
+    .await?;
+    let info = wait_for(&app, |info| !info.former_keys.is_empty()).await?;
+    assert_eq!(
+        info.former_keys,
+        [secret_key(2).public_key().get_fingerprint()]
+    );
+    Ok(())
+}
+
+/// Waits until Sage has looked for the keys of the vaults that aren't open.
+async fn wait_until_searched(app: &TestApp) -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        while app.sage.read().await.linked_vaults.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 fn can_sign(info: &VaultInfo) -> bool {
     info.setup
         .as_ref()
@@ -738,7 +856,7 @@ fn can_sign(info: &VaultInfo) -> bool {
 }
 
 /// Waits until exactly these wallets use a key.
-async fn wait_until_linked(app: &TestApp, key: u32, wallets: &[u32]) -> Result<()> {
+pub async fn wait_until_linked(app: &TestApp, key: u32, wallets: &[u32]) -> Result<()> {
     timeout(Duration::from_secs(10), async {
         while !app
             .sage
