@@ -27,7 +27,7 @@ use super::{
     vault_creation::{lowest_replacement_fee, pending_operation, replacement_fee},
     vault_operations::{
         DoneOperation, OperationRequest, PlannedOperation, ensure_not_changing, has_had,
-        known_everyday_keys, replace_signers, replaceable_config,
+        known_custody_keys, replace_signers, replaceable_config,
     },
 };
 
@@ -67,15 +67,15 @@ impl Sage {
         );
         ensure_enough(&config.recovery, &recovery_keys)?;
 
-        let earlier_keys = known_everyday_keys(&wallet.db).await?;
-        let everyday_keys = self.new_everyday_keys(&req.everyday_keys, &earlier_keys)?;
+        let earlier_keys = known_custody_keys(&wallet.db).await?;
+        let custody_keys = self.new_custody_keys(&req.custody_keys, &earlier_keys)?;
         let target = VaultConfig {
-            everyday: VaultSigners {
-                members: everyday_keys
+            custody: VaultSigners {
+                members: custody_keys
                     .iter()
-                    .map(|key| VaultMember::everyday(key.public_key()))
+                    .map(|key| VaultMember::custody(key.public_key()))
                     .collect(),
-                threshold: req.everyday_threshold.try_into()?,
+                threshold: req.custody_threshold.try_into()?,
             },
             version: VaultVersion::ForceSingletonRecreation,
             ..config.clone()
@@ -109,7 +109,7 @@ impl Sage {
                 .await?,
             fee,
             fee_per_cost: req.fee_per_cost,
-            new_keys: everyday_keys,
+            new_keys: custody_keys,
             auto_submit: req.auto_submit,
         };
 
@@ -162,7 +162,7 @@ impl Sage {
         ensure_recovering(&status)?;
         ensure_not_stopping(&wallet.db).await?;
 
-        let side = status.everyday_side().ok_or(Error::UnknownVaultSetup)?;
+        let side = status.custody_side().ok_or(Error::UnknownVaultSetup)?;
 
         // Without knowing what the vault was before, it can't go back to that. But it can still get
         // another recovery key, which is what somebody else's recovery calls for anyway.
@@ -179,7 +179,7 @@ impl Sage {
             .transpose()?;
 
         let target = VaultConfig {
-            everyday: side.signers.clone(),
+            custody: side.signers.clone(),
             recovery: replace_signers(
                 recovery,
                 recovery_keys.as_deref(),
@@ -292,7 +292,7 @@ impl Sage {
             return Err(Error::UnknownRecovery);
         };
         let target = recovery.target.clone();
-        let secret_keys = self.vault_secret_keys(&keys, &[&target.everyday, &target.recovery])?;
+        let secret_keys = self.vault_secret_keys(&keys, &[&target.custody, &target.recovery])?;
 
         let plan = PlannedOperation {
             kind: VaultOperationKind::FinishRecovery,
@@ -304,7 +304,7 @@ impl Sage {
                     secret_keys.iter(),
                 )
                 .await?,
-            keys: self.vault_secret_keys(&keys, &[&target.everyday])?,
+            keys: self.vault_secret_keys(&keys, &[&target.custody])?,
             target,
             is_for_later: has_to_wait,
             expires_at: None,
@@ -584,8 +584,8 @@ fn parse_entered_keys(config: &VaultConfig, keys: &[String]) -> Result<Vec<Secre
 
             if is_in(&config.recovery) {
                 Ok(secret_key)
-            } else if is_in(&config.everyday) {
-                Err(Error::EverydayKeyForRecovery)
+            } else if is_in(&config.custody) {
+                Err(Error::CustodyKeyForRecovery)
             } else {
                 Err(Error::NotRecoveryKey)
             }

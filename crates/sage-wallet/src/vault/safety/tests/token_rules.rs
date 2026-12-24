@@ -116,7 +116,7 @@ fn test_rules_of_an_approved_token() -> anyhow::Result<()> {
             Conditions::new().create_coin(MERCHANT, 1000, Memos::None),
         )?;
         let conditions = [test.recreate(), approve_token, approve_coin, expires()];
-        let coin_spends = test.everyday(&mut ctx, &conditions)?;
+        let coin_spends = test.custody(&mut ctx, &conditions)?;
         let unknown = VaultSafetyError::UnknownTokenRules(cat.coin.coin_id());
         refuse(&test, coin_spends.clone(), &unknown);
         test.refuse(SPEND, coin_spends, unknown);
@@ -166,7 +166,7 @@ fn test_rules_of_a_new_token() -> anyhow::Result<()> {
         &[CatSpend::new(new_token, Spend::new(puzzle, NodePtr::NIL))],
     )?;
 
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     refuse(&test, coin_spends, &VaultSafetyError::UncertainPayment);
     Ok(())
 }
@@ -190,7 +190,7 @@ fn test_new_token_with_known_rules() -> anyhow::Result<()> {
         Conditions::new().create_coin(address, 1000, hint),
     )?;
     let approval = test.use_coin(&mut ctx, coin, issue)?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
     accept(&test, coin_spends)
 }

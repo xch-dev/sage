@@ -1,7 +1,7 @@
-//! Replacing a vault's everyday keys with nothing but its recovery keys.
+//! Replacing a vault's custody keys with nothing but its recovery keys.
 //!
 //! Starting a recovery fixes what the vault will be. Once the wait is over, anyone can finish it,
-//! and nobody can add to that. In between, the everyday keys can still stop it, which is the same as
+//! and nobody can add to that. In between, the custody keys can still stop it, which is the same as
 //! giving the vault other keys.
 
 #[cfg(test)]
@@ -28,7 +28,7 @@ pub struct VaultRecoveryStart<'a> {
 /// The first spend after a recovery is finished, in the same transaction.
 #[derive(Debug, Clone, Copy)]
 pub struct VaultRecoveryFirstSpend<'a> {
-    /// The new everyday keys.
+    /// The new custody keys.
     pub keys: &'a [PublicKey],
     /// The markers that the resulting recovery keys still need.
     pub markers: &'a [VaultMarker],
@@ -67,7 +67,7 @@ impl Wallet {
         Ok(recovery)
     }
 
-    /// Finishes the running recovery, which needs no signature. If the new everyday keys are there,
+    /// Finishes the running recovery, which needs no signature. If the new custody keys are there,
     /// they also spend the vault once, which leaves the markers.
     pub fn finish_vault_recovery(
         &self,

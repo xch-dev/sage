@@ -385,7 +385,7 @@ mod tests {
     use crate::{
         FakeMempool, Offered, PendingVaultAction, PendingVaultSpend, Requested, RequestedCat,
         SyncEvent, TestWallet, VAULT_MESSAGE_MODE, WalletPeer, change, config, create, fund, key,
-        open_vault, pay_through_settlement, sign_for_vault, spend_everyday_side, start,
+        open_vault, pay_through_settlement, sign_for_vault, spend_custody_side, start,
         wait_for_sync, wait_for_vault,
     };
 
@@ -1053,7 +1053,7 @@ mod tests {
                     .assert_before_seconds_absolute(expires_at),
             )?;
             let secret_key = key(secret_key).sk;
-            let spend = spend_everyday_side(
+            let spend = spend_custody_side(
                 &mut ctx,
                 &vault.layout,
                 delegated,

@@ -19,7 +19,7 @@ fn status(history: &VaultHistory) -> VaultStatus {
     }
 }
 
-/// A send by a vault with everyday key 1, and whether it can move.
+/// A send by a vault with custody key 1, and whether it can move.
 async fn send(config: VaultConfig, is_movable: bool) -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
     let vault = create(&alice, config, true).await?;
@@ -103,7 +103,7 @@ async fn test_puzzle_signed_send_moves() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_coin_signed_send_ends_with_its_coin() -> anyhow::Result<()> {
     let config = VaultConfig {
-        everyday: VaultSigners::single(VaultMember::recovery(key(1).pk)),
+        custody: VaultSigners::single(VaultMember::recovery(key(1).pk)),
         ..config(1, 2)
     };
     send(config, false).await

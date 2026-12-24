@@ -19,7 +19,7 @@ use test_log::test;
 use crate::{
     Offered, PartialOfferRequest, PreSplitOffer, Requested, TestVault, TestWallet,
     VAULT_MESSAGE_MODE, VaultSafetyError, WalletError, WalletNftMint, is_placeholder_spend, key,
-    open_vault, pay_through_settlement, sign_for_vault, spend_everyday_side, spend_vault_coin,
+    open_vault, pay_through_settlement, sign_for_vault, spend_custody_side, spend_vault_coin,
     transact_for_vault, vault_p2_puzzle_hash, wait_for_sync,
 };
 
@@ -706,7 +706,7 @@ async fn test_payment_of_two_transactions_with_the_same_coin() -> anyhow::Result
                 .send_message(VAULT_MESSAGE_MODE, second.to_vec().into(), vec![second_id])
                 .assert_before_seconds_absolute(now() + 600),
         )?;
-        let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
+        let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
         vault.vault.spend(&mut ctx, &spend)?;
         Ok(ctx.take())
     };

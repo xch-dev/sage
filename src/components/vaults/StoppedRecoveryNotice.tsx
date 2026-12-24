@@ -6,7 +6,7 @@ import { Trans } from '@lingui/react/macro';
 import { TriangleAlert } from 'lucide-react';
 
 /**
- * Says so if the user's recovery was stopped from somewhere else, which the everyday key can do at any
+ * Says so if the user's recovery was stopped from somewhere else, which the custody key can do at any
  * time. That could happen long after it started, or while Sage is closed.
  */
 export function StoppedRecoveryNotice({ vault }: { vault: VaultInfo }) {
@@ -26,7 +26,7 @@ export function StoppedRecoveryNotice({ vault }: { vault: VaultInfo }) {
       <AlertDescription>
         <p>
           <Trans>
-            Somebody stopped it with the vault&apos;s everyday key. If that
+            Somebody stopped it with the vault&apos;s custody key. If that
             wasn&apos;t you, they can also send from the vault.
           </Trans>
         </p>

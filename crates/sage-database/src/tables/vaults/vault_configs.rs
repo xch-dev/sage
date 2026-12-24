@@ -54,7 +54,7 @@ impl DatabaseTx<'_> {
 
         Ok(Some(VaultLayout::Recovering(Box::new(
             VaultRecoveryConfig {
-                everyday: row.everyday,
+                custody: row.custody,
                 wait: row.wait,
                 version: row.version,
                 target: active_config(target_row)?,
@@ -83,7 +83,7 @@ impl DatabaseTx<'_> {
         .bind(inner_puzzle_hash.as_ref())
         .bind(version_to_int(config.version))
         .bind(i64::try_from(config.wait)?)
-        .bind(i64::try_from(config.everyday.threshold)?)
+        .bind(i64::try_from(config.custody.threshold)?)
         .bind(i64::try_from(config.recovery.threshold)?)
         .bind(source as u8)
         .fetch_optional(&mut *self.tx)
@@ -95,7 +95,7 @@ impl DatabaseTx<'_> {
             return Ok(());
         };
 
-        self.insert_vault_members(id, false, &config.everyday)
+        self.insert_vault_members(id, false, &config.custody)
             .await?;
         self.insert_vault_members(id, true, &config.recovery).await
     }
@@ -124,7 +124,7 @@ impl DatabaseTx<'_> {
         .bind(inner_puzzle_hash.as_ref())
         .bind(version_to_int(config.version))
         .bind(i64::try_from(config.wait)?)
-        .bind(i64::try_from(config.everyday.threshold)?)
+        .bind(i64::try_from(config.custody.threshold)?)
         .bind(target_inner_puzzle_hash.as_ref())
         .bind(config.amount.to_be_bytes().as_slice())
         .bind(config.is_sealed)
@@ -134,7 +134,7 @@ impl DatabaseTx<'_> {
         .map(|row| row.get::<i64, _>("id"));
 
         if let Some(id) = id {
-            self.insert_vault_members(id, false, &config.everyday)
+            self.insert_vault_members(id, false, &config.custody)
                 .await?;
         }
 
@@ -180,7 +180,7 @@ impl DatabaseTx<'_> {
             return Ok(None);
         };
 
-        let mut everyday = Vec::new();
+        let mut custody = Vec::new();
         let mut recovery = Vec::new();
 
         for member in sqlx::query(
@@ -197,7 +197,7 @@ impl DatabaseTx<'_> {
             let side = if member.get("is_recovery") {
                 &mut recovery
             } else {
-                &mut everyday
+                &mut custody
             };
 
             side.push(member_from_row(
@@ -217,8 +217,8 @@ impl DatabaseTx<'_> {
         };
 
         Ok(Some(ConfigRow {
-            everyday: VaultSigners::new(
-                everyday,
+            custody: VaultSigners::new(
+                custody,
                 usize::try_from(row.get::<i64, _>("everyday_threshold"))?,
             ),
             recovery: row
@@ -235,7 +235,7 @@ impl DatabaseTx<'_> {
 }
 
 struct ConfigRow {
-    everyday: VaultSigners,
+    custody: VaultSigners,
     recovery: Option<VaultSigners>,
     wait: u64,
     version: VaultVersion,
@@ -250,7 +250,7 @@ struct RecoveryTarget {
 
 fn active_config(row: ConfigRow) -> Result<VaultConfig> {
     Ok(VaultConfig {
-        everyday: row.everyday,
+        custody: row.custody,
         recovery: row.recovery.ok_or(DatabaseError::VaultConfigNotFound)?,
         wait: row.wait,
         version: row.version,

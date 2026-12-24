@@ -224,7 +224,7 @@ mod tests {
 
     use crate::{
         TestWallet, VAULT_MESSAGE_MODE, WAIT, config, create, key, quoted_spend,
-        spend_everyday_side, spend_recovery_side,
+        spend_custody_side, spend_recovery_side,
     };
 
     use super::*;
@@ -332,16 +332,16 @@ mod tests {
         let master_pk = alice.master_sk.public_key();
         let mut ctx = SpendContext::new();
 
-        let everyday = VaultConfig::new(master_pk, key(2).pk, WAIT);
-        let vault = create(&alice, everyday, true).await?;
+        let custody = VaultConfig::new(master_pk, key(2).pk, WAIT);
+        let vault = create(&alice, custody, true).await?;
         let delegated = ctx.delegated_spend(
             Conditions::new()
                 .create_coin(Bytes32::new([66; 32]), 1, Memos::None)
                 .send_message(VAULT_MESSAGE_MODE, vec![1; 32].into(), Vec::new()),
         )?;
-        let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[master_pk])?;
+        let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[master_pk])?;
         vault.vault.spend(&mut ctx, &spend)?;
-        let everyday_spend = ctx.take().remove(0);
+        let custody_spend = ctx.take().remove(0);
 
         let recovery = VaultConfig::new(key(1).pk, master_pk, WAIT);
         let vault = create(&alice, recovery, true).await?;
@@ -356,7 +356,7 @@ mod tests {
         vault.vault.spend(&mut ctx, &spend)?;
         let recovery_spend = ctx.take().remove(0);
 
-        for coin_spend in [everyday_spend, recovery_spend] {
+        for coin_spend in [custody_spend, recovery_spend] {
             for partial in [false, true] {
                 let result = sign_spend(&alice, coin_spend.clone(), partial).await;
                 assert!(matches!(result, Err(WalletError::VaultKey)), "{result:?}");

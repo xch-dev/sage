@@ -242,7 +242,7 @@ fn signing_refusal(
         )),
         WalletAccess::ViewOnlyVault => Some((
             "view_only_vault",
-            "This vault's everyday keys aren't in Sage, so it can't sign",
+            "This vault's custody keys aren't in Sage, so it can't sign",
         )),
         WalletAccess::Vault if signs_with_public_key => Some((
             "vault_public_keys",

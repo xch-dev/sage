@@ -74,7 +74,7 @@ function RecoveryWordsPanel({
       title={<Trans>Back Up Your Recovery Key</Trans>}
       description={
         <Trans>
-          You&apos;ll need these words if you lose this device or your everyday
+          You&apos;ll need these words if you lose this device or your custody
           key. Keep a copy somewhere else, such as on paper or in a password
           manager. If you lose both keys, nobody can get you back in.
         </Trans>
@@ -86,7 +86,7 @@ function RecoveryWordsPanel({
         label={<Trans>Keep a Copy in Sage</Trans>}
         description={
           <Trans>
-            Handy if you only lose the everyday key. It doesn&apos;t replace the
+            Handy if you only lose the custody key. It doesn&apos;t replace the
             copy you keep elsewhere.
           </Trans>
         }

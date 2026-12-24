@@ -97,7 +97,7 @@ const signers = (key: string, fingerprint: number | null) => ({
 });
 
 const setup = {
-  everyday: signers('aaaa000000001111', 11),
+  custody: signers('aaaa000000001111', 11),
   recovery: signers('bbbb000000002222', null),
   recovery_wait: 43200,
 };
@@ -122,7 +122,7 @@ const recovering = (recovery: Partial<VaultRecoveryInfo> = {}): VaultInfo =>
     recovery: {
       started_at: 1,
       finishes_at: Math.floor(Date.now() / 1000) + 3 * 3600,
-      target: { ...setup, everyday: signers('cccc000000003333', 12) },
+      target: { ...setup, custody: signers('cccc000000003333', 12) },
       is_sealed: true,
       is_expected: true,
       is_wait_over: false,
@@ -134,7 +134,7 @@ const recovering = (recovery: Partial<VaultRecoveryInfo> = {}): VaultInfo =>
 
 const viewOnly = (info: Partial<VaultInfo> = {}) =>
   vault({
-    setup: { ...setup, everyday: signers('aaaa000000001111', null) },
+    setup: { ...setup, custody: signers('aaaa000000001111', null) },
     ...info,
   });
 
@@ -168,7 +168,7 @@ beforeEach(() => {
   mocks.changeVaultKeys.mockResolvedValue({
     fee: '100',
     payer: null,
-    replaces_everyday_key: false,
+    replaces_custody_key: false,
   });
   mocks.cancelOffers.mockResolvedValue({
     summary: { fee: '50' },
@@ -234,8 +234,8 @@ it('recovers with typed words, which another wallet pays for', async () => {
   await screen.findByText('at /wallet');
   expect(mocks.startVaultRecovery).toHaveBeenLastCalledWith({
     recovery_keys: [words],
-    everyday_keys: [{ kind: 'new' }],
-    everyday_threshold: 1,
+    custody_keys: [{ kind: 'new' }],
+    custody_threshold: 1,
     payer: 7,
     fee: '100',
     fee_per_cost: null,
@@ -272,17 +272,17 @@ it('only recovers without a fee if no wallet can pay', async () => {
   );
 });
 
-it("doesn't recover with the everyday key, but adds it", async () => {
+it("doesn't recover with the custody key, but adds it", async () => {
   mocks.startVaultRecovery.mockRejectedValue({
-    kind: 'vault_everyday_key',
-    reason: 'Everyday Key',
+    kind: 'vault_custody_key',
+    reason: 'Custody Key',
   });
-  mocks.addVaultKey.mockResolvedValue({ role: 'everyday' });
+  mocks.addVaultKey.mockResolvedValue({ role: 'custody' });
   renderPage('/keys/recover', viewOnly());
   fireEvent.change(screen.getByRole('textbox', { name: /24 Recovery/ }), {
     target: { value: words },
   });
-  await screen.findByText("That's your everyday key");
+  await screen.findByText("That's your custody key");
   expect(screen.queryByRole('button', { name: 'Start Recovery' })).toBeNull();
 
   fireEvent.click(button('Use It in Sage'));
@@ -322,8 +322,8 @@ it('cancels the offers that could still be taken before it changes the keys', as
   await screen.findByRole('group', { name: 'Keys' });
   expect(mocks.cancelOffers).toHaveBeenCalledTimes(cancellations);
   expect(mocks.changeVaultKeys).toHaveBeenLastCalledWith({
-    everyday_keys: [{ kind: 'new' }],
-    everyday_threshold: 1,
+    custody_keys: [{ kind: 'new' }],
+    custody_threshold: 1,
     recovery_keys: null,
     recovery_threshold: null,
     save_recovery_keys: false,
@@ -373,10 +373,10 @@ it('changes only the recovery key and wait', async () => {
   mocks.changeVaultKeys.mockResolvedValue({
     fee: '100',
     payer: null,
-    replaces_everyday_key: true,
+    replaces_custody_key: true,
   });
   renderPage('/keys/change', vault());
-  fireEvent.click(screen.getByRole('switch', { name: 'Everyday Key' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Custody Key' }));
   expect(isDisabled('Continue')).toBe(true);
   fireEvent.click(screen.getByRole('switch', { name: 'Recovery Key' }));
   fireEvent.click(screen.getByRole('switch', { name: 'Recovery Wait' }));
@@ -392,7 +392,7 @@ it('changes only the recovery key and wait', async () => {
   await screen.findByRole('group', { name: 'Keys' });
   expect(mocks.changeVaultKeys).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      everyday_keys: null,
+      custody_keys: null,
       recovery_keys: [words],
       save_recovery_keys: true,
       recovery_wait: 24 * 3600,
@@ -457,7 +457,7 @@ it('stops a recovery even while something else is being done to the vault', asyn
 it("warns about an open recovery that Sage can't stop", () => {
   renderPage('/notices', recovering({ is_sealed: false, can_stop: false }));
   expect(screen.getByRole('alert').textContent).toContain('left it open');
-  button('Add Everyday Key');
+  button('Add Custody Key');
 });
 
 it('asks for each of the recovery keys that are needed again', async () => {
@@ -500,9 +500,9 @@ it('asks for each of the recovery keys that are needed again', async () => {
   );
 });
 
-it('asks for the everyday key if only that can stop a recovery', () => {
+it('asks for the custody key if only that can stop a recovery', () => {
   renderPage('/notices', recovering({ is_expected: false, can_stop: false }));
-  button('Add Everyday Key');
+  button('Add Custody Key');
   expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
 });
 
@@ -688,8 +688,8 @@ it('asks nobody to stop a recovery that is already being stopped', () => {
   expect(screen.queryByText(/Someone started recovering/)).toBeNull();
 });
 
-it('asks for the everyday key if there are enough that it can use', () => {
-  const [key] = viewOnly().setup?.everyday.keys ?? [];
+it('asks for the custody key if there are enough that it can use', () => {
+  const [key] = viewOnly().setup?.custody.keys ?? [];
   const passkey = { ...key, key: 'dddd', kind: 'passkey' as const };
   const show = (threshold: number) =>
     renderPage(
@@ -697,13 +697,13 @@ it('asks for the everyday key if there are enough that it can use', () => {
       viewOnly({
         setup: {
           ...setup,
-          everyday: { keys: [passkey, key], threshold, can_sign: false },
+          custody: { keys: [passkey, key], threshold, can_sign: false },
         },
       }),
     );
 
   show(1);
-  screen.getByText(/Sage doesn't have its everyday key/);
+  screen.getByText(/Sage doesn't have its custody key/);
   cleanup();
   show(2);
   screen.getByText(/controlled by a key that Sage can't use yet/);
@@ -715,17 +715,17 @@ it("says on other pages why the vault can't send", () => {
   cleanup();
 
   renderPage('/offers', viewOnly());
-  screen.getByText(/Add its everyday key/);
+  screen.getByText(/Add its custody key/);
   cleanup();
 
   // Adding a key wouldn't help with these.
   renderPage('/offers', vault({ setup: null }));
   screen.getByText(/doesn't know how it's set up/);
   cleanup();
-  const passkey = { ...setup.everyday.keys[0], kind: 'passkey' as const };
-  const everyday = { ...setup.everyday, keys: [passkey], can_sign: false };
-  renderPage('/offers', vault({ setup: { ...setup, everyday } }));
-  screen.getByText(/can't use its kind of everyday key/);
+  const passkey = { ...setup.custody.keys[0], kind: 'passkey' as const };
+  const custody = { ...setup.custody, keys: [passkey], can_sign: false };
+  renderPage('/offers', vault({ setup: { ...setup, custody } }));
+  screen.getByText(/can't use its kind of custody key/);
   cleanup();
 
   renderPage('/offers', recovering({ is_expected: false }));

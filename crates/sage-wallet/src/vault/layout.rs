@@ -3,12 +3,12 @@
 //! ```text
 //! vault singleton
 //! └─ 1 of 2
-//!    ├─ everyday: a member, or an M of N of members
+//!    ├─ custody: a member, or an M of N of members
 //!    └─ recovery: a member, or an M of N of members
 //!       restricted to moving to the recovery state
 //! recovery state
 //! └─ 1 of 2
-//!    ├─ everyday: unchanged, so it can stop the recovery
+//!    ├─ custody: unchanged, so it can stop the recovery
 //!    └─ finish, after the wait: 2 of 2
 //!       ├─ become exactly the target vault
 //!       └─ nothing else, by only accepting an empty delegated puzzle
@@ -117,21 +117,21 @@ pub struct VaultHashes {
     /// The vault singleton's inner puzzle hash.
     pub inner_puzzle_hash: TreeHash,
     /// The left side, which can spend the vault now.
-    pub everyday_hash: TreeHash,
+    pub custody_side_hash: TreeHash,
     /// The right side, which starts a recovery, or finishes one if it has started.
     pub recovery_hash: TreeHash,
 }
 
 impl VaultHashes {
-    pub(crate) fn new(everyday_hash: TreeHash, recovery_hash: TreeHash) -> Self {
+    pub(crate) fn new(custody_side_hash: TreeHash, recovery_hash: TreeHash) -> Self {
         Self {
             inner_puzzle_hash: mips_puzzle_hash(
                 0,
                 vec![],
-                MofN::new(1, vec![everyday_hash, recovery_hash]).inner_puzzle_hash(),
+                MofN::new(1, vec![custody_side_hash, recovery_hash]).inner_puzzle_hash(),
                 true,
             ),
-            everyday_hash,
+            custody_side_hash,
             recovery_hash,
         }
     }
@@ -173,13 +173,13 @@ pub fn vault_p2_puzzle_hash(launcher_id: Bytes32, nonce: u32) -> Bytes32 {
 pub fn vault_hashes(config: &VaultConfig) -> Result<VaultHashes, VaultLayoutError> {
     validate_wait(config.wait)?;
 
-    let everyday_hash = signers_hash(&config.everyday, vec![])?;
+    let custody_side_hash = signers_hash(&config.custody, vec![])?;
     let recovery_hash = signers_hash(
         &config.recovery,
-        recovery_restrictions(everyday_hash, config.wait, config.version),
+        recovery_restrictions(custody_side_hash, config.wait, config.version),
     )?;
 
-    Ok(VaultHashes::new(everyday_hash, recovery_hash))
+    Ok(VaultHashes::new(custody_side_hash, recovery_hash))
 }
 
 /// The hashes of either state of a vault.
@@ -198,12 +198,12 @@ pub fn build_vault(
 ) -> Result<BuiltVault, VaultLayoutError> {
     let hashes = vault_hashes(config)?;
 
-    let everyday = signers_memo(allocator, &config.everyday, vec![])?;
+    let custody = signers_memo(allocator, &config.custody, vec![])?;
     let wait = RestrictionMemo::timelock(allocator, config.wait, true)?;
 
     let mut wrappers = vec![WrapperMemo::force_1_of_2_restricted_variable(
         allocator,
-        hashes.everyday_hash.into(),
+        hashes.custody_side_hash.into(),
         0,
         vec![wait],
     )?];
@@ -223,7 +223,7 @@ pub fn build_vault(
     let restriction = RestrictionMemo::enforce_delegated_puzzle_wrappers(allocator, &wrappers)?;
     let recovery = signers_memo(allocator, &config.recovery, vec![restriction])?;
 
-    build_memos(allocator, hashes, everyday, recovery)
+    build_memos(allocator, hashes, custody, recovery)
 }
 
 /// Builds the recovery state, and what finishes it.
@@ -235,7 +235,7 @@ pub fn build_vault_recovery(
     let finish = build_finish(allocator, config, &target)?;
 
     let hashes = VaultHashes::new(
-        signers_hash(&config.everyday, vec![])?,
+        signers_hash(&config.custody, vec![])?,
         mips_puzzle_hash(
             0,
             vec![wait_restriction(config.wait)],
@@ -244,7 +244,7 @@ pub fn build_vault_recovery(
         ),
     );
 
-    let everyday = signers_memo(allocator, &config.everyday, vec![])?;
+    let custody = signers_memo(allocator, &config.custody, vec![])?;
     let wait = RestrictionMemo::timelock(allocator, config.wait, true)?;
     let become_target = MemberMemo::new(finish.conditions_hash.into(), finish.conditions);
 
@@ -266,7 +266,7 @@ pub fn build_vault_recovery(
     let built = build_memos(
         allocator,
         hashes,
-        everyday,
+        custody,
         InnerPuzzleMemo::new(0, vec![wait], kind),
     )?;
 
@@ -347,13 +347,13 @@ pub(crate) fn empty_puzzle_hash() -> Bytes32 {
 fn build_memos(
     allocator: &mut Allocator,
     hashes: VaultHashes,
-    everyday: InnerPuzzleMemo,
+    custody: InnerPuzzleMemo,
     recovery: InnerPuzzleMemo,
 ) -> Result<BuiltVault, VaultLayoutError> {
     let memo = MipsMemo::new(InnerPuzzleMemo::new(
         0,
         vec![],
-        MemoKind::MofN(MofNMemo::new(1, vec![everyday, recovery])),
+        MemoKind::MofN(MofNMemo::new(1, vec![custody, recovery])),
     ));
 
     // The memo and the hashes are built separately, so this catches them disagreeing.
@@ -369,11 +369,11 @@ fn build_memos(
 
 /// The restrictions on starting a recovery, in order.
 pub fn recovery_restrictions(
-    everyday_hash: TreeHash,
+    custody_side_hash: TreeHash,
     wait: u64,
     version: VaultVersion,
 ) -> Vec<Restriction> {
-    let mut wrappers = vec![force_recovery_state(everyday_hash, wait).curry_tree_hash()];
+    let mut wrappers = vec![force_recovery_state(custody_side_hash, wait).curry_tree_hash()];
 
     wrappers.extend(
         PREVENTED_RECOVERY_OPCODES
@@ -396,13 +396,13 @@ pub fn recovery_restrictions(
         .collect()
 }
 
-/// Forces a recovery to keep the everyday side and to wait before it finishes.
+/// Forces a recovery to keep the custody side and to wait before it finishes.
 pub(crate) fn force_recovery_state(
-    everyday_hash: TreeHash,
+    custody_side_hash: TreeHash,
     wait: u64,
 ) -> Force1of2RestrictedVariable {
     Force1of2RestrictedVariable::new(
-        everyday_hash.into(),
+        custody_side_hash.into(),
         0,
         vec![Timelock::new(wait).curry_tree_hash()]
             .tree_hash()
@@ -590,7 +590,7 @@ pub fn read_vault_memos(
         return Err(VaultLayoutError::HashMismatch);
     }
 
-    let (everyday, recovery) = top_level_sides(&memo)?;
+    let (custody, recovery) = top_level_sides(&memo)?;
     let ctx = MipsMemoContext::default();
 
     let [restriction] = recovery.restrictions.as_slice() else {
@@ -603,9 +603,9 @@ pub fn read_vault_memos(
     );
 
     let layout = if is_recovering {
-        VaultLayout::Recovering(Box::new(read_recovery(allocator, everyday, recovery)?))
+        VaultLayout::Recovering(Box::new(read_recovery(allocator, custody, recovery)?))
     } else {
-        VaultLayout::Active(read_active(allocator, everyday, recovery)?)
+        VaultLayout::Active(read_active(allocator, custody, recovery)?)
     };
 
     // Whatever was left out above, or misread, changes the hash.
@@ -651,14 +651,14 @@ fn top_level_sides(
     let top = &memo.inner_puzzle;
 
     if let MemoKind::MofN(sides) = &top.kind
-        && let [everyday, recovery] = sides.items.as_slice()
+        && let [custody, recovery] = sides.items.as_slice()
         && sides.required == 1
         && top.nonce == 0
         && top.restrictions.is_empty()
-        && everyday.restrictions.is_empty()
+        && custody.restrictions.is_empty()
         && recovery.nonce == 0
     {
-        Ok((everyday, recovery))
+        Ok((custody, recovery))
     } else {
         Err(VaultLayoutError::UnsupportedMemo)
     }
@@ -666,7 +666,7 @@ fn top_level_sides(
 
 fn read_active(
     allocator: &Allocator,
-    everyday: &InnerPuzzleMemo,
+    custody: &InnerPuzzleMemo,
     recovery: &InnerPuzzleMemo,
 ) -> Result<VaultConfig, VaultLayoutError> {
     let ctx = MipsMemoContext::default();
@@ -710,7 +710,7 @@ fn read_active(
     }
 
     Ok(VaultConfig {
-        everyday: read_signers(allocator, everyday)?,
+        custody: read_signers(allocator, custody)?,
         recovery: read_signers(allocator, recovery)?,
         wait: wait.ok_or(VaultLayoutError::UnsupportedMemo)?,
         version,
@@ -719,7 +719,7 @@ fn read_active(
 
 fn read_recovery(
     allocator: &mut Allocator,
-    everyday: &InnerPuzzleMemo,
+    custody: &InnerPuzzleMemo,
     finish: &InnerPuzzleMemo,
 ) -> Result<VaultRecoveryConfig, VaultLayoutError> {
     let (conditions, is_sealed) = match &finish.kind {
@@ -767,17 +767,17 @@ fn read_recovery(
         return Err(VaultLayoutError::HashMismatch);
     }
 
-    let (target_everyday, target_recovery) = top_level_sides(&memo)?;
+    let (target_custody, target_recovery) = top_level_sides(&memo)?;
 
     Ok(VaultRecoveryConfig {
-        everyday: read_signers(allocator, everyday)?,
+        custody: read_signers(allocator, custody)?,
         wait,
         version: if asserted_amount.is_some() {
             VaultVersion::ForceSingletonRecreation
         } else {
             VaultVersion::Legacy
         },
-        target: read_active(allocator, target_everyday, target_recovery)?,
+        target: read_active(allocator, target_custody, target_recovery)?,
         amount: create_coin.amount,
         is_sealed,
     })

@@ -28,7 +28,7 @@ pub const VAULT_RESERVED_NONCE: u32 = 0;
 pub enum VaultOfferMode {
     /// Normal offers work the same way as in any other wallet.
     Normal,
-    /// The vault's everyday key signs for one coin of the vault, so a normal offer is cancelled by
+    /// The vault's custody key signs for one coin of the vault, so a normal offer is cancelled by
     /// using the vault for anything else. It's possible, but isn't what's usually wanted.
     CoinSigned,
     /// The vault hasn't been used since its keys were set, and until it has, nodes don't move its
@@ -46,7 +46,7 @@ impl VaultStatus {
         };
 
         if !config
-            .everyday
+            .custody
             .members
             .iter()
             .all(VaultMember::is_puzzle_signed)

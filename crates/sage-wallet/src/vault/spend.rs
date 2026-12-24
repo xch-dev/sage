@@ -66,7 +66,7 @@ impl VaultChild {
 
         (hashes.inner_puzzle_hash == inner_puzzle_hash.into()).then(|| VaultRecoveryRow {
             inner_puzzle_hash,
-            everyday_hash: hashes.everyday_hash.into(),
+            custody_side_hash: hashes.custody_side_hash.into(),
             finish_hash: hashes.recovery_hash.into(),
             origin: VaultRecoveryOrigin::Unknown,
         })
@@ -78,10 +78,10 @@ fn started_recovery_hashes(
     config: &VaultConfig,
     finish_member_hash: Bytes32,
 ) -> Option<VaultHashes> {
-    let everyday_hash = vault_hashes(config).ok()?.everyday_hash;
+    let custody_side_hash = vault_hashes(config).ok()?.custody_side_hash;
 
     Some(VaultHashes::new(
-        everyday_hash,
+        custody_side_hash,
         mips_puzzle_hash(
             0,
             vec![wait_restriction(config.wait)],

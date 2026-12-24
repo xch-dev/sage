@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::{
     SyncCommand, SyncEvent, TransactionQueue, VAULT_MESSAGE_MODE, WAIT, add_peer_elsewhere,
-    announce, config, finish, open_vault, push, reorg, snapshot, spend_everyday_side, start,
+    announce, config, finish, open_vault, push, reorg, snapshot, spend_custody_side, start,
     vault_transaction_coin_ids, wait_for_balance,
 };
 
@@ -173,7 +173,7 @@ async fn test_other_coins_dont_free_what_the_vault_signed() -> anyhow::Result<()
             .create_coin(vault.inner_puzzle_hash(), 1, Memos::None)
             .send_message(VAULT_MESSAGE_MODE, Bytes::default(), vec![coin_id]),
     )?;
-    let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
+    let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
     vault.vault.spend(&mut ctx, &spend)?;
     coin_spends.extend(ctx.take());
     assert_eq!(

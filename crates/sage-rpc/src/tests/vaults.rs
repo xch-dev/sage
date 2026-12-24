@@ -24,11 +24,11 @@ use sage_api::{
 };
 use sage_database::{VaultConfig, VaultLayout};
 use sage_wallet::{
-    SyncEvent, VAULT_MESSAGE_MODE, VaultMarker, build_vault, spend_everyday_side, vault_hashes,
+    SyncEvent, VAULT_MESSAGE_MODE, VaultMarker, build_vault, spend_custody_side, vault_hashes,
     vault_p2_puzzle_hash,
 };
 
-use super::{vault_keys::new_everyday_key, *};
+use super::{vault_keys::new_custody_key, *};
 
 pub const WAIT: u64 = 43200;
 
@@ -132,9 +132,9 @@ pub fn expect_error<T>(result: Result<T>, message: &str) -> Result<()> {
 async fn test_recovery_words_find_their_vaults() -> Result<()> {
     let app = connected_app().await?;
     let recovery = secret_key(2);
-    let config = |everyday| {
+    let config = |custody| {
         VaultConfig::new(
-            secret_key(everyday).public_key(),
+            secret_key(custody).public_key(),
             recovery.public_key(),
             WAIT,
         )
@@ -167,10 +167,10 @@ async fn test_recovery_words_find_their_vaults() -> Result<()> {
 
     let setup = vaults[0].setup.as_ref().expect("setup");
     assert_eq!(setup.recovery_wait, WAIT);
-    assert_eq!(setup.everyday.threshold, 1);
-    assert_eq!(setup.everyday.keys[0].kind, VaultKeyKind::Bls);
-    assert!(setup.everyday.keys[0].is_puzzle_signed);
-    assert!(!setup.everyday.can_sign);
+    assert_eq!(setup.custody.threshold, 1);
+    assert_eq!(setup.custody.keys[0].kind, VaultKeyKind::Bls);
+    assert!(setup.custody.keys[0].is_puzzle_signed);
+    assert!(!setup.custody.can_sign);
 
     assert_eq!(vaults[1].vault_id, vault_id(second));
     assert_eq!(vaults[1].balance.to_u64(), Some(0));
@@ -178,7 +178,7 @@ async fn test_recovery_words_find_their_vaults() -> Result<()> {
     // Searching doesn't save the words.
     assert!(app.get_keys(GetKeys {}).await?.keys.is_empty());
 
-    // The everyday key's words aren't what finds a vault.
+    // The custody key's words aren't what finds a vault.
     assert_eq!(find(&app, mnemonic(1).to_string()).await?, []);
 
     Ok(())
@@ -272,7 +272,7 @@ async fn test_import_vault_and_add_its_keys() -> Result<()> {
     assert_eq!(vault.state, VaultState::Active);
     assert_eq!(vault.recovery, None);
     let setup = vault.setup.expect("setup");
-    assert!(!setup.everyday.can_sign);
+    assert!(!setup.custody.can_sign);
     assert!(!setup.recovery.can_sign);
 
     // Its keys can be added one by one, but nothing else can.
@@ -291,7 +291,7 @@ async fn test_import_vault_and_add_its_keys() -> Result<()> {
         "words or secret key are needed",
     )?;
 
-    for (seed, role) in [(1, VaultKeyRole::Everyday), (2, VaultKeyRole::Recovery)] {
+    for (seed, role) in [(1, VaultKeyRole::Custody), (2, VaultKeyRole::Recovery)] {
         let added = app
             .add_vault_key(AddVaultKey {
                 key: mnemonic(seed).to_string(),
@@ -310,7 +310,7 @@ async fn test_import_vault_and_add_its_keys() -> Result<()> {
         .vault
         .setup
         .expect("setup");
-    assert!(setup.everyday.can_sign);
+    assert!(setup.custody.can_sign);
     assert!(setup.recovery.can_sign);
 
     // The address is the same whichever keys Sage has.
@@ -338,7 +338,7 @@ async fn test_import_vault_and_add_its_keys() -> Result<()> {
 async fn test_import_uses_keys_that_sage_has() -> Result<()> {
     let mut app = connected_app().await?;
 
-    // The everyday key is derived from a wallet, and the recovery key has been typed in.
+    // The custody key is derived from a wallet, and the recovery key has been typed in.
     let fingerprint = app
         .import_wallet(ImportWallet {
             name: "Alice".to_string(),
@@ -353,10 +353,10 @@ async fn test_import_uses_keys_that_sage_has() -> Result<()> {
         .await?
         .fingerprint;
 
-    let everyday = [12381, 8444, 12, 4]
+    let custody = [12381, 8444, 12, 4]
         .into_iter()
         .fold(secret_key(1), |key, index| key.derive_hardened(index));
-    let config = VaultConfig::new(everyday.public_key(), secret_key(2).public_key(), WAIT);
+    let config = VaultConfig::new(custody.public_key(), secret_key(2).public_key(), WAIT);
     let launcher_id = create_vault(&app, &config, &[]).await?;
 
     app.import_vault(import(vault_id(launcher_id), Some(mnemonic(2))))
@@ -370,21 +370,21 @@ async fn test_import_uses_keys_that_sage_has() -> Result<()> {
         .vault
         .setup
         .expect("setup");
-    assert_eq!(setup.everyday.keys[0].fingerprint, Some(fingerprint));
-    assert!(setup.everyday.can_sign);
+    assert_eq!(setup.custody.keys[0].fingerprint, Some(fingerprint));
+    assert!(setup.custody.can_sign);
     assert!(setup.recovery.can_sign);
 
     Ok(())
 }
 
-/// The words of a wallet stand for the everyday key that's derived from them, whether they're
+/// The words of a wallet stand for the custody key that's derived from them, whether they're
 /// entered along with the vault or later.
 #[tokio::test]
-async fn test_enter_the_words_that_an_everyday_key_is_derived_from() -> Result<()> {
-    let everyday = [12381, 8444, 12, 4]
+async fn test_enter_the_words_that_a_custody_key_is_derived_from() -> Result<()> {
+    let custody = [12381, 8444, 12, 4]
         .into_iter()
         .fold(secret_key(1), |key, index| key.derive_hardened(index));
-    let config = VaultConfig::new(everyday.public_key(), secret_key(2).public_key(), WAIT);
+    let config = VaultConfig::new(custody.public_key(), secret_key(2).public_key(), WAIT);
 
     for is_imported_with_words in [true, false] {
         let app = connected_app().await?;
@@ -399,17 +399,17 @@ async fn test_enter_the_words_that_an_everyday_key_is_derived_from() -> Result<(
                     key: mnemonic(1).to_string(),
                 })
                 .await?;
-            assert_eq!(added.role, VaultKeyRole::Everyday);
+            assert_eq!(added.role, VaultKeyRole::Custody);
         }
 
         let fingerprint = secret_key(1).public_key().get_fingerprint();
         let setup = app.get_vault(GetVault {}).await?.vault.setup;
-        let everyday = setup.expect("setup").everyday;
-        assert_eq!(everyday.keys[0].fingerprint, Some(fingerprint));
-        assert!(everyday.can_sign);
+        let custody = setup.expect("setup").custody;
+        assert_eq!(custody.keys[0].fingerprint, Some(fingerprint));
+        assert!(custody.can_sign);
 
         // What it signs is checked before it's submitted.
-        app.change_vault_keys(new_everyday_key()).await?;
+        app.change_vault_keys(new_custody_key()).await?;
     }
 
     Ok(())
@@ -575,7 +575,7 @@ impl OpenVault {
         }
 
         let delegated = ctx.delegated_spend(conditions)?;
-        let spend = spend_everyday_side(
+        let spend = spend_custody_side(
             &mut ctx,
             &VaultLayout::Active(self.config.clone()),
             delegated,

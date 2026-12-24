@@ -95,7 +95,7 @@ export function ReplaceRecoveryKey() {
                 <Trans>24 new words, backed up</Trans>
               )}
             </DetailLine>
-            <DetailLine label={<Trans>Everyday Key</Trans>}>
+            <DetailLine label={<Trans>Custody Key</Trans>}>
               <Trans>No Change</Trans>
             </DetailLine>
             <DetailLine label={<Trans>Funds Moved</Trans>}>

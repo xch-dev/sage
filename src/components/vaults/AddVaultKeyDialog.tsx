@@ -54,7 +54,7 @@ export function AddVaultKeyDialog({ onClose }: { onClose: () => void }) {
             </DialogDescription>
           </DialogHeader>
           <WordsField
-            label={<Trans>Words of the Everyday or Recovery Key</Trans>}
+            label={<Trans>Words of the Custody or Recovery Key</Trans>}
             value={words}
             onChange={setWords}
             error={error}

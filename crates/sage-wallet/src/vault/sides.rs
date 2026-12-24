@@ -31,23 +31,23 @@ use crate::{
 
 use super::layout::amount_after_recovery;
 
-/// What it takes to spend a vault with its everyday keys. This can be known even if what a running
+/// What it takes to spend a vault with its custody keys. This can be known even if what a running
 /// recovery leads to isn't.
 #[derive(Debug, Clone)]
-pub struct VaultEverydaySide {
+pub struct VaultCustodySide {
     pub hashes: VaultHashes,
     pub signers: VaultSigners,
 }
 
-impl VaultEverydaySide {
+impl VaultCustodySide {
     pub fn new(layout: &VaultLayout) -> Result<Self, VaultLayoutError> {
         Ok(Self {
             hashes: vault_layout_hashes(layout)?,
-            signers: layout.everyday().clone(),
+            signers: layout.custody().clone(),
         })
     }
 
-    /// Spends a vault with its everyday keys, which is also how a recovery is stopped.
+    /// Spends a vault with its custody keys, which is also how a recovery is stopped.
     pub fn spend(
         &self,
         ctx: &mut SpendContext,
@@ -63,13 +63,13 @@ impl VaultEverydaySide {
     }
 }
 
-pub fn spend_everyday_side(
+pub fn spend_custody_side(
     ctx: &mut SpendContext,
     layout: &VaultLayout,
     delegated: Spend,
     keys: &[PublicKey],
 ) -> Result<MipsSpend, WalletError> {
-    VaultEverydaySide::new(layout)?.spend(ctx, delegated, keys)
+    VaultCustodySide::new(layout)?.spend(ctx, delegated, keys)
 }
 
 /// Spends a vault with its recovery keys, which moves it to the recovery state. Nothing else is
@@ -86,7 +86,7 @@ pub fn spend_recovery_side(
     let hashes = vault_hashes(config)?;
 
     let recovery = VaultRecoveryConfig {
-        everyday: config.everyday.clone(),
+        custody: config.custody.clone(),
         wait: config.wait,
         version: config.version,
         target,
@@ -111,12 +111,12 @@ pub fn spend_recovery_side(
         ctx,
         &mut spend,
         &config.recovery,
-        &recovery_restrictions(hashes.everyday_hash, config.wait, config.version),
+        &recovery_restrictions(hashes.custody_side_hash, config.wait, config.version),
         keys,
     )?;
 
     // The only thing that isn't fixed about the recovery state is what finishes it.
-    let force = force_recovery_state(hashes.everyday_hash, config.wait);
+    let force = force_recovery_state(hashes.custody_side_hash, config.wait);
     let puzzle = ctx.curry(force)?;
     let solution = ctx.alloc(&Force1of2RestrictedVariableSolution::new(
         finish.member_hash.into(),
@@ -207,7 +207,7 @@ fn insert_sides(spend: &mut MipsSpend, hashes: VaultHashes) {
             0,
             vec![],
             1,
-            vec![hashes.everyday_hash, hashes.recovery_hash],
+            vec![hashes.custody_side_hash, hashes.recovery_hash],
         ),
     );
 }

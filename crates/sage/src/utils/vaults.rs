@@ -15,7 +15,7 @@ const VAULT_KEY_PATH: [u32; 3] = [12381, 8444, 12];
 /// How many keys of each wallet are tried when looking for a vault's keys.
 pub const VAULT_KEY_SEARCH_COUNT: u32 = 20;
 
-/// An everyday key for a vault that's backed up by a wallet's words, without being the wallet's key.
+/// A custody key for a vault that's backed up by a wallet's words, without being the wallet's key.
 pub fn derive_vault_key(master_sk: &SecretKey, index: u32) -> SecretKey {
     VAULT_KEY_PATH
         .into_iter()
@@ -48,13 +48,13 @@ pub fn vault_bls_keys(
     let mut keys = Vec::new();
 
     if let Some(config) = config {
-        keys.extend(config.everyday.bls_keys());
+        keys.extend(config.custody.bls_keys());
         keys.extend(config.recovery.bls_keys());
     }
 
     if let Some(VaultLayout::Recovering(recovery)) = layout {
-        keys.extend(recovery.everyday.bls_keys());
-        keys.extend(recovery.target.everyday.bls_keys());
+        keys.extend(recovery.custody.bls_keys());
+        keys.extend(recovery.target.custody.bls_keys());
         keys.extend(recovery.target.recovery.bls_keys());
     }
 
@@ -67,7 +67,7 @@ pub fn vault_bls_keys(
 /// seems to.
 pub fn check_separate_vault_keys(config: &VaultConfig) -> Result<()> {
     if config
-        .everyday
+        .custody
         .bls_keys()
         .any(|key| config.recovery.bls_keys().any(|other| other == key))
     {
@@ -89,11 +89,11 @@ pub fn vault_key_role(
         _ => None,
     };
 
-    if config.is_some_and(|config| is_in(&config.everyday))
-        || layout.is_some_and(|layout| is_in(layout.everyday()))
-        || target.is_some_and(|target| is_in(&target.everyday))
+    if config.is_some_and(|config| is_in(&config.custody))
+        || layout.is_some_and(|layout| is_in(layout.custody()))
+        || target.is_some_and(|target| is_in(&target.custody))
     {
-        VaultKeyRole::Everyday
+        VaultKeyRole::Custody
     } else if target.is_some_and(|target| is_in(&target.recovery)) {
         VaultKeyRole::Recovery
     } else if config.is_some_and(|config| is_in(&config.recovery)) {
@@ -163,7 +163,7 @@ fn vault_key_group(signers: &VaultSigners, keys: &[VaultKey]) -> Result<VaultKey
 
 pub fn vault_setup(config: &VaultConfig, keys: &[VaultKey]) -> Result<VaultSetup> {
     Ok(VaultSetup {
-        everyday: vault_key_group(&config.everyday, keys)?,
+        custody: vault_key_group(&config.custody, keys)?,
         recovery: vault_key_group(&config.recovery, keys)?,
         recovery_wait: config.wait,
     })
@@ -212,9 +212,9 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
                 .is_some_and(|origin| origin != VaultRecoveryOrigin::Unknown),
             is_wait_over: facts.is_wait_over,
             can_stop: known
-                .map(|recovery| &recovery.everyday)
-                .or(facts.config.map(|config| &config.everyday))
-                .is_some_and(|everyday| can_sign_side(everyday, keys)),
+                .map(|recovery| &recovery.custody)
+                .or(facts.config.map(|config| &config.custody))
+                .is_some_and(|custody| can_sign_side(custody, keys)),
             finish: vault_finish_option(facts.layout, facts.config, facts.origin, keys),
         })
     } else {
@@ -270,13 +270,13 @@ pub fn vault_finish_option(
     };
 
     let target = &recovery.target;
-    let can_stop = can_sign_side(&recovery.everyday, keys);
-    let can_use = can_sign_side(&target.everyday, keys);
+    let can_stop = can_sign_side(&recovery.custody, keys);
+    let can_use = can_sign_side(&target.custody, keys);
 
     // Somebody else could have started it to get a key of their own into the vault, next to the ones
     // that Sage has.
     let is_shared = origin != Some(VaultRecoveryOrigin::Sage)
-        && (can_others_sign(&target.everyday, keys)
+        && (can_others_sign(&target.custody, keys)
             || config.is_none_or(|config| {
                 target.recovery != config.recovery || target.wait < config.wait
             }));
@@ -336,7 +336,7 @@ mod tests {
         SecretKey::from_seed(&[byte; 32]).public_key()
     }
 
-    /// The vault has the everyday key 1 and the recovery key 2 before the recovery.
+    /// The vault has the custody key 1 and the recovery key 2 before the recovery.
     fn finish_option(
         target: VaultConfig,
         is_sealed: bool,
@@ -345,7 +345,7 @@ mod tests {
     ) -> VaultFinishOption {
         let config = VaultConfig::new(public_key(1), public_key(2), 60);
         let layout = VaultLayout::Recovering(Box::new(sage_database::VaultRecoveryConfig {
-            everyday: config.everyday.clone(),
+            custody: config.custody.clone(),
             wait: config.wait,
             version: config.version,
             target,
@@ -409,15 +409,15 @@ mod tests {
         use VaultRecoveryOrigin::{Acknowledged, Sage, Unknown};
 
         let mut shared = VaultConfig::new(public_key(3), public_key(2), 60);
-        shared.everyday.members.extend(
+        shared.custody.members.extend(
             VaultConfig::new(public_key(9), public_key(2), 60)
-                .everyday
+                .custody
                 .members,
         );
 
         // It takes the user's key as well, so nothing happens without it.
         let mut both = shared.clone();
-        both.everyday.threshold = 2;
+        both.custody.threshold = 2;
         assert_eq!(finish_option(both, true, Unknown, &[3, 9]), Available);
 
         let other_recovery_key = VaultConfig::new(public_key(3), public_key(9), 60);
@@ -445,13 +445,13 @@ mod tests {
         let role = |layout, byte| vault_key_role(Some(&config), Some(layout), key(byte));
 
         let active = VaultLayout::Active(config.clone());
-        assert_eq!(role(&active, 1), VaultKeyRole::Everyday);
+        assert_eq!(role(&active, 1), VaultKeyRole::Custody);
         assert_eq!(role(&active, 2), VaultKeyRole::Recovery);
         assert_eq!(role(&active, 3), VaultKeyRole::None);
 
         let recovering = |target| {
             VaultLayout::Recovering(Box::new(sage_database::VaultRecoveryConfig {
-                everyday: config.everyday.clone(),
+                custody: config.custody.clone(),
                 wait: config.wait,
                 version: config.version,
                 target,
@@ -462,9 +462,9 @@ mod tests {
 
         // The recovery key usually stays the same.
         let layout = recovering(VaultConfig::new(key(3), key(2), 60));
-        assert_eq!(role(&layout, 1), VaultKeyRole::Everyday);
+        assert_eq!(role(&layout, 1), VaultKeyRole::Custody);
         assert_eq!(role(&layout, 2), VaultKeyRole::Recovery);
-        assert_eq!(role(&layout, 3), VaultKeyRole::Everyday);
+        assert_eq!(role(&layout, 3), VaultKeyRole::Custody);
 
         let layout = recovering(VaultConfig::new(key(3), key(4), 60));
         assert_eq!(role(&layout, 2), VaultKeyRole::ReplacedRecovery);

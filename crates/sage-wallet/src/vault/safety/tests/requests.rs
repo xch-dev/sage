@@ -90,7 +90,7 @@ fn test_requests_have_to_be_understood() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     let (_, transaction) = request(&test, coin_spends)?;
     assert_eq!(transaction.reserved_fee, 100);
     assert_eq!(transaction.spends.len(), 1);
@@ -108,7 +108,7 @@ fn test_requests_have_to_be_understood() -> anyhow::Result<()> {
     let coin = test.sim.new_coin(puzzle_hash, 1);
     ctx.spend(coin, Spend::new(puzzle, approved))?;
     let approval = message(&mut ctx, coin.coin_id(), &hash)?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     test.check(SPEND, coin_spends.clone())?;
     let error = request(&test, coin_spends).expect_err("the coin isn't understood");
     assert!(
@@ -122,7 +122,7 @@ fn test_requests_have_to_be_understood() -> anyhow::Result<()> {
     // The parser only handles vaults that are worth a single mojo.
     let mut test = Test::with(VaultLayout::Active(config(1, 2)), 3)?;
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.check(SPEND, coin_spends.clone())?;
     assert!(matches!(
         request(&test, coin_spends),
@@ -142,7 +142,7 @@ fn test_requests_cant_leave_anything_over() -> anyhow::Result<()> {
 
     let conditions = Conditions::new().create_coin(THIEF, 1, Memos::None);
     let approval = test.use_coin(&mut ctx, coin, conditions.clone())?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
     // It isn't even shown as a fee once the other coin is there.
     assert_refused(
@@ -161,7 +161,7 @@ fn test_requests_cant_leave_anything_over() -> anyhow::Result<()> {
 
     // It's fine if it's a fee, since that can't be taken.
     let approval = test.use_coin(&mut ctx, coin, conditions.reserve_fee(9_999))?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     request(&test, coin_spends)?;
 
     Ok(())
@@ -201,7 +201,7 @@ fn test_requests_cant_show_money_that_isnt_there() -> anyhow::Result<()> {
         }
 
         let approval = test.use_coin(&mut ctx, coin, conditions)?;
-        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
         coin_spends.extend(ctx.take());
         let result = request(&test, coin_spends);
@@ -225,7 +225,7 @@ fn test_requests_cant_hide_the_fee() -> anyhow::Result<()> {
     let coin = test.sim.new_coin(address, 10_000);
 
     let approval = test.use_coin(&mut ctx, coin, Conditions::new().reserve_fee(10_000))?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     request(&test, coin_spends.clone())?;
 
     let made_up = ctx.alloc(&clvm_quote!(Conditions::new().create_coin(
@@ -250,7 +250,7 @@ fn test_requests_cant_show_uncertain_payments() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    let mut coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let mut coin_spends = test.custody(&mut ctx, &conditions)?;
 
     let app = test.sim.bls(1_000_000);
     let address: Bytes32 = test.address().tree_hash().into();
@@ -305,7 +305,7 @@ fn test_requests_cant_show_uncertain_payments() -> anyhow::Result<()> {
             .with(assertion),
     )?;
     let conditions = [test.recreate(), approval, expires()];
-    let mut coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let mut coin_spends = test.custody(&mut ctx, &conditions)?;
     coin_spends.push(settlement.clone());
     request(&test, coin_spends.clone())?;
 
@@ -331,7 +331,7 @@ fn test_requests_cant_show_replaceable_recipients() -> anyhow::Result<()> {
     let conditions =
         Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None);
     let approval = test.use_coin(&mut ctx, coin, conditions.clone())?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     coin_spends.push(settle(&mut ctx, between, vec![payment(0, THIEF, 1000)])?);
     assert_refused(
         request(&test, coin_spends),
@@ -347,7 +347,7 @@ fn test_requests_cant_show_replaceable_recipients() -> anyhow::Result<()> {
     ] {
         let assertion = insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &insists_on);
         let approval = test.use_coin(&mut ctx, coin, conditions.clone().with(assertion))?;
-        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         coin_spends.push(settle(&mut ctx, between, vec![payment(0, THIEF, 1000)])?);
 
         if insists_on.payments[0].puzzle_hash == address {
@@ -392,7 +392,7 @@ fn test_change_doesnt_make_it_a_trade() -> anyhow::Result<()> {
         }
 
         let approval = test.use_coin(&mut ctx, coin, conditions)?;
-        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         coin_spends.push(settle(
             &mut ctx,
             settlement,
@@ -427,7 +427,7 @@ fn test_insisted_payments_cant_be_passed_on() -> anyhow::Result<()> {
         .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None)
         .with(insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &paid));
     let approval = test.use_coin(&mut ctx, coin, conditions)?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     coin_spends.push(settle(&mut ctx, settlement, vec![paid])?);
     request(&test, coin_spends.clone())?;
 
@@ -497,7 +497,7 @@ fn test_requests_cant_hold_change_back() -> anyhow::Result<()> {
                 .create_coin(locked, 9_000, Memos::None)
                 .create_coin_announcement(b"certain".to_vec().into()),
         )?;
-        let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
         coin_spends.extend(ctx.take());
         let result = request(&test, coin_spends);
@@ -532,7 +532,7 @@ fn test_requests_show_the_token_that_is_paid() -> anyhow::Result<()> {
             .create_coin(MERCHANT, 1000, Memos::None)
             .with(assertion),
     )?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
     // The other payment is how it's known which token the vault asks for.
     for (hidden, is_allowed) in [(revocable, true), (None, false)] {
@@ -718,7 +718,7 @@ fn test_even_payments_arent_the_asset() -> anyhow::Result<()> {
 
             let approval = test.use_coin(&mut ctx, coin, conditions)?;
             let mut coin_spends =
-                test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+                test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
             let mut payments = vec![paid.clone()];
             if !has_asset {
@@ -790,7 +790,7 @@ fn test_requested_nfts_arent_payments() -> anyhow::Result<()> {
                     .with(assertion),
             )?;
             let mut coin_spends =
-                test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+                test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
             offered.settle(&mut ctx, vec![paid.clone(), payment(0, THIEF, 1)])?;
             let mut placeholder = ctx.take().remove(0);
@@ -828,7 +828,7 @@ fn test_trades_cant_show_other_replaceable_recipients() -> anyhow::Result<()> {
             .create_coin(puzzle_hash, 1000, Memos::None)
             .with(assertion),
     )?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     coin_spends.push(settle(&mut ctx, incoming, vec![payment])?);
     let solution = ctx.alloc(&Conditions::new().create_coin(THIEF, 1000, Memos::None))?;
     let created = Coin::new(coin.coin_id(), puzzle_hash, 1000);
@@ -870,7 +870,7 @@ fn test_recipients_that_can_be_replaced() -> anyhow::Result<()> {
         .with(insist_on(&ctx, settlement, &paid))
         .with(insist_on(&ctx, settlement, &retractable));
     let approval = test.use_coin(&mut ctx, coin, conditions)?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
     let first = Coin::new(coin.coin_id(), settlement, 6000);
     let second = Coin::new(coin.coin_id(), settlement, 4000);
@@ -908,7 +908,7 @@ fn test_recipients_that_can_be_replaced() -> anyhow::Result<()> {
 
     // Without a trade, everything is what it seems.
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     assert!(replaceable_coin_ids(test.launcher_id(), &coin_spends)?.is_empty());
 
     Ok(())
@@ -931,7 +931,7 @@ fn test_payments_cant_be_taken_back_by_others() -> anyhow::Result<()> {
             .create_coin(clawback.tree_hash().into(), 9000, memos)
             .reserve_fee(1000);
         let approval = test.use_coin(&mut ctx, coin, conditions)?;
-        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         let result = request(&test, coin_spends);
 
         if is_allowed {
@@ -975,7 +975,7 @@ fn test_payments_cant_be_taken_back_by_others() -> anyhow::Result<()> {
             &[CatSpend::new(Cat::new(token, Some(proof), info), spend)],
         )?;
         let approval = message(&mut ctx, token.coin_id(), &hash)?;
-        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         let result = request(&test, coin_spends);
 
         if is_allowed {
@@ -1001,7 +1001,7 @@ fn test_requests_can_mint_nfts() -> anyhow::Result<()> {
         let (conditions, _) = Launcher::new(coin.coin_id(), 1)
             .mint_nft(&mut ctx, &NftMint::new(metadata, to, 300, None))?;
         let approval = test.use_coin(&mut ctx, coin, conditions)?;
-        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
         request(&test, coin_spends)?;
     }
 
@@ -1016,7 +1016,7 @@ fn test_requests_can_mint_nfts() -> anyhow::Result<()> {
         conditions = conditions.extend(mint);
     }
     let approval = test.use_coin(&mut ctx, pair, conditions)?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     request(&test, coin_spends)?;
 
     // Without the launcher's announcement, somebody else could mint a different one.
@@ -1025,7 +1025,7 @@ fn test_requests_can_mint_nfts() -> anyhow::Result<()> {
         .mint_nft(&mut ctx, &NftMint::new(metadata, address, 300, None))?;
     let conditions = Conditions::new().create_coin(SINGLETON_LAUNCHER_HASH.into(), 1, Memos::None);
     let approval = test.use_coin(&mut ctx, coin, conditions)?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     assert_eq!(nft.info.p2_puzzle_hash, address);
     assert_refused(
         request(&test, coin_spends),
@@ -1040,7 +1040,7 @@ fn test_requests_cant_last_for_long() -> anyhow::Result<()> {
     let mut test = Test::new()?;
     let mut ctx = SpendContext::new();
     let conditions = test.send(&mut ctx)?;
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
 
     let earliest = EXPIRES_AT - MAX_REQUEST_DURATION;
     request_at(&test, coin_spends.clone(), earliest)?;
@@ -1052,7 +1052,7 @@ fn test_requests_cant_last_for_long() -> anyhow::Result<()> {
     let mut conditions = test.send(&mut ctx)?;
     conditions[2] =
         Condition::AssertBeforeSecondsAbsolute(AssertBeforeSecondsAbsolute::new(u64::MAX));
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     assert_refused(
         request(&test, coin_spends),
         &VaultSafetyError::LateExpiration,

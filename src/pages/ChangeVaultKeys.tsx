@@ -16,10 +16,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
 import {
-  EverydayKeys,
-  EverydayKeysField,
-  NEW_EVERYDAY_KEY,
-} from '@/components/vaults/EverydayKeysField';
+  CustodyKeys,
+  CustodyKeysField,
+  NEW_CUSTODY_KEY,
+} from '@/components/vaults/CustodyKeysField';
 import { RecoveryWaitField } from '@/components/vaults/RecoveryWaitField';
 import { RecoveryWordsSteps } from '@/components/vaults/RecoveryWordsPanel';
 import { UnitAmount } from '@/components/vaults/VaultCostPanel';
@@ -52,7 +52,7 @@ const WORDS_STEP = 1;
 const CHECK_STEP = 2;
 const REVIEW_STEP = 3;
 
-/** Changes who controls the open vault, which its everyday key approves without any wait. */
+/** Changes who controls the open vault, which its custody key approves without any wait. */
 export function ChangeVaultKeys() {
   const navigate = useNavigate();
   const { vault } = useVault();
@@ -103,10 +103,10 @@ function ChangeForm({
   const { mnemonic, regenerate } = useNewWords(true);
   const offers = useOpenVaultOffers();
 
-  const [changesEveryday, setChangesEveryday] = useState(true);
+  const [changesCustody, setChangesCustody] = useState(true);
   const [changesRecovery, setChangesRecovery] = useState(false);
   const [changesWait, setChangesWait] = useState(false);
-  const [everyday, setEveryday] = useState(NEW_EVERYDAY_KEY);
+  const [custody, setCustody] = useState(NEW_CUSTODY_KEY);
   const [waitHours, setWaitHours] = useState(
     (setup.recovery_wait / HOUR).toString(),
   );
@@ -118,12 +118,12 @@ function ChangeForm({
   const newWait = changesWait ? parseWait(waitHours) : setup.recovery_wait;
   const currentWait = formatWait(setup.recovery_wait);
   const isNewWait = newWait !== setup.recovery_wait;
-  const isChanged = changesEveryday || changesRecovery || isNewWait;
+  const isChanged = changesCustody || changesRecovery || isNewWait;
   const isReview = step === REVIEW_STEP;
 
   const request = (params: VaultPaymentParams): ChangeVaultKeysRequest => ({
-    everyday_keys: changesEveryday ? everyday.keys : null,
-    everyday_threshold: changesEveryday ? everyday.threshold : null,
+    custody_keys: changesCustody ? custody.keys : null,
+    custody_threshold: changesCustody ? custody.threshold : null,
     recovery_keys: changesRecovery ? [mnemonic] : null,
     recovery_threshold: changesRecovery ? 1 : null,
     save_recovery_keys: changesRecovery && saveWords,
@@ -189,14 +189,14 @@ function ChangeForm({
             title={<Trans>What do you want to change?</Trans>}
           >
             <SwitchRow
-              label={<Trans>Everyday Key</Trans>}
+              label={<Trans>Custody Key</Trans>}
               description={
                 <Trans>
                   If you replace a device, or somebody else may have the key
                 </Trans>
               }
-              checked={changesEveryday}
-              onChange={setChangesEveryday}
+              checked={changesCustody}
+              onChange={setChangesCustody}
             />
             <SwitchRow
               label={<Trans>Recovery Key</Trans>}
@@ -215,11 +215,11 @@ function ChangeForm({
               onChange={setChangesWait}
             />
           </Panel>
-          {changesEveryday && (
-            <Panel title={<Trans>New Everyday Key</Trans>}>
-              <EverydayKeysField
-                value={everyday}
-                onChange={setEveryday}
+          {changesCustody && (
+            <Panel title={<Trans>New Custody Key</Trans>}>
+              <CustodyKeysField
+                value={custody}
+                onChange={setCustody}
                 wallets={payment.wallets}
               />
             </Panel>
@@ -265,14 +265,14 @@ function ChangeForm({
             ref={headingRef}
             title={<Trans>Change who controls this vault?</Trans>}
           >
-            <DetailLine label={<Trans>Everyday Key</Trans>}>
-              {changesEveryday ? (
-                <Replaced group={setup.everyday}>
-                  <NewEverydayKeys everyday={everyday} />
+            <DetailLine label={<Trans>Custody Key</Trans>}>
+              {changesCustody ? (
+                <Replaced group={setup.custody}>
+                  <NewCustodyKeys custody={custody} />
                 </Replaced>
-              ) : payment.cost.cost?.replaces_everyday_key ? (
-                <Replaced group={setup.everyday}>
-                  <NewEverydayKeys everyday={NEW_EVERYDAY_KEY} />
+              ) : payment.cost.cost?.replaces_custody_key ? (
+                <Replaced group={setup.custody}>
+                  <NewCustodyKeys custody={NEW_CUSTODY_KEY} />
                 </Replaced>
               ) : (
                 <Trans>No Change</Trans>
@@ -309,19 +309,19 @@ function ChangeForm({
             <DetailLine label={<Trans>Takes Effect</Trans>}>
               <Trans>In about a minute, after any earlier transactions</Trans>
             </DetailLine>
-            {payment.cost.cost?.replaces_everyday_key && (
+            {payment.cost.cost?.replaces_custody_key && (
               <Note>
                 <Trans>
                   This vault was already set up exactly like that before, so
-                  Sage makes a new everyday key too. Otherwise, what was signed
+                  Sage makes a new custody key too. Otherwise, what was signed
                   back then could be used again.
                 </Trans>
               </Note>
             )}
-            {changesEveryday && (
+            {changesCustody && (
               <Note>
                 <Trans>
-                  The old everyday key can&apos;t send from the vault or stop a
+                  The old custody key can&apos;t send from the vault or stop a
                   recovery anymore.
                 </Trans>
               </Note>
@@ -413,8 +413,8 @@ function Replaced({
   );
 }
 
-function NewEverydayKeys({ everyday }: { everyday: EverydayKeys }) {
-  const { keys, threshold } = everyday;
+function NewCustodyKeys({ custody }: { custody: CustodyKeys }) {
+  const { keys, threshold } = custody;
   const count = keys.length;
 
   if (count > 1) {

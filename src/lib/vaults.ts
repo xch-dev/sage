@@ -106,7 +106,7 @@ export function countMissingKeys({ keys, threshold }: VaultKeyGroup): number {
 /** Whether a key with this role still does something for the vault. */
 export function isCurrentKey(role: VaultKeyRole | null): boolean {
   switch (role) {
-    case 'everyday':
+    case 'custody':
     case 'recovery':
     case 'replaced_recovery':
       return true;
@@ -139,15 +139,15 @@ export async function saveRecoveryKit(name: string): Promise<boolean> {
   return exportText(recovery_kit, fileName.trim(), ExportType.JSON);
 }
 
-/** Whether Sage has enough of the vault's everyday keys to sign with them. */
-export function hasEverydayKeys(vault: VaultInfo): boolean {
-  return vault.setup?.everyday.can_sign ?? false;
+/** Whether Sage has enough of the vault's custody keys to sign with them. */
+export function hasCustodyKeys(vault: VaultInfo): boolean {
+  return vault.setup?.custody.can_sign ?? false;
 }
 
 /** Whether adding keys to Sage can be enough to send from the vault, since it can't use every kind. */
-export function canAddEverydayKeys({ setup }: VaultInfo): boolean {
+export function canAddCustodyKeys({ setup }: VaultInfo): boolean {
   if (!setup) return false;
-  const { keys, threshold } = setup.everyday;
+  const { keys, threshold } = setup.custody;
   return keys.filter((key) => key.kind === 'bls').length >= threshold;
 }
 
@@ -163,9 +163,7 @@ export function hasSameKeys(a: VaultKeyGroup, b: VaultKeyGroup): boolean {
 /** Whether the vault can send right now. It can't while it's being recovered or changed. */
 export function canUseVault(vault: VaultInfo): boolean {
   return (
-    vault.state === 'active' &&
-    hasEverydayKeys(vault) &&
-    !isChangingVault(vault)
+    vault.state === 'active' && hasCustodyKeys(vault) && !isChangingVault(vault)
   );
 }
 

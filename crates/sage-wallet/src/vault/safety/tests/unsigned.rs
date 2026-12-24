@@ -32,7 +32,7 @@ fn put_change_into(
             .create_coin(puzzle_hash, 9000, Memos::None)
             .assert_concurrent_spend(change.coin_id()),
     )?;
-    let coin_spends = test.everyday(ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(ctx, &[test.recreate(), approval, expires()])?;
     Ok((coin_spends, change))
 }
 
@@ -130,7 +130,7 @@ fn test_change_that_can_be_taken_back() -> anyhow::Result<()> {
                 .create_coin(MERCHANT, 1000, Memos::None)
                 .create_coin(clawback.tree_hash().into(), 9000, memos),
         )?;
-        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
         if is_refused {
             refuse(&test, coin_spends, &VaultSafetyError::Retractable);
@@ -159,7 +159,7 @@ fn test_intermediate_launcher_without_arguments() -> anyhow::Result<()> {
             .create_coin(MERCHANT, 1000, Memos::None)
             .create_coin(puzzle_hash, 1, Memos::None),
     )?;
-    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     let solution = ctx.alloc(&clvm_list!(address, 1, 1))?;
     ctx.spend(
         Coin::new(coin.coin_id(), puzzle_hash, 1),
@@ -186,6 +186,6 @@ fn test_approved_token_with_known_rules() -> anyhow::Result<()> {
         Cat::new(coin, None, info),
         Conditions::new().run_cat_tail(rules, NodePtr::NIL),
     )?;
-    let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     accept(&test, coin_spends)
 }

@@ -474,7 +474,7 @@ export function WalletCard({
                   <Trans>
                     Sage&apos;s copies of the vault&apos;s keys will be removed,
                     unless another wallet uses them. That includes the recovery
-                    words, if Sage has them. Without a backup of its everyday or
+                    words, if Sage has them. Without a backup of its custody or
                     recovery key, nobody can get back into the vault.
                   </Trans>
                 </p>

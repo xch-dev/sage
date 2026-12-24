@@ -85,8 +85,8 @@ function UnexpectedRecovery({ recovery }: RecoveryNoticeProps) {
         {!recovery.can_stop && (
           <p className='mt-2'>
             <Trans>
-              Only the everyday key can stop it, and Sage doesn&apos;t have
-              that. If you do, add it now.
+              Only the custody key can stop it, and Sage doesn&apos;t have that.
+              If you do, add it now.
             </Trans>
           </p>
         )}
@@ -105,7 +105,7 @@ function UnexpectedRecovery({ recovery }: RecoveryNoticeProps) {
               className='h-11 sm:h-9'
               onClick={() => setIsAdding(true)}
             >
-              <Trans>Add Everyday Key</Trans>
+              <Trans>Add Custody Key</Trans>
             </Button>
           )}
           <Button
@@ -156,7 +156,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
   } else if (isReady) {
     text = (
       <Trans>
-        Until it&apos;s finished, the old everyday key can still stop the
+        Until it&apos;s finished, the old custody key can still stop the
         recovery, and nothing can be sent.
       </Trans>
     );
@@ -244,7 +244,7 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
         )}
         {!is_sealed && !can_stop && (
           <Button onClick={() => setDialog('add')}>
-            <Trans>Add Everyday Key</Trans>
+            <Trans>Add Custody Key</Trans>
           </Button>
         )}
         {can_stop && vault.setup && (
@@ -264,11 +264,11 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
       </div>
       <Disclosure label={<Trans>Technical Details</Trans>}>
         <div className='space-y-2'>
-          <DetailLine label={<Trans>New Everyday Key</Trans>}>
+          <DetailLine label={<Trans>New Custody Key</Trans>}>
             {target ? (
               <>
-                {describeKeys(target.everyday)}
-                {target.everyday.keys.map(({ key }) => (
+                {describeKeys(target.custody)}
+                {target.custody.keys.map(({ key }) => (
                   <div key={key} className='font-mono text-xs'>
                     {shortKey(key)}
                   </div>
@@ -329,7 +329,7 @@ function StopReason({ recovery }: { recovery: VaultRecoveryInfo }) {
       <>
         <Trans>
           The app that started this recovery left it open, so whoever finishes
-          it first can take what&apos;s in the vault. If you have the everyday
+          it first can take what&apos;s in the vault. If you have the custody
           key, add it now and stop the recovery.
         </Trans>{' '}
         {finish !== 'unknown_keys' && (
@@ -346,7 +346,7 @@ function StopReason({ recovery }: { recovery: VaultRecoveryInfo }) {
         finishes it can take what&apos;s in the vault.
       </Trans>
     );
-  } else if (target?.everyday.can_sign) {
+  } else if (target?.custody.can_sign) {
     reason = (
       <Trans>
         This recovery would also let somebody else&apos;s key into the vault, or
@@ -356,8 +356,8 @@ function StopReason({ recovery }: { recovery: VaultRecoveryInfo }) {
   } else {
     reason = (
       <Trans>
-        Sage doesn&apos;t have the new everyday key, so finishing this would
-        lock you out here. Stop it, or add that key first.
+        Sage doesn&apos;t have the new custody key, so finishing this would lock
+        you out here. Stop it, or add that key first.
       </Trans>
     );
   }

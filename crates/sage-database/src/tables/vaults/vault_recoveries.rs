@@ -21,7 +21,7 @@ pub struct VaultRecoveryRow {
     /// The vault's inner puzzle hash while it's being recovered.
     pub inner_puzzle_hash: Bytes32,
     /// The side that can stop the recovery.
-    pub everyday_hash: Bytes32,
+    pub custody_side_hash: Bytes32,
     /// The side that finishes the recovery.
     pub finish_hash: Bytes32,
     pub origin: VaultRecoveryOrigin,
@@ -128,7 +128,7 @@ impl DatabaseTx<'_> {
             ",
         )
         .bind(recovery.inner_puzzle_hash.as_ref())
-        .bind(recovery.everyday_hash.as_ref())
+        .bind(recovery.custody_side_hash.as_ref())
         .bind(recovery.finish_hash.as_ref())
         .bind(recovery.origin as u8)
         .execute(&mut *self.tx)
@@ -173,7 +173,7 @@ async fn vault_recovery(
 
     Ok(Some(VaultRecoveryRow {
         inner_puzzle_hash,
-        everyday_hash: row.get::<Vec<u8>, _>("everyday_hash").convert()?,
+        custody_side_hash: row.get::<Vec<u8>, _>("everyday_hash").convert()?,
         finish_hash: row.get::<Vec<u8>, _>("finish_hash").convert()?,
         origin: match row.get::<i64, _>("origin") {
             0 => VaultRecoveryOrigin::Unknown,

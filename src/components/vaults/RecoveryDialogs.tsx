@@ -15,7 +15,7 @@ export function StopRecoveryDialog({ onClose }: { onClose: () => void }) {
       title={<Trans>Stop the recovery?</Trans>}
       description={
         <Trans>
-          The vault goes back to how it was, with the same everyday key and
+          The vault goes back to how it was, with the same custody key and
           recovery key. If somebody else started this, replace the recovery key
           instead, or they can start again.
         </Trans>
@@ -62,7 +62,7 @@ export function FinishRecoveryDialog({
           </Trans>
         ) : (
           <Trans>
-            The new everyday key takes over, and the old one stops working. Your
+            The new custody key takes over, and the old one stops working. Your
             address and funds stay where they are.
           </Trans>
         )
@@ -127,7 +127,7 @@ export function FinishWarning({
       return (
         <Trans>
           Only do this if you started this recovery. Sage doesn&apos;t have the
-          new everyday key, so you&apos;d have to recover the vault again to use
+          new custody key, so you&apos;d have to recover the vault again to use
           it here.
         </Trans>
       );

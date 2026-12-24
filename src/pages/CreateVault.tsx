@@ -16,9 +16,9 @@ import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
 import { LoadingButton } from '@/components/ui/loading-button';
 import {
-  EverydayKeysField,
-  NEW_EVERYDAY_KEY,
-} from '@/components/vaults/EverydayKeysField';
+  CustodyKeysField,
+  NEW_CUSTODY_KEY,
+} from '@/components/vaults/CustodyKeysField';
 import { RecoveryWaitField } from '@/components/vaults/RecoveryWaitField';
 import { RecoveryWordsSteps } from '@/components/vaults/RecoveryWordsPanel';
 import { UnitAmount, VaultCostPanel } from '@/components/vaults/VaultCostPanel';
@@ -60,7 +60,7 @@ export default function CreateVault() {
   const { fee: defaultFee } = useDefaultFee();
 
   const [step, setStep] = useState(NAME_STEP);
-  const [everyday, setEveryday] = useState(NEW_EVERYDAY_KEY);
+  const [custody, setCustody] = useState(NEW_CUSTODY_KEY);
   const [waitHours, setWaitHours] = useState(
     DEFAULT_RECOVERY_WAIT_HOURS.toString(),
   );
@@ -84,8 +84,8 @@ export default function CreateVault() {
     auto_submit: boolean,
   ): CreateVaultRequest => ({
     name: name.trim(),
-    everyday_keys: everyday.keys,
-    everyday_threshold: everyday.threshold,
+    custody_keys: custody.keys,
+    custody_threshold: custody.threshold,
     recovery_keys: [mnemonic],
     recovery_threshold: 1,
     save_recovery_keys: saveWords,
@@ -160,7 +160,7 @@ export default function CreateVault() {
             <Panel title={<Trans>Your vault has two keys</Trans>}>
               <InfoRow
                 icon={KeyRound}
-                title={<Trans>Everyday Key</Trans>}
+                title={<Trans>Custody Key</Trans>}
                 description={
                   <Trans>
                     Approves everything you send. Sage makes a new one and keeps
@@ -173,7 +173,7 @@ export default function CreateVault() {
                 title={<Trans>Recovery Key</Trans>}
                 description={
                   <Trans>
-                    Gets you back in if you lose the everyday key. It&apos;s 24
+                    Gets you back in if you lose the custody key. It&apos;s 24
                     words, which you&apos;ll back up next.
                   </Trans>
                 }
@@ -187,9 +187,9 @@ export default function CreateVault() {
               )}
             </Panel>
             <Disclosure label={<Trans>Advanced</Trans>}>
-              <EverydayKeysField
-                value={everyday}
-                onChange={setEveryday}
+              <CustodyKeysField
+                value={custody}
+                onChange={setCustody}
                 wallets={payers ?? []}
               />
               <RecoveryWaitField value={waitHours} onChange={setWaitHours} />
@@ -227,11 +227,11 @@ export default function CreateVault() {
               </>
             }
           >
-            <DetailLine label={<Trans>Everyday Key</Trans>}>
-              <EverydaySummary
-                count={everyday.keys.length}
-                threshold={everyday.threshold}
-                isNew={everyday.keys.every((key) => key.kind === 'new')}
+            <DetailLine label={<Trans>Custody Key</Trans>}>
+              <CustodySummary
+                count={custody.keys.length}
+                threshold={custody.threshold}
+                isNew={custody.keys.every((key) => key.kind === 'new')}
               />
             </DetailLine>
             <DetailLine label={<Trans>Recovery Key</Trans>}>
@@ -302,7 +302,7 @@ function Page({
   );
 }
 
-function EverydaySummary({
+function CustodySummary({
   count,
   threshold,
   isNew,

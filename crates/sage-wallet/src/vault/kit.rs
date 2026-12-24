@@ -53,7 +53,7 @@ pub enum VaultKitError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultKit {
     pub launcher_id: Bytes32,
-    everyday: VaultSigners,
+    custody: VaultSigners,
     recovery: VaultSigners,
     wait: u64,
 }
@@ -68,7 +68,7 @@ impl VaultKit {
 
         Ok(Self {
             launcher_id: parse_launcher_id(&kit.launcher_id)?,
-            everyday: parse_signers(kit.custody.threshold, &kit.custody.members)?,
+            custody: parse_signers(kit.custody.threshold, &kit.custody.members)?,
             recovery: parse_signers(kit.recovery.threshold, &kit.recovery.members)?,
             wait: kit.recovery.clawback_timelock,
         })
@@ -86,8 +86,8 @@ impl VaultKit {
     }
 
     fn configs(&self) -> impl Iterator<Item = VaultConfig> + '_ {
-        let everyday_keys = self.everyday.bls_keys().count();
-        let bls_keys = everyday_keys + self.recovery.bls_keys().count();
+        let custody_keys = self.custody.bls_keys().count();
+        let bls_keys = custody_keys + self.recovery.bls_keys().count();
 
         // Each bit is whether that BLS key is puzzle signed.
         let forms: Vec<u128> = if bls_keys <= MAX_MIXED_BLS_KEYS {
@@ -106,7 +106,7 @@ impl VaultKit {
             forms.clone().into_iter().map(move |forms| {
                 let is_puzzle_signed = move |side: usize, index: usize| {
                     let bit = if bls_keys <= MAX_MIXED_BLS_KEYS {
-                        side * everyday_keys + index
+                        side * custody_keys + index
                     } else {
                         side
                     };
@@ -114,7 +114,7 @@ impl VaultKit {
                 };
 
                 VaultConfig {
-                    everyday: with_forms(&self.everyday, puzzle_signed_vaults, |index| {
+                    custody: with_forms(&self.custody, puzzle_signed_vaults, |index| {
                         is_puzzle_signed(0, index)
                     }),
                     recovery: with_forms(&self.recovery, puzzle_signed_vaults, |index| {
@@ -134,7 +134,7 @@ pub fn write_vault_kit(
     config: &VaultConfig,
 ) -> Result<String, VaultKitError> {
     let has_puzzle_signed_vaults = config
-        .everyday
+        .custody
         .members
         .iter()
         .chain(&config.recovery.members)
@@ -150,8 +150,8 @@ pub fn write_vault_kit(
             VaultVersion::ForceSingletonRecreation => "FORCE_SINGLETON_RECREATION",
         }),
         custody: CustodyJson {
-            threshold: config.everyday.threshold,
-            members: config.everyday.members.iter().map(member_json).collect(),
+            threshold: config.custody.threshold,
+            members: config.custody.members.iter().map(member_json).collect(),
         },
         recovery: RecoveryJson {
             threshold: config.recovery.threshold,
@@ -339,9 +339,9 @@ mod tests {
 
     fn mixed(version: VaultVersion, puzzle_signed_vaults: bool) -> VaultConfig {
         VaultConfig {
-            everyday: VaultSigners::new(
+            custody: VaultSigners::new(
                 vec![
-                    VaultMember::everyday(BlsPair::new(1).pk),
+                    VaultMember::custody(BlsPair::new(1).pk),
                     VaultMember::recovery(BlsPair::new(2).pk),
                     VaultMember::Secp256r1 {
                         public_key: R1Pair::new(3).pk,
@@ -356,7 +356,7 @@ mod tests {
             ),
             recovery: VaultSigners::new(
                 vec![
-                    VaultMember::everyday(BlsPair::new(5).pk),
+                    VaultMember::custody(BlsPair::new(5).pk),
                     VaultMember::Secp256k1 {
                         public_key: K1Pair::new(6).pk,
                         puzzle_signed: true,
@@ -461,7 +461,7 @@ mod tests {
         kit.as_object_mut().unwrap().remove("vaultPuzzleVersion");
         assert_eq!(VaultKit::parse(&kit.to_string())?, parsed);
 
-        // Only a hash of the everyday side is known.
+        // Only a hash of the custody side is known.
         kit["custody"] = json!({ "threshold": 1, "members": [], "hash": hex_string(&[9; 32]) });
         let parsed = VaultKit::parse(&kit.to_string())?;
         assert_eq!(parsed.launcher_id, LAUNCHER_ID);
@@ -486,9 +486,9 @@ mod tests {
     #[test]
     fn test_many_bls_keys() -> anyhow::Result<()> {
         let config = VaultConfig {
-            everyday: VaultSigners::new(
+            custody: VaultSigners::new(
                 (0..40)
-                    .map(|index| VaultMember::everyday(BlsPair::new(index).pk))
+                    .map(|index| VaultMember::custody(BlsPair::new(index).pk))
                     .collect(),
                 20,
             ),

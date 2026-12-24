@@ -43,7 +43,7 @@ type HashedConfigs = Vec<(Bytes32, VaultConfig)>;
 /// How long to wait before looking for the keys of closed vaults again if one couldn't be read.
 const LINK_RETRY_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Everyday keys that Sage doesn't have, and the keychain entries that they could be from.
+/// Custody keys that Sage doesn't have, and the keychain entries that they could be from.
 #[derive(Debug, Default, Clone)]
 pub struct VaultKeySearch {
     public_keys: HashSet<PublicKey>,
@@ -600,13 +600,13 @@ impl Sage {
         );
     }
 
-    /// The open vault's everyday keys that could turn out to be in the keychain. Another device can
+    /// The open vault's custody keys that could turn out to be in the keychain. Another device can
     /// give the vault a key that comes from one which is already here.
     async fn open_vault_key_search(&self) -> Result<VaultKeySearch> {
         let wallet = self.wallet()?;
         let (_, keys) = self.open_vault(&wallet)?;
         let status = wallet.vault_status().await?;
-        Ok(self.next_vault_key_search(missing_everyday_keys(&status, &keys)))
+        Ok(self.next_vault_key_search(missing_custody_keys(&status, &keys)))
     }
 
     /// Whether every key of the open vault that the keychain has is linked to it.
@@ -614,7 +614,7 @@ impl Sage {
         Ok(self.open_vault_key_search().await?.public_keys.is_empty())
     }
 
-    /// Lets Sage sign with everyday keys of the open vault that the keychain turns out to have.
+    /// Lets Sage sign with custody keys of the open vault that the keychain turns out to have.
     pub(super) async fn link_vault_keys(sage: &RwLock<Self>) -> Result<()> {
         let (fingerprint, search) = {
             let sage = sage.read().await;
@@ -790,7 +790,7 @@ impl Sage {
             is_known: status.history.is_melted()
                 || (status.config.is_some() && status.layout.is_some()),
             all: vault_bls_keys(status.config.as_ref(), status.layout.as_ref()),
-            missing: missing_everyday_keys(&status, keys),
+            missing: missing_custody_keys(&status, keys),
         })
     }
 
@@ -903,18 +903,18 @@ struct ClosedVaultKeys {
     /// Whether these are all of them, which they aren't if the vault has yet to be synced.
     is_known: bool,
     all: Vec<PublicKey>,
-    /// Its everyday keys that Sage can't sign with yet.
+    /// Its custody keys that Sage can't sign with yet.
     missing: Vec<PublicKey>,
 }
 
-/// The vault's everyday keys that aren't among these.
-fn missing_everyday_keys(status: &VaultStatus, keys: &[VaultKey]) -> Vec<PublicKey> {
+/// The vault's custody keys that aren't among these.
+fn missing_custody_keys(status: &VaultStatus, keys: &[VaultKey]) -> Vec<PublicKey> {
     let (config, layout) = (status.config.as_ref(), status.layout.as_ref());
 
     vault_bls_keys(config, layout)
         .into_iter()
         .filter(|&key| {
-            vault_key_role(config, layout, key) == VaultKeyRole::Everyday
+            vault_key_role(config, layout, key) == VaultKeyRole::Custody
                 && find_vault_key(keys, key).is_none()
         })
         .collect()
@@ -951,7 +951,7 @@ fn parse_signing_key(key: &str) -> Result<ParsedKey> {
 }
 
 /// Finds which of a vault's keys are this one, or come from it if it's a wallet's, before it's saved
-/// as one of them. There's always at least one, and everyday keys come first.
+/// as one of them. There's always at least one, and custody keys come first.
 fn match_vault_keys(
     config: Option<&VaultConfig>,
     layout: Option<&VaultLayout>,
@@ -976,7 +976,7 @@ fn match_vault_keys(
             (vault_key_role(config, layout, public_key), vault_key)
         })
         .filter(|(role, _)| *role != VaultKeyRole::None)
-        .sorted_by_key(|(role, _)| *role != VaultKeyRole::Everyday)
+        .sorted_by_key(|(role, _)| *role != VaultKeyRole::Custody)
         .collect_vec();
 
     if !matches.is_empty() {

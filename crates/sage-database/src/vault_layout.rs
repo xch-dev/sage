@@ -28,9 +28,9 @@ pub enum VaultMember {
 
 impl VaultMember {
     /// A BLS key which signs for the vault's puzzle rather than one of its coins, so that what it
-    /// signs stays valid when the vault is used for something else. This is the everyday key of a
+    /// signs stays valid when the vault is used for something else. This is the custody key of a
     /// vault that Sage creates.
-    pub fn everyday(public_key: PublicKey) -> Self {
+    pub fn custody(public_key: PublicKey) -> Self {
         Self::Bls {
             public_key,
             puzzle_signed: true,
@@ -107,11 +107,11 @@ impl PartialEq for VaultSigners {
     }
 }
 
-/// A vault in its normal state. The everyday side can spend it at any time, and the recovery side
-/// can only start replacing the everyday side, which takes at least the recovery wait.
+/// A vault in its normal state. The custody side can spend it at any time, and the recovery side
+/// can only start replacing the custody side, which takes at least the recovery wait.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultConfig {
-    pub everyday: VaultSigners,
+    pub custody: VaultSigners,
     pub recovery: VaultSigners,
     /// The recovery wait, in seconds.
     pub wait: u64,
@@ -119,10 +119,10 @@ pub struct VaultConfig {
 }
 
 impl VaultConfig {
-    /// A vault with one everyday key and one recovery key, as Sage creates them.
-    pub fn new(everyday: PublicKey, recovery: PublicKey, wait: u64) -> Self {
+    /// A vault with one custody key and one recovery key, as Sage creates them.
+    pub fn new(custody: PublicKey, recovery: PublicKey, wait: u64) -> Self {
         Self {
-            everyday: VaultSigners::single(VaultMember::everyday(everyday)),
+            custody: VaultSigners::single(VaultMember::custody(custody)),
             recovery: VaultSigners::single(VaultMember::recovery(recovery)),
             wait,
             version: VaultVersion::ForceSingletonRecreation,
@@ -130,11 +130,11 @@ impl VaultConfig {
     }
 }
 
-/// A vault whose recovery has started. The everyday side can still stop it, and once the wait is
+/// A vault whose recovery has started. The custody side can still stop it, and once the wait is
 /// over anyone can finish it, which turns the vault into the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultRecoveryConfig {
-    pub everyday: VaultSigners,
+    pub custody: VaultSigners,
     /// The recovery wait, in seconds.
     pub wait: u64,
     pub version: VaultVersion,
@@ -155,10 +155,10 @@ pub enum VaultLayout {
 
 impl VaultLayout {
     /// The side that can spend the vault now.
-    pub fn everyday(&self) -> &VaultSigners {
+    pub fn custody(&self) -> &VaultSigners {
         match self {
-            Self::Active(config) => &config.everyday,
-            Self::Recovering(config) => &config.everyday,
+            Self::Active(config) => &config.custody,
+            Self::Recovering(config) => &config.custody,
         }
     }
 }

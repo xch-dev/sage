@@ -439,10 +439,10 @@ function FoundVaultForm({
   const isQueryKey = queryType === 'words' && isCurrentKey(vault.key_role);
   // If several keys have to sign, it isn't known whether this is one that Sage already has.
   const canSign =
-    setup?.everyday.can_sign ||
+    setup?.custody.can_sign ||
     (isQueryKey &&
-      vault.key_role === 'everyday' &&
-      setup?.everyday.threshold === 1);
+      vault.key_role === 'custody' &&
+      setup?.custody.threshold === 1);
   const hasEnteredKey = enteredKey.trim() !== '';
 
   const add = ({ name, emoji }: WalletNameValues) =>
@@ -497,8 +497,8 @@ function FoundVaultForm({
           </DetailLine>
           {setup ? (
             <>
-              <DetailLine label={<Trans>Everyday Key</Trans>}>
-                {describeKeys(setup.everyday)}
+              <DetailLine label={<Trans>Custody Key</Trans>}>
+                {describeKeys(setup.custody)}
               </DetailLine>
               <DetailLine label={<Trans>Recovery Key</Trans>}>
                 {describeKeys(setup.recovery)}
@@ -563,9 +563,9 @@ function FoundVaultForm({
         )}
         {isQueryKey || canSign ? (
           <KeyRoleNote
-            role={canSign ? 'everyday' : vault.key_role}
+            role={canSign ? 'custody' : vault.key_role}
             canSign={canSign}
-            threshold={setup?.everyday.threshold ?? 1}
+            threshold={setup?.custody.threshold ?? 1}
             isKept={isQueryKey}
             isUsable={vault.state === 'active'}
           />
@@ -589,7 +589,7 @@ function FoundVaultForm({
                 </Trans>
               </p>
               <WordsField
-                label={<Trans>Recovery or Everyday Key (Optional)</Trans>}
+                label={<Trans>Recovery or Custody Key (Optional)</Trans>}
                 value={enteredKey}
                 onChange={setEnteredKey}
               />
@@ -631,7 +631,7 @@ function KeyRoleNote({
 }: {
   role: VaultKeyRole | null;
   canSign: boolean;
-  /** How many everyday keys have to sign. */
+  /** How many custody keys have to sign. */
   threshold: number;
   /** Whether adding the vault saves the words that it was found with. */
   isKept: boolean;
@@ -645,9 +645,9 @@ function KeyRoleNote({
       <Info className='h-4 w-4' />
       <AlertTitle>
         {canSign ? (
-          <Trans>You have its everyday key</Trans>
-        ) : role === 'everyday' ? (
-          <Trans>You have one of its everyday keys</Trans>
+          <Trans>You have its custody key</Trans>
+        ) : role === 'custody' ? (
+          <Trans>You have one of its custody keys</Trans>
         ) : (
           <Trans>You have its recovery key</Trans>
         )}
@@ -655,14 +655,14 @@ function KeyRoleNote({
       <AlertDescription>
         {!isUsable ? null : canSign ? (
           <Trans>You can send from it as soon as it&apos;s added.</Trans>
-        ) : role === 'everyday' ? (
+        ) : role === 'custody' ? (
           <Trans>
             Sending from it takes {threshold} of them. You can add the others
             under Keys &amp; Recovery.
           </Trans>
         ) : (
           <Trans>
-            You can see the vault right away, and recover it to a new everyday
+            You can see the vault right away, and recover it to a new custody
             key once it&apos;s added.
           </Trans>
         )}{' '}

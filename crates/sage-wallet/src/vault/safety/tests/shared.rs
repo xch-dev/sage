@@ -58,7 +58,7 @@ fn both(shared: Conditions, own: Conditions) -> anyhow::Result<(Test, Vec<CoinSp
         test.use_coin(&mut ctx, coin, own)?,
         expires(),
     ];
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     Ok((test, coin_spends, shared_coin.coin_id()))
 }
 
@@ -124,7 +124,7 @@ async fn test_rule_9_shared_coin_by_itself() -> anyhow::Result<()> {
         use_shared(&test, &mut ctx, coin, pay(90).reserve_fee(10))?,
         expires(),
     ];
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.accept(SPEND, coin_spends, &[1]).await?;
 
     Ok(())
@@ -153,7 +153,7 @@ fn test_rule_9_launchers_need_a_coin_of_the_vault() -> anyhow::Result<()> {
         use_shared(&test, &mut ctx, coin, launch.extend(pay(99)))?,
         expires(),
     ];
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(
         SPEND,
         coin_spends,
@@ -216,7 +216,7 @@ fn test_rule_9_revocable_tokens() -> anyhow::Result<()> {
             conditions.push(test.use_coin(&mut ctx, coin, own)?);
         }
 
-        let coin_spends = test.everyday(&mut ctx, &conditions)?;
+        let coin_spends = test.custody(&mut ctx, &conditions)?;
         anyhow::Ok(match test.check(SPEND, coin_spends) {
             Err(crate::WalletError::VaultSafety(error)) => Some(error),
             Err(error) => panic!("{error:?}"),
@@ -258,7 +258,7 @@ fn test_rule_2_coins_take_nothing_else() -> anyhow::Result<()> {
         )?,
         expires(),
     ];
-    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    let coin_spends = test.custody(&mut ctx, &conditions)?;
     test.refuse(
         SPEND,
         coin_spends,
