@@ -869,6 +869,39 @@ async fn test_fee_through_coins_that_create_more() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// It isn't certain what a coin does if the signature isn't for any conditions in particular.
+#[test(tokio::test)]
+async fn test_fee_of_own_coins_with_open_spends() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let layer = StandardLayer::new(public_key(&alice));
+    let clawback = ClawbackV2::new(OTHER, alice.puzzle_hash, 1, 700, false);
+
+    for is_saved in [false, true] {
+        if is_saved {
+            let mut tx = alice.wallet.db.tx().await?;
+            tx.insert_clawback_p2_puzzle(clawback).await?;
+            tx.commit().await?;
+        }
+
+        // The conditions come from the solution, which isn't signed.
+        let mut ctx = SpendContext::new();
+        let puzzle = ctx.alloc(&1)?;
+        let kept = Conditions::new().create_coin(alice.puzzle_hash, 700, Memos::None);
+        let solution = ctx.alloc(&kept)?;
+        let spend = layer.delegated_inner_spend(&mut ctx, Spend::new(puzzle, solution))?;
+        let spend = clawback.receiver_spend(&mut ctx, spend)?;
+        let coin = Coin::new(OTHER, clawback.tree_hash().into(), 700);
+        ctx.spend(coin, spend)?;
+
+        let transaction = certain(&alice, ctx.take()).await?;
+        assert_eq!(shown(&transaction), [(coin.coin_id(), vec![])]);
+        let fee = if is_saved { 700 } else { 0 };
+        assert_eq!(transaction.actual_fee, Some(fee));
+    }
+
+    Ok(())
+}
+
 /// What the wallet gives is still its own after it goes through other coins, so none of it can be left
 /// out without being a part of the fee.
 #[test(tokio::test)]

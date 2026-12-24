@@ -103,6 +103,8 @@ impl Wallet {
                     continue;
                 }
 
+                // The wallet's own XCH isn't shown as going anywhere, so it has to be a part of the fee.
+                left_over += i128::from(self.own_xch(&input).await?);
                 input.outputs.clear();
             } else {
                 let mut paid = HashSet::new();
@@ -187,6 +189,24 @@ impl Wallet {
             // Spends that aren't certain can't be relied on to use what the wallet's coins leave.
             actual_fee: transaction.actual_fee.max(u64::try_from(left_over).ok()),
             inputs: certain_inputs,
+        })
+    }
+
+    /// The XCH in a coin that this wallet has saved the puzzle of. A singleton needs 1 mojo for itself.
+    async fn own_xch(&self, input: &TransactionInput) -> Result<u64, WalletError> {
+        let coin = input.coin_spend.coin;
+        let (p2_puzzle_hash, amount) = match &input.kind {
+            CoinKind::Unknown => (coin.puzzle_hash, coin.amount),
+            CoinKind::Did { info } => (info.p2_puzzle_hash, coin.amount.saturating_sub(1)),
+            CoinKind::Nft { info, .. } => (info.p2_puzzle_hash, coin.amount.saturating_sub(1)),
+            CoinKind::Option { info } => (info.p2_puzzle_hash, coin.amount.saturating_sub(1)),
+            CoinKind::Cat { .. } | CoinKind::Launcher => return Ok(0),
+        };
+
+        Ok(if self.db.is_p2_puzzle_hash(p2_puzzle_hash).await? {
+            amount
+        } else {
+            0
         })
     }
 
