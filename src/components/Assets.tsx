@@ -226,6 +226,9 @@ export function Assets({
                       amount={option_assets.strike_amount}
                       coinId={null}
                     />
+                    {option_assets.strike_asset.revocation_address && (
+                      <RevocableWarning />
+                    )}
                   </div>
 
                   <div className='flex items-center gap-2 text-md text-muted-foreground'>

@@ -502,7 +502,7 @@ export default function ConfirmationDialog({
                         .sort((a, b) => a.sort - b.sort)
                         .map((item) => (
                           <div
-                            key={item.label}
+                            key={`${item.coinId}-${item.badge}`}
                             className='flex flex-col gap-1.5 rounded-md border p-2'
                           >
                             <div className='flex items-center justify-between'>

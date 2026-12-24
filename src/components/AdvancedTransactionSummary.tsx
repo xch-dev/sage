@@ -30,6 +30,7 @@ interface CreatedCoin {
   sort: number;
   badge: string;
   label: string;
+  coinId: string;
   address: string;
   /** Whether the output comes back to this wallet (change, or a self-send). */
   toSelf: boolean;
@@ -129,7 +130,7 @@ export function AdvancedTransactionSummary({
             .sort((a, b) => a.sort - b.sort)
             .map((created) => (
               <div
-                key={created.label}
+                key={`${created.coinId}-${created.badge}`}
                 className='flex flex-col gap-1 border border-border p-1.5 rounded-md bg-card/50'
               >
                 <div className='flex items-center gap-2'>
@@ -359,6 +360,7 @@ function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
 
   return {
+    coinId: output.coin_id,
     address: output.burning
       ? t`Permanently Burned`
       : toSelf

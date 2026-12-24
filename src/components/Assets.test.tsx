@@ -32,7 +32,11 @@ function asset(kind: Asset['kind'], revocationAddress: string | null): Asset {
   };
 }
 
-function offerAsset(asset: Asset, underlying?: Asset): OfferAsset {
+function offerAsset(
+  asset: Asset,
+  underlying?: Asset,
+  strike?: Asset,
+): OfferAsset {
   return {
     asset,
     amount: 1,
@@ -42,7 +46,7 @@ function offerAsset(asset: Asset, underlying?: Asset): OfferAsset {
       ? {
           underlying_asset: underlying,
           underlying_amount: 1000,
-          strike_asset: { ...underlying, revocation_address: null },
+          strike_asset: strike ?? { ...underlying, revocation_address: null },
           strike_amount: 1000,
           expiration_seconds: 4_000_000_000,
         }
@@ -61,6 +65,15 @@ describe('Assets', () => {
       'what an option holds',
       (address: string | null) =>
         offerAsset(asset('option', null), asset('token', address)),
+    ],
+    [
+      'what it costs to exercise an option',
+      (address: string | null) =>
+        offerAsset(
+          asset('option', null),
+          asset('token', null),
+          asset('token', address),
+        ),
     ],
   ])('says when the issuer can take back %s', (_name, build) => {
     const renderAsset = (address: string | null) =>
