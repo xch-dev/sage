@@ -32,6 +32,11 @@ impl Database {
         Self { pool }
     }
 
+    /// Stops this and every clone from using the database, once what they're doing now is done.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
     /// Begins a transaction that may write.
     pub async fn tx(&self) -> Result<DatabaseTx<'_>> {
         let tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;

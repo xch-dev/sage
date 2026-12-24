@@ -70,8 +70,15 @@ impl Sage {
         let login = self.config.global.fingerprint == Some(req.fingerprint);
 
         if login {
+            let wallet = self.wallet.clone();
             self.config.global.fingerprint = None;
             self.switch_wallet().await?;
+
+            // The sync that's still ending can't write to a closed database, so what it had already
+            // received doesn't come back after it's deleted.
+            if let Some(wallet) = wallet {
+                wallet.db.close().await;
+            }
         }
 
         let pool = self.connect_to_database(req.fingerprint).await?;
