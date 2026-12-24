@@ -85,15 +85,21 @@ impl VaultCheck<'_> {
         for (&coin_id, coin) in &coins {
             let created = created_amount(&coin.conditions);
 
+            // Only the vault makes sure that other coins are spent.
+            let is_harmless_condition = |condition: &Condition| match condition {
+                Condition::AssertConcurrentSpend(other) => coins.contains_key(&other.coin_id),
+                _ => only_affects_coin(condition),
+            };
+
             if coin.access != Access::Vault {
                 let is_harmless = match coin.access {
                     Access::Shared => {
                         created == i128::from(coin.coin.amount)
-                            && coin.conditions.iter().all(only_affects_coin)
+                            && coin.conditions.iter().all(is_harmless_condition)
                     }
                     // Whoever takes the token back can do the same with more of it.
                     _ => coin.conditions.iter().all(|condition| {
-                        only_affects_coin(condition) || condition.is_run_cat_tail()
+                        is_harmless_condition(condition) || condition.is_run_cat_tail()
                     }),
                 };
 
@@ -253,8 +259,7 @@ fn created_amount(conditions: &[Condition]) -> i128 {
         .sum()
 }
 
-/// Whether nothing else is lost if the coin's spend doesn't have this condition. That every other
-/// coin is spent as well is something that the vault already makes sure of.
+/// Whether nothing else is lost if the coin's spend doesn't have this condition.
 fn only_affects_coin(condition: &Condition) -> bool {
     matches!(
         condition,
@@ -262,7 +267,6 @@ fn only_affects_coin(condition: &Condition) -> bool {
             | Condition::Remark(_)
             | Condition::CreateCoinAnnouncement(_)
             | Condition::CreatePuzzleAnnouncement(_)
-            | Condition::AssertConcurrentSpend(_)
             | Condition::AssertMyCoinId(_)
             | Condition::AssertMyParentId(_)
             | Condition::AssertMyPuzzleHash(_)

@@ -67,7 +67,7 @@ pub(super) fn move_token(
     conditions: Conditions,
 ) -> anyhow::Result<Condition> {
     let hint = ctx.hint(cat.info.p2_puzzle_hash)?;
-    let conditions = conditions.create_coin(cat.info.p2_puzzle_hash, 1, hint);
+    let conditions = conditions.create_coin(cat.info.p2_puzzle_hash, cat.coin.amount, hint);
     let delegated = ctx.delegated_spend(conditions)?;
     let spend = test.address().spend(
         ctx,

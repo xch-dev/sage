@@ -1416,6 +1416,76 @@ fn test_conditions_can_share_their_parts() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whoever can revoke a token can keep it from insisting on anything, so it can't be what makes sure
+/// that the coin which insists on the price is spent.
+#[test]
+fn test_revocable_tokens_cant_insist_on_other_coins() -> anyhow::Result<()> {
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+
+    for is_revocable in [false, true] {
+        let mut test = Test::new()?;
+        let mut ctx = SpendContext::new();
+        let address: Bytes32 = test.address().tree_hash().into();
+        let issuer = test.sim.bls(10);
+        let hint = ctx.hint(address)?;
+        let (issue, cats) = Cat::single_issuance(
+            &mut ctx,
+            issuer.coin.coin_id(),
+            is_revocable.then_some(issuer.puzzle_hash),
+            10,
+            Conditions::new().create_coin(address, 10, hint),
+        )?;
+        StandardLayer::new(issuer.pk).spend(&mut ctx, issuer.coin, issue)?;
+        test.sim.spend_coins(ctx.take(), &[issuer.sk])?;
+
+        let coin = test.sim.new_coin(address, 1000);
+        let incoming = test.sim.new_coin(settlement, 5000);
+        let price = payment(3, address, 5000);
+        let puzzle = Conditions::new().with(insist_on(&ctx, settlement, &price));
+        let puzzle = ctx.alloc(&clvm_quote!(puzzle))?;
+        let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+        let between = Coin::new(coin.coin_id(), puzzle_hash, 0);
+
+        let approve_coin = test.use_coin(
+            &mut ctx,
+            coin,
+            Conditions::new()
+                .create_coin(settlement, 1000, Memos::None)
+                .create_coin(puzzle_hash, 0, Memos::None),
+        )?;
+        let approve_token = token_rules::move_token(
+            &test,
+            &mut ctx,
+            cats[0],
+            Conditions::new().assert_concurrent_spend(between.coin_id()),
+        )?;
+
+        let mut coin_spends = test.custody(
+            &mut ctx,
+            &[test.recreate(), approve_coin, approve_token, expires()],
+        )?;
+        ctx.spend(between, Spend::new(puzzle, NodePtr::NIL))?;
+        coin_spends.extend(ctx.take());
+
+        let offered = Coin::new(coin.coin_id(), settlement, 1000);
+        coin_spends.push(settle(&mut ctx, offered, vec![payment(4, MERCHANT, 1000)])?);
+        coin_spends.push(settle(&mut ctx, incoming, vec![price])?);
+
+        let result = request(&test, coin_spends);
+
+        if is_revocable {
+            assert_refused(
+                result,
+                &VaultSafetyError::SharedCoin(cats[0].coin.coin_id()),
+            );
+        } else {
+            result?;
+        }
+    }
+
+    Ok(())
+}
+
 /// The review only shows the coins at addresses that Sage knows as the vault's.
 #[test]
 fn test_requests_only_use_known_addresses() -> anyhow::Result<()> {
