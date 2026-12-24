@@ -11,7 +11,7 @@ mod wallet_support;
 
 pub use endpoints::{
     EnteredRecoveryKeys, HandleLookup, HandleLookupOutcome, LinkedVaults, MakeOfferRoyalties,
-    SplashError, VaultKeySearch, run_vault_operations,
+    OperationRetry, SplashError, VaultKeySearch, run_vault_operations,
 };
 pub use error::*;
 pub use sage::*;

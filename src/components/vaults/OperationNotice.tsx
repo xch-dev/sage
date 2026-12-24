@@ -208,8 +208,9 @@ function NeedsKey({ vault: { setup } }: { vault: VaultInfo }) {
       <form onSubmit={submit} className='space-y-3'>
         <p>
           <Trans>
-            The vault was used for something else, so the recovery has to be
-            signed again. Sage didn&apos;t keep a copy of the words.
+            What was signed before can&apos;t go through anymore, so the
+            recovery has to be signed again. Sage didn&apos;t keep a copy of the
+            words.
           </Trans>
         </p>
         <RecoveryWordsFields words={words} onChange={setWords} error={error} />

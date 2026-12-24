@@ -1181,6 +1181,62 @@ async fn test_finish_after_deleting_the_payer() -> Result<()> {
     Ok(())
 }
 
+/// Until a scheduled finish is submitted, the coins that pay for it can be used for something else. That
+/// doesn't change if it pays more.
+#[tokio::test]
+async fn test_raise_the_fee_of_a_scheduled_finish() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    schedule_paid_finish(&mut app, fingerprint, &[20_000_000]).await?;
+    app.raise_vault_operation_fee(RaiseVaultOperationFee {
+        fee: Amount::u64(10_000_100),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+
+    let operation = vault(&app).await?.operation.expect("it's scheduled");
+    assert_eq!(operation.fee, Amount::u64(10_000_100));
+    let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
+    assert_eq!(payers[0].balance, Amount::u64(20_000_000));
+    Ok(())
+}
+
+/// The wallet that paid for the start only has its change to pay for the end with. That's known as soon
+/// as the start is in a block, so it doesn't look like nothing can pay.
+#[tokio::test]
+async fn test_schedule_a_finish_with_the_change() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[1_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    app.start_vault_recovery(StartVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        ..start(Some(2))
+    })
+    .await?;
+    wait_for_recovery(&app).await?;
+    set_elapsed(&app, 0).await?;
+
+    let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
+    assert_eq!(payers[0].balance, Amount::u64(999_900));
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+
+    pass_wait(&app).await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
+    wait_until_final(&app).await?;
+    let payers = app.get_vault_payers(GetVaultPayers {}).await?.payers;
+    assert_eq!(payers[0].balance, Amount::u64(999_800));
+    Ok(())
+}
+
 /// The user can see why a scheduled finish can't be paid for.
 #[tokio::test]
 async fn test_error_of_a_finish_that_cannot_be_paid() -> Result<()> {

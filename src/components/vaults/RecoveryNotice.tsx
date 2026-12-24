@@ -167,6 +167,13 @@ function ExpectedRecovery({ vault, recovery }: RecoveryNoticeProps) {
         not send, until it&apos;s done.
       </Trans>
     );
+  } else if (finishes_at === null) {
+    text = (
+      <Trans>
+        Sage is still finding out when it started. You can receive, but not
+        send, until it&apos;s done.
+      </Trans>
+    );
   } else {
     text = (
       <Trans>

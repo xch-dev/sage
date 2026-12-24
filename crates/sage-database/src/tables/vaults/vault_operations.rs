@@ -188,13 +188,25 @@ impl DatabaseTx<'_> {
     }
 
     /// Records how the operation is doing, and returns whether anything about that is new.
+    ///
+    /// Finding that out takes a while, so if the operation has changed since `row` was read, nothing
+    /// is recorded.
     pub async fn set_vault_operation_progress(
         &mut self,
-        id: i64,
+        row: &VaultOperationRow,
         confirmed_height: Option<u32>,
         is_failed: bool,
         error: Option<&str>,
     ) -> Result<bool> {
+        if self
+            .vault_operations()
+            .await?
+            .iter()
+            .all(|current| current != row)
+        {
+            return Ok(false);
+        }
+
         let result = sqlx::query(
             "
             UPDATE vault_operations SET confirmed_height = ?1, is_failed = ?2, error = ?3
@@ -206,7 +218,7 @@ impl DatabaseTx<'_> {
         .bind(confirmed_height)
         .bind(is_failed)
         .bind(error)
-        .bind(id)
+        .bind(row.id)
         .execute(&mut *self.tx)
         .await?;
 

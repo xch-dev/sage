@@ -18,7 +18,7 @@ mod xchandles;
 
 pub use offers::MakeOfferRoyalties;
 pub use splash::SplashError;
-pub use vault_operations::run_vault_operations;
+pub use vault_operations::{OperationRetry, run_vault_operations};
 pub use vault_recovery::EnteredRecoveryKeys;
 pub use vaults::{LinkedVaults, VaultKeySearch};
 pub use xchandles::{HandleLookup, HandleLookupOutcome};
