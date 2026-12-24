@@ -1081,3 +1081,56 @@ fn test_coins_that_come_from_others() {
         ids(&[after_other])
     );
 }
+
+/// XCH that goes into a profile isn't a payment, whatever kind of profile it is.
+#[test]
+fn test_requests_cant_move_xch_into_a_did() -> anyhow::Result<()> {
+    for recovery_list_hash in [None, Some(Bytes32::new([5; 32]))] {
+        let mut test = Test::new()?;
+        let mut ctx = SpendContext::new();
+        let address: Bytes32 = test.address().tree_hash().into();
+        let coin = test.sim.new_coin(address, 1000);
+        let alice = test.sim.bls(1);
+        let (create, did) = Launcher::new(alice.coin.coin_id(), 1).create_eve_did(
+            &mut ctx,
+            address,
+            recovery_list_hash,
+            1,
+            HashedPtr::NIL,
+        )?;
+        StandardLayer::new(alice.pk).spend(&mut ctx, alice.coin, create)?;
+        test.sim.spend_coins(ctx.take(), &[alice.sk])?;
+
+        let left_over = test.use_coin(&mut ctx, coin, Conditions::new())?;
+        let hint = ctx.hint(address)?;
+        let delegated = ctx.delegated_spend(Conditions::new().create_coin(
+            did.info.inner_puzzle_hash().into(),
+            1001,
+            hint,
+        ))?;
+        let spend = test.address().spend(
+            &mut ctx,
+            test.vault.info.custody_hash.into(),
+            test.vault.coin.amount,
+            delegated,
+        )?;
+        let _ = did.spend(&mut ctx, spend)?;
+        let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+        let approval = message(&mut ctx, did.coin.coin_id(), &hash)?;
+        let coin_spends =
+            test.custody(&mut ctx, &[test.recreate(), left_over, approval, expires()])?;
+
+        // It would be valid otherwise.
+        test.check(SPEND, coin_spends.clone())?;
+        let error = request(&test, coin_spends).expect_err("the review can't show this");
+        assert!(
+            matches!(
+                error,
+                WalletError::VaultSafety(VaultSafetyError::Unverifiable(_))
+            ),
+            "{error:?}"
+        );
+    }
+
+    Ok(())
+}
