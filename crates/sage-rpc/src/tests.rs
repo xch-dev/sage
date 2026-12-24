@@ -28,11 +28,16 @@ use bip39::Mnemonic;
 use chia_wallet_sdk::{
     chia::{
         bls::master_to_wallet_unhardened,
-        puzzle_types::{DeriveSynthetic, standard::StandardArgs},
+        puzzle_types::{
+            DeriveSynthetic,
+            offer::{NotarizedPayment, Payment},
+            standard::StandardArgs,
+        },
     },
     clvm_traits::clvm_quote,
-    driver::TransferNftById,
+    driver::{TransferNftById, encode_offer},
     prelude::*,
+    puzzles::SETTLEMENT_PAYMENT_HASH,
     test::PeerSimulator,
     types::puzzles::{ANY_METADATA_UPDATER_HASH, HandleNftMetadata},
     utils::Address,
@@ -43,14 +48,15 @@ use rustls::crypto::aws_lc_rs::default_provider;
 use sage::Sage;
 use sage_api::{
     Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
-    CoinSortMode, CoinSpendJson, CreateDid, CreateTransaction, GetAreCoinsSpendable, GetCats,
-    GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft, GetNftMetadataUpdater,
-    GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions, GetSyncStatus,
-    GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
-    Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
-    NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
-    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat,
-    UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
+    CoinSortMode, CoinSpendJson, CombineOffers, CreateDid, CreateTransaction, GetAreCoinsSpendable,
+    GetCats, GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft,
+    GetNftMetadataUpdater, GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions,
+    GetSyncStatus, GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus,
+    HandleVerification, Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login,
+    LookupAddressHandles, MakeOffer, NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount,
+    OfferAsset, OfferRecordStatus, ResolveHandle, Resync, SendXch, SignCoinSpends,
+    SubmitTransaction, TakeOffer, UpdateCat, UpdateNftAction, ViewCoinSpends, ViewOffer,
+    wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -2125,6 +2131,33 @@ async fn test_mutable_nft() -> Result<()> {
     Ok(())
 }
 
+/// Creates a DID and mints an NFT with it, with a royalty in basis points.
+async fn mint_royalty_nft(app: &mut TestApp, royalty_basis_points: u16) -> Result<String> {
+    app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let nft_id = app
+        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
+            "mints": [{ "royalty_ten_thousandths": royalty_basis_points }],
+            "did_id": did_id,
+            "fee": 0,
+            "auto_submit": true,
+        }))?)
+        .await?
+        .nft_ids
+        .remove(0);
+    app.wait_for_coins().await;
+
+    Ok(nft_id)
+}
+
 /// The royalties shown before an offer is approved are the ones the offer it builds pays, and an
 /// offer is only made with the royalties it was approved with.
 #[tokio::test]
@@ -2148,27 +2181,7 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
     app.login(Login { fingerprint: alice }).await?;
     app.wait_for_coins().await;
 
-    app.create_did(CreateDid {
-        name: "Alice".to_string(),
-        fee: Amount::u64(0),
-        auto_submit: true,
-        fee_per_cost: None,
-    })
-    .await?;
-    app.wait_for_coins().await;
-
-    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let nft_id = app
-        .bulk_mint_nfts(serde_json::from_value::<BulkMintNfts>(serde_json::json!({
-            "mints": [{ "royalty_ten_thousandths": 300 }],
-            "did_id": did_id,
-            "fee": 0,
-            "auto_submit": true,
-        }))?)
-        .await?
-        .nft_ids
-        .remove(0);
-    app.wait_for_coins().await;
+    let nft_id = mint_royalty_nft(&mut app, 300).await?;
 
     app.login(Login { fingerprint: bob }).await?;
     app.wait_for_coins().await;
@@ -2287,6 +2300,271 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
 
     let saved = app.sage.read().await.wallet()?.db.offers(None).await?;
     assert_eq!(saved.len(), 1);
+
+    Ok(())
+}
+
+/// An NFT can reveal a trade price in a CAT that the offer doesn't request, and whoever takes the
+/// offer pays that royalty, so it's listed with what the taker pays.
+#[tokio::test]
+async fn test_royalty_in_unrequested_cat_is_listed() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(2000).await?;
+    let bob = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let nft_id = mint_royalty_nft(&mut app, 300).await?;
+
+    app.issue_cat(IssueCat {
+        name: "RYL".to_string(),
+        ticker: "RYL".to_string(),
+        amount: Amount::u64(1000),
+        revocable: false,
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    let cat_id = app.get_cats(GetCats {}).await?.cats[0]
+        .asset_id
+        .clone()
+        .expect("the CAT has an asset id");
+
+    // Sage only reveals trade prices in the assets an offer requests, so this offer is built by
+    // hand: the NFT and one mojo of the CAT for 100 mojos of XCH, with a trade price in the CAT.
+    let offer = {
+        let wallet = app.sage.read().await.wallet()?;
+        let mut ctx = SpendContext::new();
+
+        let launcher_id = Address::decode(&nft_id)?.puzzle_hash;
+        let asset_id = hex_bytes32(&cat_id)?;
+
+        let mut asset_info = AssetInfo::new();
+        asset_info.insert_cat(asset_id, CatAssetInfo::new(None))?;
+
+        let trade_price =
+            TradePrice::new(10_000, asset_info.settlement_puzzle_hash(Some(asset_id))?);
+
+        let actions = [
+            Action::update_nft(
+                Id::Existing(launcher_id),
+                vec![],
+                Some(TransferNftById::new(None, vec![trade_price])),
+            ),
+            Action::fee(0),
+            Action::send(
+                Id::Existing(launcher_id),
+                SETTLEMENT_PAYMENT_HASH.into(),
+                1,
+                Memos::None,
+            ),
+            Action::send(
+                Id::Existing(asset_id),
+                SETTLEMENT_PAYMENT_HASH.into(),
+                1,
+                Memos::None,
+            ),
+        ];
+
+        let mut spends = wallet.prepare_spends_for_selection(&mut ctx, &[]).await?;
+        wallet
+            .select_spends(&mut ctx, &mut spends, &actions)
+            .await?;
+
+        let mut requested_payments = RequestedPayments::new();
+        requested_payments.xch.push(NotarizedPayment::new(
+            Offer::nonce(spends.non_settlement_coin_ids()),
+            vec![Payment::new(
+                wallet.change_p2_puzzle_hash().await?,
+                100,
+                Memos::None,
+            )],
+        ));
+
+        spends.conditions.required = spends
+            .conditions
+            .required
+            .extend(requested_payments.assertions(&mut ctx, &asset_info)?);
+
+        let deltas = spends.apply(&mut ctx, &actions)?;
+        wallet
+            .complete_spends_without_expiration(&mut ctx, &deltas, spends)
+            .await?;
+
+        let coin_spends = ctx.take();
+        let offer = Offer::from_input_spend_bundle(
+            &mut ctx,
+            SpendBundle::new(coin_spends, Signature::default()),
+            requested_payments,
+            asset_info,
+        )?;
+
+        encode_offer(&offer.to_spend_bundle(&mut ctx)?)?
+    };
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    // A 3% royalty on a trade price of 10,000 of a CAT that isn't otherwise paid to the maker.
+    let assert_royalty_listed = |taker: &[OfferAsset]| {
+        let asset = taker
+            .iter()
+            .find(|asset| asset.asset.asset_id.as_deref() == Some(cat_id.as_str()))
+            .expect("the royalty's CAT is missing from what the taker pays");
+        assert_eq!(asset.amount.to_u64(), Some(0));
+        assert_eq!(asset.royalty.to_u64(), Some(300));
+    };
+
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?;
+    assert_royalty_listed(&view.offer.taker);
+
+    // The maker's saved record of the offer lists it too.
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let offer_id = app.import_offer(ImportOffer { offer }).await?.offer_id;
+    let record = app.get_offer(GetOffer { offer_id }).await?.offer;
+    assert_royalty_listed(&record.summary.taker);
+
+    Ok(())
+}
+
+/// An NFT that one offer sells and another bids for passes straight from the seller to the bidder
+/// when both are taken at once, by a wallet that never owns the NFT.
+#[tokio::test]
+async fn test_take_combined_offer_with_pass_through_nft() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(2).await?;
+    let bob = app.setup_bls(1030).await?;
+    let carol = app.setup_bls(10).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let nft_id = mint_royalty_nft(&mut app, 300).await?;
+
+    let nft = || OfferAmount {
+        asset_id: Some(nft_id.clone()),
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(1),
+    };
+    let xch = |amount| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+    let make_offer = |offered_assets, requested_assets| MakeOffer {
+        confirmed_handles: Vec::new(),
+        requested_assets,
+        offered_assets,
+        fee: Amount::u64(0),
+        receive_address: None,
+        expires_at_second: None,
+        auto_import: false,
+        coin_ids: None,
+        pre_split_fee: None,
+        pre_split_fee_per_cost: None,
+    };
+
+    // Alice sells the NFT for 500, and Bob bids 1000 for it.
+    let sell_offer = app
+        .make_offer(make_offer(vec![nft()], vec![xch(500)]))
+        .await?
+        .offer;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    let buy_offer = app
+        .make_offer(make_offer(vec![xch(1000)], vec![nft()]))
+        .await?
+        .offer;
+
+    // Carol takes both, paying Alice and the 3% royalty on her price out of Bob's bid.
+    app.login(Login { fingerprint: carol }).await?;
+    app.wait_for_coins().await;
+
+    let offer = app
+        .combine_offers(CombineOffers {
+            offers: vec![sell_offer, buy_offer],
+        })
+        .await?
+        .offer;
+
+    // The NFT is on both sides, with the royalty that each side pays for it.
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?
+        .offer;
+    let xch_of = |assets: &[OfferAsset]| {
+        let asset = assets
+            .iter()
+            .find(|asset| asset.asset.asset_id.is_none())
+            .expect("missing XCH in offer summary");
+        (asset.amount.to_u64(), asset.royalty.to_u64())
+    };
+    assert_eq!(xch_of(&view.maker), (Some(1000), Some(30)));
+    assert_eq!(xch_of(&view.taker), (Some(500), Some(15)));
+    find_nft(&view.maker, &nft_id);
+    find_nft(&view.taker, &nft_id);
+
+    let summary = app
+        .take_offer(TakeOffer {
+            offer,
+            amount: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            auto_submit: true,
+        })
+        .await?
+        .summary;
+    assert_eq!(summary.fee.to_u64(), Some(0));
+    app.wait_for_coins().await;
+
+    let wallet = app.sage.read().await.wallet()?;
+    assert_eq!(wallet.db.xch_balance().await?, 495);
+    let launcher_id = Address::decode(&nft_id)?.puzzle_hash;
+    assert_eq!(wallet.db.nft(launcher_id).await?, None);
+    drop(wallet);
+
+    // Bob's wallet wasn't logged in for the take, and against the simulator it only finds the
+    // coins from it by syncing from the start.
+    app.login(Login { fingerprint: bob }).await?;
+    app.resync(Resync {
+        fingerprint: bob,
+        delete_coins: true,
+        delete_assets: false,
+        delete_files: false,
+        delete_offers: false,
+        delete_addresses: false,
+        delete_blocks: false,
+    })
+    .await?;
+
+    let wallet = app.sage.read().await.wallet()?;
+
+    for _ in 0..100 {
+        if wallet.db.nft(launcher_id).await?.is_some() {
+            break;
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert_ne!(wallet.db.nft(launcher_id).await?, None);
+    assert_eq!(wallet.db.xch_balance().await?, 0);
 
     Ok(())
 }
