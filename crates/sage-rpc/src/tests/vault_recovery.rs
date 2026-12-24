@@ -1745,6 +1745,33 @@ async fn test_cancelled_change_frees_its_payment() -> Result<()> {
     wait_for(&app, |info| info.setup.is_some()).await?;
 
     change_keys_later(&app, coins[0], payer).await?;
+    cancel(&app).await?;
+
+    // It could still be confirmed.
+    app.login(Login { fingerprint: payer }).await?;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    expire_payment(&app, payer).await
+}
+
+/// Lets the time run out for what a wallet pays for, and waits until it can use its coins again.
+async fn expire_payment(app: &TestApp, payer: u32) -> Result<()> {
+    let expired = sqlx::query("UPDATE held_coins SET expires_at = unixepoch() - 600")
+        .execute(&connect(app, payer).await?)
+        .await?;
+    assert_ne!(expired.rows_affected(), 0);
+
+    timeout(Duration::from_secs(10), async {
+        while count_held(app, payer).await? > 0 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await?
+}
+
+async fn cancel(app: &TestApp) -> Result<()> {
     app.cancel_vault_operation(CancelVaultOperation {
         fee: Amount::u64(0),
         fee_per_cost: None,
@@ -1752,22 +1779,84 @@ async fn test_cancelled_change_frees_its_payment() -> Result<()> {
     })
     .await?;
 
-    // It could still be confirmed.
+    Ok(())
+}
+
+/// What was cancelled could still be confirmed, even once something else has taken its place.
+#[tokio::test]
+async fn test_cancelled_payment_is_held_after_another_change() -> Result<()> {
+    let (mut app, fingerprint, coins) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[6_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    change_keys_later(&app, coins[0], payer).await?;
+    cancel(&app).await?;
+
+    // Nothing pays for the next one.
+    app.change_vault_keys(new_custody_key()).await?;
+
     app.login(Login { fingerprint: payer }).await?;
     sleep(Duration::from_secs(2)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
-    sqlx::query("UPDATE vault_operations SET last_expiration_timestamp = unixepoch() - 600")
+    expire_payment(&app, payer).await
+}
+
+/// The same goes for a vault that isn't in Sage anymore.
+#[tokio::test]
+async fn test_payment_is_held_after_deleting_the_vault() -> Result<()> {
+    let (mut app, fingerprint, coins) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[6_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    change_keys_later(&app, coins[0], payer).await?;
+
+    // What the change waits for would keep the vault from being deleted.
+    sqlx::query("DELETE FROM vault_transactions")
         .execute(&connect(&app, fingerprint).await?)
         .await?;
-
-    timeout(Duration::from_secs(10), async {
-        while count_held(&app, payer).await? > 0 {
-            sleep(Duration::from_millis(100)).await;
-        }
-        anyhow::Ok(())
+    app.login(Login { fingerprint: payer }).await?;
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: false,
     })
-    .await??;
+    .await?;
 
-    Ok(())
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    expire_payment(&app, payer).await
+}
+
+/// Without a fee, finishing this recovery doesn't expire. But paying for it does.
+#[tokio::test]
+async fn test_cancelled_fee_of_a_free_finish() -> Result<()> {
+    let (mut app, fingerprint) = finish_for_somebody_else().await?;
+    cancel(&app).await?;
+    let (payer, _) = add_payer(&mut app, &[60_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+    set_elapsed(&app, WAIT).await?;
+
+    app.finish_vault_recovery(FinishVaultRecovery {
+        accept_unknown_keys: true,
+        payer: Some(payer),
+        ..finish()
+    })
+    .await?;
+    app.raise_vault_operation_fee(RaiseVaultOperationFee {
+        fee: Amount::u64(10_000_100),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    cancel(&app).await?;
+
+    app.login(Login { fingerprint: payer }).await?;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    expire_payment(&app, payer).await
 }

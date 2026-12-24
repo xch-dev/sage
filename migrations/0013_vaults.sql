@@ -206,12 +206,14 @@ CREATE INDEX idx_vault_transaction_coins_transaction
 /*
  * Coins of this wallet that pay for another wallet's vault. If a reorg brought one back and it was
  * used for something else, the vault would never exist again, along with anything sent to it. So
- * they aren't used until that's final.
+ * they aren't used until that's final. If what they pay for expires, `expires_at` is when the last
+ * thing that was signed with them does.
  */
 CREATE TABLE held_coins (
   id INTEGER NOT NULL PRIMARY KEY,
   coin_hash BLOB NOT NULL UNIQUE,
-  launcher_id BLOB NOT NULL
+  launcher_id BLOB NOT NULL,
+  expires_at INTEGER
 );
 
 CREATE INDEX idx_held_coins_launcher_id ON held_coins(launcher_id);

@@ -88,7 +88,7 @@ async fn open(
     bundle: &SpendBundle,
 ) -> anyhow::Result<TestWallet> {
     let mut tx = payer.wallet.db.tx().await?;
-    tx.hold_coins(creation.launcher_id, &creation.coin_ids)
+    tx.hold_coins(creation.launcher_id, &creation.coin_ids, None)
         .await?;
     tx.commit().await?;
 
@@ -341,7 +341,7 @@ async fn test_raise_fee_keeps_the_vault() -> anyhow::Result<()> {
     assert_eq!(creation.coin_ids.len(), 1);
 
     let mut tx = alice.wallet.db.tx().await?;
-    tx.hold_coins(creation.launcher_id, &creation.coin_ids)
+    tx.hold_coins(creation.launcher_id, &creation.coin_ids, None)
         .await?;
     tx.commit().await?;
 

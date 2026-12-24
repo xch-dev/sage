@@ -500,3 +500,28 @@ async fn test_vault_p2_puzzles() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn test_held_coins_expire_last() -> anyhow::Result<()> {
+    let db = database().await?;
+    let [first, second] = [1, 2].map(|id| Bytes32::new([id; 32]));
+    let vault = Bytes32::new([3; 32]);
+
+    for (coin_ids, expires_at, expected) in [
+        (vec![first], None, None),
+        (vec![first], Some(20), Some(20)),
+        (vec![first, second], Some(10), Some(20)),
+        (vec![first], None, Some(20)),
+        (vec![second], Some(30), Some(30)),
+    ] {
+        let mut tx = db.tx().await?;
+        tx.hold_coins(vault, &coin_ids, expires_at).await?;
+        tx.commit().await?;
+        assert_eq!(db.held_coins_expiration(vault).await?, expected);
+    }
+
+    assert_eq!(db.held_coin_ids(vault).await?, [first, second]);
+    assert_eq!(db.held_coins_expiration(first).await?, None);
+
+    Ok(())
+}

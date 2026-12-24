@@ -35,6 +35,17 @@ impl Database {
             .transpose()
     }
 
+    /// When the last thing expires that was signed with the coins that are held for a vault, if any of
+    /// that does.
+    pub async fn held_coins_expiration(&self, launcher_id: Bytes32) -> Result<Option<u64>> {
+        sqlx::query("SELECT MAX(expires_at) AS expires_at FROM held_coins WHERE launcher_id = ?")
+            .bind(launcher_id.as_ref())
+            .fetch_one(&self.pool)
+            .await?
+            .get::<Option<i64>, _>("expires_at")
+            .convert()
+    }
+
     pub async fn is_held_coin(&self, coin_id: Bytes32) -> Result<bool> {
         Ok(sqlx::query("SELECT 1 FROM held_coins WHERE coin_hash = ?")
             .bind(coin_id.as_ref())
@@ -45,14 +56,32 @@ impl Database {
 }
 
 impl DatabaseTx<'_> {
-    /// Keeps coins from being used for anything other than creating a vault.
-    pub async fn hold_coins(&mut self, launcher_id: Bytes32, coin_ids: &[Bytes32]) -> Result<()> {
+    /// Keeps coins from being used for anything other than what they pay for, which can expire. What
+    /// was signed with them before could still be confirmed until it does too.
+    pub async fn hold_coins(
+        &mut self,
+        launcher_id: Bytes32,
+        coin_ids: &[Bytes32],
+        expires_at: Option<u64>,
+    ) -> Result<()> {
+        let expires_at = expires_at.map(i64::try_from).transpose()?;
+
         for coin_id in coin_ids {
-            sqlx::query("INSERT OR REPLACE INTO held_coins (coin_hash, launcher_id) VALUES (?, ?)")
-                .bind(coin_id.as_ref())
-                .bind(launcher_id.as_ref())
-                .execute(&mut *self.tx)
-                .await?;
+            sqlx::query(
+                "
+                INSERT INTO held_coins (coin_hash, launcher_id, expires_at) VALUES (?, ?, ?)
+                ON CONFLICT (coin_hash) DO UPDATE SET
+                    launcher_id = excluded.launcher_id,
+                    expires_at = COALESCE(
+                        MAX(expires_at, excluded.expires_at), expires_at, excluded.expires_at
+                    )
+                ",
+            )
+            .bind(coin_id.as_ref())
+            .bind(launcher_id.as_ref())
+            .bind(expires_at)
+            .execute(&mut *self.tx)
+            .await?;
         }
 
         Ok(())

@@ -214,7 +214,7 @@ impl Sage {
         .await?;
 
         let mut tx = payer.db.tx().await?;
-        tx.hold_coins(creation.launcher_id, &creation.coin_ids)
+        tx.hold_coins(creation.launcher_id, &creation.coin_ids, None)
             .await?;
         tx.commit().await?;
         drop(guard);
@@ -299,7 +299,7 @@ impl Sage {
                 .await?;
 
             let mut tx = payer.db.tx().await?;
-            tx.hold_coins(launcher_id, &creation.coin_ids).await?;
+            tx.hold_coins(launcher_id, &creation.coin_ids, None).await?;
             tx.commit().await?;
 
             let mut tx = wallet.db.tx().await?;
@@ -388,6 +388,7 @@ impl Sage {
                     .iter()
                     .map(|spend| spend.coin.coin_id())
                     .collect_vec(),
+                None,
             )
             .await?;
             tx.commit().await?;
@@ -435,8 +436,8 @@ impl Sage {
         Ok(())
     }
 
-    /// Lets the open wallet use coins again that it held for a vault. The vault could have been deleted
-    /// in the meantime, or what was cancelled could have expired.
+    /// Lets the open wallet use coins again that it held for a vault, such as once what was cancelled
+    /// has expired.
     pub(super) async fn release_payments(&self) -> Result<()> {
         let Ok(wallet) = self.wallet() else {
             return Ok(());
@@ -451,8 +452,18 @@ impl Sage {
         let mut finished = Vec::new();
 
         for launcher_id in db.held_coin_launcher_ids().await? {
+            // If nothing expires, that's either because it was never saved, or up to the vault.
+            let has_expired = db
+                .held_coins_expiration(launcher_id)
+                .await?
+                .is_none_or(|expires_at| expires_at.saturating_add(EXPIRY_MARGIN) <= unix_time());
+
+            // What was signed for a vault that has been deleted since could still be confirmed.
             if let Some(vault) = self.vault_wallet(launcher_id) {
-                match self.is_payment_over(vault.fingerprint, fingerprint).await {
+                match self
+                    .is_payment_over(vault.fingerprint, fingerprint, has_expired)
+                    .await
+                {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(error) => {
@@ -460,6 +471,8 @@ impl Sage {
                         continue;
                     }
                 }
+            } else if !has_expired {
+                continue;
             }
 
             finished.push(launcher_id);
@@ -550,18 +563,28 @@ impl Sage {
         })
     }
 
-    async fn is_payment_over(&self, vault: u32, payer: u32) -> Result<bool> {
-        Ok(self
+    /// Whether nothing that a wallet paid for a vault can happen anymore. The vault only finds that out
+    /// for sure while it's open, which could take a while, so this also goes by this device's clock.
+    async fn is_payment_over(&self, vault: u32, payer: u32, has_expired: bool) -> Result<bool> {
+        let rows = self
             .wallet_database(vault)
             .await?
             .vault_operations()
-            .await?
-            .iter()
-            .all(|row| {
-                row.is_failed
-                    || row.operation.payer != Some(payer)
-                    || has_cancelled_row_expired(row)
-            }))
+            .await?;
+        let mut unfinished = rows.iter().filter(|row| !row.is_failed).peekable();
+
+        // Once what's done to the vault is final, what was cancelled before can't happen either.
+        if unfinished.peek().is_none() {
+            return Ok(true);
+        }
+
+        // Creating a vault doesn't expire, even if it's cancelled.
+        let is_needed = unfinished.any(|row| {
+            row.operation.payer == Some(payer)
+                && (!row.is_cancelled || row.operation.kind == VaultOperationKind::Create)
+        });
+
+        Ok(has_expired && !is_needed)
     }
 
     /// The wallets that can pay for a vault, with the largest balance first.
@@ -938,17 +961,6 @@ pub(super) async fn pending_operation(db: &Database) -> Result<VaultOperationRow
         .into_iter()
         .rfind(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
         .ok_or(Error::VaultNotPending)
-}
-
-/// Whether something that was cancelled can't happen anymore, going by this device's clock. The vault
-/// only finds that out for sure while it's open, which could take a while. If the vault doesn't exist
-/// yet, its creation has no expiration.
-fn has_cancelled_row_expired(row: &VaultOperationRow) -> bool {
-    row.is_cancelled
-        && row.operation.kind != VaultOperationKind::Create
-        && row
-            .last_expiration_timestamp
-            .is_some_and(|expires_at| expires_at.saturating_add(EXPIRY_MARGIN) <= unix_time())
 }
 
 /// What can be cancelled. If that's the vault's creation, it can be cancelled again to pay more.
