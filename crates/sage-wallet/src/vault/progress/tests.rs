@@ -86,7 +86,7 @@ fn change(history: &VaultHistory, from: &VaultConfig, to: &VaultConfig) -> Vault
         last_expiration_timestamp: Some(EXPIRES_AT),
         is_cancelled: false,
         cancel_spend_bundle: None,
-        is_payment_held: true,
+        is_ready: true,
         confirmed_height: None,
         is_failed: false,
         error: None,

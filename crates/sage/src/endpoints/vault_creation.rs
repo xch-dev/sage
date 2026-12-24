@@ -549,10 +549,7 @@ impl Sage {
     /// Opens the wallet that pays, unless it's already open. It isn't synced otherwise, so its coins
     /// have to be checked.
     pub(super) async fn vault_payer(&self, fingerprint: u32) -> Result<Arc<Wallet>> {
-        if !self
-            .wallet_entry(fingerprint)
-            .is_some_and(|wallet| self.can_pay_for_vaults(wallet))
-        {
+        if !self.is_vault_payer(fingerprint) {
             return Err(Error::CannotPayForVault(fingerprint));
         }
 
@@ -564,6 +561,12 @@ impl Sage {
                 Arc::new(wallet)
             }
         })
+    }
+
+    /// Whether there's a wallet with this fingerprint which can pay for something.
+    pub(super) fn is_vault_payer(&self, fingerprint: u32) -> bool {
+        self.wallet_entry(fingerprint)
+            .is_some_and(|wallet| self.can_pay_for_vaults(wallet))
     }
 
     pub(super) fn parse_recovery_keys(&self, keys: &[String]) -> Result<Vec<CreatedKey>> {
