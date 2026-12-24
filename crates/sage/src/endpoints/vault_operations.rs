@@ -62,6 +62,7 @@ struct OperationAttempt {
     transaction_id: Bytes32,
     vault_coin_id: Option<Bytes32>,
     vault_keys: usize,
+    needs_recovery_keys: bool,
     has_payer: bool,
 }
 
@@ -462,6 +463,7 @@ impl Sage {
             return Ok(());
         }
 
+        let needs_recovery_keys = self.needs_recovery_keys(&wallet, &status, &row)?;
         let attempt = OperationAttempt {
             transaction_id: row.operation.spend_bundle.name(),
             vault_coin_id: status
@@ -469,6 +471,7 @@ impl Sage {
                 .current()
                 .map(|current| current.coin.coin_id()),
             vault_keys: self.open_vault(&wallet)?.1.len(),
+            needs_recovery_keys,
             has_payer: row
                 .operation
                 .payer
@@ -488,7 +491,7 @@ impl Sage {
             let has_to_sign = if is_signed {
                 self.has_lost_payment(launcher_id, &row).await?
             } else {
-                !self.needs_recovery_keys(&wallet, &status, &row)?
+                !needs_recovery_keys
             };
 
             if has_to_sign {
@@ -529,18 +532,23 @@ impl Sage {
         Ok(())
     }
 
-    /// Whether what pays for finishing a recovery was spent on something else, which it can be until
-    /// the wait is over. If it wasn't, it's kept for that from now on.
+    /// Whether what another wallet pays with was spent on something else, so the transaction can't be
+    /// confirmed anymore. Finishing a recovery only keeps it once the wait is over, which this does if
+    /// it's still there.
     async fn has_lost_payment(
         &self,
         launcher_id: Bytes32,
         row: &VaultOperationRow,
     ) -> Result<bool> {
-        let (VaultOperationKind::FinishRecovery, Some(payer)) =
-            (row.operation.kind, row.operation.payer)
-        else {
+        let Some(payer) = row.operation.payer else {
             return Ok(false);
         };
+        let is_kept = row.operation.kind != VaultOperationKind::FinishRecovery;
+
+        // Nothing else here uses it if it's kept, but the wallet can also be on another device.
+        if is_kept && row.error.is_none() {
+            return Ok(false);
+        }
 
         // Without the wallet, nothing else here can use its coins.
         if !self.is_vault_payer(payer) {
@@ -558,6 +566,18 @@ impl Sage {
             if payer.db.coin_kind(coin_id).await?.is_some() {
                 coin_ids.push(coin_id);
             }
+        }
+
+        if is_kept {
+            let vault_coin_id =
+                PendingVaultSpend::find(launcher_id, &row.operation.spend_bundle.coin_spends)
+                    .map(|spend| spend.coin.coin_id());
+            let spent = self
+                .spent_payments(&coin_ids.iter().copied().chain(vault_coin_id).collect_vec())
+                .await?;
+
+            // If the vault's coin was spent too, that could have been this transaction.
+            return Ok(!spent.is_empty() && vault_coin_id.is_some_and(|id| !spent.contains(&id)));
         }
 
         // Nothing else uses them once they're held, unless they were part of an offer.
@@ -1377,6 +1397,7 @@ mod tests {
             transaction_id: Bytes32::new([1; 32]),
             vault_coin_id: Some(Bytes32::new([2; 32])),
             vault_keys: 1,
+            needs_recovery_keys: true,
             has_payer: true,
         };
         let with_key = OperationAttempt {

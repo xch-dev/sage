@@ -1615,3 +1615,58 @@ async fn test_finish_is_not_ready_without_block_times() -> Result<()> {
     set_elapsed(&app, 0).await?;
     wait_until_ready(&app, false).await
 }
+
+/// The paying wallet can be on another device as well, which could spend the same coin first.
+#[tokio::test]
+async fn test_a_stop_is_paid_with_another_coin() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, coins) = add_payer(&mut app, &[100_000_000, 100_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+
+    // It can't be submitted before the coin is spent.
+    let mut sage = app.sage.write().await;
+    let db = sage.wallet()?.db.clone();
+    let peers = sage.peer_state.clone();
+    let stopping = sage.stop_vault_recovery(StopVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        ..stop(None)
+    });
+    let disconnect = async {
+        loop {
+            let mut peers = peers.lock().await;
+            if !db.vault_operations().await?.is_empty() {
+                peers.remove_peer(app.sim.socket_addr().ip());
+                return Ok::<_, anyhow::Error>(());
+            }
+            drop(peers);
+            sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let (stopping, disconnected) = tokio::join!(stopping, disconnect);
+    stopping?;
+    disconnected?;
+    drop(sage);
+
+    let paid = |operation: &VaultOperation| {
+        operation
+            .spend_bundle
+            .coin_spends
+            .iter()
+            .map(|spend| spend.coin)
+            .find(|coin| coins.contains(coin))
+            .expect("it's paid for")
+    };
+    let first = paid(&last_operation(&app).await?);
+    vault_creation::spend_elsewhere(&mut *app.sim.lock().await, first)?;
+    reconnect(&app).await?;
+
+    wait_for(&app, |info| info.state == VaultState::Active).await?;
+    assert_ne!(paid(&last_operation(&app).await?), first);
+
+    Ok(())
+}
