@@ -1486,6 +1486,67 @@ fn test_revocable_tokens_cant_insist_on_other_coins() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Anyone can finish a payment with a take-back once it expired, without doing what its receiver
+/// would. So the vault can't count on the receiver's conditions, even if they can't be changed.
+#[test]
+fn test_take_backs_cant_insist_on_payments() -> anyhow::Result<()> {
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+
+    for has_take_back in [false, true] {
+        let mut test = Test::new()?;
+        let mut ctx = SpendContext::new();
+        let address: Bytes32 = test.address().tree_hash().into();
+        let coin = test.sim.new_coin(address, 1000);
+        let incoming = test.sim.new_coin(settlement, 5000);
+        let price = payment(3, address, 5000);
+
+        let receiver = Conditions::new().with(insist_on(&ctx, settlement, &price));
+        let receiver = ctx.alloc(&clvm_quote!(receiver))?;
+        let receiver_hash: Bytes32 = ctx.tree_hash(receiver).into();
+        let clawback = ClawbackV2::new(address, receiver_hash, 1, 0, false);
+        let memos = ctx.memos(&clvm_list!(receiver_hash, clawback.memo()))?;
+        let spend = Spend::new(receiver, NodePtr::NIL);
+        let (puzzle_hash, spend) = if has_take_back {
+            let spend = clawback.receiver_spend(&mut ctx, spend)?;
+            (clawback.tree_hash().into(), spend)
+        } else {
+            (receiver_hash, spend)
+        };
+        let between = Coin::new(coin.coin_id(), puzzle_hash, 0);
+
+        let approval = test.use_coin(
+            &mut ctx,
+            coin,
+            Conditions::new()
+                .create_coin(settlement, 1000, Memos::None)
+                .create_coin(puzzle_hash, 0, memos)
+                .assert_seconds_absolute(1)
+                .assert_concurrent_spend(between.coin_id()),
+        )?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+        ctx.spend(between, spend)?;
+        coin_spends.extend(ctx.take());
+
+        let offered = Coin::new(coin.coin_id(), settlement, 1000);
+        coin_spends.push(settle(&mut ctx, offered, vec![payment(4, MERCHANT, 1000)])?);
+        coin_spends.push(settle(&mut ctx, incoming, vec![price])?);
+
+        let paid = Coin::new(incoming.coin_id(), address, 5000).coin_id();
+        let replaceable = replaceable_coin_ids(test.launcher_id(), &coin_spends)?;
+        assert_eq!(replaceable.contains(&paid), has_take_back);
+
+        let result = request(&test, coin_spends);
+
+        if has_take_back {
+            assert_refused(result, &VaultSafetyError::UncertainRecipient);
+        } else {
+            result?;
+        }
+    }
+
+    Ok(())
+}
+
 /// The review only shows the coins at addresses that Sage knows as the vault's.
 #[test]
 fn test_requests_only_use_known_addresses() -> anyhow::Result<()> {
