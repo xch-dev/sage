@@ -53,15 +53,11 @@ impl Wallet {
             .map(OpenedInput::new)
             .collect::<Result<Vec<_>, _>>()?;
         let certain = CertainSpends::find(&inputs, signed);
-        // The coins that the wallet's own ones create, whose value is shown as leaving those.
-        let created_coin_ids: HashSet<Bytes32> = inputs
-            .iter()
-            .filter(|input| {
-                let coin_id = input.coin_id();
-                certain.own_coin_ids.contains(&coin_id) || signed.shared.contains(&coin_id)
-            })
-            .flat_map(OpenedInput::created_coin_ids)
-            .collect();
+        // The coins that come from the wallet's own ones, directly or not. Their value is shown as
+        // leaving those.
+        let derived_coin_ids = derived_coin_ids(&inputs, |coin_id| {
+            certain.own_coin_ids.contains(coin_id) || signed.shared.contains(coin_id)
+        });
 
         // Making a payment once is enough, no matter how many times it's asked for.
         let mut payments = certain.asserted;
@@ -77,6 +73,7 @@ impl Wallet {
             let coin = input.coin_spend.coin;
             let coin_id = coin.coin_id();
             let is_own = signed.contains(&coin_id) || certain.own_coin_ids.contains(&coin_id);
+            let is_derived = derived_coin_ids.contains(&coin_id);
             let is_open = signed.open.contains(&coin_id);
             // What the coin adds to the fee, if it isn't used by outputs that aren't shown.
             let mut unused = 0;
@@ -98,7 +95,7 @@ impl Wallet {
                 }
             } else if is_open {
                 // The coin is given away, but it isn't certain what for.
-                if created_coin_ids.contains(&coin_id) {
+                if is_derived {
                     continue;
                 }
 
@@ -132,10 +129,11 @@ impl Wallet {
                     }
                 }
 
+                // Whoever gets these doesn't keep them, even if that's the wallet.
+                outputs.retain(|output| !signed.open.contains(&output.coin.coin_id()));
                 input.outputs = outputs;
 
-                let is_created = created_coin_ids.contains(&coin_id)
-                    || certain.created_coin_ids.contains(&coin_id);
+                let is_created = is_derived || certain.created_coin_ids.contains(&coin_id);
                 let left = i128::from(coin.amount) - created_amount(&input.outputs);
 
                 // Anyone can take whatever isn't paid to somebody from what the wallet sent here.
@@ -148,7 +146,6 @@ impl Wallet {
                 payments.retain(|announcement| !paid.contains(announcement));
             }
 
-            // Whoever gets these doesn't keep them, even if that's the wallet.
             input
                 .outputs
                 .retain(|output| !signed.open.contains(&output.coin.coin_id()));
@@ -160,9 +157,9 @@ impl Wallet {
             {
                 let left = i128::from(coin.amount) - created_amount(&input.outputs);
 
-                // The wallet pays for everything that its own coins don't show. Others can only use
-                // what it leaves if they create more than they have.
-                left_over += if is_own {
+                // The wallet pays for everything that isn't shown of what comes from its coins. Others
+                // can only use what it leaves if they create more than they have.
+                left_over += if is_own || is_derived {
                     left
                 } else {
                     unused.max(left.min(0))
@@ -199,6 +196,32 @@ impl Wallet {
 
         Ok(false)
     }
+}
+
+/// The coins that come from some of the inputs, including through others.
+fn derived_coin_ids(
+    inputs: &[OpenedInput],
+    is_source: impl Fn(&Bytes32) -> bool,
+) -> HashSet<Bytes32> {
+    let by_coin_id: HashMap<Bytes32, &OpenedInput> = inputs
+        .iter()
+        .map(|input| (input.coin_id(), input))
+        .collect();
+    let mut derived = HashSet::new();
+    let mut remaining: Vec<&OpenedInput> = inputs
+        .iter()
+        .filter(|input| is_source(&input.coin_id()))
+        .collect();
+
+    while let Some(input) = remaining.pop() {
+        for coin_id in input.created_coin_ids() {
+            if derived.insert(coin_id) {
+                remaining.extend(by_coin_id.get(&coin_id).copied());
+            }
+        }
+    }
+
+    derived
 }
 
 fn created_amount(outputs: &[TransactionOutput]) -> i128 {

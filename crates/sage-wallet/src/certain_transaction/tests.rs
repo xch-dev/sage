@@ -1,4 +1,4 @@
-use std::ops::RangeInclusive;
+use std::{ops::RangeInclusive, slice};
 
 use chia_wallet_sdk::{
     chia::{
@@ -790,6 +790,63 @@ async fn test_fee_with_uncertain_outputs() -> anyhow::Result<()> {
             assert_eq!(transaction.actual_fee, Some(fee));
         }
     }
+
+    Ok(())
+}
+
+/// What the wallet gives is still its own after it goes through other coins, so none of it can be left
+/// out without being a part of the fee.
+#[test(tokio::test)]
+async fn test_fee_through_other_coins() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let settlement = Coin::new(coin.coin_id(), settlement_puzzle_hash(), 500);
+    let custom = |amount| {
+        Conditions::new()
+            .create_coin(OTHER, amount, Memos::None)
+            .agg_sig_me(public_key(&alice), vec![7; 32].into())
+    };
+    let given = Conditions::new()
+        .create_coin(settlement_puzzle_hash(), 500, Memos::None)
+        .create_coin(alice.puzzle_hash, 500, Memos::None);
+    let expected = (
+        coin.coin_id(),
+        vec![(settlement_puzzle_hash(), 500), (alice.puzzle_hash, 500)],
+    );
+
+    // Everything that goes to the settlement coin is shown, since not all of its payments are.
+    let hidden = quoted_spend(settlement.coin_id(), 499, custom(499))?;
+    let payments = [(OTHER, 1), (hidden.coin.puzzle_hash, 499)];
+    let (paid, assertion) = settle(coin.coin_id(), 500, coin.coin_id(), &payments)?;
+    let spent = spend(&alice, coin, given.clone().with(assertion))?;
+    let transaction = certain(&alice, vec![spent, paid, hidden]).await?;
+    assert_eq!(shown(&transaction), slice::from_ref(&expected));
+    assert_eq!(transaction.actual_fee, Some(0));
+
+    // This coin always does the same thing, but the wallet doesn't own it.
+    let hidden_puzzle_hash = quoted_spend(OTHER, 498, custom(498))?.coin.puzzle_hash;
+    let passed_on = Conditions::new()
+        .create_coin(hidden_puzzle_hash, 498, Memos::None)
+        .create_coin(OTHER, 1, Memos::None);
+    let passed_on = quoted_spend(settlement.coin_id(), 499, passed_on)?;
+    let hidden = quoted_spend(passed_on.coin.coin_id(), 498, custom(498))?;
+    let payments = [(OTHER, 1), (passed_on.coin.puzzle_hash, 499)];
+    let (paid, assertion) = settle(coin.coin_id(), 500, coin.coin_id(), &payments)?;
+    let spent = given
+        .with(assertion)
+        .assert_concurrent_spend(passed_on.coin.coin_id());
+    let spent = spend(&alice, coin, spent)?;
+    let passed_on_coin_id = passed_on.coin.coin_id();
+    let transaction = certain(&alice, vec![spent, paid, passed_on, hidden]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [
+            expected,
+            (settlement.coin_id(), payments.to_vec()),
+            (passed_on_coin_id, vec![(OTHER, 1)]),
+        ]
+    );
+    assert_eq!(transaction.actual_fee, Some(498));
 
     Ok(())
 }
