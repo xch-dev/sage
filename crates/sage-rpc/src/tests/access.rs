@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use sage_api::{
-    Amount, GetSecretKey, GetSyncStatus, GetWallet, Logout, SendXch, SetNetwork, SignCoinSpends,
+    Amount, GetPendingTransactions, GetSecretKey, GetSyncStatus, GetWallet, Logout, SendXch,
+    SetNetwork, SignCoinSpends,
 };
 use sage_config::RpcAccess;
 use serde_json::{Map, Value, json};
@@ -236,6 +237,10 @@ async fn prepare_only_builds_what_someone_else_signs() -> Result<()> {
 
     let prepared = app.send_xch(send(&address, false)).await?;
     assert!(!prepared.coin_spends.is_empty());
+    let pending = app
+        .get_pending_transactions(GetPendingTransactions {})
+        .await?;
+    assert!(pending.transactions.is_empty(), "preparing submitted it");
 
     let sign = || SignCoinSpends {
         coin_spends: prepared.coin_spends.clone(),
