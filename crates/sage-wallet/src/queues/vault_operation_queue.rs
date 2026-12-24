@@ -171,18 +171,18 @@ impl VaultOperationQueue {
         match self.creation_progress(&row, &peers).await {
             Progress::Pending => {
                 let error = self.submit(&row).await?;
-                self.update(row.id, None, false, error.as_deref()).await
+                self.update(&row, None, false, error.as_deref()).await
             }
             Progress::Confirmed(height) => {
                 // If a reorg undoes it, it's submitted again right away.
                 self.submit_at.clear();
-                self.update(row.id, Some(height), false, None).await
+                self.update(&row, Some(height), false, None).await
             }
             Progress::Final(_) => {
                 info!("Vault {} is final", self.launcher_id);
                 self.delete(row.id).await
             }
-            Progress::Failed => self.update(row.id, None, true, row.error.as_deref()).await,
+            Progress::Failed => self.update(&row, None, true, row.error.as_deref()).await,
             Progress::Unclear => {
                 // One wrong peer can't keep it from being submitted, which never does any harm. But
                 // why it's turned down says nothing in this case.
@@ -224,23 +224,23 @@ impl VaultOperationQueue {
                         tx.commit().await?;
                     }
 
-                    return self.update(row.id, None, false, None).await;
+                    return self.update(&row, None, false, None).await;
                 }
 
                 // If that's because of an error, it has yet to be solved.
                 if !row.is_ready {
-                    return self.update(row.id, None, false, row.error.as_deref()).await;
+                    return self.update(&row, None, false, row.error.as_deref()).await;
                 }
 
                 let error = self.submit(&row).await?;
-                self.update(row.id, None, false, error.as_deref()).await
+                self.update(&row, None, false, error.as_deref()).await
             }
             VaultOperationStep::Sign | VaultOperationStep::Wait => {
-                self.update(row.id, None, false, row.error.as_deref()).await
+                self.update(&row, None, false, row.error.as_deref()).await
             }
             VaultOperationStep::Confirmed { coin_id, height } => {
                 self.submit_at.clear();
-                self.update(row.id, Some(height), false, None).await?;
+                self.update(&row, Some(height), false, None).await?;
 
                 if is_final(height, peak_height) && self.is_final_coin(coin_id, &peers).await {
                     info!("What was changed about vault {} is final", self.launcher_id);
@@ -295,8 +295,7 @@ impl VaultOperationQueue {
         if is_over && row.is_cancelled {
             self.delete(row.id).await
         } else {
-            self.update(row.id, None, is_over, row.error.as_deref())
-                .await
+            self.update(row, None, is_over, row.error.as_deref()).await
         }
     }
 
@@ -466,14 +465,14 @@ impl VaultOperationQueue {
 
     async fn update(
         &self,
-        id: i64,
+        row: &VaultOperationRow,
         confirmed_height: Option<u32>,
         is_failed: bool,
         error: Option<&str>,
     ) -> Result<(), WalletError> {
         let mut tx = self.db.tx().await?;
         let has_changed = tx
-            .set_vault_operation_progress(id, confirmed_height, is_failed, error)
+            .set_vault_operation_progress(row, confirmed_height, is_failed, error)
             .await?;
         tx.commit().await?;
 

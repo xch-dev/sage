@@ -27,7 +27,7 @@ use sage_wallet::{
 };
 use tokio::{
     sync::RwLock,
-    time::{Duration, sleep},
+    time::{Duration, Instant, sleep},
 };
 use tracing::{info, warn};
 
@@ -46,6 +46,47 @@ const SIGN_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The same, for the simulator.
 const TEST_SIGN_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long to wait after the first time that signing something again fails. This doubles each time.
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+const LAST_RETRY_DELAY: Duration = Duration::from_secs(300);
+
+/// The same, for the simulator.
+const TEST_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+/// What decides whether an operation can be signed again. If any of it changes, that's worth trying
+/// right away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OperationAttempt {
+    transaction_id: Bytes32,
+    vault_coin_id: Option<Bytes32>,
+    vault_keys: usize,
+    has_payer: bool,
+}
+
+/// When to look at an operation again that something is wrong with. Each time takes the keychain and
+/// other wallets, and usually fails for the same reason.
+#[derive(Debug, Default)]
+pub struct OperationRetry {
+    last: Option<(OperationAttempt, Instant, Duration)>,
+}
+
+impl OperationRetry {
+    fn is_due(&self, attempt: &OperationAttempt, now: Instant) -> bool {
+        self.last
+            .as_ref()
+            .is_none_or(|(last, at, delay)| last != attempt || now >= *at + *delay)
+    }
+
+    fn postpone(&mut self, attempt: OperationAttempt, now: Instant, first_delay: Duration) {
+        let delay = match &self.last {
+            Some((last, _, delay)) if *last == attempt => (*delay * 2).min(LAST_RETRY_DELAY),
+            _ => first_delay,
+        };
+        self.last = Some((attempt, now, delay));
+    }
+}
 
 /// Something that's done to the open vault, apart from the coins that pay for it.
 pub(super) struct PlannedOperation {
@@ -416,6 +457,33 @@ impl Sage {
 
         let is_signed = step == VaultOperationStep::Submit;
 
+        // What pays for it is held by now, so nothing else here uses that.
+        if is_signed && row.is_ready && row.error.is_none() {
+            return Ok(());
+        }
+
+        let attempt = OperationAttempt {
+            transaction_id: row.operation.spend_bundle.name(),
+            vault_coin_id: status
+                .history
+                .current()
+                .map(|current| current.coin.coin_id()),
+            vault_keys: self.open_vault(&wallet)?.1.len(),
+            has_payer: row
+                .operation
+                .payer
+                .is_some_and(|fingerprint| self.is_vault_payer(fingerprint)),
+        };
+
+        if !self
+            .vault_operation_retry
+            .lock()
+            .expect("the lock isn't poisoned")
+            .is_due(&attempt, Instant::now())
+        {
+            return Ok(());
+        }
+
         let result: Result<()> = async {
             let has_to_sign = if is_signed {
                 self.has_lost_payment(launcher_id, &row).await?
@@ -437,9 +505,22 @@ impl Sage {
         }
         .await;
 
+        // If it's signed again, that's another attempt.
+        if result.is_err() || row.error.is_some() {
+            let first_delay = if self.test {
+                TEST_RETRY_DELAY
+            } else {
+                FIRST_RETRY_DELAY
+            };
+            self.vault_operation_retry
+                .lock()
+                .expect("the lock isn't poisoned")
+                .postpone(attempt, Instant::now(), first_delay);
+        }
+
         if let Err(error) = result {
             let mut tx = wallet.db.tx().await?;
-            tx.set_vault_operation_progress(row.id, None, false, Some(&error.to_string()))
+            tx.set_vault_operation_progress(&row, None, false, Some(&error.to_string()))
                 .await?;
             tx.commit().await?;
             return Err(error);
@@ -1284,4 +1365,37 @@ pub(super) fn replace_signers(
         members: current.members.clone(),
         threshold: threshold.unwrap_or(current.threshold),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_operation_retry() {
+        let attempt = OperationAttempt {
+            transaction_id: Bytes32::new([1; 32]),
+            vault_coin_id: Some(Bytes32::new([2; 32])),
+            vault_keys: 1,
+            has_payer: true,
+        };
+        let with_key = OperationAttempt {
+            vault_keys: 2,
+            ..attempt.clone()
+        };
+        let mut retry = OperationRetry::default();
+        let mut now = Instant::now();
+        assert!(retry.is_due(&attempt, now));
+
+        for seconds in [30, 60, 120, 240, 300, 300] {
+            retry.postpone(attempt.clone(), now, FIRST_RETRY_DELAY);
+            assert!(!retry.is_due(&attempt, now + Duration::from_secs(seconds - 1)));
+            assert!(retry.is_due(&with_key, now));
+            now += Duration::from_secs(seconds);
+            assert!(retry.is_due(&attempt, now));
+        }
+
+        retry.postpone(with_key.clone(), now, FIRST_RETRY_DELAY);
+        assert!(retry.is_due(&with_key, now + FIRST_RETRY_DELAY));
+    }
 }

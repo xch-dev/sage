@@ -43,8 +43,8 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    DataDirLock, EnteredRecoveryKeys, Error, LinkedVaults, PendingHandleSends, PreparedVaultSpends,
-    Result, VaultKeySearch, peers::Peers,
+    DataDirLock, EnteredRecoveryKeys, Error, LinkedVaults, OperationRetry, PendingHandleSends,
+    PreparedVaultSpends, Result, VaultKeySearch, peers::Peers,
 };
 
 static LOGGING_SETUP: Once = Once::new();
@@ -75,6 +75,8 @@ pub struct Sage {
     /// Recovery keys that were only entered to start a recovery, by launcher. They're never saved,
     /// and are only needed until the recovery has started.
     pub entered_recovery_keys: Arc<std::sync::Mutex<EnteredRecoveryKeys>>,
+    /// When to go on with what's being done to the open vault, after that went wrong.
+    pub vault_operation_retry: Arc<std::sync::Mutex<OperationRetry>>,
     /// The keys that the keychain was searched for, but doesn't have.
     pub missing_vault_keys: Arc<std::sync::Mutex<VaultKeySearch>>,
     /// The vaults that aren't open, once they're linked to their keys.
@@ -106,6 +108,7 @@ impl Sage {
             prepared_vault_spends: Arc::default(),
             vault_previews: Arc::default(),
             entered_recovery_keys: Arc::default(),
+            vault_operation_retry: Arc::default(),
             missing_vault_keys: Arc::default(),
             linked_vaults: None,
             fee_estimator: None,

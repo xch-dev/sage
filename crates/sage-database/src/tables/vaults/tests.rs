@@ -1,3 +1,5 @@
+use std::slice;
+
 use chia_wallet_sdk::{
     chia::{
         bls::sign,
@@ -388,6 +390,54 @@ async fn test_operations() -> anyhow::Result<()> {
     tx.delete_vault_operation(id).await?;
     assert!(tx.vault_operations().await?.is_empty());
 
+    Ok(())
+}
+
+/// Whoever looked at an operation before it changed doesn't know what became of it.
+#[tokio::test]
+async fn test_progress_of_a_changed_operation() -> anyhow::Result<()> {
+    let db = database().await?;
+    let mut tx = db.tx().await?;
+    let id = tx
+        .insert_vault_operation(&VaultOperation {
+            kind: VaultOperationKind::FinishRecovery,
+            inner_puzzle_hash: hash(1),
+            spend_bundle: SpendBundle::new(vec![], Signature::default()),
+            payer: None,
+            fee: 0,
+            expiration_timestamp: None,
+        })
+        .await?;
+    let row = tx.vault_operations().await?.remove(0);
+
+    assert!(
+        tx.set_vault_operation_progress(&row, None, false, Some("It can't be paid"))
+            .await?
+    );
+    let failed = tx.vault_operations().await?.remove(0);
+    assert_eq!(failed.error.as_deref(), Some("It can't be paid"));
+
+    assert!(
+        !tx.set_vault_operation_progress(&row, Some(5), true, None)
+            .await?
+    );
+    assert_eq!(tx.vault_operations().await?, slice::from_ref(&failed));
+
+    // Signing it again is what solves that.
+    let retry = SpendBundle::new(
+        vec![CoinSpend::new(
+            launcher(),
+            Program::default(),
+            Program::default(),
+        )],
+        Signature::default(),
+    );
+    tx.update_vault_operation(id, &retry, None, 0, None).await?;
+    assert!(
+        !tx.set_vault_operation_progress(&failed, None, false, Some("Turned down"))
+            .await?
+    );
+    assert_eq!(tx.vault_operations().await?[0].error, None);
     Ok(())
 }
 

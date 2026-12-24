@@ -17,15 +17,15 @@ use sage_database::{
 };
 use sage_wallet::{
     FETCH_COINS_TIMEOUT, NEW_VAULT_AMOUNT, NewVault, VaultAction, VaultCreation, VaultMarker,
-    VaultStatus, Wallet, fetch_coins_from_peers, insert_vault_layout, missing_vault_markers,
-    vault_payment_coin_id,
+    VaultOperationStep, VaultStatus, Wallet, fetch_coins_from_peers, insert_vault_layout,
+    missing_vault_markers, vault_operation_step, vault_payment_coin_id,
 };
 use sqlx::SqlitePool;
 use tracing::warn;
 
 use crate::{
     Error, ParsedKey, Result, Sage, VAULT_KEY_SEARCH_COUNT, assign_fingerprint, build_with_fee,
-    check_separate_vault_keys, derive_vault_key, parse_amount, parse_key,
+    check_separate_vault_keys, derive_vault_key, parse_amount, parse_key, unix_time,
 };
 
 /// The shortest recovery wait. Without enough time to stop a recovery, whoever finds the recovery
@@ -453,9 +453,44 @@ impl Sage {
         Ok(finished)
     }
 
+    /// The vaults that a wallet still holds coins for, even though they've been spent in a block. That
+    /// could still be undone.
+    async fn confirmed_payments(&self, db: &Database, fingerprint: u32) -> Result<Vec<Bytes32>> {
+        let mut confirmed = Vec::new();
+
+        for launcher_id in db.held_coin_launcher_ids().await? {
+            let Some(vault) = self.vault_wallet(launcher_id) else {
+                continue;
+            };
+            let vault_db = self.wallet_database(vault.fingerprint).await?;
+            let history = vault_db.vault_history(launcher_id).await?;
+
+            // The height of the peak only makes a difference for those that aren't in a block.
+            if vault_db.vault_operations().await?.iter().any(|row| {
+                row.operation.payer == Some(fingerprint)
+                    && matches!(
+                        vault_operation_step(launcher_id, row, &history, 0, unix_time()),
+                        VaultOperationStep::Confirmed { .. }
+                    )
+            }) {
+                confirmed.push(launcher_id);
+            }
+        }
+
+        Ok(confirmed)
+    }
+
     /// Finds the change of what a wallet paid for vaults. It isn't synced while it's closed, so it
     /// couldn't pay for the next step of a recovery otherwise.
     async fn update_payer(&self, payer: &Wallet) -> Result<()> {
+        // It can be used before this is final. The next step can't happen without this one anyway.
+        if let Err(error) = self.update_confirmed_payments(payer).await {
+            warn!(
+                "Failed to look for the change of wallet {}, which paid for a vault: {error}",
+                payer.fingerprint
+            );
+        }
+
         let mut coin_ids = Vec::new();
 
         for launcher_id in self.finished_payments(&payer.db, payer.fingerprint).await? {
@@ -473,10 +508,37 @@ impl Sage {
         self.release_held_coins(&payer.db, payer.fingerprint).await
     }
 
-    async fn is_payment_over(&self, vault: u32, payer: u32) -> Result<bool> {
-        let db = Database::new(self.connect_to_database(vault).await?);
+    async fn update_confirmed_payments(&self, payer: &Wallet) -> Result<()> {
+        let mut coin_ids = Vec::new();
 
-        Ok(db
+        for launcher_id in self
+            .confirmed_payments(&payer.db, payer.fingerprint)
+            .await?
+        {
+            coin_ids.extend(payer.db.held_coin_ids(launcher_id).await?);
+        }
+
+        if !coin_ids.is_empty() {
+            payer
+                .update_payments(&self.vault_lookup_peers().await?, &coin_ids)
+                .await?;
+        }
+
+        Ok(())
+    }
+
+    /// The database of a wallet, which could be the open one.
+    async fn wallet_database(&self, fingerprint: u32) -> Result<Database> {
+        Ok(match &self.wallet {
+            Some(wallet) if wallet.fingerprint == fingerprint => wallet.db.clone(),
+            _ => Database::new(self.connect_to_database(fingerprint).await?),
+        })
+    }
+
+    async fn is_payment_over(&self, vault: u32, payer: u32) -> Result<bool> {
+        Ok(self
+            .wallet_database(vault)
+            .await?
             .vault_operations()
             .await?
             .iter()
