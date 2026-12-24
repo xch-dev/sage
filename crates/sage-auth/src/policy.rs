@@ -96,6 +96,7 @@ impl Policy {
         self
     }
 
+    /// The endpoint must end in `Sage::transact` or `transact_with`, with no side effects before it.
     const fn preparable(mut self) -> Self {
         self.preparable = true;
         self

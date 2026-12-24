@@ -38,6 +38,7 @@ macro_rules! capabilities {
             }
 
             /// Whether using it can reveal something to, or act on, a party outside the wallet.
+            /// Fixed requests that the caller can't influence, such as the XCH price, don't count.
             pub fn externally_observable(self) -> bool {
                 match self {
                     $(Capability::$variant => $external,)*
