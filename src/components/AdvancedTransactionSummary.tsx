@@ -177,6 +177,9 @@ export function calculateTransaction(
 
   const inputs = summary.inputs || [];
   const inputCoinIds = new Set(inputs.map((input) => input.coin_id));
+  const inputAssets = new Map(
+    inputs.map((input) => [input.coin_id, input.asset]),
+  );
   const outputCoinIds = new Set(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
   );
@@ -214,6 +217,23 @@ export function calculateTransaction(
     });
   };
 
+  // Tokens are made out of XCH, which isn't worth the same afterwards.
+  const addXchForTokens = (output: TransactionOutput) => {
+    const token = inputAssets.get(output.coin_id);
+    if (token?.kind !== 'token' || !token.asset_id) return;
+
+    const ticker = token.ticker || 'CAT';
+    addXch(
+      {
+        coinId: output.coin_id,
+        address: t`New ${ticker} tokens`,
+        toSelf: false,
+        warnings: [],
+      },
+      BigNumber(output.amount),
+    );
+  };
+
   // A singleton usually has 1 mojo. If it has more, that's XCH that goes wherever it does.
   const spendSingleton = (
     coin: Omit<SpentCoin, 'coinId'>,
@@ -233,7 +253,10 @@ export function calculateTransaction(
     const amount = BigNumber(output.amount);
     const isXch = amount.mod(2).eq(0);
 
-    if (inputCoinIds.has(output.coin_id)) return;
+    if (inputCoinIds.has(output.coin_id)) {
+      if (isXch) addXchForTokens(output);
+      return;
+    }
 
     const recipient = outputRecipient(output);
 
@@ -257,6 +280,7 @@ export function calculateTransaction(
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
+          addXchForTokens(output);
           continue;
         }
 

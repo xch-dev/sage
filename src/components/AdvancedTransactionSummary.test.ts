@@ -204,6 +204,30 @@ describe('what others can do with an output', () => {
   });
 });
 
+describe('XCH that new tokens are made of', () => {
+  it.each([
+    ['XCH', asset],
+    ['an NFT', { asset_id: 'id', name: 'Name', kind: 'nft' }],
+  ])('is listed when it comes from %s', (_, from) => {
+    const groups = sentGroups([
+      spend(from, [{ ...send('issuer', 5000), coin_id: 'issuer' }]),
+      {
+        ...spend(cat('a1'), [send('alice', 2000), send('bob', 3000)]),
+        coin_id: 'issuer',
+      },
+    ]);
+
+    expect(groups).toEqual([
+      {
+        badge: 'Chia',
+        total: '0.000000005 XCH',
+        recipients: ['New TKN tokens'],
+      },
+      { badge: 'CAT Token', total: '5 TKN', recipients: ['alice', 'bob'] },
+    ]);
+  });
+});
+
 describe('groupSentAssets', () => {
   afterEach(() => {
     vi.restoreAllMocks();
