@@ -20,7 +20,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
-    combine_offers, offer_royalty_amounts, sort_offer,
+    check_usual_conditions, combine_offers, offer_royalty_amounts, sort_offer,
 };
 use tracing::{debug, warn};
 
@@ -605,6 +605,7 @@ impl Sage {
 
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_usual_conditions(&spend_bundle.coin_spends)?;
         check_requested_singletons(&offer)?;
         let coin_ids = offer
             .cancellable_coin_spends()?

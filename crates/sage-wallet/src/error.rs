@@ -140,6 +140,11 @@ pub enum WalletError {
     UnfixedSpend(Bytes32),
 
     #[error(
+        "The coin with ID {0} has a condition that isn't known, or isn't written the usual way"
+    )]
+    UnusualCondition(Bytes32),
+
+    #[error(
         "These coins need the same signatures as each other or as an earlier transaction, so signing this could let some of them be spent separately. Create a new transaction instead"
     )]
     PartlySigned,
@@ -290,6 +295,7 @@ impl WalletError {
             | Self::RepeatedCoin(..)
             | Self::SpentCoin(..)
             | Self::UnfixedSpend(..)
+            | Self::UnusualCondition(..)
             | Self::PartlySigned
             | Self::AggSigUnsafe
             | Self::MissingXchCoin(..)

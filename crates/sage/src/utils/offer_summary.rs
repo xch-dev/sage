@@ -6,7 +6,8 @@ use sage_api::OptionAssets;
 use sage_api::{Amount, NftRoyalty, OfferAsset, OfferSummary};
 use sage_database::{NftUpdaterKindExt, OfferStatus, OptionOfferInfo};
 use sage_wallet::{
-    FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, OfferSettlement, WalletError, fetch_coins_from_peers,
+    FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, OfferSettlement, WalletError, check_usual_conditions,
+    fetch_coins_from_peers,
 };
 
 use crate::{
@@ -75,6 +76,7 @@ impl Sage {
         let mut ctx = SpendContext::new();
 
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_usual_conditions(&spend_bundle.coin_spends)?;
         check_requested_singletons(&offer)?;
         sage_wallet::check_aggregate_payment(&offer)?;
 

@@ -16,7 +16,9 @@ use chia_wallet_sdk::{
 };
 use sage_database::NftUpdaterKind;
 
-use crate::{CoinKind, Wallet, WalletError, is_placeholder_spend, p2_spend};
+use crate::{
+    CoinKind, Wallet, WalletError, check_usual_conditions, is_placeholder_spend, p2_spend,
+};
 
 /// How many times a transaction needs each signature, by the hash of what it's for.
 pub(crate) type SignatureCounts = HashMap<Bytes32, usize>;
@@ -58,7 +60,8 @@ impl SignedCoins {
 impl Wallet {
     /// Finds the coins that need the wallet's signature, which is made with its derived keys or
     /// `master_pk`. This fails if a signature would let one of the wallet's own coins be spent in
-    /// another way than the one that's in the transaction, or if one of the coins is already spent.
+    /// another way than the one that's in the transaction, if one of the coins is already spent, or
+    /// if nodes could read any of the conditions differently.
     ///
     /// Whoever has the transaction can change anything that isn't signed. A signature for the
     /// standard puzzle covers its delegated puzzle but not the solution of that, so the delegated
@@ -90,6 +93,7 @@ impl Wallet {
                 coin_spend,
                 agg_sig_constants,
             )?;
+            check_usual_conditions(std::slice::from_ref(coin_spend))?;
 
             let mut messages = HashSet::new();
             let mut is_signed = false;

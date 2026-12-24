@@ -320,7 +320,7 @@ mod tests {
 
         let result = sign_spend(&alice, coin_spend, false).await;
         assert!(
-            matches!(result, Err(WalletError::UnfixedSpend(_))),
+            matches!(result, Err(WalletError::UnusualCondition(_))),
             "{result:?}"
         );
 

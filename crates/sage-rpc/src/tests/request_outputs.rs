@@ -6,8 +6,8 @@ use chia_wallet_sdk::{
         EveProof, LineageProof, Memos, Proof,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
-    clvm_traits::clvm_quote,
-    driver::{ClawbackV2, HashedPtr, Launcher, SettlementLayer},
+    clvm_traits::{clvm_list, clvm_quote},
+    driver::{ClawbackV2, HashedPtr, Launcher, SettlementLayer, encode_offer},
     prelude::*,
     puzzles::{
         NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH,
@@ -16,7 +16,11 @@ use chia_wallet_sdk::{
     utils::Address,
 };
 use sage::json_spend;
-use sage_api::{Login, OutputPurpose, TransactionOutput, TransactionSummary, ViewCoinSpends};
+use sage_api::{
+    Amount, ImportOffer, Login, OutputPurpose, SignCoinSpends, TakeOffer, TransactionOutput,
+    TransactionSummary, ViewCoinSpends, ViewOffer,
+};
+use sage_wallet::WalletError;
 
 use super::{TestApp, token_spend};
 
@@ -350,6 +354,125 @@ async fn profiles_that_others_can_recover_say_so() -> Result<()> {
         assert_eq!(outputs[0].address, address(own)?);
         assert_eq!(outputs[0].is_recoverable, is_recoverable);
         assert_eq!(outputs[0].receiving, !is_recoverable);
+    }
+
+    Ok(())
+}
+
+/// The conditions of a request have to be known, and written the usual way.
+#[tokio::test]
+async fn test_unusual_conditions_in_requests() -> Result<()> {
+    let requester = Requester::new().await?;
+    let coin_id = requester.coin.coin_id();
+    let mut ctx = SpendContext::new();
+    let one = ctx.one();
+    let opcode = ctx.new_atom(&[0, 51])?;
+    let padded = ctx.alloc(&clvm_list!(opcode, requester.puzzle_hash, 1000))?;
+    let unterminated = ctx.alloc(&(51, (OTHER, (1000, one))))?;
+    let message = Bytes::new(b"message".to_vec());
+    let message = ctx.alloc(&(67, (23, (message, (coin_id, one)))))?;
+    let kept = ctx.alloc(&clvm_list!(51, requester.puzzle_hash, 1000))?;
+
+    for conditions in [
+        vec![padded],
+        vec![padded, unterminated],
+        vec![kept, message],
+    ] {
+        let conditions = Conditions::new().extend(conditions.into_iter().map(Condition::Other));
+
+        // The wallet's own coin, and somebody else's next to it.
+        requester
+            .layer
+            .spend(&mut ctx, requester.coin, conditions.clone())?;
+        let own = ctx.take();
+        let coin = spend_other(&mut ctx, OTHER, 1000, conditions)?;
+        let keep = Conditions::new().create_coin(requester.puzzle_hash, 1000, Memos::None);
+        requester.layer.spend(&mut ctx, requester.coin, keep)?;
+        let others = ctx.take();
+
+        for (coin_spends, coin_id) in [(others, coin.coin_id()), (own, coin_id)] {
+            let coin_spends: Vec<_> = coin_spends.iter().map(json_spend).collect();
+            let expected = WalletError::UnusualCondition(coin_id).to_string();
+
+            let viewed = requester
+                .app
+                .view_coin_spends(ViewCoinSpends {
+                    coin_spends: coin_spends.clone(),
+                })
+                .await
+                .map(|_| ());
+            let signed = requester
+                .app
+                .sign_coin_spends(SignCoinSpends {
+                    coin_spends,
+                    auto_submit: false,
+                    partial: true,
+                    aggregated_signature: None,
+                })
+                .await
+                .map(|_| ());
+
+            for result in [viewed, signed] {
+                let error = result.expect_err("it should be refused").to_string();
+                assert!(error.contains(&expected), "{error}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The same goes for the coins of an offer, when it's viewed, saved or taken.
+#[tokio::test]
+async fn test_unusual_conditions_in_offers() -> Result<()> {
+    let requester = Requester::new().await?;
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let mut ctx = SpendContext::new();
+    let opcode = ctx.new_atom(&[0, 51])?;
+    let padded = ctx.alloc(&clvm_list!(opcode, settlement, 100))?;
+    let usual = ctx.alloc(&clvm_list!(51, settlement, 100))?;
+
+    for (condition, is_usual) in [(usual, true), (padded, false)] {
+        let conditions = Conditions::new()
+            .with(insist_on(&ctx, OTHER, 10))
+            .with(Condition::Other(condition));
+        let coin = spend_other(&mut ctx, OTHER, 100, conditions)?;
+        let asked = SettlementPaymentsSolution::new(vec![payment(OTHER, 10)]);
+        let placeholder = Coin::new(Bytes32::default(), settlement, 0);
+        let spend = SettlementLayer.construct_coin_spend(&mut ctx, placeholder, asked)?;
+        ctx.insert(spend);
+        let offer = encode_offer(&SpendBundle::new(ctx.take(), Signature::default()))?;
+
+        let app = &requester.app;
+        let viewed = app
+            .view_offer(ViewOffer {
+                offer: offer.clone(),
+            })
+            .await;
+        let taken = app
+            .take_offer(TakeOffer {
+                offer: offer.clone(),
+                fee: Amount::u64(0),
+                amount: None,
+                fee_per_cost: None,
+                auto_submit: false,
+            })
+            .await;
+
+        if is_usual {
+            viewed?;
+            taken?;
+            continue;
+        }
+
+        // Only the wallet's own offers can be saved, but this is checked first.
+        let imported = app.import_offer(ImportOffer { offer }).await;
+        let expected = WalletError::UnusualCondition(coin.coin_id()).to_string();
+
+        for result in [viewed.map(|_| ()), taken.map(|_| ()), imported.map(|_| ())] {
+            let error = result.expect_err("it should be refused").to_string();
+            assert!(error.contains(&expected), "{error}");
+        }
     }
 
     Ok(())

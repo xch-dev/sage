@@ -1471,15 +1471,10 @@ async fn test_impossible_child() -> anyhow::Result<()> {
     let coin = wallet_coin(&alice, 1);
     let mut ctx = SpendContext::new();
 
-    for (amount, message_length, is_possible) in [
-        (&[3, 0xe8][..], 1024, true),
-        (&[0, 0, 3, 0xe8], 1024, false),
-        (&[3, 0xe8], 1025, false),
-    ] {
-        let amount = ctx.new_atom(amount)?;
+    for (message_length, is_possible) in [(1024, true), (1025, false)] {
         let message = Bytes::from(vec![1; message_length]);
         let conditions = clvm_list!(
-            clvm_list!(51, alice.puzzle_hash, amount),
+            clvm_list!(51, alice.puzzle_hash, 1000),
             clvm_list!(60, message)
         );
         let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
