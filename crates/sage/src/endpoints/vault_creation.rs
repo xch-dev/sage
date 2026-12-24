@@ -39,6 +39,10 @@ const MAX_RECOVERY_WAIT: u64 = 365 * 24 * 60 * 60;
 /// How much more a transaction has to pay than the one that it replaces, or nodes turn it down.
 const MIN_FEE_INCREASE: u64 = 10_000_000;
 
+/// How long what was cancelled has to be expired before its payment is used for something else, in
+/// seconds. That's enough for the blocks since then to be final.
+const EXPIRY_MARGIN: u64 = 600;
+
 /// How often other coins are picked because the paying wallet's were spent since it was last synced.
 pub(super) const MAX_PAYMENT_ATTEMPTS: usize = 10;
 
@@ -431,6 +435,17 @@ impl Sage {
         Ok(())
     }
 
+    /// Lets the open wallet use coins again that it held for a vault. The vault could have been deleted
+    /// in the meantime, or what was cancelled could have expired.
+    pub(super) async fn release_payments(&self) -> Result<()> {
+        let Ok(wallet) = self.wallet() else {
+            return Ok(());
+        };
+
+        self.release_held_coins(&wallet.db, wallet.fingerprint)
+            .await
+    }
+
     /// The vaults that a wallet still holds coins for, even though nothing needs them anymore.
     async fn finished_payments(&self, db: &Database, fingerprint: u32) -> Result<Vec<Bytes32>> {
         let mut finished = Vec::new();
@@ -542,7 +557,11 @@ impl Sage {
             .vault_operations()
             .await?
             .iter()
-            .all(|row| row.is_failed || row.operation.payer != Some(payer)))
+            .all(|row| {
+                row.is_failed
+                    || row.operation.payer != Some(payer)
+                    || has_cancelled_row_expired(row)
+            }))
     }
 
     /// The wallets that can pay for a vault, with the largest balance first.
@@ -919,6 +938,17 @@ pub(super) async fn pending_operation(db: &Database) -> Result<VaultOperationRow
         .into_iter()
         .rfind(|row| row.confirmed_height.is_none() && !row.is_failed && !row.is_cancelled)
         .ok_or(Error::VaultNotPending)
+}
+
+/// Whether something that was cancelled can't happen anymore, going by this device's clock. The vault
+/// only finds that out for sure while it's open, which could take a while. If the vault doesn't exist
+/// yet, its creation has no expiration.
+fn has_cancelled_row_expired(row: &VaultOperationRow) -> bool {
+    row.is_cancelled
+        && row.operation.kind != VaultOperationKind::Create
+        && row
+            .last_expiration_timestamp
+            .is_some_and(|expires_at| expires_at.saturating_add(EXPIRY_MARGIN) <= unix_time())
 }
 
 /// What can be cancelled. If that's the vault's creation, it can be cancelled again to pay more.

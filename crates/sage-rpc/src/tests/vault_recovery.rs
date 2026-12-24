@@ -1671,3 +1671,103 @@ async fn test_a_stop_is_paid_with_another_coin() -> Result<()> {
 
     Ok(())
 }
+
+async fn connect(app: &TestApp, fingerprint: u32) -> Result<sqlx::SqlitePool> {
+    let path = app.sage.read().await.wallet_db_path(fingerprint)?;
+    Ok(sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display())).await?)
+}
+
+/// Changes the vault's keys while something else that it signed is still being submitted, so that has
+/// to wait. Another wallet pays for it.
+async fn change_keys_later(app: &TestApp, coin: Coin, payer: u32) -> Result<()> {
+    pay(app, coin, false).await?;
+    let fingerprint = app.sage.read().await.wallet()?.fingerprint;
+    let pool = connect(app, fingerprint).await?;
+    sqlx::query("UPDATE vault_transactions SET is_submitted = TRUE")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "
+        INSERT INTO mempool_items (hash, aggregated_signature, fee, submitted_timestamp)
+        SELECT hash, zeroblob(96), zeroblob(8), unixepoch() + 1000 FROM vault_transactions
+        ",
+    )
+    .execute(&pool)
+    .await?;
+
+    app.change_vault_keys(ChangeVaultKeys {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        ..new_custody_key()
+    })
+    .await?;
+    assert!(has_state(&vault(app).await?, VaultOperationState::Waiting));
+
+    Ok(())
+}
+
+async fn count_held(app: &TestApp, fingerprint: u32) -> Result<i64> {
+    let pool = connect(app, fingerprint).await?;
+    Ok(sqlx::query_scalar("SELECT COUNT(*) FROM held_coins")
+        .fetch_one(&pool)
+        .await?)
+}
+
+/// A higher fee can take more coins, which are held just like the first one.
+#[tokio::test]
+async fn test_raise_the_fee_of_a_change_that_waits() -> Result<()> {
+    let (mut app, fingerprint, coins) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[6_000_000, 6_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    change_keys_later(&app, coins[0], payer).await?;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    app.raise_vault_operation_fee(RaiseVaultOperationFee {
+        fee: Amount::u64(10_000_100),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    assert_eq!(count_held(&app, payer).await?, 2);
+
+    Ok(())
+}
+
+/// The vault only finds out that something it cancelled is over while it's open. The wallet that would
+/// have paid for it doesn't have to wait for that.
+#[tokio::test]
+async fn test_cancelled_change_frees_its_payment() -> Result<()> {
+    let (mut app, fingerprint, coins) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[6_000_000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+
+    change_keys_later(&app, coins[0], payer).await?;
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+
+    // It could still be confirmed.
+    app.login(Login { fingerprint: payer }).await?;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(count_held(&app, payer).await?, 1);
+
+    sqlx::query("UPDATE vault_operations SET last_expiration_timestamp = unixepoch() - 600")
+        .execute(&connect(&app, fingerprint).await?)
+        .await?;
+
+    timeout(Duration::from_secs(10), async {
+        while count_held(&app, payer).await? > 0 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    Ok(())
+}
