@@ -1,8 +1,12 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::encode_offer,
+    chia::puzzle_types::{
+        LineageProof,
+        offer::{NotarizedPayment, Payment},
+    },
+    clvm_traits::clvm_quote,
+    driver::{CatInfo, CatSpend, P2Singleton, encode_offer},
     prelude::*,
 };
 use sage_database::{OfferRow, OfferStatus};
@@ -13,7 +17,7 @@ use crate::{
     sign_for_vault,
 };
 
-use super::{EXPIRY_MARGIN, expires_at};
+use super::{EXPIRY_MARGIN, expires_at, is_exclusive};
 
 const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
 
@@ -132,5 +136,64 @@ async fn test_offers_that_expired() -> anyhow::Result<()> {
     assert_eq!(expires_at(&ctx.serialize(&conditions)?)?, Some(expired));
     let endless = ctx.serialize(&Conditions::new())?;
     assert_eq!(expires_at(&endless)?, None);
+    Ok(())
+}
+
+/// Only a coin that nobody else can spend keeps two transactions from happening at once.
+#[test]
+fn test_exclusive_coins() -> anyhow::Result<()> {
+    let vault = Bytes32::new([1; 32]);
+    let p2 = P2Singleton::new(vault, 3);
+    let address: Bytes32 = p2.tree_hash().into();
+    let mut ctx = SpendContext::new();
+    let tail = ctx.alloc(&clvm_quote!(()))?;
+    let asset_id = ctx.tree_hash(tail).into();
+    let send = Conditions::new().create_coin(MERCHANT, 5, Memos::None);
+    let issue = send.clone().run_cat_tail(tail, NodePtr::NIL);
+
+    let mut own_spend = |conditions: Conditions| -> anyhow::Result<(Program, Program)> {
+        let delegated = ctx.delegated_spend(conditions)?;
+        let spend = p2.spend(&mut ctx, Bytes32::default(), 1, delegated)?;
+        Ok((
+            ctx.serialize(&spend.puzzle)?,
+            ctx.serialize(&spend.solution)?,
+        ))
+    };
+
+    let (puzzle, solution) = own_spend(send.clone())?;
+    let coin = Coin::new(Bytes32::default(), address, 5);
+    let spend = CoinSpend::new(coin, puzzle, solution);
+    assert!(is_exclusive(vault, &spend)?);
+    assert!(!is_exclusive(MERCHANT, &spend)?);
+
+    // The puzzle isn't the coin's.
+    let mut other = spend;
+    other.coin.puzzle_hash = MERCHANT;
+    assert!(!is_exclusive(vault, &other)?);
+
+    for (conditions, hidden_puzzle_hash, expected) in [
+        (&send, None, true),
+        // Whoever issued it can take it back.
+        (&send, Some(MERCHANT), false),
+        // What the token's own rules do isn't certain.
+        (&issue, None, false),
+    ] {
+        let (puzzle, solution) = own_spend(conditions.clone())?;
+        let mut ctx = SpendContext::new();
+        let spend = Spend::new(ctx.alloc(&puzzle)?, ctx.alloc(&solution)?);
+        let info = CatInfo::new(asset_id, hidden_puzzle_hash, address);
+        let cat = Cat::new(
+            Coin::new(Bytes32::default(), info.puzzle_hash().into(), 5),
+            Some(LineageProof {
+                parent_parent_coin_info: Bytes32::default(),
+                parent_inner_puzzle_hash: Bytes32::default(),
+                parent_amount: 5,
+            }),
+            info,
+        );
+        Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+        assert_eq!(is_exclusive(vault, &ctx.take()[0])?, expected);
+    }
+
     Ok(())
 }

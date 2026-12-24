@@ -11,7 +11,7 @@ use chia_wallet_sdk::{
 };
 use indexmap::IndexMap;
 
-use crate::{WalletError, parse_vault_address};
+use crate::{WalletError, parse_vault_address, run_conditions, vault::request::added_amount};
 
 use super::{Approval, Spends, VaultCheck, VaultSafetyError};
 
@@ -40,12 +40,11 @@ struct ApprovedCoin {
     conditions: Vec<Condition>,
 }
 
-/// What a set of coins takes in, what it creates, and the fee that it insists on.
+/// What a set of coins takes in, and what it creates.
 #[derive(Debug, Default)]
 struct Balance {
-    input: u128,
-    output: u128,
-    fee: u128,
+    input: i128,
+    output: i128,
 }
 
 impl VaultCheck<'_> {
@@ -86,7 +85,7 @@ impl VaultCheck<'_> {
             if coin.access != Access::Vault {
                 let is_harmless = match coin.access {
                     Access::Shared => {
-                        created == u128::from(coin.coin.amount)
+                        created == i128::from(coin.coin.amount)
                             && coin.conditions.iter().all(only_affects_coin)
                     }
                     // Whoever takes the token back can do the same with more of it.
@@ -106,15 +105,24 @@ impl VaultCheck<'_> {
                 .asset_id
                 .map_or(&mut xch, |asset_id| tokens.entry(asset_id).or_default());
 
-            balance.input += u128::from(coin.coin.amount);
+            balance.input += i128::from(coin.coin.amount);
             balance.output += created;
-            balance.fee += reserved_fee(&coin.conditions);
         }
 
-        // Fees are always XCH, even if it's a token that insists on them.
-        xch.fee += tokens.values().map(|balance| balance.fee).sum::<u128>();
+        let coin_spends: Vec<CoinSpend> = spends.values().map(|&spend| spend.clone()).collect();
+        xch.output += added_amount(&coin_spends, &only_vault)?;
 
-        let is_balanced = xch.input <= xch.output + xch.fee
+        // Another coin can insist on the fee as well, such as one that's part of a partial offer.
+        // It's shown as the fee, no matter which one does.
+        for spend in &coin_spends {
+            xch.output += run_conditions(&spend.puzzle_reveal, &spend.solution)?
+                .iter()
+                .filter_map(Condition::as_reserve_fee)
+                .map(|fee| i128::from(fee.amount))
+                .sum::<i128>();
+        }
+
+        let is_balanced = xch.input <= xch.output
             && tokens
                 .values()
                 .all(|balance| balance.input <= balance.output);
@@ -229,19 +237,11 @@ impl VaultCheck<'_> {
     }
 }
 
-fn created_amount(conditions: &[Condition]) -> u128 {
+fn created_amount(conditions: &[Condition]) -> i128 {
     conditions
         .iter()
         .filter_map(Condition::as_create_coin)
-        .map(|coin| u128::from(coin.amount))
-        .sum()
-}
-
-fn reserved_fee(conditions: &[Condition]) -> u128 {
-    conditions
-        .iter()
-        .filter_map(Condition::as_reserve_fee)
-        .map(|fee| u128::from(fee.amount))
+        .map(|coin| i128::from(coin.amount))
         .sum()
 }
 

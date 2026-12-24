@@ -92,7 +92,7 @@ async fn test_take_back_along_with_other_coins() -> anyhow::Result<()> {
     let (coin_spends, asset_id) = wallet.wallet.issue_cat(500, 0, None).await?;
     transact(&mut wallet, coin_spends).await?;
 
-    let until = wallet.new_block_with_current_time().await? + 12;
+    let until = wallet.new_block_with_current_time().await? + 600;
     let coin_spends = wallet
         .wallet
         .send_xch(vec![(receiver_hash, 100)], 0, Vec::new(), Some(until))
@@ -142,7 +142,7 @@ async fn test_take_back_along_with_other_coins() -> anyhow::Result<()> {
         bundles.push((shared, bundle));
     }
 
-    wait_until(&wallet, until).await?;
+    wallet.sim.lock().await.set_next_timestamp(until + 1)?;
 
     for (coin_id, bundle) in bundles {
         let changed = spend_as_receiver(&wallet, &bundle, coin_id, &receiver.sk, until).await?;
@@ -226,6 +226,70 @@ async fn test_use_assets_that_could_be_taken_back() -> anyhow::Result<()> {
     let coin_spends = wallet.wallet.exercise_options(vec![option_id], 10).await?;
     transact(&mut wallet, coin_spends).await?;
     wait_for_balance(&mut wallet, 978).await?;
+
+    Ok(())
+}
+
+/// Sends everything that the vault has to itself, in a way that can be taken back for a moment.
+async fn send_to_itself(wallet: &mut TestWallet) -> anyhow::Result<()> {
+    let balance = wallet.wallet.db.selectable_xch_balance().await?;
+    let until = wallet.new_block_with_current_time().await? + 3;
+    let coin_spends = wallet
+        .wallet
+        .send_xch(
+            vec![(wallet.puzzle_hash, balance.try_into()?)],
+            0,
+            Vec::new(),
+            Some(until),
+        )
+        .await?;
+    transact(wallet, coin_spends).await?;
+    wait_until(wallet, until).await?;
+    wait_for_balance(wallet, balance).await
+}
+
+/// What's minted is worth more than its launcher, which comes from the same coins.
+#[test(tokio::test)]
+async fn test_mint_with_a_coin_that_could_be_taken_back() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
+
+    send_to_itself(&mut wallet).await?;
+    let (coin_spends, did) = wallet.wallet.create_did(0).await?;
+    transact(&mut wallet, coin_spends).await?;
+
+    send_to_itself(&mut wallet).await?;
+    let mint = WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: None,
+        royalty_puzzle_hash: None,
+        royalty_basis_points: 0,
+    };
+    let (coin_spends, _) = wallet
+        .wallet
+        .bulk_mint_nfts(10, did.info.launcher_id, vec![mint.clone(), mint])
+        .await?;
+    transact(&mut wallet, coin_spends).await?;
+
+    send_to_itself(&mut wallet).await?;
+    let (coin_spends, _) = wallet.wallet.issue_cat(100, 10, None).await?;
+    transact(&mut wallet, coin_spends).await?;
+
+    send_to_itself(&mut wallet).await?;
+    let now = wallet.new_block_with_current_time().await?;
+    let (coin_spends, _) = wallet
+        .wallet
+        .mint_option(
+            WalletOptionMint {
+                expiration_seconds: now + 1000,
+                underlying_type: OptionType::Xch { amount: 100 },
+                strike_type: OptionType::Xch { amount: 50 },
+            },
+            0,
+        )
+        .await?;
+    transact(&mut wallet, coin_spends).await?;
+    wait_for_balance(&mut wallet, 1000 - 1 - 12 - 110 - 101).await?;
 
     Ok(())
 }

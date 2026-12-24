@@ -7,7 +7,7 @@ use chia_wallet_sdk::{
     },
     clvm_traits::{FromClvm, ToClvm, clvm_list, clvm_quote},
     clvmr::{Allocator, NodePtr, serde::node_to_bytes},
-    driver::{PartialOfferAsset, PartialOfferInfo, encode_offer},
+    driver::{CatSpend, P2Singleton, PartialOfferAsset, PartialOfferInfo, encode_offer},
     prelude::*,
     puzzles::{NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH},
     types::{payment_assertion, tree_hash_notarized_payment},
@@ -18,12 +18,12 @@ use test_log::test;
 
 use crate::{
     Offered, PartialOfferRequest, PreSplitOffer, Requested, TestVault, TestWallet,
-    VaultSafetyError, WalletError, WalletNftMint, is_placeholder_spend, key, open_vault,
-    pay_through_settlement, sign_for_vault, spend_vault_coin, transact_for_vault,
-    vault_p2_puzzle_hash, wait_for_sync,
+    VAULT_MESSAGE_MODE, VaultSafetyError, WalletError, WalletNftMint, is_placeholder_spend, key,
+    open_vault, pay_through_settlement, sign_for_vault, spend_everyday_side, spend_vault_coin,
+    transact_for_vault, vault_p2_puzzle_hash, wait_for_sync,
 };
 
-use super::{issue, make_normal, now, requested_cat, save, take, wait_for_status};
+use super::{issue, make_normal, now, requested_cat, save, take, wait_for_cat, wait_for_status};
 
 const CREATOR: Bytes32 = Bytes32::new([44; 32]);
 const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
@@ -641,5 +641,84 @@ async fn test_payment_of_an_offer_that_expired_only_here() -> anyhow::Result<()>
         .await?;
     tx.commit().await?;
     assert!(is_repeated(&wallet, &coin_spends).await?);
+    Ok(())
+}
+
+/// Two transactions with a coin in common can't both happen, unless somebody else can spend it too.
+#[test(tokio::test)]
+async fn test_payment_of_two_transactions_with_the_same_coin() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (vault, wallet) = open_vault(&alice, &[2000, 1000, 1000]).await?;
+    let p2 = P2Singleton::new(vault.launcher_id(), 0);
+    let payment = NotarizedPayment::new(
+        Bytes32::new([1; 32]),
+        vec![Payment::new(MERCHANT, 1000, Memos::None)],
+    );
+    let mut common = Vec::new();
+
+    for hidden_puzzle_hash in [None, Some(CREATOR)] {
+        let (coin_spends, asset_id) = wallet
+            .wallet
+            .issue_cat_with_hidden_puzzle_hash(100, 0, None, hidden_puzzle_hash)
+            .await?;
+        transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+        wait_for_cat(&wallet, asset_id, 100).await?;
+        common.push(wallet.wallet.db.selectable_cat_coins(asset_id).await?[0]);
+    }
+
+    let vault = vault.child(vault.layout.clone());
+    let vault = vault.child(vault.layout.clone());
+    let coins = wallet.wallet.db.selectable_xch_coins().await?;
+
+    // Each of them pays with another coin, and sends the token back to the vault.
+    let pay = |coin: Coin, cat: Cat| -> anyhow::Result<Vec<CoinSpend>> {
+        let mut ctx = SpendContext::new();
+        let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+        let hash = tree_hash_notarized_payment(&ctx, &payment);
+        let hint = ctx.hint(wallet.puzzle_hash)?;
+        let approve = |ctx: &mut SpendContext, coin: Coin, conditions: Conditions| {
+            let delegated = ctx.delegated_spend(conditions)?;
+            let approved: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+            let coin_id = ctx.alloc(&coin.coin_id())?;
+            let spend = p2.spend(ctx, vault.inner_puzzle_hash(), 1, delegated)?;
+            anyhow::Ok((spend, approved, coin_id))
+        };
+
+        let (spend, first, first_id) = approve(
+            &mut ctx,
+            coin,
+            Conditions::new()
+                .create_coin(settlement, coin.amount, Memos::None)
+                .with(payment_assertion(settlement, hash)),
+        )?;
+        ctx.spend(coin, spend)?;
+        let (spend, second, second_id) = approve(
+            &mut ctx,
+            cat.coin,
+            Conditions::new().create_coin(wallet.puzzle_hash, cat.coin.amount, hint),
+        )?;
+        Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+
+        let delegated = ctx.delegated_spend(
+            Conditions::new()
+                .create_coin(vault.inner_puzzle_hash(), 1, Memos::None)
+                .send_message(VAULT_MESSAGE_MODE, first.to_vec().into(), vec![first_id])
+                .send_message(VAULT_MESSAGE_MODE, second.to_vec().into(), vec![second_id])
+                .assert_before_seconds_absolute(now() + 600),
+        )?;
+        let spend = spend_everyday_side(&mut ctx, &vault.layout, delegated, &[key(1).pk])?;
+        vault.vault.spend(&mut ctx, &spend)?;
+        Ok(ctx.take())
+    };
+
+    for (cat, expected) in [(common[0], false), (common[1], true)] {
+        let first = sign_for_vault(&wallet, pay(coins[0], cat)?, &[key(1).sk]).await?;
+        wallet.wallet.hold_signed_transaction(&first).await?;
+        assert_eq!(is_repeated(&wallet, &pay(coins[1], cat)?).await?, expected);
+        let mut tx = wallet.wallet.db.tx().await?;
+        tx.delete_vault_transaction(first.name()).await?;
+        tx.commit().await?;
+    }
+
     Ok(())
 }

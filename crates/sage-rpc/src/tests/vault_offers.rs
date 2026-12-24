@@ -540,6 +540,44 @@ async fn test_partial_vault_offer() -> Result<()> {
     Ok(())
 }
 
+/// The offer itself insists on a fee, which the vault pays on top of its own.
+#[tokio::test]
+async fn test_vault_fills_a_partial_offer_with_a_fee() -> Result<()> {
+    let (mut app, vault, bob) = setup().await?;
+    let asset_id = issue(&mut app, bob).await?;
+    app.login(Login { fingerprint: bob }).await?;
+    let made = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: OfferAmount {
+                asset_id: Some(asset_id.clone()),
+                hidden_puzzle_hash: None,
+                amount: Amount::u64(200),
+            },
+            requested_asset: xch(400),
+            min_requested_amount: None,
+            required_fee: Some(Amount::u64(3)),
+            expires_at_second: Some(unix_time()? + 3600),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+
+    app.login(Login { fingerprint: vault }).await?;
+    wait_until_confirmed(&app, 3000).await?;
+    app.take_offer(TakeOffer {
+        offer: made.offer,
+        amount: Some(Amount::u64(100)),
+        fee: Amount::u64(5),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    wait_for_token(&app, &asset_id, 50).await?;
+    wait_until_confirmed(&app, 2892).await
+}
+
 /// Nobody else took the offer yet, so submitting it by itself doesn't do anything. It's still just an
 /// offer after that.
 #[tokio::test]

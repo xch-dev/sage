@@ -498,67 +498,83 @@ pub fn vault_transaction_coin_ids(
     launcher_id: Bytes32,
     coin_spends: &[CoinSpend],
 ) -> Result<Vec<Bytes32>, WalletError> {
-    Ok(tied_vault_coins(launcher_id, coin_spends)?.0)
+    Ok(TiedCoins::find(launcher_id, coin_spends)?.starting)
 }
 
-/// The coins of [`vault_transaction_coin_ids`], and all of those that are only there if the vault's
-/// signature is used: the vault itself, what it approves the spends of, and what comes from those.
-pub(crate) fn tied_vault_coins(
-    launcher_id: Bytes32,
-    coin_spends: &[CoinSpend],
-) -> Result<(Vec<Bytes32>, HashSet<Bytes32>), WalletError> {
-    let mut approved = IndexSet::new();
-    let mut tied = HashSet::new();
+/// The coins that are only spent if the vault's signature is used.
+#[derive(Debug, Clone)]
+pub(crate) struct TiedCoins {
+    /// The coins of [`vault_transaction_coin_ids`].
+    pub starting: Vec<Bytes32>,
+    /// Every coin that the vault approves the spend of, which can be one that's created first.
+    pub approved: IndexSet<Bytes32>,
+    /// The vault itself, what it approves the spends of, and what comes from those.
+    pub all: HashSet<Bytes32>,
+}
 
-    // The vault can be spent more than once, such as when its keys change.
-    for (index, spend) in coin_spends.iter().enumerate() {
-        if let Some(vault_spend) = parse_vault_spend(launcher_id, index, spend).ok().flatten() {
-            tied.insert(vault_spend.coin.coin_id());
-            approved.extend(
-                vault_spend
-                    .approvals
-                    .into_iter()
-                    .map(|(coin_id, _)| coin_id),
-            );
-        }
-    }
+impl TiedCoins {
+    pub(crate) fn find(
+        launcher_id: Bytes32,
+        coin_spends: &[CoinSpend],
+    ) -> Result<Self, WalletError> {
+        let mut approved = IndexSet::new();
+        let mut tied = HashSet::new();
 
-    tied.extend(&approved);
-
-    // What an offer asks for isn't there yet, and can't always be run.
-    let coin_spends = coin_spends
-        .iter()
-        .filter(|spend| !is_placeholder_spend(spend))
-        .cloned()
-        .collect();
-
-    // What comes from those coins can't be there before they're spent.
-    let inputs = Transaction::from_coin_spends(coin_spends)?.inputs;
-    let mut created = HashSet::new();
-
-    loop {
-        let count = created.len();
-
-        for input in &inputs {
-            if tied.contains(&input.coin_spend.coin.coin_id()) {
-                let coin_ids = input.outputs.iter().map(|output| output.coin.coin_id());
-                created.extend(coin_ids);
+        // The vault can be spent more than once, such as when its keys change.
+        for (index, spend) in coin_spends.iter().enumerate() {
+            if let Some(vault_spend) = parse_vault_spend(launcher_id, index, spend).ok().flatten() {
+                tied.insert(vault_spend.coin.coin_id());
+                approved.extend(
+                    vault_spend
+                        .approvals
+                        .into_iter()
+                        .map(|(coin_id, _)| coin_id),
+                );
             }
         }
 
-        if created.len() == count {
-            break;
+        tied.extend(&approved);
+
+        // What an offer asks for isn't there yet, and can't always be run.
+        let coin_spends = coin_spends
+            .iter()
+            .filter(|spend| !is_placeholder_spend(spend))
+            .cloned()
+            .collect();
+
+        // What comes from those coins can't be there before they're spent.
+        let inputs = Transaction::from_coin_spends(coin_spends)?.inputs;
+        let mut created = HashSet::new();
+
+        loop {
+            let count = created.len();
+
+            for input in &inputs {
+                if tied.contains(&input.coin_spend.coin.coin_id()) {
+                    let coin_ids = input.outputs.iter().map(|output| output.coin.coin_id());
+                    created.extend(coin_ids);
+                }
+            }
+
+            if created.len() == count {
+                break;
+            }
+
+            tied.extend(&created);
         }
 
-        tied.extend(&created);
+        let starting = approved
+            .iter()
+            .copied()
+            .filter(|coin_id| !created.contains(coin_id))
+            .collect();
+
+        Ok(Self {
+            starting,
+            approved,
+            all: tied,
+        })
     }
-
-    let coin_ids = approved
-        .into_iter()
-        .filter(|coin_id| !created.contains(coin_id))
-        .collect();
-
-    Ok((coin_ids, tied))
 }
 
 /// Whether two transactions are the same one, other than which vault coin they spend.

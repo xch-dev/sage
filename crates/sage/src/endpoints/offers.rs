@@ -400,9 +400,7 @@ impl Sage {
 
         if is_partial_offer(&req.offer) {
             let taken = self.take_partial_offer(&wallet, &req, &spends).await?;
-            return self
-                .finish_take_offer(taken, req.auto_submit, &spends)
-                .await;
+            return Box::pin(self.finish_take_offer(taken, req.auto_submit, &spends)).await;
         }
 
         if req.amount.is_some() {
@@ -447,8 +445,7 @@ impl Sage {
             .take_offer(offer.clone(), fee)
             .await?);
 
-        self.finish_take_offer(taken, req.auto_submit, &spends)
-            .await
+        Box::pin(self.finish_take_offer(taken, req.auto_submit, &spends)).await
     }
 
     /// Signs the wallet's side of a taken offer and combines it with the offer.
@@ -462,8 +459,18 @@ impl Sage {
             offer,
             spend_bundle,
         } = taken;
-        let spend_bundle = self.sign(spend_bundle.coin_spends, false).await?;
-        let spend_bundle = offer.take(spend_bundle);
+
+        // Whether a vault's side is fine can depend on the other one, such as if that has the fee.
+        // The offer already has the signatures for it.
+        let is_vault = self.wallet()?.kind.launcher_id().is_some();
+        let mut coin_spends = spend_bundle.coin_spends.clone();
+
+        if is_vault {
+            coin_spends.extend_from_slice(&offer.spend_bundle().coin_spends);
+        }
+
+        let signature = self.sign(coin_spends, is_vault).await?.aggregated_signature;
+        let spend_bundle = offer.take(SpendBundle::new(spend_bundle.coin_spends, signature));
 
         // Checked again now that the offer is ready to submit, since it was checked before
         // network requests and coin selection, which can take a while.

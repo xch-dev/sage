@@ -14,11 +14,12 @@ use chia_wallet_sdk::{
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
     types::{announcement_id, puzzles::DelegatedPuzzleFeederSolution},
 };
+use itertools::Itertools;
 
 use crate::{
     Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
     TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError, p2_spend,
-    run_conditions,
+    parse_payments, run_conditions,
 };
 
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
@@ -270,14 +271,20 @@ impl CertainSpends {
         transaction: &VaultTransaction,
     ) -> Self {
         // The vault's own spend is checked before this.
-        let mut coin_ids: HashSet<Bytes32> = transaction
+        let approved = transaction
             .spends
             .iter()
             .map(|spend| spend.asset.coin().coin_id())
             .chain([vault_coin_id])
             .collect();
+
+        Self::from_approved(approved, inputs)
+    }
+
+    /// Finds the others, given the ones that the vault approves.
+    fn from_approved(mut coin_ids: HashSet<Bytes32>, inputs: &[OpenedInput]) -> Self {
         let mut created_coin_ids = HashSet::new();
-        let mut asserted = HashSet::new();
+        let mut asserted = HashSet::<Announcement>::new();
 
         loop {
             let mut has_changed = false;
@@ -311,6 +318,66 @@ impl CertainSpends {
             }
         }
     }
+}
+
+/// How much XCH has to be added to what these coins create, if they're the only ones that count. The
+/// launcher of a singleton holds less than what it creates, for example. This can be less than zero.
+pub(super) fn added_amount(
+    coin_spends: &[CoinSpend],
+    coin_ids: &HashSet<Bytes32>,
+) -> Result<i128, WalletError> {
+    let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?
+        .inputs
+        .into_iter()
+        .map(OpenedInput::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    let certain = CertainSpends::from_approved(coin_ids.clone(), &inputs);
+    let mut added = 0;
+    let mut asserted = HashSet::<Announcement>::new();
+
+    for input in &inputs {
+        let coin_id = input.coin.coin_id();
+
+        if !certain.coin_ids.contains(&coin_id) {
+            continue;
+        }
+
+        asserted.extend(&input.assertions);
+
+        if !coin_ids.contains(&coin_id) && input.asset_id.is_none() {
+            added += input.created_amount() - i128::from(input.coin.amount);
+        }
+    }
+
+    // A payment that's insisted on can also be more than what the coin that makes it holds. But if
+    // something else makes the same one, that could be enough.
+    let settlements = coin_spends
+        .iter()
+        .filter(|spend| spend.coin.puzzle_hash == SETTLEMENT_PAYMENT_HASH.into())
+        .map(|spend| Ok((spend.coin, parse_payments(spend)?)))
+        .collect::<Result<Vec<_>, WalletError>>()?;
+    let made = settlements
+        .iter()
+        .flat_map(|(_, payments)| payments)
+        .counts_by(|payment| payment.announcement);
+
+    for (coin, payments) in &settlements {
+        if !certain.created_coin_ids.contains(&coin.coin_id()) {
+            continue;
+        }
+
+        let paid: i128 = payments
+            .iter()
+            .filter(|payment| {
+                asserted.contains(&payment.announcement) && made[&payment.announcement] == 1
+            })
+            .flat_map(|payment| &payment.recipients)
+            .map(|&(_, amount)| i128::from(amount))
+            .sum();
+        added += (paid - i128::from(coin.amount)).max(0);
+    }
+
+    Ok(added)
 }
 
 /// A spend, and what decides whether it's certain.

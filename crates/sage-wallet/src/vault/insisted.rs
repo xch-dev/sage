@@ -17,14 +17,14 @@ use chia_wallet_sdk::{
     driver::{PartialOfferAsset, Puzzle, decode_offer},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
-    types::{announcement_id, payment_assertion, tree_hash_notarized_payment},
+    types::{announcement_id, payment_assertion, run_puzzle, tree_hash_notarized_payment},
 };
 use itertools::Itertools;
-use sage_database::OfferStatus;
+use sage_database::{CoinKind, OfferStatus};
 
 use crate::{
-    ChildKind, PendingVaultSpend, Transaction, VaultSafetyError, Wallet, WalletError,
-    is_placeholder_spend, is_vault_offer_over, p2_spend, run_conditions, tied_vault_coins,
+    ChildKind, PendingVaultSpend, TiedCoins, Transaction, VaultSafetyError, Wallet, WalletError,
+    is_placeholder_spend, is_vault_offer_over, p2_spend, parse_vault_address, run_conditions,
 };
 
 /// How long something has to be expired before it doesn't matter anymore, in seconds. That's enough
@@ -74,6 +74,9 @@ struct Insisted {
     announcements: HashSet<Announcement>,
     /// The coins that have to be there.
     coin_ids: HashSet<Bytes32>,
+    /// The coins that the vault approves the spend of, and that nobody else can spend. They can be
+    /// ones that are created first.
+    exclusive_coin_ids: HashSet<Bytes32>,
     /// The payments among the announcements.
     payments: Vec<InsistedPayment>,
     /// The NFTs that are traded for something.
@@ -87,15 +90,15 @@ struct Insisted {
 }
 
 #[derive(Debug, Clone)]
-struct InsistedPayment {
-    announcement: Announcement,
+pub(crate) struct InsistedPayment {
+    pub announcement: Announcement,
     /// Where the payment comes from, which depends on the asset.
     settlement_puzzle_hash: Bytes32,
     /// The NFT, if that's what is paid.
     nft: Option<Royalty>,
     nonce: Bytes32,
     /// Who gets how much.
-    recipients: Vec<(Bytes32, u64)>,
+    pub recipients: Vec<(Bytes32, u64)>,
 }
 
 /// Who gets a share when an NFT is traded.
@@ -166,8 +169,20 @@ impl Insisted {
             .collect();
         let inputs = Transaction::from_coin_spends(real_spends)?.inputs;
 
+        let mut exclusive_coin_ids = HashSet::new();
+
         let (coin_ids, tied) = if PendingVaultSpend::find(launcher_id, coin_spends).is_some() {
-            tied_vault_coins(launcher_id, coin_spends)?
+            let tied = TiedCoins::find(launcher_id, coin_spends)?;
+
+            for spend in coin_spends {
+                let coin_id = spend.coin.coin_id();
+
+                if tied.approved.contains(&coin_id) && is_exclusive(launcher_id, spend)? {
+                    exclusive_coin_ids.insert(coin_id);
+                }
+            }
+
+            (tied.starting, tied.all)
         } else {
             let coin_ids = inputs.iter().map(|input| input.coin_spend.coin.coin_id());
             let tied = coin_ids.clone().collect();
@@ -176,6 +191,7 @@ impl Insisted {
 
         let mut insisted = Self {
             coin_ids: coin_ids.iter().copied().collect(),
+            exclusive_coin_ids,
             hashed_nonces: HashSet::from([Offer::nonce(coin_ids.clone())]),
             puzzle_hashes: coin_spends
                 .iter()
@@ -314,6 +330,38 @@ impl Insisted {
     }
 }
 
+/// Whether a coin is at the vault's own address, and nobody else can spend it. Then it's spent with
+/// what one transaction approves, and any other that needs it can't happen.
+fn is_exclusive(launcher_id: Bytes32, spend: &CoinSpend) -> Result<bool, WalletError> {
+    let mut allocator = Allocator::new();
+    let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let puzzle = Puzzle::parse(&allocator, puzzle);
+    let solution = spend.solution.to_clvm(&mut allocator)?;
+
+    if spend.coin.puzzle_hash != puzzle.curried_puzzle_hash().into() {
+        return Ok(false);
+    }
+
+    let is_revocable = Cat::parse(&allocator, spend.coin, puzzle, solution)?
+        .is_some_and(|cat| cat.cat.info.hidden_puzzle_hash.is_some());
+
+    let Some((puzzle, solution)) = p2_spend(&allocator, spend.coin, puzzle, solution)? else {
+        return Ok(false);
+    };
+
+    let is_at_address = parse_vault_address(&allocator, puzzle)
+        .is_some_and(|address| address.launcher_id == launcher_id);
+
+    if !is_at_address || is_revocable {
+        return Ok(false);
+    }
+
+    // What a token's own rules do can depend on more than what the vault approves.
+    let output = run_puzzle(&mut allocator, puzzle.ptr(), solution)?;
+    let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
+    Ok(!conditions.iter().any(Condition::is_run_cat_tail))
+}
+
 /// The nonce of what a reserved offer asks for, which is made from a key that's made up for one of
 /// its coins. Its coins aren't known yet when it's needed, and this can't be the ID of another coin.
 pub(crate) fn reserved_offer_nonce(public_key: PublicKey) -> Bytes32 {
@@ -347,7 +395,7 @@ fn expires_at(conditions: &Program) -> Result<Option<u64>, WalletError> {
 
 /// The payments of a spend. Others can add any kind of spend to a transaction, so one that can't be
 /// understood only means that it doesn't have any.
-fn parse_payments(spend: &CoinSpend) -> Result<Vec<InsistedPayment>, WalletError> {
+pub(crate) fn parse_payments(spend: &CoinSpend) -> Result<Vec<InsistedPayment>, WalletError> {
     let mut allocator = Allocator::new();
     let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
     let puzzle = Puzzle::parse(&allocator, puzzle);
@@ -466,10 +514,19 @@ impl Wallet {
         }
 
         let nft_ids = self.received_nft_ids(&insisted).await?;
+        let reserved_coin_ids = self.exclusive_reserved_coin_ids().await?;
 
         for other in self.insisted_already(launcher_id).await? {
-            // If they need the same coin, only one of them can happen.
-            if !insisted.coin_ids.is_disjoint(&other.coin_ids) {
+            // If they need the same coin, only one of them can happen. But if somebody else can spend
+            // it too, they could do that in a way which is fine with both.
+            if !insisted
+                .exclusive_coin_ids
+                .is_disjoint(&other.exclusive_coin_ids)
+                || insisted
+                    .coin_ids
+                    .intersection(&other.coin_ids)
+                    .any(|coin_id| reserved_coin_ids.contains(coin_id))
+            {
                 continue;
             }
 
@@ -491,6 +548,34 @@ impl Wallet {
         }
 
         Ok(())
+    }
+
+    /// The coins that the vault has reserved for offers. They can only be used for one, or be taken
+    /// back, unless whoever issued the token can take them.
+    async fn exclusive_reserved_coin_ids(&self) -> Result<HashSet<Bytes32>, WalletError> {
+        let mut coin_ids = HashSet::new();
+
+        for (coin_id, conditions) in self.db.vault_reserved_conditions_by_coin().await? {
+            let is_revocable = match self.db.coin_kind(coin_id).await? {
+                Some(CoinKind::Cat) => self
+                    .db
+                    .cat_coin(coin_id)
+                    .await?
+                    .is_none_or(|cat| cat.info.hidden_puzzle_hash.is_some()),
+                Some(_) => false,
+                None => true,
+            };
+
+            let receives_messages = parse_conditions(&conditions)?
+                .iter()
+                .any(Condition::is_receive_message);
+
+            if !is_revocable && !receives_messages {
+                coin_ids.insert(coin_id);
+            }
+        }
+
+        Ok(coin_ids)
     }
 
     /// Everything that the vault signed or made, and that can still happen.
