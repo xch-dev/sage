@@ -121,7 +121,7 @@ impl DatabaseTx<'_> {
     pub async fn upsert_vault_recovery(&mut self, recovery: VaultRecoveryRow) -> Result<()> {
         sqlx::query(
             "
-            INSERT INTO vault_recoveries (inner_puzzle_hash, everyday_hash, finish_hash, origin)
+            INSERT INTO vault_recoveries (inner_puzzle_hash, custody_side_hash, finish_hash, origin)
             VALUES (?, ?, ?, ?)
             ON CONFLICT (inner_puzzle_hash) DO UPDATE SET origin = excluded.origin
             WHERE origin = 0
@@ -173,7 +173,7 @@ async fn vault_recovery(
 
     Ok(Some(VaultRecoveryRow {
         inner_puzzle_hash,
-        custody_side_hash: row.get::<Vec<u8>, _>("everyday_hash").convert()?,
+        custody_side_hash: row.get::<Vec<u8>, _>("custody_side_hash").convert()?,
         finish_hash: row.get::<Vec<u8>, _>("finish_hash").convert()?,
         origin: match row.get::<i64, _>("origin") {
             0 => VaultRecoveryOrigin::Unknown,

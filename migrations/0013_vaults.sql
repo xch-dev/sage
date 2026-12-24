@@ -55,7 +55,7 @@ CREATE TABLE vault_configs (
   inner_puzzle_hash BLOB NOT NULL UNIQUE,
   version INTEGER NOT NULL,
   wait INTEGER NOT NULL,
-  everyday_threshold INTEGER NOT NULL,
+  custody_threshold INTEGER NOT NULL,
   recovery_threshold INTEGER,
   target_inner_puzzle_hash BLOB,
   target_amount BLOB,
@@ -96,7 +96,7 @@ CREATE TABLE vault_config_members (
 CREATE TABLE vault_recoveries (
   id INTEGER NOT NULL PRIMARY KEY,
   inner_puzzle_hash BLOB NOT NULL UNIQUE,
-  everyday_hash BLOB NOT NULL,
+  custody_side_hash BLOB NOT NULL,
   finish_hash BLOB NOT NULL,
   origin INTEGER NOT NULL
 );

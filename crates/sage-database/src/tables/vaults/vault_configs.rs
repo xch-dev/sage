@@ -74,7 +74,7 @@ impl DatabaseTx<'_> {
         let id = sqlx::query(
             "
             INSERT OR IGNORE INTO vault_configs (
-                inner_puzzle_hash, version, wait, everyday_threshold, recovery_threshold, source
+                inner_puzzle_hash, version, wait, custody_threshold, recovery_threshold, source
             )
             VALUES (?, ?, ?, ?, ?, ?)
             RETURNING id
@@ -114,7 +114,7 @@ impl DatabaseTx<'_> {
         let id = sqlx::query(
             "
             INSERT OR IGNORE INTO vault_configs (
-                inner_puzzle_hash, version, wait, everyday_threshold,
+                inner_puzzle_hash, version, wait, custody_threshold,
                 target_inner_puzzle_hash, target_amount, is_sealed, source
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -219,7 +219,7 @@ impl DatabaseTx<'_> {
         Ok(Some(ConfigRow {
             custody: VaultSigners::new(
                 custody,
-                usize::try_from(row.get::<i64, _>("everyday_threshold"))?,
+                usize::try_from(row.get::<i64, _>("custody_threshold"))?,
             ),
             recovery: row
                 .get::<Option<i64>, _>("recovery_threshold")
