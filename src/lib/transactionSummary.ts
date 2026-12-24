@@ -54,9 +54,47 @@ export function calculateTransaction(
 
   const inputs = summary.inputs || [];
   const inputCoinIds = new Set(inputs.map((input) => input.coin_id));
+  const inputAssets = new Map(
+    inputs.map((input) => [input.coin_id, input.asset]),
+  );
   const outputCoinIds = new Set(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
   );
+
+  const addXch = (
+    amount: BigNumber,
+    recipient: ReturnType<typeof outputRecipient>,
+  ) => {
+    const fungible = {
+      mojos: amount,
+      precision: xch.precision,
+      ticker: xch.ticker,
+    };
+
+    created.push({
+      badge: 'Chia',
+      label: formatFungibleAmount(fungible),
+      assetKey: 'xch',
+      fungible,
+      asset: xchAsset(xch),
+      ...recipient,
+      sort: 1,
+    });
+  };
+
+  // Tokens are made out of XCH, which isn't worth the same afterwards.
+  const addTokensMadeOf = (output: TransactionOutput) => {
+    const token = inputAssets.get(output.coin_id);
+    if (token?.kind !== 'token' || !token.asset_id) return;
+
+    const ticker = token.ticker || 'CAT';
+    addXch(BigNumber(output.amount), {
+      coinId: output.coin_id,
+      address: t`New ${ticker} tokens`,
+      toSelf: false,
+      isMarker: false,
+    });
+  };
 
   for (const input of inputs) {
     const isEphemeral = outputCoinIds.has(input.coin_id);
@@ -77,24 +115,11 @@ export function calculateTransaction(
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
+          addTokensMadeOf(output);
           continue;
         }
 
-        const fungible = {
-          mojos: BigNumber(output.amount),
-          precision: xch.precision,
-          ticker: xch.ticker,
-        };
-
-        created.push({
-          badge: 'Chia',
-          label: formatFungibleAmount(fungible),
-          assetKey: 'xch',
-          fungible,
-          asset: input.asset,
-          ...outputRecipient(output),
-          sort: 1,
-        });
+        addXch(BigNumber(output.amount), outputRecipient(output));
       }
     }
 
@@ -145,38 +170,38 @@ export function calculateTransaction(
       }
 
       for (const output of input.outputs) {
+        const amount = BigNumber(output.amount);
+        const isAsset = amount.mod(2).eq(1);
+
         if (inputCoinIds.has(output.coin_id)) {
+          if (!isAsset) addTokensMadeOf(output);
           continue;
         }
 
-        if (BigNumber(output.amount).mod(2).eq(1)) {
-          created.push({
-            badge,
-            label,
-            assetKey: `${input.asset.kind}:${input.asset.asset_id ?? input.coin_id}`,
-            asset: input.asset,
-            ...outputRecipient(output),
-            sort,
-          });
-          continue;
-        }
+        const recipient = outputRecipient(output);
 
         // Only the odd one is the asset itself. Its coin can make others, which are XCH.
-        const fungible = {
-          mojos: BigNumber(output.amount),
-          precision: xch.precision,
-          ticker: xch.ticker,
-        };
+        if (!isAsset) {
+          addXch(amount, recipient);
+          continue;
+        }
 
         created.push({
-          badge: 'Chia',
-          label: formatFungibleAmount(fungible),
-          assetKey: 'xch',
-          fungible,
-          asset: xchAsset(xch),
-          ...outputRecipient(output),
-          sort: 1,
+          badge,
+          label,
+          assetKey: `${input.asset.kind}:${input.asset.asset_id ?? input.coin_id}`,
+          asset: input.asset,
+          ...recipient,
+          sort,
         });
+
+        // It can also hold more than it needs to, and whoever gets it can take that out.
+        if (amount.gt(1)) {
+          addXch(amount.minus(1), {
+            ...recipient,
+            coinId: `${recipient.coinId}-xch`,
+          });
+        }
       }
     }
   }
