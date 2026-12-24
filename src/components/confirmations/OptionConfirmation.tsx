@@ -4,7 +4,6 @@ import { CopyBox } from '@/components/CopyBox';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { FilePenLine, Flame, HandCoins, SendIcon, Undo2 } from 'lucide-react';
-import { toast } from 'react-toastify';
 import { ConfirmationAlert } from './ConfirmationAlert';
 import { ConfirmationCard } from './ConfirmationCard';
 
@@ -97,11 +96,7 @@ export function OptionConfirmation({
       {type === 'transfer' && address && (
         <div className='space-y-1'>
           <AddressLabels address={address} />
-          <CopyBox
-            title={t`Recipient Address`}
-            value={address}
-            onCopy={() => toast.success(t`Address copied to clipboard`)}
-          />
+          <CopyBox title={t`Recipient Address`} value={address} />
         </div>
       )}
 
@@ -111,11 +106,7 @@ export function OptionConfirmation({
           icon={<FilePenLine className='h-8 w-8 text-purple-500' />}
           title={option.name}
         >
-          <CopyBox
-            title={t`Option ID`}
-            value={option.launcher_id}
-            onCopy={() => toast.success(t`Option ID copied to clipboard`)}
-          />
+          <CopyBox title={t`Option ID`} value={option.launcher_id} />
         </ConfirmationCard>
       ))}
     </div>

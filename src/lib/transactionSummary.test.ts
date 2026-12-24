@@ -3,12 +3,7 @@
 import { TransactionSummary, Unit } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  calculateTransaction,
-  groupSentAssets,
-} from './AdvancedTransactionSummary';
-
-vi.mock('@/state', () => ({ useWalletState: vi.fn() }));
+import { calculateTransaction, groupSentAssets } from './transactionSummary';
 
 const xch = { ticker: 'XCH', precision: 12 } as Unit;
 const asset = { asset_id: null, kind: 'token' };
@@ -41,6 +36,72 @@ describe('calculateTransaction', () => {
 
     expect(spent.map((coin) => coin.coinId)).toEqual(['base']);
     expect(created).toHaveLength(1);
+  });
+
+  describe('coins that are not listed', () => {
+    const unlisted = (inputs: unknown[]) =>
+      calculateTransaction(xch, {
+        fee: 0,
+        handles: [],
+        inputs,
+      } as unknown as TransactionSummary).unlistedCoins;
+    const unknown = (coin_id: string, outputs: unknown[]) => ({
+      ...input(coin_id, 0, outputs),
+      asset: null,
+    });
+
+    it('leaves out the launchers of something new', () => {
+      expect(
+        unlisted([
+          input('base', 5, [output('intermediate', 0), output('change', 4)]),
+          unknown('intermediate', [output('launcher', 1)]),
+          unknown('launcher', [output('nft', 1)]),
+          {
+            ...input('nft', 1, [output('minted', 1)]),
+            asset: { asset_id: 'nft1', kind: 'nft' },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    it("counts someone else's coins", () => {
+      expect(
+        unlisted([
+          input('base', 5, [output('change', 5)]),
+          unknown('theirs', [output('payment', 1)]),
+          unknown('no outputs', []),
+        ]),
+      ).toBe(2);
+    });
+
+    it.each([
+      [
+        "wasn't made here, although its output is spent here",
+        unknown('theirs', [output('nft', 1)]),
+      ],
+      ['was made here but has no outputs', unknown('made here', [])],
+      [
+        'was made here but only has one of its outputs spent here',
+        unknown('made here', [output('nft', 1), output('elsewhere', 1)]),
+      ],
+    ])('counts a coin that %s', (_, coin) => {
+      expect(
+        unlisted([
+          input('base', 5, [output('made here', 5)]),
+          coin,
+          input('nft', 1, []),
+        ]),
+      ).toBe(1);
+    });
+
+    it("counts a coin made here whose own outputs aren't accounted for", () => {
+      expect(
+        unlisted([
+          input('base', 5, [output('puzzle', 5)]),
+          unknown('puzzle', [output('elsewhere', 5)]),
+        ]),
+      ).toBe(1);
+    });
   });
 });
 

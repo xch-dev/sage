@@ -111,18 +111,7 @@ import { AssetSelector } from './AssetSelector';
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en', messages: {} });
-  // cmdk and Radix use these, and jsdom doesn't have them.
-  globalThis.ResizeObserver ??= class {
-    observe() {
-      return undefined;
-    }
-    unobserve() {
-      return undefined;
-    }
-    disconnect() {
-      return undefined;
-    }
-  };
+  // cmdk uses this, and jsdom doesn't have it.
   Element.prototype.scrollIntoView ??= vi.fn();
 });
 
@@ -294,7 +283,7 @@ describe('AssetSelector pickers', () => {
       { target: { value: assetId } },
     );
     fireEvent.click(
-      await screen.findByRole('option', { name: /Request this asset ID/ }),
+      await screen.findByRole('option', { name: /Request This Asset ID/ }),
     );
 
     expect(setAssets).toHaveBeenCalledWith(tokens(assetId, ''));
@@ -455,7 +444,7 @@ describe('AssetSelector pickers', () => {
     renderOffering(empty);
 
     fireEvent.click(screen.getByRole('button', { name: 'NFT' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show More' }));
 
     await waitFor(() =>
       expect(commands.getNfts).toHaveBeenLastCalledWith(
@@ -504,7 +493,7 @@ describe('AssetSelector pickers', () => {
       expect(options()[0].textContent).toMatch(/^Chia/);
       expect(options()[1].textContent).toMatch(/Token 081/);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Show More' }));
       expect(options()).toHaveLength(100);
     } finally {
       vi.mocked(commands.getAllCats).mockResolvedValue({ cats: [] });

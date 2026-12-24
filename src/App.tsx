@@ -33,11 +33,13 @@ import useInitialization from './hooks/useInitialization';
 import { useTransactionFailures } from './hooks/useTransactionFailures';
 import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
+import AddWallet from './pages/AddWallet';
 import CollectionMetaData from './pages/CollectionMetaData';
 import CreateProfile from './pages/CreateProfile';
 import CreateWallet from './pages/CreateWallet';
 import { DidList } from './pages/DidList';
 import ImportWallet from './pages/ImportWallet';
+import ImportWatchWallet from './pages/ImportWatchWallet';
 import IssueToken from './pages/IssueToken';
 import Login from './pages/Login';
 import { MakeOffer } from './pages/MakeOffer';
@@ -61,6 +63,7 @@ import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
+import { Announcer } from '@/components/Announcer';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
 import { Apps } from '@/pages/Apps.tsx';
@@ -103,8 +106,10 @@ const router = createHashRouter(
   createRoutesFromElements(
     <>
       <Route path='/' element={<Login />} />
+      <Route path='/add' element={<AddWallet />} />
       <Route path='/create' element={<CreateWallet />} />
       <Route path='/import' element={<ImportWallet />} />
+      <Route path='/import/addresses' element={<ImportWatchWallet />} />
       <Route path='/wallet' element={<Wallet />}>
         <Route path='' element={<TokenList />} />
         <Route path='token/:asset_id' element={<Token />} />
@@ -184,6 +189,7 @@ export default function App() {
               <AppInner />
               <HandleChangeDialog />
               <ThemeAwareToastContainer />
+              <Announcer />
             </BiometricProvider>
           </ErrorProvider>
         </SafeAreaProvider>
@@ -225,13 +231,14 @@ function AppInner() {
           <RustThemeSync />
           <PeerProvider>
             <AppsProvider>
-              <WalletConnectProvider>
-                <PriceProvider>
+              {/* Outside WalletConnect, whose requests show what they're worth. */}
+              <PriceProvider>
+                <WalletConnectProvider>
                   <UpdateProvider>
                     <RouterProvider router={router} />
                   </UpdateProvider>
-                </PriceProvider>
-              </WalletConnectProvider>
+                </WalletConnectProvider>
+              </PriceProvider>
             </AppsProvider>
           </PeerProvider>
         </WalletProvider>

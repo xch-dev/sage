@@ -4,14 +4,13 @@ import * as React from 'react';
 import { cn } from '@/lib/utils';
 
 const alertVariants = cva(
-  'relative w-full rounded-lg border border-border px-4 py-3 text-sm [&>svg+div]:translate-y-[-3px] [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-foreground [&>svg~*]:pl-7',
+  'relative w-full rounded-lg border px-4 py-3 text-sm [&>svg+div]:translate-y-[-3px] [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-foreground [&>svg~*]:pl-7',
   {
     variants: {
       variant: {
-        default: 'bg-card text-card-foreground',
-        destructive:
-          'border-destructive/50 text-destructive [&>svg]:text-destructive',
-        warning: 'border-yellow-500/50 text-yellow-600 [&>svg]:text-yellow-600',
+        default: 'border-border bg-card text-card-foreground',
+        destructive: 'tone-danger [&>svg]:text-current',
+        warning: 'tone-warning [&>svg]:text-current',
       },
     },
     defaultVariants: {

@@ -208,7 +208,7 @@ describe('FeeAmountInput with an automatic fee', () => {
     renderFee('auto:fast', onValueChange);
 
     openSpeeds();
-    fireEvent.click(screen.getByRole('option', { name: /Custom rate/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Custom Rate/ }));
     expect(onValueChange).toHaveBeenLastCalledWith({
       floatValue: undefined,
       value: 'auto:12.5',
@@ -220,7 +220,7 @@ describe('FeeAmountInput with an automatic fee', () => {
     renderFee('auto:5.123', onValueChange);
 
     openSpeeds();
-    fireEvent.click(screen.getByRole('option', { name: /Custom rate/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Custom Rate/ }));
     expect(onValueChange).not.toHaveBeenCalled();
   });
 

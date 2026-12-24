@@ -158,7 +158,7 @@ export function MakeOffer() {
               <CardHeader className='pb-4'>
                 <CardTitle className='flex items-center text-lg'>
                   <HandCoins className='mr-2 h-5 w-5' aria-hidden='true' />
-                  <Trans>You offer</Trans>
+                  <Trans>You Offer</Trans>
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -179,7 +179,7 @@ export function MakeOffer() {
               <CardHeader className='pb-4'>
                 <CardTitle className='flex items-center text-lg'>
                   <Handshake className='mr-2 h-5 w-5' aria-hidden='true' />
-                  <Trans>You request</Trans>
+                  <Trans>You Request</Trans>
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -275,7 +275,7 @@ export function MakeOffer() {
             </OfferSettingCard>
 
             <OfferSettingCard
-              title={<Trans>Allow partial fills</Trans>}
+              title={<Trans>Allow Partial Fills</Trans>}
               description={
                 !canBePartial ? (
                   <Trans>
@@ -303,11 +303,11 @@ export function MakeOffer() {
                 <div className='grid max-w-lg grid-cols-1 gap-4 sm:grid-cols-2'>
                   <div className='flex flex-col gap-1.5'>
                     <Label htmlFor='partial-min-amount'>
-                      <Trans>Smallest fill (optional)</Trans>
+                      <Trans>Smallest Fill (optional)</Trans>
                     </Label>
                     <TokenAmountInput
                       id='partial-min-amount'
-                      aria-label={t`Smallest fill`}
+                      aria-label={t`Smallest Fill`}
                       precision={state.requested.tokens[0].asset_id ? 3 : 12}
                       hideMaxButton
                       value={state.partialMinAmount ?? ''}
@@ -325,11 +325,11 @@ export function MakeOffer() {
                   </div>
                   <div className='flex flex-col gap-1.5'>
                     <Label htmlFor='partial-required-fee'>
-                      <Trans>Taker fee per fill (optional)</Trans>
+                      <Trans>Taker Fee per Fill (optional)</Trans>
                     </Label>
                     <TokenAmountInput
                       id='partial-required-fee'
-                      aria-label={t`Taker fee per fill`}
+                      aria-label={t`Taker Fee per Fill`}
                       precision={walletState.sync.unit.precision}
                       ticker={walletState.sync.unit.ticker}
                       hideMaxButton
@@ -353,7 +353,7 @@ export function MakeOffer() {
             {offeredNftCount > 1 && (
               <OfferSettingCard title={<Trans>NFT Offers</Trans>}>
                 <OfferChoice
-                  label={t`NFT offers`}
+                  label={t`NFT Offers`}
                   value={splitNftOffers ? 'split' : 'together'}
                   onValueChange={(value) =>
                     setState({ splitNftOffers: value === 'split' })
@@ -361,14 +361,14 @@ export function MakeOffer() {
                   options={[
                     {
                       value: 'together',
-                      label: <Trans>One offer</Trans>,
+                      label: <Trans>One Offer</Trans>,
                       description: (
                         <Trans>All of the NFTs are taken together.</Trans>
                       ),
                     },
                     {
                       value: 'split',
-                      label: <Trans>One offer per NFT</Trans>,
+                      label: <Trans>One Offer per NFT</Trans>,
                       description: (
                         <Trans>
                           Each NFT gets its own offer, requesting the same
@@ -382,7 +382,7 @@ export function MakeOffer() {
             )}
 
             <OfferSettingCard
-              title={<Trans>Split coins first</Trans>}
+              title={<Trans>Split Coins First</Trans>}
               description={
                 isPartial ? (
                   <Trans>
@@ -411,11 +411,11 @@ export function MakeOffer() {
             >
               <div className='flex max-w-xs flex-col gap-1.5'>
                 <Label htmlFor='pre-split-fee'>
-                  <Trans>Split fee</Trans>
+                  <Trans>Split Fee</Trans>
                 </Label>
                 <FeeAmountInput
                   id='pre-split-fee'
-                  aria-label={t`Split fee`}
+                  aria-label={t`Split Fee`}
                   value={preSplitFee}
                   onValueChange={(values, sourceInfo) => {
                     if (sourceInfo?.source === 'prop') return;

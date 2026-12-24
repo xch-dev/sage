@@ -4,7 +4,6 @@ import { MemoDisplay } from '@/components/MemoDisplay.tsx';
 import { offersEnabled } from '@/lib/features';
 import { fromMojos } from '@/lib/utils';
 import { formatMemo, Memo } from '@/types/CoinMemo.ts';
-import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
 import {
   CoinsIcon,
@@ -12,7 +11,6 @@ import {
   SplitIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
-import { toast } from 'react-toastify';
 import { ConfirmationAlert } from './ConfirmationAlert';
 import { ConfirmationCard } from './ConfirmationCard';
 
@@ -181,7 +179,6 @@ export function TokenConfirmation({
             <CopyButton
               value={formatMemo(currentMemo)}
               className='h-4 w-4 shrink-0 ml-2'
-              onCopy={() => toast.success(t`Data copied to clipboard`)}
             />
           </div>
         </ConfirmationCard>

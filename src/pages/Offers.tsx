@@ -333,7 +333,7 @@ export function Offers() {
                     })
                   }
                 >
-                  <Trans>Clear filters</Trans>
+                  <Trans>Clear Filters</Trans>
                 </Button>
               </div>
             ) : (

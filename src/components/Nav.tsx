@@ -242,13 +242,13 @@ export function BottomNav({ isCollapsed }: NavProps) {
               type='button'
               onClick={logout}
               className='flex items-center justify-center p-2 rounded-full text-lg md:text-base text-muted-foreground hover:text-primary transition-all'
-              aria-label={t`Logout`}
+              aria-label={t`All Wallets`}
             >
               <LogOut className='h-5 w-5' aria-hidden='true' />
             </button>
           </TooltipTrigger>
           <TooltipContent side='right' role='tooltip'>
-            <Trans>Logout</Trans>
+            <Trans>All Wallets</Trans>
           </TooltipContent>
         </Tooltip>
       ) : (
@@ -258,7 +258,7 @@ export function BottomNav({ isCollapsed }: NavProps) {
           className='flex items-center gap-3 px-2 rounded-lg py-1.5 text-lg md:text-base text-muted-foreground hover:text-primary transition-all'
         >
           <LogOut className={className} aria-hidden='true' />
-          <Trans>Logout</Trans>
+          <Trans>All Wallets</Trans>
         </button>
       )}
     </nav>

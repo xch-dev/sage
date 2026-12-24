@@ -1,6 +1,6 @@
 import { t } from '@lingui/core/macro';
 import QRCodeStyling, { Options } from 'qr-code-styling';
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useRef } from 'react';
 
 // Make all properties optional and add React-specific props
 type StyledQRCodeProps = Partial<Options> & {
@@ -127,8 +127,6 @@ const StyledQRCode: React.FC<StyledQRCodeProps> = ({
     backgroundOptions,
     rest,
     updateImageSrc,
-    // Note: rest is intentionally omitted from dependencies to avoid infinite loops
-    // The spread operator in the options object will still include rest properties
   ]);
 
   return (
@@ -136,4 +134,5 @@ const StyledQRCode: React.FC<StyledQRCodeProps> = ({
   );
 };
 
-export default StyledQRCode;
+// Draws the code again on every render, so it only renders when its options change.
+export default memo(StyledQRCode);

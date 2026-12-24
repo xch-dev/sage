@@ -9,6 +9,7 @@ const { lookupAddressContacts, lookupAddressHandles, resolveHandle } =
     resolveHandle: vi.fn(),
   }));
 
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 vi.mock('@/bindings', () => ({
   commands: { lookupAddressContacts, lookupAddressHandles, resolveHandle },
   events: { syncEvent: { listen: vi.fn(() => Promise.resolve(vi.fn())) } },
@@ -186,7 +187,7 @@ describe('AddressHandles', () => {
 
     const popover = await openHandles('@carol');
     fireEvent.click(
-      within(popover).getByRole('button', { name: /Verify again/ }),
+      within(popover).getByRole('button', { name: /Verify Again/ }),
     );
 
     await vi.waitFor(() =>
@@ -200,7 +201,7 @@ describe('AddressHandles', () => {
 
     const popover = await openHandles('@bob');
     expect(
-      within(popover).queryByRole('button', { name: /Verify again/ }),
+      within(popover).queryByRole('button', { name: /Verify Again/ }),
     ).toBeNull();
   });
 

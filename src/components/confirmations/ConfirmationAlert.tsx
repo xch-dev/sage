@@ -11,10 +11,10 @@ interface ConfirmationAlertProps {
 }
 
 const variantStyles = {
-  info: 'bg-blue-500/10 border-blue-500/30 text-blue-600',
-  warning: 'bg-amber-500/10 border-amber-500/30 text-amber-600',
-  danger: 'bg-red-500/10 border-red-500/30 text-red-600',
-  success: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600',
+  info: 'tone-info',
+  warning: 'tone-warning',
+  danger: 'tone-danger',
+  success: 'tone-success',
 };
 
 export function ConfirmationAlert({
@@ -24,9 +24,9 @@ export function ConfirmationAlert({
   variant = 'info',
 }: ConfirmationAlertProps) {
   return (
-    <div className={`p-2 border rounded-md ${variantStyles[variant]}`}>
-      <div className='font-medium mb-1 flex items-center'>
-        <Icon className='h-3 w-3 mr-1' aria-hidden='true' />
+    <div className={`rounded-md border p-3 text-sm ${variantStyles[variant]}`}>
+      <div className='font-medium mb-1 flex items-center gap-1.5'>
+        <Icon className='h-4 w-4 shrink-0' aria-hidden='true' />
         {title}
       </div>
       <div>{children}</div>

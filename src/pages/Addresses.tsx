@@ -235,7 +235,7 @@ export default function Addresses() {
                 <CardContent>
                   <div className='flex items-center gap-2 mb-4'>
                     <label htmlFor='hardened'>
-                      <Trans>Show hardened addresses</Trans>
+                      <Trans>Show Hardened Addresses</Trans>
                     </label>
                     <Switch
                       id='hardened'

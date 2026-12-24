@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import { OfferRecord } from '@/bindings';
 import { CancelOffersFlow } from '@/components/dialogs/CancelOffersFlow';
 import { DeleteOfferDialog } from '@/components/dialogs/DeleteOfferDialog';
@@ -23,8 +24,8 @@ import {
   canDeleteOffer,
   isPartialOffer,
 } from '@/lib/partialOffers';
+import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   CircleOff,
   CopyIcon,
@@ -70,12 +71,10 @@ export function OfferRowCard({
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end'>
         <DropdownMenuGroup>
-          <DropdownMenuItem
+          <CopyMenuItem
             className='cursor-pointer'
-            onClick={(e) => {
-              e.stopPropagation();
-              writeText(record.offer);
-            }}
+            value={record.offer}
+            message={t`Offer copied to clipboard`}
             // The offer string isn't known for a partial offer found on chain.
             disabled={!record.offer}
           >
@@ -83,7 +82,7 @@ export function OfferRowCard({
             <span>
               <Trans>Copy</Trans>
             </span>
-          </DropdownMenuItem>
+          </CopyMenuItem>
 
           <DropdownMenuItem
             className='cursor-pointer'
@@ -113,18 +112,16 @@ export function OfferRowCard({
 
           <DropdownMenuSeparator />
 
-          <DropdownMenuItem
+          <CopyMenuItem
             className='cursor-pointer'
-            onClick={(e) => {
-              e.stopPropagation();
-              writeText(record.offer_id);
-            }}
+            value={record.offer_id}
+            message={t`Offer ID copied to clipboard`}
           >
             <Tags className='mr-2 h-4 w-4' />
             <span>
               <Trans>Copy ID</Trans>
             </span>
-          </DropdownMenuItem>
+          </CopyMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -256,7 +256,7 @@ Allows the app to read the XCHandles handles Sage has already verified on this n
 
 **Read address book**
 
-Allows the app to read the contacts in your address book, which every wallet on this network shares, including their names, notes, addresses and handles.
+Allows the app to read the contacts in your address book, which every wallet on this network shares, including their names, notes, addresses, and handles.
 
 | Flag                      | Value   |
 | ------------------------- | ------- |

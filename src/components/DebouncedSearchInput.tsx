@@ -12,6 +12,9 @@ export interface DebouncedSearchInputProps {
   disabled?: boolean;
   delay?: number;
   className?: string;
+  autoFocus?: boolean;
+  /** Closes the search, for one that's only shown when it's needed. */
+  onClose?: () => void;
 }
 
 export function DebouncedSearchInput({
@@ -21,6 +24,8 @@ export function DebouncedSearchInput({
   disabled,
   delay = 400,
   className,
+  autoFocus,
+  onClose,
 }: DebouncedSearchInputProps) {
   const [text, setText] = useState(value ?? '');
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -57,6 +62,12 @@ export function DebouncedSearchInput({
     }, delay);
   };
 
+  const close = () => {
+    clearTimeout(timerRef.current);
+    if (value) onChange(null);
+    onClose?.();
+  };
+
   return (
     <div className={cn('relative flex-1', className)} role='search'>
       <div className='relative'>
@@ -70,19 +81,24 @@ export function DebouncedSearchInput({
           title={placeholder}
           placeholder={placeholder}
           onChange={(e) => update(e.target.value)}
+          onKeyDown={(e) => {
+            if (onClose && e.key === 'Escape') close();
+          }}
+          // Only set where a button was just pressed to search.
+          autoFocus={autoFocus}
           className='w-full pl-8 pr-8'
           disabled={disabled}
           aria-disabled={disabled}
         />
       </div>
-      {text && (
+      {(text || onClose) && (
         <Button
           variant='ghost'
           size='icon'
-          title={t`Clear search`}
-          aria-label={t`Clear search`}
+          title={onClose ? t`Close search` : t`Clear search`}
+          aria-label={onClose ? t`Close search` : t`Clear search`}
           className='absolute right-0 top-0 h-full px-2 hover:bg-transparent'
-          onClick={() => update('')}
+          onClick={onClose ? close : () => update('')}
           disabled={disabled}
         >
           <XIcon className='h-4 w-4' aria-hidden='true' />

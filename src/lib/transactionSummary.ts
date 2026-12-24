@@ -1,27 +1,23 @@
-import { fromMojos, toDecimal } from '@/lib/utils';
-import { useWalletState } from '@/state';
+import { fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
-import { BadgeMinus, BadgePlus, BoxIcon, ForwardIcon } from 'lucide-react';
-import { TransactionOutput, TransactionSummary, Unit } from '../bindings';
-import { formatNumber } from '../i18n';
-import { AddressLabels } from './AddressLabels';
-import { Badge } from './ui/badge';
-import { UndeclaredFeeAlert } from './UndeclaredFeeAlert';
+import { Asset, TransactionOutput, TransactionSummary, Unit } from '@/bindings';
+import { formatNumber } from '@/i18n';
 
-interface SpentCoin {
+export interface SpentCoin {
   sort: number;
   badge: string;
   label: string;
   coinId: string;
 }
 
-interface CreatedCoin {
+export interface CreatedCoin {
   sort: number;
   badge: string;
   label: string;
+  coinId: string;
   address: string;
+  asset: Asset;
   /** Whether the output comes back to this wallet (change, or a self-send). */
   toSelf: boolean;
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
@@ -30,123 +26,21 @@ interface CreatedCoin {
   fungible?: FungibleAmount;
 }
 
-interface FungibleAmount {
+export interface FungibleAmount {
   mojos: BigNumber;
   precision: number;
   ticker: string;
 }
 
-// Export AdvancedSummary for use in WalletConnectContext
-export interface AdvancedTransactionSummaryProps {
-  summary: TransactionSummary;
-}
-
-export function AdvancedTransactionSummary({
-  summary,
-}: AdvancedTransactionSummaryProps) {
-  const walletState = useWalletState();
-
-  const { spent, created } = calculateTransaction(
-    walletState.sync.unit,
-    summary,
-  );
-
-  return (
-    <div className='flex flex-col gap-1.5'>
-      <UndeclaredFeeAlert
-        fee={summary.fee}
-        declaredFee={summary.declared_fee}
-        unit={walletState.sync.unit}
-      />
-      <div className='flex flex-col gap-2 w-full font-medium text-left text-card-foreground bg-card border border-border shadow-card p-2 rounded-lg'>
-        <div className='flex items-center gap-2 text-lg'>
-          <BadgeMinus className='w-6 h-6' aria-hidden='true' />
-          <span>
-            <Trans>Spent Coins</Trans>
-          </span>
-        </div>
-        <div className='flex flex-col gap-2'>
-          {spent
-            .sort((a, b) => a.sort - b.sort)
-            .map((spent) => (
-              <div
-                key={spent.coinId}
-                className='flex flex-col gap-1 border border-border p-1.5 rounded-md bg-card/50'
-              >
-                <div className='flex items-center gap-2'>
-                  <Badge className='max-w-[100px]'>
-                    <span className='truncate'>{spent.badge}</span>
-                  </Badge>
-                  <span>{spent.label}</span>
-                </div>
-                <div className='flex items-center gap-1'>
-                  <BoxIcon
-                    className='w-4 h-4 text-muted-foreground'
-                    aria-hidden='true'
-                  />
-                  <div className='truncate text-muted-foreground text-sm'>
-                    {spent.coinId}
-                  </div>
-                </div>
-              </div>
-            ))}
-        </div>
-      </div>
-      <div className='flex flex-col gap-2 w-full font-medium text-left text-card-foreground bg-card border border-border shadow-card p-2 rounded-lg'>
-        <div className='flex items-center gap-2 text-lg'>
-          <BadgePlus className='w-6 h-6' aria-hidden='true' />
-          <span>
-            <Trans>Transaction Output</Trans>
-          </span>
-        </div>
-        <div className='flex flex-col gap-2'>
-          {!BigNumber(summary.fee || 0).isZero() && (
-            <div className='flex flex-col gap-1 border border-border p-1.5 rounded-md bg-card/50'>
-              <div className='flex items-center gap-2'>
-                <Badge>
-                  <Trans>Fee</Trans>
-                </Badge>
-                <span>
-                  {toDecimal(summary.fee, walletState.sync.unit.precision)}{' '}
-                  {walletState.sync.unit.ticker}
-                </span>
-              </div>
-            </div>
-          )}
-          {created
-            .sort((a, b) => a.sort - b.sort)
-            .map((created) => (
-              <div
-                key={created.label}
-                className='flex flex-col gap-1 border border-border p-1.5 rounded-md bg-card/50'
-              >
-                <div className='flex items-center gap-2'>
-                  <Badge className='max-w-[100px]'>
-                    <span className='truncate'>{created.badge}</span>
-                  </Badge>
-                  <span>{created.label}</span>
-                </div>
-                <div className='flex items-center gap-1'>
-                  <ForwardIcon
-                    className='w-4 h-4 text-muted-foreground'
-                    aria-hidden='true'
-                  />
-                  <div className='truncate text-muted-foreground text-sm'>
-                    {created.address}
-                  </div>
-                  <AddressLabels address={created.address} compact />
-                </div>
-              </div>
-            ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export interface CalculatedTransaction {
   spent: SpentCoin[];
   created: CreatedCoin[];
+  /**
+   * Spent coins that Sage can't describe, so they aren't in the lists: XCH that isn't this
+   * wallet's, or a kind it doesn't recognize. A coin that only links others isn't counted, such as
+   * the launcher of a new NFT, since both the coins it comes from and goes to are accounted for.
+   */
+  unlistedCoins: number;
 }
 
 export function calculateTransaction(
@@ -169,11 +63,11 @@ export function calculateTransaction(
       if (!isEphemeral) {
         spent.push({
           badge: 'Chia',
-          label: `${formatNumber({
-            value: fromMojos(input.amount, xch.precision),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: xch.precision,
-          })} ${xch.ticker}`,
+          label: formatFungibleAmount({
+            mojos: BigNumber(input.amount),
+            precision: xch.precision,
+            ticker: xch.ticker,
+          }),
           coinId: input.coin_id,
           sort: 1,
         });
@@ -195,6 +89,7 @@ export function calculateTransaction(
           label: formatFungibleAmount(fungible),
           assetKey: 'xch',
           fungible,
+          asset: input.asset,
           ...outputRecipient(output),
           sort: 1,
         });
@@ -207,11 +102,11 @@ export function calculateTransaction(
       if (!isEphemeral) {
         spent.push({
           badge: `CAT ${input.asset.name ?? input.asset.ticker ?? input.asset.asset_id}`,
-          label: `${formatNumber({
-            value: fromMojos(input.amount, 3),
-            minimumFractionDigits: 0,
-            maximumFractionDigits: 3,
-          })} ${ticker}`,
+          label: formatFungibleAmount({
+            mojos: BigNumber(input.amount),
+            precision: 3,
+            ticker,
+          }),
           coinId: input.coin_id,
           sort: 2,
         });
@@ -233,6 +128,7 @@ export function calculateTransaction(
           label: formatFungibleAmount(fungible),
           assetKey: `cat:${input.asset.asset_id}`,
           fungible,
+          asset: input.asset,
           ...outputRecipient(output),
           sort: 2,
         });
@@ -259,6 +155,7 @@ export function calculateTransaction(
             badge: t`Profile`,
             label: input.asset.name ?? t`Unnamed`,
             assetKey: `did:${input.asset.asset_id ?? input.coin_id}`,
+            asset: input.asset,
             ...outputRecipient(output),
             sort: 3,
           });
@@ -286,6 +183,7 @@ export function calculateTransaction(
             badge: 'NFT',
             label: input.asset.name ?? t`Unknown`,
             assetKey: `nft:${input.asset.asset_id ?? input.coin_id}`,
+            asset: input.asset,
             ...outputRecipient(output),
             sort: 4,
           });
@@ -313,6 +211,7 @@ export function calculateTransaction(
             badge: 'Option',
             label: input.asset.name ?? t`Untitled`,
             assetKey: `option:${input.asset.asset_id ?? input.coin_id}`,
+            asset: input.asset,
             ...outputRecipient(output),
             sort: 5,
           });
@@ -320,13 +219,26 @@ export function calculateTransaction(
       }
     }
   }
-  return { spent, created };
+  return {
+    spent: spent.sort((a, b) => a.sort - b.sort),
+    created: created.sort((a, b) => a.sort - b.sort),
+    unlistedCoins: inputs.filter(
+      (input) =>
+        input.asset === null &&
+        !(
+          outputCoinIds.has(input.coin_id) &&
+          input.outputs.length > 0 &&
+          input.outputs.every((output) => inputCoinIds.has(output.coin_id))
+        ),
+    ).length,
+  };
 }
 
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
 
   return {
+    coinId: output.coin_id,
     address: output.burning
       ? t`Permanently Burned`
       : toSelf
@@ -336,7 +248,11 @@ function outputRecipient(output: TransactionOutput) {
   };
 }
 
-function formatFungibleAmount({ mojos, precision, ticker }: FungibleAmount) {
+export function formatFungibleAmount({
+  mojos,
+  precision,
+  ticker,
+}: FungibleAmount) {
   return `${formatNumber({
     value: fromMojos(mojos, precision),
     minimumFractionDigits: 0,
@@ -347,6 +263,9 @@ function formatFungibleAmount({ mojos, precision, ticker }: FungibleAmount) {
 export interface SentAssetGroup {
   key: string;
   badge: string;
+  asset: Asset;
+  /** The raw total, for fungible assets only. */
+  fungible?: FungibleAmount;
   /** The formatted total for fungible assets, or the asset's label otherwise. */
   total: string;
   /** Each recipient once, in the order they first appear. */
@@ -365,7 +284,7 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
     { coin: CreatedCoin; total?: FungibleAmount; recipients: Set<string> }
   >();
 
-  for (const coin of [...created].sort((a, b) => a.sort - b.sort)) {
+  for (const coin of created) {
     if (coin.toSelf) continue;
 
     const group = groups.get(coin.assetKey);
@@ -391,6 +310,8 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
   return [...groups].map(([key, { coin, total, recipients }]) => ({
     key,
     badge: coin.badge,
+    asset: coin.asset,
+    fungible: total,
     total: total ? formatFungibleAmount(total) : coin.label,
     recipients: [...recipients],
   }));

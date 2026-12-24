@@ -222,7 +222,7 @@ export function Offer() {
                     {partial && requestedAsset && remainingRequested && (
                       <div className='flex flex-col space-y-1.5 pb-2'>
                         <Label htmlFor='fill-amount'>
-                          <Trans>Amount to pay</Trans>
+                          <Trans>Amount to Pay</Trans>
                         </Label>
                         <TokenAmountInput
                           id='fill-amount'
@@ -246,7 +246,7 @@ export function Offer() {
                           fillReceives &&
                           offeredAsset && (
                             <p className='text-sm text-muted-foreground'>
-                              <Trans>You receive</Trans>{' '}
+                              <Trans>You Receive</Trans>{' '}
                               <NumberFormat
                                 value={fromMojos(
                                   fillReceives,

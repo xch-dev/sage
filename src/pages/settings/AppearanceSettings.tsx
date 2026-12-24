@@ -27,7 +27,7 @@ export function AppearanceSettings() {
       <SettingsSection title={t`Lists`}>
         <SettingItem
           label={t`View Preferences`}
-          description={t`Reset sorting, filters, page sizes, card sizes and view modes to their defaults`}
+          description={t`Reset sorting, filters, page sizes, card sizes, and view modes to their defaults`}
           control={
             <Button
               variant='outline'

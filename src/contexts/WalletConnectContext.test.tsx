@@ -11,6 +11,10 @@ import {
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LookupAddressContacts } from '@/bindings';
+import { addressContacts } from '@/lib/addressContacts';
+import { defaultState, useWalletState } from '@/state';
+import { bech32m } from 'bech32';
 import { WalletConnectProvider } from './WalletConnectContext';
 
 i18n.loadAndActivate({ locale: 'en-US', messages: {} });
@@ -60,6 +64,7 @@ const host = vi.hoisted(() => ({
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
+  summary: null as unknown,
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -81,6 +86,14 @@ vi.mock('@/bindings', () => ({
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
     getOffer: async () => ({ offer: null }),
+    viewCoinSpends: async () => ({ summary: host.summary }),
+    lookupAddressContacts: async ({ addresses }: LookupAddressContacts) => ({
+      results: addresses.map((address) => ({
+        address,
+        contacts: [{ id: 1, name: 'Bob', kind: 'address', address }],
+      })),
+    }),
+    lookupAddressHandles: async () => ({ results: [] }),
   },
 }));
 
@@ -101,6 +114,17 @@ vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: host.addError }),
 }));
 
+vi.mock('@/hooks/usePrices', () => ({
+  usePrices: () => ({
+    fiatCurrency: 'USD',
+    getPriceInFiat: (assetId: string | null) => (assetId === null ? 2 : 0),
+    getBalanceInFiat: (_assetId: string | null, amount: string) =>
+      (Number(amount) * 2).toFixed(2),
+  }),
+}));
+
+vi.mock('@/hooks/useFeeRates', () => ({ useFeeRates: () => null }));
+
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: host.promptIfEnabled }),
 }));
@@ -110,6 +134,12 @@ vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ requestUserAttention: host.attention }),
   UserAttentionType: { Critical: 1 },
+}));
+
+vi.mock('@/components/HandleResolution', () => ({
+  HandleResolution: ({ value }: { value: string }) => (
+    <p>Resolution of {value}</p>
+  ),
 }));
 
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
@@ -503,6 +533,145 @@ describe('WalletConnectProvider take offer requests', () => {
   });
 });
 
+describe('WalletConnectProvider transaction requests', () => {
+  const CAT = 'ca'.repeat(32);
+  const ADDRESS = bech32m.encode(
+    'txch',
+    bech32m.toWords(new Uint8Array(32).fill(1)),
+  );
+
+  beforeEach(() => {
+    const { sync } = defaultState();
+    useWalletState.setState({ sync: { ...sync, receive_address: ADDRESS } });
+  });
+
+  afterEach(() => {
+    addressContacts.clear();
+    useWalletState.setState(defaultState());
+  });
+
+  // Requests are shown outside the app's router, like here.
+  async function openContact() {
+    const labels = await screen.findAllByRole('button', {
+      name: /^Contact: Bob/,
+    });
+    fireEvent.click(labels[0]);
+    expect(
+      await screen.findByText('Saved contact for this address'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open Contacts' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Approve', hidden: true }),
+    ).toBeTruthy();
+  }
+
+  it('shows what a site wants to send, to whom, and who is asking', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: '1500000000000', address: ADDRESS }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(
+      'Test dApp is asking Alice to approve this.',
+    );
+    expect(dialog.textContent).toMatch(/You Send1\.5 \S+/);
+    expect(screen.getByText('$3.00')).toBeTruthy();
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+  });
+
+  it("shows a recipient's contact", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1, address: ADDRESS }),
+    );
+    await openContact();
+  });
+
+  it('shows what a handle resolves to', async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1, address: '@alex' }),
+    );
+    expect(await screen.findByText('Resolution of @alex')).toBeTruthy();
+  });
+
+  it.each([
+    ['\u202eppAd \u200bGood', 'ppAd Good is asking Alice'],
+    ['\u200b\u2066 ', 'An unnamed site is asking Alice'],
+  ])(
+    "doesn't let a site's name hide who is asking (%j)",
+    async (name, text) => {
+      await renderProvider();
+      const metadata = wc.sessions[0].peer.metadata;
+      const original = metadata.name;
+      metadata.name = name;
+      try {
+        await emit('session_request', signMessage());
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog.textContent).toContain(text);
+      } finally {
+        metadata.name = original;
+      }
+    },
+  );
+
+  it("shows a token's own amount and its ID", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1500, address: ADDRESS, assetId: CAT }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('You Send1.5 CAT');
+    expect(screen.getByText(CAT)).toBeTruthy();
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+    // Its price isn't known.
+    expect(screen.queryByText(/\$/)).toBeNull();
+  });
+
+  it("lists the coins a site wants signed, without saying they're this wallet's", async () => {
+    host.summary = {
+      fee: 0,
+      declared_fee: 0,
+      cost: null,
+      handles: [],
+      inputs: [
+        {
+          coin_id: 'their-coin',
+          amount: 1000,
+          address: 'txch1theirs',
+          asset: { asset_id: CAT, kind: 'token', ticker: 'DUSD' },
+          outputs: [
+            {
+              coin_id: 'output',
+              amount: 1000,
+              address: ADDRESS,
+              receiving: false,
+              burning: false,
+            },
+          ],
+        },
+      ],
+    };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+
+    expect(await screen.findByText('their-coin')).toBeTruthy();
+    expect(screen.getByText('Sending')).toBeTruthy();
+    expect(screen.queryByText('You Send')).toBeNull();
+    expect(screen.queryByText('From')).toBeNull();
+    await openContact();
+  });
+});
+
 describe('WalletConnectProvider proposals', () => {
   it('asks before connecting, then approves the active wallet', async () => {
     await renderProvider();
@@ -556,7 +725,15 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).toHaveBeenCalledWith(
       expect.objectContaining({ id: prop.id }),
     );
-    expect(screen.queryByText('Connect to a site')).toBeNull();
+    expect(screen.queryByText('Connect to a Site')).toBeNull();
+  });
+
+  it('says when a site has no name that can be seen', async () => {
+    await renderProvider();
+    const prop = proposal();
+    prop.params.proposer.metadata.name = '\u200b\u3164';
+    await emit('session_proposal', prop);
+    expect(await screen.findByText('Unnamed site')).toBeTruthy();
   });
 
   it('rejects a second proposal while the first is shown', async () => {
@@ -571,7 +748,7 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).toHaveBeenCalledWith(
       expect.objectContaining({ id: second.id }),
     );
-    expect(screen.getByText('Connect to a site')).toBeTruthy();
+    expect(screen.getByText('Connect to a Site')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     await waitFor(() =>
@@ -585,12 +762,12 @@ describe('WalletConnectProvider proposals', () => {
     await renderProvider();
     const prop = proposal();
     await emit('session_proposal', prop);
-    await screen.findByText('Connect to a site');
+    await screen.findByText('Connect to a Site');
 
     await emit('proposal_expire', { id: prop.id });
 
     await waitFor(() =>
-      expect(screen.queryByText('Connect to a site')).toBeNull(),
+      expect(screen.queryByText('Connect to a Site')).toBeNull(),
     );
     expect(wc.client.reject).not.toHaveBeenCalled();
   });
@@ -611,7 +788,7 @@ describe('WalletConnectProvider proposals', () => {
     expect(wc.client.reject).toHaveBeenCalledWith(
       expect.objectContaining({ id: prop.id }),
     );
-    expect(screen.queryByText('Connect to a site')).toBeNull();
+    expect(screen.queryByText('Connect to a Site')).toBeNull();
   });
 
   it('tells the site when approving fails', async () => {

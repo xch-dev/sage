@@ -1,4 +1,4 @@
-import { Trans } from '@lingui/react/macro';
+import { t } from '@lingui/core/macro';
 import { platform } from '@tauri-apps/plugin-os';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronLeft } from 'lucide-react';
@@ -20,6 +20,8 @@ export default function Header(
     children?: ReactNode;
     paginationControls?: ReactNode;
     alwaysShowChildren?: boolean;
+    /** Set to false on pages shown before a wallet is open, which have nowhere to navigate to. */
+    menu?: boolean;
     style?: React.CSSProperties;
   }>,
 ) {
@@ -31,49 +33,48 @@ export default function Header(
 
   return (
     <header
-      className={`flex items-center gap-4 px-4 md:px-6 sticky top-0 z-10 ${
-        !isMobile ? 'pt-2' : 'pb-2 pt-2'
+      className={`flex items-center gap-3 px-4 md:px-6 sticky top-0 z-10 pb-2 ${
+        !isMobile ? 'pt-4' : 'pt-2'
       }`}
       role='banner'
       style={props.style}
     >
-      <MobileNavSheet />
-      <div className='flex-1 md:mt-1 flex items-center md:block'>
-        <div className={`${!hasBackButton ? 'invisible' : ''}`}>
-          <Button
-            variant='link'
-            size='sm'
-            onClick={() => (props.back ? props.back() : navigate(-1))}
-            className='hidden md:flex px-0 text-muted-foreground'
-          >
-            <ChevronLeft className='h-4 w-4 mr-1' aria-hidden='true' />
-            <Trans>Back</Trans>
-          </Button>
+      {hasBackButton ? (
+        <Button
+          variant='ghost'
+          size='icon'
+          onClick={() => (props.back ? props.back() : navigate(-1))}
+          className='-ml-2 shrink-0'
+          aria-label={t`Back`}
+        >
+          <ChevronLeft className='h-5 w-5' aria-hidden='true' />
+        </Button>
+      ) : (
+        props.menu !== false && <MobileNavSheet />
+      )}
+      <div className='flex min-h-9 min-w-0 flex-1 items-center justify-between gap-4'>
+        <div className='flex min-w-0 items-center gap-4'>
+          <h1 className='text-xl font-bold tracking-tight md:text-3xl font-heading truncate'>
+            {props.title}
+          </h1>
+          <AnimatePresence mode='wait'>
+            {props.paginationControls && (
+              <motion.div
+                initial={{ opacity: 0, x: -20 }}
+                animate={headerPaginationVariants.enter}
+                exit={headerPaginationVariants.exit}
+                className='ml-4'
+              >
+                {props.paginationControls}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-        <div className='flex-1 flex justify-between items-center gap-4 md:h-8 md:my-1'>
-          <div className='flex items-center gap-4'>
-            <h1 className='text-xl font-bold tracking-tight md:text-3xl font-heading truncate'>
-              {props.title}
-            </h1>
-            <AnimatePresence mode='wait'>
-              {props.paginationControls && (
-                <motion.div
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={headerPaginationVariants.enter}
-                  exit={headerPaginationVariants.exit}
-                  className='ml-4'
-                >
-                  {props.paginationControls}
-                </motion.div>
-              )}
-            </AnimatePresence>
+        <div className='flex shrink-0 items-center gap-2'>
+          <div className={props.alwaysShowChildren ? '' : 'hidden md:block'}>
+            {props.children}
           </div>
-          <div className='flex items-center gap-2'>
-            <div className={props.alwaysShowChildren ? '' : 'hidden md:block'}>
-              {props.children}
-            </div>
-            {props.mobileActionItems && isMobile && props.mobileActionItems}
-          </div>
+          {props.mobileActionItems && isMobile && props.mobileActionItems}
         </div>
       </div>
     </header>

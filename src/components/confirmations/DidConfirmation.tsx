@@ -4,7 +4,6 @@ import { CopyBox } from '@/components/CopyBox';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { ActivityIcon, Flame, SendIcon, UserRoundIcon } from 'lucide-react';
-import { toast } from 'react-toastify';
 import { ConfirmationAlert } from './ConfirmationAlert';
 import { ConfirmationCard } from './ConfirmationCard';
 
@@ -76,11 +75,7 @@ export function DidConfirmation({ type, dids, address }: DidConfirmationProps) {
       {type === 'transfer' && address && (
         <div className='space-y-1'>
           <AddressLabels address={address} />
-          <CopyBox
-            title={t`Recipient Address`}
-            value={address}
-            onCopy={() => toast.success(t`Address copied to clipboard`)}
-          />
+          <CopyBox title={t`Recipient Address`} value={address} />
         </div>
       )}
 
@@ -90,11 +85,7 @@ export function DidConfirmation({ type, dids, address }: DidConfirmationProps) {
           icon={<UserRoundIcon className='h-8 w-8 text-purple-500' />}
           title={did.name}
         >
-          <CopyBox
-            title={t`DID ID`}
-            value={did.launcher_id}
-            onCopy={() => toast.success(t`DID ID copied to clipboard`)}
-          />
+          <CopyBox title={t`DID ID`} value={did.launcher_id} />
         </ConfirmationCard>
       ))}
     </div>

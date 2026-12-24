@@ -37,7 +37,7 @@ export function HandleChangeDialog() {
         <DialogHeader>
           <DialogTitle className='flex items-center gap-2'>
             <AlertTriangleIcon className='h-5 w-5 text-destructive' />
-            <Trans>Handle changed</Trans>
+            <Trans>Handle Changed</Trans>
           </DialogTitle>
           <DialogDescription>
             <Trans>
@@ -57,7 +57,7 @@ export function HandleChangeDialog() {
               <div className='font-medium'>@{change.handle}</div>
               <div>
                 <div className='text-xs text-muted-foreground'>
-                  <Trans>Previous address</Trans>
+                  <Trans>Previous Address</Trans>
                 </div>
                 <div className='font-mono text-xs break-all'>
                   {change.previousAddress}
@@ -65,7 +65,7 @@ export function HandleChangeDialog() {
               </div>
               <div>
                 <div className='text-xs text-muted-foreground'>
-                  <Trans>New address</Trans>
+                  <Trans>New Address</Trans>
                 </div>
                 <div className='font-mono text-xs break-all'>
                   {change.address}

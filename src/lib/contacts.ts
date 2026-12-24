@@ -1,4 +1,5 @@
 import { ContactRecord, HandleRecord } from '@/bindings';
+import { handleTrust } from '@/lib/addressHandles';
 import { xchandlesEnabled } from '@/lib/features';
 
 /**
@@ -36,6 +37,19 @@ export function contactState(contact: ContactRecord): ContactState {
   if (contact.kind === 'address') return 'address';
   if (!contact.resolution) return 'unresolved';
   return handleState(contact.resolution);
+}
+
+/**
+ * Whether a contact's label needs a warning. Address contacts are saved
+ * addresses, so they never do. Handle contacts only label the address their
+ * handle was last verified as resolving to, which may be out of date, or may
+ * have changed hands since the user last used it.
+ */
+export function contactNeedsWarning(contact: ContactRecord): boolean {
+  return (
+    contact.kind === 'handle' &&
+    (!contact.resolution || handleTrust(contact.resolution) !== 'verified')
+  );
 }
 
 /**

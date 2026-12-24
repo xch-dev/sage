@@ -1,3 +1,4 @@
+import { siteName } from '@/walletconnect/siteName';
 import { PasteInput } from '@/components/PasteInput';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -56,11 +57,11 @@ function WalletConnectSettings() {
             <div className='flex gap-3 items-center'>
               <img
                 src={session.peer?.metadata?.icons?.[0] ?? ''}
-                alt={session.peer?.metadata?.name ?? t`Unknown App`}
+                alt={siteName(session.peer?.metadata) ?? t`Unknown App`}
                 className='h-8 w-8 rounded-full'
               />
               <span className='font-medium'>
-                {session.peer?.metadata?.name ?? t`Unknown App`}
+                {siteName(session.peer?.metadata) ?? t`Unknown App`}
               </span>
             </div>
             <Button
@@ -178,7 +179,7 @@ export function RpcSettings() {
       </div>
 
       <SettingItem
-        label={t`Run on startup`}
+        label={t`Run on Startup`}
         description={t`Automatically start the RPC server when the app launches`}
         control={
           <Switch checked={runOnStartup} onCheckedChange={toggleRunOnStartup} />

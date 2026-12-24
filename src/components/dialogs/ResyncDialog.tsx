@@ -56,7 +56,7 @@ export function ResyncDialog({
 
             <div className='flex items-center gap-2 my-2'>
               <label htmlFor='deleteCoins'>
-                <Trans>Delete coin data</Trans>
+                <Trans>Delete Coin Data</Trans>
               </label>
               <Switch
                 id='deleteCoins'
@@ -68,7 +68,7 @@ export function ResyncDialog({
             {offersEnabled && (
               <div className='flex items-center gap-2 my-2'>
                 <label htmlFor='deleteOffers'>
-                  <Trans>Delete saved offer files</Trans>
+                  <Trans>Delete Saved Offer Files</Trans>
                 </label>
                 <Switch
                   id='deleteOffers'
@@ -80,7 +80,7 @@ export function ResyncDialog({
 
             <div className='flex items-center gap-2 my-2'>
               <label htmlFor='deleteCache'>
-                <Trans>Delete all cached data</Trans>
+                <Trans>Delete All Cached Data</Trans>
               </label>
               <Switch
                 id='deleteCache'

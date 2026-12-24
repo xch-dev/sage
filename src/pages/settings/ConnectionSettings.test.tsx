@@ -11,7 +11,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RpcStatus } from '../../bindings';
-import { RpcSettings } from './ConnectionSettings';
+import { ConnectionSettings, RpcSettings } from './ConnectionSettings';
 
 const commands = vi.hoisted(() => ({
   getRpcStatus: vi.fn(),
@@ -35,6 +35,16 @@ vi.mock('@/hooks/useErrors', () => ({
 vi.mock('@/hooks/useBiometric', () => ({
   useBiometric: () => ({ promptIfEnabled: () => Promise.resolve(true) }),
 }));
+
+const sessions = vi.hoisted(() => ({ current: [] as unknown[] }));
+vi.mock('@/hooks/useWalletConnect', () => ({
+  useWalletConnect: () => ({ sessions: sessions.current }),
+}));
+vi.mock('@/hooks/useScannerOrClipboard', () => ({
+  useScannerOrClipboard: () => ({}),
+}));
+// Only the WalletConnect settings are shown on a phone.
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'ios' }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
@@ -61,6 +71,20 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.restoreAllMocks();
+});
+
+it("doesn't let a connected site's name hide what it is", () => {
+  sessions.current = ['\u202eppAd', '\u200b'].map((name, topic) => ({
+    topic,
+    peer: { metadata: { name } },
+  }));
+  render(
+    <I18nProvider i18n={i18n}>
+      <ConnectionSettings />
+    </I18nProvider>,
+  );
+  expect(screen.getByText('ppAd')).toBeTruthy();
+  expect(screen.getByText('Unknown App')).toBeTruthy();
 });
 
 describe('RpcSettings', () => {

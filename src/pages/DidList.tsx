@@ -1,3 +1,4 @@
+import { CopyMenuItem } from '@/components/CopyMenuItem';
 import ConfirmationDialog from '@/components/ConfirmationDialog';
 import { DidConfirmation } from '@/components/confirmations/DidConfirmation';
 import Container from '@/components/Container';
@@ -36,7 +37,6 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   ActivityIcon,
   Copy,
@@ -52,7 +52,6 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { toast } from 'react-toastify';
 import { commands, DidRecord, TransactionResponse } from '../bindings';
 
 export function DidList() {
@@ -78,7 +77,7 @@ export function DidList() {
         {hasHiddenDids && (
           <div className='flex items-center gap-2 my-4'>
             <label htmlFor='viewHidden'>
-              <Trans>View hidden</Trans>
+              <Trans>View Hidden</Trans>
             </label>
             <Switch
               id='viewHidden'
@@ -288,19 +287,16 @@ function Profile({ did, updateDids }: ProfileProps) {
 
                 <DropdownMenuSeparator />
 
-                <DropdownMenuItem
+                <CopyMenuItem
                   className='cursor-pointer'
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    writeText(did.launcher_id);
-                    toast.success(t`DID ID copied to clipboard`);
-                  }}
+                  value={did.launcher_id}
+                  message={t`DID ID copied to clipboard`}
                 >
                   <Copy className='mr-2 h-4 w-4' />
                   <span>
                     <Trans>Copy ID</Trans>
                   </span>
-                </DropdownMenuItem>
+                </CopyMenuItem>
 
                 <DropdownMenuItem
                   className='cursor-pointer'

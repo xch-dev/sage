@@ -40,7 +40,7 @@ their history again. Wait for sync to finish before checking the balance.
 Sage waits for a peer that has reached the latest creation or spend height recorded in
 the wallet. If the wallet recorded an incorrect height above the network tip, an unchecked
 resync keeps that height. Once you have confirmed the stored height is wrong, **Resync**
-with **Delete coin data** selected clears the local coin records and rebuilds them from peers.
+with **Delete Coin Data** selected clears the local coin records and rebuilds them from peers.
 
 ## Contributing
 
