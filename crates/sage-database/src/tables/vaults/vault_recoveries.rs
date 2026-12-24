@@ -27,7 +27,44 @@ pub struct VaultRecoveryRow {
     pub origin: VaultRecoveryOrigin,
 }
 
+/// A recovery that the user started, whether or not it's over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedVaultRecovery {
+    /// The vault's inner puzzle hash while it's being recovered.
+    pub inner_puzzle_hash: Bytes32,
+    /// What finishing it leads to, if that's known.
+    pub target_inner_puzzle_hash: Option<Bytes32>,
+    /// The vault's coin when this wallet signed something to stop it.
+    pub stopped_coin_id: Option<Bytes32>,
+}
+
 impl Database {
+    pub async fn expected_vault_recoveries(&self) -> Result<Vec<ExpectedVaultRecovery>> {
+        sqlx::query(
+            "
+            SELECT inner_puzzle_hash, target_inner_puzzle_hash, stopped_coin_hash
+            FROM vault_recoveries LEFT JOIN vault_configs USING (inner_puzzle_hash)
+            WHERE origin != ?
+            ",
+        )
+        .bind(VaultRecoveryOrigin::Unknown as u8)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ExpectedVaultRecovery {
+                inner_puzzle_hash: row.get::<Vec<u8>, _>("inner_puzzle_hash").convert()?,
+                target_inner_puzzle_hash: row
+                    .get::<Option<Vec<u8>>, _>("target_inner_puzzle_hash")
+                    .convert()?,
+                stopped_coin_id: row
+                    .get::<Option<Vec<u8>>, _>("stopped_coin_hash")
+                    .convert()?,
+            })
+        })
+        .collect()
+    }
+
     pub async fn vault_recovery(
         &self,
         inner_puzzle_hash: Bytes32,
@@ -73,6 +110,25 @@ impl DatabaseTx<'_> {
         .bind(recovery.everyday_hash.as_ref())
         .bind(recovery.finish_hash.as_ref())
         .bind(recovery.origin as u8)
+        .execute(&mut *self.tx)
+        .await?;
+
+        Ok(())
+    }
+}
+
+impl DatabaseTx<'_> {
+    /// Remembers that this wallet stops a recovery, which the vault is in with this coin.
+    pub async fn set_vault_recovery_stopped(
+        &mut self,
+        inner_puzzle_hash: Bytes32,
+        coin_id: Bytes32,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE vault_recoveries SET stopped_coin_hash = ? WHERE inner_puzzle_hash = ?",
+        )
+        .bind(coin_id.as_ref())
+        .bind(inner_puzzle_hash.as_ref())
         .execute(&mut *self.tx)
         .await?;
 

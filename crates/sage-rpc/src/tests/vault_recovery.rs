@@ -1,5 +1,7 @@
 //! Recovering a vault, and stopping a recovery that somebody else started.
 
+use std::fs;
+
 use anyhow::Result;
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,
@@ -8,19 +10,21 @@ use chia_wallet_sdk::{
 };
 use sage_api::{
     AcknowledgeVaultRecovery, AddVaultKey, Amount, CancelVaultOperation, ChangeVaultKeys,
-    ContinueVaultRecovery, DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys, GetVault,
-    GetVaultPayers, NewVaultKey, OutputPurpose, RaiseVaultOperationFee, StartVaultRecovery,
-    StopVaultRecovery, VaultFinishOption, VaultInfo, VaultKeyRole, VaultOperationKind,
-    VaultOperationState, VaultState, ViewCoinSpends,
+    ContinueVaultRecovery, CreateVault, DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys,
+    GetVault, GetVaultPayers, NewVaultKey, OutputPurpose, RaiseVaultOperationFee,
+    StartVaultRecovery, StopVaultRecovery, VaultFinishOption, VaultInfo, VaultKeyRole,
+    VaultOperationKind, VaultOperationState, VaultState, ViewCoinSpends,
 };
-use sage_database::{VaultConfig, VaultMember, VaultSigners};
+use sage_database::{VaultConfig, VaultMember, VaultOperation, VaultSigners};
 use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
+use tokio::time::sleep;
 
 use super::{
     vault_creation::{self, add_payer},
     vault_keys::{
         bury, delete, disconnect, has_state, last_operation, new_everyday_key, reconnect,
-        update_peak, vault, wait_for, wait_for_change, wait_until_settled,
+        update_peak, vault, wait_for, wait_for_change, wait_for_peak, wait_until_linked,
+        wait_until_settled,
     },
     vault_transactions::{pay, setup},
     vaults::{
@@ -112,6 +116,7 @@ async fn set_elapsed(app: &TestApp, elapsed: u64) -> Result<()> {
 
 /// Lets the recovery wait pass.
 async fn pass_wait(app: &TestApp) -> Result<()> {
+    wait_for_peak(app).await;
     let mut sim = app.sim.lock().await;
     sim.pass_time(WAIT);
     sim.create_block();
@@ -230,7 +235,7 @@ async fn test_recover_a_vault() -> Result<()> {
     pass_wait(&app).await?;
     let info = wait_for_change(&app).await?;
     assert_eq!(info.state, VaultState::Active);
-    assert!(info.recovery.is_none());
+    assert!(info.recovery.is_none() && info.stopped_recovery.is_none());
     assert_eq!(info.setup, Some(target));
 
     wait_until_final(&app).await?;
@@ -470,8 +475,9 @@ async fn test_stop_a_recovery() -> Result<()> {
     .await?;
     let info = wait_for_change(&app).await?;
     assert_eq!(info.setup.as_ref(), Some(&before));
-    assert!(info.recovery.is_none());
-    wait_until_final(&app).await?;
+    assert!(info.recovery.is_none() && info.stopped_recovery.is_none());
+    let info = wait_until_final(&app).await?;
+    assert!(info.stopped_recovery.is_none());
     wait_until_confirmed(&app, 1900).await?;
 
     // The recovery key can start it again, unless it's replaced.
@@ -785,10 +791,166 @@ async fn test_finish_with_somebody_elses_key() -> Result<()> {
     Ok(())
 }
 
+/// Whoever has the everyday key can stop the user's recovery. The user finds out even if Sage never
+/// saw it running.
+#[tokio::test]
+async fn test_recovery_stopped_elsewhere() -> Result<()> {
+    let (app, fingerprint, _) = setup().await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    let info = wait_for_recovery(&app).await?;
+    assert!(info.stopped_recovery.is_none());
+    let wallet = app.sage.read().await.wallet()?;
+    let coin_id = |status: VaultStatus| status.history.current().map(|vault| vault.coin.coin_id());
+    let recovery = coin_id(wallet.vault_status().await?).expect("on chain");
+
+    let config = wallet.vault_status().await?.config.expect("known");
+    replace_elsewhere(&app, &config).await?;
+    refresh(&app).await?;
+    let info = wait_for(&app, |info| info.state == VaultState::Active).await?;
+    assert_eq!(info.stopped_recovery, Some(hex::encode(recovery)));
+
+    // It doesn't matter what happens to the vault after that.
+    wait_until_final(&app).await?;
+    app.change_vault_keys(new_everyday_key()).await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.stopped_recovery, Some(hex::encode(recovery)));
+
+    // If it's imported again, nothing says that the recovery was the user's.
+    app.delete_wallet(DeleteWallet {
+        fingerprint,
+        delete_keys: false,
+    })
+    .await?;
+    app.import_vault(import(info.vault_id, None)).await?;
+    let info = wait_for(&app, |info| info.setup.is_some()).await?;
+    assert!(info.stopped_recovery.is_none());
+    Ok(())
+}
+
+/// A payment that's for later can be used until then, such as to create another vault.
+#[tokio::test]
+async fn test_payment_is_held_for_another_vault() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[1000, 1000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_until_final(&app).await?;
+    set_elapsed(&app, 0).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+    let coin_ids = |operation: VaultOperation| -> Vec<Bytes32> {
+        let coin_spends = operation.spend_bundle.coin_spends;
+        coin_spends
+            .iter()
+            .map(|spend| spend.coin.coin_id())
+            .collect()
+    };
+    let planned = coin_ids(last_operation(&app).await?);
+
+    // The other vault is saved, but there's nobody left to submit it to.
+    let wallets = app.sage.read().await.path.join("wallets");
+    let count = fs::read_dir(&wallets)?.count();
+    let peers = app.sage.read().await.peer_state.clone();
+    let mut sage = app.sage.write().await;
+    let create = sage.create_vault(CreateVault {
+        name: "Other".to_string(),
+        everyday_keys: vec![NewVaultKey::New],
+        everyday_threshold: 1,
+        recovery_keys: vec![mnemonic(9).to_string()],
+        recovery_threshold: 1,
+        save_recovery_keys: true,
+        recovery_wait: WAIT,
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        fee_per_cost: None,
+        auto_submit: true,
+        emoji: None,
+    });
+    let cut = async {
+        loop {
+            let mut peers = peers.lock().await;
+            if fs::read_dir(&wallets)?.count() > count {
+                peers.remove_peer(app.sim.socket_addr().ip());
+                return Ok::<_, anyhow::Error>(());
+            }
+            drop(peers);
+            sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let (created, cut) = tokio::join!(create, cut);
+    let other = created?.fingerprint.expect("submitted");
+    cut?;
+    drop(sage);
+    let held = coin_ids(last_operation(&app).await?);
+    assert!(held.iter().any(|coin_id| planned.contains(coin_id)));
+
+    // Finishing is paid with something else, so both work out.
+    app.login(Login { fingerprint }).await?;
+    reconnect(&app).await?;
+    pass_wait(&app).await?;
+    wait_for_change(&app).await?;
+    let spent = coin_ids(last_operation(&app).await?);
+    assert!(held.iter().all(|coin_id| !spent.contains(coin_id)));
+
+    app.login(Login { fingerprint: other }).await?;
+    wait_for(&app, |info| info.state == VaultState::Active).await?;
+    Ok(())
+}
+
 /// Without the everyday key, all that Sage can do is to finish what somebody else started, and then
 /// recover the vault again.
 #[tokio::test]
 async fn test_finishing_is_reconsidered() -> Result<()> {
+    let (app, _) = finish_for_somebody_else().await?;
+
+    app.add_vault_key(AddVaultKey {
+        key: mnemonic(1).to_string(),
+    })
+    .await?;
+    expect_stopping(&vault(&app).await?);
+    Ok(())
+}
+
+/// The everyday key can also be added while another wallet is open.
+#[tokio::test]
+async fn test_finishing_is_reconsidered_later() -> Result<()> {
+    let (app, fingerprint) = finish_for_somebody_else().await?;
+
+    app.import_wallet(ImportWallet {
+        name: "Main".to_string(),
+        key: mnemonic(1).to_string(),
+        derivation_index: 0,
+        hardened: None,
+        unhardened: None,
+        save_secrets: true,
+        login: true,
+        emoji: None,
+    })
+    .await?;
+    let key = secret_key(1).public_key().get_fingerprint();
+    wait_until_linked(&app, key, &[fingerprint, key]).await?;
+
+    app.login(Login { fingerprint }).await?;
+    expect_stopping(&vault(&app).await?);
+    Ok(())
+}
+
+/// The recovery can be stopped now, so Sage doesn't finish it anymore.
+fn expect_stopping(info: &VaultInfo) {
+    assert!(info.operation.is_none());
+    let recovery = info.recovery.as_ref().expect("it's still running");
+    assert!(recovery.can_stop);
+    assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
+}
+
+/// Schedules the end of a recovery to a key that Sage doesn't have.
+async fn finish_for_somebody_else() -> Result<(TestApp, u32)> {
     let (app, fingerprint, _) = setup().await?;
     let vault_id = vault(&app).await?.vault_id;
     let target = VaultConfig::new(
@@ -805,8 +967,10 @@ async fn test_finishing_is_reconsidered() -> Result<()> {
     })
     .await?;
 
-    app.import_vault(import(vault_id, Some(mnemonic(2))))
-        .await?;
+    let fingerprint = app
+        .import_vault(import(vault_id, Some(mnemonic(2))))
+        .await?
+        .fingerprint;
     wait_for(&app, |info| info.recovery.is_some()).await?;
     set_elapsed(&app, 0).await?;
     app.finish_vault_recovery(FinishVaultRecovery {
@@ -819,17 +983,7 @@ async fn test_finishing_is_reconsidered() -> Result<()> {
         &vault(&app).await?,
         VaultOperationKind::FinishRecovery
     ));
-
-    app.add_vault_key(AddVaultKey {
-        key: mnemonic(1).to_string(),
-    })
-    .await?;
-    let info = vault(&app).await?;
-    assert!(info.operation.is_none());
-    let recovery = info.recovery.expect("it's still running");
-    assert!(recovery.can_stop);
-    assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
-    Ok(())
+    Ok((app, fingerprint))
 }
 
 /// A key isn't needed anymore if another device replaced it, but only once that's final.

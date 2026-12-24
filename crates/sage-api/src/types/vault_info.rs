@@ -307,6 +307,9 @@ pub struct VaultInfo {
     /// The fingerprints of keys that Sage still has, but which the vault doesn't use anymore. They
     /// can be deleted, since a reorg can't bring them back
     pub former_keys: Vec<u32>,
+    /// The coin ID that the vault had during the last recovery that the user started, if it was
+    /// stopped by something other than Sage. Whoever did that has the vault's everyday keys
+    pub stopped_recovery: Option<String>,
     /// Whether the recovery words alone are enough to find the vault. If not, Sage takes care of that
     /// with the vault's next transaction, or already did but it isn't confirmed. It's `null` if that
     /// hasn't been checked yet, or if none of the recovery keys can have words

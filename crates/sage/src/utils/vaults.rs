@@ -233,6 +233,7 @@ pub fn vault_info(facts: VaultFacts<'_>, keys: &[VaultKey]) -> Result<VaultInfo>
         offer_mode: None,
         operation: None,
         former_keys: Vec::new(),
+        stopped_recovery: None,
         can_be_found: None,
     })
 }

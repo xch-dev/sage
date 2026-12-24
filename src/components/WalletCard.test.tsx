@@ -60,6 +60,7 @@ const key: KeyInfo = {
 
 async function openDelete(
   state: 'loaded' | 'loading' | 'watch' | 'vault' | 'missing' = 'loaded',
+  usedBy: number[] = [1],
 ) {
   const info: WalletInfo = {
     name: 'Disposable',
@@ -87,7 +88,13 @@ async function openDelete(
     </MemoryRouter>
   );
   const { rerender } = render(
-    card(state === 'loading' ? undefined : state === 'loaded' ? key : null),
+    card(
+      state === 'loading'
+        ? undefined
+        : state === 'loaded'
+          ? { ...key, used_by: usedBy }
+          : null,
+    ),
   );
   fireEvent.keyDown(
     screen.getByRole('button', { name: 'Wallet options for Disposable' }),
@@ -198,6 +205,10 @@ it('offers no key removal for a watch wallet', async () => {
 
 it('says that deleting the key of a wallet keeps it if a vault needs it', async () => {
   await openDelete();
+  expect(screen.getByRole('dialog').textContent).not.toContain('is kept');
+  cleanup();
+
+  await openDelete('loaded', [1, 5]);
   const dialog = screen.getByRole('dialog');
   const keys = screen.getByRole('switch');
   expect(keys.getAttribute('aria-checked')).toBe('true');

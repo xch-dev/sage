@@ -111,6 +111,7 @@ const vault = (info: Partial<VaultInfo> = {}): VaultInfo => ({
   offer_mode: null,
   operation: null,
   former_keys: [],
+  stopped_recovery: null,
   can_be_found: true,
   ...info,
 });
@@ -608,56 +609,64 @@ it('says that a recovery was stopped from somewhere else until it is dismissed',
     cleanup();
     renderPage('/notices', info);
   };
-  const target = { ...setup, everyday: signers('cccc000000003333', 12) };
-  const stopping = {
-    kind: 'stop_recovery',
-    state: 'confirming',
-    target: null,
-    fee: '1',
-    payer: 7,
-    confirmations: 3,
-    required_confirmations: 32,
-    error: null,
-    started_at: 1,
-  } as const;
 
   show(vault());
   expect(stopped()).toBeNull();
 
-  show(recovering());
-  screen.getByText('Recovery in Progress');
+  // It isn't known yet what the vault is now.
+  show(vault({ stopped_recovery: 'aa', state: 'not_synced', setup: null }));
   expect(stopped()).toBeNull();
 
-  // It could have been a while, and it isn't known yet what the vault is now.
-  show(vault({ state: 'not_synced', setup: null }));
+  show(vault({ stopped_recovery: 'aa' }));
+  expect(stopped()).not.toBeNull();
+
+  // Whoever started another one is more important.
+  show({ ...recovering({ is_expected: false }), stopped_recovery: 'aa' });
+  screen.getByText(/^Someone started recovering/);
   expect(stopped()).toBeNull();
-  show(vault({ operation: { ...stopping, kind: 'start_recovery' } }));
-  screen.getByText('Your recovery was stopped');
-  expect(screen.queryByText('Recovery in Progress')).toBeNull();
-  show(vault());
+
+  show(vault({ stopped_recovery: 'aa' }));
   fireEvent.click(button('Dismiss'));
   expect(stopped()).toBeNull();
-  show(vault());
+  show(vault({ stopped_recovery: 'aa' }));
   expect(stopped()).toBeNull();
 
-  // Another device could also have finished it.
-  show(recovering());
-  show(vault({ setup: target }));
+  // That's only for this vault, and the next one can be stopped as well.
+  show(vault({ vault_id: 'vault1xyz', stopped_recovery: 'bb' }));
+  fireEvent.click(button('Dismiss'));
+  show(vault({ stopped_recovery: 'aa' }));
   expect(stopped()).toBeNull();
-  show(vault());
-  expect(stopped()).toBeNull();
+  show(vault({ stopped_recovery: 'cc' }));
+  expect(stopped()).not.toBeNull();
+});
 
-  // The user knows if it was them.
-  show(recovering());
-  show(vault({ operation: stopping }));
-  expect(stopped()).toBeNull();
-  show(vault());
-  expect(stopped()).toBeNull();
+it('keeps what failed in several vaults dismissed', () => {
+  const failed = (id: string) =>
+    vault({
+      vault_id: id,
+      operation: {
+        kind: 'change_keys',
+        state: 'failed',
+        target: null,
+        fee: '1',
+        payer: null,
+        confirmations: 0,
+        required_confirmations: 32,
+        error: null,
+        started_at: 1,
+      },
+    });
 
-  // Somebody else's recovery isn't missed.
-  show(recovering({ is_expected: false }));
-  show(vault());
-  expect(stopped()).toBeNull();
+  for (const id of ['vault1abc', 'vault1xyz']) {
+    cleanup();
+    renderPage('/notices', failed(id));
+    screen.getByText("The keys weren't changed");
+    fireEvent.click(button('Dismiss'));
+  }
+
+  cleanup();
+  renderPage('/notices', failed('vault1abc'));
+  expect(screen.queryByText("The keys weren't changed")).toBeNull();
 });
 
 it('asks nobody to stop a recovery that is already being stopped', () => {

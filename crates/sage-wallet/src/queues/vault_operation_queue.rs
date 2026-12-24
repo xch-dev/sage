@@ -216,7 +216,9 @@ impl VaultOperationQueue {
 
         match step {
             VaultOperationStep::Submit => {
-                if is_vault_operation_waiting(&self.db, status, row.operation.kind).await? {
+                if !row.is_payment_held
+                    || is_vault_operation_waiting(&self.db, status, row.operation.kind).await?
+                {
                     return self.update(row.id, None, false, None).await;
                 }
 

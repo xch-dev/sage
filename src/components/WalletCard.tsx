@@ -254,6 +254,9 @@ export function WalletCard({
   const vault = vaultDetails(info);
   // A vault's keys are separate entries in the keychain.
   const hasKeys = vault ? vault.keys.length > 0 : !!keyInfo;
+  // A vault can use the same key as this wallet, or one that's derived from it.
+  const usesVaultKey =
+    !vault && !!keyInfo?.used_by.some((other) => other !== info.fingerprint);
   const access = walletAccess(info, keyInfo);
 
   return (
@@ -461,7 +464,7 @@ export function WalletCard({
                   </Trans>
                 </p>
               )}
-              {!vault && deleteKeys && (
+              {usesVaultKey && deleteKeys && (
                 <p className='text-sm text-muted-foreground'>
                   <Trans>A key that a vault uses too is kept.</Trans>
                 </p>

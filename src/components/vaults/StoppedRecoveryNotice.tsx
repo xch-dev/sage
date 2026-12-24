@@ -1,61 +1,21 @@
-import { VaultInfo, VaultKeyGroup } from '@/bindings';
+import { VaultInfo } from '@/bindings';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { hasSameKeys } from '@/lib/vaults';
+import { useDismissedNotice } from '@/hooks/useDismissedNotice';
 import { Trans } from '@lingui/react/macro';
 import { TriangleAlert } from 'lucide-react';
-import { useEffect } from 'react';
-import { useLocalStorage } from 'usehooks-ts';
-
-/** The everyday keys that the recovery of each vault leads to, by vault ID. */
-type Targets = Partial<Record<string, VaultKeyGroup>>;
-
-function withTarget(targets: Targets, id: string, target?: VaultKeyGroup) {
-  const others = Object.entries(targets).filter(([key]) => key !== id);
-  return Object.fromEntries(target ? [...others, [id, target]] : others);
-}
 
 /**
  * Says so if the user's recovery was stopped from somewhere else, which the everyday key can do at any
- * time. That could happen long after it started, or while Sage is closed, so what the recovery leads to
- * is remembered until it's over.
+ * time. That could happen long after it started, or while Sage is closed.
  */
 export function StoppedRecoveryNotice({ vault }: { vault: VaultInfo }) {
-  const [targets, setTargets] = useLocalStorage<Targets>(
-    'vaultRecoveryTargets',
-    {},
-  );
-  const { vault_id: id, state, setup, recovery, operation } = vault;
-  const target = targets[id];
+  const { vault_id: vaultId, state, setup, stopped_recovery: id } = vault;
+  const [isDismissed, dismiss] = useDismissedNotice('stopped', vaultId, id);
 
-  const isStoppedHere = operation?.kind === 'stop_recovery';
-  const isFinished =
-    state === 'active' &&
-    target !== undefined &&
-    setup !== null &&
-    hasSameKeys(setup.everyday, target);
-
-  let next = target;
-  if (isStoppedHere || isFinished) {
-    next = undefined;
-  } else if (recovery) {
-    next = recovery.is_expected ? recovery.target?.everyday : undefined;
+  if (state !== 'active' || setup === null || id === null || isDismissed) {
+    return null;
   }
-
-  // The keys are compared, since every refresh has new objects.
-  const isChanged =
-    next === undefined || target === undefined
-      ? next !== target
-      : !hasSameKeys(next, target);
-
-  useEffect(() => {
-    if (!isChanged) return;
-    setTargets((targets) => withTarget(targets, id, next));
-  }, [id, isChanged, next, setTargets]);
-
-  if (state !== 'active' || setup === null || next === undefined) return null;
-
-  const dismiss = () => setTargets((targets) => withTarget(targets, id));
 
   return (
     <Alert role='status' variant='warning'>

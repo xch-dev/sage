@@ -18,6 +18,7 @@ use tokio::{
 };
 
 use super::{
+    vault_keys::wait_for_peak,
     vaults::{WAIT, connected_app, expect_error, mnemonic, secret_key, wait_until_confirmed},
     *,
 };
@@ -137,25 +138,7 @@ fn is_confirming(info: Option<&VaultOperationInfo>) -> bool {
 
 /// Adds enough blocks for everything that's in one now to be final.
 async fn bury(app: &TestApp) -> Result<()> {
-    // The last block is announced on its own, which could otherwise be after this.
-    timeout(Duration::from_secs(10), async {
-        let height = app.sim.lock().await.height();
-
-        while app
-            .sage
-            .read()
-            .await
-            .peer_state
-            .lock()
-            .await
-            .peers_with_heights()
-            .iter()
-            .any(|(_, peak)| *peak < height)
-        {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
+    wait_for_peak(app).await;
 
     let (height, hash) = {
         let mut sim = app.sim.lock().await;

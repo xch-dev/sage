@@ -412,6 +412,12 @@ impl Sage {
         };
 
         if !has_to_sign {
+            if step == VaultOperationStep::Submit && !row.is_payment_held {
+                let mut tx = wallet.db.tx().await?;
+                tx.set_vault_operation_payment_held(row.id, true).await?;
+                tx.commit().await?;
+            }
+
             return Ok(());
         }
 
@@ -464,7 +470,13 @@ impl Sage {
         }
 
         for &coin_id in &coin_ids {
-            if payer.db.is_being_spent(coin_id).await? {
+            let is_held_for_another = payer
+                .db
+                .held_coin_launcher_id(coin_id)
+                .await?
+                .is_some_and(|holder| holder != launcher_id);
+
+            if is_held_for_another || payer.db.is_being_spent(coin_id).await? {
                 return Ok(true);
             }
         }
@@ -599,6 +611,7 @@ impl Sage {
             let mut tx = wallet.db.tx().await?;
             tx.update_vault_operation(row.id, &spend_bundle, fee, made.expires_at)
                 .await?;
+            tx.set_vault_operation_payment_held(row.id, true).await?;
             tx.commit().await?;
         }
 
@@ -776,20 +789,34 @@ impl Sage {
             .await?;
         }
 
+        // Nor does it if the user stops one.
+        if plan.kind == VaultOperationKind::StopRecovery
+            && let Some(current) = tx.vault_history(wallet.launcher_id()?).await?.current()
+            && let Some(recovery) = current.inner_puzzle_hash
+        {
+            tx.set_vault_recovery_stopped(recovery, current.coin.coin_id())
+                .await?;
+        }
+
         for marker in &plan.markers {
             tx.insert_vault_marker(marker.recovery_key, &marker.signature)
                 .await?;
         }
 
-        tx.insert_vault_operation(&VaultOperation {
-            kind: plan.kind,
-            inner_puzzle_hash,
-            spend_bundle,
-            payer: payer.map(|payer| payer.fingerprint),
-            fee,
-            expiration_timestamp: made.expires_at,
-        })
-        .await?;
+        let id = tx
+            .insert_vault_operation(&VaultOperation {
+                kind: plan.kind,
+                inner_puzzle_hash,
+                spend_bundle,
+                payer: payer.map(|payer| payer.fingerprint),
+                fee,
+                expiration_timestamp: made.expires_at,
+            })
+            .await?;
+
+        if plan.is_for_later && payer.is_some() {
+            tx.set_vault_operation_payment_held(id, false).await?;
+        }
 
         // It takes the place of whatever was cancelled or didn't work out before.
         for row in earlier {
@@ -906,9 +933,9 @@ impl Sage {
 
         // One of them could turn out to be what a current key is derived from, or what another vault
         // needs.
-        if !self.has_linked_closed_vaults() || self.next_vault_key_search().await?.is_some() {
+        let Some(needed_elsewhere) = self.keys_of_closed_vaults().await? else {
             return Ok(Vec::new());
-        }
+        };
 
         // The vault can also use a key that's derived from one that it doesn't use anymore.
         let used: HashSet<u32> = vault_bls_keys(status.config.as_ref(), status.layout.as_ref())
@@ -922,6 +949,10 @@ impl Sage {
         Ok(keys
             .iter()
             .filter(|key| key.derivation_index.is_none())
+            .filter(|key| {
+                PublicKey::from_bytes(&key.public_key.to_bytes())
+                    .is_ok_and(|public_key| !needed_elsewhere.contains(&public_key))
+            })
             .map(|key| key.fingerprint)
             .filter(|fingerprint| !used.contains(fingerprint))
             .filter(|&key| {

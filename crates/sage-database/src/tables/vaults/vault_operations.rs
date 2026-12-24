@@ -37,6 +37,8 @@ pub struct VaultOperationRow {
     pub is_cancelled: bool,
     /// What's submitted instead, so that the operation can never happen.
     pub cancel_spend_bundle: Option<SpendBundle>,
+    /// Whether nothing else can use the coins that pay for it. It isn't submitted before that.
+    pub is_payment_held: bool,
     pub confirmed_height: Option<u32>,
     /// Whether it can never happen anymore.
     pub is_failed: bool,
@@ -150,6 +152,16 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
+    pub async fn set_vault_operation_payment_held(&mut self, id: i64, is_held: bool) -> Result<()> {
+        sqlx::query("UPDATE vault_operations SET is_payment_held = ? WHERE id = ?")
+            .bind(is_held)
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await?;
+
+        Ok(())
+    }
+
     /// Stops submitting the operation. If something else can keep it from ever happening, that's
     /// submitted from now on.
     pub async fn cancel_vault_operation(
@@ -245,6 +257,7 @@ fn vault_operation_from_row(row: &SqliteRow) -> Result<VaultOperationRow> {
             .get::<Option<&[u8]>, _>("cancel_spend_bundle")
             .map(SpendBundle::from_bytes)
             .transpose()?,
+        is_payment_held: row.get("is_payment_held"),
         confirmed_height: row.get("confirmed_height"),
         is_failed: row.get("is_failed"),
         error: row.get("error"),

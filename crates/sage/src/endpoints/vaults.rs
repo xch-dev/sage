@@ -1,4 +1,9 @@
-use std::{collections::HashMap, iter, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    iter,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use chia_wallet_sdk::{chia::protocol::Bytes48, prelude::*};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -35,19 +40,31 @@ const CONCURRENT_LOOKUPS: usize = 4;
 /// Vault layouts by inner puzzle hash.
 type HashedConfigs = Vec<(Bytes32, VaultConfig)>;
 
-/// Everyday keys of the open vault that Sage doesn't have, and the keychain entries that they could
-/// be from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How long to wait before looking for the keys of closed vaults again if one couldn't be read.
+const LINK_RETRY_INTERVAL: Duration = Duration::from_mins(5);
+
+/// Everyday keys that Sage doesn't have, and the keychain entries that they could be from.
+#[derive(Debug, Default, Clone)]
 pub struct VaultKeySearch {
-    public_keys: Vec<PublicKey>,
+    public_keys: HashSet<PublicKey>,
     fingerprints: Vec<u32>,
 }
 
-/// The wallet that's open, and the keychain entries that the other vaults' keys could be from.
+/// The vaults that aren't open, and the keychain entries that their keys could be from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClosedVaultKeySearch {
-    open: Option<u32>,
+struct ClosedVaults {
+    vaults: Vec<u32>,
     fingerprints: Vec<u32>,
+}
+
+/// What came out of linking the vaults that aren't open to their keys.
+#[derive(Debug, Clone)]
+pub struct LinkedVaults {
+    closed: ClosedVaults,
+    /// Every key that one of them has now, including its recovery keys.
+    public_keys: HashSet<PublicKey>,
+    /// When to do it again, if one of them couldn't be read.
+    retry_at: Option<Instant>,
 }
 
 /// What a search for vaults leads to.
@@ -345,6 +362,7 @@ impl Sage {
                 operation,
                 can_be_found: can_be_found(&wallet.db, status.config.as_ref()).await?,
                 former_keys: self.former_vault_keys(&wallet, &status, &keys).await?,
+                stopped_recovery: stopped_recovery(&wallet.db, &status).await?,
                 offer_mode: status.offer_mode().map(|mode| match mode {
                     sage_wallet::VaultOfferMode::Normal => VaultOfferMode::Normal,
                     sage_wallet::VaultOfferMode::CoinSigned => VaultOfferMode::CoinSigned,
@@ -421,7 +439,6 @@ impl Sage {
 
         // The open wallet has to know which keys it can sign with.
         self.switch_wallet().await?;
-        self.reconsider_finishing().await?;
 
         Ok(AddVaultKeyResponse {
             fingerprint: vault_key.fingerprint,
@@ -538,66 +555,91 @@ impl Sage {
         }
     }
 
-    /// What to search the keychain for, unless that has been done. Another device can give the vault
-    /// a key that comes from one which is already here.
-    pub(super) async fn next_vault_key_search(&self) -> Result<Option<VaultKeySearch>> {
+    /// Which of these keys the keychain hasn't been searched for yet.
+    fn next_vault_key_search(
+        &self,
+        public_keys: impl IntoIterator<Item = PublicKey>,
+    ) -> VaultKeySearch {
+        let fingerprints = self.signing_fingerprints();
+        let missing = self
+            .missing_vault_keys
+            .lock()
+            .expect("missing vault keys lock poisoned");
+
+        VaultKeySearch {
+            public_keys: public_keys
+                .into_iter()
+                .filter(|key| {
+                    missing.fingerprints != fingerprints || !missing.public_keys.contains(key)
+                })
+                .collect(),
+            fingerprints,
+        }
+    }
+
+    /// Remembers what isn't in the keychain, so that it isn't searched for the same keys again. What
+    /// was found could be missing again later.
+    fn finish_vault_key_search(&self, search: VaultKeySearch, found: &[VaultKey]) {
+        let mut missing = self
+            .missing_vault_keys
+            .lock()
+            .expect("missing vault keys lock poisoned");
+
+        if missing.fingerprints != search.fingerprints {
+            *missing = VaultKeySearch {
+                public_keys: HashSet::new(),
+                fingerprints: search.fingerprints,
+            };
+        }
+
+        missing.public_keys.extend(
+            search
+                .public_keys
+                .into_iter()
+                .filter(|&key| find_vault_key(found, key).is_none()),
+        );
+    }
+
+    /// The open vault's everyday keys that could turn out to be in the keychain. Another device can
+    /// give the vault a key that comes from one which is already here.
+    async fn open_vault_key_search(&self) -> Result<VaultKeySearch> {
         let wallet = self.wallet()?;
         let (_, keys) = self.open_vault(&wallet)?;
         let status = wallet.vault_status().await?;
-        let public_keys = missing_everyday_keys(&status, &keys);
-
-        if public_keys.is_empty() {
-            return Ok(None);
-        }
-
-        let search = VaultKeySearch {
-            public_keys,
-            fingerprints: self.signing_fingerprints(),
-        };
-        let last = self
-            .vault_key_search
-            .lock()
-            .expect("vault key search lock poisoned");
-
-        Ok((last.as_ref() != Some(&search)).then_some(search))
+        Ok(self.next_vault_key_search(missing_everyday_keys(&status, &keys)))
     }
 
     /// Lets Sage sign with everyday keys of the open vault that the keychain turns out to have.
     pub(super) async fn link_vault_keys(sage: &RwLock<Self>) -> Result<()> {
-        let (fingerprint, search, found) = {
+        let (fingerprint, search) = {
             let sage = sage.read().await;
 
-            if !sage
-                .wallet()
-                .is_ok_and(|wallet| wallet.kind.launcher_id().is_some())
-            {
-                return Ok(());
-            }
-
-            let Some(search) = sage.next_vault_key_search().await? else {
+            let Some(wallet) = sage
+                .wallet
+                .as_ref()
+                .filter(|wallet| wallet.kind.launcher_id().is_some())
+            else {
                 return Ok(());
             };
-            let found = sage.find_vault_keys(&search.public_keys)?;
-            (sage.wallet()?.fingerprint, search, found)
+
+            (wallet.fingerprint, sage.open_vault_key_search().await?)
         };
 
-        let mut sage = sage.write().await;
-
-        // Another wallet could have been opened, or a key deleted.
-        if !sage
-            .wallet()
-            .is_ok_and(|wallet| wallet.fingerprint == fingerprint)
-            || sage.signing_fingerprints() != search.fingerprints
-        {
+        if search.public_keys.is_empty() {
             return Ok(());
         }
 
-        // What was found could be missing again later, so only this is remembered.
+        let found = Self::search_keychain(sage, &search).await?;
+        let mut sage = sage.write().await;
+
+        // Another wallet could have been opened, or a key deleted.
+        if !sage.is_open(fingerprint) || sage.signing_fingerprints() != search.fingerprints {
+            return Ok(());
+        }
+
+        sage.finish_vault_key_search(search, &found);
+
         if found.is_empty() {
-            *sage
-                .vault_key_search
-                .lock()
-                .expect("vault key search lock poisoned") = Some(search);
             return Ok(());
         }
 
@@ -605,64 +647,111 @@ impl Sage {
 
         sage.add_vault_keys(fingerprint, found);
         sage.save_config()?;
-        sage.switch_wallet().await?;
-        sage.reconsider_finishing().await
+        sage.switch_wallet().await
     }
 
-    /// Does the same for the vaults that aren't open, whenever the keychain or which one is open
+    /// Does the same for the vaults that aren't open, whenever the keychain or which ones are open
     /// changes. Otherwise a key that one of them needs would seem to be unused.
     pub(super) async fn link_keys_of_closed_vaults(sage: &RwLock<Self>) -> Result<()> {
-        let (search, found) = {
-            let sage = sage.read().await;
+        let mut public_keys = HashSet::new();
+        let mut missing = Vec::new();
+        let mut has_failed = false;
 
-            if sage.has_linked_closed_vaults() {
+        let (closed, search) = {
+            let sage = sage.read().await;
+            let closed = sage.closed_vaults();
+
+            if sage.linked_vaults.as_ref().is_some_and(|linked| {
+                linked.closed == closed
+                    && linked
+                        .retry_at
+                        .is_none_or(|retry_at| Instant::now() < retry_at)
+            }) {
                 return Ok(());
             }
 
-            let mut found = Vec::new();
-
             for entry in &sage.wallet_config.wallets {
-                if sage.is_open(entry.fingerprint) {
+                if !closed.vaults.contains(&entry.fingerprint) {
                     continue;
                 }
 
-                match sage.find_keys_of_closed_vault(entry).await {
-                    Ok(keys) => found.push((entry.fingerprint, keys)),
-                    Err(error) => warn!("Failed to look for the keys of a vault: {error}"),
+                match sage.closed_vault_keys(entry).await {
+                    Ok(keys) => {
+                        public_keys.extend(keys.all);
+                        missing.push((entry.fingerprint, keys.missing));
+                    }
+                    Err(error) => {
+                        warn!("Failed to look for the keys of a vault: {error}");
+                        has_failed = true;
+                    }
                 }
             }
 
-            (sage.closed_vault_key_search(), found)
+            let search =
+                sage.next_vault_key_search(missing.iter().flat_map(|(_, keys)| keys.clone()));
+            (closed, search)
         };
 
+        let found = Self::search_keychain(sage, &search).await?;
         let mut sage = sage.write().await;
 
         // A key could have been deleted, or a vault closed.
-        if sage.closed_vault_key_search() != search {
+        if sage.closed_vaults() != closed {
             return Ok(());
         }
 
-        for (fingerprint, keys) in found {
-            // Once a vault is open, it has to be opened again to use a new key.
-            if !keys.is_empty() && !sage.is_open(fingerprint) {
-                sage.add_vault_keys(fingerprint, keys);
-                sage.save_config()?;
-            }
+        sage.finish_vault_key_search(search, &found);
+
+        let mut is_changed = false;
+
+        for (fingerprint, public_keys) in missing {
+            let keys: Vec<_> = public_keys
+                .into_iter()
+                .filter_map(|key| find_vault_key(&found, key).copied())
+                .collect();
+            is_changed |= !keys.is_empty();
+            sage.add_vault_keys(fingerprint, keys);
         }
 
-        sage.linked_closed_vaults = Some(search);
+        if is_changed {
+            sage.save_config()?;
+        }
+
+        sage.linked_vaults = Some(LinkedVaults {
+            closed,
+            public_keys,
+            retry_at: has_failed.then(|| Instant::now() + LINK_RETRY_INTERVAL),
+        });
+
         Ok(())
     }
 
-    /// Whether every vault that isn't open is linked to the keys that the keychain has for it.
-    pub(super) fn has_linked_closed_vaults(&self) -> bool {
-        self.linked_closed_vaults.as_ref() == Some(&self.closed_vault_key_search())
+    /// Every key that a vault which isn't open has now. Until all of them are linked to what the
+    /// keychain has, it's `None`, and so it is while a key of the open vault could still be found.
+    pub(super) async fn keys_of_closed_vaults(&self) -> Result<Option<&HashSet<PublicKey>>> {
+        let closed = self.closed_vaults();
+        let Some(linked) = self
+            .linked_vaults
+            .as_ref()
+            .filter(|linked| linked.closed == closed && linked.retry_at.is_none())
+        else {
+            return Ok(None);
+        };
+
+        let is_searched = self.open_vault_key_search().await?.public_keys.is_empty();
+        Ok(is_searched.then_some(&linked.public_keys))
     }
 
-    /// What the search for the keys of closed vaults depends on.
-    fn closed_vault_key_search(&self) -> ClosedVaultKeySearch {
-        ClosedVaultKeySearch {
-            open: self.wallet.as_ref().map(|wallet| wallet.fingerprint),
+    fn closed_vaults(&self) -> ClosedVaults {
+        ClosedVaults {
+            vaults: self
+                .wallet_config
+                .wallets
+                .iter()
+                .filter(|entry| matches!(entry.kind, ConfigWalletKind::Vault { .. }))
+                .map(|entry| entry.fingerprint)
+                .filter(|&fingerprint| !self.is_open(fingerprint))
+                .collect(),
             fingerprints: self.signing_fingerprints(),
         }
     }
@@ -673,22 +762,26 @@ impl Sage {
             .is_some_and(|wallet| wallet.fingerprint == fingerprint)
     }
 
-    async fn find_keys_of_closed_vault(&self, entry: &WalletEntry) -> Result<Vec<VaultKey>> {
+    async fn closed_vault_keys(&self, entry: &WalletEntry) -> Result<ClosedVaultKeys> {
         let ConfigWalletKind::Vault { launcher_id, keys } = &entry.kind else {
-            return Ok(Vec::new());
+            return Ok(ClosedVaultKeys::default());
         };
 
         // Connecting to a database would create it.
         if !self.wallet_db_path(entry.fingerprint)?.try_exists()? {
-            return Ok(Vec::new());
+            return Ok(ClosedVaultKeys::default());
         }
 
         let pool = self.connect_to_database(entry.fingerprint).await?;
         let db = Database::new(pool.clone());
         let status = VaultStatus::load(&mut db.read_tx().await?, *launcher_id).await;
         pool.close().await;
+        let status = status?;
 
-        self.find_vault_keys(&missing_everyday_keys(&status?, keys))
+        Ok(ClosedVaultKeys {
+            all: vault_bls_keys(status.config.as_ref(), status.layout.as_ref()),
+            missing: missing_everyday_keys(&status, keys),
+        })
     }
 
     /// The keychain entries that can sign.
@@ -703,15 +796,58 @@ impl Sage {
     /// Finds which of a vault's keys the keychain can sign with, including ones that are derived
     /// from a wallet's key.
     fn find_vault_keys(&self, public_keys: &[PublicKey]) -> Result<Vec<VaultKey>> {
-        let mut found = Vec::new();
-        let mut missing = public_keys.to_vec();
+        let mut missing: HashSet<PublicKey> = public_keys.iter().copied().collect();
         let fingerprints = self.signing_fingerprints();
+        let mut found = self.take_stored_vault_keys(&fingerprints, &mut missing)?;
 
-        for &fingerprint in &fingerprints {
+        for fingerprint in fingerprints {
+            found.extend(self.take_derived_vault_keys(fingerprint, &mut missing)?);
+        }
+
+        Ok(found)
+    }
+
+    /// Does the same without keeping everything else waiting, since reading secrets takes a while.
+    async fn search_keychain(
+        sage: &RwLock<Self>,
+        search: &VaultKeySearch,
+    ) -> Result<Vec<VaultKey>> {
+        let mut missing = search.public_keys.clone();
+
+        if missing.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut found = sage
+            .read()
+            .await
+            .take_stored_vault_keys(&search.fingerprints, &mut missing)?;
+
+        for &fingerprint in &search.fingerprints {
+            let sage = sage.read().await;
+
+            // Another entry could still have what's missing.
+            match sage.take_derived_vault_keys(fingerprint, &mut missing) {
+                Ok(keys) => found.extend(keys),
+                Err(error) => warn!("Failed to search a key for the vault's keys: {error}"),
+            }
+        }
+
+        Ok(found)
+    }
+
+    /// Takes the keys that are keychain entries themselves out of the missing ones.
+    fn take_stored_vault_keys(
+        &self,
+        fingerprints: &[u32],
+        missing: &mut HashSet<PublicKey>,
+    ) -> Result<Vec<VaultKey>> {
+        let mut found = Vec::new();
+
+        for &fingerprint in fingerprints {
             if let Some(public_key) = self.keychain.extract_public_key(fingerprint)?
-                && let Some(index) = missing.iter().position(|key| *key == public_key)
+                && missing.remove(&public_key)
             {
-                missing.remove(index);
                 found.push(VaultKey {
                     fingerprint,
                     public_key: Bytes48::new(public_key.to_bytes()),
@@ -720,29 +856,43 @@ impl Sage {
             }
         }
 
-        // Reading a secret takes a while, so it's only done if there's something left to find.
-        for fingerprint in fingerprints {
-            if missing.is_empty() {
-                break;
-            }
-
-            let (_mnemonic, Some(master_sk)) = self.keychain.extract_secrets(fingerprint, b"")?
-            else {
-                continue;
-            };
-
-            for (index, public_key) in find_derived_vault_keys(&master_sk, &missing) {
-                missing.retain(|key| *key != public_key);
-                found.push(VaultKey {
-                    fingerprint,
-                    public_key: Bytes48::new(public_key.to_bytes()),
-                    derivation_index: Some(index),
-                });
-            }
-        }
-
         Ok(found)
     }
+
+    /// Takes the keys that are derived from a keychain entry out of the missing ones. The secret is
+    /// only read if there's something left to find.
+    fn take_derived_vault_keys(
+        &self,
+        fingerprint: u32,
+        missing: &mut HashSet<PublicKey>,
+    ) -> Result<Vec<VaultKey>> {
+        if missing.is_empty() || !self.keychain.has_secret_key(fingerprint) {
+            return Ok(Vec::new());
+        }
+
+        let (_mnemonic, Some(master_sk)) = self.keychain.extract_secrets(fingerprint, b"")? else {
+            return Ok(Vec::new());
+        };
+        let public_keys = missing.iter().copied().collect_vec();
+
+        Ok(find_derived_vault_keys(&master_sk, &public_keys)
+            .into_iter()
+            .filter(|(_, public_key)| missing.remove(public_key))
+            .map(|(index, public_key)| VaultKey {
+                fingerprint,
+                public_key: Bytes48::new(public_key.to_bytes()),
+                derivation_index: Some(index),
+            })
+            .collect())
+    }
+}
+
+/// The keys that a vault has while it isn't open.
+#[derive(Debug, Default)]
+struct ClosedVaultKeys {
+    all: Vec<PublicKey>,
+    /// Its everyday keys that Sage can't sign with yet.
+    missing: Vec<PublicKey>,
 }
 
 /// The vault's everyday keys that aren't among these.
@@ -826,4 +976,10 @@ fn match_vault_keys(
     } else {
         Error::NotVaultKey
     })
+}
+
+/// The last recovery that the user started, if it was stopped from somewhere else.
+async fn stopped_recovery(db: &Database, status: &VaultStatus) -> Result<Option<String>> {
+    let recoveries = db.expected_vault_recoveries().await?;
+    Ok(status.stopped_recovery(&recoveries).map(hex::encode))
 }

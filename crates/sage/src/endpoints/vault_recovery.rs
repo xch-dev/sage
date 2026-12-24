@@ -400,8 +400,13 @@ impl Sage {
 
     /// Doesn't finish a recovery anymore if it turns out that Sage can stop it, which is safer than
     /// handing the vault to somebody else's keys. The user agreed to that when it wasn't possible.
-    pub(super) async fn reconsider_finishing(&mut self) -> Result<()> {
+    pub(crate) async fn reconsider_finishing(&mut self) -> Result<()> {
         let wallet = self.wallet()?;
+
+        if wallet.kind.launcher_id().is_none() {
+            return Ok(());
+        }
+
         let (_, keys) = self.open_vault(&wallet)?;
         let status = wallet.vault_status().await?;
         let option = finish_option(&status, &keys);
