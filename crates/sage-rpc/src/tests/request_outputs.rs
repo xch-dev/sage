@@ -3,12 +3,15 @@
 use anyhow::Result;
 use chia_wallet_sdk::{
     chia::puzzle_types::{
-        Memos,
+        EveProof, LineageProof, Memos, Proof,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
+    clvm_traits::clvm_quote,
     driver::{ClawbackV2, HashedPtr, Launcher, SettlementLayer},
     prelude::*,
-    puzzles::SETTLEMENT_PAYMENT_HASH,
+    puzzles::{
+        NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH,
+    },
     types::{payment_assertion, tree_hash_notarized_payment},
     utils::Address,
 };
@@ -84,12 +87,36 @@ fn address(puzzle_hash: Bytes32) -> Result<String> {
     Ok(Address::new(puzzle_hash, "txch".to_string()).encode()?)
 }
 
+/// Spends a coin that isn't the wallet's, and always does the same thing.
+fn spend_other(
+    ctx: &mut SpendContext,
+    parent: Bytes32,
+    amount: u64,
+    conditions: Conditions,
+) -> Result<Coin> {
+    let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+    let coin = Coin::new(parent, ctx.tree_hash(puzzle).into(), amount);
+    ctx.spend(coin, Spend::new(puzzle, NodePtr::NIL))?;
+    Ok(coin)
+}
+
 fn outputs(summary: &TransactionSummary) -> Vec<&TransactionOutput> {
     summary
         .inputs
         .iter()
         .flat_map(|input| &input.outputs)
         .collect()
+}
+
+/// The payment isn't shown, only that whoever completes the trade gets the wallet's XCH.
+fn assert_only_traded(summary: &TransactionSummary) {
+    let given: Vec<_> = outputs(summary)
+        .into_iter()
+        .filter(|output| output.amount.to_u64() == Some(1000))
+        .collect();
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0].purpose, Some(OutputPurpose::Trade));
+    assert!(!given[0].receiving);
 }
 
 /// Anyone can claim the coin, so it isn't sent to an address.
@@ -133,6 +160,122 @@ async fn coins_for_a_trade_have_no_fixed_receiver() -> Result<()> {
     assert_eq!(outputs[0].purpose, None);
     assert_eq!(outputs[1].address, address(MERCHANT)?);
     assert_eq!(outputs[1].purpose, None);
+
+    Ok(())
+}
+
+/// Only what the wallet's own coins insist on decides who's paid.
+#[tokio::test]
+async fn payments_that_can_change_are_not_shown() -> Result<()> {
+    let requester = Requester::new().await?;
+    let own = requester.puzzle_hash;
+    let mut ctx = SpendContext::new();
+
+    // Getting something doesn't mean that the rest is right.
+    let worthless = token_spend(OTHER, None, own)?;
+    requester.pay_through_trade(&mut ctx, MERCHANT)?;
+    let mut request = ctx.take();
+    request.push(worthless);
+    assert_only_traded(&requester.view(&request).await?);
+
+    let assertion = insist_on(&ctx, own, 1000);
+
+    // A coin that doesn't exist, and doesn't need a signature.
+    requester.pay_through_trade(&mut ctx, own)?;
+    let puzzle = ctx.alloc(&clvm_quote!(Conditions::new().with(assertion)))?;
+    let coin = Coin::new(Bytes32::default(), own, 0);
+    ctx.spend(coin, Spend::new(puzzle, NodePtr::NIL))?;
+    assert_only_traded(&requester.view(&ctx.take()).await?);
+
+    // A coin of somebody else.
+    requester.pay_through_trade(&mut ctx, own)?;
+    let conditions = Conditions::new().with(assertion);
+    spend_other(&mut ctx, OTHER, 1, conditions)?;
+    assert_only_traded(&requester.view(&ctx.take()).await?);
+
+    // A token's own rules, which can depend on more than what the wallet signs.
+    let tail = ctx.alloc(&(3, (5, (clvm_quote!([assertion]), ((1, ()), ())))))?;
+    let run = RunCatTail::new(tail, NodePtr::NIL);
+    let info = CatInfo::new(ctx.tree_hash(tail).into(), None, own);
+    let parent = Coin::new(OTHER, info.puzzle_hash().into(), 5);
+    let cat = Cat::new(
+        Coin::new(parent.coin_id(), info.puzzle_hash().into(), 5),
+        Some(LineageProof {
+            parent_parent_coin_info: OTHER,
+            parent_inner_puzzle_hash: own,
+            parent_amount: 5,
+        }),
+        info,
+    );
+    requester.pay_through_trade(&mut ctx, own)?;
+    let kept = Conditions::new().create_coin(own, 5, Memos::None).with(run);
+    let spend = requester.layer.spend_with_conditions(&mut ctx, kept)?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+    assert_only_traded(&requester.view(&ctx.take()).await?);
+
+    Ok(())
+}
+
+/// Only the wallet's own coins decide whether something comes back to it.
+#[tokio::test]
+async fn what_is_left_over_is_not_shown_as_returned() -> Result<()> {
+    let requester = Requester::new().await?;
+    let own = requester.puzzle_hash;
+    let mut ctx = SpendContext::new();
+    let returned = Conditions::new()
+        .create_coin(OTHER, 1, Memos::None)
+        .create_coin(own, 1000, Memos::None);
+    let puzzle = ctx.alloc(&clvm_quote!(returned))?;
+    let puzzle_hash = ctx.tree_hash(puzzle).into();
+
+    let launcher = Coin::new(OTHER, SINGLETON_LAUNCHER_HASH.into(), 1);
+    let info = NftInfo::new(
+        launcher.coin_id(),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        None,
+        OTHER,
+        0,
+        puzzle_hash,
+    );
+    let nft = Nft::new(
+        Coin::new(launcher.coin_id(), info.puzzle_hash().into(), 1),
+        Proof::Eve(EveProof {
+            parent_parent_coin_info: OTHER,
+            parent_amount: 1,
+        }),
+        info,
+    );
+
+    let empty = Conditions::new();
+    requester.layer.spend(&mut ctx, requester.coin, empty)?;
+    nft.spend(&mut ctx, Spend::new(puzzle, NodePtr::NIL))?;
+    let summary = requester.view(&ctx.take()).await?;
+    assert_eq!(summary.fee.to_u64(), Some(1000));
+    assert_eq!(summary.declared_fee.to_u64(), Some(0));
+    assert!(outputs(&summary).iter().all(|output| !output.receiving));
+
+    // The same goes for tokens.
+    let cat = |p2_puzzle_hash, amount| {
+        let info = CatInfo::new(OTHER, None, p2_puzzle_hash);
+        let parent = Coin::new(OTHER, info.puzzle_hash().into(), amount);
+        let lineage_proof = LineageProof {
+            parent_parent_coin_info: OTHER,
+            parent_inner_puzzle_hash: p2_puzzle_hash,
+            parent_amount: amount,
+        };
+        let coin = Coin::new(parent.coin_id(), info.puzzle_hash().into(), amount);
+        Cat::new(coin, Some(lineage_proof), info)
+    };
+    let spend = requester
+        .layer
+        .spend_with_conditions(&mut ctx, Conditions::new())?;
+    let own_cat = CatSpend::new(cat(own, 1000), spend);
+    let other_cat = CatSpend::new(cat(puzzle_hash, 1), Spend::new(puzzle, NodePtr::NIL));
+    Cat::spend_all(&mut ctx, &[own_cat, other_cat])?;
+    let summary = requester.view(&ctx.take()).await?;
+    assert!(!summary.inputs.is_empty());
+    assert!(outputs(&summary).iter().all(|output| !output.receiving));
 
     Ok(())
 }
