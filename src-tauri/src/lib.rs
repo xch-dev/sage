@@ -15,6 +15,8 @@ use tokio::sync::{Mutex, RwLock};
 
 mod app_state;
 mod commands;
+#[cfg(target_os = "linux")]
+mod decorated_size;
 mod error;
 #[cfg(target_os = "linux")]
 mod linux_webview;
@@ -354,6 +356,13 @@ pub fn run() {
                 data_store_identifier,
                 in_memory_webview_storage,
             )?;
+
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main")
+                && let Err(error) = decorated_size::restore(&window)
+            {
+                tracing::warn!("failed to correct the restored window size: {error}");
+            }
 
             let path = root_override.unwrap_or(default_root);
             let app_state = AppState::new(RwLock::new(Sage::new(&path, false)));
