@@ -133,6 +133,7 @@ it('copies the bundle as it is now, and only says so for that one', async () => 
   });
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   const copy = await screen.findByRole('button', { name: 'Copy' });
+  expect(screen.queryByText(/No assets being sent/)).toBeNull();
 
   fireEvent.click(copy);
   await waitFor(() => expect(addError).toHaveBeenCalledOnce());

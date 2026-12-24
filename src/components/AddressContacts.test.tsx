@@ -32,7 +32,7 @@ import {
 } from '@testing-library/react';
 import { bech32m } from 'bech32';
 import type { ReactElement } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { AddressItem } from './AddressItem';
 
 function address(byte: number) {
@@ -188,6 +188,39 @@ describe('AddressContacts', () => {
     expect(within(popover).getByText('Alice (handle)')).toBeTruthy();
     expect(within(popover).getByText('Rent')).toBeTruthy();
     expect(within(popover).getByText(/Saved as @alice/)).toBeTruthy();
+  });
+
+  it('leads to the contacts page', async () => {
+    function CurrentPath() {
+      const { pathname, search } = useLocation();
+      return <p>{pathname + search}</p>;
+    }
+    render(
+      <>
+        <AddressItem label='Owner' address={ALICE} />
+        <CurrentPath />
+      </>,
+    );
+
+    const popover = await openContacts('Alice');
+    fireEvent.click(
+      within(popover).getByRole('button', { name: 'Open Contacts' }),
+    );
+    expect(screen.getByText('/addresses?tab=contacts')).toBeTruthy();
+  });
+
+  it('shows contacts outside the router, without a link to their page', async () => {
+    renderBase(
+      <I18nProvider i18n={i18n}>
+        <AddressItem label='Owner' address={ALICE} />
+      </I18nProvider>,
+    );
+
+    const popover = await openContacts('Alice');
+    expect(within(popover).getByText('Rent')).toBeTruthy();
+    expect(
+      within(popover).queryByRole('button', { name: 'Open Contacts' }),
+    ).toBeNull();
   });
 
   it('warns when a handle contact was not verified recently', async () => {

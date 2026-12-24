@@ -590,6 +590,26 @@ describe('TransactionReview', () => {
     expect(screen.queryByText('No coins being spent.')).toBeNull();
   });
 
+  it.each([
+    ['wallet', 1],
+    ['external', 0],
+  ] as const)(
+    'words an %s transaction with nothing to list as sent',
+    (source, count) => {
+      show(
+        <TransactionReview
+          summary={summary({
+            inputs: [spend('coin', xch, [output(ALICE, 5e12, true)])],
+          })}
+          source={source}
+        />,
+      );
+      expect(screen.queryAllByText(/No assets being sent/)).toHaveLength(count);
+      expect(screen.queryByText('Sending')).toBeNull();
+      expect(screen.getByText('Network Fee')).toBeTruthy();
+    },
+  );
+
   it("lists the coins of someone else's transaction, and doesn't say this wallet pays", () => {
     show(<TransactionReview summary={summary()} source='external' />);
     expect(screen.getByText('input-coin')).toBeTruthy();

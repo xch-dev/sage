@@ -182,6 +182,8 @@ function SentAssets({
   source: TransactionReviewProps['source'];
 }) {
   if (sent.length === 0) {
+    if (source === 'external') return null;
+
     return (
       <p className='rounded-lg border p-4 text-sm text-muted-foreground'>
         <Trans>No assets being sent to external recipients.</Trans>

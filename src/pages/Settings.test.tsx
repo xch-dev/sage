@@ -231,7 +231,9 @@ describe('Settings', () => {
   it('replaces a page opened directly with the list', () => {
     renderSettings(['/', '/settings/general']);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    // The header's is the only way back at any size.
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
+    fireEvent.click(screen.getByText('Header Back'));
     expect(path()).toBe('/settings');
 
     fireEvent.click(screen.getByText('Browser Back'));

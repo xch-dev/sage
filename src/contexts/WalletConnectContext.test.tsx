@@ -11,6 +11,10 @@ import {
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LookupAddressContacts } from '@/bindings';
+import { addressContacts } from '@/lib/addressContacts';
+import { defaultState, useWalletState } from '@/state';
+import { bech32m } from 'bech32';
 import { WalletConnectProvider } from './WalletConnectContext';
 
 i18n.loadAndActivate({ locale: 'en-US', messages: {} });
@@ -83,6 +87,13 @@ vi.mock('@/bindings', () => ({
     viewOffer: (args: unknown) => host.viewOffer(args),
     getOffer: async () => ({ offer: null }),
     viewCoinSpends: async () => ({ summary: host.summary }),
+    lookupAddressContacts: async ({ addresses }: LookupAddressContacts) => ({
+      results: addresses.map((address) => ({
+        address,
+        contacts: [{ id: 1, name: 'Bob', kind: 'address', address }],
+      })),
+    }),
+    lookupAddressHandles: async () => ({ results: [] }),
   },
 }));
 
@@ -125,11 +136,6 @@ vi.mock('@tauri-apps/api/window', () => ({
   UserAttentionType: { Critical: 1 },
 }));
 
-vi.mock('@/components/AddressLabels', () => ({
-  AddressLabels: ({ address }: { address: string }) => (
-    <p>Labels of {address}</p>
-  ),
-}));
 vi.mock('@/components/HandleResolution', () => ({
   HandleResolution: ({ value }: { value: string }) => (
     <p>Resolution of {value}</p>
@@ -529,7 +535,35 @@ describe('WalletConnectProvider take offer requests', () => {
 
 describe('WalletConnectProvider transaction requests', () => {
   const CAT = 'ca'.repeat(32);
-  const ADDRESS = 'txch1' + 'q'.repeat(58);
+  const ADDRESS = bech32m.encode(
+    'txch',
+    bech32m.toWords(new Uint8Array(32).fill(1)),
+  );
+
+  beforeEach(() => {
+    const { sync } = defaultState();
+    useWalletState.setState({ sync: { ...sync, receive_address: ADDRESS } });
+  });
+
+  afterEach(() => {
+    addressContacts.clear();
+    useWalletState.setState(defaultState());
+  });
+
+  // Requests are shown outside the app's router, like here.
+  async function openContact() {
+    const labels = await screen.findAllByRole('button', {
+      name: /^Contact: Bob/,
+    });
+    fireEvent.click(labels[0]);
+    expect(
+      await screen.findByText('Saved contact for this address'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open Contacts' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Approve', hidden: true }),
+    ).toBeTruthy();
+  }
 
   it('shows what a site wants to send, to whom, and who is asking', async () => {
     await renderProvider();
@@ -547,14 +581,22 @@ describe('WalletConnectProvider transaction requests', () => {
     expect(screen.getByText(ADDRESS)).toBeTruthy();
   });
 
-  it('shows who a recipient is known as and what a handle resolves to', async () => {
+  it("shows a recipient's contact", async () => {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_send', { amount: 1, address: ADDRESS }),
+    );
+    await openContact();
+  });
+
+  it('shows what a handle resolves to', async () => {
     await renderProvider();
     await emit(
       'session_request',
       request('chia_send', { amount: 1, address: '@alex' }),
     );
-    expect(await screen.findByText('Labels of @alex')).toBeTruthy();
-    expect(screen.getByText('Resolution of @alex')).toBeTruthy();
+    expect(await screen.findByText('Resolution of @alex')).toBeTruthy();
   });
 
   it.each([
@@ -626,6 +668,7 @@ describe('WalletConnectProvider transaction requests', () => {
     expect(screen.getByText('Sending')).toBeTruthy();
     expect(screen.queryByText('You Send')).toBeNull();
     expect(screen.queryByText('From')).toBeNull();
+    await openContact();
   });
 });
 
