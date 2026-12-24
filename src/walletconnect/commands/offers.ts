@@ -11,6 +11,38 @@ import { assertNotExpired } from '../expiry';
 import { HandlerContext } from '../handler';
 import { OFFERS_PAGE } from '../limits';
 
+/** Whether it's a CAT, and the request doesn't say whether it's revocable. */
+export function hasUnknownTerms(asset: {
+  assetId: string;
+  hiddenPuzzleHash?: string;
+}) {
+  return (
+    asset.assetId !== '' &&
+    !/^(nft|option)1/i.test(asset.assetId) &&
+    !asset.hiddenPuzzleHash
+  );
+}
+
+/**
+ * Without a hidden puzzle hash, the wallet decides whether a requested CAT is
+ * revocable from what it knows about the CAT. The approval dialog shows that
+ * and adds it to the request, so a CAT that is revocable here wasn't shown as
+ * one.
+ */
+async function assertKnownTerms(
+  assets: { assetId: string; hiddenPuzzleHash?: string }[],
+) {
+  for (const { assetId } of assets.filter(hasUnknownTerms)) {
+    const { token } = await commands.getToken({ asset_id: assetId });
+
+    if (token?.revocation_address) {
+      throw new Error(
+        'The requested asset is revocable, which changed while the request was being reviewed',
+      );
+    }
+  }
+}
+
 export async function handleCreateOffer(
   params: Params<'chia_createOffer'>,
   context: HandlerContext,
@@ -21,6 +53,8 @@ export async function handleCreateOffer(
 
   // Signing in can take long enough for the offer to expire.
   assertNotExpired(params.expiresAt);
+
+  await assertKnownTerms(params.requestAssets);
 
   const data = await commands.makeOffer({
     fee: params.fee ?? 0,
@@ -61,24 +95,7 @@ export async function handleCreatePartialOffer(
   // Signing in can take long enough for the offer to expire.
   assertNotExpired(params.expiresAt);
 
-  // Without a hidden puzzle hash, the wallet decides whether the requested CAT
-  // is revocable from what it knows about the CAT. The approval dialog shows
-  // that and adds it to the request, so a CAT that is revocable here wasn't
-  // shown as one.
-  if (
-    params.requestAsset.assetId !== '' &&
-    !params.requestAsset.hiddenPuzzleHash
-  ) {
-    const { token } = await commands.getToken({
-      asset_id: params.requestAsset.assetId,
-    });
-
-    if (token?.revocation_address) {
-      throw new Error(
-        'The requested asset is revocable, which changed while the request was being reviewed',
-      );
-    }
-  }
+  await assertKnownTerms([params.requestAsset]);
 
   const data = await commands.makePartialOffer({
     offered_asset: {

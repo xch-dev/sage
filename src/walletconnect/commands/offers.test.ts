@@ -184,9 +184,39 @@ describe('chia_createOffer', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.commands.getToken.mockResolvedValue({ token: null });
     mocks.commands.makeOffer.mockResolvedValue({
       offer: 'offer1abc',
       offer_id: 'id',
+    });
+  });
+
+  it('does not request a revocable asset that was not shown as one', async () => {
+    mocks.commands.getToken.mockImplementation(async ({ asset_id }) => ({
+      token: { revocation_address: asset_id === 'bb' ? 'xch1revoker' : null },
+    }));
+
+    const create = (assetId: string, hiddenPuzzleHash?: string) =>
+      handleCreateOffer(
+        parseCommand('chia_createOffer', {
+          offerAssets: [{ assetId: '', amount: 1000 }],
+          requestAssets: [
+            { assetId: 'nft1abc', amount: 1 },
+            { assetId: 'aa', amount: 50 },
+            { assetId, hiddenPuzzleHash, amount: 50 },
+          ],
+        }),
+        context,
+      );
+
+    await expect(create('bb')).rejects.toThrow('revocable');
+    expect(mocks.commands.makeOffer).not.toHaveBeenCalled();
+
+    await create('cc');
+    await create('bb', 'dd');
+    expect(mocks.commands.makeOffer).toHaveBeenCalledTimes(2);
+    expect(mocks.commands.getToken).not.toHaveBeenCalledWith({
+      asset_id: 'nft1abc',
     });
   });
 

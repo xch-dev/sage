@@ -56,6 +56,7 @@ import {
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
+import { hasUnknownTerms } from '@/walletconnect/commands/offers';
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
@@ -1148,14 +1149,6 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
       )}
     </div>
   );
-}
-
-/** Whether it's a CAT, and the site doesn't say whether it's revocable. */
-function hasUnknownTerms(asset: {
-  assetId: string;
-  hiddenPuzzleHash?: string;
-}) {
-  return !asset.hiddenPuzzleHash && /^(0x)?[0-9a-f]{64}$/i.test(asset.assetId);
 }
 
 function revocationAddress(hiddenPuzzleHash: string, prefix: string | null) {
