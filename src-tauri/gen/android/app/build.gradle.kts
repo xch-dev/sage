@@ -1,5 +1,7 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 plugins {
     id("com.android.application")
@@ -72,6 +74,33 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+// Google Play rejects 64-bit libraries whose LOAD segments aren't aligned to 16 KB pages, so fail the
+// build instead. This includes libraries that come from dependencies.
+// https://developer.android.com/guide/practices/page-sizes
+fun check16KbAlignment(library: File) {
+    val elf = ByteBuffer.wrap(library.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+    val headers = elf.getLong(32).toInt()
+    val headerSize = elf.getShort(54).toInt()
+
+    for (index in 0 until elf.getShort(56).toInt()) {
+        val header = headers + index * headerSize
+        val isLoad = elf.getInt(header) == 1
+        val alignment = elf.getLong(header + 48)
+
+        if (isLoad && alignment % 16384 != 0L) {
+            throw GradleException("$library is aligned to $alignment bytes, but needs 16384")
+        }
+    }
+}
+
+tasks.matching { it.name.matches(Regex("merge.*ReleaseNativeLibs")) }.configureEach {
+    doLast {
+        outputs.files.asFileTree
+            .matching { include("**/arm64-v8a/*.so", "**/x86_64/*.so") }
+            .forEach { check16KbAlignment(it) }
     }
 }
 
