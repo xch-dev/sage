@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
     },
     prelude::*,
     puzzles::{AUGMENTED_CONDITION_HASH, SINGLETON_LAUNCHER_HASH},
-    types::puzzles::AugmentedConditionArgs,
+    types::puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
 };
 use sage_database::{
     NftUpdaterKindExt, ParsedNftMetadata, SerializePrimitive, SerializedDidInfo, SerializedNftInfo,
@@ -670,31 +670,30 @@ pub(crate) fn p2_spend(
     Ok(Some((puzzle, solution)))
 }
 
-/// The hash of the puzzle that decided what a spend does, which is what somebody had to sign for or
+/// The puzzle that decided what a spend does, which is what somebody had to sign for or
 /// approve. It's the p2 puzzle, or one inside of it if the coin could be spent in more than one way,
 /// such as one that was sent with a take-back. The p2 puzzle wouldn't say which way it was.
 ///
 /// Anyone can make a spend that looks like one of these but isn't. That only means that it isn't
 /// known what decided it, rather than that the coins which come from it can't be synced.
-fn authorizing_puzzle_hash(
+pub(crate) fn authorizing_spend(
     allocator: &Allocator,
     coin: Coin,
     puzzle: Puzzle,
     solution: NodePtr,
-) -> Option<Bytes32> {
+) -> Option<(Puzzle, NodePtr)> {
     let (puzzle, solution) = p2_spend(allocator, coin, puzzle, solution).ok()??;
 
     if P2OneOfManyLayer::parse_puzzle(allocator, puzzle)
         .ok()?
         .is_none()
     {
-        return Some(puzzle.curried_puzzle_hash().into());
+        return Some((puzzle, solution));
     }
 
-    let path = P2OneOfManyLayer::parse_solution(allocator, solution)
-        .ok()?
-        .puzzle;
-    let path = Puzzle::parse(allocator, path)
+    let path = P2OneOfManyLayer::parse_solution(allocator, solution).ok()?;
+    let solution = path.solution;
+    let path = Puzzle::parse(allocator, path.puzzle)
         .as_curried()
         .filter(|path| path.mod_hash == AUGMENTED_CONDITION_HASH.into())?;
 
@@ -705,7 +704,19 @@ fn authorizing_puzzle_hash(
         Condition::AssertSecondsAbsolute(_) | Condition::AssertBeforeSecondsAbsolute(_)
     );
 
-    is_deadline.then(|| args.inner_puzzle.curried_puzzle_hash().into())
+    let solution = AugmentedConditionSolution::<NodePtr>::from_clvm(allocator, solution).ok()?;
+
+    is_deadline.then_some((args.inner_puzzle, solution.inner_solution))
+}
+
+fn authorizing_puzzle_hash(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+) -> Option<Bytes32> {
+    let (puzzle, _) = authorizing_spend(allocator, coin, puzzle, solution)?;
+    Some(puzzle.curried_puzzle_hash().into())
 }
 
 /// Finds the terms of a partial offer in the conditions of the spend that made it.

@@ -1,7 +1,13 @@
 import { fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
-import { Asset, TransactionOutput, TransactionSummary, Unit } from '@/bindings';
+import {
+  Asset,
+  TransactionInput,
+  TransactionOutput,
+  TransactionSummary,
+  Unit,
+} from '@/bindings';
 import { formatNumber } from '@/i18n';
 
 export interface SpentCoin {
@@ -83,18 +89,35 @@ export function calculateTransaction(
   };
 
   // Tokens are made out of XCH, which isn't worth the same afterwards.
-  const addTokensMadeOf = (output: TransactionOutput) => {
-    const token = inputAssets.get(output.coin_id);
+  const addTokensMadeOf = (
+    token: Asset | null | undefined,
+    amount: BigNumber,
+    coinId: string,
+  ) => {
     if (token?.kind !== 'token' || !token.asset_id) return;
 
     const ticker = token.ticker || 'CAT';
-    addXch(BigNumber(output.amount), {
-      coinId: output.coin_id,
+    addXch(amount, {
+      coinId,
       address: t`New ${ticker} tokens`,
       toSelf: false,
       isMarker: false,
     });
   };
+
+  // A token's coins can also create more than they hold, out of XCH that other coins leave over.
+  for (const [assetId, coins] of groupTokenInputs(inputs)) {
+    const issued = coins
+      .flatMap((coin) => coin.outputs)
+      .reduce((total, output) => total.plus(output.amount), BigNumber(0))
+      .minus(
+        coins.reduce((total, coin) => total.plus(coin.amount), BigNumber(0)),
+      );
+
+    if (issued.gt(0)) {
+      addTokensMadeOf(coins[0].asset, issued, `${assetId}-xch`);
+    }
+  }
 
   for (const input of inputs) {
     const isEphemeral = outputCoinIds.has(input.coin_id);
@@ -115,7 +138,11 @@ export function calculateTransaction(
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
-          addTokensMadeOf(output);
+          addTokensMadeOf(
+            inputAssets.get(output.coin_id),
+            BigNumber(output.amount),
+            output.coin_id,
+          );
           continue;
         }
 
@@ -174,7 +201,13 @@ export function calculateTransaction(
         const isAsset = amount.mod(2).eq(1);
 
         if (inputCoinIds.has(output.coin_id)) {
-          if (!isAsset) addTokensMadeOf(output);
+          if (!isAsset) {
+            addTokensMadeOf(
+              inputAssets.get(output.coin_id),
+              amount,
+              output.coin_id,
+            );
+          }
           continue;
         }
 
@@ -219,6 +252,20 @@ export function calculateTransaction(
         ),
     ).length,
   };
+}
+
+function groupTokenInputs(inputs: TransactionInput[]) {
+  const groups = new Map<string, TransactionInput[]>();
+
+  for (const input of inputs) {
+    if (input.asset?.kind !== 'token' || !input.asset.asset_id) continue;
+
+    const group = groups.get(input.asset.asset_id);
+    if (group) group.push(input);
+    else groups.set(input.asset.asset_id, [input]);
+  }
+
+  return groups;
 }
 
 function describeSingleton({ kind, name }: Asset) {
