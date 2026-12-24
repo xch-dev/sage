@@ -47,6 +47,10 @@ const SIGN_INTERVAL: Duration = Duration::from_secs(3);
 /// The same, for the simulator.
 const TEST_SIGN_INTERVAL: Duration = Duration::from_millis(100);
 
+/// How often to check whether the open wallet can use the coins again that it held for vaults, which
+/// takes opening their databases.
+const RELEASE_INTERVAL: Duration = Duration::from_mins(1);
+
 /// How long to wait after the first time that signing something again fails. This doubles each time.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(30);
 
@@ -734,8 +738,8 @@ impl Sage {
             let is_waiting =
                 is_vault_operation_waiting(&wallet.db, &status, row.operation.kind).await?;
 
-            // Until then, the paying wallet can use its coins for something else.
-            if !is_waiting {
+            // Until a recovery's wait is over, the paying wallet can use its coins for something else.
+            if !is_waiting || row.operation.kind != VaultOperationKind::FinishRecovery {
                 hold_payment(launcher_id, payer.as_deref(), &made).await?;
             }
 
@@ -1119,6 +1123,7 @@ impl Sage {
 /// needs the keychain, so syncing the wallet can't do this by itself.
 pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
     let mut last_error = None;
+    let mut release_at = Instant::now();
 
     while let Some(sage) = Weak::upgrade(&sage) {
         let interval = {
@@ -1126,6 +1131,18 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
             let others = Sage::link_keys_of_closed_vaults(&sage).await;
             let reconsidered = Sage::reconsider_finishing_if_needed(&sage).await;
             let sage = sage.read().await;
+
+            let released = if Instant::now() >= release_at {
+                release_at = Instant::now()
+                    + if sage.test {
+                        TEST_SIGN_INTERVAL
+                    } else {
+                        RELEASE_INTERVAL
+                    };
+                sage.release_payments().await
+            } else {
+                Ok(())
+            };
 
             // None of these keeps the others from being done. The same thing usually keeps going wrong.
             let error = [
@@ -1135,6 +1152,7 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
                 sage.sign_missing_markers().await,
                 sage.forget_entered_keys().await,
                 sage.continue_vault_operation().await,
+                released,
             ]
             .into_iter()
             .find_map(Result::err)
