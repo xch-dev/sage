@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use sage_api::{
-    Amount, Asset, AssetKind, CoinJson, CoinSpendJson, OutputPurpose, SignCoinSpends,
-    SignCoinSpendsResponse, TransactionInput, TransactionOutput, TransactionSummary,
-    ViewCoinSpends,
+    Amount, Asset, AssetKind, CoinJson, CoinSpendJson, OutputClawback, OutputPurpose,
+    SignCoinSpends, SignCoinSpendsResponse, TransactionInput, TransactionOutput,
+    TransactionSummary, ViewCoinSpends,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -163,6 +163,23 @@ impl From<Asset> for WalletSignCoinSpendsApprovalAsset {
     }
 }
 
+/// A coin that its sender can take back until it's claimed.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletSignCoinSpendsApprovalClawback {
+    pub sender_address: String,
+    pub receiver_address: String,
+}
+
+impl From<OutputClawback> for WalletSignCoinSpendsApprovalClawback {
+    fn from(clawback: OutputClawback) -> Self {
+        Self {
+            sender_address: clawback.sender_address,
+            receiver_address: clawback.receiver_address,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsApprovalOutput {
@@ -173,6 +190,8 @@ pub struct WalletSignCoinSpendsApprovalOutput {
     pub burning: bool,
     /// What the coin is for, if it isn't simply sent to the address.
     pub purpose: Option<OutputPurpose>,
+    /// Who can still take the coin back, if it's somebody other than this wallet.
+    pub clawback: Option<WalletSignCoinSpendsApprovalClawback>,
 }
 
 impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
@@ -184,6 +203,7 @@ impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
             receiving: output.receiving,
             burning: output.burning,
             purpose: output.purpose,
+            clawback: output.clawback.map(Into::into),
         }
     }
 }

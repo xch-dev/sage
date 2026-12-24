@@ -48,6 +48,7 @@ import {
 import { CopyButton } from './CopyButton';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { ReadOnlyButton } from './ReadOnlyButton';
+import { TakeBackWarning } from './RevocableWarning';
 import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
@@ -398,6 +399,11 @@ export default function ConfirmationDialog({
                                   </div>
                                 ))}
                               </div>
+                              {group.warnings.map((warning) => (
+                                <TakeBackWarning key={warning} className='mt-1'>
+                                  {warning}
+                                </TakeBackWarning>
+                              ))}
                             </div>
                           </div>
                         );
@@ -507,6 +513,11 @@ export default function ConfirmationDialog({
                               <Badge className='shrink-0'>{item.badge}</Badge>
                               <div className='font-medium'>{item.label}</div>
                             </div>
+                            {item.warnings.map((warning) => (
+                              <TakeBackWarning key={warning}>
+                                {warning}
+                              </TakeBackWarning>
+                            ))}
                             <div className='flex items-center gap-1.5'>
                               <ForwardIcon
                                 className='w-4 h-4 shrink-0 text-blue-500'

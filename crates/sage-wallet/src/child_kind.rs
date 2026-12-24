@@ -466,16 +466,18 @@ impl ChildKind {
         }
     }
 
-    /// Who can still take the coin back, if it's a clawback.
-    pub fn clawback_sender_puzzle_hash(&self) -> Option<Bytes32> {
+    /// Who can still take the coin back and who it's meant for, if it's a clawback.
+    pub fn clawback_puzzle_hashes(&self) -> Option<(Bytes32, Bytes32)> {
         match self {
             Self::Launcher | Self::Unknown | Self::PartialOffer { .. } => None,
-            Self::Clawback { info } => Some(info.sender_puzzle_hash),
-            Self::ClawbackV1 { info } => Some(info.sender_puzzle_hash),
+            Self::Clawback { info } => Some((info.sender_puzzle_hash, info.receiver_puzzle_hash)),
+            Self::ClawbackV1 { info } => Some((info.sender_puzzle_hash, info.receiver_puzzle_hash)),
             Self::Cat { clawback, .. }
             | Self::Did { clawback, .. }
             | Self::Nft { clawback, .. }
-            | Self::Option { clawback, .. } => clawback.map(|clawback| clawback.sender_puzzle_hash),
+            | Self::Option { clawback, .. } => {
+                clawback.map(|info| (info.sender_puzzle_hash, info.receiver_puzzle_hash))
+            }
         }
     }
 

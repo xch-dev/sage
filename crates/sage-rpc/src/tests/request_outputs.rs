@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
         Memos,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
-    driver::SettlementLayer,
+    driver::{ClawbackV2, SettlementLayer},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     types::{payment_assertion, tree_hash_notarized_payment},
@@ -133,6 +133,40 @@ async fn coins_for_a_trade_have_no_fixed_receiver() -> Result<()> {
     assert_eq!(outputs[0].purpose, None);
     assert_eq!(outputs[1].address, address(MERCHANT)?);
     assert_eq!(outputs[1].purpose, None);
+
+    Ok(())
+}
+
+/// Until it's claimed, whoever sent the coin can still take it back.
+#[tokio::test]
+async fn coins_that_others_can_take_back_say_so() -> Result<()> {
+    let requester = Requester::new().await?;
+    let mut ctx = SpendContext::new();
+
+    for receiver in [requester.puzzle_hash, MERCHANT] {
+        for sender in [OTHER, requester.puzzle_hash] {
+            let clawback = ClawbackV2::new(sender, receiver, 1 << 40, 1000, false);
+            let puzzle_hash = clawback.tree_hash().into();
+            let memos = ctx.memos(&(receiver, (clawback.memo(), ())))?;
+            let given = Conditions::new().create_coin(puzzle_hash, 1000, memos);
+            requester.layer.spend(&mut ctx, requester.coin, given)?;
+            let summary = requester.view(&ctx.take()).await?;
+            let output = outputs(&summary)[0];
+
+            if sender == OTHER {
+                let clawback = output.clawback.as_ref().expect("no clawback");
+                assert_eq!(clawback.sender_address, address(sender)?);
+                assert_eq!(clawback.receiver_address, address(receiver)?);
+                assert_eq!(output.address, address(puzzle_hash)?);
+                assert!(!output.receiving);
+            } else {
+                // The wallet can only take it back for itself.
+                assert!(output.clawback.is_none());
+                assert_eq!(output.address, address(receiver)?);
+                assert_eq!(output.receiving, receiver == requester.puzzle_hash);
+            }
+        }
+    }
 
     Ok(())
 }

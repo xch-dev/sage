@@ -3688,6 +3688,18 @@ export type OptionRecord = { launcher_id: string; name: string | null; visible: 
 is_creator: boolean }
 export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
 /**
+ * A coin that its sender can take back until it's claimed
+ */
+export type OutputClawback = { 
+/**
+ * Who can take it back
+ */
+sender_address: string; 
+/**
+ * Who it's meant for
+ */
+receiver_address: string }
+/**
  * What a coin is for that a transaction creates, if it isn't simply sent to somebody
  */
 export type OutputPurpose = 
@@ -4605,7 +4617,12 @@ export type TransactionOutput = { coin_id: string; amount: Amount; address: stri
 /**
  * What the coin is for, if it isn't simply sent to the address
  */
-purpose?: OutputPurpose | null }
+purpose?: OutputPurpose | null; 
+/**
+ * Who can still take the coin back, if it's somebody other than this wallet. In that case, the
+ * address is the coin's own, since nobody has received it yet
+ */
+clawback?: OutputClawback | null }
 export type TransactionRecord = { height: number; timestamp: number | null; spent: TransactionCoinRecord[]; created: TransactionCoinRecord[] }
 /**
  * Standard transaction response

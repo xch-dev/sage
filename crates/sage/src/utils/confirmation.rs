@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
-    Amount, CoinJson, CoinSpendJson, HandleRecord, OutputPurpose, SpendBundleJson,
+    Amount, CoinJson, CoinSpendJson, HandleRecord, OutputClawback, OutputPurpose, SpendBundleJson,
     TransactionInput, TransactionOutput, TransactionSummary,
 };
 use sage_assets::{Data, base64_data_uri};
@@ -173,15 +173,22 @@ impl Sage {
                     .unwrap_or(output.coin.puzzle_hash);
 
                 // If somebody else can take the coin back, it isn't the receiver's yet.
-                let can_be_taken_back = match output.kind.clawback_sender_puzzle_hash() {
-                    Some(sender) => !wallet.db.is_custody_p2_puzzle_hash(sender).await?,
-                    None => false,
+                let clawback = match output.kind.clawback_puzzle_hashes() {
+                    Some((sender, receiver))
+                        if !wallet.db.is_custody_p2_puzzle_hash(sender).await? =>
+                    {
+                        Some(OutputClawback {
+                            sender_address: self.encode_address(sender)?,
+                            receiver_address: self.encode_address(receiver)?,
+                        })
+                    }
+                    _ => None,
                 };
 
                 let p2_puzzle_hash = if has_other_revocation_terms {
                     // The wallet wouldn't keep it, since it isn't the same as what it has.
                     output.coin.puzzle_hash
-                } else if can_be_taken_back {
+                } else if clawback.is_some() {
                     own_p2_puzzle_hash
                 } else {
                     output
@@ -202,6 +209,7 @@ impl Sage {
                     receiving: is_own,
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
                     purpose: is_traded.then_some(OutputPurpose::Trade),
+                    clawback,
                 });
             }
 

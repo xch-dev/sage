@@ -13,7 +13,7 @@ import {
 } from '../bindings';
 import { formatNumber } from '../i18n';
 import { AddressLabels } from './AddressLabels';
-import { RevocableWarning } from './RevocableWarning';
+import { RevocableWarning, TakeBackWarning } from './RevocableWarning';
 import { Badge } from './ui/badge';
 import { UndeclaredFeeAlert } from './UndeclaredFeeAlert';
 
@@ -34,6 +34,8 @@ interface CreatedCoin {
   address: string;
   /** Whether the output comes back to this wallet (change, or a self-send). */
   toSelf: boolean;
+  /** What others can still do with the output. */
+  warnings: string[];
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
   assetKey: string;
   /** Whether it's a CAT that its issuer can take back. */
@@ -140,6 +142,9 @@ export function AdvancedTransactionSummary({
                   <span>{created.label}</span>
                 </div>
                 {created.isRevocable && <RevocableWarning />}
+                {created.warnings.map((warning) => (
+                  <TakeBackWarning key={warning}>{warning}</TakeBackWarning>
+                ))}
                 <div className='flex items-center gap-1'>
                   <ForwardIcon
                     className='w-4 h-4 text-muted-foreground'
@@ -351,13 +356,20 @@ export function calculateTransaction(
 
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
+  const warnings: string[] = [];
   let address = output.address;
 
   if (output.burning) address = t`Permanently Burned`;
   else if (toSelf) address = t`You`;
   else if (output.purpose === 'trade') address = t`Whoever completes the trade`;
+  else if (output.clawback) address = output.clawback.receiver_address;
 
-  return { coinId: output.coin_id, address, toSelf };
+  if (output.clawback) {
+    const sender = output.clawback.sender_address;
+    warnings.push(t`Until it's claimed, this can be taken back by ${sender}`);
+  }
+
+  return { coinId: output.coin_id, address, toSelf, warnings };
 }
 
 function formatFungibleAmount({ mojos, precision, ticker }: FungibleAmount) {
@@ -375,6 +387,8 @@ export interface SentAssetGroup {
   total: string;
   /** Each recipient once, in the order they first appear. */
   recipients: string[];
+  /** What others can still do with any of the coins. */
+  warnings: string[];
 }
 
 /**
@@ -390,6 +404,7 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
       coin: CreatedCoin;
       total?: FungibleAmount;
       recipients: Set<string>;
+      warnings: Set<string>;
     }
   >();
 
@@ -403,11 +418,13 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
         coin,
         total: coin.fungible,
         recipients: new Set([coin.address]),
+        warnings: new Set(coin.warnings),
       });
       continue;
     }
 
     group.recipients.add(coin.address);
+    coin.warnings.forEach((warning) => group.warnings.add(warning));
     if (group.total && coin.fungible) {
       group.total = {
         ...group.total,
@@ -416,10 +433,11 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
     }
   }
 
-  return [...groups].map(([key, { coin, total, recipients }]) => ({
+  return [...groups].map(([key, { coin, total, recipients, warnings }]) => ({
     key,
     badge: coin.badge,
     total: total ? formatFungibleAmount(total) : coin.label,
     recipients: [...recipients],
+    warnings: [...warnings],
   }));
 }

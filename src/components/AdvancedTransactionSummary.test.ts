@@ -163,7 +163,7 @@ describe('what others can do with an output', () => {
       handles: [],
       inputs: [spend({ asset_id: 'id', name: 'Name', kind }, [sent])],
     } as unknown as TransactionSummary);
-    return { created };
+    return { created, sent: groupSentAssets(created) };
   };
 
   it('says that anyone can claim a coin for a trade', () => {
@@ -173,6 +173,20 @@ describe('what others can do with an output', () => {
     });
 
     expect(created[0].address).toBe('Whoever completes the trade');
+  });
+
+  it('says who a coin is meant for, and who can take it back', () => {
+    const { created, sent } = outputs('token', {
+      ...send('clawback', 1000),
+      clawback: { sender_address: 'sender', receiver_address: 'me' },
+    });
+
+    expect(created[0].address).toBe('me');
+    expect(created[0].toSelf).toBe(false);
+    expect(created[0].warnings).toEqual([
+      "Until it's claimed, this can be taken back by sender",
+    ]);
+    expect(sent[0].warnings).toEqual(created[0].warnings);
   });
 });
 

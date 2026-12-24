@@ -1,4 +1,5 @@
 import { FileSignature } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
 
@@ -16,6 +17,14 @@ function assetLabel(asset: Input['asset']) {
   // The name can be anything, such as that of another asset.
   const kind = asset.kind === 'token' ? 'CAT' : asset.kind.toUpperCase();
   return `${kind} ${asset.ticker ?? asset.name ?? asset.assetId ?? ''}`;
+}
+
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+      {children}
+    </div>
+  );
 }
 
 /** Only an odd amount is the singleton itself. Anything else it creates is XCH. */
@@ -63,10 +72,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               label='Declared fee'
               value={String(summary.declaredFee)}
             />
-            <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+            <Warning>
               The fee this transaction actually pays differs from the fee it
               declares.
-            </div>
+            </Warning>
           </>
         ) : null}
       </div>
@@ -81,9 +90,9 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               Input {inputIndex + 1} · {assetLabel(input.asset)}
             </div>
             {input.asset?.isRevocable ? (
-              <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+              <Warning>
                 The issuer can take this token back at any time.
-              </div>
+              </Warning>
             ) : null}
             <ApprovalDetailRow label='Amount' value={String(input.amount)} />
             <ApprovalDetailRow
@@ -126,11 +135,25 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                   ) : (
                     <ApprovalDetailRow
                       label='To'
-                      value={output.address}
+                      value={output.clawback?.receiverAddress ?? output.address}
                       mono
                       breakAll
                     />
                   )}
+                  {output.clawback ? (
+                    <>
+                      <ApprovalDetailRow
+                        label='Can be taken back by'
+                        value={output.clawback.senderAddress}
+                        mono
+                        breakAll
+                      />
+                      <Warning>
+                        Until it&apos;s claimed, somebody else can take this
+                        back.
+                      </Warning>
+                    </>
+                  ) : null}
                 </div>
               ))}
             </div>
