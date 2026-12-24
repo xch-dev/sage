@@ -1,0 +1,34 @@
+import { t } from '@lingui/core/macro';
+import { useEffect } from 'react';
+import { toast } from 'react-toastify';
+import { commands, events } from '../bindings';
+
+/** Says when coins of a token aren't kept, since they'd be missing without a reason otherwise. */
+export function useIgnoredTokens() {
+  useEffect(() => {
+    const unlisten = events.syncEvent.listen(async (event) => {
+      if (event.payload.type !== 'revocable_token_ignored') return;
+
+      const { asset_id, was_held } = event.payload;
+
+      const token = await commands
+        .getToken({ asset_id })
+        .then((response) => response.token)
+        .catch(() => null);
+      const name = token?.ticker ?? token?.name ?? `${asset_id.slice(0, 8)}...`;
+
+      const message = was_held
+        ? t`You received ${name} that can't be taken back from you. The ${name} you had before could be, so it's no longer shown or counted in your balance.`
+        : t`You were sent ${name} that can be taken back from you at any time, on different terms than the ${name} you already have. It isn't shown or counted in your balance. If this was for a payment or trade, don't treat it as paid.`;
+
+      toast.warn(message, {
+        autoClose: false,
+        toastId: `revocable-token-ignored-${was_held}-${asset_id}`,
+      });
+    });
+
+    return () => {
+      unlisten.then((u) => u());
+    };
+  }, []);
+}

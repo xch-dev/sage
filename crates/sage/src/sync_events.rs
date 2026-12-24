@@ -28,6 +28,12 @@ pub fn api_sync_event(event: SyncEvent) -> Option<ApiEvent> {
         | SyncEvent::OfferUpdated { .. } => ApiEvent::CoinState,
         SyncEvent::PuzzleBatchSynced => ApiEvent::PuzzleBatchSynced,
         SyncEvent::CatInfo => ApiEvent::CatInfo,
+        SyncEvent::RevocableTokenIgnored { asset_id, was_held } => {
+            ApiEvent::RevocableTokenIgnored {
+                asset_id: asset_id.to_string(),
+                was_held,
+            }
+        }
         SyncEvent::DidInfo => ApiEvent::DidInfo,
         SyncEvent::NftData => ApiEvent::NftData,
         SyncEvent::WalletChanged { .. } | SyncEvent::NetworkChanged { .. } => return None,
@@ -61,7 +67,8 @@ impl RefreshEvent {
             ApiEvent::Start { .. }
             | ApiEvent::Stop
             | ApiEvent::Subscribed
-            | ApiEvent::TransactionFailed { .. } => None,
+            | ApiEvent::TransactionFailed { .. }
+            | ApiEvent::RevocableTokenIgnored { .. } => None,
         }
     }
 
@@ -176,6 +183,17 @@ mod tests {
                 Some(json!({ "type": "puzzle_batch_synced" })),
             ),
             (SyncEvent::CatInfo, Some(json!({ "type": "cat_info" }))),
+            (
+                SyncEvent::RevocableTokenIgnored {
+                    asset_id: id,
+                    was_held: true,
+                },
+                Some(json!({
+                    "type": "revocable_token_ignored",
+                    "asset_id": id.to_string(),
+                    "was_held": true,
+                })),
+            ),
             (SyncEvent::DidInfo, Some(json!({ "type": "did_info" }))),
             (SyncEvent::NftData, Some(json!({ "type": "nft_data" }))),
             (

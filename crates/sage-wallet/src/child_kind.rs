@@ -405,6 +405,18 @@ impl ChildKind {
         Ok(Self::Unknown)
     }
 
+    /// What the CAT is, if the coin is one.
+    pub fn cat_info(&self) -> Option<&CatInfo> {
+        match self {
+            Self::Cat { info, .. }
+            | Self::PartialOffer {
+                cat: Some((info, _)),
+                ..
+            } => Some(info),
+            _ => None,
+        }
+    }
+
     pub fn custody_p2_puzzle_hashes(&self) -> Vec<Bytes32> {
         match self {
             // TODO: Should we add the puzzle hash of the coin as a candidate?

@@ -147,6 +147,7 @@ impl PuzzleQueue {
         let mut subscriptions = Vec::new();
         let mut send_events = false;
         let mut offer_updates: Vec<(Bytes32, OfferStatus)> = Vec::new();
+        let mut ignored_tokens = Vec::new();
 
         while let Some((addr, root, fetched)) = futures.next().await {
             let root_id = root.coin_state.coin.coin_id();
@@ -170,6 +171,7 @@ impl PuzzleQueue {
                     send_events |= saved.has_changed;
                     subscriptions.extend(saved.subscriptions);
                     offer_updates.extend(saved.offer_update);
+                    ignored_tokens.extend(saved.ignored_tokens);
                 }
                 Err(error) => {
                     debug!("Failed to sync {} from peer {}: {}", root_id, addr, error);
@@ -202,6 +204,13 @@ impl PuzzleQueue {
         for (offer_id, status) in offer_updates {
             self.sync_sender
                 .send(SyncEvent::OfferUpdated { offer_id, status })
+                .await
+                .ok();
+        }
+
+        for (asset_id, was_held) in ignored_tokens {
+            self.sync_sender
+                .send(SyncEvent::RevocableTokenIgnored { asset_id, was_held })
                 .await
                 .ok();
         }
@@ -329,7 +338,18 @@ impl PuzzleQueue {
 
             tx.insert_coin(item.coin_state).await?;
 
-            let is_inserted = validate_wallet_coin(&mut tx, coin_id, &kind).await?
+            let is_valid = validate_wallet_coin(&mut tx, coin_id, &kind).await?;
+
+            if is_valid
+                && let Some(info) = kind.cat_info()
+                && let Some(existing) = tx.existing_hidden_puzzle_hash(info.asset_id).await?
+                && existing != info.hidden_puzzle_hash
+            {
+                let was_held = info.hidden_puzzle_hash.is_none();
+                saved.ignored_tokens.push((info.asset_id, was_held));
+            }
+
+            let is_inserted = is_valid
                 && insert_puzzle(
                     &mut tx,
                     item.coin_state,
@@ -384,6 +404,8 @@ impl PuzzleQueue {
 struct SavedCoins {
     subscriptions: Vec<Bytes32>,
     offer_update: Option<(Bytes32, OfferStatus)>,
+    /// See [`SyncEvent::RevocableTokenIgnored`].
+    ignored_tokens: Vec<(Bytes32, bool)>,
     has_changed: bool,
 }
 
@@ -558,7 +580,7 @@ mod tests {
     use tokio::time::{sleep, timeout};
 
     use super::fetch_puzzles;
-    use crate::{TestWallet, WalletPeer};
+    use crate::{SyncEvent, TestWallet, WalletPeer};
 
     fn payer() -> BlsPair {
         BlsPair::new(1000)
@@ -1415,6 +1437,70 @@ mod tests {
             .owned_nfts(NftFilter::default(), NftSortMode::Name, true, 10, 0)
             .await?;
         assert_eq!(nfts[0].nft_info.edition_number, Some(u64::MAX));
+
+        Ok(())
+    }
+
+    /// A token that can be taken back isn't mixed up with the same one that can't be, and the wallet
+    /// says so, since the coins would otherwise be missing without a reason.
+    #[test(tokio::test)]
+    async fn test_ignored_revocable_token() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(0).await?;
+        let layer = payer_layer();
+        let own: Bytes32 = layer.tree_hash().into();
+        let hidden_puzzle_hash = Bytes32::new([8; 32]);
+
+        for is_revocable_first in [false, true] {
+            let mut ctx = SpendContext::new();
+            let parent = payer_coin(&alice, 1000).await;
+            let own_hint = ctx.hint(own)?;
+            let hint = ctx.hint(alice.puzzle_hash)?;
+            let (issue, cats) = Cat::single_issuance(
+                &mut ctx,
+                parent.coin_id(),
+                None,
+                1000,
+                Conditions::new()
+                    .create_coin(own, 600, own_hint)
+                    .create_coin(own, 400, own_hint),
+            )?;
+            layer.spend(&mut ctx, parent, issue)?;
+            let asset_id = cats[0].info.asset_id;
+
+            // Anyone can make their own coins revocable.
+            let info = CatInfo::new(asset_id, Some(hidden_puzzle_hash), own);
+            let wrapped =
+                Conditions::new().create_coin(info.inner_puzzle_hash().into(), 600, own_hint);
+            let wrap = layer.spend_with_conditions(&mut ctx, wrapped)?;
+            let mut revocable = cats[0].child(info.inner_puzzle_hash().into(), 600);
+            revocable.info = info;
+            Cat::spend_all(&mut ctx, &[CatSpend::new(cats[0], wrap)])?;
+            push(&alice, ctx.take()).await?;
+
+            let mut coins = [cats[1], revocable];
+            if is_revocable_first {
+                coins.reverse();
+            }
+
+            for cat in coins {
+                let sent = Conditions::new().create_coin(alice.puzzle_hash, cat.coin.amount, hint);
+                let sent = layer.spend_with_conditions(&mut ctx, sent)?;
+                Cat::spend_all(&mut ctx, &[CatSpend::new(cat, sent)])?;
+                push(&alice, ctx.take()).await?;
+                alice.wait_for_puzzles().await;
+            }
+
+            alice
+                .consume_until(|event| {
+                    event
+                        == SyncEvent::RevocableTokenIgnored {
+                            asset_id,
+                            was_held: is_revocable_first,
+                        }
+                })
+                .await;
+            assert_eq!(alice.wallet.db.cat_balance(asset_id).await?, 400);
+        }
 
         Ok(())
     }

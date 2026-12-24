@@ -31,6 +31,7 @@ import { WalletConnectProvider } from './contexts/WalletConnectContext';
 import { WalletProvider } from './contexts/WalletContext';
 import { StartupError } from './components/StartupError';
 import useInitialization from './hooks/useInitialization';
+import { useIgnoredTokens } from './hooks/useIgnoredTokens';
 import { useTransactionFailures } from './hooks/useTransactionFailures';
 import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
@@ -199,6 +200,7 @@ function AppInner() {
   const [isLocaleInitialized, setIsLocaleInitialized] = useState(false);
 
   useTransactionFailures();
+  useIgnoredTokens();
 
   useEffect(() => {
     const initLocale = async () => {
