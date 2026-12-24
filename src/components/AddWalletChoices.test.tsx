@@ -27,6 +27,11 @@ it.each([
       </MemoryRouter>
     </I18nProvider>,
   );
-  fireEvent.click(screen.getByRole('button', { name }));
+  const choice = screen.getByRole('button', { name });
+  // A hover background would need text colors to match in every theme.
+  expect(choice.className).toMatch(/hover:border-/);
+  expect(choice.className).not.toMatch(/hover:bg-/);
+
+  fireEvent.click(choice);
   expect(screen.getByRole('status').textContent).toBe(path);
 });
