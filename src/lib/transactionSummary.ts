@@ -137,14 +137,11 @@ export function calculateTransaction(
       }
     }
 
-    if (input.asset?.kind === 'did') {
+    if (input.asset && input.asset.kind !== 'token') {
+      const { badge, label, sort } = describeSingleton(input.asset);
+
       if (!isEphemeral) {
-        spent.push({
-          badge: t`Profile`,
-          label: input.asset.name ?? t`Unnamed`,
-          coinId: input.coin_id,
-          sort: 3,
-        });
+        spent.push({ badge, label, coinId: input.coin_id, sort });
       }
 
       for (const output of input.outputs) {
@@ -154,73 +151,36 @@ export function calculateTransaction(
 
         if (BigNumber(output.amount).mod(2).eq(1)) {
           created.push({
-            badge: t`Profile`,
-            label: input.asset.name ?? t`Unnamed`,
-            assetKey: `did:${input.asset.asset_id ?? input.coin_id}`,
+            badge,
+            label,
+            assetKey: `${input.asset.kind}:${input.asset.asset_id ?? input.coin_id}`,
             asset: input.asset,
             ...outputRecipient(output),
-            sort: 3,
+            sort,
           });
-        }
-      }
-    }
-
-    if (input.asset?.kind === 'nft') {
-      if (!isEphemeral) {
-        spent.push({
-          badge: 'NFT',
-          label: input.asset.name ?? t`Unknown`,
-          coinId: input.coin_id,
-          sort: 4,
-        });
-      }
-
-      for (const output of input.outputs) {
-        if (inputCoinIds.has(output.coin_id)) {
           continue;
         }
 
-        if (BigNumber(output.amount).mod(2).isEqualTo(1)) {
-          created.push({
-            badge: 'NFT',
-            label: input.asset.name ?? t`Unknown`,
-            assetKey: `nft:${input.asset.asset_id ?? input.coin_id}`,
-            asset: input.asset,
-            ...outputRecipient(output),
-            sort: 4,
-          });
-        }
-      }
-    }
+        // Only the odd one is the asset itself. Its coin can make others, which are XCH.
+        const fungible = {
+          mojos: BigNumber(output.amount),
+          precision: xch.precision,
+          ticker: xch.ticker,
+        };
 
-    if (input.asset?.kind === 'option') {
-      if (!isEphemeral) {
-        spent.push({
-          badge: 'Option',
-          label: input.asset.name ?? t`Untitled`,
-          coinId: input.coin_id,
-          sort: 5,
+        created.push({
+          badge: 'Chia',
+          label: formatFungibleAmount(fungible),
+          assetKey: 'xch',
+          fungible,
+          asset: xchAsset(xch),
+          ...outputRecipient(output),
+          sort: 1,
         });
-      }
-
-      for (const output of input.outputs) {
-        if (inputCoinIds.has(output.coin_id)) {
-          continue;
-        }
-
-        if (BigNumber(output.amount).mod(2).isEqualTo(1)) {
-          created.push({
-            badge: 'Option',
-            label: input.asset.name ?? t`Untitled`,
-            assetKey: `option:${input.asset.asset_id ?? input.coin_id}`,
-            asset: input.asset,
-            ...outputRecipient(output),
-            sort: 5,
-          });
-        }
       }
     }
   }
+
   return {
     spent: spent.sort((a, b) => a.sort - b.sort),
     created: created.sort((a, b) => a.sort - b.sort),
@@ -233,6 +193,31 @@ export function calculateTransaction(
           input.outputs.every((output) => inputCoinIds.has(output.coin_id))
         ),
     ).length,
+  };
+}
+
+function describeSingleton({ kind, name }: Asset) {
+  if (kind === 'did') {
+    return { badge: t`Profile`, label: name ?? t`Unnamed`, sort: 3 };
+  }
+
+  return kind === 'nft'
+    ? { badge: 'NFT', label: name ?? t`Unknown`, sort: 4 }
+    : { badge: 'Option', label: name ?? t`Untitled`, sort: 5 };
+}
+
+function xchAsset({ ticker, precision }: Unit): Asset {
+  return {
+    asset_id: null,
+    name: 'Chia',
+    ticker,
+    precision,
+    icon_url: null,
+    description: null,
+    is_sensitive_content: false,
+    is_visible: true,
+    revocation_address: null,
+    kind: 'token',
   };
 }
 

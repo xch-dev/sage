@@ -292,6 +292,32 @@ describe('groupSentAssets', () => {
   });
 });
 
+it.each(['nft', 'did', 'option'])(
+  'lists the XCH that a coin of %s pays',
+  (kind) => {
+    const summary = {
+      fee: 0,
+      handles: [],
+      inputs: [
+        input('xch', 10_000, []),
+        {
+          ...input('single', 1, [
+            output('self', 1),
+            { ...output('other', 10_000), address: 'xch2', receiving: false },
+          ]),
+          asset: { asset_id: 'one', name: 'One', kind },
+        },
+      ],
+    } as unknown as TransactionSummary;
+    const { created } = calculateTransaction(xch, summary);
+
+    expect(created).toHaveLength(2);
+    expect(groupSentAssets(created)).toMatchObject([
+      { badge: 'Chia', total: '0.00000001 XCH', recipients: ['xch2'] },
+    ]);
+  },
+);
+
 describe('what outputs are for', () => {
   function created(purpose: string, amount: number) {
     const summary = {
