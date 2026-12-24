@@ -69,18 +69,38 @@ impl Sage {
     pub async fn resync(&mut self, req: Resync) -> Result<ResyncResponse> {
         let login = self.config.global.fingerprint == Some(req.fingerprint);
 
-        if login {
-            let wallet = self.wallet.clone();
-            self.config.global.fingerprint = None;
-            self.switch_wallet().await?;
-
-            // The sync that's still ending can't write to a closed database, so what it had already
-            // received doesn't come back after it's deleted.
-            if let Some(wallet) = wallet {
-                wallet.db.close().await;
-            }
+        if !login {
+            self.delete_synced_data(&req).await?;
+            return Ok(ResyncResponse {});
         }
 
+        let result = self.close_and_delete_synced_data(&req).await;
+
+        // The wallet can still be used if that failed. The settings were never saved without it.
+        self.config.global.fingerprint = Some(req.fingerprint);
+        let opened = self.switch_wallet().await;
+
+        result?;
+        opened?;
+
+        Ok(ResyncResponse {})
+    }
+
+    async fn close_and_delete_synced_data(&mut self, req: &Resync) -> Result<()> {
+        let wallet = self.wallet.clone();
+        self.config.global.fingerprint = None;
+        self.switch_wallet().await?;
+
+        // The sync that's still ending can't write to a closed database, so what it had already
+        // received doesn't come back after it's deleted.
+        if let Some(wallet) = wallet {
+            wallet.db.close().await;
+        }
+
+        self.delete_synced_data(req).await
+    }
+
+    async fn delete_synced_data(&self, req: &Resync) -> Result<()> {
         let pool = self.connect_to_database(req.fingerprint).await?;
 
         query!(
@@ -141,13 +161,7 @@ impl Sage {
         query("VACUUM").execute(&pool).await?;
         query("ANALYZE").execute(&pool).await?;
 
-        if login {
-            self.config.global.fingerprint = Some(req.fingerprint);
-            self.save_config()?;
-            self.switch_wallet().await?;
-        }
-
-        Ok(ResyncResponse {})
+        Ok(())
     }
 
     pub fn generate_mnemonic(&self, req: GenerateMnemonic) -> Result<GenerateMnemonicResponse> {
