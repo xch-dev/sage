@@ -38,6 +38,6 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 sqlx = { workspace = true, features = ["runtime-tokio"] }
 test-log = { workspace = true, features = ["trace"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 hex-literal = { workspace = true }
 tokio-tungstenite = { workspace = true }
