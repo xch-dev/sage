@@ -11,13 +11,13 @@ use chia_wallet_sdk::{
 use sage_api::{
     AcknowledgeVaultRecovery, AddVaultKey, Amount, CancelVaultOperation, ChangeVaultKeys,
     ContinueVaultRecovery, CreateVault, DeleteWallet, FindVaults, FinishVaultRecovery, GetKeys,
-    GetVault, GetVaultPayers, NewVaultKey, OutputPurpose, RaiseVaultOperationFee,
+    GetVault, GetVaultPayers, NewVaultKey, OutputPurpose, RaiseVaultOperationFee, Resync,
     StartVaultRecovery, StopVaultRecovery, VaultFinishOption, VaultInfo, VaultKeyRole,
     VaultOperationKind, VaultOperationState, VaultState, ViewCoinSpends,
 };
 use sage_database::{VaultConfig, VaultMember, VaultOperation, VaultSigners};
 use sage_wallet::{VaultStatus, build_vault, spend_everyday_side, spend_recovery_side};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use super::{
     vault_creation::{self, add_payer},
@@ -28,8 +28,8 @@ use super::{
     },
     vault_transactions::{pay, setup},
     vaults::{
-        WAIT, connected_app, create_vault, expect_error, import, mnemonic, secret_key, vault_id,
-        wait_until_confirmed,
+        WAIT, connected_app, create_vault, expect_error, import, mnemonic, secret_key, unix_time,
+        vault_id, wait_until_confirmed,
     },
     *,
 };
@@ -1316,4 +1316,246 @@ async fn test_stopped_elsewhere_before_sage_could() -> Result<()> {
     let info = wait_for(&app, |info| info.state == VaultState::Active).await?;
     assert!(info.stopped_recovery.is_some());
     Ok(())
+}
+
+/// By the time that a real wait is over, what was signed at its start has expired, so it has to be
+/// signed again. If the paying wallet is gone, that's without a fee.
+#[tokio::test]
+async fn test_expired_finish_after_deleting_the_payer() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[1000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+    set_elapsed(&app, 0).await?;
+
+    // It's an hour by default, and the wait is at least that long.
+    let wallet = app.sage.read().await.wallet()?;
+    wallet.set_transaction_expiration(2);
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        when_ready: true,
+        ..finish()
+    })
+    .await?;
+    wallet.set_transaction_expiration(3600);
+    app.delete_wallet(DeleteWallet {
+        fingerprint: payer,
+        delete_keys: true,
+    })
+    .await?;
+    sleep(Duration::from_secs(3)).await;
+
+    pass_wait(&app).await?;
+    let info = wait_for_change(&app).await?;
+    assert_eq!(info.state, VaultState::Active);
+    let operation = last_operation(&app).await?;
+    assert_eq!((operation.payer, operation.fee), (None, 0));
+    Ok(())
+}
+
+/// The key can be linked while the vault is closed, and what the vault is doing may not be known yet
+/// when it's opened.
+#[tokio::test]
+async fn test_finishing_is_reconsidered_after_a_resync() -> Result<()> {
+    let (app, fingerprint) = finish_for_somebody_else().await?;
+    app.import_wallet(ImportWallet {
+        name: "Main".to_string(),
+        key: mnemonic(1).to_string(),
+        derivation_index: 0,
+        hardened: None,
+        unhardened: None,
+        save_secrets: true,
+        login: true,
+        emoji: None,
+    })
+    .await?;
+    let key = secret_key(1).public_key().get_fingerprint();
+    wait_until_linked(&app, key, &[fingerprint, key]).await?;
+
+    app.sage
+        .write()
+        .await
+        .resync(Resync {
+            fingerprint,
+            delete_coins: true,
+            delete_assets: false,
+            delete_files: false,
+            delete_offers: false,
+            delete_addresses: false,
+            delete_blocks: false,
+        })
+        .await?;
+    update_peak(&app).await;
+    app.login(Login { fingerprint }).await?;
+    let info = wait_for(&app, |info| info.recovery.is_some()).await?;
+    let recovery = info.recovery.expect("it's running");
+    assert!(recovery.can_stop);
+    assert_eq!(recovery.finish, VaultFinishOption::StopInstead);
+
+    pass_wait(&app).await?;
+    sleep(Duration::from_secs(3)).await;
+    let info = vault(&app).await?;
+    assert_eq!(
+        info.state,
+        VaultState::Recovering,
+        "somebody else's key is in charge now"
+    );
+    expect_stopping(&info);
+    Ok(())
+}
+
+/// The user cancels stopping the recovery, and stops it in another way, but the first one is confirmed
+/// after all. Nobody else has done anything.
+#[tokio::test]
+async fn test_cancelled_stop_is_confirmed() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+
+    disconnect(&app).await;
+    app.stop_vault_recovery(stop(None)).await?;
+    let first = last_operation(&app).await?.spend_bundle;
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    app.stop_vault_recovery(stop(Some(5))).await?;
+
+    // Nodes had it before it was cancelled.
+    app.sim.lock().await.new_transaction(first)?;
+    reconnect(&app).await?;
+
+    let info = wait_for(&app, |info| info.state == VaultState::Active).await?;
+    assert_eq!(info.stopped_recovery, None);
+    Ok(())
+}
+
+/// The user cancels stopping the recovery, and lets it go on. Then somebody else stops it.
+#[tokio::test]
+async fn test_stopped_elsewhere_after_a_cancelled_stop() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    let config = wallet.vault_status().await?.config.expect("known");
+
+    disconnect(&app).await;
+    wallet.set_transaction_expiration(1);
+    app.stop_vault_recovery(stop(None)).await?;
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    replace_elsewhere(&app, &config).await?;
+    reconnect(&app).await?;
+
+    wait_for(&app, |info| info.state == VaultState::Active).await?;
+    let status = wallet.vault_status().await?;
+    let height = status
+        .history
+        .current()
+        .and_then(|current| current.created_height)
+        .expect("on chain");
+    let later = i64::try_from(unix_time()?)? + 3600;
+    wallet
+        .db
+        .insert_block(height, Bytes32::default(), Some(later), false)
+        .await?;
+    wait_for(&app, |info| info.stopped_recovery.is_some()).await?;
+    Ok(())
+}
+
+/// Nodes still have a finish that was cancelled, so stopping the recovery has to pay more than it, the
+/// same as before it was cancelled.
+#[tokio::test]
+async fn test_stop_replaces_a_cancelled_finish() -> Result<()> {
+    let (mut app, fingerprint, _) = setup().await?;
+    let (payer, _) = add_payer(&mut app, &[1000]).await?;
+    app.login(Login { fingerprint }).await?;
+    wait_for(&app, |info| info.setup.is_some()).await?;
+    wait_until_confirmed(&app, 2000).await?;
+    super::vault_keys::fund(&app, 30_000_000).await?;
+    app.start_vault_recovery(start(Some(2))).await?;
+    wait_for_recovery(&app).await?;
+    wait_until_final(&app).await?;
+
+    // The simulator still turns it down, so it stays pending.
+    set_elapsed(&app, WAIT).await?;
+    app.finish_vault_recovery(FinishVaultRecovery {
+        payer: Some(payer),
+        fee: Amount::u64(100),
+        ..finish()
+    })
+    .await?;
+    let quote = || StopVaultRecovery {
+        fee_per_cost: Some(0.000_001),
+        auto_submit: false,
+        ..stop(None)
+    };
+    let before = app.stop_vault_recovery(quote()).await?.fee;
+    assert_eq!(before, Amount::u64(10_000_100));
+
+    app.cancel_vault_operation(CancelVaultOperation {
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit: true,
+    })
+    .await?;
+    assert_eq!(app.stop_vault_recovery(quote()).await?.fee, before);
+    Ok(())
+}
+
+/// Until block times are known again, the wait counts as over. But that a finish was checked by then
+/// doesn't count once it turns out not to be.
+#[tokio::test]
+async fn test_finish_is_not_ready_without_block_times() -> Result<()> {
+    let (app, fingerprint) = finish_for_somebody_else().await?;
+    let wait_until_ready = async |app: &TestApp, is_ready: bool| -> Result<()> {
+        timeout(Duration::from_secs(30), async {
+            let wallet = app.sage.read().await.wallet()?;
+            while wallet
+                .db
+                .vault_operations()
+                .await?
+                .pop()
+                .expect("it's scheduled")
+                .is_ready
+                != is_ready
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+            Ok(())
+        })
+        .await?
+    };
+    wait_until_ready(&app, false).await?;
+
+    app.sage
+        .write()
+        .await
+        .resync(Resync {
+            fingerprint,
+            delete_coins: true,
+            delete_assets: false,
+            delete_files: false,
+            delete_offers: false,
+            delete_addresses: false,
+            delete_blocks: true,
+        })
+        .await?;
+    update_peak(&app).await;
+    wait_for(&app, |info| info.recovery.is_some()).await?;
+    wait_until_ready(&app, true).await?;
+    set_elapsed(&app, 0).await?;
+    wait_until_ready(&app, false).await
 }

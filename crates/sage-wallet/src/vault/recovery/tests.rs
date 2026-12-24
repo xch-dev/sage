@@ -174,10 +174,16 @@ async fn test_start_and_finish() -> anyhow::Result<()> {
     )
     .await?;
     sleep(Duration::from_secs(1)).await;
-    assert!(!is_confirmed(operation(&wallet).await?.as_ref()));
+    let row = operation(&wallet).await?.expect("it's pending");
+    assert!(!is_confirmed(Some(&row)));
 
+    // Sage only lets it go on after the wait, once it has checked it again.
+    assert!(!row.is_ready);
     set_times(&wallet, 5000, 5000 + wait).await?;
     assert_eq!(is_wait_over(&wallet).await?, Some(true));
+    let mut tx = wallet.wallet.db.tx().await?;
+    tx.set_vault_operation_ready(row.id, true).await?;
+    tx.commit().await?;
     wait_for_operation(&wallet, is_confirmed).await?;
     let finished = started.child(layout.clone()).child(layout);
     wait_for_vault(&mut wallet, &finished).await?;

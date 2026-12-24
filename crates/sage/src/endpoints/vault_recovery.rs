@@ -16,6 +16,7 @@ use sage_database::{
     VaultSigners,
 };
 use sage_wallet::{VaultMarker, VaultSafetyError, VaultStatus, Wallet, WalletError};
+use tokio::sync::RwLock;
 
 use crate::{
     Error, Result, Sage, check_separate_vault_keys, find_vault_key, parse_amount, parse_key,
@@ -159,7 +160,7 @@ impl Sage {
         let _guard = wallet.lock_spends().await;
         let status = wallet.vault_status().await?;
         ensure_recovering(&status)?;
-        let replaced = replaced_operation(&wallet.db).await?;
+        ensure_not_stopping(&wallet.db).await?;
 
         let side = status.everyday_side().ok_or(Error::UnknownVaultSetup)?;
 
@@ -218,9 +219,21 @@ impl Sage {
 
         // Nodes may already have what finishes the recovery, which they only replace for more.
         // Stopping it is too important to insist on that if the user picked another fee.
-        let lowest_fee = replaced
-            .filter(|row| row.operation.kind == VaultOperationKind::FinishRecovery)
-            .map_or(0, |row| lowest_replacement_fee(row.operation.fee));
+        // One that was cancelled is still theirs to confirm.
+        let lowest_fee = wallet
+            .db
+            .vault_operations()
+            .await?
+            .iter()
+            .filter(|row| {
+                row.operation.kind == VaultOperationKind::FinishRecovery
+                    && row.is_ready
+                    && row.confirmed_height.is_none()
+                    && !row.is_failed
+            })
+            .map(|row| lowest_replacement_fee(row.operation.fee))
+            .max()
+            .unwrap_or(0);
 
         let request = OperationRequest {
             payer: req.payer,
@@ -401,21 +414,7 @@ impl Sage {
     /// Doesn't finish a recovery anymore if it turns out that Sage can stop it, which is safer than
     /// handing the vault to somebody else's keys. The user agreed to that when it wasn't possible.
     pub(crate) async fn reconsider_finishing(&mut self) -> Result<()> {
-        let wallet = self.wallet()?;
-
-        if wallet.kind.launcher_id().is_none() {
-            return Ok(());
-        }
-
-        let (_, keys) = self.open_vault(&wallet)?;
-        let status = wallet.vault_status().await?;
-        let option = finish_option(&status, &keys);
-
-        let is_finishing = pending_operation(&wallet.db)
-            .await
-            .is_ok_and(|row| row.operation.kind == VaultOperationKind::FinishRecovery);
-
-        if is_finishing && option == VaultFinishOption::StopInstead {
+        if self.should_stop_instead().await? {
             self.cancel_vault_operation(CancelVaultOperation {
                 fee: Amount::u64(0),
                 fee_per_cost: None,
@@ -425,6 +424,34 @@ impl Sage {
         }
 
         Ok(())
+    }
+
+    /// Does the same once what the vault is doing is known, which could be after it was opened.
+    pub(super) async fn reconsider_finishing_if_needed(sage: &RwLock<Self>) -> Result<()> {
+        if sage.read().await.should_stop_instead().await? {
+            sage.write().await.reconsider_finishing().await?;
+        }
+
+        Ok(())
+    }
+
+    /// Whether Sage is about to finish a recovery that it can stop.
+    pub(super) async fn should_stop_instead(&self) -> Result<bool> {
+        let Ok(wallet) = self.wallet() else {
+            return Ok(false);
+        };
+
+        if wallet.kind.launcher_id().is_none()
+            || !pending_operation(&wallet.db)
+                .await
+                .is_ok_and(|row| row.operation.kind == VaultOperationKind::FinishRecovery)
+        {
+            return Ok(false);
+        }
+
+        let (_, keys) = self.open_vault(&wallet)?;
+        let status = wallet.vault_status().await?;
+        Ok(finish_option(&status, &keys) == VaultFinishOption::StopInstead)
     }
 
     /// Forgets the recovery keys that were entered for any vault.
@@ -515,13 +542,12 @@ impl Sage {
 
 /// Stopping a recovery is urgent, so it takes the place of anything else that Sage was about to do.
 /// None of that can be confirmed while the vault is being recovered, except for finishing it.
-async fn replaced_operation(db: &Database) -> Result<Option<VaultOperationRow>> {
+async fn ensure_not_stopping(db: &Database) -> Result<()> {
     match pending_operation(db).await {
         Ok(row) if row.operation.kind == VaultOperationKind::StopRecovery => {
             Err(Error::VaultAlreadyChanging)
         }
-        Ok(row) => Ok(Some(row)),
-        Err(Error::VaultNotPending) => Ok(None),
+        Ok(_) | Err(Error::VaultNotPending) => Ok(()),
         Err(error) => Err(error),
     }
 }

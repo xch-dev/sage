@@ -44,7 +44,9 @@ recovery state
   number. It stays the same when the keys change.
 
 The recovery path can't spend the vault's coins, so another wallet in Sage pays the fee for starting
-and finishing a recovery. If there's none that can, the recovery is submitted without a fee.
+and finishing a recovery. If there's none that can, the recovery is submitted without a fee. The same
+happens if the wallet that was paying has been deleted when a step has to be signed again, because the
+user didn't agree to pay with another one.
 
 ## The recovery marker
 

@@ -409,7 +409,7 @@ impl Sage {
 
         // If Sage turns out to have an everyday key, the recovery is stopped instead.
         if row.operation.kind == VaultOperationKind::FinishRecovery
-            && !self.is_open_vault_searched().await?
+            && (!self.is_open_vault_searched().await? || self.should_stop_instead().await?)
         {
             return Ok(());
         }
@@ -578,9 +578,18 @@ impl Sage {
                 .filter(|&expires_at| replaced_fee.is_some() && expires_at > unix_time()),
         };
 
+        // If the paying wallet is gone, it's still better to go on than to do nothing. The user didn't
+        // agree to pay with another one, so there's no fee.
+        let is_payer_gone = replaced_fee.is_none()
+            && row
+                .operation
+                .payer
+                .is_some_and(|fingerprint| !self.is_vault_payer(fingerprint));
+        let fee = if is_payer_gone { 0 } else { fee };
+
         let payer = match row.operation.payer {
-            Some(fingerprint) => Some(self.vault_payer(fingerprint).await?),
-            None => None,
+            Some(fingerprint) if !is_payer_gone => Some(self.vault_payer(fingerprint).await?),
+            _ => None,
         };
         let _payer_guard = match &payer {
             Some(payer) => Some(payer.lock_spends().await),
@@ -624,11 +633,20 @@ impl Sage {
             let is_waiting =
                 is_vault_operation_waiting(&wallet.db, &status, row.operation.kind).await?;
 
-            hold_payment(launcher_id, payer.as_deref(), &made).await?;
+            // Until then, the paying wallet can use its coins for something else.
+            if !is_waiting {
+                hold_payment(launcher_id, payer.as_deref(), &made).await?;
+            }
 
             let mut tx = wallet.db.tx().await?;
-            tx.update_vault_operation(row.id, &spend_bundle, fee, made.expires_at)
-                .await?;
+            tx.update_vault_operation(
+                row.id,
+                &spend_bundle,
+                payer.as_ref().map(|payer| payer.fingerprint),
+                fee,
+                made.expires_at,
+            )
+            .await?;
             tx.set_vault_operation_ready(row.id, !is_waiting).await?;
 
             if plan.kind == VaultOperationKind::StopRecovery {
@@ -637,6 +655,7 @@ impl Sage {
                     launcher_id,
                     &spend_bundle.coin_spends,
                     row.operation.inner_puzzle_hash,
+                    made.expires_at,
                 )
                 .await?;
             }
@@ -825,6 +844,7 @@ impl Sage {
                 wallet.launcher_id()?,
                 &spend_bundle.coin_spends,
                 inner_puzzle_hash,
+                made.expires_at,
             )
             .await?;
         }
@@ -1003,12 +1023,14 @@ pub async fn run_vault_operations(sage: Weak<RwLock<Sage>>) {
         let interval = {
             let linked = Sage::link_vault_keys(&sage).await;
             let others = Sage::link_keys_of_closed_vaults(&sage).await;
+            let reconsidered = Sage::reconsider_finishing_if_needed(&sage).await;
             let sage = sage.read().await;
 
             // None of these keeps the others from being done. The same thing usually keeps going wrong.
             let error = [
                 linked,
                 others,
+                reconsidered,
                 sage.sign_missing_markers().await,
                 sage.forget_entered_keys().await,
                 sage.continue_vault_operation().await,
@@ -1043,15 +1065,16 @@ async fn remember_vault_stop(
     launcher_id: Bytes32,
     coin_spends: &[CoinSpend],
     inner_puzzle_hash: Bytes32,
+    expires_at: Option<u64>,
 ) -> Result<()> {
-    if let Some(spend) = PendingVaultSpend::find(launcher_id, coin_spends) {
-        tx.set_vault_recovery_stopped(
-            spend.inner_puzzle_hash,
-            SignedVaultStop {
-                coin_id: spend.coin.coin_id(),
-                inner_puzzle_hash,
-            },
-        )
+    let spend = PendingVaultSpend::find(launcher_id, coin_spends);
+
+    if let Some((spend, expiration_timestamp)) = spend.zip(expires_at) {
+        tx.insert_signed_vault_stop(SignedVaultStop {
+            coin_id: spend.coin.coin_id(),
+            inner_puzzle_hash,
+            expiration_timestamp,
+        })
         .await?;
     }
 

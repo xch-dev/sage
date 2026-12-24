@@ -132,6 +132,7 @@ impl DatabaseTx<'_> {
         &mut self,
         id: i64,
         spend_bundle: &SpendBundle,
+        payer: Option<u32>,
         fee: u64,
         expiration_timestamp: Option<u64>,
     ) -> Result<()> {
@@ -139,7 +140,7 @@ impl DatabaseTx<'_> {
             "
             UPDATE vault_operations SET
                 spend_bundle = ?1, fee = ?2, expiration_timestamp = ?3, error = NULL,
-                last_expiration_timestamp = MAX(last_expiration_timestamp, ?3)
+                last_expiration_timestamp = MAX(last_expiration_timestamp, ?3), payer = ?5
             WHERE id = ?4
             ",
         )
@@ -147,6 +148,7 @@ impl DatabaseTx<'_> {
         .bind(fee.to_be_bytes().as_slice())
         .bind(expiration_timestamp.map(i64::try_from).transpose()?)
         .bind(id)
+        .bind(payer)
         .execute(&mut *self.tx)
         .await?;
 

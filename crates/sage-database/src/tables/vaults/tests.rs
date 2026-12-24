@@ -352,7 +352,8 @@ async fn test_operations() -> anyhow::Result<()> {
 
     // Every attempt could be confirmed until it expires, and so could what's about to be replaced.
     let last = |rows: Vec<VaultOperationRow>| rows.last().expect("saved").last_expiration_timestamp;
-    tx.update_vault_operation(id, &retry, 5, Some(50)).await?;
+    tx.update_vault_operation(id, &retry, Some(1), 5, Some(50))
+        .await?;
     assert_eq!(last(tx.vault_operations().await?), Some(100));
     let shorter = VaultOperation {
         expiration_timestamp: Some(60),
@@ -370,12 +371,14 @@ async fn test_operations() -> anyhow::Result<()> {
     assert_eq!(last(tx.vault_operations().await?), None);
     tx.delete_vault_operation(endless_id).await?;
 
-    tx.update_vault_operation(id, &retry, 5, None).await?;
+    tx.update_vault_operation(id, &retry, Some(1), 5, None)
+        .await?;
     let operations = tx.vault_operations().await?;
     assert_eq!(
         operations[0].operation,
         VaultOperation {
             spend_bundle: retry,
+            payer: Some(1),
             fee: 5,
             expiration_timestamp: None,
             ..operation
