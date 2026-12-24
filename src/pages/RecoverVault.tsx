@@ -292,7 +292,7 @@ function Choice({
       role='radio'
       aria-checked={isSelected}
       onClick={onSelect}
-      className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring ${isSelected ? 'border-primary bg-accent text-accent-foreground' : 'hover:bg-accent hover:text-accent-foreground'}`}
+      className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left text-sm transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring ${isSelected ? 'border-primary' : 'hover:border-foreground/60'}`}
     >
       <Icon className='h-4 w-4 shrink-0' aria-hidden='true' />
       <span className='min-w-0 flex-1'>
