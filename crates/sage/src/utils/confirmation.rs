@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
@@ -7,7 +7,7 @@ use sage_api::{
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
-use sage_wallet::{CoinKind, Transaction, compute_nft_info};
+use sage_wallet::{CoinKind, Transaction, compute_nft_info, replaceable_coin_ids};
 
 use crate::{Error, HandleSend, Result, Sage};
 
@@ -33,6 +33,10 @@ impl Sage {
         let wallet = self.wallet()?;
 
         let cost = self.cost_rules().await?.cost(&coin_spends);
+        let replaceable = match wallet.kind.launcher_id() {
+            Some(launcher_id) => replaceable_coin_ids(launcher_id, &coin_spends)?,
+            None => HashSet::new(),
+        };
         let transaction = Transaction::from_coin_spends(coin_spends)?;
         let declared_fee = transaction.fee;
         // A transaction that leaves less than its declared fee can't be valid on its own, so
@@ -152,11 +156,13 @@ impl Sage {
 
                 let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
 
+                let is_unspent_offer = p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+                    && !input_coins.contains_key(&output.coin.coin_id());
+                let is_replaceable = replaceable.contains(&output.coin.coin_id());
+
                 let purpose = if is_marker(output.coin) {
                     Some(OutputPurpose::VaultMarker)
-                } else if p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
-                    && !input_coins.contains_key(&output.coin.coin_id())
-                {
+                } else if is_unspent_offer || is_replaceable {
                     Some(OutputPurpose::Trade)
                 } else {
                     None
@@ -167,7 +173,7 @@ impl Sage {
                     amount: Amount::u64(output.coin.amount),
                     address,
                     receiving: wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
-                    burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
+                    burning: p2_puzzle_hash == BURN_PUZZLE_HASH && !is_replaceable,
                     purpose,
                 });
             }

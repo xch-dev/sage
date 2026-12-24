@@ -2,17 +2,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use chia_wallet_sdk::{
-    chia::puzzle_types::Memos,
+    chia::puzzle_types::{
+        Memos,
+        cat::GenesisByCoinIdTailArgs,
+        offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+    },
+    clvm_traits::clvm_quote,
     clvm_utils::ToTreeHash,
-    driver::{P2Singleton, Vault, VaultInfo},
+    clvmr::NodePtr,
+    driver::{CatInfo, CatSpend, P2Singleton, Vault, VaultInfo},
     prelude::*,
+    puzzles::SETTLEMENT_PAYMENT_HASH,
     test::{BlsPair, sign_transaction},
+    types::{payment_assertion, tree_hash_notarized_payment},
     utils::Address,
 };
 use sage_api::{
     AddVaultKey, Combine, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit,
-    GetWalletAddress, ImportVault, SetChangeAddress, SetNetworkOverride, VaultKeyKind,
-    VaultKeyRole, VaultState, ViewCoinSpends, WalletKind,
+    GetWalletAddress, ImportVault, OutputPurpose, SetChangeAddress, SetNetworkOverride,
+    TransactionInput, VaultKeyKind, VaultKeyRole, VaultState, ViewCoinSpends, WalletKind,
 };
 use sage_database::{VaultConfig, VaultLayout};
 use sage_wallet::{
@@ -502,43 +510,59 @@ async fn test_view_only_vault_refuses_to_sign() -> Result<()> {
     Ok(())
 }
 
-/// Whatever comes in through the API is checked before it's signed for a vault.
-#[tokio::test]
-async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
-    let mut app = connected_app().await?;
-    let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
-    let launcher_id = create_vault(&app, &config, &[]).await?;
+/// A vault that's open, along with what it takes to ask it for something that Sage didn't make.
+struct OpenVault {
+    vault: Vault,
+    config: VaultConfig,
+    custody_hash: Bytes32,
+}
 
-    app.import_vault(import(vault_id(launcher_id), Some(mnemonic(1))))
-        .await?;
-    app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
-        .await;
+impl OpenVault {
+    async fn new(app: &mut TestApp) -> Result<Self> {
+        let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+        let launcher_id = create_vault(app, &config, &[]).await?;
 
-    let sage = app.sage.read().await;
-    let history = sage.wallet()?.db.vault_history(launcher_id).await?;
-    drop(sage);
-    let current = *history.current().expect("the vault should be synced");
-    let custody_hash = current.inner_puzzle_hash.expect("known puzzle");
-    let vault = Vault::new(
-        current.coin,
-        history.current_proof().expect("known parent"),
-        VaultInfo::new(launcher_id, custody_hash.into()),
-    );
+        app.import_vault(import(vault_id(launcher_id), Some(mnemonic(1))))
+            .await?;
+        app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
 
-    let p2 = P2Singleton::new(launcher_id, 0);
-    let coins = {
-        let mut sim = app.sim.lock().await;
-        [(); 2].map(|()| sim.new_coin(p2.tree_hash().into(), 1000))
-    };
+        let sage = app.sage.read().await;
+        let history = sage.wallet()?.db.vault_history(launcher_id).await?;
+        let current = *history.current().expect("the vault should be synced");
+        let custody_hash = current.inner_puzzle_hash.expect("known puzzle");
+        let vault = Vault::new(
+            current.coin,
+            history.current_proof().expect("known parent"),
+            VaultInfo::new(launcher_id, custody_hash.into()),
+        );
 
-    let spend = |coin: Coin,
-                 conditions: Conditions,
-                 target: Bytes32,
-                 expires_at: Option<u64>|
-     -> Result<SignCoinSpends> {
+        Ok(Self {
+            vault,
+            config,
+            custody_hash,
+        })
+    }
+
+    fn p2(&self) -> P2Singleton {
+        P2Singleton::new(self.vault.info.launcher_id, 0)
+    }
+
+    fn address(&self) -> Bytes32 {
+        self.p2().tree_hash().into()
+    }
+
+    /// Spends one of its coins, and recreates the vault with the puzzle hash.
+    fn spend(
+        &self,
+        coin: Coin,
+        conditions: Conditions,
+        target: Bytes32,
+        expires_at: Option<u64>,
+    ) -> Result<Vec<CoinSpend>> {
         let mut ctx = SpendContext::new();
-        let delegated = ctx.delegated_spend(conditions.reserve_fee(1000))?;
-        let spend = p2.spend(&mut ctx, custody_hash, 1, delegated)?;
+        let delegated = ctx.delegated_spend(conditions)?;
+        let spend = self.p2().spend(&mut ctx, self.custody_hash, 1, delegated)?;
         ctx.spend(coin, spend)?;
 
         let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
@@ -553,14 +577,34 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
         let delegated = ctx.delegated_spend(conditions)?;
         let spend = spend_everyday_side(
             &mut ctx,
-            &VaultLayout::Active(config.clone()),
+            &VaultLayout::Active(self.config.clone()),
             delegated,
             &[secret_key(1).public_key()],
         )?;
-        vault.spend(&mut ctx, &spend)?;
+        self.vault.spend(&mut ctx, &spend)?;
+        Ok(ctx.take())
+    }
+}
 
+/// Whatever comes in through the API is checked before it's signed for a vault.
+#[tokio::test]
+async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
+    let mut app = connected_app().await?;
+    let vault = OpenVault::new(&mut app).await?;
+    let custody_hash = vault.custody_hash;
+    let coins = {
+        let mut sim = app.sim.lock().await;
+        [(); 2].map(|()| sim.new_coin(vault.address(), 1000))
+    };
+
+    let spend = |coin: Coin,
+                 conditions: Conditions,
+                 target: Bytes32,
+                 expires_at: Option<u64>|
+     -> Result<SignCoinSpends> {
+        let coin_spends = vault.spend(coin, conditions.reserve_fee(1000), target, expires_at)?;
         Ok(SignCoinSpends {
-            coin_spends: ctx.take().iter().map(json_spend).collect(),
+            coin_spends: coin_spends.iter().map(json_spend).collect(),
             aggregated_signature: None,
             auto_submit: true,
             partial: false,
@@ -617,6 +661,141 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
 
     app.sign_coin_spends(request(custody_hash, Some(soon))?)
         .await?;
+
+    Ok(())
+}
+
+async fn view_for_signing(
+    app: &TestApp,
+    coin_spends: &[CoinSpend],
+) -> Result<Vec<TransactionInput>> {
+    let summary = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: coin_spends.iter().map(json_spend).collect(),
+            for_signing: true,
+        })
+        .await?
+        .summary;
+    Ok(summary.inputs)
+}
+
+/// Nobody is named who might not get what the vault pays.
+#[tokio::test]
+async fn test_requests_show_where_the_money_goes() -> Result<()> {
+    let mut app = connected_app().await?;
+    let vault = OpenVault::new(&mut app).await?;
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let merchant = Bytes32::new([8; 32]);
+    let (coin, incoming) = {
+        let mut sim = app.sim.lock().await;
+        (
+            sim.new_coin(vault.address(), 1000),
+            sim.new_coin(settlement, 3000),
+        )
+    };
+    let soon = Some(unix_time()? + 1000);
+    let address = |puzzle_hash| Address::new(puzzle_hash, "txch".to_string()).encode();
+
+    // The vault only insists on what it gets, so whoever submits this decides who it pays.
+    let mut ctx = SpendContext::new();
+    let price = NotarizedPayment::new(
+        Bytes32::new([1; 32]),
+        vec![Payment::new(vault.address(), 3000, Memos::None)],
+    );
+    let assertion = payment_assertion(settlement, tree_hash_notarized_payment(&ctx, &price));
+    let mut coin_spends = vault.spend(
+        coin,
+        Conditions::new()
+            .create_coin(settlement, 1000, Memos::None)
+            .with(assertion),
+        vault.custody_hash,
+        soon,
+    )?;
+    for (coin, payment) in [
+        (incoming, price),
+        (
+            Coin::new(coin.coin_id(), settlement, 1000),
+            NotarizedPayment::new(
+                Bytes32::new([2; 32]),
+                vec![Payment::new(merchant, 1000, Memos::None)],
+            ),
+        ),
+    ] {
+        coin_spends.push(SettlementLayer.construct_coin_spend(
+            &mut ctx,
+            coin,
+            SettlementPaymentsSolution::new(vec![payment]),
+        )?);
+    }
+
+    let outputs: Vec<_> = view_for_signing(&app, &coin_spends)
+        .await?
+        .into_iter()
+        .flat_map(|input| input.outputs)
+        .map(|output| (output.address, output.receiving, output.purpose))
+        .collect();
+    assert!(outputs.contains(&(address(merchant)?, false, Some(OutputPurpose::Trade))));
+    assert!(outputs.contains(&(address(vault.address())?, true, None)));
+
+    Ok(())
+}
+
+/// Whoever adds revocation terms to a token can take it back, and the vault has none of it that
+/// would tell it apart.
+#[tokio::test]
+async fn test_requests_cant_bring_in_a_revocable_token() -> Result<()> {
+    let mut app = connected_app().await?;
+    let vault = OpenVault::new(&mut app).await?;
+    let coin = app.sim.lock().await.new_coin(vault.address(), 1000);
+    let mut ctx = SpendContext::new();
+    let tail = ctx.curry(GenesisByCoinIdTailArgs::new(coin.coin_id()))?;
+    let hint = ctx.hint(vault.address())?;
+    let puzzle = ctx.alloc(&clvm_quote!(
+        Conditions::new()
+            .create_coin(vault.address(), 1000, hint)
+            .run_cat_tail(tail, NodePtr::NIL)
+    ))?;
+    let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+
+    for (hidden_puzzle_hash, is_allowed) in [
+        (Some(Bytes32::new([9; 32])), false),
+        (Some(vault.address()), true),
+        (None, true),
+    ] {
+        let info = CatInfo::new(ctx.tree_hash(tail).into(), hidden_puzzle_hash, puzzle_hash);
+        let eve = Coin::new(coin.coin_id(), info.puzzle_hash().into(), 1000);
+        let mut coin_spends = vault.spend(
+            coin,
+            Conditions::new()
+                .create_coin(eve.puzzle_hash, 1000, Memos::None)
+                .assert_concurrent_spend(eve.coin_id()),
+            vault.custody_hash,
+            Some(unix_time()? + 1000),
+        )?;
+        Cat::spend_all(
+            &mut ctx,
+            &[CatSpend::new(
+                Cat::new(eve, None, info),
+                Spend::new(puzzle, NodePtr::NIL),
+            )],
+        )?;
+        coin_spends.extend(ctx.take());
+
+        let result = app
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends: coin_spends.iter().map(json_spend).collect(),
+                for_signing: true,
+            })
+            .await;
+        let error = result.err().map(|error| error.to_string());
+        assert_eq!(
+            error
+                .as_ref()
+                .is_some_and(|error| error.contains("could take back the CAT")),
+            !is_allowed,
+            "{hidden_puzzle_hash:?}: {error:?}"
+        );
+    }
 
     Ok(())
 }

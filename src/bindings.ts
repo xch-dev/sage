@@ -4047,8 +4047,8 @@ export type OptionSortMode = "name" | "created_height" | "expiration_seconds"
  */
 export type OutputPurpose = 
 /**
- * It's offered in a trade that the transaction doesn't complete. Whoever does that decides
- * where it goes, so its address doesn't belong to anyone
+ * It's offered in a trade. Whoever completes that decides where it goes, even if the
+ * transaction already has an address for it
  */
 "trade" | 
 /**

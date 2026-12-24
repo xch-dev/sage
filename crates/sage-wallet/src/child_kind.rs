@@ -575,6 +575,20 @@ impl ChildKind {
         }
     }
 
+    /// Who can take the coin back, if it was sent with a take-back.
+    pub(crate) fn sender_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
+        match self {
+            Self::Clawback { info } => Some(info.sender_puzzle_hash),
+            Self::ClawbackV1 { info } => Some(info.sender_puzzle_hash),
+            Self::Cat { clawback, .. }
+            | Self::Did { clawback, .. }
+            | Self::Nft { clawback, .. }
+            | Self::Option { clawback, .. } => clawback.map(|clawback| clawback.sender_puzzle_hash),
+            Self::VaultReserved { asset, .. } => asset.sender_custody_p2_puzzle_hash(),
+            Self::Unknown | Self::Launcher | Self::PartialOffer { .. } => None,
+        }
+    }
+
     pub fn receiver_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
         match self {
             Self::Launcher | Self::Unknown => None,

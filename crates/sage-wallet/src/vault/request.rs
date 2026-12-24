@@ -158,8 +158,8 @@ fn approved_coin_ids(vault_spend: &CoinSpend) -> Result<HashSet<Bytes32>, Wallet
     Ok(coin_ids)
 }
 
-/// What the vault gets has to stay the vault's. Whoever sends something with a take-back can still
-/// undo that, even though it's shown to be for whoever receives it.
+/// Only the vault can take back what its coins create. Whoever sends something with a take-back can
+/// still undo that, even though it's shown to be for whoever receives it.
 fn check_take_backs(
     transaction: &VaultTransaction,
     inputs: &[OpenedInput],
@@ -172,11 +172,17 @@ fn check_take_backs(
         .filter(|input| certain.coin_ids.contains(&input.coin.coin_id()))
         .flat_map(|input| &input.outputs)
     {
-        if output
+        let is_taken_back_by_others = output
+            .kind
+            .sender_custody_p2_puzzle_hash()
+            .is_some_and(|sender| !is_own(&sender));
+        let is_received = output
             .kind
             .receiver_custody_p2_puzzle_hash()
-            .is_some_and(|receiver| is_own(&receiver))
-            && !output.kind.custody_p2_puzzle_hashes().iter().all(is_own)
+            .is_some_and(|receiver| is_own(&receiver));
+
+        if is_taken_back_by_others
+            || (is_received && !output.kind.custody_p2_puzzle_hashes().iter().all(is_own))
         {
             return Err(VaultSafetyError::Retractable);
         }
@@ -224,6 +230,77 @@ fn check_left_over(
     }
 
     Ok(())
+}
+
+/// The coins of a trade that whoever submits it could replace with others, so where they go isn't
+/// certain. That's everything that the vault's coins don't create themselves, apart from what they
+/// insist on being paid.
+pub fn replaceable_coin_ids(
+    launcher_id: Bytes32,
+    coin_spends: &[CoinSpend],
+) -> Result<HashSet<Bytes32>, WalletError> {
+    let Some(vault_spend) = PendingVaultSpend::find(launcher_id, coin_spends) else {
+        return Ok(HashSet::new());
+    };
+
+    let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?
+        .inputs
+        .into_iter()
+        .map(|input| {
+            let payments = parse_payments(&input.coin_spend)?;
+            Ok((OpenedInput::new(input)?, payments))
+        })
+        .collect::<Result<Vec<_>, WalletError>>()?;
+    let approved = coin_spends
+        .iter()
+        .find(|spend| spend.coin == vault_spend.coin)
+        .map(approved_coin_ids)
+        .transpose()?
+        .unwrap_or_default();
+    let certain = CertainSpends::from_approved(approved, inputs.iter().map(|(input, _)| input));
+    let is_certain = |input: &OpenedInput| certain.coin_ids.contains(&input.coin.coin_id());
+
+    if !inputs
+        .iter()
+        .any(|(input, _)| input.is_settlement && !is_certain(input))
+    {
+        return Ok(HashSet::new());
+    }
+
+    let mut insisted: HashSet<Announcement> = inputs
+        .iter()
+        .filter(|(input, _)| is_certain(input))
+        .flat_map(|(input, _)| input.assertions.iter().copied())
+        .collect();
+    let mut replaceable = HashSet::new();
+
+    for (input, payments) in &inputs {
+        if is_certain(input) {
+            continue;
+        }
+
+        // Each only has to be made once, no matter how many coins do.
+        let mut paid: Vec<(Bytes32, u64)> = payments
+            .iter()
+            .filter(|payment| insisted.remove(&payment.announcement))
+            .flat_map(|payment| payment.recipients.iter().copied())
+            .collect();
+
+        for output in &input.outputs {
+            let payment = Payment::from(output);
+            let index = paid
+                .iter()
+                .position(|paid| *paid == (payment.p2_puzzle_hash, payment.amount));
+
+            if let Some(index) = index {
+                paid.swap_remove(index);
+            } else {
+                replaceable.insert(output.coin.coin_id());
+            }
+        }
+    }
+
+    Ok(replaceable)
 }
 
 /// Every payment to the vault which is shown has to be one that the vault insists on, or one from
@@ -302,8 +379,10 @@ fn is_trade(
     let mut gained = HashMap::<Asset, i128>::new();
 
     for asserted in &transaction.received_payments {
-        *gained.entry(Asset::from(&asserted.asset)).or_default() +=
-            i128::from(asserted.payment.amount);
+        let amount = asserted.payment.amount;
+        *gained
+            .entry(Asset::paid(&asserted.asset, amount))
+            .or_default() += i128::from(amount);
     }
 
     for output in inputs
@@ -332,14 +411,18 @@ struct CertainSpends {
 
 impl CertainSpends {
     /// Finds the others, given the ones that the vault approves.
-    fn from_approved(mut coin_ids: HashSet<Bytes32>, inputs: &[OpenedInput]) -> Self {
+    fn from_approved<'a>(
+        mut coin_ids: HashSet<Bytes32>,
+        inputs: impl IntoIterator<Item = &'a OpenedInput>,
+    ) -> Self {
+        let inputs: Vec<_> = inputs.into_iter().collect();
         let mut created_coin_ids = HashSet::new();
         let mut asserted = Asserted::default();
 
         loop {
             let mut has_changed = false;
 
-            for input in inputs {
+            for input in &inputs {
                 let coin_id = input.coin.coin_id();
 
                 if !coin_ids.contains(&coin_id) {
@@ -630,10 +713,13 @@ enum Asset {
     Singleton(Bytes32),
 }
 
-impl From<&ClearSigningAsset> for Asset {
-    fn from(asset: &ClearSigningAsset) -> Self {
+impl Asset {
+    /// What a payment is of that a settlement coin of this asset makes. Only an odd amount is the NFT
+    /// itself, and its coin can also pay out XCH.
+    fn paid(asset: &ClearSigningAsset, amount: u64) -> Self {
         match asset {
             ClearSigningAsset::Xch => Self::Xch,
+            ClearSigningAsset::Nft { .. } if amount.is_multiple_of(2) => Self::Xch,
             ClearSigningAsset::Cat {
                 asset_id,
                 hidden_puzzle_hash,
@@ -698,7 +784,7 @@ struct Payment {
 impl Payment {
     fn new(asset: &ClearSigningAsset, p2_puzzle_hash: Bytes32, amount: u64) -> Self {
         Self {
-            asset: asset.into(),
+            asset: Asset::paid(asset, amount),
             p2_puzzle_hash,
             amount,
         }

@@ -132,7 +132,9 @@ Over WalletConnect and in Sage Apps:
 - `chip0002_getPublicKeys` returns nothing. `chip0002_signMessage` and `chia_signMessageByAddress`
   are refused, since a vault's address has no public key.
 - `chip0002_signCoinSpends` works if the app builds the vault's spend itself, and it passes the check
-  above. If it doesn't, it's refused before the user is asked.
+  above. If it doesn't, it's refused before the user is asked. The same goes for one that sends
+  something which somebody other than the vault can take back, or that brings in a revocable token
+  which the vault doesn't have any of yet.
 - Offers without an expiration get the default of 7 days, which the user sees before approving it.
 
 ## Limits

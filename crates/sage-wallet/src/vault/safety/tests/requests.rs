@@ -1,11 +1,18 @@
 //! Transactions that Sage didn't make.
 
+use std::collections::HashSet;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{
-        LineageProof,
+        LineageProof, Proof,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+        singleton::SingletonArgs,
     },
-    driver::{CatInfo, CatSpend, IntermediateLauncher, NftMint, VaultTransaction},
+    clvm_traits::clvm_list,
+    driver::{
+        CatInfo, CatSpend, ClawbackV2, HashedPtr, IntermediateLauncher, NftMint, SingletonInfo,
+        VaultTransaction,
+    },
     puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
     types::{
         announcement_id, conditions::AssertPuzzleAnnouncement, payment_assertion,
@@ -13,7 +20,7 @@ use chia_wallet_sdk::{
     },
 };
 
-use crate::MAX_REQUEST_DURATION;
+use crate::{ChildKind, MAX_REQUEST_DURATION, Transaction, replaceable_coin_ids};
 
 use super::*;
 
@@ -573,6 +580,232 @@ fn test_requests_show_the_token_that_is_paid() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An NFT, profile, or option that's part of an offer.
+#[derive(Debug, Clone, Copy)]
+enum Offered {
+    Nft(Nft),
+    Did(Did),
+    Option(OptionContract),
+}
+
+impl Offered {
+    fn all() -> [Self; 3] {
+        let launcher_id = Bytes32::new([30; 32]);
+        let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+        let other = Bytes32::new([31; 32]);
+
+        [
+            Self::Nft(offered(NftInfo::new(
+                launcher_id,
+                HashedPtr::NIL,
+                other,
+                None,
+                THIEF,
+                300,
+                settlement,
+            ))),
+            Self::Did(offered(DidInfo::new(
+                launcher_id,
+                None,
+                1,
+                HashedPtr::NIL,
+                settlement,
+            ))),
+            Self::Option(offered(OptionInfo::new(
+                launcher_id,
+                other,
+                other,
+                settlement,
+            ))),
+        ]
+    }
+
+    fn puzzle_hash(&self) -> Bytes32 {
+        match self {
+            Self::Nft(nft) => nft.coin.puzzle_hash,
+            Self::Did(did) => did.coin.puzzle_hash,
+            Self::Option(option) => option.coin.puzzle_hash,
+        }
+    }
+
+    fn settle(
+        &self,
+        ctx: &mut SpendContext,
+        payments: Vec<NotarizedPayment>,
+    ) -> anyhow::Result<()> {
+        let inner =
+            SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(payments))?;
+
+        match self {
+            Self::Nft(nft) => {
+                let _ = nft.spend(ctx, inner)?;
+            }
+            Self::Did(did) => {
+                let _ = did.spend(ctx, inner)?;
+            }
+            Self::Option(option) => {
+                let _ = option.spend(ctx, inner)?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn offered<I: SingletonInfo>(info: I) -> Singleton<I> {
+    let parent_inner_puzzle_hash = Bytes32::new([1; 32]);
+    let parent = Coin::new(
+        Bytes32::new([32; 32]),
+        SingletonArgs::curry_tree_hash(info.launcher_id(), parent_inner_puzzle_hash.into()).into(),
+        1,
+    );
+    let proof = LineageProof {
+        parent_parent_coin_info: parent.parent_coin_info,
+        parent_inner_puzzle_hash,
+        parent_amount: 1,
+    };
+
+    Singleton::new(
+        Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1),
+        Proof::Lineage(proof),
+        info,
+    )
+}
+
+/// Only an odd amount is the NFT, profile, or option itself. An even amount is XCH that its coin
+/// pays out, and whoever offered it can keep it.
+#[test]
+fn test_even_payments_arent_the_asset() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 100);
+    let incoming = test.sim.new_coin(SETTLEMENT_PAYMENT_HASH.into(), 2);
+    let created = Coin::new(coin.coin_id(), SETTLEMENT_PAYMENT_HASH.into(), 100);
+    let hint = ctx.hint(address)?;
+    let returned = NotarizedPayment::new(
+        Bytes32::default(),
+        vec![Payment::new(THIEF, 1, ctx.hint(THIEF)?)],
+    );
+
+    for offered in Offered::all() {
+        for (amounts, is_paid_in_xch) in [
+            (vec![1], false),
+            (vec![2], false),
+            (vec![2], true),
+            (vec![2, 2], false),
+            (vec![2, 1], false),
+        ] {
+            let has_asset = amounts.contains(&1);
+            let is_received = matches!(offered, Offered::Nft(_)) && has_asset;
+            let paid = NotarizedPayment::new(
+                coin.coin_id(),
+                amounts
+                    .iter()
+                    .map(|&amount| Payment::new(address, amount, hint))
+                    .collect(),
+            );
+
+            let mut conditions = Conditions::new()
+                .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 100, Memos::None)
+                .with(insist_on(&ctx, offered.puzzle_hash(), &paid));
+
+            // The same payment from another coin doesn't make up for it.
+            if is_paid_in_xch {
+                conditions =
+                    conditions.with(insist_on(&ctx, SETTLEMENT_PAYMENT_HASH.into(), &paid));
+            }
+
+            let approval = test.use_coin(&mut ctx, coin, conditions)?;
+            let mut coin_spends =
+                test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+
+            let mut payments = vec![paid.clone()];
+            if !has_asset {
+                payments.push(returned.clone());
+            }
+            offered.settle(&mut ctx, payments)?;
+            coin_spends.extend(ctx.take());
+            coin_spends.push(settle(&mut ctx, created, vec![payment(0, THIEF, 90)])?);
+            if is_paid_in_xch {
+                coin_spends.push(settle(&mut ctx, incoming, vec![paid])?);
+            }
+
+            // What's shown to the user goes by this. A DID that's paid to a plain address isn't one
+            // anymore.
+            let shown = Transaction::from_coin_spends(coin_spends.clone())?;
+            for output in shown
+                .inputs
+                .iter()
+                .filter(|input| input.coin_spend.coin.puzzle_hash == offered.puzzle_hash())
+                .flat_map(|input| &input.outputs)
+            {
+                assert_eq!(
+                    matches!(output.kind, ChildKind::Unknown),
+                    output.coin.amount % 2 == 0 || matches!(offered, Offered::Did(_)),
+                    "{output:?}"
+                );
+            }
+
+            let result = request(&test, coin_spends);
+
+            // The rest isn't what the vault insists on. An option's coin doesn't pay out XCH at all.
+            let has_other_payment = match offered {
+                Offered::Nft(_) => false,
+                Offered::Did(_) => amounts != [1] && !is_paid_in_xch,
+                Offered::Option(_) => has_asset,
+            };
+
+            if is_received {
+                result?;
+            } else if has_other_payment {
+                assert_refused(result, &VaultSafetyError::UncertainPayment);
+            } else {
+                // It isn't a trade, so it matters who gets what the vault sends.
+                assert_refused(result, &VaultSafetyError::UncertainRecipient);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// An app can add what an offer asks for, which isn't a coin that pays anything.
+#[test]
+fn test_requested_nfts_arent_payments() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 100);
+
+    for offered in Offered::all() {
+        for amount in [1, 2] {
+            let paid = payment(3, address, amount);
+            let assertion = insist_on(&ctx, offered.puzzle_hash(), &paid);
+            let approval = test.use_coin(
+                &mut ctx,
+                coin,
+                Conditions::new()
+                    .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 100, Memos::None)
+                    .with(assertion),
+            )?;
+            let mut coin_spends =
+                test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+
+            offered.settle(&mut ctx, vec![paid.clone(), payment(0, THIEF, 1)])?;
+            let mut placeholder = ctx.take().remove(0);
+            placeholder.coin = Coin::new(Bytes32::default(), offered.puzzle_hash(), 0);
+            placeholder.solution = ctx.serialize(&SettlementPaymentsSolution::new(vec![paid]))?;
+            coin_spends.push(placeholder);
+
+            let result = request(&test, coin_spends);
+            assert!(result.is_err(), "{offered:?} {amount}");
+        }
+    }
+
+    Ok(())
+}
+
 /// In a trade, only what's offered is up for grabs, and not any other coins that the vault creates.
 #[test]
 fn test_trades_cant_show_other_replaceable_recipients() -> anyhow::Result<()> {
@@ -605,6 +838,152 @@ fn test_trades_cant_show_other_replaceable_recipients() -> anyhow::Result<()> {
         request(&test, coin_spends),
         &VaultSafetyError::UncertainRecipient,
     );
+
+    Ok(())
+}
+
+/// Whoever a trade's money goes to can be somebody else than what's shown, unless the vault insists on
+/// it. One worthless token is enough to make something a trade.
+#[test]
+fn test_recipients_that_can_be_replaced() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let coin = test.sim.new_coin(address, 10_000);
+    let incoming = test.sim.new_coin(settlement, 20_000);
+    let price = payment(1, address, 20_000);
+    let paid = payment(2, MERCHANT, 5000);
+    let clawback = ClawbackV2::new(THIEF, MERCHANT, EXPIRES_AT, 100, false);
+    let memos = ctx.memos(&clvm_list!(MERCHANT, clawback.memo()))?;
+    let retractable = NotarizedPayment::new(
+        Bytes32::new([3; 32]),
+        vec![Payment::new(clawback.tree_hash().into(), 100, memos)],
+    );
+    let anyone = ctx.alloc(&1)?;
+    let anyone_hash: Bytes32 = ctx.tree_hash(anyone).into();
+
+    let conditions = Conditions::new()
+        .create_coin(settlement, 6000, Memos::None)
+        .create_coin(settlement, 4000, Memos::None)
+        .with(insist_on(&ctx, settlement, &price))
+        .with(insist_on(&ctx, settlement, &paid))
+        .with(insist_on(&ctx, settlement, &retractable));
+    let approval = test.use_coin(&mut ctx, coin, conditions)?;
+    let mut coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+
+    let first = Coin::new(coin.coin_id(), settlement, 6000);
+    let second = Coin::new(coin.coin_id(), settlement, 4000);
+    let between = Coin::new(second.coin_id(), anyone_hash, 4000);
+    coin_spends.push(settle(&mut ctx, incoming, vec![price])?);
+    coin_spends.push(settle(
+        &mut ctx,
+        first,
+        vec![paid, retractable, payment(4, MERCHANT, 900)],
+    )?);
+    coin_spends.push(settle(
+        &mut ctx,
+        second,
+        vec![payment(5, anyone_hash, 4000)],
+    )?);
+    let solution = ctx.alloc(&Conditions::new().create_coin(MERCHANT, 4000, Memos::None))?;
+    ctx.spend(between, Spend::new(anyone, solution))?;
+    coin_spends.extend(ctx.take());
+
+    let replaceable = replaceable_coin_ids(test.launcher_id(), &coin_spends)?;
+    let child = |parent: Coin, puzzle_hash, amount| {
+        Coin::new(parent.coin_id(), puzzle_hash, amount).coin_id()
+    };
+    assert_eq!(
+        replaceable,
+        HashSet::from([
+            // It's shown to be for the merchant, but the thief can take it back.
+            child(first, clawback.tree_hash().into(), 100),
+            child(first, MERCHANT, 900),
+            between.coin_id(),
+            child(between, MERCHANT, 4000),
+        ])
+    );
+    request(&test, coin_spends)?;
+
+    // Without a trade, everything is what it seems.
+    let conditions = test.send(&mut ctx)?;
+    let coin_spends = test.everyday(&mut ctx, &conditions)?;
+    assert!(replaceable_coin_ids(test.launcher_id(), &coin_spends)?.is_empty());
+
+    Ok(())
+}
+
+/// The review shows who a payment is for, which it isn't if somebody else can take it back.
+#[test]
+fn test_payments_cant_be_taken_back_by_others() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 10_000);
+    let vault_id = test.launcher_id();
+    let asset_id = Bytes32::new([4; 32]);
+
+    for (sender, is_allowed) in [(address, true), (THIEF, false)] {
+        let clawback = ClawbackV2::new(sender, MERCHANT, EXPIRES_AT, 9000, false);
+        let memos = ctx.memos(&clvm_list!(MERCHANT, clawback.memo()))?;
+        let conditions = Conditions::new()
+            .create_coin(clawback.tree_hash().into(), 9000, memos)
+            .reserve_fee(1000);
+        let approval = test.use_coin(&mut ctx, coin, conditions)?;
+        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let result = request(&test, coin_spends);
+
+        if is_allowed {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::Retractable);
+        }
+
+        // The same goes for a token, which says who it's for in its first memo.
+        let clawback = ClawbackV2::new(sender, MERCHANT, EXPIRES_AT, 9000, true);
+        let memos = ctx.memos(&clvm_list!(MERCHANT, clawback.memo()))?;
+        let info = CatInfo::new(asset_id, None, address);
+        let parent_inner_puzzle_hash = Bytes32::new([1; 32]);
+        let parent = Coin::new(
+            Bytes32::new([2; 32]),
+            CatInfo::new(asset_id, None, parent_inner_puzzle_hash)
+                .puzzle_hash()
+                .into(),
+            9000,
+        );
+        let proof = LineageProof {
+            parent_parent_coin_info: parent.parent_coin_info,
+            parent_inner_puzzle_hash,
+            parent_amount: 9000,
+        };
+        let token = Coin::new(parent.coin_id(), info.puzzle_hash().into(), 9000);
+        let delegated = ctx.delegated_spend(Conditions::new().create_coin(
+            clawback.tree_hash().into(),
+            9000,
+            memos,
+        ))?;
+        let spend = P2Singleton::new(vault_id, 0).spend(
+            &mut ctx,
+            test.vault.info.custody_hash.into(),
+            1,
+            delegated,
+        )?;
+        let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+        Cat::spend_all(
+            &mut ctx,
+            &[CatSpend::new(Cat::new(token, Some(proof), info), spend)],
+        )?;
+        let approval = message(&mut ctx, token.coin_id(), &hash)?;
+        let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
+        let result = request(&test, coin_spends);
+
+        if is_allowed {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::Retractable);
+        }
+    }
 
     Ok(())
 }

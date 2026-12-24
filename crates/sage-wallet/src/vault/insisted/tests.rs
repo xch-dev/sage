@@ -2,12 +2,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::{
-        LineageProof,
+        LineageProof, Proof,
         offer::{NotarizedPayment, Payment},
     },
     clvm_traits::clvm_quote,
-    driver::{CatInfo, CatSpend, P2Singleton, encode_offer},
+    driver::{CatInfo, CatSpend, HashedPtr, P2Singleton, encode_offer},
     prelude::*,
+    puzzles::SETTLEMENT_PAYMENT_HASH,
 };
 use sage_database::{OfferRow, OfferStatus};
 use test_log::test;
@@ -17,7 +18,7 @@ use crate::{
     sign_for_vault,
 };
 
-use super::{EXPIRY_MARGIN, expires_at, is_exclusive};
+use super::{EXPIRY_MARGIN, expires_at, is_exclusive, parse_payments};
 
 const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
 
@@ -195,5 +196,43 @@ fn test_exclusive_coins() -> anyhow::Result<()> {
         assert_eq!(is_exclusive(vault, &ctx.take()[0])?, expected);
     }
 
+    Ok(())
+}
+
+/// An NFT's coin can also pay out XCH, which is always an even amount.
+#[test]
+fn test_even_payments_arent_the_nft() -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let info = NftInfo::new(
+        Bytes32::new([1; 32]),
+        HashedPtr::NIL,
+        Bytes32::new([2; 32]),
+        None,
+        MERCHANT,
+        300,
+        SETTLEMENT_PAYMENT_HASH.into(),
+    );
+    let proof = LineageProof {
+        parent_parent_coin_info: Bytes32::new([3; 32]),
+        parent_inner_puzzle_hash: Bytes32::new([4; 32]),
+        parent_amount: 1,
+    };
+    let coin = Coin::new(Bytes32::new([5; 32]), info.puzzle_hash().into(), 1);
+    let pay = |amount| {
+        NotarizedPayment::new(
+            Bytes32::default(),
+            vec![Payment::new(MERCHANT, amount, Memos::None)],
+        )
+    };
+    let _ = Nft::new(coin, Proof::Lineage(proof), info)
+        .unlock_settlement(&mut ctx, vec![pay(2), pay(1)])?;
+
+    let payments = parse_payments(&ctx.take()[0])?;
+    assert_eq!(payments.len(), 2);
+    assert!(payments[0].nft.is_none());
+    assert_eq!(
+        payments[1].nft.map(|nft| nft.launcher_id),
+        Some(info.launcher_id)
+    );
     Ok(())
 }

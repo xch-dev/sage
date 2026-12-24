@@ -62,6 +62,11 @@ pub enum WalletError {
     #[error("The CAT with ID {0} has other revocation terms than the same CAT in this wallet")]
     OtherTokenTerms(Bytes32),
 
+    #[error(
+        "Somebody else could take back the CAT with ID {0}, and this vault doesn't have any of it yet, so an app can't ask for it"
+    )]
+    NewRevocableToken(Bytes32),
+
     #[error("The partial offer has been filled too many times to follow")]
     TooManyPartialOfferFills,
 
@@ -298,6 +303,7 @@ impl WalletError {
             | Self::MissingSpend(..)
             | Self::InvalidPartialOffer(..)
             | Self::OtherTokenTerms(..)
+            | Self::NewRevocableToken(..)
             | Self::TooManyPartialOfferFills
             | Self::MissingChild(..)
             | Self::NoPeers
