@@ -97,7 +97,7 @@ struct CreationRequest<'a> {
 impl Sage {
     pub async fn get_vault_payers(&self, _req: GetVaultPayers) -> Result<GetVaultPayersResponse> {
         Ok(GetVaultPayersResponse {
-            payers: self.vault_payers().await?,
+            payers: self.vault_payers(self.open_vault_id()).await?,
         })
     }
 
@@ -127,7 +127,7 @@ impl Sage {
         };
         check_separate_vault_keys(&config)?;
 
-        let payers = self.vault_payers().await?;
+        let payers = self.vault_payers(None).await?;
         let payer_info = match req.payer {
             Some(fingerprint) => payers
                 .into_iter()
@@ -481,26 +481,31 @@ impl Sage {
         Ok(finished)
     }
 
-    /// The vaults that a wallet still holds coins for, even though they've been spent in a block. That
-    /// could still be undone.
+    /// The vaults that a wallet still holds coins for, even though they've been spent in a block, or
+    /// might have been. That could still be undone.
     async fn confirmed_payments(&self, db: &Database, fingerprint: u32) -> Result<Vec<Bytes32>> {
         let mut confirmed = Vec::new();
 
         for launcher_id in db.held_coin_launcher_ids().await? {
+            // Without anything that's still being done, only the coins themselves can tell.
             let Some(vault) = self.vault_wallet(launcher_id) else {
+                confirmed.push(launcher_id);
                 continue;
             };
             let vault_db = self.wallet_database(vault.fingerprint).await?;
             let history = vault_db.vault_history(launcher_id).await?;
+            let rows = vault_db.vault_operations().await?;
 
             // The height of the peak only makes a difference for those that aren't in a block.
-            if vault_db.vault_operations().await?.iter().any(|row| {
+            let is_confirmed = rows.iter().any(|row| {
                 row.operation.payer == Some(fingerprint)
                     && matches!(
                         vault_operation_step(launcher_id, row, &history, 0, unix_time()),
                         VaultOperationStep::Confirmed { .. }
                     )
-            }) {
+            });
+
+            if rows.is_empty() || is_confirmed {
                 confirmed.push(launcher_id);
             }
         }
@@ -571,6 +576,12 @@ impl Sage {
             .await?
             .vault_operations()
             .await?;
+
+        // What was cancelled isn't always kept, so it could still be confirmed.
+        if rows.is_empty() {
+            return Ok(has_expired);
+        }
+
         let mut unfinished = rows.iter().filter(|row| !row.is_failed).peekable();
 
         // Once what's done to the vault is final, what was cancelled before can't happen either.
@@ -578,17 +589,29 @@ impl Sage {
             return Ok(true);
         }
 
-        // Creating a vault doesn't expire, even if it's cancelled.
+        // Creating a vault doesn't expire, even if it's cancelled. And finishing a recovery doesn't
+        // hold anything until it's ready.
         let is_needed = unfinished.any(|row| {
             row.operation.payer == Some(payer)
-                && (!row.is_cancelled || row.operation.kind == VaultOperationKind::Create)
+                && match row.operation.kind {
+                    VaultOperationKind::Create => true,
+                    VaultOperationKind::FinishRecovery => !row.is_cancelled && row.is_ready,
+                    _ => !row.is_cancelled,
+                }
         });
 
         Ok(has_expired && !is_needed)
     }
 
+    pub(super) fn open_vault_id(&self) -> Option<Bytes32> {
+        self.wallet.as_ref()?.launcher_id().ok()
+    }
+
     /// The wallets that can pay for a vault, with the largest balance first.
-    pub(super) async fn vault_payers(&self) -> Result<Vec<VaultPayer>> {
+    pub(super) async fn vault_payers(
+        &self,
+        launcher_id: Option<Bytes32>,
+    ) -> Result<Vec<VaultPayer>> {
         let mut payers = Vec::new();
 
         for wallet in &self.wallet_config.wallets {
@@ -603,7 +626,7 @@ impl Sage {
                 continue;
             }
 
-            let balance = match self.payer_balance(wallet.fingerprint).await {
+            let balance = match self.payer_balance(wallet.fingerprint, launcher_id).await {
                 Ok(balance) => balance,
                 Err(error) => {
                     warn!(
@@ -622,7 +645,7 @@ impl Sage {
         Ok(payers.into_iter().map(|(_, payer)| payer).collect())
     }
 
-    async fn payer_balance(&self, fingerprint: u32) -> Result<u128> {
+    async fn payer_balance(&self, fingerprint: u32, launcher_id: Option<Bytes32>) -> Result<u128> {
         let db = match &self.wallet {
             Some(wallet) if wallet.fingerprint == fingerprint => wallet.db.clone(),
             _ => {
@@ -638,7 +661,7 @@ impl Sage {
             }
         };
 
-        Ok(db.selectable_xch_balance().await?)
+        vault_payer_balance(&db, launcher_id).await
     }
 
     fn can_pay_for_vaults(&self, wallet: &WalletEntry) -> bool {
@@ -999,6 +1022,20 @@ pub(super) fn replacement_fee(fee: u64, fee_per_cost: Option<f64>, lowest_fee: u
     } else {
         fee
     }
+}
+
+/// How much a wallet has for a vault, including the coins that it already holds for the same one.
+pub(super) async fn vault_payer_balance(
+    db: &Database,
+    launcher_id: Option<Bytes32>,
+) -> Result<u128> {
+    let mut balance = db.selectable_xch_balance().await?;
+
+    if let Some(launcher_id) = launcher_id {
+        balance += db.held_xch_balance(launcher_id).await?;
+    }
+
+    Ok(balance)
 }
 
 /// The coins that pay for a vault, starting with the one that creates it. If the paying wallet was

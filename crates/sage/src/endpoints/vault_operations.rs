@@ -38,7 +38,7 @@ use crate::{
 
 use super::vault_creation::{
     CreatedKey, MAX_PAYMENT_ATTEMPTS, check_recovery_wait, lowest_replacement_fee,
-    pending_operation, replacement_fee, vault_payer_info,
+    pending_operation, replacement_fee, vault_payer_balance, vault_payer_info,
 };
 
 /// How often to check whether something has to be signed again.
@@ -284,13 +284,11 @@ impl Sage {
             None => None,
         };
 
-        // Whatever the paying wallet still holds coins for spends the same coin of the vault, so it
-        // can't happen anymore once a recovery is stopped.
+        // Whatever the paying wallet still holds coins for spends the same coin of the vault, or an
+        // earlier one. So it can't happen anymore once this does.
         let coin_ids = match &payer {
-            Some(payer) if plan.kind == VaultOperationKind::StopRecovery => {
-                payer.db.held_coin_ids(launcher_id).await?
-            }
-            _ => Vec::new(),
+            Some(payer) => payer.db.held_coin_ids(launcher_id).await?,
+            None => Vec::new(),
         };
 
         let made = self
@@ -357,7 +355,7 @@ impl Sage {
         };
 
         let payer = self.vault_payer(fingerprint).await?;
-        let balance = payer.db.selectable_xch_balance().await?;
+        let balance = vault_payer_balance(&payer.db, self.open_vault_id()).await?;
         let info = self
             .wallet_entry(fingerprint)
             .map(|wallet| vault_payer_info(wallet, balance));
@@ -918,8 +916,7 @@ impl Sage {
         spend_bundle: SpendBundle,
         fee: u64,
     ) -> Result<()> {
-        // If the rest isn't saved, these are released the next time that the paying wallet is
-        // opened.
+        // If the rest isn't saved, these are released once this would have expired.
         if !plan.is_for_later {
             hold_payment(wallet.launcher_id()?, payer, made).await?;
         }

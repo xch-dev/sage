@@ -25,6 +25,29 @@ impl Database {
             .collect()
     }
 
+    /// How much XCH is held for a vault and hasn't been spent yet. Amounts are stored as blobs, so
+    /// they're added up here rather than in SQL.
+    pub async fn held_xch_balance(&self, launcher_id: Bytes32) -> Result<u128> {
+        let rows = sqlx::query(
+            "
+            SELECT amount FROM wallet_coins
+            WHERE spent_height IS NULL AND asset_id = 0
+                AND coin_hash IN (SELECT coin_hash FROM held_coins WHERE launcher_id = ?)
+            ",
+        )
+        .bind(launcher_id.as_ref())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut balance = 0;
+
+        for row in rows {
+            let amount: u64 = row.get::<Vec<u8>, _>("amount").convert()?;
+            balance += u128::from(amount);
+        }
+
+        Ok(balance)
+    }
+
     /// The vault that a coin is held for.
     pub async fn held_coin_launcher_id(&self, coin_id: Bytes32) -> Result<Option<Bytes32>> {
         sqlx::query("SELECT launcher_id FROM held_coins WHERE coin_hash = ?")
