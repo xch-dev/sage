@@ -415,3 +415,46 @@ async fn a_resync_ends_the_sync_before_it() -> Result<()> {
 
     Ok(())
 }
+
+/// Such as when the disk is full.
+#[tokio::test]
+async fn a_failed_resync_leaves_the_wallet_open() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let fingerprint = app.setup_bls(1000).await?;
+    let pool = app
+        .sage
+        .read()
+        .await
+        .connect_to_database(fingerprint)
+        .await?;
+    sqlx::query("CREATE TRIGGER fail BEFORE DELETE ON blocks BEGIN SELECT RAISE(ABORT, 'no'); END")
+        .execute(&pool)
+        .await?;
+
+    // The settings can't be written either.
+    let path = app.sage.read().await.path.join("config.toml");
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    std::fs::create_dir(&path)?;
+
+    app.resync(Resync {
+        fingerprint,
+        delete_coins: true,
+        delete_assets: false,
+        delete_files: false,
+        delete_offers: false,
+        delete_addresses: false,
+        delete_blocks: true,
+    })
+    .await
+    .expect_err("nothing can be deleted from this table");
+
+    app.wait_for_coins().await;
+    assert_eq!(
+        app.sage.read().await.wallet()?.db.xch_balance().await?,
+        1000
+    );
+
+    Ok(())
+}
