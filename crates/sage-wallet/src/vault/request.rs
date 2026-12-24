@@ -19,7 +19,7 @@ use itertools::Itertools;
 use crate::{
     Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
     TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError, p2_spend,
-    parse_payments, run_conditions,
+    parse_payments, run_conditions, vault::token_rules::has_unknown_rules,
 };
 
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
@@ -389,7 +389,8 @@ struct OpenedInput {
     outputs: Vec<TransactionOutput>,
     /// Whether anyone can spend it, as part of an offer.
     is_settlement: bool,
-    /// Whether its puzzle ignores the solution, so it always does the same thing.
+    /// Whether its puzzle ignores the solution, and nothing else about the spend makes a difference
+    /// either, so it always does the same thing.
     is_fixed: bool,
     /// Whether it needs anything other than announcements, such as somebody's signature.
     needs_more: bool,
@@ -413,6 +414,7 @@ impl OpenedInput {
         let is_launcher = coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into();
         let is_fixed = puzzle.mod_hash() == NFT_INTERMEDIATE_LAUNCHER_HASH.into()
             || (!has_other_owner(&allocator, coin, puzzle, solution)?
+                && !has_unknown_rules(&mut allocator, coin, puzzle, solution)?
                 && p2_puzzle.is_some_and(|puzzle| {
                     <match_quote!(NodePtr)>::from_clvm(&allocator, puzzle.ptr()).is_ok()
                 }));

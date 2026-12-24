@@ -47,11 +47,7 @@ use chia_wallet_sdk::{
     puzzles::SINGLETON_LAUNCHER_HASH,
     types::{
         Mod, announcement_id,
-        puzzles::{
-            AddDelegatedPuzzleWrapper, DelegatedPuzzleFeederSolution,
-            EverythingWithSingletonTailArgs, OneOfNSolution,
-        },
-        run_puzzle,
+        puzzles::{AddDelegatedPuzzleWrapper, DelegatedPuzzleFeederSolution, OneOfNSolution},
     },
 };
 use itertools::Itertools;
@@ -64,7 +60,10 @@ use crate::{
     vault_marker_puzzle_hash,
 };
 
-use super::layout::amount_after_recovery;
+use super::{
+    layout::amount_after_recovery,
+    token_rules::{are_vault_rules, token_rules},
+};
 
 /// The mode of a message from the vault's puzzle to one coin.
 pub const VAULT_MESSAGE_MODE: u8 = 0x17;
@@ -133,6 +132,9 @@ pub enum VaultSafetyError {
 
     #[error("the coin with ID {0} might be spent by somebody else, but other coins depend on it")]
     SharedCoin(Bytes32),
+
+    #[error("the token of the coin with ID {0} has its own rules, which could do something else")]
+    UnknownTokenRules(Bytes32),
 
     #[error("the vault creates a coin that it shouldn't")]
     UnexpectedCoin,
@@ -802,23 +804,13 @@ impl VaultCheck<'_> {
         };
 
         let extra_delta = CatSolution::<NodePtr>::from_clvm(allocator, solution)?.extra_delta;
-        let output = run_puzzle(allocator, cat.p2_puzzle.ptr(), cat.p2_solution)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        let rules = token_rules(allocator, spend.coin, puzzle, solution)?;
 
-        let Some(tail) = conditions.iter().find_map(Condition::as_run_cat_tail) else {
+        let [rules] = rules.as_slice() else {
             return Ok(None);
         };
 
-        let Some(program) = Puzzle::parse(allocator, tail.program)
-            .as_curried()
-            .filter(|program| program.mod_hash == EverythingWithSingletonTailArgs::mod_hash())
-        else {
-            return Ok(None);
-        };
-
-        let args = EverythingWithSingletonTailArgs::from_clvm(allocator, program.args)?;
-
-        if args != EverythingWithSingletonTailArgs::new(self.launcher_id, args.nonce.clone()) {
+        if !are_vault_rules(allocator, self.launcher_id, *rules) {
             return Ok(None);
         }
 
