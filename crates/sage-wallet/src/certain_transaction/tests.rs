@@ -487,6 +487,44 @@ async fn test_payment_that_could_count_twice() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A payment isn't shown for two trades, whether they're signed separately or together.
+#[test(tokio::test)]
+async fn test_payment_for_two_trades() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coins = [wallet_coin(&alice, 1), wallet_coin(&alice, 2)];
+
+    for (nonce, is_shown) in [
+        (Bytes32::default(), [false, false, false]),
+        (coins[0].coin_id(), [true, false, true]),
+    ] {
+        let (paid, assertion) = settle(OTHER, 6000, nonce, &[(alice.puzzle_hash, 6000)])?;
+        let paid_coin_id = paid.coin.coin_id();
+        let given = Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+            .with(assertion);
+        let first = spend(&alice, coins[0], given.clone())?;
+        let second = spend(&alice, coins[1], given)?;
+
+        for (trades, is_shown) in [
+            (vec![first.clone()], is_shown[0]),
+            (vec![second.clone()], is_shown[1]),
+            (vec![first, second], is_shown[2]),
+        ] {
+            let count = trades.len();
+            let transaction = certain(&alice, [trades, vec![paid.clone()]].concat()).await?;
+            let received: Vec<_> = shown(&transaction)
+                .into_iter()
+                .filter(|(coin_id, _)| *coin_id == paid_coin_id)
+                .collect();
+            let expected = (paid_coin_id, vec![(alice.puzzle_hash, 6000)]);
+            assert_eq!(received, vec![expected; usize::from(is_shown)]);
+            assert_eq!(transaction.inputs.len(), count + usize::from(is_shown));
+        }
+    }
+
+    Ok(())
+}
+
 /// A payment can't count for this transaction because of a coin that might not be spent in it, or
 /// that another transaction can use as well.
 #[test(tokio::test)]
