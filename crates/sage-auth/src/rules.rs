@@ -84,57 +84,29 @@ fn hide_in_contact(contact: &mut ContactRecord) {
     }
 }
 
-/// Runs `f` on the response if it is a `T`.
-fn with<T: Any>(response: &mut dyn Any, f: impl FnOnce(&mut T)) -> bool {
-    response.downcast_mut::<T>().map(f).is_some()
+/// Declares filters that change a response in place, or return false if it isn't the type given.
+macro_rules! response_filters {
+    ($($name:ident($response:ty) => |$caller:pat_param, $r:ident| $body:expr;)*) => {
+        $(pub(crate) fn $name($caller: &Caller, response: &mut dyn Any) -> bool {
+            response.downcast_mut::<$response>().map(|$r| $body).is_some()
+        })*
+    };
 }
 
-pub(crate) fn hide_handle_history_resolve(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<ResolveHandleResponse>(response, |r| hide_history(&mut r.handle))
-}
-
-pub(crate) fn hide_handle_history_get(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<GetHandleResponse>(response, |r| hide_history(&mut r.handle))
-}
-
-pub(crate) fn hide_handle_history_contacts(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<GetContactsResponse>(response, |r| {
-        r.contacts.iter_mut().for_each(hide_in_contact);
-    })
-}
-
-pub(crate) fn hide_handle_history_contact(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<GetContactResponse>(response, |r| hide_in_contact(&mut r.contact))
-}
-
-pub(crate) fn hide_handle_history_lookup(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<LookupAddressContactsResponse>(response, |r| {
-        r.results
-            .iter_mut()
-            .flat_map(|result| result.contacts.iter_mut())
-            .for_each(hide_in_contact);
-    })
-}
-
-pub(crate) fn hide_handle_history_add(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<AddContactResponse>(response, |r| hide_in_contact(&mut r.contact))
-}
-
-pub(crate) fn hide_handle_history_update(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<UpdateContactResponse>(response, |r| hide_in_contact(&mut r.contact))
-}
-
-pub(crate) fn hide_handle_history_import(_: &Caller, response: &mut dyn Any) -> bool {
-    with::<ImportContactsResponse>(response, |r| {
-        r.added.iter_mut().for_each(hide_in_contact);
-    })
-}
-
-pub(crate) fn filter_wallets(caller: &Caller, response: &mut dyn Any) -> bool {
-    with::<GetWalletsResponse>(response, |r| {
-        r.wallets
-            .retain(|wallet| caller.wallet_scope.allows(wallet.fingerprint));
-    })
+response_filters! {
+    hide_handle_history_resolve(ResolveHandleResponse) => |_, r| hide_history(&mut r.handle);
+    hide_handle_history_get(GetHandleResponse) => |_, r| hide_history(&mut r.handle);
+    hide_handle_history_contacts(GetContactsResponse) => |_, r| r.contacts.iter_mut().for_each(hide_in_contact);
+    hide_handle_history_contact(GetContactResponse) => |_, r| hide_in_contact(&mut r.contact);
+    hide_handle_history_lookup(LookupAddressContactsResponse) => |_, r| {
+        r.results.iter_mut().flat_map(|result| &mut result.contacts).for_each(hide_in_contact);
+    };
+    hide_handle_history_add(AddContactResponse) => |_, r| hide_in_contact(&mut r.contact);
+    hide_handle_history_update(UpdateContactResponse) => |_, r| hide_in_contact(&mut r.contact);
+    hide_handle_history_import(ImportContactsResponse) => |_, r| r.added.iter_mut().for_each(hide_in_contact);
+    filter_wallets(GetWalletsResponse) => |caller, r| {
+        r.wallets.retain(|wallet| caller.wallet_scope.allows(wallet.fingerprint));
+    };
 }
 
 #[cfg(test)]
