@@ -163,6 +163,11 @@ async fn test_peers_agree_that_a_change_is_final() -> anyhow::Result<()> {
 
     let other = add_peer_elsewhere(&wallet).await?;
     mine(&wallet, VAULT_FINAL_BLOCKS).await?;
+    // One that's behind wouldn't be asked.
+    let height = wallet.sim.lock().await.height();
+    let mut state = wallet.state.lock().await;
+    state.update_peak(other, height, Bytes32::default());
+    drop(state);
     sleep(Duration::from_secs(1)).await;
     assert!(operation(&wallet).await?.is_some());
     let status = wallet.wallet.vault_status().await?;
@@ -186,6 +191,11 @@ async fn test_peers_agree_that_a_change_failed() -> anyhow::Result<()> {
 
     let other = add_peer_elsewhere(&wallet).await?;
     mine(&wallet, VAULT_FINAL_BLOCKS).await?;
+    // One that's behind wouldn't be asked.
+    let height = wallet.sim.lock().await.height();
+    let mut state = wallet.state.lock().await;
+    state.update_peak(other, height, Bytes32::default());
+    drop(state);
     sleep(Duration::from_secs(1)).await;
     assert!(!operation(&wallet).await?.expect("saved").is_failed);
 
