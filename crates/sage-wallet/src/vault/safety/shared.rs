@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 
 use crate::{
     WalletError, parse_vault_address, run_conditions,
-    vault::{request::added_amount, token_rules::has_foreign_rules},
+    vault::{request::added_amount, token_rules::has_unknown_rules},
 };
 
 use super::{Approval, Spends, VaultCheck, VaultSafetyError};
@@ -185,7 +185,7 @@ impl VaultCheck<'_> {
         let puzzle = Puzzle::parse(allocator, puzzle);
         let solution = spend.solution.to_clvm(allocator)?;
 
-        if has_foreign_rules(allocator, self.launcher_id, coin, puzzle, solution)? {
+        if has_unknown_rules(allocator, coin, puzzle, solution)? {
             return Err(VaultSafetyError::UnknownTokenRules(coin.coin_id()).into());
         }
 

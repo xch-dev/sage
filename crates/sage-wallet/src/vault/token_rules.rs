@@ -22,7 +22,7 @@ const OPCODE: &[u8] = &[51];
 const AMOUNT: &[u8] = &[0x8f];
 
 /// Whether a coin is of a token, and its spend runs rules that could do something else than they do
-/// now. Unless the vault issues the token itself, only the rules that everyone uses are known not to.
+/// now. Only the rules that everyone uses are known not to, and vaults issue tokens with those too.
 pub(super) fn has_unknown_rules(
     allocator: &mut Allocator,
     coin: Coin,
@@ -40,25 +40,6 @@ pub(super) fn has_unknown_rules(
         ]
         .contains(&rules.mod_hash())
     }))
-}
-
-/// Whether a coin is of a token, and its spend runs other rules than those of a token that the vault
-/// issues. Those have the vault approve the amount, and can't do anything else.
-pub(super) fn has_foreign_rules(
-    allocator: &mut Allocator,
-    launcher_id: Bytes32,
-    coin: Coin,
-    puzzle: Puzzle,
-    solution: NodePtr,
-) -> Result<bool, WalletError> {
-    let rules = token_rules(allocator, coin, puzzle, solution)?;
-
-    // The token's puzzle would only run one of them.
-    Ok(match rules.as_slice() {
-        [] => false,
-        [rules] => !are_vault_rules(allocator, launcher_id, *rules),
-        _ => true,
-    })
 }
 
 /// Whether these are the rules of a token that the vault issues.
