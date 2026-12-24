@@ -180,7 +180,9 @@ impl Sage {
         }))
     }
 
-    /// Whether a token can be revoked has to be the same for all that the vault has of it.
+    /// Whether a token can be revoked has to be the same for all that the vault has of it. If it doesn't
+    /// have any yet, nothing tells whether that's what the token is normally like. Anybody can add
+    /// terms of their own to what they send, so a request can't be what brings in the first one.
     async fn ensure_same_token_terms(
         &self,
         wallet: &Wallet,
@@ -192,11 +194,19 @@ impl Sage {
             if let ChildKind::Cat { info, .. } = output.kind.asset()
                 && let Some(receiver) = output.kind.receiver_custody_p2_puzzle_hash()
                 && wallet.db.is_custody_p2_puzzle_hash(receiver).await?
-                && self
-                    .has_other_terms(info.asset_id, info.hidden_puzzle_hash)
-                    .await?
             {
-                return Err(WalletError::OtherTokenTerms(info.asset_id).into());
+                let existing = wallet.db.existing_hidden_puzzle_hash(info.asset_id).await?;
+
+                if existing.is_some_and(|existing| existing != info.hidden_puzzle_hash) {
+                    return Err(WalletError::OtherTokenTerms(info.asset_id).into());
+                }
+
+                if existing.is_none()
+                    && let Some(hidden_puzzle_hash) = info.hidden_puzzle_hash
+                    && !wallet.db.is_p2_puzzle_hash(hidden_puzzle_hash).await?
+                {
+                    return Err(WalletError::NewRevocableToken(info.asset_id).into());
+                }
             }
         }
 

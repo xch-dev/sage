@@ -432,7 +432,13 @@ pub(crate) fn parse_payments(spend: &CoinSpend) -> Result<Vec<InsistedPayment>, 
             InsistedPayment {
                 announcement: Announcement::Puzzle(assertion.announcement_id),
                 settlement_puzzle_hash: spend.coin.puzzle_hash,
-                nft,
+                // Only an odd amount is the NFT itself.
+                nft: nft.filter(|_| {
+                    payment
+                        .payments
+                        .iter()
+                        .any(|payment| payment.amount % 2 == 1)
+                }),
                 nonce: payment.nonce,
                 recipients: payment
                     .payments
