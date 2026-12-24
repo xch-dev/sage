@@ -413,6 +413,10 @@ it("doesn't wait long for whether words recover a vault", async () => {
   mocks.findVaults.mockReturnValue(new Promise(() => undefined));
   mocks.importWallet.mockResolvedValue({});
   await importWords();
+  expect(mocks.findVaults).toHaveBeenCalledWith({
+    query: words,
+    time_limit: 10,
+  });
   const limit = setTimeout.mock.calls.find(([, delay]) => delay === 10_000);
   setTimeout.mockRestore();
   expect(mocks.importWallet).not.toHaveBeenCalled();

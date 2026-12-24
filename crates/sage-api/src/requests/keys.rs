@@ -221,7 +221,7 @@ pub struct DeleteDatabaseResponse {}
     feature = "openapi",
     crate::openapi_attr(
         tag = "Wallets",
-        description = "Permanently delete a wallet, along with its synced data. The keys the wallet uses, such as a BLS wallet's own key, are removed from the keychain too, unless delete_keys is false. Keys that another wallet still uses are always kept. This can't be undone."
+        description = "Permanently delete a wallet, along with its synced data. The keys the wallet uses, such as a BLS wallet's own key, are removed from the keychain too, unless delete_keys is false. Keys that another wallet still uses are always kept. For a vault, that's both its custody and its recovery keys, so back them up first. A vault can't be deleted while it's being created or while a transaction that it signed can still be confirmed, and its keys can't be while they're being changed. This can't be undone."
     )
 )]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -232,7 +232,8 @@ pub struct DeleteWallet {
     #[cfg_attr(feature = "openapi", schema(example = 1_234_567_890))]
     pub fingerprint: u32,
     /// Whether to also remove the keys the wallet uses from the keychain, such as a BLS
-    /// wallet's own key. Keys that another wallet still uses are kept regardless
+    /// wallet's own key, or a vault's custody and recovery keys. Keys that another wallet still
+    /// uses are kept regardless
     #[serde(default = "yes")]
     #[cfg_attr(feature = "openapi", schema(default = true))]
     pub delete_keys: bool,

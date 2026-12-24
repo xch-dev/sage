@@ -37,6 +37,10 @@ pub struct FindVaults {
     /// Recovery words, a vault ID, a hex encoded launcher ID, an address, or the contents of a
     /// recovery kit
     pub query: String,
+    /// How many seconds to look for before giving up. By default, it can take as long as the peers do
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub time_limit: Option<u64>,
 }
 
 /// Response with the vaults that were found
@@ -106,7 +110,7 @@ pub struct CreateVault {
     #[serde(default = "yes")]
     #[cfg_attr(feature = "openapi", schema(default = true))]
     pub save_recovery_keys: bool,
-    /// How long a recovery takes, in seconds, which is at least an hour. The custody key can stop a
+    /// How long a recovery takes, in seconds, from an hour to a year. The custody key can stop a
     /// recovery during that time
     #[serde(default = "default_recovery_wait")]
     #[cfg_attr(feature = "openapi", schema(default = 43200))]
@@ -257,7 +261,7 @@ pub struct ChangeVaultKeys {
     #[serde(default = "yes")]
     #[cfg_attr(feature = "openapi", schema(default = true))]
     pub save_recovery_keys: bool,
-    /// How long a recovery takes, in seconds, which is at least an hour
+    /// How long a recovery takes, in seconds, from an hour to a year
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub recovery_wait: Option<u64>,

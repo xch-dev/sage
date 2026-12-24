@@ -213,6 +213,7 @@ async fn invoke_command(sage: &mut Sage, command: &str, args: Value) -> Result<V
                 _ => Value::Null,
             };
 
+            sage.check_wallet_support(command).await?;
             Box::pin(call_endpoint(sage, command, req))
                 .await
                 .unwrap_or_else(|| {

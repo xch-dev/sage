@@ -1154,7 +1154,7 @@ recovery_threshold?: number | null;
  */
 save_recovery_keys?: boolean; 
 /**
- * How long a recovery takes, in seconds, which is at least an hour
+ * How long a recovery takes, in seconds, from an hour to a year
  */
 recovery_wait?: number | null; 
 /**
@@ -1496,7 +1496,7 @@ recovery_threshold?: number;
  */
 save_recovery_keys?: boolean; 
 /**
- * How long a recovery takes, in seconds, which is at least an hour. The custody key can stop a
+ * How long a recovery takes, in seconds, from an hour to a year. The custody key can stop a
  * recovery during that time
  */
 recovery_wait?: number; 
@@ -1620,7 +1620,8 @@ export type DeleteWallet = {
 fingerprint: number; 
 /**
  * Whether to also remove the keys the wallet uses from the keychain, such as a BLS
- * wallet's own key. Keys that another wallet still uses are kept regardless
+ * wallet's own key, or a vault's custody and recovery keys. Keys that another wallet still
+ * uses are kept regardless
  */
 delete_keys?: boolean }
 /**
@@ -1787,7 +1788,11 @@ export type FindVaults = {
  * Recovery words, a vault ID, a hex encoded launcher ID, an address, or the contents of a
  * recovery kit
  */
-query: string }
+query: string; 
+/**
+ * How many seconds to look for before giving up. By default, it can take as long as the peers do
+ */
+time_limit?: number | null }
 /**
  * Response with the vaults that were found
  */

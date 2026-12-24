@@ -99,6 +99,7 @@ async fn find(app: &TestApp, query: impl Into<String>) -> Result<Vec<FoundVault>
     let response = app
         .find_vaults(FindVaults {
             query: query.into(),
+            time_limit: None,
         })
         .await?;
     assert!(response.is_complete);
@@ -180,6 +181,12 @@ async fn test_recovery_words_find_their_vaults() -> Result<()> {
 
     // The custody key's words aren't what finds a vault.
     assert_eq!(find(&app, mnemonic(1).to_string()).await?, []);
+
+    let search = FindVaults {
+        query: mnemonic(2).to_string(),
+        time_limit: Some(0),
+    };
+    expect_error(app.find_vaults(search).await, "Timeout")?;
 
     Ok(())
 }

@@ -444,6 +444,7 @@ async fn test_change_recovery_key() -> Result<()> {
     let found = app
         .find_vaults(FindVaults {
             query: mnemonic(5).to_string(),
+            time_limit: None,
         })
         .await?
         .vaults;

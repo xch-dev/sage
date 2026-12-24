@@ -47,7 +47,7 @@ import type { ImportVaultLocationState } from './ImportVault';
 const MAX_ADDRESSES = 200_000;
 
 /** Looking for a vault shouldn't hold up an ordinary import for long. */
-const VAULT_CHECK_TIMEOUT = 10_000;
+const VAULT_CHECK_SECONDS = 10;
 
 export default function ImportWallet() {
   const navigate = useNavigate();
@@ -257,14 +257,14 @@ async function recoversVault(key: string): Promise<boolean> {
   }
 
   const check = commands
-    .findVaults({ query: cleanKey(key) })
+    .findVaults({ query: cleanKey(key), time_limit: VAULT_CHECK_SECONDS })
     .then(({ vaults }) => vaults.some((vault) => isCurrentKey(vault.key_role)))
     .catch((error) => {
       console.error('Failed to check whether the words recover a vault', error);
       return false;
     });
   const timeout = new Promise<boolean>((resolve) => {
-    setTimeout(() => resolve(false), VAULT_CHECK_TIMEOUT);
+    setTimeout(() => resolve(false), VAULT_CHECK_SECONDS * 1000);
   });
 
   return Promise.race([check, timeout]);
