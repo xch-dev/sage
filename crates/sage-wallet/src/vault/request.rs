@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chia_wallet_sdk::{
+    chia::puzzle_types::nft::NftIntermediateLauncherArgs,
     clvm_traits::{FromClvm, ToClvm, match_quote},
     clvm_utils::{tree_hash, tree_hash_from_bytes},
     clvmr::{Allocator, NodePtr},
@@ -12,7 +13,7 @@ use chia_wallet_sdk::{
     },
     prelude::*,
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
-    types::{announcement_id, puzzles::DelegatedPuzzleFeederSolution},
+    types::{announcement_id, puzzles::DelegatedPuzzleFeederSolution, run_puzzle},
 };
 use itertools::Itertools;
 
@@ -67,9 +68,27 @@ impl VaultCheck<'_> {
             .into_iter()
             .map(OpenedInput::new)
             .collect::<Result<Vec<_>, _>>()?;
-        let certain = CertainSpends::find(vault_spend.coin.coin_id(), &inputs, &transaction);
+        let vault_coin_id = vault_spend.coin.coin_id();
+        let approved = checked
+            .coin_spends()
+            .iter()
+            .find(|spend| spend.coin.coin_id() == vault_coin_id)
+            .map(approved_coin_ids)
+            .transpose()?
+            .unwrap_or_default();
+        let certain = CertainSpends::from_approved(approved, &inputs);
+
+        // The parser also goes by the coins that the vault only insists on being spent.
+        for spend in &transaction.spends {
+            let coin_id = spend.asset.coin().coin_id();
+
+            if !certain.coin_ids.contains(&coin_id) {
+                return Err(VaultSafetyError::UncertainSpend(coin_id).into());
+            }
+        }
 
         check_left_over(&transaction, &inputs, &certain)?;
+        check_take_backs(&transaction, &inputs, &certain)?;
         check_payments(&transaction, &inputs, &certain)?;
 
         Ok((checked, transaction))
@@ -117,6 +136,53 @@ impl VaultCheck<'_> {
             Spend::new(feeder.delegated_puzzle, feeder.delegated_solution),
         )?)
     }
+}
+
+/// The vault's coin, and the ones that it sends a message to. That approves exactly what they do, which
+/// has been checked before this.
+fn approved_coin_ids(vault_spend: &CoinSpend) -> Result<HashSet<Bytes32>, WalletError> {
+    let mut allocator = Allocator::new();
+    let puzzle = vault_spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let solution = vault_spend.solution.to_clvm(&mut allocator)?;
+    let output = run_puzzle(&mut allocator, puzzle, solution)?;
+    let mut coin_ids = HashSet::from([vault_spend.coin.coin_id()]);
+
+    for condition in Vec::<Condition>::from_clvm(&allocator, output)? {
+        if let Some(message) = condition.as_send_message() {
+            for receiver in &message.data {
+                coin_ids.insert(Bytes32::from_clvm(&allocator, *receiver)?);
+            }
+        }
+    }
+
+    Ok(coin_ids)
+}
+
+/// What the vault gets has to stay the vault's. Whoever sends something with a take-back can still
+/// undo that, even though it's shown to be for whoever receives it.
+fn check_take_backs(
+    transaction: &VaultTransaction,
+    inputs: &[OpenedInput],
+    certain: &CertainSpends,
+) -> Result<(), VaultSafetyError> {
+    let is_own = |puzzle_hash: &Bytes32| transaction.p2_puzzle_hashes.contains(puzzle_hash);
+
+    for output in inputs
+        .iter()
+        .filter(|input| certain.coin_ids.contains(&input.coin.coin_id()))
+        .flat_map(|input| &input.outputs)
+    {
+        if output
+            .kind
+            .receiver_custody_p2_puzzle_hash()
+            .is_some_and(|receiver| is_own(&receiver))
+            && !output.kind.custody_p2_puzzle_hashes().iter().all(is_own)
+        {
+            return Err(VaultSafetyError::Retractable);
+        }
+    }
+
+    Ok(())
 }
 
 /// Whatever the vault's coins don't create or pay as a fee goes to whoever submits the transaction,
@@ -265,26 +331,10 @@ struct CertainSpends {
 }
 
 impl CertainSpends {
-    fn find(
-        vault_coin_id: Bytes32,
-        inputs: &[OpenedInput],
-        transaction: &VaultTransaction,
-    ) -> Self {
-        // The vault's own spend is checked before this.
-        let approved = transaction
-            .spends
-            .iter()
-            .map(|spend| spend.asset.coin().coin_id())
-            .chain([vault_coin_id])
-            .collect();
-
-        Self::from_approved(approved, inputs)
-    }
-
     /// Finds the others, given the ones that the vault approves.
     fn from_approved(mut coin_ids: HashSet<Bytes32>, inputs: &[OpenedInput]) -> Self {
         let mut created_coin_ids = HashSet::new();
-        let mut asserted = HashSet::<Announcement>::new();
+        let mut asserted = Asserted::default();
 
         loop {
             let mut has_changed = false;
@@ -302,7 +352,11 @@ impl CertainSpends {
                 }
 
                 for announcement in &input.assertions {
-                    has_changed |= asserted.insert(*announcement);
+                    has_changed |= asserted.announcements.insert(*announcement);
+                }
+
+                for coin_id in &input.asserted_spends {
+                    has_changed |= asserted.spends.insert(*coin_id);
                 }
 
                 for output in &input.outputs {
@@ -318,6 +372,14 @@ impl CertainSpends {
             }
         }
     }
+}
+
+/// What the certain spends insist on.
+#[derive(Debug, Clone, Default)]
+struct Asserted {
+    announcements: HashSet<Announcement>,
+    /// The coins that have to be spent in the same transaction.
+    spends: HashSet<Bytes32>,
 }
 
 /// How much XCH has to be added to what these coins create, if they're the only ones that count. The
@@ -398,6 +460,7 @@ struct OpenedInput {
     launch_announcement: Option<Announcement>,
     announcements: Vec<Announcement>,
     assertions: Vec<Announcement>,
+    asserted_spends: Vec<Bytes32>,
 }
 
 impl OpenedInput {
@@ -412,7 +475,7 @@ impl OpenedInput {
         let p2_puzzle = p2_spend(&allocator, coin, puzzle, solution)?.map(|(puzzle, _)| puzzle);
 
         let is_launcher = coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into();
-        let is_fixed = puzzle.mod_hash() == NFT_INTERMEDIATE_LAUNCHER_HASH.into()
+        let is_fixed = is_intermediate_launcher(&allocator, puzzle)
             || (!has_other_owner(&allocator, coin, puzzle, solution)?
                 && !has_unknown_rules(&mut allocator, coin, puzzle, solution)?
                 && p2_puzzle.is_some_and(|puzzle| {
@@ -422,10 +485,16 @@ impl OpenedInput {
         let mut needs_more = false;
         let mut announcements = Vec::new();
         let mut assertions = Vec::new();
+        let mut asserted_spends = Vec::new();
 
         for condition in run_conditions(&spend.puzzle_reveal, &spend.solution)? {
             announcements.extend(Announcement::made(coin, &condition));
             assertions.extend(Announcement::asserted(&condition));
+            asserted_spends.extend(
+                condition
+                    .as_assert_concurrent_spend()
+                    .map(|condition| condition.coin_id),
+            );
 
             needs_more |= match condition {
                 Condition::CreateCoin(_)
@@ -465,6 +534,7 @@ impl OpenedInput {
             }),
             announcements,
             assertions,
+            asserted_spends,
             outputs: input.outputs,
         })
     }
@@ -478,10 +548,10 @@ impl OpenedInput {
 
     /// Whether the spend can't be changed, and either the vault insists on it, or it can still happen
     /// at any time if it's left out. The assertions are the ones of other certain spends.
-    fn is_certain(&self, asserted: &HashSet<Announcement>) -> bool {
+    fn is_certain(&self, asserted: &Asserted) -> bool {
         if self
             .launch_announcement
-            .is_some_and(|announcement| asserted.contains(&announcement))
+            .is_some_and(|announcement| asserted.announcements.contains(&announcement))
         {
             return true;
         }
@@ -491,9 +561,11 @@ impl OpenedInput {
         }
 
         // Another coin with the same puzzle could make a puzzle announcement instead.
-        let is_insisted_on = self.announcements.iter().any(|announcement| {
-            matches!(announcement, Announcement::Coin(_)) && asserted.contains(announcement)
-        });
+        let is_insisted_on = asserted.spends.contains(&self.coin.coin_id())
+            || self.announcements.iter().any(|announcement| {
+                matches!(announcement, Announcement::Coin(_))
+                    && asserted.announcements.contains(announcement)
+            });
 
         // Other spends could be missing by then. That goes for what they announce, and for anything
         // that they add to what this coin holds.
@@ -506,6 +578,19 @@ impl OpenedInput {
 
         is_insisted_on || can_happen_alone
     }
+}
+
+/// Whether it's what NFTs are minted through, with everything that decides what it does.
+fn is_intermediate_launcher(allocator: &Allocator, puzzle: Puzzle) -> bool {
+    puzzle
+        .as_curried()
+        .filter(|curried| curried.mod_hash == NFT_INTERMEDIATE_LAUNCHER_HASH.into())
+        .and_then(|curried| NftIntermediateLauncherArgs::from_clvm(allocator, curried.args).ok())
+        .is_some_and(|args| {
+            let expected =
+                NftIntermediateLauncherArgs::curry_tree_hash(args.mint_number, args.mint_total);
+            puzzle.curried_puzzle_hash() == expected
+        })
 }
 
 /// Whether somebody else can spend a coin as well, no matter what its p2 puzzle is. The issuer of a

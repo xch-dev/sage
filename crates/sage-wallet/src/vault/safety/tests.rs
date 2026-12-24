@@ -1,6 +1,7 @@
 mod requests;
 mod shared;
 mod token_rules;
+mod unsigned;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::Memos,

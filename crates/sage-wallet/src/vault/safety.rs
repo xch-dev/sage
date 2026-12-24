@@ -187,6 +187,12 @@ pub enum VaultSafetyError {
     #[error("whoever submits it could change who gets what the vault sends")]
     UncertainRecipient,
 
+    #[error("the coin with ID {0} has to be spent, but it could be spent differently")]
+    UncertainSpend(Bytes32),
+
+    #[error("somebody else could take back what the vault is shown to get")]
+    Retractable,
+
     #[error("Sage can't tell everything that it does ({0})")]
     Unverifiable(String),
 }

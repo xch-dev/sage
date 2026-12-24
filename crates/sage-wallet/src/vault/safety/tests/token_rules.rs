@@ -13,22 +13,28 @@ use super::*;
 
 const MERCHANT: Bytes32 = Bytes32::new([8; 32]);
 
-fn refuse(test: &Test, coin_spends: Vec<CoinSpend>, expected: &VaultSafetyError) {
+fn check_request(test: &Test, coin_spends: Vec<CoinSpend>) -> Result<(), WalletError> {
     let constants = AggSigConstants::from(&*TESTNET11_CONSTANTS);
-
-    let result = VaultCheck {
+    VaultCheck {
         launcher_id: test.launcher_id(),
         status: &test.status,
         keys: &[key(1).pk],
         agg_sig_constants: &constants,
         action: SPEND,
     }
-    .check_request(coin_spends, 0..3, EXPIRES_AT - MAX_REQUEST_DURATION);
+    .check_request(coin_spends, 0..3, EXPIRES_AT - MAX_REQUEST_DURATION)?;
+    Ok(())
+}
 
-    match result {
+pub(super) fn accept(test: &Test, coin_spends: Vec<CoinSpend>) -> anyhow::Result<()> {
+    Ok(check_request(test, coin_spends)?)
+}
+
+pub(super) fn refuse(test: &Test, coin_spends: Vec<CoinSpend>, expected: &VaultSafetyError) {
+    match check_request(test, coin_spends) {
         Err(WalletError::VaultSafety(error)) => assert_eq!(&error, expected),
         Err(error) => panic!("expected {expected}, but got {error}"),
-        Ok(_) => panic!("expected {expected}"),
+        Ok(()) => panic!("expected {expected}"),
     }
 }
 
@@ -53,7 +59,7 @@ fn token(test: &Test, ctx: &SpendContext, rules: NodePtr) -> Cat {
 }
 
 /// Moves the token to the vault itself. Returns the condition that approves it.
-fn move_token(
+pub(super) fn move_token(
     test: &Test,
     ctx: &mut SpendContext,
     cat: Cat,
@@ -186,14 +192,5 @@ fn test_new_token_with_known_rules() -> anyhow::Result<()> {
     let approval = test.use_coin(&mut ctx, coin, issue)?;
     let coin_spends = test.everyday(&mut ctx, &[test.recreate(), approval, expires()])?;
 
-    let constants = AggSigConstants::from(&*TESTNET11_CONSTANTS);
-    VaultCheck {
-        launcher_id: test.launcher_id(),
-        status: &test.status,
-        keys: &[key(1).pk],
-        agg_sig_constants: &constants,
-        action: SPEND,
-    }
-    .check_request(coin_spends, 0..3, EXPIRES_AT - MAX_REQUEST_DURATION)?;
-    Ok(())
+    accept(&test, coin_spends)
 }
