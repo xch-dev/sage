@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use super::{
-    vault_keys::wait_for_peak,
+    vault_keys::{wait_for, wait_for_peak},
     vaults::{WAIT, connected_app, expect_error, mnemonic, secret_key, wait_until_confirmed},
     *,
 };
@@ -75,6 +75,19 @@ pub async fn add_payer(app: &mut TestApp, amounts: &[u64]) -> Result<(u32, Vec<C
         .fingerprint;
     app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
         .await;
+
+    // That could have come from the wallet that was open before.
+    let balance = Amount::u64(amounts.iter().sum());
+    timeout(Duration::from_secs(10), async {
+        while !app
+            .get_sync_status(GetSyncStatus {})
+            .await
+            .is_ok_and(|status| status.selectable_balance == balance)
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
 
     Ok((fingerprint, coins))
 }
@@ -461,6 +474,7 @@ async fn test_create_vaults_with_wallet_keys() -> Result<()> {
         .await?;
         wait_for_creation(&app, is_confirming).await?;
 
+        wait_for(&app, |info| info.setup.is_some()).await?;
         let setup = app.get_vault(GetVault {}).await?.vault.setup;
         let custody = setup.expect("the setup is known").custody;
         assert!(custody.can_sign);

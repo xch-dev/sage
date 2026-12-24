@@ -606,7 +606,8 @@ impl Sage {
         }
 
         let mut tx = payer.db.tx().await?;
-        tx.hold_coins(launcher_id, &coin_ids).await?;
+        tx.hold_coins(launcher_id, &coin_ids, row.operation.expiration_timestamp)
+            .await?;
         tx.commit().await?;
 
         Ok(false)
@@ -1322,7 +1323,8 @@ async fn hold_payment(
 ) -> Result<()> {
     if let Some(payer) = payer {
         let mut tx = payer.db.tx().await?;
-        tx.hold_coins(launcher_id, &made.payment_coin_ids).await?;
+        tx.hold_coins(launcher_id, &made.payment_coin_ids, made.expires_at)
+            .await?;
         tx.commit().await?;
     }
 
