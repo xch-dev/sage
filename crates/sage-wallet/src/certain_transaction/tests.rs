@@ -833,6 +833,7 @@ async fn test_fee_through_other_coins() -> anyhow::Result<()> {
     let payments = [(OTHER, 1), (passed_on.coin.puzzle_hash, 499)];
     let (paid, assertion) = settle(coin.coin_id(), 500, coin.coin_id(), &payments)?;
     let spent = given
+        .clone()
         .with(assertion)
         .assert_concurrent_spend(passed_on.coin.coin_id());
     let spent = spend(&alice, coin, spent)?;
@@ -841,12 +842,28 @@ async fn test_fee_through_other_coins() -> anyhow::Result<()> {
     assert_eq!(
         shown(&transaction),
         [
-            expected,
+            expected.clone(),
             (settlement.coin_id(), payments.to_vec()),
             (passed_on_coin_id, vec![(OTHER, 1)]),
         ]
     );
     assert_eq!(transaction.actual_fee, Some(498));
+
+    // If the coin isn't shown, everything is already shown as going to it.
+    let returned = Conditions::new().create_coin(alice.puzzle_hash, 499, Memos::None);
+    let returned = quoted_spend(settlement.coin_id(), 499, returned)?;
+    let payments = [(OTHER, 1), (returned.coin.puzzle_hash, 499)];
+    let (paid, assertion) = settle(coin.coin_id(), 500, coin.coin_id(), &payments)?;
+    let spent = given
+        .with(assertion)
+        .assert_concurrent_spend(returned.coin.coin_id());
+    let spent = spend(&alice, coin, spent)?;
+    let transaction = certain(&alice, vec![spent, paid, returned]).await?;
+    assert_eq!(
+        shown(&transaction),
+        [expected, (settlement.coin_id(), payments.to_vec())]
+    );
+    assert_eq!(transaction.actual_fee, Some(0));
 
     Ok(())
 }

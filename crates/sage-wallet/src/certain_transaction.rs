@@ -150,6 +150,13 @@ impl Wallet {
                 .outputs
                 .retain(|output| !signed.open.contains(&output.coin.coin_id()));
 
+            let is_shown = is_own || !input.outputs.is_empty();
+
+            // Everything it has is already shown as going to it.
+            if is_derived && !is_shown {
+                continue;
+            }
+
             // Tokens can't be used for the fee, and neither can placeholders.
             if !is_open
                 && !matches!(input.kind, CoinKind::Cat { .. })
@@ -166,11 +173,9 @@ impl Wallet {
                 };
             }
 
-            if !is_own && input.outputs.is_empty() {
-                continue;
+            if is_shown {
+                certain_inputs.push(input);
             }
-
-            certain_inputs.push(input);
         }
 
         Ok(Transaction {
