@@ -206,18 +206,21 @@ async fn test_custom_puzzle_child() -> anyhow::Result<()> {
     assert_eq!(transaction.actual_fee, Some(1000));
 
     // Somebody else's coin doesn't have to be spent, so this could have been the wallet's before.
-    let foreign = quoted_spend(OTHER, 1000, sent(custom.coin.puzzle_hash))?;
-    let mut custom = custom;
-    custom.coin.parent_coin_info = foreign.coin.coin_id();
-    let given = spend(&alice, coin, sent(OTHER))?;
-    let transaction = certain(&alice, vec![given, foreign, custom.clone()]).await?;
-    assert_eq!(
-        shown(&transaction),
-        [
-            (coin.coin_id(), vec![(OTHER, 1000)]),
-            (custom.coin.coin_id(), vec![])
-        ]
-    );
+    // It doesn't matter what somebody else's spend seems to do, since it could be made up.
+    for amount in [1000, 999] {
+        let foreign = quoted_spend(OTHER, amount, sent(custom.coin.puzzle_hash))?;
+        let mut custom = custom.clone();
+        custom.coin.parent_coin_info = foreign.coin.coin_id();
+        let given = spend(&alice, coin, sent(OTHER))?;
+        let transaction = certain(&alice, vec![given, foreign, custom.clone()]).await?;
+        assert_eq!(
+            shown(&transaction),
+            [
+                (coin.coin_id(), vec![(OTHER, 1000)]),
+                (custom.coin.coin_id(), vec![])
+            ]
+        );
+    }
 
     for receiver in [alice.puzzle_hash, OTHER] {
         for cat in [

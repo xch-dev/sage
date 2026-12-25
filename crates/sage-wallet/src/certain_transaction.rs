@@ -53,14 +53,16 @@ impl Wallet {
             .map(OpenedInput::new)
             .collect::<Result<Vec<_>, _>>()?;
         let certain = CertainSpends::find(&inputs, signed);
+        let is_custody = |coin_id: &Bytes32| {
+            certain.own_coin_ids.contains(coin_id) || signed.shared.contains(coin_id)
+        };
         // The coins that come from the wallet's own ones, directly or not. Their value is shown as
-        // leaving those. If a coin creates more than it has, that could be what the wallet's coins
-        // leave.
+        // leaving those, and no other transaction can spend them.
+        let own_derived_coin_ids = derived_coin_ids(&inputs, |input| is_custody(&input.coin_id()));
+        // If a coin creates more than it has, that could be what the wallet's coins leave. Others can
+        // make up spends like this, so the wallet's own coins can't be left out for it.
         let derived_coin_ids = derived_coin_ids(&inputs, |input| {
-            let coin_id = input.coin_id();
-            certain.own_coin_ids.contains(&coin_id)
-                || signed.shared.contains(&coin_id)
-                || input.creates_more()
+            is_custody(&input.coin_id()) || input.creates_more()
         });
 
         // Making a payment once is enough, no matter how many times it's asked for.
@@ -99,7 +101,7 @@ impl Wallet {
                 }
             } else if is_open {
                 // The coin is given away, but it isn't certain what for.
-                if is_derived {
+                if own_derived_coin_ids.contains(&coin_id) {
                     continue;
                 }
 
