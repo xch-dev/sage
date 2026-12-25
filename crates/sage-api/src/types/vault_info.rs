@@ -222,7 +222,8 @@ pub struct VaultPayer {
     pub fingerprint: u32,
     pub name: String,
     pub emoji: Option<String>,
-    /// The XCH that it can spend, as of when it was last synced
+    /// The XCH that it can pay with, as of when it was last synced. That includes the coins that it
+    /// already holds for the open vault
     pub balance: Amount,
 }
 
