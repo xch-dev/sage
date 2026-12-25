@@ -4225,7 +4225,8 @@ wal_pages_checkpointed: number }
  */
 export type RaiseVaultOperationFee = { 
 /**
- * The new transaction fee, which has to be higher than it was
+ * The new transaction fee, which has to be at least 10,000,000 mojos higher than it was, and
+ * also higher per cost
  */
 fee: Amount; 
 /**
