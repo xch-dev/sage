@@ -63,6 +63,9 @@ pub async fn initialize(
         let _ = rpc_server.0.lock().await.start((*state).clone()).await;
     }
 
+    #[cfg(not(mobile))]
+    crate::agents::start_agent_server_if_enabled(app_handle.clone()).await;
+
     Ok(())
 }
 

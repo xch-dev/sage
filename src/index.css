@@ -6,6 +6,7 @@
 
 @source './';
 @source '../index.html';
+@source '../packages/sage-app-ui/src';
 
 @plugin 'tailwindcss-animate';
 
