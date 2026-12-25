@@ -188,7 +188,9 @@ impl Sage {
                     _ => None,
                 };
 
-                let p2_puzzle_hash = if has_other_revocation_terms {
+                let p2_puzzle_hash = if output.is_shared {
+                    SETTLEMENT_PAYMENT_HASH.into()
+                } else if has_other_revocation_terms {
                     // The wallet wouldn't keep it, since it isn't the same as what it has.
                     output.coin.puzzle_hash
                 } else if clawback.is_some() {
@@ -201,8 +203,9 @@ impl Sage {
                 };
 
                 // Anyone can claim it, unless it's already used in this transaction.
-                let is_traded = own_p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
-                    && !input_coins.contains_key(&coin_id);
+                let is_traded = output.is_shared
+                    || own_p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+                        && !input_coins.contains_key(&coin_id);
                 let is_recoverable = output.kind.is_recoverable();
                 let is_own = wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?;
 

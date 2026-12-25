@@ -59,20 +59,22 @@ impl Wallet {
         // The coins that come from the wallet's own ones, directly or not. Their value is shown as
         // leaving those, and no other transaction can spend them.
         let own_derived_coin_ids = derived_coin_ids(&inputs, |input| is_custody(&input.coin_id()));
-        // If a coin creates more than it has, that could be what the wallet's coins leave. Others can
-        // make up spends like this, so the wallet's own coins can't be left out for it.
+        // If the payments of a coin are more than it has, that could be what the wallet's coins leave.
+        // Others can make up spends like this, so the wallet's own coins can't be left out for it.
         let derived_coin_ids = derived_coin_ids(&inputs, |input| {
-            is_custody(&input.coin_id()) || input.creates_more()
+            is_custody(&input.coin_id()) || input.pays_more()
         });
 
         // Making a payment once is enough, no matter how many times it's asked for.
         let mut payments = certain.asserted;
+        let mut declared_fee = 0;
         let mut left_over = 0i128;
         let mut certain_inputs = Vec::new();
 
         for OpenedInput {
             mut input,
             notarized_payments,
+            reserved_fee,
             ..
         } in inputs
         {
@@ -87,17 +89,11 @@ impl Wallet {
             if certain.coin_ids.contains(&coin_id) || signed.shared.contains(&coin_id) {
                 unused = i128::from(coin.amount) - created_amount(&input.outputs);
 
-                // The same spend of somebody else's coin could count for another transaction too.
-                if !certain.own_coin_ids.contains(&coin_id) && !signed.shared.contains(&coin_id) {
-                    let mut outputs = Vec::new();
-
-                    for output in input.outputs {
-                        if !self.is_receiving(&output).await? {
-                            outputs.push(output);
-                        }
-                    }
-
-                    input.outputs = outputs;
+                if is_custody(&coin_id) || own_derived_coin_ids.contains(&coin_id) {
+                    declared_fee += reserved_fee;
+                } else {
+                    // The same spend of somebody else's coin could count for another transaction too.
+                    input.outputs.clear();
                 }
             } else if is_open {
                 // The coin is given away, but it isn't certain what for.
@@ -113,13 +109,14 @@ impl Wallet {
                 let mut outputs = Vec::new();
 
                 for payment in notarized_payments {
+                    let is_bound = certain.nonces.contains(&payment.nonce);
+                    let is_strike = certain.option_ids.contains(&payment.nonce);
+
                     if !payments.contains(&payment.announcement)
                         || !paid.insert(payment.announcement)
                     {
                         continue;
                     }
-
-                    let is_bound = certain.nonces.contains(&payment.nonce);
 
                     for (puzzle_hash, amount) in payment.recipients {
                         let Some(index) = input
@@ -129,8 +126,10 @@ impl Wallet {
                         else {
                             continue;
                         };
-                        let output = input.outputs.swap_remove(index);
+                        let mut output = input.outputs.swap_remove(index);
+                        output.is_shared = !is_bound && !is_strike;
 
+                        // Whoever made an option is owed the strike payment for what's in it.
                         if is_bound || !self.is_receiving(&output).await? {
                             outputs.push(output);
                         }
@@ -187,7 +186,8 @@ impl Wallet {
         }
 
         Ok(Transaction {
-            fee: transaction.fee,
+            // Only this transaction can count on these fees.
+            fee: declared_fee,
             // Spends that aren't certain can't be relied on to use what the wallet's coins leave.
             actual_fee: transaction.actual_fee.max(u64::try_from(left_over).ok()),
             inputs: certain_inputs,
@@ -317,6 +317,8 @@ struct CertainSpends {
     /// The nonces that only this transaction can use, since they're made from coins that it spends.
     /// Payments with any other nonce could belong to another transaction as well.
     nonces: HashSet<Bytes32>,
+    /// The wallet's options that are spent, which are the nonces of what's paid to exercise them.
+    option_ids: HashSet<Bytes32>,
 }
 
 impl CertainSpends {
@@ -440,6 +442,10 @@ impl CertainSpends {
                 .nonces
                 .extend([coin_id, Offer::nonce(vec![coin_id])]);
 
+            if let CoinKind::Option { info } = &input.input.kind {
+                certain.option_ids.insert(info.launcher_id);
+            }
+
             // The wallet's own coins could be spent by another transaction, but these can't be.
             let settlement_coins = input.input.outputs.iter().filter(|output| {
                 let puzzle_hash = output.kind.p2_puzzle_hash();
@@ -467,10 +473,10 @@ struct OpenedInput {
     input: TransactionInput,
     /// What it pays, if it's a settlement coin.
     notarized_payments: Vec<CertainPayment>,
+    /// The sum of its `RESERVE_FEE` conditions.
+    reserved_fee: u64,
     /// Whether its puzzle ignores the solution, so it always does the same thing.
     is_fixed: bool,
-    /// Whether it's the coin between an NFT's launcher and the coin that mints it.
-    is_intermediate_launcher: bool,
     /// Whether it's a singleton launcher, whose announcement says everything about what it does.
     is_launcher: bool,
     /// Whether it's fixed and doesn't need anything else, so it can happen at any time.
@@ -495,20 +501,26 @@ impl OpenedInput {
         let notarized_payments = parse_payments(&allocator, spend, puzzle, p2_spend);
 
         let is_real = !is_placeholder_spend(spend);
-        let is_intermediate_launcher = is_intermediate_launcher(&allocator, puzzle);
         let mut is_fixed = is_real
-            && (is_intermediate_launcher
+            && (is_intermediate_launcher(&allocator, puzzle)
                 || (!input.kind.has_other_owner()
                     && p2_spend.is_some_and(|(puzzle, _)| {
                         <match_quote!(NodePtr)>::from_clvm(&allocator, puzzle.ptr()).is_ok()
                     })));
+
+        let conditions = run_conditions(&spend.puzzle_reveal, &spend.solution)?;
+        let reserved_fee = conditions
+            .iter()
+            .filter_map(|condition| condition.as_reserve_fee())
+            .map(|condition| condition.amount)
+            .sum();
 
         // Another coin with the same puzzle could make a puzzle announcement, except for an NFT, whose
         // puzzle belongs to it alone.
         let mut announcements = Vec::new();
         if is_fixed && matches!(input.kind, CoinKind::Nft { .. }) {
             announcements.extend(
-                run_conditions(&spend.puzzle_reveal, &spend.solution)?
+                conditions
                     .iter()
                     .filter_map(|condition| Announcement::made(coin, condition))
                     .filter(|announcement| matches!(announcement, Announcement::Puzzle(_))),
@@ -540,8 +552,8 @@ impl OpenedInput {
 
         Ok(Self {
             notarized_payments,
+            reserved_fee,
             is_fixed,
-            is_intermediate_launcher,
             is_launcher: is_real && coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into(),
             stands_alone: is_fixed && stands_alone(spend)?,
             announcements,
@@ -555,11 +567,10 @@ impl OpenedInput {
         self.input.coin_spend.coin.coin_id()
     }
 
-    /// Whether it uses XCH that other coins leave. The coin that mints an NFT only ever needs a
-    /// single mojo for it.
-    fn creates_more(&self) -> bool {
+    /// Whether it's a settlement coin whose payments use XCH that other coins leave.
+    fn pays_more(&self) -> bool {
         !matches!(self.input.kind, CoinKind::Cat { .. })
-            && !self.is_intermediate_launcher
+            && !self.notarized_payments.is_empty()
             && !is_placeholder_spend(&self.input.coin_spend)
             && created_amount(&self.input.outputs) > i128::from(self.input.coin_spend.coin.amount)
     }

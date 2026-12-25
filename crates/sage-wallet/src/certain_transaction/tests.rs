@@ -743,16 +743,82 @@ async fn test_spend_for_several_transactions() -> anyhow::Result<()> {
     let coin = wallet_coin(&alice, 1);
     let message = Bytes::from(vec![5]);
 
-    for (puzzle_hash, is_shown) in [(alice.puzzle_hash, false), (OTHER, true)] {
-        let paid = Conditions::new()
-            .create_coin(puzzle_hash, 6000, Memos::None)
+    for puzzle_hash in [alice.puzzle_hash, OTHER] {
+        let pay = Conditions::new()
+            .create_coin(puzzle_hash, 1000, Memos::None)
             .create_coin_announcement(message.clone());
-        let paid = quoted_spend(OTHER, 6000, paid)?;
-        let id = announcement_id(paid.coin.coin_id(), message.clone());
-        let given = spend(&alice, coin, Conditions::new().assert_coin_announcement(id))?;
 
-        let transaction = certain(&alice, vec![given, paid]).await?;
-        assert_eq!(transaction.inputs.len() == 2, is_shown);
+        // The coin has nothing itself, so it uses what the wallet leaves.
+        for amount in [0, 1000] {
+            let paid = quoted_spend(OTHER, amount, pay.clone())?;
+            let id = announcement_id(paid.coin.coin_id(), message.clone());
+            let given = spend(&alice, coin, Conditions::new().assert_coin_announcement(id))?;
+            let transaction = certain(&alice, vec![given, paid]).await?;
+            assert_eq!(shown(&transaction), [(coin.coin_id(), vec![])]);
+            assert_eq!(transaction.actual_fee, Some(1000));
+        }
+
+        // Only one transaction can spend a coin that comes from the wallet's.
+        let settlement = settlement_puzzle_hash();
+        let paid_hash = quoted_spend(OTHER, 1000, pay.clone())?.coin.puzzle_hash;
+        let payments = [(paid_hash, 1000)];
+        let (settled, assertion) = settle(coin.coin_id(), 1000, coin.coin_id(), &payments)?;
+        let paid = quoted_spend(settled.coin.coin_id(), 1000, pay)?;
+        let paid_id = paid.coin.coin_id();
+        let given = Conditions::new()
+            .create_coin(settlement, 1000, Memos::None)
+            .with(assertion)
+            .assert_concurrent_spend(paid_id);
+        let given = spend(&alice, coin, given)?;
+        let transaction = certain(&alice, vec![given, settled, paid]).await?;
+        assert!(shown(&transaction).contains(&(paid_id, vec![(puzzle_hash, 1000)])));
+        assert_eq!(transaction.actual_fee, Some(0));
+
+        // The same goes for a payment with a nonce that comes from them.
+        for (nonce, is_shared) in [(coin.coin_id(), false), (Bytes32::default(), true)] {
+            let payments = [(puzzle_hash, 1000)];
+            let (paid, assertion) = settle(coin.coin_id(), 1000, nonce, &payments)?;
+            let paid_id = paid.coin.coin_id();
+            let given = Conditions::new()
+                .create_coin(settlement, 1000, Memos::None)
+                .with(assertion);
+            let given = spend(&alice, coin, given)?;
+            let transaction = certain(&alice, vec![given, paid]).await?;
+            let mut expected = vec![(coin.coin_id(), vec![(settlement, 1000)])];
+            if !is_shared || puzzle_hash == OTHER {
+                expected.push((paid_id, vec![(puzzle_hash, 1000)]));
+                assert_eq!(transaction.inputs[1].outputs[0].is_shared, is_shared);
+            }
+            assert_eq!(shown(&transaction), expected);
+            assert_eq!(transaction.actual_fee, Some(0));
+        }
+    }
+
+    Ok(())
+}
+
+/// Others can't make it seem like the wallet agreed to a fee.
+#[test(tokio::test)]
+async fn test_fee_declared_by_others() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let declare = Conditions::new().reserve_fee(600);
+    let kept = Conditions::new().create_coin(alice.puzzle_hash, 400, Memos::None);
+
+    let coin_spends = vec![spend(&alice, coin, kept.clone().reserve_fee(600))?];
+    assert_eq!(certain(&alice, coin_spends).await?.fee, 600);
+
+    // Another transaction could insist on the last one as well.
+    for (parent, is_needed) in [(Bytes32::default(), false), (OTHER, false), (OTHER, true)] {
+        let declared = quoted_spend(parent, 0, declare.clone())?;
+        let mut given = kept.clone();
+        if is_needed {
+            given = given.assert_concurrent_spend(declared.coin.coin_id());
+        }
+        let coin_spends = vec![spend(&alice, coin, given)?, declared];
+        let transaction = certain(&alice, coin_spends).await?;
+        assert_eq!(transaction.fee, 0);
+        assert_eq!(transaction.actual_fee, Some(600));
     }
 
     Ok(())
@@ -863,28 +929,41 @@ async fn test_fee_through_coins_that_create_more() -> anyhow::Result<()> {
             parent = coin_spends[2].coin.coin_id();
         }
 
-        let last = quoted_spend(parent, 1000, returned(1000))?;
-        let last_id = last.coin.coin_id();
-        coin_spends.push(last);
+        coin_spends.push(quoted_spend(parent, 1000, returned(1000))?);
 
+        // Another transaction could use the same coins.
         let transaction = certain(&alice, coin_spends).await?;
-        assert!(shown(&transaction).contains(&(last_id, vec![(OTHER, 1)])));
-        assert_eq!(transaction.actual_fee, Some(999));
+        assert_eq!(shown(&transaction), [(coin.coin_id(), vec![])]);
+        assert_eq!(transaction.actual_fee, Some(1000));
     }
 
-    // A settlement coin that pays more than it has.
-    let last = quoted_spend(OTHER, 1000, returned(1000))?.coin.puzzle_hash;
-    let (paid, assertion) = settle(OTHER, 0, coin.coin_id(), &[(last, 1000)])?;
-    let last = quoted_spend(paid.coin.coin_id(), 1000, returned(1000))?;
-    let spent = Conditions::new()
-        .with(assertion)
-        .assert_concurrent_spend(last.coin.coin_id());
-    let spent = spend(&alice, coin, spent)?;
-    let transaction = certain(&alice, vec![spent, paid, last]).await?;
-    assert_eq!(transaction.actual_fee, Some(999));
+    // A settlement coin that pays more than it has. It isn't shown what becomes of that.
+    let nonce = coin.coin_id();
+    let (_, next_assertion) = settle(OTHER, 1000, nonce, &[(OTHER, 1)])?;
+    for (next, fee) in [(puzzle_hash, 0), (settlement_puzzle_hash(), 999)] {
+        let (paid, assertion) = settle(OTHER, 0, nonce, &[(next, 1000)])?;
+        let paid_id = paid.coin.coin_id();
+        let mut spent = Conditions::new().with(assertion);
+        let last = if next == puzzle_hash {
+            let last = quoted_spend(paid_id, 1000, returned(1000))?;
+            spent = spent.assert_concurrent_spend(last.coin.coin_id());
+            last
+        } else {
+            spent = spent.with(next_assertion);
+            settle(paid_id, 1000, nonce, &[(OTHER, 1)])?.0
+        };
+        let spent = spend(&alice, coin, spent)?;
+        let transaction = certain(&alice, vec![spent, paid, last]).await?;
+        assert_eq!(
+            shown(&transaction),
+            [(coin.coin_id(), vec![]), (paid_id, vec![(next, 1000)])]
+        );
+        assert_eq!(transaction.actual_fee, Some(fee));
+    }
 
-    // Others can pay for something with several coins too, and one of them creates everything.
-    let (paid, assertion) = settle(OTHER, 8, coin.coin_id(), &[(alice.puzzle_hash, 8)])?;
+    // Others can pay for something with several coins too, and one of them creates everything. Some
+    // of it can be for somebody else.
+    let (paid, assertion) = settle(OTHER, 8, coin.coin_id(), &[(alice.puzzle_hash, 6)])?;
     let given = Conditions::new().create_coin(settlement_puzzle_hash(), 8, Memos::None);
     let first = quoted_spend(OTHER, 5, given)?;
     let second = quoted_spend(OTHER, 3, Conditions::new())?;
@@ -896,8 +975,8 @@ async fn test_fee_through_coins_that_create_more() -> anyhow::Result<()> {
         .with(assertion);
     let spent = spend(&alice, coin, spent)?;
     let transaction = certain(&alice, vec![spent, first, second, paid]).await?;
-    assert_eq!(transaction.actual_fee, Some(0));
-    assert!(shown(&transaction).contains(&(paid_id, vec![(alice.puzzle_hash, 8)])));
+    assert_eq!(transaction.actual_fee, Some(2));
+    assert!(shown(&transaction).contains(&(paid_id, vec![(alice.puzzle_hash, 6)])));
 
     Ok(())
 }
@@ -990,19 +1069,24 @@ async fn test_fee_through_other_coins() -> anyhow::Result<()> {
     );
     assert_eq!(transaction.actual_fee, Some(498));
 
-    // If the coin isn't shown, everything is already shown as going to it.
+    // Only this transaction can spend a coin that comes from the wallet's.
     let returned = Conditions::new().create_coin(alice.puzzle_hash, 499, Memos::None);
     let returned = quoted_spend(settlement.coin_id(), 499, returned)?;
     let payments = [(OTHER, 1), (returned.coin.puzzle_hash, 499)];
     let (paid, assertion) = settle(coin.coin_id(), 500, coin.coin_id(), &payments)?;
+    let returned_coin_id = returned.coin.coin_id();
     let spent = given
         .with(assertion)
-        .assert_concurrent_spend(returned.coin.coin_id());
+        .assert_concurrent_spend(returned_coin_id);
     let spent = spend(&alice, coin, spent)?;
     let transaction = certain(&alice, vec![spent, paid, returned]).await?;
     assert_eq!(
         shown(&transaction),
-        [expected, (settlement.coin_id(), payments.to_vec())]
+        [
+            expected,
+            (settlement.coin_id(), payments.to_vec()),
+            (returned_coin_id, vec![(alice.puzzle_hash, 499)]),
+        ]
     );
     assert_eq!(transaction.actual_fee, Some(0));
 
@@ -1773,27 +1857,31 @@ async fn test_settlement_coin_with_some_left() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the wallet pays to somebody else isn't part of the fee, whatever its nonce is.
+/// What the wallet pays to somebody else isn't part of the fee, whatever its nonce is. If the same
+/// payment could count for another transaction, it isn't certain who gets it.
 #[test(tokio::test)]
 async fn test_payment_to_others() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
     let coin = wallet_coin(&alice, 1);
 
-    // The settlement coin doesn't have any value by itself.
-    let payments = [(OTHER, 700)];
-    let (paid, assertion) = settle(coin.coin_id(), 0, OTHER, &payments)?;
-    let given = spend(
-        &alice,
-        coin,
-        Conditions::new()
-            .create_coin(settlement_puzzle_hash(), 0, Memos::None)
-            .create_coin(alice.puzzle_hash, 290, Memos::None)
-            .with(assertion),
-    )?;
+    for (nonce, is_shared) in [(coin.coin_id(), false), (OTHER, true)] {
+        // The settlement coin doesn't have any value by itself.
+        let payments = [(OTHER, 700)];
+        let (paid, assertion) = settle(coin.coin_id(), 0, nonce, &payments)?;
+        let given = spend(
+            &alice,
+            coin,
+            Conditions::new()
+                .create_coin(settlement_puzzle_hash(), 0, Memos::None)
+                .create_coin(alice.puzzle_hash, 290, Memos::None)
+                .with(assertion),
+        )?;
 
-    let transaction = certain(&alice, vec![given, paid]).await?;
-    assert_eq!(shown(&transaction)[1].1, payments);
-    assert_eq!(transaction.actual_fee, Some(10));
+        let transaction = certain(&alice, vec![given, paid]).await?;
+        assert_eq!(shown(&transaction)[1].1, payments);
+        assert_eq!(transaction.inputs[1].outputs[0].is_shared, is_shared);
+        assert_eq!(transaction.actual_fee, Some(10));
+    }
 
     Ok(())
 }

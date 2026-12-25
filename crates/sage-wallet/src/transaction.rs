@@ -28,6 +28,9 @@ pub struct TransactionInput {
 pub struct TransactionOutput {
     pub coin: Coin,
     pub kind: ChildKind,
+    /// Whether another transaction could count on the same payment, so it isn't certain who it's
+    /// for.
+    pub is_shared: bool,
 }
 
 impl Transaction {
@@ -69,6 +72,7 @@ impl Transaction {
                                 &coin_spend.solution,
                                 child_coin,
                             )?,
+                            is_shared: false,
                         });
                     }
                     Condition::ReserveFee(cond) => {

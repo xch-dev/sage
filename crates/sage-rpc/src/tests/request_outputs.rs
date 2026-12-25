@@ -150,21 +150,6 @@ async fn coins_for_a_trade_have_no_fixed_receiver() -> Result<()> {
     let summary = requester.view(&[token]).await?;
     assert_eq!(outputs(&summary)[0].purpose, Some(OutputPurpose::Trade));
 
-    // The wallet insists on this payment, so the coin that makes it is shown instead.
-    let assertion = insist_on(&ctx, MERCHANT, 1000);
-    let settled = requester.pay_through_trade(&mut ctx, MERCHANT)?;
-    let paid = ctx.take().remove(1);
-    let given = Conditions::new()
-        .create_coin(settlement, 1000, Memos::None)
-        .with(assertion);
-    requester.layer.spend(&mut ctx, requester.coin, given)?;
-    let summary = requester.view(&[ctx.take().remove(0), paid]).await?;
-    let outputs = outputs(&summary);
-    assert_eq!(outputs[0].coin_id, hex::encode(settled.coin_id()));
-    assert_eq!(outputs[0].purpose, None);
-    assert_eq!(outputs[1].address, address(MERCHANT)?);
-    assert_eq!(outputs[1].purpose, None);
-
     Ok(())
 }
 
@@ -472,6 +457,46 @@ async fn test_unusual_conditions_in_offers() -> Result<()> {
         for result in [viewed.map(|_| ()), taken.map(|_| ()), imported.map(|_| ())] {
             let error = result.expect_err("it should be refused").to_string();
             assert!(error.contains(&expected), "{error}");
+        }
+    }
+
+    Ok(())
+}
+
+/// It isn't certain who a payment is for if more than one request could count on it.
+#[tokio::test]
+async fn test_payment_that_two_requests_count_on() -> Result<()> {
+    let requester = Requester::new().await?;
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let coin_id = requester.coin.coin_id();
+    let mut ctx = SpendContext::new();
+
+    for nonce in [coin_id, Bytes32::default()] {
+        let mut paid = payment(MERCHANT, 1000);
+        paid.nonce = nonce;
+        let hash = tree_hash_notarized_payment(&ctx, &paid);
+        let given = Conditions::new()
+            .create_coin(settlement, 1000, Memos::None)
+            .with(payment_assertion(settlement, hash));
+        requester.layer.spend(&mut ctx, requester.coin, given)?;
+        let coin = Coin::new(coin_id, settlement, 1000);
+        let payments = SettlementPaymentsSolution::new(vec![paid]);
+        let spend = SettlementLayer.construct_coin_spend(&mut ctx, coin, payments)?;
+        ctx.insert(spend);
+
+        let summary = requester.view(&ctx.take()).await?;
+        assert_eq!(summary.fee.to_u64(), Some(0));
+        let outputs = outputs(&summary);
+        assert_eq!(outputs[0].coin_id, hex::encode(coin.coin_id()));
+        assert_eq!(outputs[0].purpose, None);
+        assert_eq!(outputs[1].amount.to_u64(), Some(1000));
+
+        if nonce == coin_id {
+            assert_eq!(outputs[1].address, address(MERCHANT)?);
+            assert_eq!(outputs[1].purpose, None);
+        } else {
+            assert_eq!(outputs[1].address, address(settlement)?);
+            assert_eq!(outputs[1].purpose, Some(OutputPurpose::Trade));
         }
     }
 

@@ -495,17 +495,21 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     assert_eq!(summary.fee.to_u64(), Some(100));
     assert_eq!(summary.declared_fee.to_u64(), Some(100));
 
-    // The same goes for spends that leave less than they declare.
+    // The same goes for spends that leave less than they declare. Next to the wallet's own spends,
+    // what others declare doesn't count.
+    let declared = quoted_spend(0, Conditions::new().reserve_fee(1000))?;
     let mut coin_spends = response.coin_spends;
-    coin_spends.push(quoted_spend(0, Conditions::new().reserve_fee(1000))?);
+    coin_spends.push(declared.clone());
 
-    let summary = app
-        .view_coin_spends(ViewCoinSpends { coin_spends })
-        .await?
-        .summary;
+    for (coin_spends, fee) in [(vec![declared], 1000), (coin_spends, 100)] {
+        let summary = app
+            .view_coin_spends(ViewCoinSpends { coin_spends })
+            .await?
+            .summary;
 
-    assert_eq!(summary.fee.to_u64(), Some(1100));
-    assert_eq!(summary.declared_fee.to_u64(), Some(1100));
+        assert_eq!(summary.fee.to_u64(), Some(fee));
+        assert_eq!(summary.declared_fee.to_u64(), Some(fee));
+    }
 
     Ok(())
 }
