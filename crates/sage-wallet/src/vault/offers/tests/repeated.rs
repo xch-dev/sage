@@ -13,7 +13,9 @@ use chia_wallet_sdk::{
     types::{payment_assertion, tree_hash_notarized_payment},
 };
 use indexmap::indexmap;
-use sage_database::{NftOfferInfo, OfferRow, OfferStatus, P2Puzzle, PartialOfferFillRow};
+use sage_database::{
+    DeserializePrimitive, NftOfferInfo, OfferRow, OfferStatus, P2Puzzle, PartialOfferFillRow,
+};
 use test_log::test;
 
 use crate::{
@@ -545,6 +547,63 @@ async fn test_royalties_for_the_vault() -> anyhow::Result<()> {
         );
         wallet.wallet.db.delete_offer(offer_id).await?;
     }
+
+    Ok(())
+}
+
+/// An NFT that's paid with its own ID as the nonce, like royalties are, still only arrives once.
+#[test(tokio::test)]
+async fn test_nft_paid_like_royalties() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let (vault, wallet) = open_vault(&alice, &[1000, 1000]).await?;
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+
+    let (coin_spends, did) = alice.wallet.create_did(0).await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(&mut alice).await?;
+    let mint = WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: Some(settlement),
+        royalty_puzzle_hash: Some(wallet.puzzle_hash),
+        royalty_basis_points: 0,
+    };
+    let (minted, nfts) = alice
+        .wallet
+        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint])
+        .await?;
+    alice.transact(minted).await?;
+    wait_for_sync(&mut alice).await?;
+
+    let mut ctx = SpendContext::new();
+    let nft: Nft = DeserializePrimitive::deserialize(nfts[0].clone(), &mut ctx)?;
+    let memos = ctx.hint(wallet.puzzle_hash)?;
+    let payment = NotarizedPayment::new(
+        nft.info.launcher_id,
+        vec![Payment::new(wallet.puzzle_hash, 1, memos)],
+    );
+    let hash = tree_hash_notarized_payment(&ctx, &payment);
+    let assertion = payment_assertion(nft.coin.puzzle_hash, hash);
+    let solution = SettlementPaymentsSolution::new(vec![payment]);
+    let spend = SettlementLayer.construct_spend(&mut ctx, solution)?;
+    let _ = nft.spend(&mut ctx, spend)?;
+    let delivery = ctx.take();
+
+    // Each purchase pays with another coin.
+    let coins = wallet.wallet.db.selectable_xch_coins().await?;
+    let buy = |coin: Coin| -> anyhow::Result<Vec<CoinSpend>> {
+        let mut ctx = SpendContext::new();
+        let conditions = Conditions::new()
+            .create_coin(settlement, coin.amount, Memos::None)
+            .with(assertion);
+        spend_vault_coin(&mut ctx, &vault, coin, conditions, now() + 600)?;
+        Ok([ctx.take(), delivery.clone()].concat())
+    };
+
+    let (first, second) = (buy(coins[0])?, buy(coins[1])?);
+    assert!(!is_repeated(&wallet, &first).await?);
+    let first = sign_for_vault(&wallet, first, &[key(1).sk]).await?;
+    wallet.wallet.hold_signed_transaction(&first).await?;
+    assert!(is_repeated(&wallet, &second).await?);
 
     Ok(())
 }
