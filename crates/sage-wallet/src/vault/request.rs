@@ -25,7 +25,7 @@ use itertools::Itertools;
 use crate::{
     Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
     TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError,
-    authorizing_spend, p2_spend, parse_payments, run_conditions,
+    authorizing_spend, p2_spend, parse_payments, parse_vault_address, run_conditions,
     vault::token_rules::has_unknown_rules,
 };
 
@@ -65,8 +65,9 @@ impl VaultCheck<'_> {
             return Err(VaultSafetyError::LateExpiration.into());
         }
 
+        let nonces: HashSet<u32> = nonces.into_iter().collect();
         let transaction = self
-            .parse_request(checked.coin_spends(), nonces)
+            .parse_request(checked.coin_spends(), nonces.iter().copied().sorted())
             .map_err(|error| VaultSafetyError::Unverifiable(error.to_string()))?;
 
         let shown = Transaction::from_coin_spends(checked.coin_spends().to_vec())?;
@@ -89,6 +90,15 @@ impl VaultCheck<'_> {
             .map(approved_coin_ids)
             .transpose()?
             .unwrap_or_default();
+
+        for spend in checked.coin_spends() {
+            let coin_id = spend.coin.coin_id();
+
+            if approved.contains(&coin_id) && !self.is_known_address(spend, &nonces)? {
+                return Err(VaultSafetyError::UnknownAddress(coin_id).into());
+            }
+        }
+
         let certain = CertainSpends::from_approved(approved, &inputs);
 
         // The parser also goes by the coins that the vault only insists on being spent.
@@ -105,6 +115,26 @@ impl VaultCheck<'_> {
         check_payments(&transaction, &inputs, &certain)?;
 
         Ok((checked, transaction))
+    }
+
+    /// Whether a coin that the vault approves isn't at one of its addresses that Sage doesn't know yet.
+    /// Those wouldn't be shown as the vault's.
+    fn is_known_address(
+        &self,
+        spend: &CoinSpend,
+        nonces: &HashSet<u32>,
+    ) -> Result<bool, WalletError> {
+        let mut allocator = Allocator::new();
+        let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
+        let puzzle = Puzzle::parse(&allocator, puzzle);
+        let solution = spend.solution.to_clvm(&mut allocator)?;
+
+        Ok(authorizing_spend(&allocator, spend.coin, puzzle, solution)
+            .and_then(|(puzzle, _)| parse_vault_address(&allocator, puzzle))
+            .filter(|address| address.launcher_id == self.launcher_id)
+            .is_none_or(|address| {
+                u32::try_from(address.nonce).is_ok_and(|nonce| nonces.contains(&nonce))
+            }))
     }
 
     fn parse_request(

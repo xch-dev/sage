@@ -23,8 +23,9 @@ use itertools::Itertools;
 use sage_database::{CoinKind, OfferStatus};
 
 use crate::{
-    ChildKind, PendingVaultSpend, TiedCoins, Transaction, VaultSafetyError, Wallet, WalletError,
-    is_placeholder_spend, is_vault_offer_over, p2_spend, parse_vault_address, run_conditions,
+    ChildKind, PendingVaultSpend, TiedCoins, Transaction, VAULT_FINAL_BLOCKS, VaultSafetyError,
+    Wallet, WalletError, is_placeholder_spend, is_vault_offer_over, p2_spend, parse_vault_address,
+    run_conditions,
 };
 
 /// How long something has to be expired before it doesn't matter anymore, in seconds. That's enough
@@ -72,6 +73,8 @@ impl Announcement {
 struct Insisted {
     /// The announcements that others have to make.
     announcements: HashSet<Announcement>,
+    /// The ones that only matter once a coin that it reserves is taken.
+    reserved_announcements: HashSet<Announcement>,
     /// The coins that have to be there.
     coin_ids: HashSet<Bytes32>,
     /// The coins that the vault approves the spend of, and that nobody else can spend. They can be
@@ -236,7 +239,7 @@ impl Insisted {
                     ChildKind::VaultReserved {
                         fixed_conditions, ..
                     } => insisted
-                        .announcements
+                        .reserved_announcements
                         .extend(asserted_announcements(&fixed_conditions)?),
                     ChildKind::PartialOffer {
                         maker_puzzle_hash,
@@ -263,6 +266,11 @@ impl Insisted {
         }
 
         insisted.announcements = &insisted.announcements - &made;
+        insisted.reserved_announcements =
+            &(&insisted.reserved_announcements - &made) - &insisted.announcements;
+        insisted
+            .announcements
+            .extend(&insisted.reserved_announcements);
 
         for spend in coin_spends {
             insisted.add_payments(parse_payments(spend)?.iter());
@@ -284,6 +292,17 @@ impl Insisted {
                 self.payments.push(payment.clone());
             }
         }
+    }
+
+    /// Forgets about the offers that it makes. They're kept track of by themselves once it happened.
+    fn forget_offers(&mut self) {
+        for announcement in self.reserved_announcements.drain() {
+            self.announcements.remove(&announcement);
+        }
+
+        self.payments
+            .retain(|payment| self.announcements.contains(&payment.announcement));
+        self.partial_offers.clear();
     }
 
     /// Whether any of the payments could also fill a partial offer.
@@ -561,7 +580,7 @@ impl Wallet {
     async fn exclusive_reserved_coin_ids(&self) -> Result<HashSet<Bytes32>, WalletError> {
         let mut coin_ids = HashSet::new();
 
-        for (coin_id, conditions) in self.db.vault_reserved_conditions_by_coin().await? {
+        for (coin_id, conditions) in self.db.vault_reserved_conditions_by_coin(None).await? {
             let is_revocable = match self.db.coin_kind(coin_id).await? {
                 Some(CoinKind::Cat) => self
                     .db
@@ -584,17 +603,25 @@ impl Wallet {
         Ok(coin_ids)
     }
 
-    /// Everything that the vault signed or made, and that can still happen.
+    /// Everything that the vault signed or made, and that can still happen. That includes what
+    /// happened so recently that a reorg could make it happen again, in the same block as this.
     async fn insisted_already(&self, launcher_id: Bytes32) -> Result<Vec<Insisted>, WalletError> {
         let status = self.vault_status().await?;
-        let reserved = self.db.vault_reserved_conditions_by_coin().await?;
-        let mut unmatched = reserved.clone();
-        let mut coin_spends: Vec<Vec<CoinSpend>> = self
+        let final_height = self
+            .db
+            .latest_peak()
+            .await?
+            .and_then(|(height, _)| height.checked_sub(VAULT_FINAL_BLOCKS));
+        let reserved = self
+            .db
+            .vault_reserved_conditions_by_coin(Some(final_height))
+            .await?;
+        let mut coin_spends: Vec<(Vec<CoinSpend>, bool)> = self
             .db
             .vault_transactions()
             .await?
             .into_iter()
-            .map(|transaction| transaction.spend_bundle.coin_spends)
+            .map(|transaction| (transaction.spend_bundle.coin_spends, false))
             .collect();
 
         // The transaction that reserves an offer's coins doesn't say what it asks for, and neither do
@@ -604,8 +631,9 @@ impl Wallet {
         for row in self.db.offers(None).await? {
             // It's marked as expired as soon as this device's clock says so.
             let is_over = match (row.status, row.expiration_timestamp) {
-                (OfferStatus::Completed, _) => true,
-                (OfferStatus::Expired, Some(expires_at)) => self.is_over(expires_at).await?,
+                (OfferStatus::Completed | OfferStatus::Expired, Some(expires_at)) => {
+                    self.is_over(expires_at).await?
+                }
                 _ => false,
             };
 
@@ -619,12 +647,13 @@ impl Wallet {
                 payments.extend(parse_payments(spend)?);
             }
 
-            coin_spends.push(offer);
+            coin_spends.push((offer, row.status == OfferStatus::Cancelled));
         }
 
         let mut already = Vec::new();
+        let mut hashed_nonces = HashSet::new();
 
-        for coin_spends in coin_spends {
+        for (coin_spends, is_cancelled) in coin_spends {
             let vault_spend = PendingVaultSpend::find(launcher_id, &coin_spends);
 
             // It could also be somebody else's offer.
@@ -641,40 +670,42 @@ impl Wallet {
 
             let mut insisted = Insisted::find(launcher_id, &coin_spends)?;
             insisted.add_payments(&payments);
+            hashed_nonces.extend(&insisted.hashed_nonces);
 
             if vault_spend.is_none() {
                 // Others could add anything to an offer before it's imported.
                 insisted
                     .coin_ids
                     .retain(|coin_id| reserved.contains_key(coin_id));
-
-                for coin_id in &insisted.coin_ids {
-                    let conditions = asserted_announcements(&reserved[coin_id])?;
-
-                    if conditions
-                        .iter()
-                        .all(|condition| insisted.announcements.contains(condition))
-                    {
-                        unmatched.remove(coin_id);
-                    }
-                }
             }
 
             let coin_ids: Vec<Bytes32> = insisted.coin_ids.iter().copied().collect();
-            let is_over = self
+            let spent_heights: Vec<u32> = self
                 .db
                 .coin_heights_by_ids(&coin_ids)
                 .await?
                 .values()
-                .any(|heights| heights.spent_height.is_some());
+                .filter_map(|heights| heights.spent_height)
+                .collect();
 
-            if !is_over {
-                already.push(insisted);
+            if !spent_heights.is_empty() {
+                if is_cancelled
+                    || spent_heights
+                        .iter()
+                        .any(|&height| final_height.is_some_and(|last| height <= last))
+                {
+                    continue;
+                }
+
+                insisted.forget_offers();
             }
+
+            already.push(insisted);
         }
 
-        // The coins are enough to take an offer that isn't saved here.
-        for (coin_id, fixed_conditions) in unmatched {
+        // The coins are enough to take an offer. It might not be saved here, or only as a part of
+        // something that others made up, so they always count by themselves.
+        for (coin_id, fixed_conditions) in self.db.vault_reserved_conditions_by_coin(None).await? {
             if let Some(expires_at) = expires_at(&fixed_conditions)?
                 && self.is_over(expires_at).await?
             {
@@ -686,6 +717,7 @@ impl Wallet {
                     .into_iter()
                     .collect(),
                 coin_ids: HashSet::from([coin_id]),
+                hashed_nonces: hashed_nonces.clone(),
                 ..Default::default()
             };
             insisted.add_payments(&payments);
@@ -693,13 +725,14 @@ impl Wallet {
         }
 
         let origins = self.db.partial_offer_origins().await?;
+        let just_completed = self.db.partial_offers_completed_after(final_height).await?;
         let mut partial_offers = Vec::new();
 
         for row in self.db.partial_offers(None).await? {
             let origin = origins.get(&row.offer_id);
 
             // Anyone can make an offer that pays the vault, but only they lose something with it.
-            if row.coin_id.is_none()
+            if (row.coin_id.is_none() && !just_completed.contains(&row.offer_id))
                 || (row.info.is_none() && !origin.is_some_and(|origin| origin.is_own_parent))
             {
                 continue;

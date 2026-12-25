@@ -14,8 +14,8 @@ use sage_database::{OfferRow, OfferStatus};
 use test_log::test;
 
 use crate::{
-    TestWallet, VaultSafetyError, WalletError, key, open_vault, pay_through_settlement,
-    sign_for_vault,
+    TestWallet, VAULT_FINAL_BLOCKS, VaultSafetyError, WalletError, key, open_vault,
+    pay_through_settlement, sign_for_vault,
 };
 
 use super::{EXPIRY_MARGIN, expires_at, is_exclusive, parse_payments};
@@ -91,14 +91,59 @@ async fn test_a_payment_only_counts_once() -> anyhow::Result<()> {
             .await,
     );
 
-    // Once it has been paid, that payment can't count for anything else.
-    alice.sim.lock().await.new_transaction(signed)?;
+    // Once it has been paid, that payment can't count for anything else. But a reorg could undo it
+    // until it's final.
+    let set_peak = async |height| {
+        let hash = Bytes32::new([height as u8; 32]);
+        db.insert_block(height, hash, None, true).await
+    };
+    let spent_height = 1_000_000;
     let mut tx = db.tx().await?;
-    tx.mark_coin_spent(coins[0].coin_id(), 1).await?;
+    tx.insert_height(spent_height).await?;
+    tx.mark_coin_spent(coins[0].coin_id(), spent_height).await?;
     tx.commit().await?;
+
+    let set_status = async |status| {
+        let mut tx = db.tx().await?;
+        tx.update_offer_status(signed.name(), status).await?;
+        tx.commit().await
+    };
+
+    set_status(OfferStatus::Completed).await?;
+    set_peak(spent_height + VAULT_FINAL_BLOCKS - 1).await?;
+    assert_repeated(
+        &test
+            .wallet
+            .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
+            .await,
+    );
+
+    // If something else spent the coin instead, it wasn't paid.
+    set_status(OfferStatus::Cancelled).await?;
     test.wallet
         .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
         .await?;
+
+    set_status(OfferStatus::Completed).await?;
+    set_peak(spent_height + VAULT_FINAL_BLOCKS).await?;
+    test.wallet
+        .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
+        .await?;
+
+    // It's the same without an offer.
+    test.wallet.hold_signed_transaction(&signed).await?;
+    test.wallet
+        .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
+        .await?;
+    db.remove_peaks_from(spent_height + VAULT_FINAL_BLOCKS)
+        .await?;
+    set_status(OfferStatus::Cancelled).await?;
+    assert_repeated(
+        &test
+            .wallet
+            .ensure_insists_on_new(&pay(coins[1], 1)?, &[])
+            .await,
+    );
 
     Ok(())
 }

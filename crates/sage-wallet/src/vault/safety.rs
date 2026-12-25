@@ -190,6 +190,9 @@ pub enum VaultSafetyError {
     #[error("the coin with ID {0} has to be spent, but it could be spent differently")]
     UncertainSpend(Bytes32),
 
+    #[error("the coin with ID {0} is at an address that Sage doesn't know yet")]
+    UnknownAddress(Bytes32),
+
     #[error("somebody else could take back what the vault is shown to get")]
     Retractable,
 

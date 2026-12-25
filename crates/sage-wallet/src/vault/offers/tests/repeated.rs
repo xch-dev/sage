@@ -13,14 +13,14 @@ use chia_wallet_sdk::{
     types::{payment_assertion, tree_hash_notarized_payment},
 };
 use indexmap::indexmap;
-use sage_database::{NftOfferInfo, OfferRow, OfferStatus};
+use sage_database::{NftOfferInfo, OfferRow, OfferStatus, P2Puzzle, PartialOfferFillRow};
 use test_log::test;
 
 use crate::{
     Offered, PartialOfferRequest, PreSplitOffer, Requested, TestVault, TestWallet,
-    VAULT_MESSAGE_MODE, VaultSafetyError, WalletError, WalletNftMint, is_placeholder_spend, key,
-    open_vault, pay_through_settlement, sign_for_vault, spend_custody_side, spend_vault_coin,
-    transact_for_vault, vault_p2_puzzle_hash, wait_for_sync,
+    VAULT_FINAL_BLOCKS, VAULT_MESSAGE_MODE, VaultSafetyError, VaultSpender, WalletError,
+    WalletNftMint, is_placeholder_spend, key, open_vault, pay_through_settlement, sign_for_vault,
+    spend_custody_side, spend_vault_coin, transact_for_vault, vault_p2_puzzle_hash, wait_for_sync,
 };
 
 use super::{issue, make_normal, now, requested_cat, save, take, wait_for_cat, wait_for_status};
@@ -61,6 +61,27 @@ async fn trade(
         .with(assertion);
     spend_vault_coin(&mut ctx, vault, coin, conditions, now() + 600)?;
     Ok(ctx.take())
+}
+
+/// Mints an NFT with royalties for the vault.
+async fn mint_nft(wallet: &mut TestWallet) -> anyhow::Result<Bytes32> {
+    let keys = [key(1).sk];
+    let (coin_spends, did) = wallet.wallet.create_did(0).await?;
+    transact_for_vault(wallet, coin_spends, &keys).await?;
+    wait_for_sync(wallet).await?;
+    let mint = WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: None,
+        royalty_puzzle_hash: Some(CREATOR),
+        royalty_basis_points: 1000,
+    };
+    let (coin_spends, nfts) = wallet
+        .wallet
+        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint])
+        .await?;
+    transact_for_vault(wallet, coin_spends, &keys).await?;
+    wait_for_sync(wallet).await?;
+    Ok(nfts[0].info.launcher_id)
 }
 
 async fn is_repeated(wallet: &TestWallet, coin_spends: &[CoinSpend]) -> anyhow::Result<bool> {
@@ -215,6 +236,34 @@ async fn test_payment_of_a_partial_offer() -> anyhow::Result<()> {
     assert!(is_repeated(&wallet, &repeated).await?);
     assert!(is_repeated(&wallet, &repeated_later).await?);
     assert!(!is_repeated(&wallet, &own).await?);
+
+    // A reorg can undo that it was filled, until it's final.
+    let db = &wallet.wallet.db;
+    let offer = &db.partial_offers(None).await?[0];
+    let height = 1_000_000;
+    let mut tx = db.tx().await?;
+    let fill = PartialOfferFillRow {
+        coin_id: offer.offer_id,
+        requested_amount: 200,
+        offered_amount: 400,
+        height,
+        timestamp: None,
+    };
+    tx.insert_height(height).await?;
+    tx.insert_partial_offer_fill(offer.offer_id, fill).await?;
+    tx.set_partial_offer_coin(offer.offer_id, None, None, OfferStatus::Completed)
+        .await?;
+    for transaction in db.vault_transactions().await? {
+        tx.delete_vault_transaction(transaction.hash).await?;
+    }
+    tx.commit().await?;
+
+    for (blocks, expected) in [(VAULT_FINAL_BLOCKS - 1, true), (VAULT_FINAL_BLOCKS, false)] {
+        db.insert_block(height + blocks, Bytes32::default(), None, true)
+            .await?;
+        assert_eq!(is_repeated(&wallet, &repeated).await?, expected);
+    }
+
     Ok(())
 }
 
@@ -492,6 +541,155 @@ async fn test_same_nft_twice() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// If the block with an offer that was taken is replaced, it could be taken again next to something
+/// else that counts on the same payment.
+#[test(tokio::test)]
+async fn test_payment_of_an_offer_that_was_just_taken() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[300, 1000]).await?;
+    let offered = Offered {
+        xch: 300,
+        ..Default::default()
+    };
+    let expires_at = Some(now() + 1000);
+    let made = wallet
+        .wallet
+        .make_reserved_offer(
+            offered,
+            requested_cat(asset_id, 100),
+            expires_at,
+            0,
+            &wallet.agg_sig,
+        )
+        .await?;
+    let split = made.split_coin_spends.expect("reserved coins");
+    transact_for_vault(&wallet, split, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+    let vault = vault.child(vault.layout.clone());
+    let offer_id = save(&wallet, &made.offer, OfferStatus::Active).await?;
+
+    let taken = take(&alice, &made.offer).await?;
+    alice.push_bundle(taken).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Completed).await?;
+
+    let (assertion, _) = requested_payment(&made.offer)?;
+    let coin_spends = trade(&vault, &wallet, assertion).await?;
+    assert!(is_repeated(&wallet, &coin_spends).await?);
+    Ok(())
+}
+
+/// An offer that others made up from two of the vault's doesn't change what their coins are for.
+#[test(tokio::test)]
+async fn test_offers_that_were_combined() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[300, 200, 1000]).await?;
+    let db = wallet.wallet.db.clone();
+    let mut offers = Vec::new();
+
+    for (count, xch) in [(1, 301), (2, 202)] {
+        let offered = Offered {
+            xch,
+            ..Default::default()
+        };
+        let requested = requested_cat(asset_id, 100);
+        let made = wallet
+            .wallet
+            .make_reserved_offer(offered, requested, None, 0, &wallet.agg_sig)
+            .await?;
+        let split = made.split_coin_spends.expect("reserved coins");
+        transact_for_vault(&wallet, split, &[key(1).sk]).await?;
+        wait_for_sync(&mut wallet).await?;
+        super::wait_until(async || Ok(db.vault_reserved_coins().await?.len() == count)).await?;
+        offers.push(made.offer);
+    }
+
+    // Only the combined one is saved.
+    let [first, second] = &offers[..] else {
+        unreachable!()
+    };
+    let other = second
+        .coin_spends
+        .iter()
+        .find(|spend| spend.coin.amount == 202 && !is_placeholder_spend(spend))
+        .expect("the other coin")
+        .clone();
+    let other_coin = other.coin;
+    let mut combined = first.clone();
+    combined.coin_spends.push(other);
+    combined.aggregated_signature += &second.aggregated_signature;
+    let offer_id = save(&wallet, &combined, OfferStatus::Active).await?;
+    let (assertion, _) = requested_payment(first)?;
+
+    // The other coin is traded for the first one's payment.
+    let status = wallet.wallet.vault_status().await?;
+    let mut spender = VaultSpender::new(vault.launcher_id(), &status, &[key(1).pk])?;
+    let P2Puzzle::VaultReserved(reserved) = db.p2_puzzle(other_coin.puzzle_hash).await? else {
+        panic!("the coin isn't reserved");
+    };
+    let mut ctx = SpendContext::new();
+    let conditions = Conditions::new()
+        .create_coin(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            other_coin.amount,
+            Memos::None,
+        )
+        .with(assertion);
+    let spend =
+        spender.spend_reserved_coin(&mut ctx, other_coin.coin_id(), reserved, conditions)?;
+    ctx.spend(other_coin, spend)?;
+    spender.finish(&mut ctx, Some(now() + 600), &[])?;
+    assert!(is_repeated(&wallet, &ctx.take()).await?);
+
+    // Once the other coin was taken back, the combined offer can't be taken, but the first one can.
+    let coin_spends = wallet.wallet.cancel_offer(second.clone(), 0).await?;
+    transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Cancelled).await?;
+    let vault = TestVault {
+        vault: wallet
+            .wallet
+            .vault_status()
+            .await?
+            .vault(vault.launcher_id())?,
+        layout: vault.layout.clone(),
+    };
+    assert!(is_repeated(&wallet, &trade(&vault, &wallet, assertion).await?).await?);
+    Ok(())
+}
+
+/// The royalties stay the same if an NFT is offered for the same price again.
+#[test(tokio::test)]
+async fn test_offer_an_nft_again() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
+    let keys = [key(1).sk];
+    let offered = Offered {
+        nfts: vec![mint_nft(&mut wallet).await?],
+        ..Default::default()
+    };
+    let requested = requested_cat(asset_id, 100);
+
+    let make = async || {
+        wallet
+            .wallet
+            .make_offer(offered.clone(), requested.clone(), Some(now() + 1000))
+            .await
+    };
+
+    let offer = sign_for_vault(&wallet, make().await?.coin_spends, &keys).await?;
+    let offer_id = save(&wallet, &offer, OfferStatus::Active).await?;
+    let coin_spends = wallet.wallet.cancel_offer(offer, 0).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_status(&wallet, offer_id, OfferStatus::Cancelled).await?;
+    super::wait_until(async || {
+        let offer = make().await;
+        Ok(offer.is_ok() && !is_repeated(&wallet, &offer?.coin_spends).await?)
+    })
+    .await
+}
+
 /// Somebody who takes an offer that isn't saved here can't hold on to its coins. Royalties don't make
 /// it a payment.
 #[test(tokio::test)]
@@ -500,24 +698,8 @@ async fn test_failed_sale_with_royalties() -> anyhow::Result<()> {
     let asset_id = issue(&mut alice).await?;
     let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
     let keys = [key(1).sk];
-    let (coin_spends, did) = wallet.wallet.create_did(0).await?;
-    transact_for_vault(&wallet, coin_spends, &keys).await?;
-    wait_for_sync(&mut wallet).await?;
-    let mint = WalletNftMint {
-        metadata: NftMetadata::default(),
-        p2_puzzle_hash: None,
-        royalty_puzzle_hash: Some(CREATOR),
-        royalty_basis_points: 1000,
-    };
-    let (coin_spends, nfts) = wallet
-        .wallet
-        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint])
-        .await?;
-    transact_for_vault(&wallet, coin_spends, &keys).await?;
-    wait_for_sync(&mut wallet).await?;
-
     let offered = Offered {
-        nfts: vec![nfts[0].info.launcher_id],
+        nfts: vec![mint_nft(&mut wallet).await?],
         ..Default::default()
     };
     let offer = wallet
@@ -648,7 +830,7 @@ async fn test_payment_of_an_offer_that_expired_only_here() -> anyhow::Result<()>
 #[test(tokio::test)]
 async fn test_payment_of_two_transactions_with_the_same_coin() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
-    let (vault, wallet) = open_vault(&alice, &[2000, 1000, 1000]).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[2000, 1000, 1000]).await?;
     let p2 = P2Singleton::new(vault.launcher_id(), 0);
     let payment = NotarizedPayment::new(
         Bytes32::new([1; 32]),
@@ -663,6 +845,7 @@ async fn test_payment_of_two_transactions_with_the_same_coin() -> anyhow::Result
             .await?;
         transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
         wait_for_cat(&wallet, asset_id, 100).await?;
+        wait_for_sync(&mut wallet).await?;
         common.push(wallet.wallet.db.selectable_cat_coins(asset_id).await?[0]);
     }
 
