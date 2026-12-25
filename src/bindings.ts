@@ -1105,7 +1105,8 @@ auto_submit?: boolean }
  */
 export type CancelVaultOperation = { 
 /**
- * Transaction fee
+ * Transaction fee. If the creation of a vault is cancelled for the second time, it has to be at
+ * least 10,000,000 mojos higher than the first time, and also higher per cost
  */
 fee: Amount; 
 /**
@@ -4225,8 +4226,8 @@ wal_pages_checkpointed: number }
  */
 export type RaiseVaultOperationFee = { 
 /**
- * The new transaction fee, which has to be at least 10,000,000 mojos higher than it was, and
- * also higher per cost
+ * The new transaction fee. To replace a transaction that nodes may still have, it has to be at
+ * least 10,000,000 mojos higher, and also higher per cost
  */
 fee: Amount; 
 /**
