@@ -333,20 +333,6 @@ impl Insisted {
                 .array_combinations()
                 .any(|[first, second]| first.is_twin(second))
     }
-
-    /// Whether an announcement is only for the royalties of one of these NFTs.
-    fn is_royalty(&self, announcement: Announcement, nft_ids: &HashSet<Bytes32>) -> bool {
-        self.payments.iter().any(|payment| {
-            payment.announcement == announcement
-                && nft_ids.contains(&payment.nonce)
-                && payment.recipients.iter().all(|&(puzzle_hash, _)| {
-                    self.nfts.contains(&Royalty {
-                        launcher_id: payment.nonce,
-                        puzzle_hash,
-                    })
-                })
-        })
-    }
 }
 
 /// Whether a coin is at the vault's own address, and nobody else can spend it. Then it's spent with
@@ -539,6 +525,7 @@ impl Wallet {
         }
 
         let nft_ids = self.received_nft_ids(&insisted).await?;
+        let royalties = self.paid_royalties(&insisted).await?;
         let reserved_coin_ids = self.exclusive_reserved_coin_ids().await?;
 
         for other in self.insisted_already(launcher_id).await? {
@@ -556,17 +543,21 @@ impl Wallet {
             }
 
             // The same goes for two payments of the same NFT, which have the same royalties if the
-            // price is the same. But if it's the same payment, it counts for both.
+            // price is the same. But if it's the same payment, it counts for both. The vault could
+            // sell the NFT in between, but it still pays as much as it meant to for each then.
             let same_nft_ids = &nft_ids & &self.received_nft_ids(&other).await?;
             let is_repeated = insisted
                 .announcements
                 .intersection(&other.announcements)
-                .any(|&announcement| !insisted.is_royalty(announcement, &same_nft_ids));
+                .any(|announcement| {
+                    !royalties
+                        .get(announcement)
+                        .is_some_and(|nft_id| same_nft_ids.contains(nft_id))
+                });
 
             if is_repeated
-                || (same_nft_ids.is_empty()
-                    && (insisted.could_fill(&other.partial_offers)
-                        || other.could_fill(&insisted.partial_offers)))
+                || insisted.could_fill(&other.partial_offers)
+                || other.could_fill(&insisted.partial_offers)
             {
                 return Err(VaultSafetyError::RepeatedPayment.into());
             }
@@ -775,8 +766,34 @@ impl Wallet {
         Ok(now.min(chain_timestamp) >= expires_at.saturating_add(EXPIRY_MARGIN))
     }
 
-    /// The NFTs that the vault insists on getting. It can't get one twice in the same block, since it
-    /// would have to give it away in between.
+    /// The payments that are only for the royalties of an NFT, and which one that is. What the vault
+    /// gets itself always counts, even if it made the NFT.
+    async fn paid_royalties(
+        &self,
+        insisted: &Insisted,
+    ) -> Result<HashMap<Announcement, Bytes32>, WalletError> {
+        let mut royalties = HashMap::new();
+
+        'payments: for payment in &insisted.payments {
+            for &(puzzle_hash, _) in &payment.recipients {
+                let is_royalty = insisted.nfts.contains(&Royalty {
+                    launcher_id: payment.nonce,
+                    puzzle_hash,
+                });
+
+                if !is_royalty || self.db.is_custody_p2_puzzle_hash(puzzle_hash).await? {
+                    continue 'payments;
+                }
+            }
+
+            royalties.insert(payment.announcement, payment.nonce);
+        }
+
+        Ok(royalties)
+    }
+
+    /// The NFTs that the vault insists on getting. It can't get one twice in the same block, unless it
+    /// gives it away in between.
     async fn received_nft_ids(&self, insisted: &Insisted) -> Result<HashSet<Bytes32>, WalletError> {
         let mut nft_ids = HashSet::new();
 
