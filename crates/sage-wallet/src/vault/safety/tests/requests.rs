@@ -1264,6 +1264,79 @@ fn test_nfts_in_between_can_be_spent() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An NFT can have the same puzzle again later in the same transaction. Both of its coins make the
+/// announcement that the vault insists on then, so the second one could be left out.
+#[test]
+fn test_nft_with_the_same_puzzle_twice() -> anyhow::Result<()> {
+    for is_repeated in [false, true] {
+        let mut test = Test::new()?;
+        let mut ctx = SpendContext::new();
+        let address: Bytes32 = test.address().tree_hash().into();
+        let coin = test.sim.new_coin(address, 1001);
+        let message = Bytes::from(vec![5]);
+
+        let hint = ctx.hint(address)?;
+        let puzzle = ctx.alloc(&clvm_quote!(
+            Conditions::new()
+                .create_coin(address, 1, hint)
+                .create_coin(address, 1000, Memos::None)
+                .create_puzzle_announcement(message.clone())
+        ))?;
+        let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
+        let repeated = Spend::new(puzzle, NodePtr::NIL);
+        let metadata = ctx.alloc_hashed(&())?;
+        let (launch, first) = Launcher::new(coin.coin_id(), 1).mint_eve_nft(
+            &mut ctx,
+            puzzle_hash,
+            metadata,
+            Bytes32::default(),
+            address,
+            0,
+        )?;
+        let conditions = launch
+            .create_coin(MERCHANT, 1000, Memos::None)
+            .assert_concurrent_spend(first.coin.coin_id())
+            .assert_puzzle_announcement(announcement_id(first.coin.puzzle_hash, message));
+        let mut approvals = vec![test.recreate(), test.use_coin(&mut ctx, coin, conditions)?];
+        let second = first.spend(&mut ctx, repeated)?;
+
+        // Somebody else adds what the NFT pays.
+        let anyone = ctx.alloc(&1)?;
+        let anyone_hash = ctx.tree_hash(anyone).into();
+        let incoming = test.sim.new_coin(anyone_hash, 2000);
+        ctx.spend(incoming, Spend::new(anyone, NodePtr::NIL))?;
+
+        if is_repeated {
+            let hint = ctx.hint(puzzle_hash)?;
+            let delegated =
+                ctx.delegated_spend(Conditions::new().create_coin(puzzle_hash, 1, hint))?;
+            let approved: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+            let spend = test.address().spend(
+                &mut ctx,
+                test.vault.info.custody_hash.into(),
+                test.vault.coin.amount,
+                delegated,
+            )?;
+            approvals.push(super::message(&mut ctx, second.coin.coin_id(), &approved)?);
+            let third = second.spend(&mut ctx, spend)?;
+            assert_eq!(third.coin.puzzle_hash, first.coin.puzzle_hash);
+            let _ = third.spend(&mut ctx, repeated)?;
+        }
+
+        approvals.push(expires());
+        let coin_spends = test.custody(&mut ctx, &approvals)?;
+        let result = request(&test, coin_spends);
+
+        if is_repeated {
+            assert_refused(result, &VaultSafetyError::UncertainPayment);
+        } else {
+            result?;
+        }
+    }
+
+    Ok(())
+}
+
 /// The review only shows the coins at addresses that Sage knows as the vault's.
 #[test]
 fn test_requests_only_use_known_addresses() -> anyhow::Result<()> {

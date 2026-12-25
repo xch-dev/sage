@@ -500,6 +500,55 @@ async fn test_payment_that_another_coin_insists_on() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// If the vault gets the royalties itself, it has to get them each time. It could sell the NFT in
+/// between, and buy it again in the same block.
+#[test(tokio::test)]
+async fn test_royalties_for_the_vault() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_vault, wallet) = open_vault(&alice, &[2000, 2000]).await?;
+    let mut allocator = Allocator::new();
+    let metadata = NftMetadata::default().to_clvm(&mut allocator)?;
+    let metadata: Program = node_to_bytes(&allocator, metadata)?.into();
+
+    for (id, royalty_puzzle_hash) in [(3, CREATOR), (4, wallet.puzzle_hash)] {
+        let nft = NftOfferInfo {
+            metadata: metadata.clone(),
+            metadata_updater_puzzle_hash: NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            royalty_puzzle_hash,
+            royalty_basis_points: 1000,
+        };
+        let requested = Requested {
+            nfts: indexmap! { Bytes32::new([id; 32]) => nft },
+            ..Default::default()
+        };
+        let offered = Offered {
+            xch: 1000,
+            ..Default::default()
+        };
+        let make = async |expires_at| {
+            let (offered, requested) = (offered.clone(), requested.clone());
+            wallet
+                .wallet
+                .make_offer(offered, requested, Some(expires_at))
+                .await
+        };
+
+        let offer = make(now() + 600).await?;
+        assert!(!is_repeated(&wallet, &offer.coin_spends).await?);
+        let offer = sign_for_vault(&wallet, offer.coin_spends, &[key(1).sk]).await?;
+        let offer_id = save(&wallet, &offer, OfferStatus::Active).await?;
+
+        let again = make(now() + 1200).await?;
+        assert_eq!(
+            is_repeated(&wallet, &again.coin_spends).await?,
+            royalty_puzzle_hash == wallet.puzzle_hash
+        );
+        wallet.wallet.db.delete_offer(offer_id).await?;
+    }
+
+    Ok(())
+}
+
 /// The royalties of an NFT depend on nothing but its price. It can only be bought once per block, but
 /// buying it once could count for something else as well.
 #[test(tokio::test)]
