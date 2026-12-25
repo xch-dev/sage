@@ -232,8 +232,8 @@ impl Wallet {
             .await
     }
 
-    /// Coins that are held for a vault can only be spent by what creates the vault, or what gives
-    /// up on that.
+    /// Coins that are held for a vault can only be spent by what they pay for, or what gives up on
+    /// creating it.
     pub(crate) async fn prepare_spends_with_held_coins(
         &self,
         ctx: &mut SpendContext,
