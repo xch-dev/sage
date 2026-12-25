@@ -397,14 +397,16 @@ async function importWords() {
 }
 
 it("doesn't add anything after the user leaves the ordinary import", async () => {
-  const answer = { vaults: [], is_complete: true };
-  mocks.findVaults.mockImplementation(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    return answer;
-  });
+  let answer: (value: unknown) => void = () => undefined;
+  mocks.findVaults.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
   await importWords();
   cleanup();
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  answer({ vaults: [], is_complete: true });
+  await new Promise((resolve) => setTimeout(resolve, 50));
   expect(mocks.importWallet).not.toHaveBeenCalled();
 });
 
