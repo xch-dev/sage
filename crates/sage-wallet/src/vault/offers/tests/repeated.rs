@@ -7,7 +7,10 @@ use chia_wallet_sdk::{
     },
     clvm_traits::{FromClvm, ToClvm, clvm_list, clvm_quote},
     clvmr::{Allocator, NodePtr, serde::node_to_bytes},
-    driver::{CatSpend, P2Singleton, PartialOfferAsset, PartialOfferInfo, encode_offer},
+    driver::{
+        CatInfo, CatLayer, CatSpend, OptionType, P2Singleton, PartialOfferAsset, PartialOfferInfo,
+        encode_offer,
+    },
     prelude::*,
     puzzles::{NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH},
     types::{payment_assertion, tree_hash_notarized_payment},
@@ -21,8 +24,9 @@ use test_log::test;
 use crate::{
     Offered, PartialOfferRequest, PreSplitOffer, Requested, TestVault, TestWallet,
     VAULT_FINAL_BLOCKS, VAULT_MESSAGE_MODE, VaultSafetyError, VaultSpender, WalletError,
-    WalletNftMint, is_placeholder_spend, key, open_vault, pay_through_settlement, sign_for_vault,
-    spend_custody_side, spend_vault_coin, transact_for_vault, vault_p2_puzzle_hash, wait_for_sync,
+    WalletNftMint, WalletOptionMint, is_placeholder_spend, key, open_vault, pay_through_settlement,
+    sign_for_vault, spend_custody_side, spend_vault_coin, transact_for_vault, vault_p2_puzzle_hash,
+    wait_for_sync,
 };
 
 use super::{issue, make_normal, now, requested_cat, save, take, wait_for_cat, wait_for_status};
@@ -1082,6 +1086,196 @@ async fn test_payment_of_two_transactions_with_the_same_coin() -> anyhow::Result
         let mut tx = wallet.wallet.db.tx().await?;
         tx.delete_vault_transaction(first.name()).await?;
         tx.commit().await?;
+    }
+
+    Ok(())
+}
+
+/// Whoever has an option that the vault created can pay the strike price at any time. That could be
+/// the same payment as the one for something else.
+#[test(tokio::test)]
+async fn test_strike_price_of_an_option() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[300, 5000]).await?;
+    let keys = [key(1).sk];
+    let mut current = vault;
+
+    for strike_type in [
+        OptionType::Xch { amount: 50 },
+        OptionType::Cat {
+            asset_id,
+            amount: 50,
+        },
+    ] {
+        let mint = WalletOptionMint {
+            expiration_seconds: now() + 5000,
+            underlying_type: OptionType::Xch { amount: 100 },
+            strike_type,
+        };
+        let (minted, option) = wallet.wallet.mint_option(mint, 0).await?;
+        let option_id = option.info.launcher_id;
+        let sell = async |wallet: &TestWallet, vault: &TestVault| {
+            let mut ctx = SpendContext::new();
+            let creator = wallet.puzzle_hash;
+            let memos = match strike_type {
+                OptionType::Xch { .. } => Memos::None,
+                _ => ctx.hint(creator)?,
+            };
+            let payment = NotarizedPayment::new(option_id, vec![Payment::new(creator, 50, memos)]);
+            let hash = tree_hash_notarized_payment(&ctx, &payment);
+            let puzzle_hash = match strike_type {
+                OptionType::Xch { .. } => SETTLEMENT_PAYMENT_HASH.into(),
+                _ => CatInfo::new(asset_id, None, SETTLEMENT_PAYMENT_HASH.into())
+                    .puzzle_hash()
+                    .into(),
+            };
+            let puzzle = match strike_type {
+                OptionType::Xch { .. } => SettlementLayer.construct_puzzle(&mut ctx)?,
+                _ => {
+                    let settlement = SettlementLayer.construct_puzzle(&mut ctx)?;
+                    CatLayer::new(asset_id, settlement).construct_puzzle(&mut ctx)?
+                }
+            };
+            let solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![payment]))?;
+            let coin = Coin::new(Bytes32::default(), puzzle_hash, 0);
+            let mut coin_spends =
+                trade(vault, wallet, payment_assertion(puzzle_hash, hash)).await?;
+            ctx.spend(coin, Spend::new(puzzle, solution))?;
+            coin_spends.extend(ctx.take());
+            anyhow::Ok(coin_spends)
+        };
+
+        // It doesn't matter which one is signed first.
+        let sale = sell(&wallet, &current).await?;
+        assert!(!is_repeated(&wallet, &sale).await?);
+        let signed = sign_for_vault(&wallet, sale, &keys).await?;
+        wallet.wallet.hold_signed_transaction(&signed).await?;
+        assert!(is_repeated(&wallet, &minted).await?);
+        let mut tx = wallet.wallet.db.tx().await?;
+        tx.delete_vault_transaction(signed.name()).await?;
+        tx.commit().await?;
+
+        assert!(!is_repeated(&wallet, &minted).await?);
+        let transfer = async |wallet: &mut TestWallet, coin_spends| {
+            transact_for_vault(wallet, coin_spends, &keys).await?;
+            wait_for_sync(wallet).await
+        };
+        transfer(&mut wallet, minted).await?;
+        current = current.child(current.layout.clone());
+
+        let coin_spends = wallet
+            .wallet
+            .transfer_options(vec![option_id], alice.puzzle_hash, 0, None)
+            .await?;
+        assert!(!is_repeated(&wallet, &coin_spends).await?);
+        transfer(&mut wallet, coin_spends).await?;
+        current = current.child(current.layout.clone());
+        assert!(is_repeated(&wallet, &sell(&wallet, &current).await?).await?);
+    }
+
+    Ok(())
+}
+
+/// Creates an option for the vault to have.
+async fn create_option(wallet: &mut TestWallet) -> anyhow::Result<Bytes32> {
+    let mint = WalletOptionMint {
+        expiration_seconds: now() + 5000,
+        underlying_type: OptionType::Xch { amount: 100 },
+        strike_type: OptionType::Xch { amount: 50 },
+    };
+    let (coin_spends, option) = wallet.wallet.mint_option(mint, 0).await?;
+    transact_for_vault(wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_sync(wallet).await?;
+    Ok(option.info.launcher_id)
+}
+
+/// The vault can cancel or exercise its own option, which also pays the strike price.
+async fn check_own_option(wallet: &TestWallet, option_id: Bytes32) -> anyhow::Result<()> {
+    let cancel = wallet.wallet.cancel_options(vec![option_id], 0).await?;
+    assert!(!is_repeated(wallet, &cancel).await?);
+    let exercise = wallet.wallet.exercise_options(vec![option_id], 0).await?;
+    assert!(!is_repeated(wallet, &exercise).await?);
+    Ok(())
+}
+
+/// An option that can still be taken back is moved to the vault's address first.
+#[test(tokio::test)]
+async fn test_use_an_option_with_a_take_back() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[300, 5000]).await?;
+    let option_id = create_option(&mut wallet).await?;
+    check_own_option(&wallet, option_id).await?;
+
+    let until = wallet.new_block_with_current_time().await? + 2000;
+    let coin_spends = wallet
+        .wallet
+        .transfer_options(vec![option_id], alice.puzzle_hash, 0, Some(until))
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+    check_own_option(&wallet, option_id).await
+}
+
+/// So is one that's reserved for an offer.
+#[test(tokio::test)]
+async fn test_use_a_reserved_option() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[300, 5000]).await?;
+    let option_id = create_option(&mut wallet).await?;
+    let offered = Offered {
+        options: vec![option_id],
+        ..Default::default()
+    };
+    let made = wallet
+        .wallet
+        .make_reserved_offer(
+            offered,
+            requested_cat(asset_id, 100),
+            None,
+            0,
+            &wallet.agg_sig,
+        )
+        .await?;
+    let split = made.split_coin_spends.expect("reserved coins");
+    transact_for_vault(&wallet, split, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+    let db = wallet.wallet.db.clone();
+    super::wait_until(async || Ok(db.vault_reserved_coins().await?.len() == 1)).await?;
+    check_own_option(&wallet, option_id).await
+}
+
+/// Every device knows the options that the vault gave away, until it's final that they were used.
+#[test(tokio::test)]
+async fn test_options_that_others_have() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let (vault, mut wallet) = open_vault(&alice, &[300, 5000]).await?;
+    let option_id = create_option(&mut wallet).await?;
+    let coin_spends = wallet
+        .wallet
+        .transfer_options(vec![option_id], alice.puzzle_hash, 0, None)
+        .await?;
+    transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+    wait_for_sync(&mut alice).await?;
+
+    let mut other = alice.vault(vault.launcher_id(), vec![key(1).pk]).await?;
+    wait_for_sync(&mut other).await?;
+    let is_known = async |test: &TestWallet, final_height| {
+        let options = test.wallet.db.exercisable_options(final_height).await?;
+        anyhow::Ok(options.iter().any(|(id, _)| *id == option_id))
+    };
+    super::wait_until(async || is_known(&other, None).await).await?;
+
+    let coin_spends = alice.wallet.exercise_options(vec![option_id], 0).await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(&mut alice).await?;
+
+    for test in [&wallet, &other] {
+        super::wait_until(async || Ok(!is_known(test, Some(1_000_000)).await?)).await?;
+        assert!(is_known(test, None).await?);
+        assert!(is_known(test, Some(0)).await?);
     }
 
     Ok(())

@@ -86,6 +86,11 @@ struct Insisted {
     nfts: Vec<Royalty>,
     /// The partial offers that it makes.
     partial_offers: Vec<PartialOfferPayee>,
+    /// The options that somebody could exercise because of it. The strike price is paid with the ID
+    /// of the option as the nonce.
+    option_ids: HashSet<Bytes32>,
+    /// The options that it spends itself.
+    spent_option_ids: HashSet<Bytes32>,
     /// The nonces that can't be the ID of a coin.
     hashed_nonces: HashSet<Bytes32>,
     /// The puzzle hashes of the coins that are known to have these IDs.
@@ -232,6 +237,7 @@ impl Insisted {
 
             if coin_ids.contains(&coin.coin_id()) {
                 insisted.nfts.extend(parse_nft(spend)?);
+                insisted.spent_option_ids.extend(parse_option_id(spend)?);
             }
 
             for output in input.outputs {
@@ -253,14 +259,19 @@ impl Insisted {
                             puzzle_hash: output.coin.puzzle_hash,
                         }),
                     )),
+                    // One that the vault uses right away can't be exercised by anyone else.
+                    ChildKind::Option { info, .. } => {
+                        if !insisted.exclusive_coin_ids.contains(&output.coin.coin_id()) {
+                            insisted.option_ids.insert(info.launcher_id);
+                        }
+                    }
                     ChildKind::Unknown
                     | ChildKind::Launcher
                     | ChildKind::Clawback { .. }
                     | ChildKind::ClawbackV1 { .. }
                     | ChildKind::Cat { .. }
                     | ChildKind::Did { .. }
-                    | ChildKind::Nft { .. }
-                    | ChildKind::Option { .. } => {}
+                    | ChildKind::Nft { .. } => {}
                 }
             }
         }
@@ -294,7 +305,8 @@ impl Insisted {
         }
     }
 
-    /// Forgets about the offers that it makes. They're kept track of by themselves once it happened.
+    /// Forgets about the offers and options that it makes. They're kept track of by themselves once it
+    /// happened.
     fn forget_offers(&mut self) {
         for announcement in self.reserved_announcements.drain() {
             self.announcements.remove(&announcement);
@@ -303,6 +315,7 @@ impl Insisted {
         self.payments
             .retain(|payment| self.announcements.contains(&payment.announcement));
         self.partial_offers.clear();
+        self.option_ids.clear();
     }
 
     /// Whether any of the payments could also fill a partial offer.
@@ -324,9 +337,21 @@ impl Insisted {
             })
     }
 
+    /// Whether any of the payments could also be the strike price of an option, unless this is what
+    /// exercises it.
+    fn could_exercise(&self, option_ids: &HashSet<Bytes32>) -> bool {
+        self.payments.iter().any(|payment| {
+            let is_exercised = self.spent_option_ids.contains(&payment.nonce)
+                && !self.option_ids.contains(&payment.nonce);
+
+            option_ids.contains(&payment.nonce) && !is_exercised
+        })
+    }
+
     /// Whether one payment could be enough for several things that it does itself.
     fn repeats_itself(&self) -> bool {
         self.could_fill(&self.partial_offers)
+            || self.could_exercise(&self.option_ids)
             || self
                 .partial_offers
                 .iter()
@@ -474,6 +499,22 @@ fn parse_nft(spend: &CoinSpend) -> Result<Option<Royalty>, WalletError> {
         }))
 }
 
+/// The option that a spend is of.
+fn parse_option_id(spend: &CoinSpend) -> Result<Option<Bytes32>, WalletError> {
+    let mut allocator = Allocator::new();
+    let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    let puzzle = Puzzle::parse(&allocator, puzzle);
+
+    if spend.coin.puzzle_hash != puzzle.curried_puzzle_hash().into() {
+        return Ok(None);
+    }
+
+    Ok(OptionInfo::parse(&allocator, puzzle)
+        .ok()
+        .flatten()
+        .map(|(info, _)| info.launcher_id))
+}
+
 impl Wallet {
     /// Whether the vault's coins insist on a payment to somebody else. The royalties of an NFT that
     /// they're traded for, or that they are, don't count.
@@ -516,7 +557,10 @@ impl Wallet {
             insisted.add_payments(&parse_payments(spend)?);
         }
 
-        if insisted.announcements.is_empty() && insisted.partial_offers.is_empty() {
+        if insisted.announcements.is_empty()
+            && insisted.partial_offers.is_empty()
+            && insisted.option_ids.is_empty()
+        {
             return Ok(());
         }
 
@@ -556,6 +600,8 @@ impl Wallet {
                 });
 
             if is_repeated
+                || insisted.could_exercise(&other.option_ids)
+                || other.could_exercise(&insisted.option_ids)
                 || insisted.could_fill(&other.partial_offers)
                 || other.could_fill(&insisted.partial_offers)
             {
@@ -747,8 +793,17 @@ impl Wallet {
             ));
         }
 
+        let mut option_ids = HashSet::new();
+
+        for (option_id, expires_at) in self.db.exercisable_options(final_height).await? {
+            if !self.is_over(expires_at).await? {
+                option_ids.insert(option_id);
+            }
+        }
+
         already.push(Insisted {
             partial_offers,
+            option_ids,
             ..Default::default()
         });
 
