@@ -117,6 +117,17 @@ fn shown(transaction: &Transaction) -> Vec<(Bytes32, Vec<(Bytes32, u64)>)> {
         .collect()
 }
 
+/// The payments that another transaction could count on as well.
+fn shared_amounts(transaction: &Transaction) -> Vec<u64> {
+    transaction
+        .inputs
+        .iter()
+        .flat_map(|input| &input.outputs)
+        .filter(|output| output.is_shared)
+        .map(|output| output.coin.amount)
+        .collect()
+}
+
 /// A coin that anyone can spend doesn't have to be spent in the way that the transaction does.
 #[test(tokio::test)]
 async fn test_spend_that_can_be_replaced() -> anyhow::Result<()> {
@@ -1496,12 +1507,31 @@ async fn test_own_options() -> anyhow::Result<()> {
             .wallet
             .transfer_options(option_ids.clone(), bob.puzzle_hash, 0, None)
             .await?;
+
+        // Until it's exercised, more than one transaction could count on the same payment for it.
+        let coin = wallet_coin(&alice, 1);
+        let (paid, assertion) = settle(
+            coin.coin_id(),
+            1000,
+            option.info.launcher_id,
+            &[(OTHER, 1000)],
+        )?;
+        let given = Conditions::new()
+            .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+            .with(assertion);
+        let mut with_payment = coin_spends.clone();
+        with_payment.extend([spend(&alice, coin, given)?, paid]);
+        let transaction = certain(&alice, with_payment).await?;
+        assert_eq!(shared_amounts(&transaction), [1000]);
+
         alice.transact(coin_spends).await?;
         alice.wait_for_coins().await;
         bob.wait_for_puzzles().await;
 
         for fee in [0, 10] {
             let coin_spends = bob.wallet.exercise_options(option_ids.clone(), fee).await?;
+            let transaction = certain(&bob, coin_spends.clone()).await?;
+            assert!(shared_amounts(&transaction).is_empty());
             assert_all_shown(&bob, coin_spends, fee, underlying_coin_id).await?;
         }
 
@@ -1528,6 +1558,85 @@ async fn assert_all_shown(
     let transaction = certain(alice, coin_spends).await?;
     assert_eq!(shown(&transaction), shown(&expected));
     assert_eq!(transaction.actual_fee, Some(fee));
+    Ok(())
+}
+
+/// Whoever exercises an option has to pay the wallet that made it. The same payment can't be what the
+/// wallet gets for something else.
+#[test(tokio::test)]
+async fn test_strike_payment_for_something_else() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(10000).await?;
+    let mut bob = alice.next(10000).await?;
+    let mint = WalletOptionMint {
+        expiration_seconds: 1 << 40,
+        underlying_type: OptionType::Xch { amount: 3000 },
+        strike_type: OptionType::Xch { amount: 200 },
+    };
+    let (coin_spends, option) = alice.wallet.mint_option(mint, 0).await?;
+    alice.transact(coin_spends).await?;
+    alice.wait_for_coins().await;
+    let option_ids = vec![option.info.launcher_id];
+    let coin_spends = alice
+        .wallet
+        .transfer_options(option_ids.clone(), bob.puzzle_hash, 0, None)
+        .await?;
+    alice.transact(coin_spends).await?;
+    alice.wait_for_coins().await;
+    bob.wait_for_puzzles().await;
+
+    let exercise = bob.wallet.exercise_options(option_ids, 0).await?;
+    let is_strike =
+        |output: &TransactionOutput| pays(output, alice.puzzle_hash, 200) && !output.is_shared;
+    let paid = Transaction::from_coin_spends(exercise.clone())?
+        .inputs
+        .into_iter()
+        .find(|input| input.outputs.iter().any(is_strike))
+        .expect("nothing pays the strike price")
+        .coin_spend;
+    let announcement = run_conditions(&paid.puzzle_reveal, &paid.solution)?
+        .into_iter()
+        .find_map(|condition| match condition {
+            Condition::CreatePuzzleAnnouncement(condition) => Some(condition.message),
+            _ => None,
+        })
+        .expect("the payment isn't announced");
+
+    // Bob asks for a coin in return for exactly that payment.
+    let coin = alice.wallet.db.selectable_xch_coins().await?.remove(0);
+    let sold = Conditions::new()
+        .create_coin(bob.puzzle_hash, coin.amount, Memos::None)
+        .assert_puzzle_announcement(announcement_id(paid.coin.puzzle_hash, announcement));
+    let sold = spend(&alice, coin, sold)?;
+
+    for other_spends in [vec![paid.clone()], exercise.clone()] {
+        let mut request = vec![sold.clone()];
+        request.extend(other_spends);
+
+        // The spends say that Alice is paid, but that isn't for this.
+        let all = Transaction::from_coin_spends(request.clone())?;
+        let mut outputs = all.inputs.iter().flat_map(|input| &input.outputs);
+        assert!(outputs.any(is_strike));
+
+        let transaction = certain(&alice, request).await?;
+        assert_eq!(
+            shown(&transaction),
+            [(coin.coin_id(), vec![(bob.puzzle_hash, coin.amount)])]
+        );
+    }
+
+    // Both can happen at once, and there's only one payment.
+    let sign = async |wallet: &TestWallet, coin_spends| {
+        let spend_bundle = SpendBundle::new(coin_spends, Signature::default());
+        let (agg_sig, master_sk) = (&wallet.agg_sig, wallet.master_sk.clone());
+        let wallet = &wallet.wallet;
+        wallet
+            .sign_transaction(spend_bundle, agg_sig, master_sk, true)
+            .await
+    };
+    let both =
+        SpendBundle::aggregate(&[sign(&alice, vec![sold]).await?, sign(&bob, exercise).await?]);
+    alice.sim.lock().await.new_transaction(both)?;
+
     Ok(())
 }
 

@@ -317,7 +317,7 @@ struct CertainSpends {
     /// The nonces that only this transaction can use, since they're made from coins that it spends.
     /// Payments with any other nonce could belong to another transaction as well.
     nonces: HashSet<Bytes32>,
-    /// The wallet's options that are spent, which are the nonces of what's paid to exercise them.
+    /// The wallet's options that are exercised, which are the nonces of what's paid to exercise them.
     option_ids: HashSet<Bytes32>,
 }
 
@@ -442,7 +442,14 @@ impl CertainSpends {
                 .nonces
                 .extend([coin_id, Offer::nonce(vec![coin_id])]);
 
-            if let CoinKind::Option { info } = &input.input.kind {
+            // An option only ends once, but it could be moved by any number of transactions.
+            if let CoinKind::Option { info } = &input.input.kind
+                && input
+                    .input
+                    .outputs
+                    .iter()
+                    .all(|output| output.coin.amount % 2 == 0)
+            {
                 certain.option_ids.insert(info.launcher_id);
             }
 
