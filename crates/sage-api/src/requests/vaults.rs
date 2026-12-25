@@ -166,8 +166,8 @@ pub struct CreateVaultResponse {
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RaiseVaultOperationFee {
-    /// The new transaction fee, which has to be at least 10,000,000 mojos higher than it was, and
-    /// also higher per cost
+    /// The new transaction fee. To replace a transaction that nodes may still have, it has to be at
+    /// least 10,000,000 mojos higher, and also higher per cost
     pub fee: Amount,
     /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
     /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
@@ -203,7 +203,8 @@ pub struct RaiseVaultOperationFeeResponse {
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CancelVaultOperation {
-    /// Transaction fee
+    /// Transaction fee. If the creation of a vault is cancelled for the second time, it has to be at
+    /// least 10,000,000 mojos higher than the first time, and also higher per cost
     pub fee: Amount,
     /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
     /// transaction's cost at this rate, including the coins that pay it, and `fee` is the
