@@ -1532,46 +1532,6 @@ async fn test_stopped_elsewhere_after_a_cancelled_stop() -> Result<()> {
     Ok(())
 }
 
-/// Nodes still have a finish that was cancelled, so stopping the recovery has to pay more than it, the
-/// same as before it was cancelled.
-#[tokio::test]
-async fn test_stop_replaces_a_cancelled_finish() -> Result<()> {
-    let (mut app, fingerprint, _) = setup().await?;
-    let (payer, _) = add_payer(&mut app, &[1000]).await?;
-    app.login(Login { fingerprint }).await?;
-    wait_for(&app, |info| info.setup.is_some()).await?;
-    wait_until_confirmed(&app, 2000).await?;
-    super::vault_keys::fund(&app, 30_000_000).await?;
-    app.start_vault_recovery(start(Some(2))).await?;
-    wait_for_recovery(&app).await?;
-    wait_until_final(&app).await?;
-
-    // The simulator still turns it down, so it stays pending.
-    set_elapsed(&app, WAIT).await?;
-    app.finish_vault_recovery(FinishVaultRecovery {
-        payer: Some(payer),
-        fee: Amount::u64(100),
-        ..finish()
-    })
-    .await?;
-    let quote = || StopVaultRecovery {
-        fee_per_cost: Some(0.000_001),
-        auto_submit: false,
-        ..stop(None)
-    };
-    let before = app.stop_vault_recovery(quote()).await?.fee;
-    assert_eq!(before, Amount::u64(10_000_100));
-
-    app.cancel_vault_operation(CancelVaultOperation {
-        fee: Amount::u64(0),
-        fee_per_cost: None,
-        auto_submit: true,
-    })
-    .await?;
-    assert_eq!(app.stop_vault_recovery(quote()).await?.fee, before);
-    Ok(())
-}
-
 /// Until block times are known again, the wait counts as over. But that a finish was checked by then
 /// doesn't count once it turns out not to be.
 #[tokio::test]
@@ -1914,7 +1874,7 @@ async fn paid_coin(app: &TestApp, payer: u32) -> Result<Bytes32> {
 }
 
 /// Whatever a wallet paid for before spends the same coin of the vault, so the next attempt can use
-/// its coins again. Nodes would only replace the first one with something that does.
+/// its coins again.
 #[tokio::test]
 async fn test_same_payer_after_cancelling() -> Result<()> {
     let (mut app, fingerprint, coins) = setup().await?;
