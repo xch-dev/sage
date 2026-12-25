@@ -68,6 +68,7 @@ fn request_at(test: &Test, coin_spends: Vec<CoinSpend>, now: u64) -> Request {
         status: &test.status,
         keys: &[key(1).pk],
         agg_sig_constants: &constants,
+        genesis_challenge: constants.me(),
         action: SPEND,
     }
     .check_request(coin_spends, 0..3, now)

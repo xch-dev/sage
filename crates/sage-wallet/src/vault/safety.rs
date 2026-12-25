@@ -236,6 +236,8 @@ pub struct VaultCheck<'a> {
     /// The keys that Sage has for the vault. They can't be asked to sign anything else.
     pub keys: &'a [PublicKey],
     pub agg_sig_constants: &'a AggSigConstants,
+    /// The network that markers are for.
+    pub genesis_challenge: Bytes32,
     pub action: VaultAction<'a>,
 }
 
@@ -840,7 +842,7 @@ impl VaultCheck<'_> {
     ) -> bool {
         recovery.bls_keys().any(|key| {
             coin.puzzle_hash == vault_marker_puzzle_hash(key)
-                && VaultMarker::from_create_coin(allocator, coin, key, self.agg_sig_constants.me())
+                && VaultMarker::from_create_coin(allocator, coin, key, self.genesis_challenge)
                     .is_some_and(|marker| marker.launcher_id == self.launcher_id)
         })
     }

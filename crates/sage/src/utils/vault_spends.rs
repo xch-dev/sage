@@ -154,6 +154,7 @@ impl Sage {
             status: &status,
             keys: &public_keys,
             agg_sig_constants: &agg_sig_constants,
+            genesis_challenge: self.network().genesis_challenge,
             action: VaultAction::Spend {
                 can_last_forever: origin == SpendOrigin::LastingOffer,
             },

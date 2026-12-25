@@ -246,6 +246,7 @@ impl Test {
             status: &self.status,
             keys: &[key(9).pk],
             agg_sig_constants: &constants,
+            genesis_challenge: constants.me(),
             action,
         }
         .check(coin_spends)
