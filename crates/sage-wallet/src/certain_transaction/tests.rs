@@ -716,7 +716,7 @@ async fn test_nft_with_the_same_puzzle_twice() -> anyhow::Result<()> {
         };
         let second = next.spend(&mut ctx, given_back)?;
         assert_eq!(second.coin.puzzle_hash, first.coin.puzzle_hash);
-        second.spend(&mut ctx, repeated)?;
+        let _ = second.spend(&mut ctx, repeated)?;
 
         // Only the first one is certain.
         let transaction = certain(&alice, ctx.take()).await?;

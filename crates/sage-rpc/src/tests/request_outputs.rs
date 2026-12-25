@@ -238,7 +238,7 @@ async fn what_is_left_over_is_not_shown_as_returned() -> Result<()> {
 
     let empty = Conditions::new();
     requester.layer.spend(&mut ctx, requester.coin, empty)?;
-    nft.spend(&mut ctx, Spend::new(puzzle, NodePtr::NIL))?;
+    let _ = nft.spend(&mut ctx, Spend::new(puzzle, NodePtr::NIL))?;
     let summary = requester.view(&ctx.take()).await?;
     assert_eq!(summary.fee.to_u64(), Some(1000));
     assert_eq!(summary.declared_fee.to_u64(), Some(0));
