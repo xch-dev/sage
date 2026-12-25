@@ -18,6 +18,7 @@ use chia_wallet_sdk::{
         SettlementLayer,
     },
     puzzles::NFT_INTERMEDIATE_LAUNCHER,
+    test::K1Pair,
     types::{conditions::TransferNft, puzzles::SettlementPayment},
 };
 use test_log::test;
@@ -753,6 +754,35 @@ async fn test_spend_for_several_transactions() -> anyhow::Result<()> {
         let transaction = certain(&alice, vec![given, paid]).await?;
         assert_eq!(transaction.inputs.len() == 2, is_shown);
     }
+
+    Ok(())
+}
+
+/// Somebody else's part can be missing a signature that its puzzle checks.
+#[test(tokio::test)]
+async fn test_unfinished_spend_of_others() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+
+    // This is `secp256k1_verify`.
+    let verify = ctx.new_atom(&[0x13, 0xd6, 0x1f, 0x00])?;
+    let key = Bytes::from(K1Pair::new(1).pk.to_bytes().to_vec());
+    let args = clvm_list!(
+        clvm_quote!(key),
+        clvm_quote!(OTHER),
+        clvm_quote!(Bytes::from(vec![1; 64]))
+    );
+    let puzzle = ctx.alloc(&(verify, args))?;
+    let other = Coin::new(OTHER, ctx.tree_hash(puzzle).into(), 1000);
+    ctx.spend(other, Spend::new(puzzle, NodePtr::NIL))?;
+    let mut coin_spends = ctx.take();
+    assert!(Transaction::from_coin_spends(coin_spends.clone()).is_err());
+
+    let given = Conditions::new().create_coin(OTHER, 1000, Memos::None);
+    coin_spends.push(spend(&alice, coin, given)?);
+    let transaction = certain(&alice, coin_spends).await?;
+    assert_eq!(shown(&transaction), [(coin.coin_id(), vec![(OTHER, 1000)])]);
 
     Ok(())
 }

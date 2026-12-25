@@ -93,7 +93,6 @@ impl Wallet {
                 coin_spend,
                 agg_sig_constants,
             )?;
-            check_usual_conditions(std::slice::from_ref(coin_spend))?;
 
             let mut messages = HashSet::new();
             let mut is_signed = false;
@@ -125,6 +124,13 @@ impl Wallet {
                 {
                     messages.insert((public_key, message));
                 }
+            }
+
+            // Somebody else's spend can still be missing a signature that its puzzle checks. Nothing
+            // relies on what can't be read.
+            match check_usual_conditions(std::slice::from_ref(coin_spend)) {
+                Err(WalletError::Clvm(_)) if !is_signed => {}
+                result => result?,
             }
 
             if !is_signed {
