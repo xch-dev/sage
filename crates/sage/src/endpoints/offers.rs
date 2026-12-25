@@ -234,7 +234,8 @@ impl Sage {
 
             Some(hex::encode(transaction_id))
         } else {
-            if auto_import {
+            // What a vault signs is compared with its other offers, so they have to be known.
+            if auto_import || wallet.kind.launcher_id().is_some() {
                 self.save_offer(encoded_offer.clone(), &spends).await?;
             }
 

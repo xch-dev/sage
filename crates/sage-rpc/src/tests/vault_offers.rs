@@ -577,6 +577,31 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
     Ok(())
 }
 
+/// What else the vault signs is compared with its offers, so they're always saved.
+#[tokio::test]
+async fn test_vault_offers_are_always_saved() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    allow_normal_offers(&app).await?;
+    app.make_offer(MakeOffer {
+        confirmed_handles: Vec::new(),
+        requested_assets: vec![xch(200)],
+        offered_assets: vec![xch(500)],
+        fee: Amount::u64(0),
+        receive_address: None,
+        expires_at_second: None,
+        never_expires: None,
+        auto_import: false,
+        coin_ids: None,
+        pre_split_fee: None,
+        pre_split_fee_per_cost: None,
+        reserve_coins: Some(false),
+    })
+    .await?;
+    let db = app.sage.read().await.wallet()?.db.clone();
+    assert_eq!(db.offers(None).await?.len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_partial_vault_offer() -> Result<()> {
     let (mut app, vault, bob) = setup().await?;
