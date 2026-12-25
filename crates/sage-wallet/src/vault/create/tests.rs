@@ -34,6 +34,7 @@ async fn sign_creation(
         status: &status,
         keys: &[key(1).pk],
         agg_sig_constants: &AggSigConstants::new(genesis_challenge()),
+        genesis_challenge: genesis_challenge(),
         action: VaultAction::Create { target: config },
     }
     .check(creation.coin_spends.clone())?;

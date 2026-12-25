@@ -668,6 +668,7 @@ async fn sign(
         status: &status,
         keys: &public_keys,
         agg_sig_constants: &wallet.agg_sig,
+        genesis_challenge: wallet.wallet.genesis_challenge,
         action,
     }
     .check(coin_spends)?;

@@ -20,6 +20,7 @@ fn check_request(test: &Test, coin_spends: Vec<CoinSpend>) -> Result<(), WalletE
         status: &test.status,
         keys: &[key(1).pk],
         agg_sig_constants: &constants,
+        genesis_challenge: constants.me(),
         action: SPEND,
     }
     .check_request(coin_spends, 0..3, EXPIRES_AT - MAX_REQUEST_DURATION)?;

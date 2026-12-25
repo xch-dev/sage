@@ -885,6 +885,7 @@ impl Sage {
             status,
             keys: &public_keys,
             agg_sig_constants: &agg_sig_constants,
+            genesis_challenge: self.network().genesis_challenge,
             action,
         }
         .check(coin_spends.to_vec())?;
