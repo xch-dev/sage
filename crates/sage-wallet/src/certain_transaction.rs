@@ -56,8 +56,12 @@ impl Wallet {
         let is_custody = |coin_id: &Bytes32| {
             certain.own_coin_ids.contains(coin_id) || signed.shared.contains(coin_id)
         };
-        // The coins that come from the wallet's own ones, directly or not. Their value is shown as
-        // leaving those, and no other transaction can spend them.
+        // The coins that come from ones that only the wallet can spend, so no other transaction can
+        // have them.
+        let unique_coin_ids = derived_coin_ids(&inputs, |input| {
+            certain.own_coin_ids.contains(&input.coin_id())
+        });
+        // The coins that come from any of the wallet's own ones. Their value is shown as leaving those.
         let own_derived_coin_ids = derived_coin_ids(&inputs, |input| is_custody(&input.coin_id()));
         // If the payments of a coin are more than it has, that could be what the wallet's coins leave.
         // Others can make up spends like this, so the wallet's own coins can't be left out for it.
@@ -104,7 +108,7 @@ impl Wallet {
                 }
 
                 // The same spend of somebody else's coin could count for another transaction too.
-                if !is_custody(&coin_id) && !own_derived_coin_ids.contains(&coin_id) {
+                if !is_custody(&coin_id) && !unique_coin_ids.contains(&coin_id) {
                     input.outputs.clear();
                 }
             } else if is_open {

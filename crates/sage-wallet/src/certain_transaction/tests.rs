@@ -2163,6 +2163,59 @@ async fn test_revocable_child() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The same goes for what comes from it, even if that isn't revocable itself.
+#[test(tokio::test)]
+async fn test_coins_from_a_revoked_child() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let coin = wallet_coin(&alice, 1);
+    let mut ctx = SpendContext::new();
+    let hidden_puzzle = ctx.alloc(&1)?;
+    let cat = wallet_cat(&alice, 1000, Some(ctx.tree_hash(hidden_puzzle).into()));
+
+    let paid = Conditions::new().create_coin(alice.puzzle_hash, 1000, Memos::None);
+    let paid = ctx.delegated_spend(paid)?;
+    let paid_hash = ctx.tree_hash(paid.puzzle).into();
+
+    // Revoking the token's child makes an ordinary coin of the same token.
+    let child = cat.child(OTHER, 1000);
+    let info = CatInfo::new(cat.info.asset_id, None, paid_hash);
+    let last_coin = Coin::new(child.coin.coin_id(), info.puzzle_hash().into(), 1000);
+    let proof = LineageProof {
+        parent_parent_coin_info: cat.coin.coin_id(),
+        parent_inner_puzzle_hash: child.info.inner_puzzle_hash().into(),
+        parent_amount: 1000,
+    };
+    let last = Cat::new(last_coin, Some(proof), info);
+
+    let sent = Conditions::new().create_coin(OTHER, 1000, Memos::None);
+    let sent = StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, sent)?;
+    let revoked = Conditions::new().create_coin(paid_hash, 1000, Memos::None);
+    let revoked = Spend::new(hidden_puzzle, ctx.alloc(&revoked)?);
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, sent)])?;
+    Cat::spend_all(&mut ctx, &[CatSpend::revoke(child, revoked)])?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(last, paid)])?;
+
+    let given = Conditions::new()
+        .create_coin(OTHER, 1000, Memos::None)
+        .assert_concurrent_spend(last_coin.coin_id());
+    let mut coin_spends = ctx.take();
+    coin_spends.push(spend(&alice, coin, given)?);
+
+    // The spends do pay the wallet.
+    let all = Transaction::from_coin_spends(coin_spends.clone())?;
+    let mut outputs = all.inputs.iter().flat_map(|input| &input.outputs);
+    assert!(outputs.any(|output| pays(output, alice.puzzle_hash, 1000)));
+
+    let transaction = certain(&alice, coin_spends).await?;
+    let spent: HashSet<_> = shown(&transaction)
+        .into_iter()
+        .map(|(coin_id, _)| coin_id)
+        .collect();
+    assert_eq!(spent, HashSet::from([cat.coin.coin_id(), coin.coin_id()]));
+
+    Ok(())
+}
+
 /// Whoever holds an NFT or profile can pay XCH with it and keep it, which isn't the same as giving it
 /// away. An option can't, since its puzzle is around everything that it creates.
 #[test(tokio::test)]
