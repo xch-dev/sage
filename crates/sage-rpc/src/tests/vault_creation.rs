@@ -11,6 +11,7 @@ use sage_api::{
     Login, NewVaultKey, RaiseVaultOperationFee, SendXch, VaultOperationInfo, VaultOperationState,
     VaultState,
 };
+use sage_database::VaultOperationRow;
 use sage_wallet::{SyncEvent, VAULT_FINAL_BLOCKS, vault_payment_coin_id};
 use tokio::{
     sync::MutexGuard,
@@ -451,6 +452,112 @@ async fn test_cancel_vault_operation() -> Result<()> {
     app.login(Login { fingerprint: payer }).await?;
     wait_until_confirmed(&app, payment.amount - 10).await?;
     app.delete_wallet(delete).await?;
+
+    Ok(())
+}
+
+/// Creates a vault that's never confirmed, since the simulator turns down whatever is signed. What
+/// it paid leaves one million mojos of a coin.
+async fn create_without_confirming() -> Result<TestApp> {
+    let mut app = connected_app().await?;
+    for network in &mut app.sage.write().await.network_list.networks {
+        network.agg_sig_me = Some(Bytes32::new([9; 32]));
+    }
+    add_payer(&mut app, &[200_000_000, 150_000_000]).await?;
+    app.create_vault(CreateVault {
+        fee: Amount::u64(199_000_000),
+        ..request()
+    })
+    .await?;
+    Ok(app)
+}
+
+async fn operation(app: &TestApp) -> Result<VaultOperationRow> {
+    let db = app.sage.read().await.wallet()?.db.clone();
+    let row = db.vault_operations().await?.pop();
+    Ok(row.expect("the vault is being created"))
+}
+
+/// Nodes only replace a transaction with one that spends all of the same coins.
+fn spends_the_same(replaced: &SpendBundle, spend_bundle: &SpendBundle) -> bool {
+    replaced.coin_spends.iter().all(|replaced| {
+        spend_bundle
+            .coin_spends
+            .iter()
+            .any(|spend| spend.coin == replaced.coin)
+    })
+}
+
+/// Giving up can't replace the creation, so it doesn't have to pay more. But giving up again has to
+/// pay more than the first time.
+#[tokio::test]
+async fn test_cancel_creation_twice() -> Result<()> {
+    let app = create_without_confirming().await?;
+    let cancel = |fee, fee_per_cost, auto_submit| CancelVaultOperation {
+        fee: Amount::u64(fee),
+        fee_per_cost,
+        auto_submit,
+    };
+
+    let first = app.cancel_vault_operation(cancel(10, None, true)).await?;
+    assert_eq!(first.fee, Amount::u64(10));
+    let first = operation(&app).await?.cancel_spend_bundle;
+
+    expect_error(
+        app.cancel_vault_operation(cancel(10_000_009, None, false))
+            .await,
+        "at least 10000010 mojos",
+    )?;
+    let quote = app
+        .cancel_vault_operation(cancel(0, Some(0.0), false))
+        .await?;
+    assert_eq!(quote.fee, Amount::u64(10_000_010));
+    let second = app
+        .cancel_vault_operation(cancel(10_000_010, None, true))
+        .await?;
+    assert_eq!(second.fee, quote.fee);
+    let second = operation(&app).await?.cancel_spend_bundle;
+    assert!(spends_the_same(
+        &first.expect("it's cancelled"),
+        &second.expect("it's cancelled")
+    ));
+
+    Ok(())
+}
+
+/// Another coin makes the transaction cost more, so it has to pay more than the usual increase.
+#[tokio::test]
+async fn test_raise_creation_fee_with_another_coin() -> Result<()> {
+    let app = create_without_confirming().await?;
+    let before = operation(&app).await?.operation.spend_bundle;
+    let raise = |fee, fee_per_cost, auto_submit| RaiseVaultOperationFee {
+        fee: Amount::u64(fee),
+        fee_per_cost,
+        auto_submit,
+    };
+
+    let quote = app
+        .raise_vault_operation_fee(raise(0, Some(0.0), false))
+        .await?
+        .fee
+        .to_u64()
+        .expect("it fits");
+    assert!(quote > 209_000_000, "{quote}");
+
+    for fee in [199_500_000, 209_000_000, quote - 1] {
+        expect_error(
+            app.raise_vault_operation_fee(raise(fee, None, false)).await,
+            &format!("at least {quote} mojos"),
+        )?;
+    }
+
+    let raised = app
+        .raise_vault_operation_fee(raise(quote, None, true))
+        .await?;
+    assert_eq!(raised.fee, Amount::u64(quote));
+    let after = operation(&app).await?.operation.spend_bundle;
+    assert!(spends_the_same(&before, &after));
+    assert!(after.coin_spends.len() > before.coin_spends.len());
 
     Ok(())
 }
