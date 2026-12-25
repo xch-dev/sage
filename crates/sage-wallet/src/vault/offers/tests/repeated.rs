@@ -578,7 +578,7 @@ async fn nft_for_sale(
 /// Delivers an NFT to the vault, and returns what the vault asserts to insist on it.
 fn deliver_nft(
     ctx: &mut SpendContext,
-    nft: Nft,
+    nft: &Nft,
     vault: &TestWallet,
     nonce: Bytes32,
 ) -> anyhow::Result<(AssertPuzzleAnnouncement, Vec<CoinSpend>)> {
@@ -598,7 +598,7 @@ async fn test_nft_paid_like_royalties() -> anyhow::Result<()> {
     let (vault, wallet) = open_vault(&alice, &[1000, 1000]).await?;
     let mut ctx = SpendContext::new();
     let nft = nft_for_sale(&mut ctx, &mut alice, &wallet).await?;
-    let (assertion, delivery) = deliver_nft(&mut ctx, nft, &wallet, nft.info.launcher_id)?;
+    let (assertion, delivery) = deliver_nft(&mut ctx, &nft, &wallet, nft.info.launcher_id)?;
 
     // Each purchase pays with another coin.
     let coins = wallet.wallet.db.selectable_xch_coins().await?;
@@ -629,8 +629,8 @@ async fn test_partial_offer_next_to_the_same_nft() -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
     let nft = nft_for_sale(&mut ctx, &mut alice, &wallet).await?;
     let [first_nft, second_nft] = [
-        deliver_nft(&mut ctx, nft, &wallet, Bytes32::new([1; 32]))?,
-        deliver_nft(&mut ctx, nft, &wallet, Bytes32::new([2; 32]))?,
+        deliver_nft(&mut ctx, &nft, &wallet, Bytes32::new([1; 32]))?,
+        deliver_nft(&mut ctx, &nft, &wallet, Bytes32::new([2; 32]))?,
     ];
     let coins = wallet.wallet.db.selectable_xch_coins().await?;
 

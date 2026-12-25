@@ -454,8 +454,9 @@ impl FeePricer {
 /// coins are selected, that fee can be a little more than the final coins need.
 ///
 /// If it replaces a transaction that nodes may already have, `replacing` is followed by the coin
-/// spends of that one, or an empty slice if there turns out not to be one. Then it also pays enough for
-/// nodes to take it instead.
+/// spends of that one, or an empty slice if there turns out not to be one. With a fee rate, it also
+/// pays enough for nodes to take it instead then. Without one, `$base_fee` is never changed. If
+/// that's too low, it's only rebuilt to find out what would be enough, which the error says.
 ///
 /// It's a macro rather than a function taking an async closure, since the futures of async
 /// closures that borrow aren't `Send`, which the RPC server needs.
