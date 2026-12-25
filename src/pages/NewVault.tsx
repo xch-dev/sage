@@ -204,8 +204,10 @@ function CancelDialog({
       title={title}
       description={
         <Trans>
-          The coins that would pay for it go back to your wallet, which takes
-          another transaction. If the vault is created first, you keep it.
+          This usually only works if the vault&apos;s transaction hasn&apos;t
+          reached the network yet. The coins that would pay for it go back to
+          your wallet, which takes another transaction. If the vault is created
+          first, you keep it.
         </Trans>
       }
       submitLabel={submitLabel}

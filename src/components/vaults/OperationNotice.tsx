@@ -410,7 +410,7 @@ export function CancelButton({ label }: { label?: ReactNode }) {
               <Trans>
                 Sage stops submitting it. If it was already submitted, it could
                 still go through until the vault is used for something else or
-                it expires.
+                it expires, and anything new may have to wait for that.
               </Trans>
             </DialogDescription>
           </DialogHeader>
