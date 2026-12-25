@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    vault_creation::{lowest_replacement_fee, pending_operation, replacement_fee},
+    vault_creation::pending_operation,
     vault_operations::{
         DoneOperation, OperationRequest, PlannedOperation, ensure_not_changing, has_had,
         known_custody_keys, replace_signers, replaceable_config,
@@ -217,27 +217,9 @@ impl Sage {
             expires_at: None,
         };
 
-        // Nodes may already have what finishes the recovery, which they only replace for more.
-        // Stopping it is too important to insist on that if the user picked another fee.
-        // One that was cancelled is still theirs to confirm.
-        let lowest_fee = wallet
-            .db
-            .vault_operations()
-            .await?
-            .iter()
-            .filter(|row| {
-                row.operation.kind == VaultOperationKind::FinishRecovery
-                    && row.is_ready
-                    && row.confirmed_height.is_none()
-                    && !row.is_failed
-            })
-            .map(|row| lowest_replacement_fee(row.operation.fee))
-            .max()
-            .unwrap_or(0);
-
         let request = OperationRequest {
             payer: req.payer,
-            fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
+            fee: parse_amount(req.fee)?,
             fee_per_cost: req.fee_per_cost,
             new_keys: if req.save_recovery_keys {
                 recovery_keys

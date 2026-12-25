@@ -37,8 +37,8 @@ use crate::{
 };
 
 use super::vault_creation::{
-    CreatedKey, MAX_PAYMENT_ATTEMPTS, check_recovery_wait, lowest_replacement_fee,
-    pending_operation, replacement_fee, vault_payer_balance, vault_payer_info,
+    CreatedKey, MAX_PAYMENT_ATTEMPTS, check_recovery_wait, pending_operation, vault_payer_balance,
+    vault_payer_info,
 };
 
 /// How often to check whether something has to be signed again.
@@ -114,6 +114,8 @@ pub(super) struct OperationPayment<'a> {
     pub(super) payer: Option<&'a Wallet>,
     pub(super) fee: u64,
     pub(super) fee_per_cost: Option<f64>,
+    /// The transaction that this one replaces, if nodes may already have it.
+    pub(super) replaced: &'a [CoinSpend],
     /// The coins that have to be spent.
     pub(super) coin_ids: Vec<Bytes32>,
 }
@@ -300,6 +302,7 @@ impl Sage {
                     payer: payer.as_deref(),
                     fee: request.fee,
                     fee_per_cost: request.fee_per_cost,
+                    replaced: &[],
                     coin_ids,
                 },
             )
@@ -408,7 +411,7 @@ impl Sage {
                 row,
                 parse_amount(req.fee)?,
                 req.fee_per_cost,
-                Some(row.operation.fee),
+                true,
                 req.auto_submit,
             )
             .await?;
@@ -498,7 +501,7 @@ impl Sage {
 
             if has_to_sign {
                 info!("Signing what's being done to vault {launcher_id} again");
-                self.remake_vault_operation(&wallet, &row, row.operation.fee, None, None, true)
+                self.remake_vault_operation(&wallet, &row, row.operation.fee, None, false, true)
                     .await?;
             } else if is_signed && !row.is_ready {
                 let mut tx = wallet.db.tx().await?;
@@ -618,15 +621,14 @@ impl Sage {
     }
 
     /// Makes another transaction for the same operation, and returns its fee. If it's supposed to
-    /// replace one that nodes may already have, it has to spend the same coins and pay more. That's
-    /// taken care of if the fee goes by the cost.
+    /// replace one that nodes may already have, it has to spend the same coins and pay more.
     async fn remake_vault_operation(
         &self,
         wallet: &Wallet,
         row: &VaultOperationRow,
         fee: u64,
         fee_per_cost: Option<f64>,
-        replaced_fee: Option<u64>,
+        is_replacement: bool,
         is_saved: bool,
     ) -> Result<u64> {
         let _guard = wallet.lock_spends().await;
@@ -685,12 +687,12 @@ impl Sage {
             expires_at: row
                 .operation
                 .expiration_timestamp
-                .filter(|&expires_at| replaced_fee.is_some() && expires_at > unix_time()),
+                .filter(|&expires_at| is_replacement && expires_at > unix_time()),
         };
 
         // If the paying wallet is gone, it's still better to go on than to do nothing. The user didn't
         // agree to pay with another one, so there's no fee.
-        let is_payer_gone = replaced_fee.is_none()
+        let is_payer_gone = !is_replacement
             && row
                 .operation
                 .payer
@@ -708,13 +710,11 @@ impl Sage {
 
         let coin_ids = match &payer {
             Some(payer) => payer.db.held_coin_ids(launcher_id).await?,
-            None if replaced_fee.is_some() => {
+            None if is_replacement => {
                 vault_transaction_coin_ids(launcher_id, &row.operation.spend_bundle.coin_spends)?
             }
             None => Vec::new(),
         };
-
-        let lowest_fee = replaced_fee.map_or(0, lowest_replacement_fee);
 
         let made = self
             .make_vault_operation(
@@ -723,17 +723,18 @@ impl Sage {
                 &plan,
                 OperationPayment {
                     payer: payer.as_deref(),
-                    fee: replacement_fee(fee, fee_per_cost, lowest_fee),
+                    fee,
                     fee_per_cost,
+                    replaced: if is_replacement {
+                        &row.operation.spend_bundle.coin_spends
+                    } else {
+                        &[]
+                    },
                     coin_ids,
                 },
             )
             .await?;
         let fee = self.cost_rules().await?.fee(&made.coin_spends)?;
-
-        if fee < lowest_fee {
-            return Err(Error::VaultFeeNotRaised(lowest_fee));
-        }
 
         if is_saved {
             let spend_bundle = self
@@ -789,21 +790,28 @@ impl Sage {
             payer,
             fee,
             fee_per_cost,
+            replaced,
             mut coin_ids,
         } = payment;
         let mut excluded_coin_ids = Vec::new();
 
         for _ in 0..MAX_PAYMENT_ATTEMPTS {
-            let made = build_with_fee!(self, fee, fee_per_cost, |fee| build_vault_operation(
-                wallet,
-                status,
-                plan,
-                payer,
+            let made = build_with_fee!(
+                self,
                 fee,
-                &coin_ids,
-                &excluded_coin_ids,
-            )
-            .await?);
+                fee_per_cost,
+                replacing replaced,
+                |fee| build_vault_operation(
+                    wallet,
+                    status,
+                    plan,
+                    payer,
+                    fee,
+                    &coin_ids,
+                    &excluded_coin_ids,
+                )
+                .await?
+            );
 
             if made.payment_coin_ids.is_empty() {
                 return Ok(made);

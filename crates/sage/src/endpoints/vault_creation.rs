@@ -36,9 +36,6 @@ const MIN_RECOVERY_WAIT: u64 = 60 * 60;
 /// impossible to recover the vault.
 const MAX_RECOVERY_WAIT: u64 = 365 * 24 * 60 * 60;
 
-/// How much more a transaction has to pay than the one that it replaces, or nodes turn it down.
-const MIN_FEE_INCREASE: u64 = 10_000_000;
-
 /// How long what was cancelled has to be expired before its payment is used for something else, in
 /// seconds. That's enough for the blocks since then to be final.
 const EXPIRY_MARGIN: u64 = 600;
@@ -90,6 +87,8 @@ struct CreationRequest<'a> {
     keys: &'a [SecretKey],
     fee: u64,
     fee_per_cost: Option<f64>,
+    /// The transaction that this one replaces, if nodes may already have it.
+    replaced: &'a [CoinSpend],
     /// The coins that it has to spend, starting with the one that creates the vault.
     coin_ids: Vec<Bytes32>,
 }
@@ -152,6 +151,7 @@ impl Sage {
                     keys: &custody_secrets,
                     fee: parse_amount(req.fee)?,
                     fee_per_cost: req.fee_per_cost,
+                    replaced: &[],
                     coin_ids: Vec::new(),
                 },
                 |launcher_id| {
@@ -272,7 +272,6 @@ impl Sage {
         let _guard = payer.lock_spends().await;
         let coin_ids = payment_coin_ids(&payer, launcher_id, &row).await?;
         let spent = self.spent_payments(&coin_ids).await?;
-        let lowest_fee = self.lowest_payment_fee(&row, &spent).await?;
 
         let creation = self
             .make_vault_creation(
@@ -280,18 +279,15 @@ impl Sage {
                 CreationRequest {
                     config: &config,
                     keys: &custody_secrets,
-                    fee: replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee),
+                    fee: parse_amount(req.fee)?,
                     fee_per_cost: req.fee_per_cost,
+                    replaced: unspent_transaction(Some(&row.operation.spend_bundle), &spent),
                     coin_ids,
                 },
                 |_| markers.clone(),
             )
             .await?;
         let fee = self.cost_rules().await?.fee(&creation.coin_spends)?;
-
-        if fee < lowest_fee {
-            return Err(Error::VaultFeeNotRaised(lowest_fee));
-        }
 
         if req.auto_submit {
             let spend_bundle = self
@@ -352,22 +348,23 @@ impl Sage {
         let payer_fingerprint = row.operation.payer.ok_or(Error::NoVaultPayer)?;
         let payer = self.vault_payer(payer_fingerprint).await?;
         let _guard = payer.lock_spends().await;
-        // Nodes only replace a transaction with one that spends all of the same coins.
+        // Nodes can't replace the creation with this, since it doesn't spend the vault. It only helps if
+        // they don't have the creation yet. But if it's cancelled again to pay more, they replace the
+        // last one with this if it spends all of the same coins.
         let mut coin_ids = payment_coin_ids(&payer, launcher_id, &row).await?;
         self.check_payment(&coin_ids[..1]).await?;
         let spent = self.spent_payments(&coin_ids).await?;
         coin_ids.retain(|coin_id| !spent.contains(coin_id));
 
-        let lowest_fee = self.lowest_payment_fee(&row, &spent).await?;
-        let fee = replacement_fee(parse_amount(req.fee)?, req.fee_per_cost, lowest_fee);
-        let coin_spends = build_with_fee!(self, fee, req.fee_per_cost, |fee| payer
-            .cancel_vault_creation(&coin_ids, fee)
-            .await?);
+        let replaced = unspent_transaction(row.cancel_spend_bundle.as_ref(), &spent);
+        let coin_spends = build_with_fee!(
+            self,
+            parse_amount(req.fee)?,
+            req.fee_per_cost,
+            replacing replaced,
+            |fee| payer.cancel_vault_creation(&coin_ids, fee).await?
+        );
         let fee = self.cost_rules().await?.fee(&coin_spends)?;
-
-        if fee < lowest_fee {
-            return Err(Error::VaultFeeNotRaised(lowest_fee));
-        }
 
         if req.auto_submit {
             let spend_bundle = payer
@@ -402,26 +399,6 @@ impl Sage {
         Ok(CancelVaultOperationResponse {
             fee: Amount::u64(fee),
         })
-    }
-
-    /// The least that another transaction with a creation's coins has to pay. What was signed before
-    /// is only in the way if none of its coins have been spent.
-    async fn lowest_payment_fee(&self, row: &VaultOperationRow, spent: &[Bytes32]) -> Result<u64> {
-        let rules = self.cost_rules().await?;
-        let mut lowest_fee = 0;
-
-        for bundle in iter::once(&row.operation.spend_bundle).chain(&row.cancel_spend_bundle) {
-            if !bundle
-                .coin_spends
-                .iter()
-                .any(|spend| spent.contains(&spend.coin.coin_id()))
-            {
-                lowest_fee =
-                    lowest_fee.max(lowest_replacement_fee(rules.fee(&bundle.coin_spends)?));
-            }
-        }
-
-        Ok(lowest_fee)
     }
 
     /// Lets a wallet use the coins again that it held for vaults, once what it paid for is final or
@@ -851,6 +828,7 @@ impl Sage {
             keys,
             fee,
             fee_per_cost,
+            replaced,
             mut coin_ids,
         } = request;
 
@@ -859,18 +837,24 @@ impl Sage {
         let mut excluded_coin_ids = Vec::new();
 
         for _ in 0..MAX_PAYMENT_ATTEMPTS {
-            let creation = build_with_fee!(self, fee, fee_per_cost, |fee| payer
-                .create_vault(
-                    NewVault {
-                        config,
-                        keys: &public_keys,
-                        fee,
-                        coin_ids: &coin_ids,
-                        excluded_coin_ids: &excluded_coin_ids,
-                    },
-                    &sign_markers,
-                )
-                .await?);
+            let creation = build_with_fee!(
+                self,
+                fee,
+                fee_per_cost,
+                replacing replaced,
+                |fee| payer
+                    .create_vault(
+                        NewVault {
+                            config,
+                            keys: &public_keys,
+                            fee,
+                            coin_ids: &coin_ids,
+                            excluded_coin_ids: &excluded_coin_ids,
+                        },
+                        &sign_markers,
+                    )
+                    .await?
+            );
 
             let spent = self.spent_payments(&creation.coin_ids).await?;
 
@@ -1013,19 +997,19 @@ pub(super) fn check_recovery_wait(wait: u64) -> Result<()> {
     }
 }
 
-/// The least that a transaction has to pay to replace one that nodes already have.
-pub(super) fn lowest_replacement_fee(replaced_fee: u64) -> u64 {
-    replaced_fee.saturating_add(MIN_FEE_INCREASE)
-}
-
-/// What a transaction pays at least if it replaces another one. If the user picked an exact fee
-/// that's too low, that's left to them.
-pub(super) fn replacement_fee(fee: u64, fee_per_cost: Option<f64>, lowest_fee: u64) -> u64 {
-    if fee_per_cost.is_some() {
-        fee.max(lowest_fee)
-    } else {
-        fee
-    }
+/// What nodes may still have of a transaction, which is nothing once any of its coins were spent.
+fn unspent_transaction<'a>(
+    transaction: Option<&'a SpendBundle>,
+    spent: &[Bytes32],
+) -> &'a [CoinSpend] {
+    transaction
+        .map(|bundle| bundle.coin_spends.as_slice())
+        .filter(|coin_spends| {
+            !coin_spends
+                .iter()
+                .any(|spend| spent.contains(&spend.coin.coin_id()))
+        })
+        .unwrap_or_default()
 }
 
 /// How much a wallet has for a vault, including the coins that it already holds for the same one.
