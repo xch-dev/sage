@@ -65,6 +65,15 @@ impl Wallet {
             is_custody(&input.coin_id()) || input.pays_more()
         });
 
+        let others_fee: u64 = inputs
+            .iter()
+            .filter(|input| {
+                let coin_id = input.coin_id();
+                !signed.contains(&coin_id) && !certain.own_coin_ids.contains(&coin_id)
+            })
+            .map(|input| input.reserved_fee)
+            .sum();
+
         // Making a payment once is enough, no matter how many times it's asked for.
         let mut payments = certain.asserted;
         let mut declared_fee = 0;
@@ -89,10 +98,13 @@ impl Wallet {
             if certain.coin_ids.contains(&coin_id) || signed.shared.contains(&coin_id) {
                 unused = i128::from(coin.amount) - created_amount(&input.outputs);
 
-                if is_custody(&coin_id) || own_derived_coin_ids.contains(&coin_id) {
+                // Whoever else can spend a shared coin could leave out its fee.
+                if certain.own_coin_ids.contains(&coin_id) {
                     declared_fee += reserved_fee;
-                } else {
-                    // The same spend of somebody else's coin could count for another transaction too.
+                }
+
+                // The same spend of somebody else's coin could count for another transaction too.
+                if !is_custody(&coin_id) && !own_derived_coin_ids.contains(&coin_id) {
                     input.outputs.clear();
                 }
             } else if is_open {
@@ -185,11 +197,16 @@ impl Wallet {
             }
         }
 
+        // The wallet doesn't pay for the fees that others declare.
+        let actual_fee = transaction
+            .actual_fee
+            .and_then(|fee| fee.checked_sub(others_fee));
+
         Ok(Transaction {
             // Only this transaction can count on these fees.
             fee: declared_fee,
             // Spends that aren't certain can't be relied on to use what the wallet's coins leave.
-            actual_fee: transaction.actual_fee.max(u64::try_from(left_over).ok()),
+            actual_fee: actual_fee.max(u64::try_from(left_over).ok()),
             inputs: certain_inputs,
         })
     }

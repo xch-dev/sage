@@ -901,6 +901,28 @@ async fn test_fee_declared_by_others() -> anyhow::Result<()> {
         assert_eq!(transaction.actual_fee, Some(600));
     }
 
+    // The issuer of a revocable token could spend it without the fee.
+    let mut ctx = SpendContext::new();
+    let cat = wallet_cat(&alice, 1000, Some(OTHER));
+    let sent = Conditions::new()
+        .create_coin(OTHER, 1000, Memos::None)
+        .reserve_fee(1000);
+    let sent = StandardLayer::new(public_key(&alice)).spend_with_conditions(&mut ctx, sent)?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, sent)])?;
+    let mut coin_spends = ctx.take();
+    coin_spends.push(spend(&alice, coin, Conditions::new())?);
+    let transaction = certain(&alice, coin_spends).await?;
+    assert_eq!(transaction.fee, 0);
+    assert_eq!(transaction.actual_fee, Some(1000));
+
+    // The wallet doesn't pay for a fee that somebody else has the money for.
+    let declared = quoted_spend(OTHER, 600, declare)?;
+    let sent = Conditions::new().create_coin(OTHER, 1000, Memos::None);
+    let coin_spends = vec![spend(&alice, coin, sent)?, declared];
+    let transaction = certain(&alice, coin_spends).await?;
+    assert_eq!(transaction.fee, 0);
+    assert_eq!(transaction.actual_fee, Some(0));
+
     Ok(())
 }
 
