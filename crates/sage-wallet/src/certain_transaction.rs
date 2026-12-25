@@ -515,10 +515,13 @@ impl OpenedInput {
             .map(|condition| condition.amount)
             .sum();
 
-        // Another coin with the same puzzle could make a puzzle announcement, except for an NFT, whose
-        // puzzle belongs to it alone.
+        // Another coin with the same puzzle could make a puzzle announcement. Only the same NFT can have
+        // an NFT's puzzle, which needs its first coin to be spent.
         let mut announcements = Vec::new();
-        if is_fixed && matches!(input.kind, CoinKind::Nft { .. }) {
+        if is_fixed
+            && matches!(&input.kind, CoinKind::Nft { info, .. }
+                if info.launcher_id == coin.parent_coin_info)
+        {
             announcements.extend(
                 conditions
                     .iter()

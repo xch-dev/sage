@@ -17,7 +17,7 @@ use chia_wallet_sdk::{
         CatSpend, ClawbackV2, IntermediateLauncher, NftMint, OptionType, PartialOfferAsset,
         SettlementLayer,
     },
-    puzzles::NFT_INTERMEDIATE_LAUNCHER,
+    puzzles::{NFT_INTERMEDIATE_LAUNCHER, NFT_METADATA_UPDATER_DEFAULT_HASH},
     test::K1Pair,
     types::{conditions::TransferNft, puzzles::SettlementPayment},
 };
@@ -653,6 +653,75 @@ async fn test_coins_with_other_owners() -> anyhow::Result<()> {
             (coin.coin_id(), vec![])
         ]
     );
+
+    Ok(())
+}
+
+/// Only the first spend of an NFT is certain because of its announcement.
+#[test(tokio::test)]
+async fn test_nft_with_the_same_puzzle_twice() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let custody = StandardLayer::new(public_key(&alice));
+    let coin = Coin::new(OTHER, alice.puzzle_hash, 2001);
+    let message = Bytes::from(vec![5]);
+
+    for is_own in [true, false] {
+        let mut ctx = SpendContext::new();
+        // Whoever gets the NFT in between gives it back.
+        let give_back = |repeated: Bytes32| Conditions::new().create_coin(repeated, 1, Memos::None);
+        let any_nft = ctx.alloc(&1)?;
+        let between = if is_own {
+            alice.puzzle_hash
+        } else {
+            ctx.tree_hash(any_nft).into()
+        };
+
+        let repeated = Conditions::new()
+            .create_coin(between, 1, Memos::None)
+            .create_coin(alice.puzzle_hash, 1000, Memos::None)
+            .create_puzzle_announcement(message.clone());
+        let repeated = Spend::new(ctx.alloc(&clvm_quote!(repeated))?, NodePtr::NIL);
+        let repeated_hash = ctx.tree_hash(repeated.puzzle).into();
+
+        let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+        let (mint, first) = Launcher::new(coin.coin_id(), 1).mint_eve_nft(
+            &mut ctx,
+            repeated_hash,
+            metadata,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            OTHER,
+            300,
+        )?;
+        let given = mint
+            .assert_concurrent_spend(first.coin.coin_id())
+            .assert_puzzle_announcement(announcement_id(first.coin.puzzle_hash, message.clone()));
+        custody.spend(&mut ctx, coin, given)?;
+
+        let next = first.spend(&mut ctx, repeated)?;
+        let given_back = if is_own {
+            custody.spend_with_conditions(&mut ctx, give_back(repeated_hash))?
+        } else {
+            Spend::new(any_nft, ctx.alloc(&give_back(repeated_hash))?)
+        };
+        let second = next.spend(&mut ctx, given_back)?;
+        assert_eq!(second.coin.puzzle_hash, first.coin.puzzle_hash);
+        second.spend(&mut ctx, repeated)?;
+
+        // Only the first one is certain.
+        let transaction = certain(&alice, ctx.take()).await?;
+        let shown = shown(&transaction);
+        assert!(
+            shown
+                .iter()
+                .any(|(coin_id, _)| *coin_id == first.coin.coin_id())
+        );
+        assert!(
+            shown
+                .iter()
+                .all(|(coin_id, _)| *coin_id != second.coin.coin_id())
+        );
+        assert_eq!(transaction.actual_fee, Some(1000));
+    }
 
     Ok(())
 }
