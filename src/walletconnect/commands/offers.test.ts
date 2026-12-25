@@ -229,6 +229,88 @@ describe('chia_createOffer', () => {
     });
   });
 
+  it('splits the coins first when asked, and returns the split transaction', async () => {
+    mocks.commands.makeOffer.mockResolvedValue({
+      offer: 'offer1abc',
+      offer_id: 'id',
+      pre_split_transaction_id: 'split',
+    });
+
+    await expect(
+      handleCreateOffer(
+        parseCommand('chia_createOffer', {
+          offerAssets: [{ assetId: 'aa', amount: 100_000_000 }],
+          requestAssets: [{ assetId: '', amount: 50 }],
+          fee: 3,
+          preSplitFee: 1000,
+          preSplitFeePerCost: 5,
+        }),
+        context,
+      ),
+    ).resolves.toEqual({
+      offer: 'offer1abc',
+      id: 'id',
+      preSplitTransactionId: 'split',
+    });
+
+    expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fee: 3,
+        pre_split_fee: 1000,
+        pre_split_fee_per_cost: 5,
+      }),
+    );
+  });
+
+  it('splits at the given fee alone without a fee rate', async () => {
+    await handleCreateOffer(
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: 'aa', amount: 100 }],
+        requestAssets: [{ assetId: '', amount: 50 }],
+        preSplitFee: '1000',
+      }),
+      context,
+    );
+
+    expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pre_split_fee: '1000',
+        pre_split_fee_per_cost: null,
+      }),
+    );
+  });
+
+  it('does not split unless asked, and says nothing of a split', async () => {
+    await expect(
+      handleCreateOffer(
+        parseCommand('chia_createOffer', {
+          offerAssets: [{ assetId: 'aa', amount: 100 }],
+          requestAssets: [{ assetId: '', amount: 50 }],
+          preSplitFeePerCost: 5,
+        }),
+        context,
+      ),
+    ).resolves.toEqual({ offer: 'offer1abc', id: 'id' });
+
+    const request = mocks.commands.makeOffer.mock.calls[0][0];
+    expect(request).not.toHaveProperty('pre_split_fee');
+    expect(request).not.toHaveProperty('pre_split_fee_per_cost');
+  });
+
+  it.each([
+    ['negative', -1],
+    ['not finite', Number.POSITIVE_INFINITY],
+  ])('rejects a split fee rate that is %s', (_, preSplitFeePerCost) => {
+    expect(() =>
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 1000 }],
+        requestAssets: [{ assetId: 'aa', amount: 50 }],
+        preSplitFee: 1,
+        preSplitFeePerCost,
+      }),
+    ).toThrow();
+  });
+
   it.each([
     ['zero', 0],
     ['not a whole second', inAnHour + 0.5],

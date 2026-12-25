@@ -1196,6 +1196,57 @@ function CreateOfferDialog({ params }: CommandDialogProps<'chia_createOffer'>) {
         </ul>
       </div>
       <OfferExpiry expiresAt={params.expiresAt} />
+      {params.preSplitFee !== undefined && (
+        <PreSplitNote
+          fee={params.preSplitFee}
+          feePerCost={params.preSplitFeePerCost}
+          precision={walletState.sync.unit.precision}
+          ticker={walletState.sync.unit.ticker}
+        />
+      )}
+    </div>
+  );
+}
+
+// A site asking for the coins to be split first adds a transaction, with its own
+// fee, before the offer, so the user approves that too.
+function PreSplitNote({
+  fee,
+  feePerCost,
+  precision,
+  ticker,
+}: {
+  fee: string | number;
+  feePerCost?: number;
+  precision: number;
+  ticker: string;
+}) {
+  const amount = formatNumber({
+    value: fromMojos(fee, precision),
+    minimumFractionDigits: 0,
+    maximumFractionDigits: precision,
+  });
+
+  return (
+    <div className='rounded-lg border p-3 text-sm space-y-1'>
+      <div className='font-medium'>
+        <Trans>Split coins first</Trans>
+      </div>
+      <p className='text-muted-foreground'>
+        {feePerCost !== undefined ? (
+          <Trans>
+            Before the offer is made, the coins it spends are split into the
+            exact amounts it offers, in a transaction paying at least {amount}{' '}
+            {ticker}, raised to cover {feePerCost} mojos per cost.
+          </Trans>
+        ) : (
+          <Trans>
+            Before the offer is made, the coins it spends are split into the
+            exact amounts it offers, in a transaction paying {amount} {ticker}.
+          </Trans>
+        )}{' '}
+        <Trans>The offer stays pending until that transaction confirms.</Trans>
+      </p>
     </div>
   );
 }

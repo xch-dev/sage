@@ -34,11 +34,18 @@ export async function handleCreateOffer(
       amount: asset.amount,
     })),
     expires_at_second: params.expiresAt ?? null,
+    ...(params.preSplitFee !== undefined && {
+      pre_split_fee: params.preSplitFee,
+      pre_split_fee_per_cost: params.preSplitFeePerCost ?? null,
+    }),
   });
 
   return {
     offer: data.offer,
     id: data.offer_id,
+    ...(data.pre_split_transaction_id && {
+      preSplitTransactionId: data.pre_split_transaction_id,
+    }),
   };
 }
 
