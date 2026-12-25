@@ -17,9 +17,14 @@ import { KeyDetailsDialog } from './dialogs/KeyDetailsDialog';
 import { WalletCard } from './WalletCard';
 
 vi.mock('spoiled', () => ({
-  Spoiler: (props: { forceFallback?: boolean; children: ReactNode }) => (
+  Spoiler: (props: {
+    className?: string;
+    forceFallback?: boolean;
+    children: ReactNode;
+  }) => (
     <span
       data-testid='spoiler'
+      className={props.className}
       data-renderer={props.forceFallback ? 'canvas' : 'worklet'}
     >
       {props.children}
@@ -67,15 +72,20 @@ const wallet: WalletInfo = {
 };
 
 // The CSP blocks the paint worklet, which leaves the hidden text without a shimmer.
+// The canvas only moves with the dialog's open animation if the spoiler is a block.
 async function expectCanvasSpoilers() {
   await waitFor(() =>
     expect(
       screen
         .getAllByTestId('spoiler')
-        .map((spoiler) => [spoiler.textContent, spoiler.dataset.renderer]),
+        .map((spoiler) => [
+          spoiler.textContent,
+          spoiler.dataset.renderer,
+          spoiler.className,
+        ]),
     ).toEqual([
-      ['test secret', 'canvas'],
-      ['test words', 'canvas'],
+      ['test secret', 'canvas', 'block'],
+      ['test words', 'canvas', 'block'],
     ]),
   );
 }

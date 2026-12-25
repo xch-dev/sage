@@ -609,6 +609,7 @@ export function WalletCard({
                   </h3>
                   <p className='break-all text-sm text-muted-foreground'>
                     <Spoiler
+                      className='block'
                       forceFallback
                       theme={currentTheme?.mostLike ?? 'light'}
                     >
@@ -623,6 +624,7 @@ export function WalletCard({
                     </h3>
                     <p className='wrap-break-word text-sm text-muted-foreground'>
                       <Spoiler
+                        className='block'
                         forceFallback
                         theme={currentTheme?.mostLike ?? 'light'}
                       >
