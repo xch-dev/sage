@@ -3540,7 +3540,7 @@ expires_at_second?: number | null;
  */
 never_expires?: boolean | null; 
 /**
- * Whether to automatically import the offer
+ * Whether to automatically import the offer. A vault's offers always are
  */
 auto_import?: boolean; 
 /**
@@ -5571,7 +5571,8 @@ export type VaultOperationState =
  */
 export type VaultPayer = { fingerprint: number; name: string; emoji: string | null; 
 /**
- * The XCH that it can spend, as of when it was last synced
+ * The XCH that it can pay with, as of when it was last synced. That includes the coins that it
+ * already holds for the open vault
  */
 balance: Amount }
 /**
