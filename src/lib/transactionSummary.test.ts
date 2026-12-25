@@ -2,6 +2,7 @@
 
 import { TransactionSummary, Unit } from '@/bindings';
 import { i18n } from '@lingui/core';
+import BigNumber from 'bignumber.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { calculateTransaction, groupSentAssets } from './transactionSummary';
 
@@ -115,10 +116,10 @@ function send(address: string, amount: number | string) {
   };
 }
 
-function spend(coinAsset: unknown, outputs: unknown[]) {
+function spend(coinAsset: unknown, outputs: ReturnType<typeof send>[]) {
   return {
     coin_id: 'parent',
-    amount: 0,
+    amount: BigNumber.sum(...outputs.map((output) => output.amount)),
     address: 'me',
     asset: coinAsset,
     outputs,
@@ -289,5 +290,147 @@ describe('groupSentAssets', () => {
       { badge: 'NFT', total: 'Cool NFT #1', recipients: ['alice'] },
       { badge: 'NFT', total: 'Cool NFT #1', recipients: ['bob'] },
     ]);
+  });
+});
+
+it.each(['nft', 'did', 'option'])(
+  'lists the XCH that a coin of %s pays',
+  (kind) => {
+    const summary = {
+      fee: 0,
+      handles: [],
+      inputs: [
+        input('xch', 10_000, []),
+        {
+          ...input('single', 1, [
+            output('self', 1),
+            { ...output('other', 10_000), address: 'xch2', receiving: false },
+          ]),
+          asset: { asset_id: 'one', name: 'One', kind },
+        },
+      ],
+    } as unknown as TransactionSummary;
+    const { created } = calculateTransaction(xch, summary);
+
+    expect(created).toHaveLength(2);
+    expect(groupSentAssets(created)).toMatchObject([
+      { badge: 'Chia', total: '0.00000001 XCH', recipients: ['xch2'] },
+    ]);
+  },
+);
+
+it.each(['did', 'option'])('lists the XCH that goes along with %s', (kind) => {
+  const { created } = calculateTransaction(xch, {
+    fee: 0,
+    handles: [],
+    inputs: [
+      {
+        ...input('single', 1, [
+          { ...output('sent', 10_001), receiving: false },
+        ]),
+        asset: { asset_id: 'one', name: 'One', kind },
+      },
+    ],
+  } as unknown as TransactionSummary);
+
+  expect(groupSentAssets(created)).toMatchObject([
+    { badge: 'Chia', total: '0.00000001 XCH', recipients: ['xch1'] },
+    { asset: { kind }, recipients: ['xch1'] },
+  ]);
+  expect(new Set(created.map((coin) => coin.coinId)).size).toBe(2);
+});
+
+it.each([
+  ['a coin', input('base', 10_000, [output('token', 9000)])],
+  [
+    'an NFT',
+    {
+      ...input('base', 1, [output('token', 9000)]),
+      asset: { asset_id: 'one', name: 'One', kind: 'nft' },
+    },
+  ],
+])('lists the XCH that %s turns into tokens', (_, base) => {
+  const { created } = calculateTransaction(xch, {
+    fee: 0,
+    handles: [],
+    inputs: [
+      base,
+      {
+        ...input('token', 9000, [output('received', 9000)]),
+        asset: cat('a1'),
+      },
+    ],
+  } as unknown as TransactionSummary);
+
+  expect(created).toHaveLength(2);
+  expect(groupSentAssets(created)).toMatchObject([
+    {
+      badge: 'Chia',
+      total: '0.000000009 XCH',
+      recipients: ['New TKN tokens'],
+    },
+  ]);
+});
+
+it.each([
+  ['a new token', 1, true, '0.000000001 XCH'],
+  ['an existing token', 1, false, '0.000000000999 XCH'],
+])('lists the XCH that %s takes in', (_, held, isNew, total) => {
+  const { created } = calculateTransaction(xch, {
+    fee: 0,
+    handles: [],
+    inputs: [
+      input('base', 1000, isNew ? [output('token', held)] : []),
+      {
+        ...input('token', held, [output('received', 1000)]),
+        asset: cat('a1'),
+      },
+    ],
+  } as unknown as TransactionSummary);
+
+  expect(groupSentAssets(created)).toMatchObject([
+    { badge: 'Chia', total, recipients: ['New TKN tokens'] },
+  ]);
+  expect(new Set(created.map((coin) => coin.coinId)).size).toBe(created.length);
+});
+
+it("doesn't list XCH for tokens that are only sent or melted", () => {
+  const { created } = calculateTransaction(xch, {
+    fee: 0,
+    handles: [],
+    inputs: [
+      { ...input('one', 600, [output('sent', 700)]), asset: cat('a1') },
+      { ...input('two', 400, [output('change', 200)]), asset: cat('a1') },
+    ],
+  } as unknown as TransactionSummary);
+
+  expect(created.map((coin) => coin.badge)).not.toContain('Chia');
+});
+
+describe('what outputs are for', () => {
+  function created(purpose: string, amount: number) {
+    const summary = {
+      fee: 0,
+      handles: [],
+      inputs: [
+        input('base', 10, [
+          { ...output('output', amount), receiving: false, purpose },
+        ]),
+      ],
+    } as unknown as TransactionSummary;
+    return calculateTransaction(xch, summary).created;
+  }
+
+  it("doesn't pass off a trade's address as somebody's", () => {
+    const [group] = groupSentAssets(created('trade', 5));
+    expect(group.recipients).toEqual(['Whoever completes the trade']);
+  });
+
+  it("doesn't say that a vault's marker is sent", () => {
+    const coins = created('vault_marker', 0);
+    expect(coins).toMatchObject([
+      { address: 'Lets your recovery key find this vault', isMarker: true },
+    ]);
+    expect(groupSentAssets(coins)).toEqual([]);
   });
 });

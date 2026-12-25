@@ -16,6 +16,17 @@ function assetLabel(
   );
 }
 
+function outputNote(
+  output: Props['approval']['summary']['inputs'][number]['outputs'][number],
+) {
+  if (output.burning) return ' · Burn';
+  if (output.purpose === 'trade') return ' · Offered in a trade';
+  if (output.purpose === 'vault_marker') {
+    return ' · Lets your recovery key find this vault';
+  }
+  return output.receiving ? ' · Receiving' : '';
+}
+
 export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const { summary } = approval;
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
@@ -91,22 +102,25 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                 >
                   <div className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
                     Output {outputIndex + 1}
-                    {output.burning
-                      ? ' · Burn'
-                      : output.receiving
-                        ? ' · Receiving'
-                        : ''}
+                    {outputNote(output)}
                   </div>
                   <ApprovalDetailRow
                     label='Amount'
                     value={String(output.amount)}
                   />
-                  <ApprovalDetailRow
-                    label='To'
-                    value={output.address}
-                    mono
-                    breakAll
-                  />
+                  {output.purpose === 'trade' ? (
+                    <ApprovalDetailRow
+                      label='To'
+                      value='Whoever completes the trade'
+                    />
+                  ) : (
+                    <ApprovalDetailRow
+                      label='To'
+                      value={output.address}
+                      mono
+                      breakAll
+                    />
+                  )}
                 </div>
               ))}
             </div>

@@ -12,7 +12,7 @@ use super::TransactionResponse;
     feature = "openapi",
     crate::openapi_attr(
         tag = "Offers",
-        description = "Create and sign an offer of assets from the active wallet in exchange for requested assets, optionally with an expiration. Unless auto_import is false, the offer is saved and its coins are locked while it's active. With pre_split_fee, a transaction splitting the coins is submitted right away if they need splitting, and the offer is always saved, staying pending until that transaction confirms."
+        description = "Create and sign an offer of assets from the active wallet in exchange for requested assets, optionally with an expiration. Unless auto_import is false, the offer is saved and its coins are locked while it's active. A vault's offers are always saved. With pre_split_fee, a transaction splitting the coins is submitted right away if they need splitting, and the offer is always saved, staying pending until that transaction confirms."
     )
 )]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,11 +29,17 @@ pub struct MakeOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub receive_address: Option<String>,
-    /// Optional expiration timestamp
+    /// Optional expiration timestamp. If the wallet is a vault, this is in 7 days unless it's set
+    /// or `never_expires` is
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub expires_at_second: Option<u64>,
-    /// Whether to automatically import the offer
+    /// Only for vaults. Whether the offer should last forever if it has no expiration timestamp.
+    /// While it can be taken, it can hold up a recovery of the vault
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub never_expires: Option<bool>,
+    /// Whether to automatically import the offer. A vault's offers always are
     #[serde(default = "yes")]
     #[cfg_attr(feature = "openapi", schema(default = true))]
     pub auto_import: bool,
@@ -61,6 +67,14 @@ pub struct MakeOffer {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub pre_split_fee_per_cost: Option<f64>,
+    /// Only for vaults. Whether to first set coins of the exact amounts aside for the offer, in a
+    /// transaction paying `pre_split_fee`. Such an offer doesn't depend on the vault, so it can
+    /// still be taken after the vault's keys are changed. If this isn't set, coins are only set
+    /// aside if using the vault for something else would cancel the offer otherwise. A vault that
+    /// hasn't been used since its keys were set always does it.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub reserve_coins: Option<bool>,
 }
 
 /// Asset amount in an offer
@@ -91,8 +105,11 @@ pub struct MakeOfferResponse {
     pub offer: String,
     /// Offer ID
     pub offer_id: String,
-    /// The ID of the transaction splitting the offer's coins, if they had to be split. The
-    /// offer is pending until it's confirmed.
+    /// Whether a vault set coins aside for the offer
+    #[serde(default)]
+    pub reserved_coins: bool,
+    /// The ID of the transaction splitting the offer's coins or setting them aside, if they had
+    /// to be. The offer is pending until it's confirmed.
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub pre_split_transaction_id: Option<String>,
 }

@@ -33,11 +33,13 @@ import {
 import { LoadingButton } from '@/components/ui/loading-button';
 import { FeeAmountInput } from '@/components/ui/masked-input';
 import { Switch } from '@/components/ui/switch';
+import { useVault } from '@/contexts/VaultContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
 import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
+import { useVaultOfferExpiry } from '@/hooks/useVaultOfferExpiry';
 import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import { formatFungibleAmount } from '@/lib/transactionSummary';
@@ -56,10 +58,12 @@ import {
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
+import { signedCoinSpends } from '@/walletconnect/commands/chip0002';
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
 import { useRejectExpiredRequests } from '@/walletconnect/useRejectExpiredRequests';
+import { assertVaultCanAnswer } from '@/walletconnect/vaultRequests';
 import {
   approveChiaNamespace,
   ChiaNamespaceApproval,
@@ -144,7 +148,7 @@ async function activeAccount(): Promise<string | null> {
 }
 
 export function WalletConnectProvider({ children }: { children: ReactNode }) {
-  const { isReadOnly } = useWallet();
+  const { isReadOnly, isVault } = useWallet();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
@@ -383,6 +387,24 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             return;
           }
 
+          if (isVault) {
+            try {
+              await assertVaultCanAnswer(method, parsedParams);
+            } catch (error) {
+              // Nothing else tells the user why nothing happened.
+              const response = requestError(error);
+              addError({ kind: 'walletconnect', reason: response.message });
+              await respondWithError(request, response);
+              return;
+            }
+
+            // Others could have been queued in the meantime.
+            if (!canQueueRequest(pendingRef.current, request.topic)) {
+              await respondWithError(request, TOO_MANY_PENDING_REQUESTS_ERROR);
+              return;
+            }
+          }
+
           const wasEmpty = pendingRef.current.length === 0;
           updatePending((pending) => [...pending, request]);
 
@@ -432,6 +454,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   }, [
     signClient,
     handleAndRespond,
+    isVault,
     isForActiveWallet,
     respondWithError,
     updatePending,
@@ -763,28 +786,32 @@ function SignCoinSpendsDialog({
   params,
 }: CommandDialogProps<'chip0002_signCoinSpends'>) {
   const [summary, setSummary] = useState<TransactionSummary | null>(null);
+  const { isVault } = useWallet();
   const { addError } = useErrors();
 
   useEffect(() => {
-    const coinSpends =
-      params.coinSpends?.map((coinSpend) => ({
-        coin: {
-          parent_coin_info: coinSpend.coin.parent_coin_info,
-          puzzle_hash: coinSpend.coin.puzzle_hash,
-          amount: coinSpend.coin.amount.toString(),
-        },
-        puzzle_reveal: coinSpend.puzzle_reveal,
-        solution: coinSpend.solution,
-      })) ?? [];
-
     commands
-      .viewCoinSpends({ coin_spends: coinSpends })
+      .viewCoinSpends({
+        coin_spends: signedCoinSpends({ coinSpends: params.coinSpends ?? [] }),
+        for_signing: true,
+      })
       .then((data) => setSummary(data.summary))
       .catch(addError);
   }, [params, addError]);
 
   return summary ? (
-    <TransactionReview summary={summary} source='external' />
+    <div className='space-y-4'>
+      <TransactionReview summary={summary} source='external' />
+      {isVault && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>
+            The site decides when to submit this. Until it&apos;s confirmed or
+            expires, the vault&apos;s coins in it can&apos;t be used for
+            anything else.
+          </Trans>
+        </p>
+      )}
+    </div>
   ) : (
     <div className='p-4 text-center'>Loading transaction summary...</div>
   );
@@ -987,6 +1014,7 @@ function CreatePartialOfferDialog({
   const xchPrecision = walletState.sync.unit.precision;
   const { offerAsset, requestAsset } = params;
   const { addError } = useErrors();
+  const expiry = useVaultOfferExpiry(params.expiresAt, onParamsChange);
 
   // When the site doesn't say whether the requested CAT is revocable, the
   // wallet uses what it knows about the CAT. That's looked up before the
@@ -1102,7 +1130,10 @@ function CreatePartialOfferDialog({
           </div>
         </div>
       )}
-      <OfferExpiry expiresAt={params.expiresAt} />
+      <OfferExpiry
+        expiresAt={expiry.expiresAt}
+        isVaultDefault={expiry.isDefault}
+      />
     </div>
   );
 }
@@ -1136,8 +1167,13 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
   );
 }
 
-function CreateOfferDialog({ params }: CommandDialogProps<'chia_createOffer'>) {
+function CreateOfferDialog({
+  params,
+  onParamsChange,
+}: CommandDialogProps<'chia_createOffer'>) {
   const walletState = useWalletState();
+  const { vault } = useVault();
+  const expiry = useVaultOfferExpiry(params.expiresAt, onParamsChange);
   // Check if any requested assets are revocable
   const hasRevocableAssets = params.requestAssets?.some(
     (asset) => asset.hiddenPuzzleHash,
@@ -1200,7 +1236,18 @@ function CreateOfferDialog({ params }: CommandDialogProps<'chia_createOffer'>) {
           ))}
         </ul>
       </div>
-      <OfferExpiry expiresAt={params.expiresAt} />
+      {vault?.offer_mode && vault.offer_mode !== 'normal' && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>
+            This vault first moves what you offer into coins that are only for
+            this offer. It can&apos;t be taken until that&apos;s confirmed.
+          </Trans>
+        </p>
+      )}
+      <OfferExpiry
+        expiresAt={expiry.expiresAt}
+        isVaultDefault={expiry.isDefault}
+      />
     </div>
   );
 }
@@ -1619,7 +1666,7 @@ interface ProposalDialogProps {
  * will connect to and the methods it asked for.
  */
 function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
-  const { wallet } = useWallet();
+  const { wallet, isVault } = useWallet();
   const { proposal, approval } = pending;
   const metadata = proposal.params.proposer.metadata;
   const verified = proposal.verifyContext?.verified;
@@ -1692,6 +1739,11 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
                 networks, it can&apos;t reach the other one.
               </Trans>
             </div>
+            {isVault && (
+              <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
+                <Trans>Some apps don&apos;t support vaults yet.</Trans>
+              </p>
+            )}
           </div>
 
           <div>
@@ -1757,6 +1809,11 @@ function RequestDialog({
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
   const { wallet } = useWallet();
+  const changeParams = useCallback(
+    (overrides: Record<string, unknown>) =>
+      setParamOverrides((previous) => ({ ...previous, ...overrides })),
+    [],
+  );
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
   const commandInfo = walletConnectCommands[method];
@@ -1839,7 +1896,7 @@ function RequestDialog({
             <CommandComponent
               params={parsedParams ?? {}}
               feeMojos={hasFee ? feeOverride : undefined}
-              onParamsChange={setParamOverrides}
+              onParamsChange={changeParams}
               onReadyChange={setIsReady}
             />
           )}

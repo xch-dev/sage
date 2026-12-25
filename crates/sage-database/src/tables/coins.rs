@@ -146,6 +146,27 @@ impl Database {
         are_coins_spendable(&self.pool, coin_ids).await
     }
 
+    /// Whether a transaction that this wallet submits spends the coin. Something that was only
+    /// signed can still be replaced by spending the coin in another way.
+    pub async fn is_being_spent(&self, coin_id: Bytes32) -> Result<bool> {
+        Ok(sqlx::query(
+            "
+            SELECT 1 FROM mempool_coins
+            INNER JOIN coins ON coins.id = mempool_coins.coin_id
+            WHERE coins.hash = ?1 AND mempool_coins.is_input
+            UNION ALL
+            SELECT 1 FROM vault_transaction_coins
+            INNER JOIN vault_transactions
+                ON vault_transactions.id = vault_transaction_coins.vault_transaction_id
+            WHERE coin_hash = ?1 AND is_submitted
+            ",
+        )
+        .bind(coin_id.as_ref())
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
     /// Include creations above the checkpoint too. A spent coin tracked only by
     /// ID was excluded from subscriptions and may not have a wallet hint.
     pub async fn spends_after(&self, height: u32) -> Result<Vec<Bytes32>> {
@@ -189,7 +210,7 @@ impl Database {
             "SELECT c.hash FROM coins c JOIN coins parent ON parent.hash = c.parent_coin_hash
              WHERE c.created_height > ? AND c.asset_id = 0 AND c.spent_height IS NULL
                AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL
-               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4))",
+               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4, 6))",
         )
         .bind(checkpoint.map_or(-1, i64::from))
         .fetch_all(&self.pool)
@@ -700,7 +721,7 @@ async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>, spent: bool) -> Re
         "
         SELECT coin_hash FROM wallet_coins
         WHERE spent_height {predicate}
-        AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
+        AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4, 6))
         UNION
         SELECT coins.hash AS coin_hash FROM partial_offers
         INNER JOIN coins ON coins.hash = partial_offers.coin_hash
@@ -1209,7 +1230,7 @@ async fn did_coin(
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1348,7 +1369,7 @@ async fn did(conn: impl SqliteExecutor<'_>, launcher_id: Bytes32) -> Result<Opti
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },
@@ -1394,7 +1415,7 @@ async fn spendable_did(
         info: SerializedDidInfo {
             launcher_id: row.launcher_id.convert()?,
             recovery_list_hash: row.recovery_list_hash.convert()?,
-            num_verifications_required: row.num_verifications_required.convert()?,
+            num_verifications_required: row.num_verifications_required.cast_unsigned(),
             metadata: row.metadata.into(),
             p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
         },

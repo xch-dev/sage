@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use sage::WalletAccess;
 use tauri::{AppHandle, Manager, State, Webview};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -170,12 +171,17 @@ async fn process_shared(
         }
     }
 
-    if method.requires_signing() && app_state.read().await.is_watch_only() {
-        return Ok(RustBridgeInvokeResult::error(
-            &request.id,
-            "watch_only",
-            "Watch-only wallets can't create or sign transactions",
-        ));
+    if method.requires_signing() {
+        let access = app_state
+            .read()
+            .await
+            .wallet_access()
+            .await
+            .map_err(|error| error.to_string())?;
+
+        if let Some((code, message)) = signing_refusal(access, method.signs_with_public_key()) {
+            return Ok(RustBridgeInvokeResult::error(&request.id, code, message));
+        }
     }
 
     match method
@@ -221,6 +227,29 @@ async fn process_shared(
             err.code,
             err.message,
         )),
+    }
+}
+
+/// Why the open wallet can't do something that has to be signed, if it can't, as a code and a message.
+fn signing_refusal(
+    access: Option<WalletAccess>,
+    signs_with_public_key: bool,
+) -> Option<(&'static str, &'static str)> {
+    match access? {
+        WalletAccess::Watch => Some((
+            "watch_only",
+            "Watch-only wallets can't create or sign transactions",
+        )),
+        WalletAccess::ViewOnlyVault => Some((
+            "view_only_vault",
+            "This vault's custody keys aren't in Sage, so it can't sign",
+        )),
+        WalletAccess::Vault if signs_with_public_key => Some((
+            "vault_public_keys",
+            "A vault can't sign messages, since its addresses don't have public keys",
+        )),
+        // A wallet with only a public key can still create a transaction for the app to use.
+        WalletAccess::SeedPhrase | WalletAccess::PublicKey | WalletAccess::Vault => None,
     }
 }
 
@@ -577,6 +606,29 @@ fn assert_bridge_version(request: &RustBridgeRequest) -> Result<(), RustBridgeIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallets_that_cannot_sign_are_refused_before_the_user_is_asked() {
+        for (access, spends, messages) in [
+            (None, None, None),
+            (Some(WalletAccess::SeedPhrase), None, None),
+            (Some(WalletAccess::PublicKey), None, None),
+            (Some(WalletAccess::Vault), None, Some("vault_public_keys")),
+            (
+                Some(WalletAccess::ViewOnlyVault),
+                Some("view_only_vault"),
+                Some("view_only_vault"),
+            ),
+            (
+                Some(WalletAccess::Watch),
+                Some("watch_only"),
+                Some("watch_only"),
+            ),
+        ] {
+            let refusal = |is_message| signing_refusal(access, is_message).map(|(code, _)| code);
+            assert_eq!((refusal(false), refusal(true)), (spends, messages));
+        }
+    }
 
     #[tokio::test]
     async fn a_waiting_request_gets_the_answer_or_fails() {

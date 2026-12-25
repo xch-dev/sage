@@ -453,11 +453,13 @@ async fn test_offer_with_pending_handle_transfer() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             confirmed_handles: vec![],
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer;
@@ -550,11 +552,13 @@ async fn test_offer_nft_named_like_a_handle_is_not_a_claim() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             confirmed_handles: vec![],
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer;

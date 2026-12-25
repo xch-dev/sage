@@ -2,7 +2,7 @@ use std::mem;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::{Delta, FungibleSpend},
+    driver::{Delta, FungibleSpend, OptionInfo, SpendableAsset},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     utils::CoinSelectionError,
@@ -209,7 +209,8 @@ impl Wallet {
         let mut spends = self.prepare_spends_for_selection(&mut ctx, &[]).await?;
 
         for &option in &exercise.options {
-            spends.add(option);
+            self.add_to_spends(&mut spends, &SpendableAsset::Option(option))
+                .await?;
         }
 
         exercise.add_settlements(&mut spends);
@@ -280,6 +281,7 @@ impl Wallet {
         option_ids: Vec<Bytes32>,
     ) -> Result<OptionExercise, WalletError> {
         let mut exercise = OptionExercise::default();
+        let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // An option can only be spent once, so repeated ids are ignored
         let option_ids: IndexSet<Bytes32> = option_ids.into_iter().collect();
@@ -297,9 +299,16 @@ impl Wallet {
                 .await?
                 .ok_or(WalletError::MissingOption(option_id))?;
 
+            let used = self
+                .usable_asset(&SpendableAsset::Option(option), change_puzzle_hash)
+                .await?;
+            let used = OptionInfo {
+                p2_puzzle_hash: used.p2_puzzle_hash(),
+                ..option.info
+            };
             let underlying_spend = underlying.exercise_spend(
                 ctx,
-                option.info.inner_puzzle_hash().into(),
+                used.inner_puzzle_hash().into(),
                 option.coin.amount,
             )?;
 
@@ -393,7 +402,7 @@ mod tests {
     use chia_wallet_sdk::{driver::OptionType, prelude::Bytes32};
     use sage_database::{OptionFilter, OptionSortMode};
     use test_log::test;
-    use tokio::time::sleep;
+    use tokio::time::{sleep, timeout};
 
     #[test(tokio::test)]
     async fn test_mint_option() -> anyhow::Result<()> {
@@ -436,6 +445,39 @@ mod tests {
         }
 
         assert_ne!(test.wallet.db.option(option.info.launcher_id).await?, None);
+
+        Ok(())
+    }
+
+    /// The database can't store when this one expires, which can't get in the way of other coins.
+    #[test(tokio::test)]
+    async fn test_option_that_expires_too_late() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let (coin_spends, option) = alice
+            .wallet
+            .mint_option(
+                WalletOptionMint {
+                    expiration_seconds: u64::MAX,
+                    underlying_type: OptionType::Xch { amount: 500 },
+                    strike_type: OptionType::Xch { amount: 5 },
+                },
+                0,
+            )
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        timeout(Duration::from_secs(10), async {
+            while !alice.wallet.db.unsynced_coins(10).await?.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+
+        let option_id = option.info.launcher_id;
+        assert!(alice.wallet.db.option(option_id).await?.is_none());
 
         Ok(())
     }

@@ -20,6 +20,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { CopyButton } from '@/components/CopyButton';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -32,7 +33,12 @@ import {
   toCustomError,
 } from '@/lib/errors';
 import { clearPendingOfferUploads } from '@/lib/pendingOfferUploads';
-import { WalletAccess, walletAccess, watchedAddresses } from '@/lib/walletKind';
+import {
+  WalletAccess,
+  vaultDetails,
+  walletAccess,
+  watchedAddresses,
+} from '@/lib/walletKind';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { t } from '@lingui/core/macro';
@@ -94,6 +100,7 @@ export function WalletCard({
   const { currentTheme } = useTheme();
 
   const [deleting, setDeleting] = useState(false);
+  const isVault = vaultDetails(info) !== null;
 
   const deleteSelf = async () => {
     if (deleting) return;
@@ -213,7 +220,8 @@ export function WalletCard({
 
   useEffect(() => {
     (async () => {
-      if (!isDetailsOpen || !(await promptIfEnabled())) {
+      // A vault's keys are shown on their own.
+      if (!isDetailsOpen || isVault || !(await promptIfEnabled())) {
         setSecrets(null);
         return;
       }
@@ -223,7 +231,7 @@ export function WalletCard({
         .then((data) => data.secrets !== null && setSecrets(data.secrets))
         .catch(addError);
     })();
-  }, [isDetailsOpen, info.fingerprint, addError, promptIfEnabled]);
+  }, [isDetailsOpen, isVault, info.fingerprint, addError, promptIfEnabled]);
 
   const values = useSortable({
     id: draggable ? info.fingerprint : 'not-draggable',
@@ -243,6 +251,12 @@ export function WalletCard({
   const { name, fingerprint } = info;
   const networkId = info.network_id;
   const watched = watchedAddresses(info);
+  const vault = vaultDetails(info);
+  // A vault's keys are separate entries in the keychain.
+  const hasKeys = vault ? vault.keys.length > 0 : !!keyInfo;
+  // A vault can use the same key as this wallet, or one that's derived from it.
+  const usesVaultKey =
+    !vault && !!keyInfo?.used_by.some((other) => other !== info.fingerprint);
   const access = walletAccess(info, keyInfo);
 
   return (
@@ -353,7 +367,9 @@ export function WalletCard({
               <DropdownMenuItem
                 className='cursor-pointer text-red-600 focus:text-red-500'
                 onClick={() => {
-                  setDeleteKeys(true);
+                  // Without its keys, a vault can only be used with their backups, and they
+                  // can't be shown again after this, so removing them is a separate choice.
+                  setDeleteKeys(vault === null);
                   setIsDeleteOpen(true);
                 }}
               >
@@ -402,6 +418,11 @@ export function WalletCard({
               </Trans>{' '}
               {watched ? (
                 <Trans>You can watch these addresses again later.</Trans>
+              ) : vault ? (
+                <Trans>
+                  This doesn&apos;t close the vault. To add it again, keep its
+                  vault ID or recovery kit.
+                </Trans>
               ) : (
                 <Trans>
                   Back up your mnemonic phrase or private key first. Without a
@@ -410,7 +431,19 @@ export function WalletCard({
               )}
             </DialogDescription>
           </DialogHeader>
-          {keyInfo && (
+          {vault && (
+            <div className='flex items-center gap-2'>
+              <span className='min-w-0 flex-1 font-mono text-xs break-all'>
+                {vault.vault_id}
+              </span>
+              <CopyButton
+                value={vault.vault_id}
+                className='shrink-0'
+                aria-label={t`Copy Vault ID`}
+              />
+            </div>
+          )}
+          {hasKeys && (
             <div className='flex flex-col gap-1'>
               <div className='flex items-center gap-2'>
                 <Switch
@@ -431,6 +464,21 @@ export function WalletCard({
                   </Trans>
                 </p>
               )}
+              {usesVaultKey && deleteKeys && (
+                <p className='text-sm text-muted-foreground'>
+                  <Trans>A key that a vault uses too is kept.</Trans>
+                </p>
+              )}
+              {vault && deleteKeys && (
+                <p className='text-sm text-destructive'>
+                  <Trans>
+                    Sage&apos;s copies of the vault&apos;s keys will be removed,
+                    unless another wallet uses them. That includes the recovery
+                    words, if Sage has them. Without a backup of its custody or
+                    recovery key, nobody can get back into the vault.
+                  </Trans>
+                </p>
+              )}
             </div>
           )}
           <DialogFooter>
@@ -445,7 +493,7 @@ export function WalletCard({
             <Button
               variant='destructive'
               onClick={deleteSelf}
-              disabled={deleting || (!watched && !keyInfo)}
+              disabled={deleting || (!watched && !vault && !keyInfo)}
             >
               <Trans>Delete Wallet</Trans>
             </Button>
@@ -528,6 +576,16 @@ export function WalletCard({
                 {networkId}
               </p>
             </div>
+            {vault && (
+              <div>
+                <h3 className='font-semibold'>
+                  <Trans>Vault ID</Trans>
+                </h3>
+                <p className='break-all text-sm text-muted-foreground'>
+                  {vault.vault_id}
+                </p>
+              </div>
+            )}
             {keyInfo && (
               <div>
                 <h3 className='font-semibold'>
@@ -625,8 +683,10 @@ function WalletHint({
 }) {
   switch (access) {
     case 'signing':
+    case 'vault':
       return <Trans>Keys on this device</Trans>;
     case 'cold':
+    case 'view_only_vault':
       return <Trans>Keys kept elsewhere</Trans>;
     case 'watch':
       return (

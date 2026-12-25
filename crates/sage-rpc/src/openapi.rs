@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use sage::endpoint_support;
 use utoipa::openapi::{
     ComponentsBuilder, ContentBuilder, InfoBuilder, OpenApi, PathsBuilder, RefOr, ResponsesBuilder,
     path::{HttpMethod, OperationBuilder, PathItemBuilder},
@@ -17,6 +18,10 @@ const TAGS: &[(&str, &str)] = &[
     (
         "Keys",
         "Generate mnemonics and manage the keys in the keychain.",
+    ),
+    (
+        "Vaults",
+        "Create, find and import vaults, and see how the open vault is set up.",
     ),
     (
         "Addresses",
@@ -164,6 +169,23 @@ pub fn generate_openapi() -> OpenApi {
         .schema_from::<sage_api::SecretKeyInfo>()
         .schema_from::<sage_api::WalletInfo>()
         .schema_from::<sage_api::WalletKind>()
+        .schema_from::<sage_api::FoundVault>()
+        .schema_from::<sage_api::VaultInfo>()
+        .schema_from::<sage_api::VaultState>()
+        .schema_from::<sage_api::VaultSetup>()
+        .schema_from::<sage_api::VaultRecoveryInfo>()
+        .schema_from::<sage_api::VaultFinishOption>()
+        .schema_from::<sage_api::VaultKeyGroup>()
+        .schema_from::<sage_api::VaultKeyInfo>()
+        .schema_from::<sage_api::VaultKeyKind>()
+        .schema_from::<sage_api::VaultKeyRole>()
+        .schema_from::<sage_api::VaultOfferMode>()
+        .schema_from::<sage_api::NewVaultKey>()
+        .schema_from::<sage_api::VaultPayer>()
+        .schema_from::<sage_api::VaultOperationKind>()
+        .schema_from::<sage_api::VaultOperationInfo>()
+        .schema_from::<sage_api::VaultOperationState>()
+        .schema_from::<sage_api::ReservedCoin>()
         .schema_from::<sage_api::NftData>()
         .schema_from::<sage_api::NftSpecialUseType>()
         .schema_from::<sage_api::NftUpdaterKind>()
@@ -270,7 +292,14 @@ fn create_endpoint_path(endpoint: &str) -> utoipa::openapi::path::PathItem {
 /// Metadata is automatically retrieved from `OpenApiMetadata` trait implementations
 /// Match arms are auto-generated from endpoints.json at compile time
 fn get_endpoint_metadata(endpoint: &str) -> (&'static str, String) {
-    sage_api_macro::endpoint_metadata! {}
+    let (tag, description) = sage_api_macro::endpoint_metadata! {};
+
+    let description = match endpoint_support(endpoint) {
+        Some(support) => format!("{description}\n\n{}", support.description()),
+        None => description,
+    };
+
+    (tag, description)
 }
 
 /// Returns the JSON schema reference for the request body of an endpoint

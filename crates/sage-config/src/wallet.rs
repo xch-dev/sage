@@ -1,4 +1,4 @@
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{chia::protocol::Bytes48, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_with::{hex::Hex, serde_as};
 use specta::Type;
@@ -74,7 +74,8 @@ pub struct Wallet {
 }
 
 /// The kind of a wallet. A BLS wallet's key is stored in the keychain under the wallet's
-/// fingerprint. A watch wallet has no key, and is defined entirely here.
+/// fingerprint. A watch wallet has no key, and is defined entirely here. A vault is found on chain by
+/// its launcher ID, and has no key of its own, but can be signed for with keys in the keychain.
 ///
 /// It's read through [`RawWalletKind`], since a flattened field can't have a default, and a
 /// missing `type` means BLS. BLS wallets are written without a `type`, in JSON as well as TOML,
@@ -91,6 +92,31 @@ pub enum WalletKind {
         #[specta(type = Vec<String>)]
         p2_puzzle_hashes: Vec<Bytes32>,
     },
+    /// A vault only exists on one network, so its wallet's `network` is always set.
+    Vault {
+        #[serde_as(as = "Hex")]
+        #[specta(type = String)]
+        launcher_id: Bytes32,
+        /// The keys that Sage has for the vault. Which side of the vault each one belongs to, if any,
+        /// depends on the vault's layout on chain.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keys: Vec<VaultKey>,
+    },
+}
+
+/// A key that Sage has for a vault, whose secret is in the keychain.
+#[serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct VaultKey {
+    /// The entry in the keychain.
+    pub fingerprint: u32,
+    /// The key as it is in the vault. It can't always be told from the keychain without the secret.
+    #[serde_as(as = "Hex")]
+    #[specta(type = String)]
+    pub public_key: Bytes48,
+    /// Set if the vault's key is derived from the one in the keychain, rather than the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -98,6 +124,7 @@ pub enum WalletKind {
 enum WalletKindTag {
     Bls,
     Watch,
+    Vault,
 }
 
 /// The fields of every kind of wallet, which are checked against the `type` when converting
@@ -110,6 +137,11 @@ struct RawWalletKind {
     #[serde_as(as = "Option<Vec<Hex>>")]
     #[serde(default)]
     p2_puzzle_hashes: Option<Vec<Bytes32>>,
+    #[serde_as(as = "Option<Hex>")]
+    #[serde(default)]
+    launcher_id: Option<Bytes32>,
+    #[serde(default)]
+    keys: Vec<VaultKey>,
 }
 
 impl TryFrom<RawWalletKind> for WalletKind {
@@ -122,6 +154,10 @@ impl TryFrom<RawWalletKind> for WalletKind {
                 p2_puzzle_hashes: raw
                     .p2_puzzle_hashes
                     .ok_or("a watch wallet needs `p2_puzzle_hashes`")?,
+            },
+            WalletKindTag::Vault => Self::Vault {
+                launcher_id: raw.launcher_id.ok_or("a vault needs a `launcher_id`")?,
+                keys: raw.keys,
             },
         })
     }
@@ -303,6 +339,90 @@ mod tests {
                     }
                   ]
                 }"#]],
+        );
+    }
+
+    #[test]
+    fn test_vault() {
+        let key = |fingerprint, derivation_index| VaultKey {
+            fingerprint,
+            public_key: Bytes48::new([6; 48]),
+            derivation_index,
+        };
+        let config = Wallet {
+            network: Some("mainnet".to_string()),
+            change_address: None,
+            kind: WalletKind::Vault {
+                launcher_id: Bytes32::new([4; 32]),
+                keys: vec![key(5, None), key(6, Some(2))],
+            },
+            ..default()
+        };
+        check(
+            config.clone(),
+            &expect![[r#"
+                version = 1
+
+                [defaults]
+                delta_sync = true
+                transaction_expiration = 3600
+
+                [[wallets]]
+                name = "Main"
+                fingerprint = 1000000
+                network = "mainnet"
+                type = "vault"
+                launcher_id = "0404040404040404040404040404040404040404040404040404040404040404"
+
+                [[wallets.keys]]
+                fingerprint = 5
+                public_key = "060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606"
+
+                [[wallets.keys]]
+                fingerprint = 6
+                public_key = "060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606"
+                derivation_index = 2
+            "#]],
+            &expect![[r#"
+                {
+                  "version": 1,
+                  "defaults": {
+                    "delta_sync": true,
+                    "transaction_expiration": 3600
+                  },
+                  "wallets": [
+                    {
+                      "name": "Main",
+                      "fingerprint": 1000000,
+                      "network": "mainnet",
+                      "delta_sync": null,
+                      "type": "vault",
+                      "launcher_id": "0404040404040404040404040404040404040404040404040404040404040404",
+                      "keys": [
+                        {
+                          "fingerprint": 5,
+                          "public_key": "060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606"
+                        },
+                        {
+                          "fingerprint": 6,
+                          "public_key": "060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606",
+                          "derivation_index": 2
+                        }
+                      ]
+                    }
+                  ]
+                }"#]],
+        );
+
+        let toml = toml::to_string_pretty(&config).expect("Failed to serialize toml");
+        let parsed: Wallet = toml::from_str(&toml).expect("Failed to parse toml");
+        assert_eq!(parsed.kind, config.kind);
+
+        let missing = toml::from_str::<Wallet>("name = \"Bad\"\ntype = \"vault\"\n");
+        let message = missing.expect_err("missing fields should fail").to_string();
+        assert!(
+            message.contains("a vault needs a `launcher_id`"),
+            "{message}"
         );
     }
 

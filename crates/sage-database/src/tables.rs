@@ -9,6 +9,7 @@ mod offers;
 mod p2_puzzles;
 mod partial_offers;
 mod transactions;
+mod vaults;
 mod xchandles;
 
 pub use assets::*;
@@ -21,4 +22,5 @@ pub use offers::*;
 pub use p2_puzzles::*;
 pub use partial_offers::*;
 pub use transactions::*;
+pub use vaults::*;
 pub use xchandles::*;

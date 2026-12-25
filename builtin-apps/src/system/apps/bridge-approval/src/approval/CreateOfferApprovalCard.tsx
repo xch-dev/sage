@@ -155,7 +155,19 @@ export function CreateOfferApprovalCard({ approval, appName }: Props) {
           label='Fee'
           value={`${parseMojos(summary.fee)?.xch ?? summary.fee} XCH`}
         />
-        {summary.preSplitFee !== null ? (
+        {summary.reservesCoins ? (
+          <>
+            <ApprovalDetailRow
+              label='Fee to set coins aside'
+              value={`${parseMojos(summary.preSplitFee ?? '0')?.xch ?? summary.preSplitFee} XCH`}
+            />
+            <div className='text-xs text-muted-foreground'>
+              This vault first moves what you offer into coins that are set
+              aside for the offer, in a separate transaction. The offer
+              can&apos;t be taken until that&apos;s confirmed.
+            </div>
+          </>
+        ) : summary.preSplitFee !== null ? (
           <>
             <ApprovalDetailRow
               label='Split fee'

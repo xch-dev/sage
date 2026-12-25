@@ -7,12 +7,18 @@ mod peers;
 mod sage;
 mod sync_events;
 mod utils;
+mod wallet_support;
 
-pub use endpoints::MakeOfferRoyalties;
+pub use endpoints::{
+    EnteredRecoveryKeys, LinkedVaults, MakeOfferRoyalties, OperationRetry, VaultKeySearch,
+    run_vault_operations,
+};
 pub use error::*;
 pub use sage::*;
 pub use sync_events::*;
 pub use utils::{rust_bundle, rust_spend};
+pub use wallet_support::*;
 
 pub(crate) use data_dir_lock::*;
+pub(crate) use endpoints::MadeVaultOperation;
 pub(crate) use utils::*;

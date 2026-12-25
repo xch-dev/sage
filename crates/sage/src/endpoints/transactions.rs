@@ -17,7 +17,9 @@ use sage_api::{
 };
 use sage_assets::fetch_uris_without_hash;
 use sage_database::{Asset, AssetKind};
-use sage_wallet::{MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletNftMint, WalletOptionMint};
+use sage_wallet::{
+    MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletKind, WalletNftMint, WalletOptionMint,
+};
 use tokio::time::timeout;
 
 use crate::{
@@ -668,7 +670,11 @@ impl Sage {
             .into_iter()
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
-        let mut spend_bundle = self.sign(coin_spends, req.partial).await?;
+        let wallet = self.wallet()?;
+        let spends = wallet.lock_spends().await;
+        let origin = self.spend_origin(&coin_spends);
+        let mut spend_bundle = self.sign_from(coin_spends, req.partial, origin).await?;
+        let is_signed = spend_bundle.aggregated_signature != Signature::default();
 
         if let Some(signature) = req.aggregated_signature {
             let existing = parse_signature(signature)?;
@@ -686,10 +692,13 @@ impl Sage {
 
         let json_bundle = json_bundle(&spend_bundle);
 
+        // Whoever gets the signature can submit it, now or later.
+        if is_signed && (req.partial || !req.auto_submit) {
+            wallet.hold_signed_transaction(&spend_bundle).await?;
+        }
+
         if req.auto_submit {
-            let wallet = self.wallet()?;
-            let spends = wallet.lock_spends().await;
-            self.submit(spend_bundle, &spends).await?;
+            self.submit(spend_bundle, is_signed, &spends).await?;
         }
 
         Ok(SignCoinSpendsResponse {
@@ -704,9 +713,25 @@ impl Sage {
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
 
+        if req.for_signing {
+            let wallet = self.wallet()?;
+
+            if matches!(wallet.kind, WalletKind::Vault { .. }) {
+                let origin = self.spend_origin(&coin_spends);
+                self.check_vault_transaction(&wallet, coin_spends.clone(), origin, &[])
+                    .await?;
+            }
+        }
+
         Ok(ViewCoinSpendsResponse {
             summary: self
-                .summarize(coin_spends, ConfirmationInfo::default())
+                .summarize(
+                    coin_spends,
+                    ConfirmationInfo {
+                        is_request: true,
+                        ..Default::default()
+                    },
+                )
                 .await?,
         })
     }
@@ -718,7 +743,7 @@ impl Sage {
         let spend_bundle = rust_bundle(req.spend_bundle)?;
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
-        self.submit(spend_bundle, &spends).await?;
+        self.submit(spend_bundle, false, &spends).await?;
 
         Ok(SubmitTransactionResponse {})
     }
@@ -751,9 +776,10 @@ impl Sage {
             // The handles were resolved while the transaction was created, so there is
             // nothing to check again.
             let spend_bundle = self.sign(coin_spends.clone(), false).await?;
-            self.submit_unchecked(spend_bundle, spends).await?;
+            self.submit_unchecked(spend_bundle, true, spends).await?;
             self.record_handle_sends(&handle_sends).await;
         } else {
+            self.remember_vault_spends(&*self.wallet()?, &coin_spends);
             self.remember_handle_sends(&coin_spends, handle_sends);
         }
 

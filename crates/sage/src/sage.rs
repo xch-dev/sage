@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -24,8 +24,8 @@ use sage_config::{
 use sage_database::{Database, SharedDatabase};
 use sage_keychain::Keychain;
 use sage_wallet::{
-    PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts, Wallet, WalletError,
-    WalletKind,
+    INITIAL_VAULT_ADDRESSES, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts,
+    VaultPreview, Wallet, WalletError, WalletKind,
 };
 use serde::de::DeserializeOwned;
 use sqlx::{
@@ -42,9 +42,15 @@ use tracing_subscriber::{
     EnvFilter, Layer, Registry, filter::filter_fn, fmt, layer::SubscriberExt,
 };
 
-use crate::{DataDirLock, Error, PendingHandleSends, Result, peers::Peers};
+use crate::{
+    DataDirLock, EnteredRecoveryKeys, Error, LinkedVaults, OperationRetry, PendingHandleSends,
+    PreparedVaultSpends, Result, VaultKeySearch, peers::Peers,
+};
 
 static LOGGING_SETUP: Once = Once::new();
+
+/// Vaults that were found on chain, by genesis challenge and launcher ID.
+type VaultPreviews = HashMap<(Bytes32, Bytes32), Arc<VaultPreview>>;
 
 #[derive(Debug)]
 pub struct Sage {
@@ -62,6 +68,19 @@ pub struct Sage {
     pub http_client: reqwest::Client,
     /// The handle recipients of transactions which haven't been submitted yet.
     pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    pub prepared_vault_spends: Arc<std::sync::Mutex<PreparedVaultSpends>>,
+    /// The vaults that were found most recently, by network and launcher, so that importing one
+    /// doesn't look all of it up again.
+    pub vault_previews: Arc<std::sync::Mutex<VaultPreviews>>,
+    /// Recovery keys that were only entered to start a recovery, by launcher. They're never saved,
+    /// and are only needed until the recovery has started.
+    pub entered_recovery_keys: Arc<std::sync::Mutex<EnteredRecoveryKeys>>,
+    /// When to go on with what's being done to the open vault, after that went wrong.
+    pub vault_operation_retry: Arc<std::sync::Mutex<OperationRetry>>,
+    /// The keys that the keychain was searched for, but doesn't have.
+    pub missing_vault_keys: Arc<std::sync::Mutex<VaultKeySearch>>,
+    /// The vaults that aren't open, once they're linked to their keys.
+    pub linked_vaults: Option<LinkedVaults>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
@@ -86,6 +105,12 @@ impl Sage {
             test,
             http_client: reqwest::Client::new(),
             pending_handle_sends: Arc::default(),
+            prepared_vault_spends: Arc::default(),
+            vault_previews: Arc::default(),
+            entered_recovery_keys: Arc::default(),
+            vault_operation_retry: Arc::default(),
+            missing_vault_keys: Arc::default(),
+            linked_vaults: None,
             fee_estimator: None,
             writable: false,
             data_dir_lock: None,
@@ -335,6 +360,7 @@ impl Sage {
                         puzzle_delay: Duration::from_millis(100),
                         transaction_delay: Duration::from_millis(100),
                         offer_delay: Duration::from_millis(100),
+                        vault_operation_delay: Duration::from_millis(100),
                         ..Default::default()
                     }
                 } else {
@@ -368,6 +394,11 @@ impl Sage {
             .expect("pending handle sends lock poisoned")
             .clear();
 
+        // Recovery keys that were only entered are for the vault that's open.
+        if self.wallet.as_ref().map(|wallet| wallet.fingerprint) != self.config.global.fingerprint {
+            self.forget_all_entered_keys();
+        }
+
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
             self.switch_network().await?;
@@ -383,6 +414,40 @@ impl Sage {
         };
 
         self.switch_network().await?;
+
+        let wallet_config = self.wallet_config().cloned().unwrap_or_default();
+        let wallet = Arc::new(self.load_wallet(fingerprint).await?);
+        self.release_held_coins(&wallet.db, fingerprint).await?;
+
+        wallet.set_transaction_expiration(self.wallet_config.defaults.transaction_expiration());
+
+        self.wallet = Some(wallet.clone());
+        self.unit = Unit {
+            ticker: self.network().ticker.clone(),
+            precision: self.network().precision,
+        };
+
+        // The vault that was open until now could have changed.
+        self.linked_vaults = None;
+
+        // Sage could have more of the vault's keys than when it was last open.
+        if let Err(error) = self.reconsider_finishing().await {
+            warn!("Failed to check whether the vault's recovery should still be finished: {error}");
+        }
+
+        self.command_sender
+            .send(SyncCommand::SwitchWallet {
+                wallet: Some(wallet),
+                delta_sync: wallet_config.delta_sync(&self.wallet_config.defaults),
+            })
+            .await?;
+
+        Ok(())
+    }
+
+    /// Opens a wallet's database, and gets it ready to be used. The wallet has to be on the current
+    /// network. It isn't synced unless it's the one that's switched to.
+    pub(crate) async fn load_wallet(&self, fingerprint: u32) -> Result<Wallet> {
         let kind = self.wallet_kind(fingerprint)?;
 
         let pool = self.connect_to_database(fingerprint).await?;
@@ -399,39 +464,32 @@ impl Sage {
 
         let shared_db = self.connect_to_shared_database(fingerprint).await?;
 
-        let wallet_config = self.wallet_config().cloned().unwrap_or_default();
+        let change_address = self
+            .wallet_entry(fingerprint)
+            .and_then(|wallet| wallet.change_address.as_ref())
+            .map(|address| Address::decode(address))
+            .transpose()?
+            .map(|address| address.puzzle_hash);
 
-        let wallet = Arc::new(Wallet::new(
+        let wallet = Wallet::new(
             db.clone(),
             shared_db,
             fingerprint,
             kind,
             self.network().genesis_challenge,
             AggSigConstants::new(self.network().agg_sig_me()),
-            wallet_config
-                .change_address
-                .as_ref()
-                .map(|address| Address::decode(address))
-                .transpose()?
-                .map(|address| address.puzzle_hash),
-        ));
+            change_address,
+        );
 
-        wallet.set_transaction_expiration(self.wallet_config.defaults.transaction_expiration());
+        if wallet.kind.launcher_id().is_some() {
+            let mut tx = db.tx().await?;
+            wallet
+                .insert_vault_addresses(&mut tx, INITIAL_VAULT_ADDRESSES)
+                .await?;
+            tx.commit().await?;
+        }
 
-        self.wallet = Some(wallet.clone());
-        self.unit = Unit {
-            ticker: self.network().ticker.clone(),
-            precision: self.network().precision,
-        };
-
-        self.command_sender
-            .send(SyncCommand::SwitchWallet {
-                wallet: Some(wallet),
-                delta_sync: wallet_config.delta_sync(&self.wallet_config.defaults),
-            })
-            .await?;
-
-        Ok(())
+        Ok(wallet)
     }
 
     pub async fn setup_peers(&mut self) -> Result<()> {
@@ -604,7 +662,7 @@ impl Sage {
     }
 
     /// The network a wallet uses, which may differ from the default network.
-    fn wallet_network_id(&self, fingerprint: u32) -> String {
+    pub(crate) fn wallet_network_id(&self, fingerprint: u32) -> String {
         self.wallet_entry(fingerprint)
             .and_then(|wallet| wallet.network.clone())
             .unwrap_or_else(|| self.default_network().network_id())
@@ -668,13 +726,23 @@ impl Sage {
         self.save_config()
     }
 
-    /// Whether any wallet uses the key with this fingerprint. For now that's only the BLS
-    /// wallet with the same fingerprint, but other wallets will be able to use keys too, such as
-    /// vaults with signers.
+    /// The wallets that use the key with this fingerprint. That's the BLS wallet with the same
+    /// fingerprint, and any vaults that it was added to.
+    pub fn wallets_using_key(&self, fingerprint: u32) -> impl Iterator<Item = &WalletEntry> {
+        self.wallet_config
+            .wallets
+            .iter()
+            .filter(move |wallet| match &wallet.kind {
+                ConfigWalletKind::Bls => wallet.fingerprint == fingerprint,
+                ConfigWalletKind::Watch { .. } => false,
+                ConfigWalletKind::Vault { keys, .. } => {
+                    keys.iter().any(|key| key.fingerprint == fingerprint)
+                }
+            })
+    }
+
     pub fn is_key_used(&self, fingerprint: u32) -> bool {
-        self.wallet_config.wallets.iter().any(|wallet| {
-            matches!(wallet.kind, ConfigWalletKind::Bls) && wallet.fingerprint == fingerprint
-        })
+        self.wallets_using_key(fingerprint).next().is_some()
     }
 
     /// Determines how the wallet with this fingerprint is opened.
@@ -701,6 +769,22 @@ impl Sage {
 
                 WalletKind::Watch
             }
+            ConfigWalletKind::Vault { launcher_id, keys } => {
+                let mut available = Vec::new();
+
+                // A key whose secret is missing, such as after restoring an older `keys.bin`, can't
+                // be used, but the vault can still be opened.
+                for key in keys {
+                    if self.keychain.has_secret_key(key.fingerprint) {
+                        available.push(PublicKey::from_bytes(&key.public_key.to_bytes())?);
+                    }
+                }
+
+                WalletKind::Vault {
+                    launcher_id: *launcher_id,
+                    keys: available,
+                }
+            }
         })
     }
 
@@ -708,22 +792,17 @@ impl Sage {
     pub fn watched_p2_puzzle_hashes(&self, fingerprint: u32) -> Option<&[Bytes32]> {
         match &self.wallet_entry(fingerprint)?.kind {
             ConfigWalletKind::Watch { p2_puzzle_hashes } => Some(p2_puzzle_hashes),
-            ConfigWalletKind::Bls => None,
+            ConfigWalletKind::Bls | ConfigWalletKind::Vault { .. } => None,
         }
-    }
-
-    /// Whether the open wallet is a watch wallet, which can't create or sign transactions.
-    pub fn is_watch_only(&self) -> bool {
-        self.wallet
-            .as_ref()
-            .is_some_and(|wallet| matches!(wallet.kind, WalletKind::Watch))
     }
 
     /// The secret key that signs for the wallet. Watch wallets never have one, and cold BLS
     /// wallets only have their public key.
     pub(crate) fn master_secret_key(&self, wallet: &Wallet) -> Result<SecretKey> {
-        if matches!(wallet.kind, WalletKind::Watch) {
-            return Err(WalletError::WatchOnly.into());
+        match wallet.kind {
+            WalletKind::Bls { .. } => {}
+            WalletKind::Watch => return Err(WalletError::WatchOnly.into()),
+            WalletKind::Vault { .. } => return Err(WalletError::ViewOnlyVault.into()),
         }
 
         let (_mnemonic, Some(master_sk)) =
@@ -780,8 +859,7 @@ impl Sage {
 
     pub(crate) fn persist_wallet_deletion(
         &self,
-        fingerprint: u32,
-        remove_key: bool,
+        removed_keys: &[u32],
         original: &WalletConfig,
         directory: &Path,
     ) -> Result<()> {
@@ -790,13 +868,13 @@ impl Sage {
         let wallets = self.path.join("wallets.toml");
         let keys = self.path.join("keys.bin");
         let save_wallets = prepare_write(&wallets, toml::to_string_pretty(&self.wallet_config)?)?;
-        let save_keys = if remove_key {
+        let save_keys = if removed_keys.is_empty() {
+            None
+        } else {
             Some(prepare_write(
                 &keys,
-                self.keychain.to_bytes_without(fingerprint)?,
+                self.keychain.to_bytes_without(removed_keys)?,
             )?)
-        } else {
-            None
         };
 
         let restore_wallets = prepare_write(&wallets, toml::to_string_pretty(original)?)?;
@@ -928,7 +1006,8 @@ pub(crate) async fn watch_p2_puzzles(
 
 #[cfg(test)]
 mod tests {
-    use sage_api::{DeleteDatabase, DeleteWallet};
+    use sage_api::{DeleteDatabase, DeleteKey, DeleteWallet};
+    use sage_config::VaultKey;
     use tempfile::TempDir;
 
     use super::*;
@@ -1277,7 +1356,7 @@ mod tests {
         let blocked = dir.path().join("not-a-directory");
         fs::write(&blocked, [])?;
         assert!(
-            sage.persist_wallet_deletion(fingerprint, true, &original, &blocked)
+            sage.persist_wallet_deletion(&[fingerprint], &original, &blocked)
                 .is_err()
         );
         let reopened = load(dir.path())?;
@@ -1609,6 +1688,131 @@ mod tests {
         assert_eq!(sage.wallet_kind(2)?, WalletKind::Watch);
         assert_eq!(sage.watched_p2_puzzle_hashes(2), Some([watched].as_slice()));
         assert!(matches!(sage.wallet_kind(3), Err(Error::NoWatchAddresses)));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_vaults_and_their_keys() -> Result<()> {
+        const VAULT: u32 = 100;
+
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+        let network = sage.network_id();
+
+        let mut add_key = |byte: u8| -> Result<VaultKey> {
+            let secret_key = SecretKey::from_seed(&[byte; 32]);
+            Ok(VaultKey {
+                fingerprint: sage.keychain.add_secret_key(&secret_key, b"")?,
+                public_key: secret_key.public_key().to_bytes().into(),
+                derivation_index: None,
+            })
+        };
+
+        let custody = add_key(1)?;
+        let shared = add_key(2)?;
+        let missing = VaultKey {
+            fingerprint: 1,
+            ..custody
+        };
+
+        let launcher_id = Bytes32::new([4; 32]);
+
+        for (fingerprint, keys) in [
+            (VAULT, vec![custody, shared, missing]),
+            (VAULT + 1, vec![shared]),
+        ] {
+            sage.wallet_config.wallets.push(WalletEntry {
+                name: "Savings".to_string(),
+                fingerprint,
+                network: Some(network.clone()),
+                kind: ConfigWalletKind::Vault { launcher_id, keys },
+                ..Default::default()
+            });
+        }
+
+        // Only the keys that Sage has the secrets of can be used.
+        assert_eq!(
+            sage.wallet_kind(VAULT)?,
+            WalletKind::Vault {
+                launcher_id,
+                keys: vec![
+                    PublicKey::from_bytes(&custody.public_key.to_bytes())?,
+                    PublicKey::from_bytes(&shared.public_key.to_bytes())?,
+                ],
+            }
+        );
+
+        let wallets = sage.get_wallets(sage_api::GetWallets {})?.wallets;
+        let sage_api::WalletKind::Vault { vault_id, .. } = &wallets[0].kind else {
+            panic!("expected a vault");
+        };
+        assert!(vault_id.starts_with("vault1"));
+        assert_eq!(Address::decode(vault_id)?.puzzle_hash, launcher_id);
+
+        let delete = |fingerprint, delete_vault_key| DeleteKey {
+            fingerprint,
+            delete_vault_key,
+        };
+        assert!(matches!(
+            sage.delete_key(delete(custody.fingerprint, false)).await,
+            Err(Error::KeyUsedByVault(..))
+        ));
+        sage.delete_key(delete(custody.fingerprint, true)).await?;
+        assert!(!sage.is_key_used(custody.fingerprint));
+
+        let keys = sage.get_keys(sage_api::GetKeys {})?.keys;
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].used_by, [VAULT, VAULT + 1]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_deleting_a_vault_keeps_shared_keys() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut sage = load(dir.path())?;
+
+        let mut add_key = |byte: u8| -> Result<VaultKey> {
+            let secret_key = SecretKey::from_seed(&[byte; 32]);
+            Ok(VaultKey {
+                fingerprint: sage.keychain.add_secret_key(&secret_key, b"")?,
+                public_key: secret_key.public_key().to_bytes().into(),
+                derivation_index: Some(0),
+            })
+        };
+
+        let own = add_key(1)?;
+        let shared = add_key(2)?;
+
+        sage.wallet_config.wallets = vec![
+            WalletEntry {
+                fingerprint: 100,
+                kind: ConfigWalletKind::Vault {
+                    launcher_id: Bytes32::new([4; 32]),
+                    keys: vec![own, shared],
+                },
+                ..Default::default()
+            },
+            WalletEntry {
+                fingerprint: shared.fingerprint,
+                ..Default::default()
+            },
+        ];
+
+        // Deleting the wallet that a vault's key belongs to must not take it from the vault.
+        for (wallet, own_is_kept) in [(shared.fingerprint, true), (100, false)] {
+            let original = sage.wallet_config.clone();
+            sage.delete_wallet(DeleteWallet {
+                fingerprint: wallet,
+                delete_keys: true,
+            })
+            .await?;
+            assert!(sage.wallet_entry(wallet).is_none());
+            assert_eq!(sage.keychain.contains(own.fingerprint), own_is_kept);
+            assert!(sage.keychain.contains(shared.fingerprint));
+            sage.wallet_config = original;
+        }
 
         Ok(())
     }

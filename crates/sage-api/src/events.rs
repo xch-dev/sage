@@ -18,5 +18,7 @@ pub enum SyncEvent {
     PuzzleBatchSynced,
     CatInfo,
     DidInfo,
+    /// A vault moved to another coin, such as when its keys change or a recovery starts
+    Vault,
     NftData,
 }

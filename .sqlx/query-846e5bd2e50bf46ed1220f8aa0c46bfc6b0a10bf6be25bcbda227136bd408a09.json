@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT created_height AS height FROM coins\n        INNER JOIN blocks ON blocks.height = coins.created_height\n        WHERE blocks.timestamp IS NULL\n        UNION\n        SELECT spent_height AS height FROM coins\n        INNER JOIN blocks ON blocks.height = coins.spent_height\n        WHERE blocks.timestamp IS NULL\n        UNION\n        SELECT created_height AS height FROM vault_coins\n        INNER JOIN blocks ON blocks.height = vault_coins.created_height\n        WHERE blocks.timestamp IS NULL\n        ORDER BY height DESC\n        LIMIT ?\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "height",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "846e5bd2e50bf46ed1220f8aa0c46bfc6b0a10bf6be25bcbda227136bd408a09"
+}

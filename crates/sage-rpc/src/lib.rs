@@ -34,6 +34,10 @@ struct AppState {
 
 impl_endpoints! {
     (repeat async fn endpoint(State(state): State<AppState>, Json(req): Json<sage_api::Endpoint>) -> Response {
+        if let Err(error) = state.sage.read().await.check_wallet_support(endpoint_string).await {
+            return handle::<()>(Err(error));
+        }
+
         handle(state.sage.read_or_write().await.endpoint(req) maybe_await)
     })
 
@@ -55,7 +59,9 @@ where
             }
 
             let status = match error.kind() {
-                ErrorKind::Api | ErrorKind::Recipient => StatusCode::BAD_REQUEST,
+                ErrorKind::Api | ErrorKind::Recipient | ErrorKind::VaultCustodyKey => {
+                    StatusCode::BAD_REQUEST
+                }
                 ErrorKind::NotFound => StatusCode::NOT_FOUND,
                 ErrorKind::Unauthorized => StatusCode::UNAUTHORIZED,
                 ErrorKind::AlreadyRunning => StatusCode::CONFLICT,

@@ -37,6 +37,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 sqlx = { workspace = true, features = ["runtime-tokio"] }
+tempfile = { workspace = true }
 test-log = { workspace = true, features = ["trace"] }
 tokio = { workspace = true, features = ["test-util"] }
 hex-literal = { workspace = true }

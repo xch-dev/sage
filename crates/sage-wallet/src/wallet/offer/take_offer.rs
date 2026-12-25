@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_database::NftOfferInfo;
 
-use crate::{Wallet, WalletError};
+use crate::{PendingVaultSpend, Wallet, WalletError};
 
 #[derive(Debug)]
 pub struct TakenOffer {
@@ -60,6 +60,13 @@ impl Wallet {
         offer: Offer,
         fee_actions: Vec<Action>,
     ) -> Result<TakenOffer, WalletError> {
+        // The vault can only be spent once in a transaction.
+        if self.kind.launcher_id().is_some_and(|launcher_id| {
+            PendingVaultSpend::find(launcher_id, &offer.spend_bundle().coin_spends).is_some()
+        }) {
+            return Err(WalletError::OwnVaultOffer);
+        }
+
         let arbitrage = offer.arbitrage();
 
         let mut requested_nfts = IndexMap::new();

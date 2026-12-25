@@ -17,7 +17,7 @@ use sage_api::{ErrorKind, HandleErrorCode, RecipientError};
 use sage_assets::UriError;
 use sage_database::DatabaseError;
 use sage_keychain::KeychainError;
-use sage_wallet::{SyncCommand, WalletError, XchandlesApiError, XchandlesError};
+use sage_wallet::{SyncCommand, VaultKitError, WalletError, XchandlesApiError, XchandlesError};
 use sqlx::migrate::MigrateError;
 use thiserror::Error;
 use tokio::{sync::mpsc::error::SendError, time::error::Elapsed};
@@ -122,6 +122,152 @@ pub enum Error {
     #[error("Key {0} is used by a wallet, so it can only be removed by deleting the wallet")]
     KeyInUse(u32),
 
+    #[error("Key {0} is used by the vault \"{1}\", which may not be possible to use without it")]
+    KeyUsedByVault(u32, String),
+
+    #[error(transparent)]
+    VaultKit(#[from] VaultKitError),
+
+    #[error("Invalid vault ID: {0}")]
+    InvalidVaultId(String),
+
+    #[error("There's no vault with the launcher ID {0} on this network")]
+    MissingVault(Bytes32),
+
+    #[error(
+        "Nothing has been spent from this address, so there's no way to tell which vault it belongs to"
+    )]
+    UnusedVaultAddress,
+
+    #[error("This address doesn't belong to a vault")]
+    NotVaultAddress,
+
+    #[error("This recovery kit is for another vault")]
+    OtherVaultKit,
+
+    #[error("This key isn't one of the vault's keys")]
+    NotVaultKey,
+
+    #[error("A public key can't sign for a vault, so its words or secret key are needed")]
+    VaultKeyWithoutSecret,
+
+    #[error("Sage doesn't recognize how this vault is set up")]
+    UnknownVaultSetup,
+
+    #[error("The recovery key of a vault has 24 words")]
+    RecoveryKeyWords,
+
+    #[error(
+        "These are the words of the wallet with the fingerprint {0}. A vault makes the public keys that it uses known to everyone, which would reveal the wallet's addresses, so it needs words of its own"
+    )]
+    VaultKeyIsWallet(u32),
+
+    #[error("A key can't be both a custody key and a recovery key")]
+    SharedVaultKey,
+
+    #[error("The recovery wait has to be at least an hour")]
+    RecoveryWaitTooShort,
+
+    #[error("The recovery wait can't be longer than a year")]
+    RecoveryWaitTooLong,
+
+    #[error("Wallet {0} can't pay for a vault. It has to be a seed phrase wallet on this network")]
+    CannotPayForVault(u32),
+
+    #[error("None of the wallets on this network can pay for a vault")]
+    NoVaultPayer,
+
+    #[error("Wallet {0} already has too many vault keys")]
+    TooManyVaultKeys(u32),
+
+    #[error(
+        "The coin that would create this vault was used for something else, so it can't be created anymore"
+    )]
+    VaultPaymentSpent,
+
+    #[error("This wallet's coins have changed since it was last synced. Open it, then try again")]
+    StaleVaultPayer,
+
+    #[error("This vault isn't waiting to be created or changed")]
+    VaultNotPending,
+
+    #[error("This wouldn't change anything about the vault")]
+    VaultUnchanged,
+
+    #[error(
+        "The vault had exactly these keys before. Whatever they signed back then could be used again, so at least one custody key has to be new"
+    )]
+    EarlierVaultKeys,
+
+    #[error("Sage is already changing the vault. Wait until that's confirmed, or cancel it first")]
+    VaultAlreadyChanging,
+
+    #[error(
+        "Sage is still changing a vault that uses key {0}. It can be deleted once that's final"
+    )]
+    KeyOfChangingVault(u32),
+
+    #[error("These words aren't this vault's recovery key")]
+    NotRecoveryKey,
+
+    #[error("That's this vault's custody key. You don't need to recover it")]
+    CustodyKeyForRecovery,
+
+    #[error(
+        "Recovering this vault takes {needed} of its recovery keys, and there are only {found}"
+    )]
+    NotEnoughRecoveryKeys { needed: usize, found: usize },
+
+    #[error("This vault isn't being recovered")]
+    VaultNotRecovering,
+
+    #[error("The recovery can't be finished until its wait is over")]
+    RecoveryWaitNotOver,
+
+    #[error(
+        "The recovery can be stopped instead. Finishing it would hand the vault to other keys, or could let somebody else add to it"
+    )]
+    RecoveryHasToBeStopped,
+
+    #[error("Sage can't tell what finishing this recovery would do. Use the app that started it")]
+    UnknownRecovery,
+
+    #[error("Sage doesn't have the keys that would control the vault, so this has to be confirmed")]
+    UnknownKeysAfterRecovery,
+
+    #[error("The vault has been changed since then, so this can't happen the way it was meant to")]
+    VaultChangedMeanwhile,
+
+    #[error(
+        "The new fee has to be at least {0} mojos, or nodes wouldn't replace the last transaction"
+    )]
+    VaultFeeNotRaised(u64),
+
+    #[error("The vault doesn't exist until its creation is confirmed, so it has no address yet")]
+    VaultNotCreated,
+
+    #[error(
+        "This vault is still being created. Deleting it now could lose anything that's sent to it, so wait until that's final, or cancel its creation first"
+    )]
+    VaultBeingCreated,
+
+    #[error(
+        "Sage is still changing this vault, so it isn't certain yet which keys it needs. Keep its keys when you delete it, or wait until that's final"
+    )]
+    VaultKeysChanging,
+
+    #[error("Couldn't tell whether a vault is still being created: {0}")]
+    VaultCreationCheck(#[source] sqlx::Error),
+
+    #[error("A vault can't sign messages, since its addresses don't have public keys")]
+    VaultPublicKeys,
+
+    #[error("A vault's change always returns to the vault")]
+    VaultChangeAddress,
+
+    #[error("A vault only exists on the network that it was created on")]
+    VaultNetwork,
+
     #[error(
         "{0} partial offers of this wallet still hold funds, and deleting its data would delete          the terms that are needed to get them back. Cancel those offers first."
     )]
@@ -132,6 +278,18 @@ pub enum Error {
          wasn't deleted: {0}"
     )]
     PartialOfferCheck(sqlx::Error),
+
+    #[error(
+        "One of this vault's transactions could still be confirmed. Its data can be deleted once \
+         that has happened, or once the transaction has expired."
+    )]
+    PendingVaultTransaction,
+
+    #[error(
+        "The wallet's database couldn't be checked for a vault's pending transactions, so it \
+         wasn't deleted: {0}"
+    )]
+    VaultTransactionCheck(sqlx::Error),
 
     #[error("A different key with fingerprint {0} is already in the keychain")]
     KeyConflict(u32),
@@ -415,6 +573,7 @@ impl Error {
             | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
+            Self::CustodyKeyForRecovery => ErrorKind::VaultCustodyKey,
             Self::UnknownFingerprint
             | Self::UnknownNetwork
             | Self::MissingCoin(..)
@@ -426,14 +585,57 @@ impl Error {
             | Self::MissingNft(..)
             | Self::MissingOption(..)
             | Self::MissingOffer(..)
-            | Self::MissingContact(..) => ErrorKind::NotFound,
+            | Self::MissingContact(..)
+            | Self::MissingVault(..)
+            | Self::UnusedVaultAddress => ErrorKind::NotFound,
             Self::Bls(..)
             | Self::Hex(..)
             | Self::InvalidKey
             | Self::WalletExists(..)
             | Self::KeyInUse(..)
+            | Self::KeyUsedByVault(..)
+            | Self::VaultNetwork
+            | Self::VaultKit(..)
+            | Self::InvalidVaultId(..)
+            | Self::NotVaultAddress
+            | Self::OtherVaultKit
+            | Self::NotVaultKey
+            | Self::VaultKeyWithoutSecret
+            | Self::UnknownVaultSetup
+            | Self::RecoveryKeyWords
+            | Self::VaultKeyIsWallet(..)
+            | Self::SharedVaultKey
+            | Self::RecoveryWaitTooShort
+            | Self::RecoveryWaitTooLong
+            | Self::CannotPayForVault(..)
+            | Self::NoVaultPayer
+            | Self::TooManyVaultKeys(..)
+            | Self::VaultPaymentSpent
+            | Self::StaleVaultPayer
+            | Self::VaultNotPending
+            | Self::VaultUnchanged
+            | Self::EarlierVaultKeys
+            | Self::VaultAlreadyChanging
+            | Self::KeyOfChangingVault(..)
+            | Self::NotRecoveryKey
+            | Self::NotEnoughRecoveryKeys { .. }
+            | Self::VaultNotRecovering
+            | Self::RecoveryWaitNotOver
+            | Self::RecoveryHasToBeStopped
+            | Self::UnknownRecovery
+            | Self::UnknownKeysAfterRecovery
+            | Self::VaultFeeNotRaised(..)
+            | Self::VaultChangedMeanwhile
+            | Self::VaultNotCreated
+            | Self::VaultBeingCreated
+            | Self::VaultKeysChanging
+            | Self::VaultCreationCheck(..)
+            | Self::VaultPublicKeys
+            | Self::VaultChangeAddress
             | Self::PartialOffersHoldFunds(..)
             | Self::PartialOfferCheck(..)
+            | Self::PendingVaultTransaction
+            | Self::VaultTransactionCheck(..)
             | Self::KeyConflict(..)
             | Self::KeyExists(..)
             | Self::NoWatchAddresses

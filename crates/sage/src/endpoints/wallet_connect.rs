@@ -4,7 +4,7 @@ use chia_wallet_sdk::{
         bls::{master_to_wallet_hardened, master_to_wallet_unhardened, sign},
         puzzle_types::{DeriveSynthetic, Proof},
     },
-    driver::{P2DelegatedConditionsLayer, P2OneOfManyLayer},
+    driver::{P2ConditionsOrSingleton, P2DelegatedConditionsLayer, P2OneOfManyLayer, P2Singleton},
     prelude::*,
     types::MerkleTree,
 };
@@ -23,8 +23,8 @@ use sage_wallet::{Status, WalletError, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Error, Result, Sage, parse_asset_id, parse_coin_id, parse_did_id, parse_hash, parse_nft_id,
-    parse_program, parse_public_key, parse_signature, parse_signature_message,
+    Error, Result, Sage, WalletAccess, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
+    parse_nft_id, parse_program, parse_public_key, parse_signature, parse_signature_message,
 };
 
 impl Sage {
@@ -114,6 +114,23 @@ impl Sage {
                     .root(),
                 )
                 .construct_puzzle(&mut ctx)?,
+                P2Puzzle::Vault { nonce } => {
+                    // Only the solution depends on the vault's current coin and what it signs.
+                    let nothing = Spend::new(NodePtr::NIL, NodePtr::NIL);
+                    P2Singleton::new(wallet.launcher_id()?, nonce as usize)
+                        .spend(&mut ctx, Bytes32::default(), 1, nothing)?
+                        .puzzle
+                }
+                P2Puzzle::VaultReserved(reserved) => {
+                    let nothing = Spend::new(NodePtr::NIL, NodePtr::NIL);
+                    P2ConditionsOrSingleton::new(
+                        wallet.launcher_id()?,
+                        reserved.nonce as usize,
+                        reserved.fixed_conditions_hash,
+                    )
+                    .p2_singleton_spend(&mut ctx, Bytes32::default(), 1, nothing)?
+                    .puzzle
+                }
                 P2Puzzle::External => return Err(WalletError::WatchOnly.into()),
             };
 
@@ -181,8 +198,11 @@ impl Sage {
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
 
-        // A watch wallet can't sign for its coins, so none of them can be spent.
-        let (spendable, spendable_coin_count) = if self.is_watch_only() {
+        // Without the keys to sign for its coins, none of them can be spent.
+        let (spendable, spendable_coin_count) = if matches!(
+            self.wallet_access().await?,
+            Some(WalletAccess::Watch | WalletAccess::ViewOnlyVault)
+        ) {
             (0, 0)
         } else {
             (balance.selectable, balance.selectable_coin_count)
@@ -279,9 +299,20 @@ impl Sage {
 
         let transaction_id = spend_bundle.name();
 
+        // What a vault signed can still be confirmed after a peer turns it down, so it's saved
+        // whatever happens.
+        let is_vault_transaction = wallet.is_vault_transaction(&spend_bundle).await?;
+
+        if is_vault_transaction {
+            self.submit_unchecked(spend_bundle.clone(), false, &spends)
+                .await?;
+        }
+
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
-                self.submit_unchecked(spend_bundle, &spends).await?;
+                if !is_vault_transaction {
+                    self.submit_unchecked(spend_bundle, false, &spends).await?;
+                }
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");
 

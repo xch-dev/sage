@@ -31,8 +31,8 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
-    BlockTimeQueue, CatQueue, NftUriQueue, OfferQueue, PuzzleQueue, TransactionQueue, Wallet,
-    WalletError,
+    BlockTimeQueue, CatQueue, NftUriQueue, OfferQueue, PuzzleQueue, TransactionQueue,
+    VaultOperationQueue, VaultWatchQueue, Wallet, WalletError,
 };
 
 mod dns;
@@ -67,6 +67,8 @@ pub struct SyncManager {
     nft_uri_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     transaction_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     offer_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
+    vault_operation_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
+    vault_watch_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     blocktime_queue_task: Option<JoinHandle<Result<(), WalletError>>>,
     mempool_discovery_task: Option<JoinHandle<UnfinishedLookups>>,
     pending_coin_subscriptions: Vec<Bytes32>,
@@ -127,6 +129,12 @@ impl Drop for SyncManager {
         if let Some(task) = &mut self.offer_queue_task {
             task.abort();
         }
+        if let Some(task) = &mut self.vault_operation_queue_task {
+            task.abort();
+        }
+        if let Some(task) = &mut self.vault_watch_queue_task {
+            task.abort();
+        }
         if let Some(task) = &mut self.blocktime_queue_task {
             task.abort();
         }
@@ -175,6 +183,8 @@ impl SyncManager {
             nft_uri_queue_task: None,
             transaction_queue_task: None,
             offer_queue_task: None,
+            vault_operation_queue_task: None,
+            vault_watch_queue_task: None,
             blocktime_queue_task: None,
             mempool_discovery_task: None,
             pending_coin_subscriptions: Vec::new(),
@@ -608,6 +618,12 @@ impl SyncManager {
         if let Some(task) = &mut self.offer_queue_task.take() {
             task.abort();
         }
+        if let Some(task) = &mut self.vault_operation_queue_task.take() {
+            task.abort();
+        }
+        if let Some(task) = &mut self.vault_watch_queue_task.take() {
+            task.abort();
+        }
         if let Some(task) = &mut self.blocktime_queue_task.take() {
             task.abort();
         }
@@ -659,6 +675,10 @@ impl SyncManager {
                                 &self.event_sender,
                             )
                             .await?;
+
+                            if wallet.follow_vault(&peer, Some(fork)).await? {
+                                self.event_sender.send(SyncEvent::VaultUpdated).await.ok();
+                            }
                         }
                     }
                 }
@@ -682,16 +702,20 @@ impl SyncManager {
                         .filter(|item| item.spent_height.is_none())
                         .count();
 
+                    // A reorg can only be noticed if the vault's coins stay subscribed to.
+                    let mut vault_coin_ids = HashSet::new();
+                    for item in &message.items {
+                        if wallet.is_vault_coin(item.coin).await? {
+                            vault_coin_ids.insert(item.coin.coin_id());
+                        }
+                    }
+
                     let spent_coin_ids = message
                         .items
                         .iter()
-                        .filter_map(|item| {
-                            if item.spent_height.is_some() {
-                                Some(item.coin.coin_id())
-                            } else {
-                                None
-                            }
-                        })
+                        .filter(|item| item.spent_height.is_some())
+                        .map(|item| item.coin.coin_id())
+                        .filter(|coin_id| !vault_coin_ids.contains(coin_id))
                         .collect_vec();
 
                     let spent_count = spent_coin_ids.len();
@@ -722,6 +746,21 @@ impl SyncManager {
                         &self.command_sender,
                     )
                     .await?;
+
+                    if !vault_coin_ids.is_empty() {
+                        let peer = self
+                            .state
+                            .lock()
+                            .await
+                            .peer(ip)
+                            .map(|info| info.peer.clone());
+
+                        if let Some(peer) = peer
+                            && wallet.follow_vault(&peer, None).await?
+                        {
+                            self.event_sender.send(SyncEvent::VaultUpdated).await.ok();
+                        }
+                    }
 
                     info!(
                         "Received {} unspent coins, {} spent coins, and synced to peak {} with header hash {}",
@@ -927,6 +966,9 @@ impl SyncManager {
                         wallet.db.clone(),
                         self.state.clone(),
                         self.event_sender.clone(),
+                        self.command_sender.clone(),
+                        wallet.genesis_challenge,
+                        wallet.kind.launcher_id(),
                     )
                     .start(self.options.timeouts.transaction_delay),
                 );
@@ -937,6 +979,7 @@ impl SyncManager {
                 let task = tokio::spawn(
                     OfferQueue::new(
                         wallet.db.clone(),
+                        wallet.kind.launcher_id(),
                         wallet.genesis_challenge,
                         self.state.clone(),
                         self.event_sender.clone(),
@@ -944,6 +987,40 @@ impl SyncManager {
                     .start(self.options.timeouts.offer_delay),
                 );
                 self.offer_queue_task = Some(task);
+            }
+
+            if self.vault_operation_queue_task.is_none()
+                && let Some(launcher_id) = wallet.kind.launcher_id()
+            {
+                let task = tokio::spawn(
+                    VaultOperationQueue::new(
+                        wallet.db.clone(),
+                        launcher_id,
+                        wallet.genesis_challenge,
+                        self.state.clone(),
+                        self.event_sender.clone(),
+                        !self.options.testing,
+                    )
+                    .start(self.options.timeouts.vault_operation_delay),
+                );
+                self.vault_operation_queue_task = Some(task);
+            }
+
+            if self.vault_watch_queue_task.is_none()
+                && let Some(launcher_id) = wallet.kind.launcher_id()
+            {
+                let task = tokio::spawn(
+                    VaultWatchQueue::new(
+                        wallet.db.clone(),
+                        launcher_id,
+                        wallet.genesis_challenge,
+                        self.state.clone(),
+                        self.event_sender.clone(),
+                        !self.options.testing,
+                    )
+                    .start(self.options.timeouts.vault_operation_delay),
+                );
+                self.vault_watch_queue_task = Some(task);
             }
 
             if self.blocktime_queue_task.is_none() && !self.options.testing {
@@ -963,6 +1040,8 @@ impl SyncManager {
             self.nft_uri_queue_task = None;
             self.transaction_queue_task = None;
             self.offer_queue_task = None;
+            self.vault_operation_queue_task = None;
+            self.vault_watch_queue_task = None;
             self.blocktime_queue_task = None;
             self.mempool_discovery_task = None;
         }
@@ -1076,6 +1155,40 @@ impl SyncManager {
                 }
                 Some(Ok(Ok(()))) => {
                     self.offer_queue_task = None;
+                }
+                None => {}
+            }
+        }
+
+        if let Some(task) = &mut self.vault_operation_queue_task {
+            match poll_once(task).await {
+                Some(Err(error)) => {
+                    warn!("Vault operation queue failed with panic: {error}");
+                    self.vault_operation_queue_task = None;
+                }
+                Some(Ok(Err(error))) => {
+                    warn!("Vault operation queue failed with error: {error}");
+                    self.vault_operation_queue_task = None;
+                }
+                Some(Ok(Ok(()))) => {
+                    self.vault_operation_queue_task = None;
+                }
+                None => {}
+            }
+        }
+
+        if let Some(task) = &mut self.vault_watch_queue_task {
+            match poll_once(task).await {
+                Some(Err(error)) => {
+                    warn!("Vault watch queue failed with panic: {error}");
+                    self.vault_watch_queue_task = None;
+                }
+                Some(Ok(Err(error))) => {
+                    warn!("Vault watch queue failed with error: {error}");
+                    self.vault_watch_queue_task = None;
+                }
+                Some(Ok(Ok(()))) => {
+                    self.vault_watch_queue_task = None;
                 }
                 None => {}
             }

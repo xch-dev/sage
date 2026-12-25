@@ -251,6 +251,12 @@ async fn verify_resolved_singleton(
             &parent_solution,
             coin,
         )? {
+            // What's sent to a vault's reserved coin can't be found again, unlike what's sent to the
+            // vault itself. The memos that say it's reserved could be made up, but there's no way to
+            // tell here.
+            ChildKind::VaultReserved { .. } => {
+                return Err(XchandlesError::ResolvedSingletonReserved(launcher_id));
+            }
             ChildKind::Nft { info, clawback, .. } if info.launcher_id == launcher_id => {
                 if clawback.is_some() {
                     return Err(XchandlesError::ResolvedSingletonInClawback(launcher_id));

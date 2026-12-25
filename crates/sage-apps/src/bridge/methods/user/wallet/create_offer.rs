@@ -92,7 +92,7 @@ pub struct WalletCreateOfferParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_split_fee: Option<WalletCreateOfferAmount>,
     /// Unix time in seconds. It must be in the future; omit it for an offer that
-    /// never expires.
+    /// never expires, or that expires after 7 days if the wallet is a vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_second: Option<u64>,
 }
@@ -170,6 +170,8 @@ pub struct WalletCreateOfferApprovalSummary {
     pub fee: String,
     /// The fee for splitting the offered coins first, in mojos, if the offer splits them.
     pub pre_split_fee: Option<String>,
+    /// Whether a vault first moves what it offers into coins that are set aside for the offer.
+    pub reserves_coins: bool,
     pub expires_at_second: Option<u64>,
 }
 
@@ -186,6 +188,8 @@ struct ValidatedOffer {
     requested: Vec<ValidatedLeg>,
     fee: u64,
     pre_split_fee: Option<u64>,
+    /// Whether a vault sets coins aside for it.
+    reserves_coins: bool,
     expires_at_second: Option<u64>,
 }
 
@@ -315,6 +319,7 @@ fn validate_params(
             .map(WalletCreateOfferAmount::mojos)
             .transpose()?
             .unwrap_or(0),
+        reserves_coins: false,
         pre_split_fee: params
             .pre_split_fee
             .as_ref()
@@ -373,6 +378,7 @@ impl ValidatedOffer {
             fee: Amount::Number(self.fee),
             receive_address: None,
             expires_at_second: self.expires_at_second,
+            never_expires: None,
             // Import it, so the offer is listed on the Offers page, can be cancelled
             // there, and its coins are reserved like any offer made in Sage.
             auto_import: true,
@@ -381,6 +387,8 @@ impl ValidatedOffer {
             // A fixed fee, so the approval shows exactly what the split may cost.
             pre_split_fee: self.pre_split_fee.map(Amount::Number),
             pre_split_fee_per_cost: None,
+            // What the approval showed, even if the vault's default has changed since.
+            reserve_coins: Some(self.reserves_coins),
         }
     }
 }
@@ -493,8 +501,22 @@ fn approval_summary(
         requested,
         fee: offer.fee.to_string(),
         pre_split_fee: offer.pre_split_fee.map(|fee| fee.to_string()),
+        reserves_coins: offer.reserves_coins,
         expires_at_second: offer.expires_at_second,
     }
+}
+
+/// The offer with what the user was shown, which may say more than the app did.
+fn approved_offer(
+    params: &WalletCreateOfferParams,
+    summary: &WalletCreateOfferApprovalSummary,
+    now: u64,
+) -> Result<ValidatedOffer, BridgeMethodHandleError> {
+    Ok(ValidatedOffer {
+        expires_at_second: summary.expires_at_second,
+        reserves_coins: summary.reserves_coins,
+        ..validate_params(params, now)?
+    })
 }
 
 /// Whether a label reads as "XCH", ignoring case, spaces, punctuation and invisible characters
@@ -634,7 +656,21 @@ impl BridgeMethod for WalletCreateOffer {
         request: &RustBridgeRequest,
     ) -> BridgeApprovalRequestResult {
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let offer = validate_params(&params, now_seconds())?;
+        let mut offer = validate_params(&params, now_seconds())?;
+        // A vault's offers expire by default, which the approval has to show.
+        offer.expires_at_second = tools
+            .app_state
+            .read()
+            .await
+            .offer_expiration(offer.expires_at_second, false)
+            .map_err(|err| make_offer_error(self.name(), err))?;
+        offer.reserves_coins = tools
+            .app_state
+            .read()
+            .await
+            .reserves_offer_coins(None)
+            .await
+            .map_err(|err| make_offer_error(self.name(), err))?;
         // Requesting a royalty NFT makes the offer pay its royalty on top of the offered XCH and
         // CATs, so the approval shows those totals rather than the app's amounts alone.
         let royalties = offer_royalties(&tools, &offer).await?;
@@ -683,7 +719,7 @@ impl BridgeMethod for WalletCreateOffer {
         // the lookup it's built from.
         let royalties = approved_royalties(summary)?;
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let offer = validate_params(&params, now_seconds())?;
+        let offer = approved_offer(&params, summary, now_seconds())?;
 
         let response = tools
             .lock_wallet()
@@ -740,6 +776,26 @@ mod tests {
             asset_id: asset_id.map(ToString::to_string),
             amount: 1000,
         }
+    }
+
+    /// A vault's offers expire and can reserve coins without the app asking for it.
+    #[test]
+    fn create_offer_makes_what_was_approved() {
+        let params = params(json!({
+            "offerAssets": [{ "assetId": "", "amount": 1000 }],
+            "requestAssets": [{ "assetId": CAT_ID, "amount": "250" }],
+        }));
+        let mut shown = validate_params(&params, NOW).expect("valid params");
+        assert_eq!(shown.expires_at_second, None);
+        shown.expires_at_second = Some(NOW + 100);
+        shown.reserves_coins = true;
+        let summary = approval_summary(&shown, Vec::new(), Vec::new());
+
+        let request = approved_offer(&params, &summary, NOW)
+            .expect("valid params")
+            .to_request();
+        assert_eq!(request.expires_at_second, Some(NOW + 100));
+        assert_eq!(request.reserve_coins, Some(true));
     }
 
     #[test]
@@ -896,6 +952,7 @@ mod tests {
     #[test]
     fn result_carries_the_split_transaction() {
         let response = |pre_split_transaction_id: Option<&str>| MakeOfferResponse {
+            reserved_coins: false,
             offer: "offer1".to_string(),
             offer_id: "id".to_string(),
             pre_split_transaction_id: pre_split_transaction_id.map(ToString::to_string),
@@ -1344,6 +1401,7 @@ mod tests {
             requested: Vec::new(),
             fee: "0".to_string(),
             pre_split_fee: None,
+            reserves_coins: false,
             expires_at_second: None,
         };
 
@@ -1378,6 +1436,7 @@ mod tests {
             requested: Vec::new(),
             fee: "0".to_string(),
             pre_split_fee: None,
+            reserves_coins: false,
             expires_at_second: None,
         };
         assert!(approved_royalties(&summary).is_err());

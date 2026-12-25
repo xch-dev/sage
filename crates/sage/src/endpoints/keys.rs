@@ -2,7 +2,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     slice,
-    str::FromStr,
 };
 
 use bip39::Mnemonic;
@@ -32,10 +31,13 @@ use sage_api::{
 };
 use sage_config::{Wallet, WalletKind as ConfigWalletKind};
 use sage_database::{Database, Derivation};
-use sage_wallet::{SyncCommand, WalletKind};
+use sage_wallet::{SyncCommand, WalletKind, vault_p2_puzzle_hash};
 use sqlx::{Connection, SqliteConnection, query, query_scalar, sqlite::SqliteConnectOptions};
 
-use crate::{Error, Result, Sage, assign_fingerprint, watch_p2_puzzles};
+use crate::{
+    Error, ParsedKey, Result, Sage, assign_fingerprint, encode_vault_id, parse_key,
+    watch_p2_puzzles,
+};
 
 impl Sage {
     pub async fn login(&mut self, req: Login) -> Result<LoginResponse> {
@@ -67,11 +69,38 @@ impl Sage {
     pub async fn resync(&mut self, req: Resync) -> Result<ResyncResponse> {
         let login = self.config.global.fingerprint == Some(req.fingerprint);
 
-        if login {
-            self.config.global.fingerprint = None;
-            self.switch_wallet().await?;
+        if !login {
+            self.delete_synced_data(&req).await?;
+            return Ok(ResyncResponse {});
         }
 
+        let result = self.close_and_delete_synced_data(&req).await;
+
+        // The wallet can still be used if that failed. The settings were never saved without it.
+        self.config.global.fingerprint = Some(req.fingerprint);
+        let opened = self.switch_wallet().await;
+
+        result?;
+        opened?;
+
+        Ok(ResyncResponse {})
+    }
+
+    async fn close_and_delete_synced_data(&mut self, req: &Resync) -> Result<()> {
+        let wallet = self.wallet.clone();
+        self.config.global.fingerprint = None;
+        self.switch_wallet().await?;
+
+        // The sync that's still ending can't write to a closed database, so what it had already
+        // received doesn't come back after it's deleted.
+        if let Some(wallet) = wallet {
+            wallet.db.close().await;
+        }
+
+        self.delete_synced_data(req).await
+    }
+
+    async fn delete_synced_data(&self, req: &Resync) -> Result<()> {
         let pool = self.connect_to_database(req.fingerprint).await?;
 
         query!(
@@ -85,6 +114,7 @@ impl Sage {
 
         if req.delete_coins {
             query!("DELETE FROM coins").execute(&pool).await?;
+            query("DELETE FROM vault_coins").execute(&pool).await?;
         }
 
         if req.delete_assets {
@@ -131,13 +161,7 @@ impl Sage {
         query("VACUUM").execute(&pool).await?;
         query("ANALYZE").execute(&pool).await?;
 
-        if login {
-            self.config.global.fingerprint = Some(req.fingerprint);
-            self.save_config()?;
-            self.switch_wallet().await?;
-        }
-
-        Ok(ResyncResponse {})
+        Ok(())
     }
 
     pub fn generate_mnemonic(&self, req: GenerateMnemonic) -> Result<GenerateMnemonicResponse> {
@@ -167,7 +191,7 @@ impl Sage {
         // A wallet whose key is missing from the keychain, such as after restoring an older
         // `keys.bin`, is hidden from the wallet list. Importing its key again restores it.
         let restoring = match self.wallet_entry(fingerprint).map(|wallet| &wallet.kind) {
-            Some(ConfigWalletKind::Watch { .. }) => {
+            Some(ConfigWalletKind::Watch { .. } | ConfigWalletKind::Vault { .. }) => {
                 return Err(Error::FingerprintCollision(fingerprint));
             }
             Some(ConfigWalletKind::Bls) if self.keychain.contains(fingerprint) => {
@@ -268,6 +292,13 @@ impl Sage {
             let database = path.join(format!("{}.sqlite", req.network));
 
             ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
+            ensure_no_vault_transactions(slice::from_ref(&database)).await?;
+            ensure_no_unfinished_vaults(slice::from_ref(&database)).await?;
+
+            // Without the database, it would look like the vault has no use for the new keys.
+            if has_unfinished_operation(slice::from_ref(&database)).await? {
+                return Err(Error::VaultKeysChanging);
+            }
 
             // Delete the specific SQLite file for this network
             remove_sqlite_database(&database)?;
@@ -296,6 +327,13 @@ impl Sage {
             }
 
             ensure_no_locked_partial_offers(&databases).await?;
+            ensure_no_vault_transactions(&databases).await?;
+            ensure_no_unfinished_vaults(&databases).await?;
+
+            // The new keys may never have been shown to the user, and the old ones may be needed.
+            if req.delete_keys && has_unfinished_operation(&databases).await? {
+                return Err(Error::VaultKeysChanging);
+            }
         }
 
         // A failed switch can leave the loaded wallet different from the selection.
@@ -308,23 +346,30 @@ impl Sage {
             self.logout(Logout {}).await?;
         }
 
-        let owns_key = self
+        let used_keys = self
             .wallet_entry(req.fingerprint)
-            .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls));
+            .map_or_else(Vec::new, |wallet| match &wallet.kind {
+                ConfigWalletKind::Bls => vec![req.fingerprint],
+                ConfigWalletKind::Watch { .. } => Vec::new(),
+                ConfigWalletKind::Vault { keys, .. } => {
+                    keys.iter().map(|key| key.fingerprint).collect()
+                }
+            });
         let original = self.wallet_config.clone();
         self.wallet_config
             .wallets
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
-        let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
-        if let Err(error) =
-            self.persist_wallet_deletion(req.fingerprint, remove_key, &original, &path)
-        {
+        let removed_keys: Vec<u32> = used_keys
+            .into_iter()
+            .filter(|&fingerprint| req.delete_keys && !self.is_key_used(fingerprint))
+            .collect();
+        if let Err(error) = self.persist_wallet_deletion(&removed_keys, &original, &path) {
             self.wallet_config = original;
             return Err(error);
         }
-        if remove_key {
-            self.keychain.remove(req.fingerprint);
+        for fingerprint in removed_keys {
+            self.keychain.remove(fingerprint);
         }
         Ok(DeleteWalletResponse {})
     }
@@ -435,6 +480,10 @@ impl Sage {
             kind: KeyKind::Bls,
             public_key: hex::encode(master_pk.to_bytes()),
             has_secrets: self.keychain.has_secret_key(fingerprint),
+            used_by: self
+                .wallets_using_key(fingerprint)
+                .map(|wallet| wallet.fingerprint)
+                .collect(),
         }))
     }
 
@@ -471,6 +520,11 @@ impl Sage {
                         .collect::<Result<_>>()?,
                 }
             }
+            ConfigWalletKind::Vault { launcher_id, keys } => ApiWalletKind::Vault {
+                vault_id: encode_vault_id(*launcher_id)?,
+                launcher_id: hex::encode(launcher_id),
+                keys: keys.iter().map(|key| key.fingerprint).collect(),
+            },
         };
 
         Ok(Some(WalletInfo {
@@ -589,7 +643,9 @@ impl Sage {
 
         match &mut wallet.kind {
             ConfigWalletKind::Watch { p2_puzzle_hashes } => Ok(p2_puzzle_hashes),
-            ConfigWalletKind::Bls => Err(Error::NotWatchWallet(fingerprint)),
+            ConfigWalletKind::Bls | ConfigWalletKind::Vault { .. } => {
+                Err(Error::NotWatchWallet(fingerprint))
+            }
         }
     }
 
@@ -625,7 +681,7 @@ impl Sage {
     /// Whether a new wallet without a BLS key can't use this fingerprint. Besides existing
     /// wallets, this avoids keys in the keychain, whose wallets would use their fingerprint,
     /// and databases left behind by wallets that are no longer listed.
-    fn fingerprint_taken(&self, fingerprint: u32) -> bool {
+    pub(crate) fn fingerprint_taken(&self, fingerprint: u32) -> bool {
         self.wallet_entry(fingerprint).is_some()
             || self.keychain.contains(fingerprint)
             || self
@@ -637,7 +693,7 @@ impl Sage {
 
     /// Adds a BLS key to the keychain, and returns whether the keychain changed. A key that's
     /// already there is kept, unless this adds a secret key or mnemonic that it doesn't have.
-    fn store_key(
+    pub(crate) fn store_key(
         &mut self,
         master_pk: &PublicKey,
         master_sk: Option<&SecretKey>,
@@ -717,11 +773,27 @@ impl Sage {
         })
     }
 
-    /// Removes a key from the keychain. A key that a wallet uses can only be removed along with
-    /// the wallet, since the wallet can't be used without it.
-    pub fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
-        if self.is_key_used(req.fingerprint) {
-            return Err(Error::KeyInUse(req.fingerprint));
+    /// Removes a key from the keychain. A key that a BLS wallet uses can only be removed along with
+    /// the wallet, since the wallet can't be used without it. A vault can have other keys, so its
+    /// keys can be removed if the caller asks for it.
+    pub async fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
+        let wallets: Vec<_> = self.wallets_using_key(req.fingerprint).cloned().collect();
+
+        for wallet in wallets {
+            if !matches!(wallet.kind, ConfigWalletKind::Vault { .. }) {
+                return Err(Error::KeyInUse(req.fingerprint));
+            }
+
+            if !req.delete_vault_key {
+                return Err(Error::KeyUsedByVault(req.fingerprint, wallet.name));
+            }
+
+            // Either the old keys or the new ones could turn out to be the vault's.
+            let path = self.wallet_db_path(wallet.fingerprint)?;
+
+            if has_unfinished_operation(slice::from_ref(&path)).await? {
+                return Err(Error::KeyOfChangingVault(req.fingerprint));
+            }
         }
 
         if !self.keychain.remove(req.fingerprint) {
@@ -729,6 +801,17 @@ impl Sage {
         }
 
         self.save_keychain()?;
+
+        // The vaults open without the key either way, so it doesn't matter if this isn't saved.
+        for wallet in &mut self.wallet_config.wallets {
+            if let ConfigWalletKind::Vault { keys, .. } = &mut wallet.kind {
+                keys.retain(|key| key.fingerprint != req.fingerprint);
+            }
+        }
+
+        // If the key is added again, it has to be linked again.
+        self.linked_vaults = None;
+        self.save_config()?;
 
         Ok(DeleteKeyResponse {})
     }
@@ -748,15 +831,34 @@ impl Sage {
 
         // Watch wallets don't make change, so a change address doesn't replace their first
         // watched address.
-        let WalletKind::Bls { intermediate_pk } = kind else {
-            let p2_puzzle_hash = self
-                .watched_p2_puzzle_hashes(req.fingerprint)
-                .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())
-                .ok_or(Error::NoWatchAddresses)?;
+        let intermediate_pk = match kind {
+            WalletKind::Bls { intermediate_pk } => intermediate_pk,
+            WalletKind::Watch => {
+                let p2_puzzle_hash = self
+                    .watched_p2_puzzle_hashes(req.fingerprint)
+                    .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())
+                    .ok_or(Error::NoWatchAddresses)?;
 
-            return Ok(GetWalletAddressResponse {
-                address: Address::new(p2_puzzle_hash, prefix).encode()?,
-            });
+                return Ok(GetWalletAddressResponse {
+                    address: Address::new(p2_puzzle_hash, prefix).encode()?,
+                });
+            }
+            WalletKind::Vault { launcher_id, .. } => {
+                // Another network could have a different vault with this address, or none at all.
+                if self.wallet_network_id(req.fingerprint) != req.network_id {
+                    return Err(Error::VaultNetwork);
+                }
+
+                let pool = self.connect_to_database(req.fingerprint).await?;
+
+                if Database::new(pool).is_vault_missing().await? {
+                    return Err(Error::VaultNotCreated);
+                }
+
+                return Ok(GetWalletAddressResponse {
+                    address: Address::new(vault_p2_puzzle_hash(launcher_id, 0), prefix).encode()?,
+                });
+            }
         };
 
         // Return the change_address override directly if one is configured
@@ -816,65 +918,6 @@ impl Sage {
     }
 }
 
-/// A BLS key given as a mnemonic, or a hex encoded secret or public key.
-struct ParsedKey {
-    master_pk: PublicKey,
-    master_sk: Option<SecretKey>,
-    mnemonic: Option<Mnemonic>,
-}
-
-fn parse_key(key: &str) -> Result<ParsedKey> {
-    let mut key_hex = key;
-
-    if key_hex.starts_with("0x") || key_hex.starts_with("0X") {
-        key_hex = &key_hex[2..];
-    }
-
-    let (master_pk, master_sk, mnemonic) = if let Ok(bytes) = hex::decode(key_hex) {
-        if let Ok(master_pk) = bytes.clone().try_into() {
-            (PublicKey::from_bytes(&master_pk)?, None, None)
-        } else if let Ok(master_sk) = bytes.try_into() {
-            let master_sk = SecretKey::from_bytes(&master_sk)?;
-            (master_sk.public_key(), Some(master_sk), None)
-        } else {
-            return Err(Error::InvalidKey);
-        }
-    } else {
-        let words: Vec<&str> = key.split_whitespace().collect();
-        let word_count = words.len();
-
-        if word_count != 12 && word_count != 24 {
-            return Err(Error::InvalidMnemonic(format!(
-                "Expected 12 or 24 words, but got {word_count}."
-            )));
-        }
-
-        let mnemonic = Mnemonic::from_str(key).map_err(|e| match e {
-            bip39::Error::BadWordCount(count) => {
-                Error::InvalidMnemonic(format!("Expected 12 or 24 words, but got {count}."))
-            }
-            bip39::Error::UnknownWord(idx) => Error::InvalidMnemonic(format!(
-                "Word #{} ({}) is not a valid BIP39 word.",
-                idx + 1,
-                words.get(idx).copied().unwrap_or("unknown"),
-            )),
-            bip39::Error::InvalidChecksum => Error::InvalidMnemonic(
-                "Invalid checksum. Please verify all words are correct and in the right order."
-                    .to_string(),
-            ),
-            _ => Error::InvalidMnemonic(format!("Invalid mnemonic: {e}")),
-        })?;
-        let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
-        (master_sk.public_key(), Some(master_sk), Some(mnemonic))
-    };
-
-    Ok(ParsedKey {
-        master_pk,
-        master_sk,
-        mnemonic,
-    })
-}
-
 fn sorted_set(p2_puzzle_hashes: &[Bytes32]) -> Vec<Bytes32> {
     let mut sorted = p2_puzzle_hashes.to_vec();
     sorted.sort_unstable();
@@ -909,24 +952,16 @@ fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
 /// A database from before partial offers has none. But one that can't be read might have
 /// some, so that fails too rather than letting the only copy of the terms be deleted.
 async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
-    let mut count = 0;
-
-    for path in databases {
-        if !path.try_exists()? {
-            continue;
-        }
-
-        let options = SqliteConnectOptions::new().filename(path).read_only(true);
-
-        let mut connection = SqliteConnection::connect_with(&options)
-            .await
-            .map_err(Error::PartialOfferCheck)?;
-
-        let result = count_locked_partial_offers(&mut connection).await;
-        connection.close().await.ok();
-
-        count += result.map_err(Error::PartialOfferCheck)?;
-    }
+    let count = count_rows(
+        databases,
+        "partial_offers",
+        "
+        SELECT COUNT(*) FROM partial_offers
+        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .await
+    .map_err(Error::PartialOfferCheck)?;
 
     if count > 0 {
         return Err(Error::PartialOffersHoldFunds(count));
@@ -935,27 +970,105 @@ async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-async fn count_locked_partial_offers(
-    connection: &mut SqliteConnection,
-) -> std::result::Result<i64, sqlx::Error> {
-    let has_partial_offers: i64 = query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_offers'",
+/// Fails if a vault submitted a transaction that could still be confirmed. If the vault was imported
+/// again, it wouldn't know about it, so the user could make the same payment twice.
+async fn ensure_no_vault_transactions(databases: &[PathBuf]) -> Result<()> {
+    let count = count_rows(
+        databases,
+        "vault_transactions",
+        "
+        SELECT COUNT(*) FROM vault_transactions
+        WHERE expiration_timestamp > unixepoch()
+          AND NOT EXISTS (
+            SELECT 1 FROM vault_transaction_coins
+            INNER JOIN coins ON coins.hash = vault_transaction_coins.coin_hash
+            WHERE vault_transaction_coins.vault_transaction_id = vault_transactions.id
+              AND coins.spent_height IS NOT NULL
+          )
+        ",
     )
-    .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(Error::VaultTransactionCheck)?;
 
-    if has_partial_offers == 0 {
+    if count > 0 {
+        return Err(Error::PendingVaultTransaction);
+    }
+
+    Ok(())
+}
+
+/// Fails if any of the wallet databases is for a vault whose creation could still go either way.
+/// What's needed to create it again after a reorg is saved nowhere else.
+async fn ensure_no_unfinished_vaults(databases: &[PathBuf]) -> Result<()> {
+    // Create = 0
+    let count = count_rows(
+        databases,
+        "vault_operations",
+        "SELECT COUNT(*) FROM vault_operations WHERE kind = 0 AND is_failed = FALSE",
+    )
+    .await
+    .map_err(Error::VaultCreationCheck)?;
+
+    if count > 0 {
+        return Err(Error::VaultBeingCreated);
+    }
+
+    Ok(())
+}
+
+async fn has_unfinished_operation(databases: &[PathBuf]) -> Result<bool> {
+    let count = count_rows(
+        databases,
+        "vault_operations",
+        "SELECT COUNT(*) FROM vault_operations WHERE is_failed = FALSE",
+    )
+    .await
+    .map_err(Error::VaultCreationCheck)?;
+
+    Ok(count > 0)
+}
+
+/// Adds up what the query counts in each of the wallet databases, which aren't opened otherwise. A
+/// database from before the table existed has none.
+async fn count_rows(
+    databases: &[PathBuf],
+    table: &str,
+    count: &'static str,
+) -> std::result::Result<i64, sqlx::Error> {
+    let mut total = 0;
+
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let mut connection = SqliteConnection::connect_with(&options).await?;
+        let result = count_table_rows(&mut connection, table, count).await;
+        connection.close().await.ok();
+
+        total += result?;
+    }
+
+    Ok(total)
+}
+
+async fn count_table_rows(
+    connection: &mut SqliteConnection,
+    table: &str,
+    count: &'static str,
+) -> std::result::Result<i64, sqlx::Error> {
+    let tables: i64 =
+        query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .bind(table)
+            .fetch_one(&mut *connection)
+            .await?;
+
+    if tables == 0 {
         return Ok(0);
     }
 
-    query_scalar(
-        "
-        SELECT COUNT(*) FROM partial_offers
-        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
-        ",
-    )
-    .fetch_one(connection)
-    .await
+    query_scalar(count).fetch_one(connection).await
 }
 
 fn remove_sqlite_database(path: &Path) -> Result<()> {

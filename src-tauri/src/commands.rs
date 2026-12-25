@@ -1,10 +1,11 @@
-use std::{fs, time::Duration};
+use std::{fs, sync::Arc, time::Duration};
 
 use crate::{
     app_state::{self, AppState, Initialized, RpcServerState},
     error::{Error, Result},
 };
 use reqwest::StatusCode;
+use sage::run_vault_operations;
 use sage_api::{wallet_connect::*, *};
 use sage_api_macro::impl_endpoints_tauri;
 #[cfg(not(mobile))]
@@ -57,6 +58,8 @@ pub async fn initialize(
         }
     });
 
+    tokio::spawn(run_vault_operations(Arc::downgrade(&*state)));
+
     if state.read().await.config.rpc.enabled {
         // The app is usable without the RPC server, so a failure to start it is only logged, and
         // the settings show it instead of the server as running.
@@ -79,6 +82,7 @@ impl_endpoints_tauri! {
         #[command]
         #[specta]
         pub async fn endpoint(state: State<'_, AppState>, req: Endpoint) -> Result<EndpointResponse> {
+            state.read().await.check_wallet_support(endpoint_string).await?;
             Ok(state.read_or_write().await.endpoint(req) maybe_await?)
         }
     )

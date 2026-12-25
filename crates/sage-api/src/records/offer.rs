@@ -17,6 +17,10 @@ pub struct OfferRecord {
     pub status: OfferRecordStatus,
     pub creation_timestamp: u64,
     pub summary: OfferSummary,
+    /// Whether a vault has set coins aside for the offer. They stay there if the offer expires,
+    /// until it's cancelled
+    #[serde(default)]
+    pub reserved_coins: bool,
 }
 
 /// How an offer is taken
@@ -32,7 +36,7 @@ pub enum OfferKind {
     Partial,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]

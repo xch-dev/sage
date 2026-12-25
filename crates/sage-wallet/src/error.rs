@@ -13,7 +13,7 @@ use sage_database::{CoinKind, DatabaseError};
 use thiserror::Error;
 use tokio::{task::JoinError, time::error::Elapsed};
 
-use crate::MAX_SPLIT_OUTPUTS;
+use crate::{MAX_SPLIT_OUTPUTS, VaultLayoutError, VaultSafetyError};
 
 #[derive(Debug, Error)]
 pub enum WalletError {
@@ -58,6 +58,14 @@ pub enum WalletError {
 
     #[error("Invalid partial offer: {0}")]
     InvalidPartialOffer(&'static str),
+
+    #[error("The CAT with ID {0} has other revocation terms than the same CAT in this wallet")]
+    OtherTokenTerms(Bytes32),
+
+    #[error(
+        "Somebody else could take back the CAT with ID {0}, and this vault doesn't have any of it yet, so an app can't ask for it"
+    )]
+    NewRevocableToken(Bytes32),
 
     #[error("The partial offer has been filled too many times to follow")]
     TooManyPartialOfferFills,
@@ -122,6 +130,44 @@ pub enum WalletError {
     #[error("Watch-only wallets can't create or sign transactions")]
     WatchOnly,
 
+    #[error("Sage doesn't have the keys to sign for this vault")]
+    ViewOnlyVault,
+
+    #[error("Only vaults can reserve coins for an offer")]
+    CannotReserveCoins,
+
+    #[error("This offer can't be made with reserved coins")]
+    UnsupportedReservedOffer,
+
+    #[error("This vault's key can't sign an offer along with splitting coins for it")]
+    CannotSplitVaultOffer,
+
+    #[error("A vault can't take its own offer. Cancel the offer instead")]
+    OwnVaultOffer,
+
+    #[error("The coin with ID {0} is held for a vault that this wallet is paying for")]
+    HeldCoin(Bytes32),
+
+    #[error("This wallet can't pay for a vault")]
+    CannotPayForVault,
+
+    #[error(
+        "The vault's keys are being changed. Wait until that's confirmed, or cancel it to do something else"
+    )]
+    VaultIsChanging,
+
+    #[error("The coin with ID {0} isn't the launcher of a vault")]
+    InvalidVault(Bytes32),
+
+    #[error("Vault layout error: {0}")]
+    VaultLayout(#[from] VaultLayoutError),
+
+    #[error("Sage won't sign this for the vault: {0}")]
+    VaultSafety(#[from] VaultSafetyError),
+
+    #[error("This wallet isn't a vault")]
+    NotVault,
+
     #[error("Missing secret key")]
     UnknownPublicKey,
 
@@ -129,6 +175,12 @@ pub enum WalletError {
         "Refusing to sign an AGG_SIG_UNSAFE condition with one of this wallet's keys, since the signature could be reused elsewhere"
     )]
     AggSigUnsafe,
+
+    #[error("The puzzle of the coin with ID {0} is wrong")]
+    WrongPuzzle(Bytes32),
+
+    #[error("This wallet's key is the key of a vault. Open the vault to sign for it")]
+    VaultKey,
 
     #[error("Missing XCH coin with id {0}")]
     MissingXchCoin(Bytes32),
@@ -250,6 +302,8 @@ impl WalletError {
             | Self::Coinset(..)
             | Self::MissingSpend(..)
             | Self::InvalidPartialOffer(..)
+            | Self::OtherTokenTerms(..)
+            | Self::NewRevocableToken(..)
             | Self::TooManyPartialOfferFills
             | Self::MissingChild(..)
             | Self::NoPeers
@@ -266,8 +320,22 @@ impl WalletError {
             | Self::InsufficientDerivations
             | Self::DerivationsNotSupported
             | Self::WatchOnly
+            | Self::ViewOnlyVault
+            | Self::CannotReserveCoins
+            | Self::UnsupportedReservedOffer
+            | Self::CannotSplitVaultOffer
+            | Self::OwnVaultOffer
+            | Self::HeldCoin(..)
+            | Self::CannotPayForVault
+            | Self::VaultIsChanging
+            | Self::NotVault
+            | Self::InvalidVault(..)
+            | Self::VaultLayout(..)
+            | Self::VaultSafety(..)
             | Self::UnknownPublicKey
             | Self::AggSigUnsafe
+            | Self::WrongPuzzle(..)
+            | Self::VaultKey
             | Self::MissingXchCoin(..)
             | Self::MissingCatCoin(..)
             | Self::MissingDidCoin(..)

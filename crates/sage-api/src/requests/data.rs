@@ -168,7 +168,8 @@ pub struct GetSyncStatusResponse {
     pub synced_coins: u32,
     /// Total coins to sync
     pub total_coins: u32,
-    /// Current receive address
+    /// Current receive address. It's empty if the wallet is a vault whose creation isn't confirmed,
+    /// since anything that's sent to a vault that never comes to exist is lost
     pub receive_address: String,
     /// Burn address for the wallet
     pub burn_address: String,

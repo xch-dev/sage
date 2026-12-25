@@ -158,6 +158,14 @@ impl PeerState {
             .collect()
     }
 
+    /// The peers to ask whether something is final. One that the user added can stay connected while
+    /// it's far behind the others, and would never agree with them.
+    pub fn peers_up_to_date(&self) -> Vec<(WalletPeer, u32)> {
+        let mut peers = self.peers_with_heights();
+        peers.retain(|(_, peak)| !self.is_behind(*peak));
+        peers
+    }
+
     pub fn peer_count(&self) -> usize {
         self.peers.len()
     }
@@ -282,6 +290,13 @@ impl PeerState {
                 sends_mempool_updates: false,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_block_timestamp(&mut self, timestamp: u64) {
+        for info in self.peers.values_mut() {
+            info.peer = info.peer.with_block_timestamp(timestamp);
+        }
     }
 
     pub fn banned_peers(&mut self) -> &HashMap<IpAddr, u64> {
@@ -512,6 +527,33 @@ mod tests {
         assert!(!state.is_behind(100 - MAX_PEER_LAG));
         assert!(state.is_behind(100 - MAX_PEER_LAG - 1));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn peers_far_behind_are_not_up_to_date() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+        let peaks = |state: &PeerState| {
+            state
+                .peers_up_to_date()
+                .into_iter()
+                .map(|(_, peak)| peak)
+                .sorted_unstable()
+                .collect_vec()
+        };
+
+        // With two peers, there's no telling which one is right.
+        add_peer(&mut state, 2, 100, now, false).await?;
+        add_peer(&mut state, 3, 50, now, true).await?;
+        assert_eq!(peaks(&state), [50, 100]);
+
+        add_peer(&mut state, 4, 100 - MAX_PEER_LAG, now, false).await?;
+        assert_eq!(peaks(&state), [100 - MAX_PEER_LAG, 100]);
+
+        // One that's ahead can't leave the others out.
+        add_peer(&mut state, 5, u32::MAX, now, false).await?;
+        assert_eq!(peaks(&state), [100 - MAX_PEER_LAG, 100, u32::MAX]);
         Ok(())
     }
 

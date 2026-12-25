@@ -19,13 +19,14 @@ use chia_wallet_sdk::{
     client::{ClientError, PeerOptions, RateLimiter, V2_RATE_LIMITS},
     prelude::*,
 };
+use futures_util::future::join_all;
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
 };
 use tracing::warn;
 
-use crate::WalletError;
+use crate::{WalletError, is_final};
 
 /// How long a single peer has to answer a coin state request.
 pub const FETCH_COINS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -63,6 +64,51 @@ pub async fn fetch_coins_from_peers(
     Err(last_error)
 }
 
+/// Whether most peers say so, and none of the others disagree. A single wrong peer can't make
+/// something look final that way, unless it's the only one.
+pub async fn do_peers_agree<T>(
+    peers: &[(WalletPeer, u32)],
+    check: impl Fn(WalletPeer, u32) -> T,
+) -> bool
+where
+    T: Future<Output = Result<bool, WalletError>>,
+{
+    let answers = join_all(
+        peers
+            .iter()
+            .map(|(peer, peak_height)| check(peer.clone(), *peak_height)),
+    )
+    .await;
+    let mut agreed = 0;
+
+    for answer in answers {
+        match answer {
+            Ok(true) => agreed += 1,
+            Ok(false) => return false,
+            Err(error) => warn!("Failed to check whether something is final: {error}"),
+        }
+    }
+
+    agreed * 2 > peers.len()
+}
+
+/// Whether a coin was spent so long ago that a reorg can't change it.
+pub fn is_finally_spent(coin: Option<CoinState>, peak_height: u32) -> bool {
+    coin.and_then(|coin| coin.spent_height)
+        .is_some_and(|height| is_final(height, peak_height))
+}
+
+/// How far below the peak to look for a transaction block. They're usually only a few blocks apart.
+const MAX_TIP_LOOKBACK: u32 = 16;
+
+/// A block with transactions, which are the only ones that have a timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionBlock {
+    pub height: u32,
+    pub header_hash: Bytes32,
+    pub timestamp: u64,
+}
+
 /// How long the reply to a request that was sent can take, even if nothing waits for it anymore.
 const LATE_REPLY_TIMEOUT: Duration = Duration::from_mins(2);
 
@@ -83,6 +129,12 @@ pub struct WalletPeer {
     requests: Arc<Requests>,
     pending_coin_states: HashMap<Bytes32, CoinState>,
     pending_coin_spends: HashMap<Bytes32, CoinSpend>,
+    /// Coins that the peer leaves out of its replies, as a faulty or dishonest one could.
+    #[cfg(test)]
+    hidden_coins: Vec<Bytes32>,
+    /// The timestamp of every block, since the simulator doesn't reply with block headers.
+    #[cfg(test)]
+    block_timestamp: Option<u64>,
 }
 
 impl WalletPeer {
@@ -100,7 +152,35 @@ impl WalletPeer {
             }),
             pending_coin_states: HashMap::new(),
             pending_coin_spends: HashMap::new(),
+            #[cfg(test)]
+            hidden_coins: Vec::new(),
+            #[cfg(test)]
+            block_timestamp: None,
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn hiding(&self, hidden_coins: Vec<Bytes32>) -> Self {
+        Self {
+            hidden_coins,
+            ..self.clone()
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_block_timestamp(&self, block_timestamp: u64) -> Self {
+        Self {
+            block_timestamp: Some(block_timestamp),
+            ..self.clone()
+        }
+    }
+
+    #[cfg(test)]
+    fn without_hidden(&self, mut coin_states: Vec<CoinState>) -> Vec<CoinState> {
+        coin_states.retain(|state| !self.hidden_coins.contains(&state.coin.coin_id()));
+        coin_states
     }
 
     #[must_use]
@@ -114,6 +194,10 @@ impl WalletPeer {
             requests: self.requests.clone(),
             pending_coin_states,
             pending_coin_spends,
+            #[cfg(test)]
+            hidden_coins: self.hidden_coins.clone(),
+            #[cfg(test)]
+            block_timestamp: self.block_timestamp,
         }
     }
 
@@ -261,7 +345,7 @@ impl WalletPeer {
             return Ok(Some(*coin_state));
         }
 
-        Ok(self
+        let coin_states = self
             .request_coin_state(
                 Duration::from_secs(5),
                 vec![coin_id],
@@ -271,9 +355,12 @@ impl WalletPeer {
             )
             .await?
             .map_err(|_| WalletError::PeerMisbehaved)?
-            .coin_states
-            .into_iter()
-            .next())
+            .coin_states;
+
+        #[cfg(test)]
+        let coin_states = self.without_hidden(coin_states);
+
+        Ok(coin_states.into_iter().next())
     }
 
     pub async fn fetch_coins(
@@ -480,6 +567,10 @@ impl WalletPeer {
                 RejectStateReason::Reorg => WalletError::Reorg,
             })?;
 
+        #[cfg(test)]
+        return Ok(self.without_hidden(response.coin_states));
+
+        #[cfg(not(test))]
         Ok(response.coin_states)
     }
 
@@ -499,6 +590,61 @@ impl WalletPeer {
             RejectStateReason::ExceededSubscriptionLimit => WalletError::SubscriptionLimitReached,
             RejectStateReason::Reorg => WalletError::Reorg,
         })
+    }
+
+    /// Looks up every coin with one of the puzzle hashes, without subscribing to them.
+    pub async fn fetch_coins_by_puzzle_hash(
+        &self,
+        puzzle_hashes: Vec<Bytes32>,
+        filters: CoinStateFilters,
+        genesis_challenge: Bytes32,
+    ) -> Result<Vec<CoinState>, WalletError> {
+        let mut coin_states = HashMap::new();
+        let mut previous_height = None;
+        let mut header_hash = genesis_challenge;
+
+        // Peers only send so many at once, and expect to be asked for the rest.
+        loop {
+            let response = self
+                .request_fallible::<RespondPuzzleState, RejectPuzzleState, _>(
+                    Duration::from_secs(45),
+                    RequestPuzzleState::new(
+                        puzzle_hashes.clone(),
+                        previous_height,
+                        header_hash,
+                        filters.clone(),
+                        false,
+                    ),
+                )
+                .await?
+                .map_err(|error| match error.reason {
+                    RejectStateReason::Reorg => WalletError::Reorg,
+                    RejectStateReason::ExceededSubscriptionLimit => WalletError::PeerMisbehaved,
+                })?;
+
+            for state in response.coin_states {
+                coin_states.insert(state.coin.coin_id(), state);
+            }
+
+            if response.is_finished {
+                break;
+            }
+
+            // It would never end otherwise.
+            if previous_height.is_some_and(|previous| response.height <= previous) {
+                return Err(WalletError::PeerMisbehaved);
+            }
+
+            previous_height = Some(response.height);
+            header_hash = response.header_hash;
+        }
+
+        let coin_states = coin_states.into_values().collect();
+
+        #[cfg(test)]
+        let coin_states = self.without_hidden(coin_states);
+
+        Ok(coin_states)
     }
 
     /// Looks up the unspent coins with a puzzle hash, without subscribing to it. Also returns
@@ -555,10 +701,35 @@ impl WalletPeer {
         Ok(self.block_header_timestamp(height).await?.1)
     }
 
+    /// Finds the latest transaction block at or below the peak, whose timestamp is what time locks
+    /// are checked against.
+    pub async fn latest_transaction_block(
+        &self,
+        peak_height: u32,
+    ) -> Result<TransactionBlock, WalletError> {
+        for height in (peak_height.saturating_sub(MAX_TIP_LOOKBACK)..=peak_height).rev() {
+            if let (header_hash, Some(timestamp)) = self.block_header_timestamp(height).await? {
+                return Ok(TransactionBlock {
+                    height,
+                    header_hash,
+                    timestamp,
+                });
+            }
+        }
+
+        Err(WalletError::PeerMisbehaved)
+    }
+
     async fn block_header_timestamp(
         &self,
         height: u32,
     ) -> Result<(Bytes32, Option<u64>), WalletError> {
+        #[cfg(test)]
+        if let Some(timestamp) = self.block_timestamp {
+            return check_timestamp(Some(timestamp))
+                .map(|()| (Bytes32::default(), Some(timestamp)));
+        }
+
         let header_block = self
             .request_infallible::<RespondBlockHeader, _>(
                 Duration::from_secs(5),
@@ -572,7 +743,17 @@ impl WalletPeer {
             .as_ref()
             .map(|block| block.timestamp);
 
+        check_timestamp(timestamp)?;
+
         Ok((header_block.header_hash(), timestamp))
+    }
+}
+
+/// Turns down a time that's too far in the future for the database to store.
+fn check_timestamp(timestamp: Option<u64>) -> Result<(), WalletError> {
+    match timestamp.map(i64::try_from) {
+        Some(Err(_)) => Err(WalletError::PeerMisbehaved),
+        _ => Ok(()),
     }
 }
 
@@ -885,6 +1066,43 @@ mod tests {
             sent?;
             check(found, &(program.clone(), program.clone()), matches);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_most_peers_have_to_agree() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let no_answer = || Err(WalletError::PeerMisbehaved);
+
+        for (answers, expected) in [
+            (vec![], false),
+            (vec![Ok(true)], true),
+            (vec![Ok(true), Ok(true), Ok(false)], false),
+            (vec![Ok(true), Ok(true), no_answer()], true),
+            (vec![Ok(true), no_answer()], false),
+            (vec![Ok(true), no_answer(), no_answer()], false),
+        ] {
+            let peers = vec![(peer.clone(), 1); answers.len()];
+            let answers = std::sync::Mutex::new(answers);
+            let next = |_, _| {
+                let answer = answers.lock().expect("not poisoned").pop();
+                async { answer.expect("one for each peer") }
+            };
+            assert_eq!(do_peers_agree(&peers, next).await, expected);
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_turn_down_impossible_timestamp() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let nonsense = peer.with_block_timestamp(u64::MAX).block_timestamp(1).await;
+        assert!(matches!(nonsense, Err(WalletError::PeerMisbehaved)));
+        let possible = peer.with_block_timestamp(5).block_timestamp(1).await?;
+        assert_eq!(possible.1, 5);
         Ok(())
     }
 

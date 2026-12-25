@@ -57,6 +57,10 @@ impl BridgeMethod for WalletSignMessage {
         true
     }
 
+    fn signs_with_public_key(&self) -> bool {
+        true
+    }
+
     fn approval_request(
         &self,
         _ctx: BridgeContext<'_>,

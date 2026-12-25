@@ -12,11 +12,16 @@ use tokio::{
 };
 use tracing::warn;
 
-use crate::{OfferSettlement, PeerState, SyncEvent, WalletError, decode_partial_offer_coin};
+use crate::{
+    OfferSettlement, PeerState, PendingVaultSpend, SyncEvent, VaultStatus, WalletError,
+    decode_partial_offer_coin, is_vault_offer_over,
+};
 
 #[derive(Debug)]
 pub struct OfferQueue {
     db: Database,
+    /// The vault that the wallet is for, if it's for one.
+    launcher_id: Option<Bytes32>,
     genesis_challenge: Bytes32,
     state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
@@ -25,12 +30,14 @@ pub struct OfferQueue {
 impl OfferQueue {
     pub fn new(
         db: Database,
+        launcher_id: Option<Bytes32>,
         genesis_challenge: Bytes32,
         state: Arc<Mutex<PeerState>>,
         sync_sender: mpsc::Sender<SyncEvent>,
     ) -> Self {
         Self {
             db,
+            launcher_id,
             genesis_challenge,
             state,
             sync_sender,
@@ -63,6 +70,14 @@ impl OfferQueue {
         let mut settlements = HashMap::new();
         let mut input_coin_ids = HashMap::new();
         let mut pending_offer_coins = HashMap::new();
+        let mut over_offer_ids = HashSet::new();
+
+        let vault_status = match self.launcher_id {
+            Some(launcher_id) => {
+                Some(VaultStatus::load(&mut self.db.read_tx().await?, launcher_id).await?)
+            }
+            None => None,
+        };
 
         for row in &offers {
             let mut allocator = Allocator::new();
@@ -70,13 +85,37 @@ impl OfferQueue {
             let spend_bundle = decode_offer(&row.encoded_offer)?;
             let offer = Offer::from_spend_bundle(&mut allocator, &spend_bundle)?;
 
-            settlements.insert(row.offer_id, OfferSettlement::new(&offer));
+            // Using the vault for something else only cancels the offer if its spend can't move to
+            // the vault's newest coin.
+            let vault_spend = self
+                .launcher_id
+                .and_then(|launcher_id| {
+                    PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends)
+                })
+                .filter(|spend| spend.is_movable);
+
+            let movable_coin_ids = vault_spend
+                .iter()
+                .map(|spend| spend.coin.coin_id())
+                .collect::<HashSet<_>>();
+
+            settlements.insert(
+                row.offer_id,
+                OfferSettlement::new(&offer, &movable_coin_ids),
+            );
 
             let input_coins = offer
                 .cancellable_coin_spends()?
                 .into_iter()
                 .map(|coin_spend| coin_spend.coin)
+                .filter(|coin| !movable_coin_ids.contains(&coin.coin_id()))
                 .collect::<Vec<_>>();
+
+            if let (Some(vault_spend), Some(vault_status)) = (&vault_spend, &vault_status)
+                && is_vault_offer_over(vault_spend, vault_status)
+            {
+                over_offer_ids.insert(row.offer_id);
+            }
 
             for coin in &input_coins {
                 input_coin_ids
@@ -167,6 +206,13 @@ impl OfferQueue {
                         .or_insert(OfferStatus::Cancelled);
                 }
             }
+        }
+
+        // It may have been taken right before the vault's keys were changed.
+        for offer_id in over_offer_ids {
+            new_offer_statuses
+                .entry(offer_id)
+                .or_insert(OfferStatus::Cancelled);
         }
 
         let peak_height = self.state.lock().await.peak().map_or(0, |peak| peak.0);

@@ -78,4 +78,21 @@ pub struct TransactionOutput {
     pub address: String,
     pub receiving: bool,
     pub burning: bool,
+    /// What the coin is for, if it isn't simply sent to the address
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub purpose: Option<OutputPurpose>,
+}
+
+/// What a coin is for that a transaction creates, if it isn't simply sent to somebody
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum OutputPurpose {
+    /// It's offered in a trade, or goes through a coin that others can spend differently. Whoever
+    /// completes that decides where it goes, even if the transaction already has an address for it
+    Trade,
+    /// It's worth nothing, and lets one of the vault's recovery keys find the vault
+    VaultMarker,
 }

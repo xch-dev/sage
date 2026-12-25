@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chia_wallet_sdk::{
     clvm_utils::{TreeHash, tree_hash_from_bytes},
@@ -15,6 +15,11 @@ use crate::{MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
 /// coin. The offer's terms, such as what it requests and when it expires, are often only in the
 /// conditions of one of the maker's spends, which may not create a settlement coin. So the offer
 /// was only taken if every one of the maker's spends was confirmed as it is in the offer.
+///
+/// A singleton that the offer only passes through, such as a vault, may have been spent as a newer
+/// coin than the one in the offer. Its spend can't be looked up then, but it doesn't have to be. It
+/// can only be moved like that because nothing in the offer depends on which coin it is, and the
+/// coins that it sends messages to don't do what's in the offer without it.
 #[derive(Debug, Clone)]
 pub struct OfferSettlement {
     settlement_coin_ids: Vec<Bytes32>,
@@ -24,7 +29,8 @@ pub struct OfferSettlement {
 }
 
 impl OfferSettlement {
-    pub fn new(offer: &Offer) -> Self {
+    /// `movable_coin_ids` are the singletons that may have been spent as a newer coin instead.
+    pub fn new(offer: &Offer, movable_coin_ids: &HashSet<Bytes32>) -> Self {
         Self {
             settlement_coin_ids: offer
                 .offered_coins()
@@ -36,6 +42,7 @@ impl OfferSettlement {
                 .spend_bundle()
                 .coin_spends
                 .iter()
+                .filter(|coin_spend| !movable_coin_ids.contains(&coin_spend.coin.coin_id()))
                 .map(|coin_spend| {
                     (
                         coin_spend.coin.coin_id(),

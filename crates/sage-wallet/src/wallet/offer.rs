@@ -2,6 +2,7 @@ mod cancel_offer;
 mod combine_offers;
 mod make_offer;
 mod offer_assets;
+mod reserved_offer;
 mod take_offer;
 
 pub use combine_offers::*;

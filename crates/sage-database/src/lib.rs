@@ -3,6 +3,7 @@ mod nft_metadata;
 mod serialized_primitives;
 mod tables;
 mod utils;
+mod vault_layout;
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ pub use maintenance::*;
 pub use nft_metadata::*;
 pub use serialized_primitives::*;
 pub use tables::*;
+pub use vault_layout::*;
 
 pub(crate) use utils::*;
 
@@ -28,6 +30,11 @@ pub struct Database {
 impl Database {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
+    }
+
+    /// Stops this and every clone from using the database, once what they're doing now is done.
+    pub async fn close(&self) {
+        self.pool.close().await;
     }
 
     /// Begins a transaction that may write.
@@ -179,6 +186,18 @@ pub enum DatabaseError {
 
     #[error("Public key not found for puzzle hash")]
     PublicKeyNotFound,
+
+    #[error("Vault address not found")]
+    VaultAddressNotFound,
+
+    #[error("The layout of the vault is missing its recovery side or target")]
+    VaultConfigNotFound,
+
+    #[error("Invalid vault key")]
+    InvalidVaultKey,
+
+    #[error("Streamable error: {0}")]
+    Streamable(#[from] chia_wallet_sdk::chia::traits::Error),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, DatabaseError>;

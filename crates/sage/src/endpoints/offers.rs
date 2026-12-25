@@ -3,7 +3,6 @@ use chia_wallet_sdk::{
     prelude::*,
 };
 use indexmap::IndexMap;
-use itertools::Itertools;
 use sage_api::{
     Amount, CancelOffer, CancelOfferResponse, CancelOffers, CancelOffersResponse, CombineOffers,
     CombineOffersResponse, DeleteOffer, DeleteOfferResponse, GetNftMetadataUpdater,
@@ -18,16 +17,16 @@ use sage_database::{
     OfferSortColumn, OfferStatus, OfferedAsset, OffersPageParams,
 };
 use sage_wallet::{
-    Offered, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer, Wallet, WalletError,
-    combine_offers, offer_royalty_amounts, sort_offer,
+    Offered, PendingVaultSpend, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer,
+    Wallet, WalletError, WalletKind, combine_offers, offer_royalty_amounts, sort_offer,
 };
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Deadline, Error, Result, Sage, build_with_fee, decode_offer_status,
-    encode_nft_updater_kind, encode_offer_status, is_partial_offer, json_bundle, offer_expiration,
-    parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id,
-    parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
+    ConfirmationInfo, Deadline, Error, Result, Sage, SpendOrigin, build_with_fee,
+    decode_offer_status, encode_nft_updater_kind, encode_offer_status, is_partial_offer,
+    json_bundle, offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
+    parse_hash, parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -62,6 +61,9 @@ fn make_offer_royalties(offered: &Offered, requested: &Requested) -> Result<Make
     })
 }
 
+/// How long a vault's offers can be taken for by default, in seconds.
+const VAULT_OFFER_DURATION: u64 = 7 * 24 * 60 * 60;
+
 /// An offer that's ready to be saved to the wallet.
 #[derive(Debug, Clone)]
 struct PreparedOffer {
@@ -81,7 +83,7 @@ struct AssetToOffer {
 
 impl Sage {
     pub async fn make_offer(&self, req: MakeOffer) -> Result<MakeOfferResponse> {
-        self.make_offer_checked(req, None).await
+        Box::pin(self.make_offer_checked(req, None)).await
     }
 
     /// Makes the offer only if the royalties it pays on top of the offered XCH and CATs are
@@ -92,7 +94,30 @@ impl Sage {
         req: MakeOffer,
         expected: &MakeOfferRoyalties,
     ) -> Result<MakeOfferResponse> {
-        self.make_offer_checked(req, Some(expected)).await
+        Box::pin(self.make_offer_checked(req, Some(expected))).await
+    }
+
+    /// When an offer expires, given what was asked for. A vault's offers expire by default, since
+    /// one that's taken while the vault is being recovered moves the vault, which holds that up.
+    pub fn offer_expiration(
+        &self,
+        expires_at_second: Option<u64>,
+        never_expires: bool,
+    ) -> Result<Option<u64>> {
+        if expires_at_second.is_some()
+            || never_expires
+            || !matches!(self.wallet()?.kind, WalletKind::Vault { .. })
+        {
+            return Ok(expires_at_second);
+        }
+
+        Ok(Some(unix_time() + VAULT_OFFER_DURATION))
+    }
+
+    /// Whether making an offer first sets coins aside for it, given what was asked for. Only vaults
+    /// do that.
+    pub async fn reserves_offer_coins(&self, requested: Option<bool>) -> Result<bool> {
+        Ok(self.wallet()?.reserves_offer_coins(requested).await?)
     }
 
     async fn make_offer_checked(
@@ -102,10 +127,12 @@ impl Sage {
     ) -> Result<MakeOfferResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
+        let expires_at_second =
+            self.offer_expiration(req.expires_at_second, req.never_expires.unwrap_or(false))?;
         let MakeOffer {
-            expires_at_second,
             auto_import,
             pre_split_fee_per_cost,
+            reserve_coins,
             ..
         } = req;
         let pre_split_fee = req.pre_split_fee.clone();
@@ -124,10 +151,28 @@ impl Sage {
             return Err(Error::OfferRoyaltiesChanged);
         }
 
+        let reserve_coins = wallet.reserves_offer_coins(reserve_coins).await?;
+        let agg_sig_constants = AggSigConstants::new(self.network().agg_sig_me());
+
         let PreSplitOffer {
-            offer: unsigned,
+            offer,
             split_coin_spends,
-        } = if let Some(split_fee) = pre_split_fee {
+        } = if reserve_coins {
+            let reserve_fee = pre_split_fee
+                .map(parse_amount)
+                .transpose()?
+                .unwrap_or_default();
+
+            build_with_fee!(self, reserve_fee, pre_split_fee_per_cost, |fee| wallet
+                .make_reserved_offer(
+                    offered.clone(),
+                    requested.clone(),
+                    expires_at_second,
+                    fee,
+                    &agg_sig_constants,
+                )
+                .await?)
+        } else if let Some(split_fee) = pre_split_fee {
             build_with_fee!(
                 self,
                 parse_amount(split_fee)?,
@@ -150,21 +195,28 @@ impl Sage {
             }
         };
 
-        let master_sk = self.master_secret_key(&wallet)?;
+        let offer = if reserve_coins {
+            offer
+        } else {
+            let origin = if expires_at_second.is_some() {
+                SpendOrigin::Sage
+            } else {
+                SpendOrigin::LastingOffer
+            };
 
-        let offer = wallet
-            .sign_transaction(
-                unsigned,
-                &AggSigConstants::new(self.network().agg_sig_me()),
-                master_sk,
-                false,
-            )
-            .await?;
+            self.sign_from(offer.coin_spends, false, origin).await?
+        };
 
         let encoded_offer = encode_offer(&offer)?;
 
         let pre_split_transaction_id = if let Some(coin_spends) = split_coin_spends {
-            let split = self.sign(coin_spends, false).await?;
+            let split = if reserve_coins {
+                let origin = SpendOrigin::Sage;
+                self.sign_vault_transaction(&wallet, coin_spends, false, origin, &offer.coin_spends)
+                    .await?
+            } else {
+                self.sign(coin_spends, false).await?
+            };
             let transaction_id = split.name();
 
             // The offer has to be saved to keep the split coins from being spent on something
@@ -173,7 +225,7 @@ impl Sage {
             // the database writes for afterwards.
             let prepared = self.prepare_offer_import(encoded_offer.clone()).await?;
 
-            self.submit_unchecked(split, &spends).await?;
+            self.submit_unchecked(split, true, &spends).await?;
 
             if let Some(prepared) = prepared {
                 self.insert_offer(prepared, OfferStatus::Pending, &spends)
@@ -182,7 +234,8 @@ impl Sage {
 
             Some(hex::encode(transaction_id))
         } else {
-            if auto_import {
+            // What a vault signs is compared with its other offers, so they have to be known.
+            if auto_import || wallet.kind.launcher_id().is_some() {
                 self.save_offer(encoded_offer.clone(), &spends).await?;
             }
 
@@ -195,6 +248,7 @@ impl Sage {
         Ok(MakeOfferResponse {
             offer: encoded_offer,
             offer_id: hex::encode(sort_offer(offer).name()),
+            reserved_coins: reserve_coins,
             pre_split_transaction_id,
         })
     }
@@ -347,9 +401,7 @@ impl Sage {
 
         if is_partial_offer(&req.offer) {
             let taken = self.take_partial_offer(&wallet, &req, &spends).await?;
-            return self
-                .finish_take_offer(&wallet, taken, req.auto_submit, &spends)
-                .await;
+            return Box::pin(self.finish_take_offer(taken, req.auto_submit, &spends)).await;
         }
 
         if req.amount.is_some() {
@@ -368,6 +420,19 @@ impl Sage {
             .await
         {
             return Err(Error::OfferExpired);
+        }
+
+        let parsed_offer = Offer::from_spend_bundle(&mut Allocator::new(), &offer)?;
+        let asset_info = parsed_offer.asset_info();
+
+        for &asset_id in asset_info.cats() {
+            let hidden_puzzle_hash = asset_info
+                .cat(asset_id)
+                .and_then(|cat| cat.hidden_puzzle_hash);
+
+            if self.has_other_terms(asset_id, hidden_puzzle_hash).await? {
+                return Err(WalletError::OtherTokenTerms(asset_id).into());
+            }
         }
 
         // The handle NFTs are checked right before the offer is taken, rather than relying
@@ -394,33 +459,32 @@ impl Sage {
             .take_offer(offer.clone(), fee)
             .await?);
 
-        self.finish_take_offer(&wallet, taken, req.auto_submit, &spends)
-            .await
+        Box::pin(self.finish_take_offer(taken, req.auto_submit, &spends)).await
     }
 
     /// Signs the wallet's side of a taken offer and combines it with the offer.
     async fn finish_take_offer(
         &self,
-        wallet: &Wallet,
         taken: TakenOffer,
         auto_submit: bool,
         spends: &SpendGuard<'_>,
     ) -> Result<TakeOfferResponse> {
-        let master_sk = self.master_secret_key(wallet)?;
-
         let TakenOffer {
             offer,
             spend_bundle,
         } = taken;
-        let spend_bundle = wallet
-            .sign_transaction(
-                spend_bundle,
-                &AggSigConstants::new(self.network().agg_sig_me()),
-                master_sk,
-                false,
-            )
-            .await?;
-        let spend_bundle = offer.take(spend_bundle);
+
+        // Whether a vault's side is fine can depend on the other one, such as if that has the fee.
+        // The offer already has the signatures for it.
+        let is_vault = self.wallet()?.kind.launcher_id().is_some();
+        let mut coin_spends = spend_bundle.coin_spends.clone();
+
+        if is_vault {
+            coin_spends.extend_from_slice(&offer.spend_bundle().coin_spends);
+        }
+
+        let signature = self.sign(coin_spends, is_vault).await?.aggregated_signature;
+        let spend_bundle = offer.take(SpendBundle::new(spend_bundle.coin_spends, signature));
 
         // Checked again now that the offer is ready to submit, since it was checked before
         // network requests and coin selection, which can take a while.
@@ -437,7 +501,12 @@ impl Sage {
         );
 
         if auto_submit {
-            self.submit_unchecked(spend_bundle.clone(), spends).await?;
+            self.submit_unchecked(spend_bundle.clone(), true, spends)
+                .await?;
+        } else {
+            self.wallet()?
+                .hold_signed_transaction(&spend_bundle)
+                .await?;
         }
 
         let json_bundle = json_bundle(&spend_bundle);
@@ -558,11 +627,14 @@ impl Sage {
 
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
-        let coin_ids = offer
-            .cancellable_coin_spends()?
-            .into_iter()
-            .map(|cs| cs.coin.coin_id())
-            .collect_vec();
+        let mut coin_ids = Vec::new();
+
+        for coin_spend in offer.cancellable_coin_spends()? {
+            // The vault itself isn't locked by an offer.
+            if !wallet.is_vault_coin(coin_spend.coin).await? {
+                coin_ids.push(coin_spend.coin.coin_id());
+            }
+        }
 
         let status = offer_expiration(&mut ctx, &offer)?;
 
@@ -986,6 +1058,15 @@ impl Sage {
             }
         }
 
+        let reserved_coins = match wallet.kind.launcher_id() {
+            Some(launcher_id) => PendingVaultSpend::find(
+                launcher_id,
+                &decode_offer(&offer.encoded_offer)?.coin_spends,
+            )
+            .is_none(),
+            None => false,
+        };
+
         Ok(OfferRecord {
             offer_id: hex::encode(offer.offer_id),
             offer: offer.encoded_offer,
@@ -1000,6 +1081,7 @@ impl Sage {
                 expiration_timestamp: offer.expiration_timestamp,
                 partial: None,
             },
+            reserved_coins,
         })
     }
 

@@ -1,4 +1,5 @@
 import { commands, MakeOfferResponse, OfferAmount } from '@/bindings';
+import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { futureExpirationTimestamp } from '@/lib/expiration';
 import { feeParams } from '@/lib/fees';
@@ -18,7 +19,8 @@ export interface CreatedOffer {
 interface UseOfferProcessorProps {
   offerState: OfferState;
   splitNftOffers: boolean;
-  /** The fee for splitting the offered coins to the exact amounts, if they should be. */
+  /** The fee for splitting the offered coins to the exact amounts, or setting them aside if the
+   *  wallet is a vault, if they should be. */
   preSplitFee: string | null;
   onProcessingEnd?: () => void; // Callback for when offer processing (success or fail) is done
   onProgress?: (index: number) => void; // Callback for progress updates
@@ -40,6 +42,7 @@ export function useOfferProcessor({
   onProgress,
 }: UseOfferProcessorProps): UseOfferProcessorReturn {
   const walletState = useWalletState();
+  const { isVault } = useWallet();
   const { promptIfEnabled } = useBiometric();
   const [createdOffers, setCreatedOffers] = useState<CreatedOffer[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -83,6 +86,14 @@ export function useOfferProcessor({
       (offerState.fee || '0').toString(),
       walletState.sync.unit.precision,
     );
+
+    // What was chosen is said outright, since a vault would do something else by default.
+    const vaultParams = isVault
+      ? {
+          never_expires: expiresAtSecond === null,
+          reserve_coins: preSplitFee !== null,
+        }
+      : {};
 
     const createdOffer = (data: MakeOfferResponse): CreatedOffer => ({
       offer: data.offer,
@@ -172,6 +183,7 @@ export function useOfferProcessor({
             expires_at_second: expiresAtSecond,
             pre_split_fee,
             pre_split_fee_per_cost,
+            ...vaultParams,
           });
           if (!isCancelled.current) {
             newOffers.push(createdOffer(data));
@@ -214,6 +226,7 @@ export function useOfferProcessor({
           expires_at_second: expiresAtSecond,
           pre_split_fee,
           pre_split_fee_per_cost,
+          ...vaultParams,
         });
         if (!isCancelled.current) {
           setCreatedOffers([createdOffer(data)]);
@@ -233,6 +246,7 @@ export function useOfferProcessor({
     offerState,
     splitNftOffers,
     preSplitFee,
+    isVault,
     walletState.sync.unit.precision,
     promptIfEnabled,
     onProcessingEnd,

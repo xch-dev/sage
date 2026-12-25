@@ -55,15 +55,22 @@ const key: KeyInfo = {
   kind: 'bls',
   public_key: '',
   has_secrets: true,
+  used_by: [1],
 };
 
 async function openDelete(
-  state: 'loaded' | 'loading' | 'watch' | 'missing' = 'loaded',
+  state: 'loaded' | 'loading' | 'watch' | 'vault' | 'missing' = 'loaded',
+  usedBy: number[] = [1],
 ) {
   const info: WalletInfo = {
     name: 'Disposable',
     fingerprint: 1,
-    kind: state === 'watch' ? { watch: { addresses: ['dummy'] } } : 'bls',
+    kind:
+      state === 'watch'
+        ? { watch: { addresses: ['dummy'] } }
+        : state === 'vault'
+          ? { vault: { vault_id: 'vault1a', launcher_id: '00', keys: [2] } }
+          : 'bls',
     network_id: 'testnet11',
     emoji: null,
   };
@@ -81,7 +88,13 @@ async function openDelete(
     </MemoryRouter>
   );
   const { rerender } = render(
-    card(state === 'loading' ? undefined : state === 'loaded' ? key : null),
+    card(
+      state === 'loading'
+        ? undefined
+        : state === 'loaded'
+          ? { ...key, used_by: usedBy }
+          : null,
+    ),
   );
   fireEvent.keyDown(
     screen.getByRole('button', { name: 'Wallet options for Disposable' }),
@@ -98,6 +111,8 @@ it.each([
   ['Keys on this device', 'bls', key, null],
   ['Keys kept elsewhere', 'bls', { ...key, has_secrets: false }, 'Cold'],
   ['2 addresses', { watch: { addresses: ['a', 'b'] } }, null, 'Watch Only'],
+  ['Keys on this device', { vault: { keys: [2] } }, null, 'Vault'],
+  ['Keys kept elsewhere', { vault: { keys: [] } }, null, 'Vault'],
   [null, 'bls', undefined, null],
 ] as const)(
   'says %j and opens when clicked',
@@ -135,6 +150,7 @@ it.each([
       '2 addresses',
       'Cold',
       'Watch Only',
+      'Vault',
     ]) {
       expect(screen.queryAllByText(text)).toHaveLength(
         text === hint || text === badge ? 1 : 0,
@@ -185,6 +201,43 @@ it('offers no key removal for a watch wallet', async () => {
   expect(dialog.textContent).not.toContain('mnemonic');
   expect(screen.queryByRole('switch')).toBeNull();
   expect(confirm.hasAttribute('disabled')).toBe(false);
+});
+
+it('says that deleting the key of a wallet keeps it if a vault needs it', async () => {
+  await openDelete();
+  expect(screen.getByRole('dialog').textContent).not.toContain('is kept');
+  cleanup();
+
+  await openDelete('loaded', [1, 5]);
+  const dialog = screen.getByRole('dialog');
+  const keys = screen.getByRole('switch');
+  expect(keys.getAttribute('aria-checked')).toBe('true');
+  expect(dialog.textContent).toContain('A key that a vault uses too is kept');
+  fireEvent.click(keys);
+  expect(dialog.textContent).not.toContain('uses too is kept');
+});
+
+it('keeps the keys of a deleted vault unless asked, and warns about removing them', async () => {
+  promptIfEnabled.mockResolvedValue(true);
+  const { confirm } = await openDelete('vault');
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.textContent).toContain("This doesn't close the vault");
+  expect(dialog.textContent).toContain('vault1a');
+  screen.getByRole('button', { name: 'Copy Vault ID' });
+  expect(dialog.textContent).not.toContain('mnemonic');
+  const keys = screen.getByRole('switch');
+  expect(keys.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(keys);
+  expect(dialog.textContent).toContain('That includes the recovery words');
+  expect(dialog.textContent).toContain('nobody can get back into the vault');
+  fireEvent.click(keys);
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(deleteWallet).toHaveBeenCalledWith({
+      fingerprint: 1,
+      delete_keys: false,
+    }),
+  );
 });
 
 it.each(['loading', 'missing'] as const)(

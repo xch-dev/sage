@@ -57,7 +57,7 @@ impl Database {
                 did_info: DidCoinInfo {
                     metadata: row.metadata.into(),
                     recovery_list_hash: row.recovery_list_hash.convert()?,
-                    num_verifications_required: row.num_verifications_required.convert()?,
+                    num_verifications_required: row.num_verifications_required.cast_unsigned(),
                 },
                 coin_row: CoinRow {
                     coin: Coin::new(
@@ -90,7 +90,8 @@ impl DatabaseTx<'_> {
         let hash = hash.as_ref();
         let metadata = coin_info.metadata.as_slice();
         let recovery_list_hash = coin_info.recovery_list_hash.as_deref();
-        let num_verifications_required: i64 = coin_info.num_verifications_required.try_into()?;
+        // Anyone can send a DID with any number, and it has to stay exactly the same.
+        let num_verifications_required = coin_info.num_verifications_required.cast_signed();
 
         query!(
             "
@@ -114,7 +115,8 @@ impl DatabaseTx<'_> {
         let hash = hash.as_ref();
         let metadata = coin_info.metadata.as_slice();
         let recovery_list_hash = coin_info.recovery_list_hash.as_deref();
-        let num_verifications_required: i64 = coin_info.num_verifications_required.try_into()?;
+        // Anyone can send a DID with any number, and it has to stay exactly the same.
+        let num_verifications_required = coin_info.num_verifications_required.cast_signed();
 
         query!(
             "

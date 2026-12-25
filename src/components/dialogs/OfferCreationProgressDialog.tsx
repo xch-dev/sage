@@ -42,7 +42,7 @@ export function OfferCreationProgressDialog({
   clearOfferState,
 }: OfferCreationProgressDialogProps) {
   const { addError } = useErrors();
-  const { wallet } = useWallet();
+  const { wallet, isVault } = useWallet();
   const fingerprint = wallet?.fingerprint ?? null;
   const queuedOfferIds = useRef(new Set<string>());
   const { isTestnet, isUnknown } = useNetwork();
@@ -320,6 +320,22 @@ export function OfferCreationProgressDialog({
           {createdOfferCount} offers have been created, and their coins are
           being split to the exact amounts they offer. They shouldn&apos;t be
           shared until that is confirmed.
+        </Trans>
+      );
+    }
+
+    // A vault only makes several at once without setting coins aside.
+    if (isVault) {
+      return uploadedToMarketplaces ? (
+        <Trans>
+          Your offer has been created, and its coins are being set aside. It
+          will be uploaded to the selected marketplaces once that is confirmed,
+          and shouldn&apos;t be shared until then.
+        </Trans>
+      ) : (
+        <Trans>
+          Your offer has been created, and its coins are being set aside. It
+          shouldn&apos;t be shared until that is confirmed.
         </Trans>
       );
     }

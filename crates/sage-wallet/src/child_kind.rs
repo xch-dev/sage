@@ -1,15 +1,29 @@
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
-    driver::{Clawback as ClawbackV1, ClawbackV2, PartialOfferAsset, PartialOfferInfo},
+    driver::{
+        Clawback as ClawbackV1, ClawbackV2, Layer, P2OneOfManyLayer, PartialOfferAsset,
+        PartialOfferInfo,
+    },
     prelude::*,
-    puzzles::SINGLETON_LAUNCHER_HASH,
+    puzzles::{AUGMENTED_CONDITION_HASH, SINGLETON_LAUNCHER_HASH},
+    types::puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
 };
 use sage_database::{
     NftUpdaterKindExt, ParsedNftMetadata, SerializePrimitive, SerializedDidInfo, SerializedNftInfo,
 };
 use tracing::{debug_span, warn};
 
-use crate::WalletError;
+use crate::{WalletError, parse_published_partial_offer};
+
+/// The terms that the spend which made a partial offer published. Anyone can write some that are
+/// true for a coin, with an offer that nobody would want to have made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishedPartialOffer {
+    pub info: PartialOfferInfo,
+    /// The puzzle that decided what the spend does, which has to be the maker's own for the terms to
+    /// mean anything.
+    pub authorizing_puzzle_hash: Bytes32,
+}
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -55,6 +69,24 @@ pub enum ChildKind {
         requested_asset: PartialOfferAsset,
         /// The terms, which are only known for a coin that was recreated by a fill.
         info: Option<PartialOfferInfo>,
+        /// The terms that the transaction which made the offer published, if they produce the
+        /// coin. Vaults do this, so that the funds can be taken back without a saved offer.
+        published: Option<PublishedPartialOffer>,
+    },
+    /// A coin that claims to be reserved for an offer by a vault, which could be any vault. The
+    /// memos that say so can be written by anyone, so they have to be checked with
+    /// [`verify_vault_reserved`] first.
+    VaultReserved {
+        /// What the coin would be without the memos, which is [`Self::Unknown`] for XCH.
+        asset: Box<ChildKind>,
+        p2_puzzle_hash: Bytes32,
+        /// The address of the vault that can take the coin back.
+        address: Bytes32,
+        /// What the coin can do without the vault.
+        fixed_conditions: Program,
+        /// The puzzle that decided to make the coin, if it's known. Anyone can make one that the
+        /// vault can take back, but as long as it hasn't, the coin can also do whatever they decided.
+        authorizing_puzzle_hash: Option<Bytes32>,
     },
 }
 
@@ -151,6 +183,102 @@ impl ChildKind {
         create_coin: CreateCoin<NodePtr>,
         clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
     ) -> Result<Self, WalletError> {
+        let mut kind = Self::from_parent_puzzle(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            create_coin,
+            clawbacks_v1,
+        )?;
+
+        if let Self::PartialOffer {
+            p2_puzzle_hash,
+            published,
+            ..
+        } = &mut kind
+            && let Some(info) = find_published_partial_offer(
+                allocator,
+                parent_puzzle,
+                parent_solution,
+                *p2_puzzle_hash,
+            )
+            && let Some(authorizing_puzzle_hash) =
+                authorizing_puzzle_hash(allocator, parent_coin, parent_puzzle, parent_solution)
+        {
+            *published = Some(PublishedPartialOffer {
+                info,
+                authorizing_puzzle_hash,
+            });
+        }
+
+        if let Some(p2_puzzle_hash) = kind.offerable_p2_puzzle_hash(create_coin.puzzle_hash)
+            && let Some((address, fixed_conditions)) =
+                parse_vault_reserved_memos(allocator, &create_coin, p2_puzzle_hash)
+        {
+            return Ok(Self::VaultReserved {
+                asset: Box::new(kind),
+                p2_puzzle_hash,
+                address,
+                fixed_conditions,
+                authorizing_puzzle_hash: authorizing_puzzle_hash(
+                    allocator,
+                    parent_coin,
+                    parent_puzzle,
+                    parent_solution,
+                ),
+            });
+        }
+
+        Ok(kind)
+    }
+
+    /// What the coin is, apart from what its memos say that it's for. Those can be written by
+    /// anyone, so they can't be what decides whether a coin is what it should be.
+    #[must_use]
+    pub fn without_purpose(self) -> Self {
+        match self {
+            Self::VaultReserved { asset, .. } => *asset,
+            Self::PartialOffer {
+                cat: Some((info, lineage_proof)),
+                ..
+            } => Self::Cat {
+                info,
+                lineage_proof,
+                clawback: None,
+            },
+            Self::PartialOffer { cat: None, .. } => Self::Unknown,
+            _ => self,
+        }
+    }
+
+    /// The p2 puzzle hash of a coin that could be offered, unless it was sent with a take-back.
+    pub(crate) fn offerable_p2_puzzle_hash(&self, puzzle_hash: Bytes32) -> Option<Bytes32> {
+        match self {
+            Self::Unknown => Some(puzzle_hash),
+            Self::Cat { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
+            Self::Nft { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
+            Self::Option { info, clawback, .. } if clawback.is_none() => Some(info.p2_puzzle_hash),
+            _ => None,
+        }
+    }
+
+    /// What the coin is, whether or not a vault has reserved it for an offer.
+    pub fn asset(&self) -> &Self {
+        match self {
+            Self::VaultReserved { asset, .. } => asset,
+            _ => self,
+        }
+    }
+
+    fn from_parent_puzzle(
+        allocator: &mut Allocator,
+        parent_coin: Coin,
+        parent_puzzle: Puzzle,
+        parent_solution: NodePtr,
+        create_coin: CreateCoin<NodePtr>,
+        clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
+    ) -> Result<Self, WalletError> {
         let coin = Coin::new(
             parent_coin.coin_id(),
             create_coin.puzzle_hash,
@@ -196,6 +324,7 @@ impl ChildKind {
                         maker_puzzle_hash,
                         requested_asset,
                         info: None,
+                        published: None,
                     });
                 }
 
@@ -378,6 +507,7 @@ impl ChildKind {
                 maker_puzzle_hash,
                 requested_asset,
                 info: None,
+                published: None,
             });
         }
 
@@ -414,6 +544,12 @@ impl ChildKind {
             Self::PartialOffer {
                 maker_puzzle_hash, ..
             } => vec![*maker_puzzle_hash],
+            // It may be an ordinary coin of this wallet whose memos say something else.
+            Self::VaultReserved { asset, address, .. } => {
+                let mut p2_puzzle_hashes = asset.custody_p2_puzzle_hashes();
+                p2_puzzle_hashes.push(*address);
+                p2_puzzle_hashes
+            }
             Self::Cat {
                 info: CatInfo { p2_puzzle_hash, .. },
                 clawback,
@@ -439,6 +575,20 @@ impl ChildKind {
         }
     }
 
+    /// Who can take the coin back, if it was sent with a take-back.
+    pub(crate) fn sender_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
+        match self {
+            Self::Clawback { info } => Some(info.sender_puzzle_hash),
+            Self::ClawbackV1 { info } => Some(info.sender_puzzle_hash),
+            Self::Cat { clawback, .. }
+            | Self::Did { clawback, .. }
+            | Self::Nft { clawback, .. }
+            | Self::Option { clawback, .. } => clawback.map(|clawback| clawback.sender_puzzle_hash),
+            Self::VaultReserved { asset, .. } => asset.sender_custody_p2_puzzle_hash(),
+            Self::Unknown | Self::Launcher | Self::PartialOffer { .. } => None,
+        }
+    }
+
     pub fn receiver_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
         match self {
             Self::Launcher | Self::Unknown => None,
@@ -446,7 +596,8 @@ impl ChildKind {
             Self::ClawbackV1 { info } => Some(info.receiver_puzzle_hash),
             // The funds are locked in the offer coin rather than received by the maker, who can
             // only get them back by clawing the coin back.
-            Self::PartialOffer { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
+            Self::PartialOffer { p2_puzzle_hash, .. }
+            | Self::VaultReserved { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
             Self::Cat { info, clawback, .. } => clawback
                 .map_or(Some(info.p2_puzzle_hash), |clawback| {
                     Some(clawback.receiver_puzzle_hash)
@@ -476,6 +627,7 @@ impl ChildKind {
                 | Self::Nft { .. }
                 | Self::Option { .. }
                 | Self::PartialOffer { .. }
+                | Self::VaultReserved { .. }
         )
     }
 }
@@ -489,6 +641,127 @@ fn parse_partial_offer_memos(
 ) -> Option<(Bytes32, PartialOfferAsset)> {
     PartialOfferInfo::parse_creation_memos(allocator, create_coin.memos)
         .filter(|(maker_puzzle_hash, _)| *maker_puzzle_hash != p2_puzzle_hash)
+}
+
+/// The p2 puzzle of a spend and its solution, without the layers of the asset around it. It's
+/// [`None`] if a DID was recovered, which doesn't use it.
+pub(crate) fn p2_spend(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+) -> Result<Option<(Puzzle, NodePtr)>, WalletError> {
+    if let Some(cat) = Cat::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((cat.p2_puzzle, cat.p2_solution)));
+    }
+
+    if let Some((_, puzzle, solution)) = Nft::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((puzzle, solution)));
+    }
+
+    if let Some((_, spend)) = Did::parse(allocator, coin, puzzle, solution)? {
+        return Ok(spend);
+    }
+
+    if let Some((_, puzzle, solution)) = OptionContract::parse(allocator, coin, puzzle, solution)? {
+        return Ok(Some((puzzle, solution)));
+    }
+
+    Ok(Some((puzzle, solution)))
+}
+
+/// The puzzle that decided what a spend does, which is what somebody had to sign for or
+/// approve. It's the p2 puzzle, or one inside of it if the coin could be spent in more than one way,
+/// such as one that was sent with a take-back. The p2 puzzle wouldn't say which way it was.
+///
+/// Anyone can make a spend that looks like one of these but isn't. That only means that it isn't
+/// known what decided it, rather than that the coins which come from it can't be synced.
+pub(crate) fn authorizing_spend(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+) -> Option<(Puzzle, NodePtr)> {
+    let (puzzle, solution) = p2_spend(allocator, coin, puzzle, solution).ok()??;
+
+    if P2OneOfManyLayer::parse_puzzle(allocator, puzzle)
+        .ok()?
+        .is_none()
+    {
+        return Some((puzzle, solution));
+    }
+
+    let path = P2OneOfManyLayer::parse_solution(allocator, solution).ok()?;
+    let solution = path.solution;
+    let path = Puzzle::parse(allocator, path.puzzle)
+        .as_curried()
+        .filter(|path| path.mod_hash == AUGMENTED_CONDITION_HASH.into())?;
+
+    // Anything other than a deadline would be something that the puzzle inside didn't decide.
+    let args = AugmentedConditionArgs::<NodePtr, Puzzle>::from_clvm(allocator, path.args).ok()?;
+    let is_deadline = matches!(
+        args.condition,
+        Condition::AssertSecondsAbsolute(_) | Condition::AssertBeforeSecondsAbsolute(_)
+    );
+
+    let solution = AugmentedConditionSolution::<NodePtr>::from_clvm(allocator, solution).ok()?;
+
+    is_deadline.then_some((args.inner_puzzle, solution.inner_solution))
+}
+
+fn authorizing_puzzle_hash(
+    allocator: &Allocator,
+    coin: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+) -> Option<Bytes32> {
+    let (puzzle, _) = authorizing_spend(allocator, coin, puzzle, solution)?;
+    Some(puzzle.curried_puzzle_hash().into())
+}
+
+/// Finds the terms of a partial offer in the conditions of the spend that made it.
+fn find_published_partial_offer(
+    allocator: &mut Allocator,
+    parent_puzzle: Puzzle,
+    parent_solution: NodePtr,
+    p2_puzzle_hash: Bytes32,
+) -> Option<PartialOfferInfo> {
+    let output = run_puzzle(allocator, parent_puzzle.ptr(), parent_solution).ok()?;
+
+    Vec::<Condition>::from_clvm(allocator, output)
+        .ok()?
+        .into_iter()
+        .filter_map(Condition::into_remark)
+        .filter_map(|remark| parse_published_partial_offer(allocator, remark.rest))
+        .find(|info| info.p2_puzzle_hash() == p2_puzzle_hash)
+}
+
+/// Reads the memos of a coin that a vault reserved for an offer, which are the vault's address and
+/// what the coin can do without the vault. A coin that was sent to the address itself isn't one.
+fn parse_vault_reserved_memos(
+    allocator: &Allocator,
+    create_coin: &CreateCoin<NodePtr>,
+    p2_puzzle_hash: Bytes32,
+) -> Option<(Bytes32, Program)> {
+    let Memos::Some(memos) = create_coin.memos else {
+        return None;
+    };
+
+    let (address, (conditions, _)) =
+        <(Bytes32, (NodePtr, NodePtr))>::from_clvm(allocator, memos).ok()?;
+
+    let parsed = Vec::<Condition>::from_clvm(allocator, conditions).ok()?;
+
+    if address == p2_puzzle_hash
+        || parsed.is_empty()
+        || parsed
+            .iter()
+            .any(|condition| matches!(condition, Condition::Other(..)))
+    {
+        return None;
+    }
+
+    Some((address, Program::from_clvm(allocator, conditions).ok()?))
 }
 
 fn parse_clawback_unchecked(

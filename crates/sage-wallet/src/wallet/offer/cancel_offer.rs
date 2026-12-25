@@ -1,6 +1,6 @@
 use chia_wallet_sdk::prelude::*;
 
-use crate::{Wallet, WalletError};
+use crate::{PendingVaultSpend, Wallet, WalletError};
 
 impl Wallet {
     pub async fn cancel_offer(
@@ -14,7 +14,8 @@ impl Wallet {
 
     /// Cancels every offer in one spend, paying `fee` once for the whole batch.
     ///
-    /// Each offer is cancelled by spending one of its own coins back to the wallet. Building
+    /// Each offer is cancelled by spending one of its own coins back to the wallet, or all of them if
+    /// a vault has set them aside for it, since nothing else would ever use them. Building
     /// them all in one spend means any extra XCH the fee needs (when an offer holds no XCH of
     /// its own, such as a CAT or NFT offer) is selected once, so two offers can never pick the
     /// same fee coin and produce a bundle that spends it twice. `fee_coin_ids` are spent first
@@ -38,8 +39,28 @@ impl Wallet {
 
             let mut coins = Vec::new();
 
-            for coin_spend in offer.cancellable_coin_spends()? {
-                let coin_id = coin_spend.coin.coin_id();
+            let coin_ids: Vec<_> = offer
+                .cancellable_coin_spends()?
+                .into_iter()
+                .map(|coin_spend| coin_spend.coin.coin_id())
+                .collect();
+            let heights = self.db.coin_heights_by_ids(&coin_ids).await?;
+            let is_reserved = self.kind.launcher_id().is_some_and(|launcher_id| {
+                PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends).is_none()
+            });
+
+            for coin_id in coin_ids {
+                if heights
+                    .get(&coin_id)
+                    .is_some_and(|heights| heights.spent_height.is_some())
+                {
+                    continue;
+                }
+
+                // Some of the coins that a vault reserved may be on their way back already.
+                if is_reserved && self.db.is_being_spent(coin_id).await? {
+                    continue;
+                }
 
                 let Some(kind) = self.db.coin_kind(coin_id).await? else {
                     continue;
@@ -50,12 +71,18 @@ impl Wallet {
 
             coins.sort();
 
-            let Some((_, coin_id)) = coins.first().copied() else {
+            if coins.is_empty() {
                 return Err(WalletError::UncancellableOffer);
-            };
+            }
 
-            if !selected_coin_ids.contains(&coin_id) {
-                selected_coin_ids.push(coin_id);
+            if !is_reserved {
+                coins.truncate(1);
+            }
+
+            for (_, coin_id) in coins {
+                if !selected_coin_ids.contains(&coin_id) {
+                    selected_coin_ids.push(coin_id);
+                }
             }
         }
 

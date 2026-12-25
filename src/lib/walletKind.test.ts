@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { KeyInfo, WalletInfo, WalletKind } from '@/bindings';
-import { splitAddresses, walletAccess, watchedAddresses } from './walletKind';
+import {
+  splitAddresses,
+  vaultDetails,
+  walletAccess,
+  watchedAddresses,
+} from './walletKind';
 
 function wallet(kind: WalletKind): WalletInfo {
   return {
@@ -27,6 +32,7 @@ describe('wallet kinds', () => {
       kind: 'bls',
       public_key: '',
       has_secrets,
+      used_by: [1],
     });
 
     expect(walletAccess(wallet('bls'), key(true))).toBe('signing');
@@ -36,6 +42,25 @@ describe('wallet kinds', () => {
     expect(
       walletAccess(wallet({ watch: { addresses: ['xch1a'] } }), undefined),
     ).toBe('watch');
+  });
+
+  it('tells vaults apart, with and without keys', () => {
+    const vault = (keys: number[]) => {
+      const details = { vault_id: 'vault1a', launcher_id: '00', keys };
+      return wallet({ vault: details });
+    };
+
+    expect(vaultDetails(null)).toBeNull();
+    expect(vaultDetails(wallet('bls'))).toBeNull();
+    expect(
+      vaultDetails(wallet({ watch: { addresses: ['xch1a'] } })),
+    ).toBeNull();
+    expect(vaultDetails(vault([2]))?.keys).toEqual([2]);
+    expect(watchedAddresses(vault([2]))).toBeNull();
+
+    // The keychain has no entry with a vault's own fingerprint.
+    expect(walletAccess(vault([2]), null)).toBe('vault');
+    expect(walletAccess(vault([]), undefined)).toBe('view_only_vault');
   });
 
   it('splits pasted addresses', () => {
