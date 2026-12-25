@@ -551,49 +551,61 @@ async fn test_royalties_for_the_vault() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An NFT that anyone could deliver to the vault, with royalties for the vault.
+async fn nft_for_sale(
+    ctx: &mut SpendContext,
+    alice: &mut TestWallet,
+    vault: &TestWallet,
+) -> anyhow::Result<Nft> {
+    let (coin_spends, did) = alice.wallet.create_did(0).await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(alice).await?;
+    let mint = WalletNftMint {
+        metadata: NftMetadata::default(),
+        p2_puzzle_hash: Some(SETTLEMENT_PAYMENT_HASH.into()),
+        royalty_puzzle_hash: Some(vault.puzzle_hash),
+        royalty_basis_points: 0,
+    };
+    let (coin_spends, mut nfts) = alice
+        .wallet
+        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint])
+        .await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(alice).await?;
+    Ok(DeserializePrimitive::deserialize(nfts.remove(0), ctx)?)
+}
+
+/// Delivers an NFT to the vault, and returns what the vault asserts to insist on it.
+fn deliver_nft(
+    ctx: &mut SpendContext,
+    nft: Nft,
+    vault: &TestWallet,
+    nonce: Bytes32,
+) -> anyhow::Result<(AssertPuzzleAnnouncement, Vec<CoinSpend>)> {
+    let memos = ctx.hint(vault.puzzle_hash)?;
+    let payment = NotarizedPayment::new(nonce, vec![Payment::new(vault.puzzle_hash, 1, memos)]);
+    let hash = tree_hash_notarized_payment(ctx, &payment);
+    let solution = SettlementPaymentsSolution::new(vec![payment]);
+    let spend = SettlementLayer.construct_spend(ctx, solution)?;
+    let _ = nft.spend(ctx, spend)?;
+    Ok((payment_assertion(nft.coin.puzzle_hash, hash), ctx.take()))
+}
+
 /// An NFT that's paid with its own ID as the nonce, like royalties are, still only arrives once.
 #[test(tokio::test)]
 async fn test_nft_paid_like_royalties() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1000).await?;
     let (vault, wallet) = open_vault(&alice, &[1000, 1000]).await?;
-    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
-
-    let (coin_spends, did) = alice.wallet.create_did(0).await?;
-    alice.transact(coin_spends).await?;
-    wait_for_sync(&mut alice).await?;
-    let mint = WalletNftMint {
-        metadata: NftMetadata::default(),
-        p2_puzzle_hash: Some(settlement),
-        royalty_puzzle_hash: Some(wallet.puzzle_hash),
-        royalty_basis_points: 0,
-    };
-    let (minted, nfts) = alice
-        .wallet
-        .bulk_mint_nfts(0, did.info.launcher_id, vec![mint])
-        .await?;
-    alice.transact(minted).await?;
-    wait_for_sync(&mut alice).await?;
-
     let mut ctx = SpendContext::new();
-    let nft: Nft = DeserializePrimitive::deserialize(nfts[0].clone(), &mut ctx)?;
-    let memos = ctx.hint(wallet.puzzle_hash)?;
-    let payment = NotarizedPayment::new(
-        nft.info.launcher_id,
-        vec![Payment::new(wallet.puzzle_hash, 1, memos)],
-    );
-    let hash = tree_hash_notarized_payment(&ctx, &payment);
-    let assertion = payment_assertion(nft.coin.puzzle_hash, hash);
-    let solution = SettlementPaymentsSolution::new(vec![payment]);
-    let spend = SettlementLayer.construct_spend(&mut ctx, solution)?;
-    let _ = nft.spend(&mut ctx, spend)?;
-    let delivery = ctx.take();
+    let nft = nft_for_sale(&mut ctx, &mut alice, &wallet).await?;
+    let (assertion, delivery) = deliver_nft(&mut ctx, nft, &wallet, nft.info.launcher_id)?;
 
     // Each purchase pays with another coin.
     let coins = wallet.wallet.db.selectable_xch_coins().await?;
     let buy = |coin: Coin| -> anyhow::Result<Vec<CoinSpend>> {
         let mut ctx = SpendContext::new();
         let conditions = Conditions::new()
-            .create_coin(settlement, coin.amount, Memos::None)
+            .create_coin(SETTLEMENT_PAYMENT_HASH.into(), coin.amount, Memos::None)
             .with(assertion);
         spend_vault_coin(&mut ctx, &vault, coin, conditions, now() + 600)?;
         Ok([ctx.take(), delivery.clone()].concat())
@@ -604,6 +616,67 @@ async fn test_nft_paid_like_royalties() -> anyhow::Result<()> {
     let first = sign_for_vault(&wallet, first, &[key(1).sk]).await?;
     wallet.wallet.hold_signed_transaction(&first).await?;
     assert!(is_repeated(&wallet, &second).await?);
+
+    Ok(())
+}
+
+/// The vault could sell an NFT that it buys twice in between, so what else the purchases insist on
+/// is compared as well.
+#[test(tokio::test)]
+async fn test_partial_offer_next_to_the_same_nft() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(1000).await?;
+    let (vault, wallet) = open_vault(&alice, &[1000, 1000]).await?;
+    let mut ctx = SpendContext::new();
+    let nft = nft_for_sale(&mut ctx, &mut alice, &wallet).await?;
+    let [first_nft, second_nft] = [
+        deliver_nft(&mut ctx, nft, &wallet, Bytes32::new([1; 32]))?,
+        deliver_nft(&mut ctx, nft, &wallet, Bytes32::new([2; 32]))?,
+    ];
+    let coins = wallet.wallet.db.selectable_xch_coins().await?;
+
+    // The first one also makes a partial offer.
+    let requested_asset = PartialOfferAsset::Cat {
+        asset_id: Bytes32::new([3; 32]),
+        hidden_puzzle_hash: None,
+    };
+    let info = PartialOfferInfo::from_amounts(
+        PartialOfferAsset::Xch,
+        requested_asset,
+        wallet.puzzle_hash,
+        400.try_into()?,
+        20.try_into()?,
+    );
+    let memos = info.creation_memos(&mut ctx)?;
+    let conditions = Conditions::new()
+        .create_coin(info.p2_puzzle_hash(), 400, memos)
+        .with(first_nft.0);
+    spend_vault_coin(&mut ctx, &vault, coins[0], conditions, now() + 600)?;
+    let first = [ctx.take(), first_nft.1].concat();
+    assert!(!is_repeated(&wallet, &first).await?);
+    let first = sign_for_vault(&wallet, first, &[key(1).sk]).await?;
+    wallet.wallet.hold_signed_transaction(&first).await?;
+
+    // The second one can also ask for a payment of the same token.
+    for (puzzle_hash, expected) in [(MERCHANT, false), (wallet.puzzle_hash, true)] {
+        let payment = NotarizedPayment::new(
+            Bytes32::new([6; 32]),
+            vec![Payment::new(puzzle_hash, 20, Memos::None)],
+        );
+        let settlement = requested_asset.puzzle_hash(SETTLEMENT_PAYMENT_HASH.into());
+        let hash = tree_hash_notarized_payment(&ctx, &payment);
+        let shown = CoinSpend::new(
+            Coin::new(Bytes32::default(), settlement, 0),
+            Program::from(vec![1]),
+            ctx.serialize(&SettlementPaymentsSolution::new(vec![payment]))?,
+        );
+        let conditions = Conditions::new()
+            .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None)
+            .with(second_nft.0)
+            .with(payment_assertion(settlement, hash));
+        spend_vault_coin(&mut ctx, &vault, coins[1], conditions, now() + 600)?;
+        let second = [ctx.take(), second_nft.1.clone(), vec![shown]].concat();
+        assert_eq!(is_repeated(&wallet, &second).await?, expected);
+    }
 
     Ok(())
 }
