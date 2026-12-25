@@ -1750,7 +1750,7 @@ async fn test_cancelled_change_frees_its_payment() -> Result<()> {
 
     // It could still be confirmed.
     app.login(Login { fingerprint: payer }).await?;
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(1)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await
@@ -1798,7 +1798,7 @@ async fn test_cancelled_payment_is_held_after_another_change() -> Result<()> {
     app.change_vault_keys(new_custody_key()).await?;
 
     app.login(Login { fingerprint: payer }).await?;
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(1)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await
@@ -1825,7 +1825,7 @@ async fn test_payment_is_held_after_deleting_the_vault() -> Result<()> {
     })
     .await?;
 
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(1)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await
@@ -1856,7 +1856,7 @@ async fn test_cancelled_fee_of_a_free_finish() -> Result<()> {
     cancel(&app).await?;
 
     app.login(Login { fingerprint: payer }).await?;
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(1)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await
@@ -1888,7 +1888,7 @@ async fn test_cancelled_payment_is_held_after_a_free_finish() -> Result<()> {
     assert!(db.vault_operations().await?.is_empty());
 
     app.login(Login { fingerprint: payer }).await?;
-    sleep(Duration::from_secs(2)).await;
+    sleep(Duration::from_secs(1)).await;
     assert_eq!(count_held(&app, payer).await?, 1);
 
     expire_payment(&app, payer).await

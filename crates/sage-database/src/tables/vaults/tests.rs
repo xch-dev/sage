@@ -523,5 +523,13 @@ async fn test_held_coins_expire_last() -> anyhow::Result<()> {
     assert_eq!(db.held_coin_ids(vault).await?, [first, second]);
     assert_eq!(db.held_coins_expiration(first).await?, None);
 
+    // They're still needed if something was signed with them in the meantime.
+    for (expires_at, held) in [(None, 2), (Some(20), 2), (Some(30), 0)] {
+        let mut tx = db.tx().await?;
+        tx.release_held_coins(vault, expires_at).await?;
+        tx.commit().await?;
+        assert_eq!(db.held_coin_ids(vault).await?.len(), held, "{expires_at:?}");
+    }
+
     Ok(())
 }

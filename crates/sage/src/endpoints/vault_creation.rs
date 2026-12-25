@@ -427,9 +427,9 @@ impl Sage {
     /// Lets a wallet use the coins again that it held for vaults, once what it paid for is final or
     /// can't happen anymore, or if that was never saved.
     pub(crate) async fn release_held_coins(&self, db: &Database, fingerprint: u32) -> Result<()> {
-        for launcher_id in self.finished_payments(db, fingerprint).await? {
+        for (launcher_id, expires_at) in self.finished_payments(db, fingerprint).await? {
             let mut tx = db.tx().await?;
-            tx.release_held_coins(launcher_id).await?;
+            tx.release_held_coins(launcher_id, expires_at).await?;
             tx.commit().await?;
         }
 
@@ -447,15 +447,19 @@ impl Sage {
             .await
     }
 
-    /// The vaults that a wallet still holds coins for, even though nothing needs them anymore.
-    async fn finished_payments(&self, db: &Database, fingerprint: u32) -> Result<Vec<Bytes32>> {
+    /// The vaults that a wallet still holds coins for, even though nothing needs them anymore, and when
+    /// the last of what they paid for expired.
+    async fn finished_payments(
+        &self,
+        db: &Database,
+        fingerprint: u32,
+    ) -> Result<Vec<(Bytes32, Option<u64>)>> {
         let mut finished = Vec::new();
 
         for launcher_id in db.held_coin_launcher_ids().await? {
             // If nothing expires, that's either because it was never saved, or up to the vault.
-            let has_expired = db
-                .held_coins_expiration(launcher_id)
-                .await?
+            let expires_at = db.held_coins_expiration(launcher_id).await?;
+            let has_expired = expires_at
                 .is_none_or(|expires_at| expires_at.saturating_add(EXPIRY_MARGIN) <= unix_time());
 
             // What was signed for a vault that has been deleted since could still be confirmed.
@@ -475,7 +479,7 @@ impl Sage {
                 continue;
             }
 
-            finished.push(launcher_id);
+            finished.push((launcher_id, expires_at));
         }
 
         Ok(finished)
@@ -526,7 +530,7 @@ impl Sage {
 
         let mut coin_ids = Vec::new();
 
-        for launcher_id in self.finished_payments(&payer.db, payer.fingerprint).await? {
+        for (launcher_id, _) in self.finished_payments(&payer.db, payer.fingerprint).await? {
             coin_ids.extend(payer.db.held_coin_ids(launcher_id).await?);
         }
 

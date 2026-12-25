@@ -110,11 +110,26 @@ impl DatabaseTx<'_> {
         Ok(())
     }
 
-    pub async fn release_held_coins(&mut self, launcher_id: Bytes32) -> Result<()> {
-        sqlx::query("DELETE FROM held_coins WHERE launcher_id = ?")
-            .bind(launcher_id.as_ref())
-            .execute(&mut *self.tx)
-            .await?;
+    /// Lets the coins be used for anything else, unless something was signed with them since then that
+    /// expires at another time.
+    pub async fn release_held_coins(
+        &mut self,
+        launcher_id: Bytes32,
+        expires_at: Option<u64>,
+    ) -> Result<()> {
+        let expires_at = expires_at.map(i64::try_from).transpose()?;
+
+        sqlx::query(
+            "
+            DELETE FROM held_coins
+            WHERE launcher_id = ?1
+                AND (SELECT MAX(expires_at) FROM held_coins WHERE launcher_id = ?1) IS ?2
+            ",
+        )
+        .bind(launcher_id.as_ref())
+        .bind(expires_at)
+        .execute(&mut *self.tx)
+        .await?;
 
         Ok(())
     }
