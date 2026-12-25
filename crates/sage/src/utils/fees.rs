@@ -398,7 +398,7 @@ impl FeePricer {
 
     /// Returns whether the transaction's fee covers its cost. If it doesn't, the fee is raised
     /// by the difference for the next attempt. An exact fee is left to the user, so it's an error if
-    /// that's too low to replace what it's supposed to.
+    /// that's too low to replace what it's supposed to, once it's known what would be enough.
     pub(crate) fn covers(&mut self, transaction: &impl PricedTransaction) -> Result<bool> {
         let Some(rules) = self.rules else {
             return Ok(true);
@@ -419,11 +419,12 @@ impl FeePricer {
         });
 
         if paid >= needed {
-            return Ok(true);
-        }
+            // Another coin can make the transaction cost more, so this is only known by now.
+            if self.fee_per_cost.is_none() && self.attempts > 0 {
+                return Err(Error::VaultFeeNotRaised(paid));
+            }
 
-        if self.fee_per_cost.is_none() {
-            return Err(Error::VaultFeeNotRaised(needed));
+            return Ok(true);
         }
 
         self.attempts += 1;
@@ -564,9 +565,27 @@ mod tests {
         );
 
         // An exact fee isn't changed.
-        let exact = |fee| FeePricer::new(fee, None, Some(rules()), &replaced)?.covers(&build(fee));
-        assert!(matches!(exact(paid - 1), Err(Error::VaultFeeNotRaised(fee)) if fee == paid));
-        assert!(exact(paid)?);
+        let exact = |fee, build: &dyn Fn(u64) -> Vec<CoinSpend>| -> Result<u64> {
+            let mut pricer = FeePricer::new(fee, None, Some(rules()), &replaced)?;
+            while !pricer.covers(&build(pricer.fee()))? {}
+            Ok(pricer.fee())
+        };
+        assert_eq!(exact(paid, &build)?, paid);
+
+        // If it's too low, the error says what's enough, even if that takes another coin.
+        let build_with_more = |fee| {
+            let coins = if fee < 110_000_000 { 1 } else { 3 };
+            spends(coins, amount, u64::from(coins) * amount - fee)
+        };
+        for fee in [0, 110_000_000, paid - 1] {
+            for build in [&build as &dyn Fn(u64) -> Vec<CoinSpend>, &build_with_more] {
+                let result = exact(fee, build);
+                assert!(
+                    matches!(result, Err(Error::VaultFeeNotRaised(least)) if least == paid),
+                    "{result:?}, not {paid}"
+                );
+            }
+        }
 
         // Without anything to replace, it's not looked at.
         let mut pricer = FeePricer::new(5, None, None, &[])?;
