@@ -166,7 +166,8 @@ pub struct CreateVaultResponse {
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RaiseVaultOperationFee {
-    /// The new transaction fee, which has to be higher than it was
+    /// The new transaction fee, which has to be at least 10,000,000 mojos higher than it was, and
+    /// also higher per cost
     pub fee: Amount,
     /// Fee rate in mojos per cost. When set, the fee is raised until it covers the
     /// transaction's cost at this rate, including the coins that pay it, and `fee` is the

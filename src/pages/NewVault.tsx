@@ -118,8 +118,9 @@ function Pending({ operation: { error } }: { operation: VaultOperationInfo }) {
         <AlertDescription>
           <p>
             <Trans>
-              If the network is busy, a higher fee helps. If you give up, your
-              coins go back to the wallet that pays and your keys are kept.
+              If the network is busy, a higher fee helps. You can also try to
+              give up. If the vault isn&apos;t created first, your coins go back
+              to the wallet that pays. Your keys are kept either way.
             </Trans>
           </p>
           {error && (
