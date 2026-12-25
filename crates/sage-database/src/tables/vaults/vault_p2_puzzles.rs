@@ -93,16 +93,21 @@ impl Database {
     }
 
     /// What each of the coins that are reserved is reserved for, for as long as an offer could still
-    /// take it.
-    pub async fn vault_reserved_conditions_by_coin(&self) -> Result<HashMap<Bytes32, Program>> {
+    /// take it. If `spent_after` is there, that includes the ones that were spent above that height,
+    /// or at any height if it's [`None`].
+    pub async fn vault_reserved_conditions_by_coin(
+        &self,
+        spent_after: Option<Option<u32>>,
+    ) -> Result<HashMap<Bytes32, Program>> {
         sqlx::query(
             "
             SELECT coins.hash AS coin_hash, fixed_conditions FROM coins
             INNER JOIN p2_conditions_or_singletons
             ON p2_conditions_or_singletons.p2_puzzle_id = coins.p2_puzzle_id
-            WHERE coins.spent_height IS NULL
+            WHERE coins.spent_height IS NULL OR coins.spent_height > ?
             ",
         )
+        .bind(spent_after.map(|height| height.map_or(-1, i64::from)))
         .fetch_all(&self.pool)
         .await?
         .into_iter()

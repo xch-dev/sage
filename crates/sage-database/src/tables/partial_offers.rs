@@ -1,4 +1,7 @@
-use std::{collections::HashMap, num::NonZeroU64};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU64,
+};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::LineageProof,
@@ -106,6 +109,30 @@ impl Database {
                 },
             ))
         })
+        .collect()
+    }
+
+    /// The offers that were filled for the last time above a height, or at any height if it's
+    /// [`None`].
+    pub async fn partial_offers_completed_after(
+        &self,
+        height: Option<u32>,
+    ) -> Result<HashSet<Bytes32>> {
+        sqlx::query(
+            "
+            SELECT hash FROM partial_offers
+            WHERE coin_hash IS NULL AND status = ? AND EXISTS (
+                SELECT 1 FROM partial_offer_fills
+                WHERE partial_offer_id = partial_offers.id AND height > ?
+            )
+            ",
+        )
+        .bind(OfferStatus::Completed as u8)
+        .bind(height.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("hash").convert())
         .collect()
     }
 

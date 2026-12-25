@@ -1263,3 +1263,32 @@ fn test_nfts_in_between_can_be_spent() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// The review only shows the coins at addresses that Sage knows as the vault's.
+#[test]
+fn test_requests_only_use_known_addresses() -> anyhow::Result<()> {
+    for (nonce, is_known) in [(1, true), (100, false)] {
+        let mut test = Test::new()?;
+        let mut ctx = SpendContext::new();
+        let address = P2Singleton::new(test.launcher_id(), nonce);
+        let coin = test.sim.new_coin(address.tree_hash().into(), 5000);
+        let conditions = Conditions::new().create_coin(MERCHANT, 5000, Memos::None);
+        let delegated = ctx.delegated_spend(conditions)?;
+        let spend = address.spend(&mut ctx, test.vault.info.custody_hash.into(), 1, delegated)?;
+        ctx.spend(coin, spend)?;
+        let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+        let approval = message(&mut ctx, coin.coin_id(), &hash)?;
+        let mut conditions = test.send(&mut ctx)?;
+        conditions.insert(1, approval);
+        let coin_spends = test.custody(&mut ctx, &conditions)?;
+        let result = request(&test, coin_spends);
+
+        if is_known {
+            result?;
+        } else {
+            assert_refused(result, &VaultSafetyError::UnknownAddress(coin.coin_id()));
+        }
+    }
+
+    Ok(())
+}
