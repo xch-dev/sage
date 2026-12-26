@@ -36,6 +36,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
+      - name: Check WalletConnect reference
+        run: pnpm generate:walletconnect-openapi --check
+
       - name: Prettier
         run: |
           pnpm prettier:check --version

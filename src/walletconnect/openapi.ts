@@ -1,0 +1,349 @@
+import { z } from 'zod';
+import * as wire from './commands';
+import type { WalletConnectCommand } from './commands';
+
+// Keep the reference text out of the wallet bundle. Adding a method requires
+// documenting it, but its parameters and result always come from the handler schemas.
+const methods = {
+  chip0002_chainId: [
+    'Connection',
+    'Get the active chain',
+    'Returns the network ID, falling back to the network name.',
+  ],
+  chip0002_connect: [
+    'Connection',
+    'Check the connection',
+    'Returns true for compatibility with CHIP-0002. Establish a WalletConnect session before calling this method.',
+  ],
+  chip0002_getPublicKeys: [
+    'Connection',
+    'List public keys',
+    'Returns a page of derived public keys. Defaults to ten keys from offset zero, using unhardened derivation.',
+  ],
+  chip0002_filterUnlockedCoins: [
+    'Coins',
+    'Find spendable coins',
+    'Pass coin IDs in `coinNames`. The result contains the spendable subset in `coin_ids`.',
+  ],
+  chip0002_getAssetCoins: [
+    'Coins',
+    'List coins for an asset',
+    'For XCH set `type` and `assetId` to null. Use a hex asset ID for a CAT. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.',
+  ],
+  chip0002_getAssetBalance: [
+    'Coins',
+    'Get an asset balance',
+    'Returns confirmed and spendable amounts as decimal strings, plus the spendable coin count. Set both fields to null for XCH. A watch-only wallet reports no spendable coins.',
+  ],
+  chip0002_signCoinSpends: [
+    'Signing',
+    'Sign coin spends',
+    'Returns an aggregated signature without submitting the spends. Set `partialSign` to true to allow a partial signature.',
+  ],
+  chip0002_signMessage: [
+    'Signing',
+    'Sign a message with a public key',
+    'Returns the signature for the message using the wallet key identified by `publicKey`.',
+  ],
+  chip0002_sendTransaction: [
+    'Signing',
+    'Submit a signed spend bundle',
+    'Submits an already signed bundle to peers. A status of 1 means success, 2 means pending and 3 means failure.',
+  ],
+  chia_createOffer: [
+    'Offers',
+    'Create a signed offer',
+    'Specify what the maker offers and requests. The result contains the signed offer and its ID. Use `expiresAt` for a Unix timestamp in seconds. Sage rejects `expiresAtSecond`.',
+  ],
+  chia_createPartialOffer: [
+    'Offers',
+    'Create a partially fillable offer',
+    'Submits a transaction locking the offered funds. `fee` pays for creation, `requiredFee` applies per fill, and `minRequestAmount` sets the minimum requested per fill. `expiresAt` uses Unix seconds.',
+  ],
+  chia_importOffer: [
+    'Offers',
+    'Import an offer',
+    'Saves the offer and returns its ID. Importing can supply missing terms for a partial offer discovered on chain.',
+  ],
+  chia_takeOffer: [
+    'Offers',
+    'Take an offer',
+    'For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.',
+  ],
+  chia_cancelOffer: [
+    'Offers',
+    'Cancel an offer',
+    'By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. Open partial offers cannot be removed this way.',
+  ],
+  chia_getAllOffers: [
+    'Offers',
+    'List saved offers',
+    'Returns up to 50 offers by default, newest first, and a total before pagination. Filter by status or kind. The maximum page size is 100.',
+  ],
+  chia_getOfferRecord: [
+    'Offers',
+    'Look up a saved offer',
+    'Pass the 32-byte offer ID as 64 hex digits. A missing offer produces a `not_found` error.',
+  ],
+  chia_getNfts: [
+    'NFTs',
+    'List NFTs',
+    'Returns NFTs ordered by name, including hidden NFTs. The default page size is ten. Supply `collectionId` to limit results to one collection.',
+  ],
+  chia_bulkMintNfts: [
+    'NFTs',
+    'Mint multiple NFTs',
+    'Mints NFTs with the supplied DID and submits the transaction. Returns the NFT IDs. Each nonempty URI list needs its corresponding hash.',
+  ],
+  chia_getWalletBalances: [
+    'Tokens',
+    'Get balances for multiple assets',
+    'Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances.',
+  ],
+  chia_send: [
+    'Tokens',
+    'Send XCH or a CAT',
+    'Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos.',
+  ],
+  chia_updateCat: [
+    'Tokens',
+    'Update CAT details',
+    'Suggest changes to a CAT already known to the wallet. Omitted fields are preserved. An icon URL must use HTTPS.',
+  ],
+  chia_getAddress: [
+    'Connection',
+    'Get the receive address',
+    'Returns the current receive address for the connected wallet.',
+  ],
+  chia_signMessageByAddress: [
+    'Signing',
+    'Sign a message by address',
+    'Returns the public key and signature for the supplied message and wallet address.',
+  ],
+  chia_resolveHandle: [
+    'XCHandles',
+    'Resolve a handle',
+    'Check the verification state before using the address. Sage limits lookups and can return `rate_limited`.',
+  ],
+  chia_getHandle: [
+    'XCHandles',
+    'Inspect a handle',
+    'Returns the verified mapping, slot and pending transfer information. Check the verification and pending transfer states before use.',
+  ],
+  chia_getOwnedHandles: [
+    'XCHandles',
+    'List owned handles',
+    'Lists previously verified handles owned by the wallet without refreshing them. The default page size is 50.',
+  ],
+  chia_getContacts: [
+    'Contacts',
+    'Read a page of contacts',
+    'Searches the address book. Each approval shares up to 100 contacts, with a default of 50. Handle resolutions are cached.',
+  ],
+  chia_addContact: [
+    'Contacts',
+    'Suggest a new contact',
+    'Adds an address or handle after review. Names are limited to 64 characters and notes to 1,000 after trimming. Existing contacts cannot be edited through this method.',
+  ],
+} satisfies Record<
+  WalletConnectCommand,
+  [group: string, summary: string, description: string]
+>;
+
+// Viewers can otherwise suggest a maximum integer as the first page offset
+// or fill mutually dependent fields with unrelated placeholder strings.
+const examples: { [M in WalletConnectCommand]?: wire.Params<M> } = {
+  chip0002_getAssetBalance: { type: null, assetId: null },
+  chip0002_getAssetCoins: { type: null, assetId: null, limit: 10 },
+  chia_getAllOffers: {
+    offset: 0,
+    limit: 10,
+    status: 'active',
+    includeOfferData: false,
+  },
+  chia_getOfferRecord: { id: 'a'.repeat(64), includeOfferData: false },
+  chia_getContacts: { offset: 0, limit: 10 },
+  chia_getWalletBalances: { assetIds: [null] },
+};
+
+const approvalNotes = {
+  required: 'Sage asks the user to approve each request.',
+  includeOfferData:
+    'Sage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.',
+  none: 'Sage does not prompt for this method after session approval.',
+};
+
+function registry() {
+  return z.registry<{ id: string; description?: string }>();
+}
+
+function componentUri(id: string) {
+  return '#/components/schemas/' + id;
+}
+
+function content(
+  schemas: ReturnType<typeof registry>,
+  schema: z.ZodType,
+  name: string,
+  example?: unknown,
+) {
+  const id = schemas.get(schema)?.id ?? name;
+  if (!schemas.has(schema)) schemas.add(schema, { id });
+  return {
+    'application/json': { schema: { $ref: componentUri(id) }, example },
+  };
+}
+
+function components(
+  metadata: ReturnType<typeof registry>,
+  io: 'input' | 'output',
+) {
+  const { schemas } = z.toJSONSchema(metadata, {
+    io,
+    metadata,
+    uri: componentUri,
+  });
+  // These schemas live inside one OpenAPI document. Keep references relative
+  // to that document instead of giving each component its own schema resource.
+  for (const schema of Object.values(schemas)) {
+    delete schema.$schema;
+    delete schema.$id;
+  }
+  return schemas;
+}
+
+export function walletConnectOpenApi(version: string) {
+  // Inputs accept unknown keys that Zod strips. Results describe just the
+  // fields returned to the site, so keep the two conversions separate.
+  const inputs = registry()
+    .add(wire.coinType, {
+      id: 'CoinInput',
+      description: 'A parent coin ID, puzzle hash and amount in mojos.',
+    })
+    .add(wire.coinSpendType, {
+      id: 'CoinSpend',
+      description: 'The input coin, revealed puzzle and solution to spend it.',
+    })
+    .add(wire.spendBundleType, {
+      id: 'SpendBundle',
+      description: 'Coin spends and their aggregated signature.',
+    })
+    .add(wire.assetAmount, {
+      id: 'AssetAmount',
+      description:
+        'An offer amount in mojos. Use an empty assetId for XCH. A CAT can include a hidden puzzle hash.',
+    })
+    .add(wire.nftMint, {
+      id: 'NftMint',
+      description:
+        'Recipient, content, edition and royalty settings for a single mint. Royalty rates are in ten-thousandths.',
+    });
+  const outputs = registry()
+    .add(wire.coinType, {
+      id: 'Coin',
+      description: 'A coin returned by an asset query. Amounts are in mojos.',
+    })
+    .add(wire.nft, {
+      id: 'Nft',
+      description:
+        'An NFT with its current coin, collection, content links and royalty information.',
+    })
+    .add(wire.offerRecord, {
+      id: 'Offer',
+      description:
+        'An offer from the maker’s perspective. The signed offer string is optional and requires approval to share.',
+    })
+    .add(wire.offerAssetRecord, {
+      id: 'OfferAsset',
+      description:
+        'One side’s asset and amount. A null assetId means XCH. Royalty is an additional amount, and royaltyBasisPoints gives an NFT’s rate.',
+    })
+    .add(wire.partialOfferRecord, {
+      id: 'PartialOffer',
+      description:
+        'A partial offer’s remaining funds, terms and fills. Amounts that depend on unknown terms are null.',
+    })
+    .add(wire.handleRecord, {
+      id: 'Handle',
+      description:
+        'A handle mapping with its verification state and ownership change information.',
+    })
+    .add(wire.handleSlot, {
+      id: 'HandleSlot',
+      description: 'The on-chain registry slot for an XCHandle.',
+    })
+    .add(wire.pendingTransfer, {
+      id: 'PendingTransfer',
+      description:
+        'A proposed handle transfer and its earliest execution height.',
+    })
+    .add(wire.contactRecord, {
+      id: 'Contact',
+      description:
+        'An address book entry identified by its recipient. A handle’s cached resolution can be out of date.',
+    });
+
+  const names = Object.keys(
+    wire.walletConnectCommands,
+  ) as WalletConnectCommand[];
+  const paths = Object.fromEntries(
+    names.map((method) => {
+      const command = wire.walletConnectCommands[method];
+      const [group, summary, description] = methods[method];
+      const approval = command.confirm
+        ? 'required'
+        : wire.requiresApproval(method, { includeOfferData: true })
+          ? 'includeOfferData'
+          : 'none';
+
+      return [
+        '/' + method,
+        {
+          post: {
+            operationId: method,
+            tags: [group],
+            summary,
+            description: description + '\n\n' + approvalNotes[approval],
+            'x-sage-approval': approval,
+            requestBody: {
+              required: !command.paramsType.safeParse(undefined).success,
+              content: content(
+                inputs,
+                command.paramsType,
+                method + 'Params',
+                examples[method],
+              ),
+            },
+            responses: {
+              '200': {
+                description: 'WalletConnect result',
+                content: content(
+                  outputs,
+                  command.returnType,
+                  method + 'Result',
+                ),
+              },
+            },
+          },
+        },
+      ];
+    }),
+  );
+
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'Sage WalletConnect',
+      version,
+      description:
+        'Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nFor amounts larger than JavaScript’s safe integer range, use decimal strings. Sage also checks constraints such as expiration times and HTTPS icon URLs at runtime.',
+    },
+    paths,
+    components: {
+      schemas: {
+        ...components(inputs, 'input'),
+        ...components(outputs, 'output'),
+      },
+    },
+  };
+}

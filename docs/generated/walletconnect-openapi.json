@@ -1,0 +1,1753 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Sage WalletConnect",
+    "version": "0.14.0",
+    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nFor amounts larger than JavaScript’s safe integer range, use decimal strings. Sage also checks constraints such as expiration times and HTTPS icon URLs at runtime."
+  },
+  "paths": {
+    "/chip0002_chainId": {
+      "post": {
+        "operationId": "chip0002_chainId",
+        "tags": ["Connection"],
+        "summary": "Get the active chain",
+        "description": "Returns the network ID, falling back to the network name.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_chainIdParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_chainIdResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_connect": {
+      "post": {
+        "operationId": "chip0002_connect",
+        "tags": ["Connection"],
+        "summary": "Check the connection",
+        "description": "Returns true for compatibility with CHIP-0002. Establish a WalletConnect session before calling this method.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_connectParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_connectResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_getPublicKeys": {
+      "post": {
+        "operationId": "chip0002_getPublicKeys",
+        "tags": ["Connection"],
+        "summary": "List public keys",
+        "description": "Returns a page of derived public keys. Defaults to ten keys from offset zero, using unhardened derivation.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_getPublicKeysParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_getPublicKeysResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_filterUnlockedCoins": {
+      "post": {
+        "operationId": "chip0002_filterUnlockedCoins",
+        "tags": ["Coins"],
+        "summary": "Find spendable coins",
+        "description": "Pass coin IDs in `coinNames`. The result contains the spendable subset in `coin_ids`.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_filterUnlockedCoinsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_filterUnlockedCoinsResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_getAssetCoins": {
+      "post": {
+        "operationId": "chip0002_getAssetCoins",
+        "tags": ["Coins"],
+        "summary": "List coins for an asset",
+        "description": "For XCH set `type` and `assetId` to null. Use a hex asset ID for a CAT. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_getAssetCoinsParams"
+              },
+              "example": { "type": null, "assetId": null, "limit": 10 }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_getAssetCoinsResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_getAssetBalance": {
+      "post": {
+        "operationId": "chip0002_getAssetBalance",
+        "tags": ["Coins"],
+        "summary": "Get an asset balance",
+        "description": "Returns confirmed and spendable amounts as decimal strings, plus the spendable coin count. Set both fields to null for XCH. A watch-only wallet reports no spendable coins.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_getAssetBalanceParams"
+              },
+              "example": { "type": null, "assetId": null }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_getAssetBalanceResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_signCoinSpends": {
+      "post": {
+        "operationId": "chip0002_signCoinSpends",
+        "tags": ["Signing"],
+        "summary": "Sign coin spends",
+        "description": "Returns an aggregated signature without submitting the spends. Set `partialSign` to true to allow a partial signature.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_signCoinSpendsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_signCoinSpendsResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_signMessage": {
+      "post": {
+        "operationId": "chip0002_signMessage",
+        "tags": ["Signing"],
+        "summary": "Sign a message with a public key",
+        "description": "Returns the signature for the message using the wallet key identified by `publicKey`.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_signMessageParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_signMessageResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chip0002_sendTransaction": {
+      "post": {
+        "operationId": "chip0002_sendTransaction",
+        "tags": ["Signing"],
+        "summary": "Submit a signed spend bundle",
+        "description": "Submits an already signed bundle to peers. A status of 1 means success, 2 means pending and 3 means failure.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chip0002_sendTransactionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chip0002_sendTransactionResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_takeOffer": {
+      "post": {
+        "operationId": "chia_takeOffer",
+        "tags": ["Offers"],
+        "summary": "Take an offer",
+        "description": "For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_takeOfferParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_takeOfferResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_createPartialOffer": {
+      "post": {
+        "operationId": "chia_createPartialOffer",
+        "tags": ["Offers"],
+        "summary": "Create a partially fillable offer",
+        "description": "Submits a transaction locking the offered funds. `fee` pays for creation, `requiredFee` applies per fill, and `minRequestAmount` sets the minimum requested per fill. `expiresAt` uses Unix seconds.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_createPartialOfferParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_createPartialOfferResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_importOffer": {
+      "post": {
+        "operationId": "chia_importOffer",
+        "tags": ["Offers"],
+        "summary": "Import an offer",
+        "description": "Saves the offer and returns its ID. Importing can supply missing terms for a partial offer discovered on chain.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_importOfferParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_importOfferResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_createOffer": {
+      "post": {
+        "operationId": "chia_createOffer",
+        "tags": ["Offers"],
+        "summary": "Create a signed offer",
+        "description": "Specify what the maker offers and requests. The result contains the signed offer and its ID. Use `expiresAt` for a Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_createOfferParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_createOfferResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_cancelOffer": {
+      "post": {
+        "operationId": "chia_cancelOffer",
+        "tags": ["Offers"],
+        "summary": "Cancel an offer",
+        "description": "By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. Open partial offers cannot be removed this way.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_cancelOfferParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_cancelOfferResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getAllOffers": {
+      "post": {
+        "operationId": "chia_getAllOffers",
+        "tags": ["Offers"],
+        "summary": "List saved offers",
+        "description": "Returns up to 50 offers by default, newest first, and a total before pagination. Filter by status or kind. The maximum page size is 100.\n\nSage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.",
+        "x-sage-approval": "includeOfferData",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_getAllOffersParams"
+              },
+              "example": {
+                "offset": 0,
+                "limit": 10,
+                "status": "active",
+                "includeOfferData": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_getAllOffersResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getOfferRecord": {
+      "post": {
+        "operationId": "chia_getOfferRecord",
+        "tags": ["Offers"],
+        "summary": "Look up a saved offer",
+        "description": "Pass the 32-byte offer ID as 64 hex digits. A missing offer produces a `not_found` error.\n\nSage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.",
+        "x-sage-approval": "includeOfferData",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_getOfferRecordParams"
+              },
+              "example": {
+                "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "includeOfferData": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Offer" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getNfts": {
+      "post": {
+        "operationId": "chia_getNfts",
+        "tags": ["NFTs"],
+        "summary": "List NFTs",
+        "description": "Returns NFTs ordered by name, including hidden NFTs. The default page size is ten. Supply `collectionId` to limit results to one collection.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_getNftsParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/chia_getNftsResult" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getWalletBalances": {
+      "post": {
+        "operationId": "chia_getWalletBalances",
+        "tags": ["Tokens"],
+        "summary": "Get balances for multiple assets",
+        "description": "Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_getWalletBalancesParams"
+              },
+              "example": { "assetIds": [null] }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_getWalletBalancesResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_send": {
+      "post": {
+        "operationId": "chia_send",
+        "tags": ["Tokens"],
+        "summary": "Send XCH or a CAT",
+        "description": "Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_sendParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/chia_sendResult" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_bulkMintNfts": {
+      "post": {
+        "operationId": "chia_bulkMintNfts",
+        "tags": ["NFTs"],
+        "summary": "Mint multiple NFTs",
+        "description": "Mints NFTs with the supplied DID and submits the transaction. Returns the NFT IDs. Each nonempty URI list needs its corresponding hash.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_bulkMintNftsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_bulkMintNftsResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getAddress": {
+      "post": {
+        "operationId": "chia_getAddress",
+        "tags": ["Connection"],
+        "summary": "Get the receive address",
+        "description": "Returns the current receive address for the connected wallet.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_getAddressParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_getAddressResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_signMessageByAddress": {
+      "post": {
+        "operationId": "chia_signMessageByAddress",
+        "tags": ["Signing"],
+        "summary": "Sign a message by address",
+        "description": "Returns the public key and signature for the supplied message and wallet address.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_signMessageByAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_signMessageByAddressResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_resolveHandle": {
+      "post": {
+        "operationId": "chia_resolveHandle",
+        "tags": ["XCHandles"],
+        "summary": "Resolve a handle",
+        "description": "Check the verification state before using the address. Sage limits lookups and can return `rate_limited`.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_resolveHandleParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Handle" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getHandle": {
+      "post": {
+        "operationId": "chia_getHandle",
+        "tags": ["XCHandles"],
+        "summary": "Inspect a handle",
+        "description": "Returns the verified mapping, slot and pending transfer information. Check the verification and pending transfer states before use.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_getHandleParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_getHandleResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getOwnedHandles": {
+      "post": {
+        "operationId": "chia_getOwnedHandles",
+        "tags": ["XCHandles"],
+        "summary": "List owned handles",
+        "description": "Lists previously verified handles owned by the wallet without refreshing them. The default page size is 50.\n\nSage does not prompt for this method after session approval.",
+        "x-sage-approval": "none",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_getOwnedHandlesParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_getOwnedHandlesResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_getContacts": {
+      "post": {
+        "operationId": "chia_getContacts",
+        "tags": ["Contacts"],
+        "summary": "Read a page of contacts",
+        "description": "Searches the address book. Each approval shares up to 100 contacts, with a default of 50. Handle resolutions are cached.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/chia_getContactsParams"
+              },
+              "example": { "offset": 0, "limit": 10 }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_getContactsResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_addContact": {
+      "post": {
+        "operationId": "chia_addContact",
+        "tags": ["Contacts"],
+        "summary": "Suggest a new contact",
+        "description": "Adds an address or handle after review. Names are limited to 64 characters and notes to 1,000 after trimming. Existing contacts cannot be edited through this method.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_addContactParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Contact" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chia_updateCat": {
+      "post": {
+        "operationId": "chia_updateCat",
+        "tags": ["Tokens"],
+        "summary": "Update CAT details",
+        "description": "Suggest changes to a CAT already known to the wallet. Omitted fields are preserved. An icon URL must use HTTPS.\n\nSage asks the user to approve each request.",
+        "x-sage-approval": "required",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/chia_updateCatParams" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "WalletConnect result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/chia_updateCatResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CoinInput": {
+        "type": "object",
+        "properties": {
+          "parent_coin_info": { "type": "string" },
+          "puzzle_hash": { "type": "string" },
+          "amount": { "type": ["number", "string"] }
+        },
+        "required": ["parent_coin_info", "puzzle_hash", "amount"],
+        "description": "A parent coin ID, puzzle hash and amount in mojos."
+      },
+      "CoinSpend": {
+        "type": "object",
+        "properties": {
+          "coin": { "$ref": "#/components/schemas/CoinInput" },
+          "puzzle_reveal": { "type": "string" },
+          "solution": { "type": "string" }
+        },
+        "required": ["coin", "puzzle_reveal", "solution"],
+        "description": "The input coin, revealed puzzle and solution to spend it."
+      },
+      "SpendBundle": {
+        "type": "object",
+        "properties": {
+          "coin_spends": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CoinSpend" }
+          },
+          "aggregated_signature": { "type": "string" }
+        },
+        "required": ["coin_spends", "aggregated_signature"],
+        "description": "Coin spends and their aggregated signature."
+      },
+      "AssetAmount": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string" },
+          "hiddenPuzzleHash": { "type": "string" },
+          "amount": { "type": ["number", "string"] }
+        },
+        "required": ["assetId", "amount"],
+        "description": "An offer amount in mojos. Use an empty assetId for XCH. A CAT can include a hidden puzzle hash."
+      },
+      "NftMint": {
+        "type": "object",
+        "properties": {
+          "address": { "type": "string" },
+          "royaltyAddress": { "type": "string" },
+          "royaltyTenThousandths": { "type": "number" },
+          "dataUris": { "type": "array", "items": { "type": "string" } },
+          "dataHash": { "type": "string" },
+          "metadataUris": { "type": "array", "items": { "type": "string" } },
+          "metadataHash": { "type": "string" },
+          "licenseUris": { "type": "array", "items": { "type": "string" } },
+          "licenseHash": { "type": "string" },
+          "editionNumber": { "type": "number" },
+          "editionTotal": { "type": "number" }
+        },
+        "description": "Recipient, content, edition and royalty settings for a single mint. Royalty rates are in ten-thousandths."
+      },
+      "chip0002_chainIdParams": { "type": "object", "properties": {} },
+      "chip0002_connectParams": {
+        "type": "object",
+        "properties": { "eager": { "type": "boolean" } }
+      },
+      "chip0002_getPublicKeysParams": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "number" },
+          "offset": { "type": "number" },
+          "hardened": { "type": "boolean" }
+        }
+      },
+      "chip0002_filterUnlockedCoinsParams": {
+        "type": "object",
+        "properties": {
+          "coinNames": {
+            "minItems": 1,
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": ["coinNames"]
+      },
+      "chip0002_getAssetCoinsParams": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "anyOf": [
+              { "type": "string", "enum": ["cat", "nft", "did"] },
+              { "type": "null" }
+            ]
+          },
+          "assetId": { "type": ["string", "null"] },
+          "includedLocked": { "type": "boolean" },
+          "offset": { "type": "number" },
+          "limit": { "type": "number" }
+        },
+        "required": ["type", "assetId"]
+      },
+      "chip0002_getAssetBalanceParams": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "anyOf": [
+              { "type": "string", "enum": ["cat", "nft", "did"] },
+              { "type": "null" }
+            ]
+          },
+          "assetId": { "type": ["string", "null"] }
+        },
+        "required": ["type", "assetId"]
+      },
+      "chip0002_signCoinSpendsParams": {
+        "type": "object",
+        "properties": {
+          "coinSpends": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CoinSpend" }
+          },
+          "partialSign": { "type": "boolean" }
+        },
+        "required": ["coinSpends"]
+      },
+      "chip0002_signMessageParams": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" },
+          "publicKey": { "type": "string" }
+        },
+        "required": ["message", "publicKey"]
+      },
+      "chip0002_sendTransactionParams": {
+        "type": "object",
+        "properties": {
+          "spendBundle": { "$ref": "#/components/schemas/SpendBundle" }
+        },
+        "required": ["spendBundle"]
+      },
+      "chia_takeOfferParams": {
+        "type": "object",
+        "properties": {
+          "offer": { "type": "string" },
+          "fee": { "type": ["number", "string"] },
+          "amount": { "type": ["number", "string"] }
+        },
+        "required": ["offer"]
+      },
+      "chia_createPartialOfferParams": {
+        "type": "object",
+        "properties": {
+          "offerAsset": { "$ref": "#/components/schemas/AssetAmount" },
+          "requestAsset": { "$ref": "#/components/schemas/AssetAmount" },
+          "minRequestAmount": { "type": ["number", "string"] },
+          "requiredFee": { "type": ["number", "string"] },
+          "expiresAt": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 253402300799
+          },
+          "expiresAtSecond": { "not": {} },
+          "fee": { "type": ["number", "string"] }
+        },
+        "required": ["offerAsset", "requestAsset"]
+      },
+      "chia_importOfferParams": {
+        "type": "object",
+        "properties": { "offer": { "type": "string" } },
+        "required": ["offer"]
+      },
+      "chia_createOfferParams": {
+        "type": "object",
+        "properties": {
+          "offerAssets": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AssetAmount" }
+          },
+          "requestAssets": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AssetAmount" }
+          },
+          "fee": { "type": ["number", "string"] },
+          "expiresAt": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 253402300799
+          },
+          "expiresAtSecond": { "not": {} }
+        },
+        "required": ["offerAssets", "requestAssets"]
+      },
+      "chia_cancelOfferParams": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "fee": { "type": ["number", "string"] },
+          "offChain": { "type": "boolean" }
+        },
+        "required": ["id"]
+      },
+      "chia_getAllOffersParams": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "active", "completed", "cancelled", "expired"]
+          },
+          "kind": { "type": "string", "enum": ["normal", "partial"] },
+          "sortMode": { "type": "string", "enum": ["created", "expiration"] },
+          "ascending": { "type": "boolean" },
+          "includeOfferData": { "type": "boolean" }
+        }
+      },
+      "chia_getOfferRecordParams": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+          "includeOfferData": { "type": "boolean" }
+        },
+        "required": ["id"]
+      },
+      "chia_getNftsParams": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "number" },
+          "offset": { "type": "number" },
+          "collectionId": { "type": "string" }
+        }
+      },
+      "chia_getWalletBalancesParams": {
+        "type": "object",
+        "properties": {
+          "assetIds": {
+            "anyOf": [
+              {
+                "maxItems": 100,
+                "type": "array",
+                "items": { "type": ["string", "null"] }
+              },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "chia_sendParams": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string" },
+          "amount": { "type": ["number", "string"] },
+          "fee": { "type": ["number", "string"] },
+          "address": { "type": "string" },
+          "memos": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["amount", "address"]
+      },
+      "chia_bulkMintNftsParams": {
+        "type": "object",
+        "properties": {
+          "did": { "type": "string" },
+          "nfts": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NftMint" }
+          },
+          "fee": { "type": ["number", "string"] }
+        },
+        "required": ["did", "nfts"]
+      },
+      "chia_getAddressParams": { "type": "object", "properties": {} },
+      "chia_signMessageByAddressParams": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" },
+          "address": { "type": "string" }
+        },
+        "required": ["message", "address"]
+      },
+      "chia_resolveHandleParams": {
+        "type": "object",
+        "properties": { "handle": { "type": "string" } },
+        "required": ["handle"]
+      },
+      "chia_getHandleParams": {
+        "type": "object",
+        "properties": { "handle": { "type": "string" } },
+        "required": ["handle"]
+      },
+      "chia_getOwnedHandlesParams": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "number" },
+          "offset": { "type": "number" }
+        }
+      },
+      "chia_getContactsParams": {
+        "type": "object",
+        "properties": {
+          "search": { "type": "string" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "chia_addContactParams": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "recipient": { "type": "string", "minLength": 1 },
+          "note": { "type": "string" }
+        },
+        "required": ["name", "recipient"]
+      },
+      "chia_updateCatParams": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "pattern": "^(0x)?[0-9a-fA-F]{64}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "ticker": { "type": "string", "minLength": 1, "maxLength": 16 },
+          "iconUrl": { "type": "string", "maxLength": 512, "format": "uri" },
+          "description": { "type": "string", "maxLength": 280 }
+        },
+        "required": ["assetId"]
+      },
+      "Coin": {
+        "type": "object",
+        "properties": {
+          "parent_coin_info": { "type": "string" },
+          "puzzle_hash": { "type": "string" },
+          "amount": { "type": ["number", "string"] }
+        },
+        "required": ["parent_coin_info", "puzzle_hash", "amount"],
+        "additionalProperties": false,
+        "description": "A coin returned by an asset query. Amounts are in mojos."
+      },
+      "Nft": {
+        "type": "object",
+        "properties": {
+          "launcherId": { "type": "string" },
+          "collectionId": { "type": ["string", "null"] },
+          "collectionName": { "type": ["string", "null"] },
+          "minterDid": { "type": ["string", "null"] },
+          "ownerDid": { "type": ["string", "null"] },
+          "name": { "type": ["string", "null"] },
+          "createdHeight": { "type": ["number", "null"] },
+          "coinId": { "type": "string" },
+          "address": { "type": "string" },
+          "royaltyAddress": { "type": "string" },
+          "royaltyTenThousandths": { "type": "number" },
+          "dataUris": { "type": "array", "items": { "type": "string" } },
+          "dataHash": { "type": ["string", "null"] },
+          "metadataUris": { "type": "array", "items": { "type": "string" } },
+          "metadataHash": { "type": ["string", "null"] },
+          "licenseUris": { "type": "array", "items": { "type": "string" } },
+          "licenseHash": { "type": ["string", "null"] },
+          "editionNumber": { "type": ["number", "null"] },
+          "editionTotal": { "type": ["number", "null"] }
+        },
+        "required": [
+          "launcherId",
+          "collectionId",
+          "collectionName",
+          "minterDid",
+          "ownerDid",
+          "name",
+          "createdHeight",
+          "coinId",
+          "address",
+          "royaltyAddress",
+          "royaltyTenThousandths",
+          "dataUris",
+          "dataHash",
+          "metadataUris",
+          "metadataHash",
+          "licenseUris",
+          "licenseHash",
+          "editionNumber",
+          "editionTotal"
+        ],
+        "additionalProperties": false,
+        "description": "An NFT with its current coin, collection, content links and royalty information."
+      },
+      "Offer": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string", "enum": ["normal", "partial"] },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "active", "completed", "cancelled", "expired"]
+          },
+          "creationTimestamp": { "type": "number" },
+          "expirationHeight": { "type": ["number", "null"] },
+          "expirationTimestamp": { "type": ["number", "null"] },
+          "fee": { "type": "string" },
+          "offered": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/OfferAsset" }
+          },
+          "requested": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/OfferAsset" }
+          },
+          "partial": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PartialOffer" },
+              { "type": "null" }
+            ]
+          },
+          "offer": { "type": "string" }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "creationTimestamp",
+          "expirationHeight",
+          "expirationTimestamp",
+          "fee",
+          "offered",
+          "requested",
+          "partial"
+        ],
+        "additionalProperties": false,
+        "description": "An offer from the maker’s perspective. The signed offer string is optional and requires approval to share."
+      },
+      "OfferAsset": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": ["string", "null"] },
+          "kind": {
+            "type": "string",
+            "enum": ["token", "nft", "did", "option"]
+          },
+          "name": { "type": ["string", "null"] },
+          "ticker": { "type": ["string", "null"] },
+          "precision": { "type": "number" },
+          "amount": { "type": "string" },
+          "royalty": { "type": "string" },
+          "royaltyBasisPoints": { "type": ["number", "null"] },
+          "revocationAddress": { "type": ["string", "null"] }
+        },
+        "required": [
+          "assetId",
+          "kind",
+          "name",
+          "ticker",
+          "precision",
+          "amount",
+          "royalty",
+          "royaltyBasisPoints",
+          "revocationAddress"
+        ],
+        "additionalProperties": false,
+        "description": "One side’s asset and amount. A null assetId means XCH. Royalty is an additional amount, and royaltyBasisPoints gives an NFT’s rate."
+      },
+      "PartialOffer": {
+        "type": "object",
+        "properties": {
+          "coinId": { "type": ["string", "null"] },
+          "isVerified": { "type": "boolean" },
+          "totalOfferedAmount": { "type": "string" },
+          "remainingOfferedAmount": { "type": "string" },
+          "filledOfferedAmount": { "type": "string" },
+          "filledRequestedAmount": { "type": "string" },
+          "remainingRequestedAmount": { "type": ["string", "null"] },
+          "minRequestedAmount": { "type": ["string", "null"] },
+          "requiredFee": { "type": ["string", "null"] },
+          "priceNumerator": { "type": ["string", "null"] },
+          "priceDenominator": { "type": ["string", "null"] },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "coinId": { "type": "string" },
+                "requestedAmount": { "type": "string" },
+                "offeredAmount": { "type": "string" },
+                "height": { "type": "number" },
+                "timestamp": { "type": ["number", "null"] }
+              },
+              "required": [
+                "coinId",
+                "requestedAmount",
+                "offeredAmount",
+                "height",
+                "timestamp"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "coinId",
+          "isVerified",
+          "totalOfferedAmount",
+          "remainingOfferedAmount",
+          "filledOfferedAmount",
+          "filledRequestedAmount",
+          "remainingRequestedAmount",
+          "minRequestedAmount",
+          "requiredFee",
+          "priceNumerator",
+          "priceDenominator",
+          "fills"
+        ],
+        "additionalProperties": false,
+        "description": "A partial offer’s remaining funds, terms and fills. Amounts that depend on unknown terms are null."
+      },
+      "Handle": {
+        "type": "object",
+        "properties": {
+          "handle": { "type": "string" },
+          "handleHash": { "type": "string" },
+          "address": { "type": "string" },
+          "status": { "type": "string", "enum": ["verified", "changed"] },
+          "previousAddress": { "type": ["string", "null"] },
+          "lastSentAddress": { "type": ["string", "null"] },
+          "changedFrom": { "type": ["string", "null"] },
+          "cached": { "type": "boolean" },
+          "verification": {
+            "type": "string",
+            "enum": ["verified", "outdated", "unverified", "stale", "expired"]
+          },
+          "verificationReason": { "type": ["string", "null"] },
+          "ownerLauncherId": { "type": "string" },
+          "resolvedLauncherId": { "type": "string" },
+          "expiration": { "type": "number" },
+          "slotCoinId": { "type": "string" },
+          "slotConfirmationHeight": { "type": "number" },
+          "resolvedCoinId": { "type": "string" },
+          "resolvedConfirmationHeight": { "type": "number" },
+          "updatedHeight": { "type": "number" },
+          "verifiedHeight": { "type": "number" },
+          "verifiedTimestamp": { "type": "number" },
+          "lastVerifiedAt": { "type": "number" }
+        },
+        "required": [
+          "handle",
+          "handleHash",
+          "address",
+          "status",
+          "previousAddress",
+          "lastSentAddress",
+          "changedFrom",
+          "cached",
+          "verification",
+          "verificationReason",
+          "ownerLauncherId",
+          "resolvedLauncherId",
+          "expiration",
+          "slotCoinId",
+          "slotConfirmationHeight",
+          "resolvedCoinId",
+          "resolvedConfirmationHeight",
+          "updatedHeight",
+          "verifiedHeight",
+          "verifiedTimestamp",
+          "lastVerifiedAt"
+        ],
+        "additionalProperties": false,
+        "description": "A handle mapping with its verification state and ownership change information."
+      },
+      "HandleSlot": {
+        "type": "object",
+        "properties": {
+          "registryLauncherId": { "type": "string" },
+          "counter": { "type": "number" },
+          "leftHandleHash": { "type": "string" },
+          "rightHandleHash": { "type": "string" },
+          "parentId": { "type": "string" },
+          "parentParentId": { "type": "string" },
+          "parentInnerPuzzleHash": { "type": "string" },
+          "indexedHeight": { "type": "number" }
+        },
+        "required": [
+          "registryLauncherId",
+          "counter",
+          "leftHandleHash",
+          "rightHandleHash",
+          "parentId",
+          "parentParentId",
+          "parentInnerPuzzleHash",
+          "indexedHeight"
+        ],
+        "additionalProperties": false,
+        "description": "The on-chain registry slot for an XCHandle."
+      },
+      "PendingTransfer": {
+        "type": "object",
+        "properties": {
+          "newOwnerLauncherId": { "type": "string" },
+          "newResolvedLauncherId": { "type": "string" },
+          "minimumExecutionHeight": { "type": "number" },
+          "initiatorCoinId": { "type": "string" },
+          "executorCoinId": { "type": "string" },
+          "updateConfirmationHeight": { "type": "number" },
+          "updateSlotCoinId": { "type": ["string", "null"] }
+        },
+        "required": [
+          "newOwnerLauncherId",
+          "newResolvedLauncherId",
+          "minimumExecutionHeight",
+          "initiatorCoinId",
+          "executorCoinId",
+          "updateConfirmationHeight",
+          "updateSlotCoinId"
+        ],
+        "additionalProperties": false,
+        "description": "A proposed handle transfer and its earliest execution height."
+      },
+      "Contact": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "note": { "type": ["string", "null"] },
+          "kind": { "type": "string", "enum": ["address", "handle"] },
+          "recipient": { "type": "string" },
+          "handle": { "type": ["string", "null"] },
+          "address": { "type": ["string", "null"] },
+          "resolution": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/Handle" },
+              { "type": "null" }
+            ]
+          },
+          "createdAt": { "type": "number" },
+          "updatedAt": { "type": "number" }
+        },
+        "required": [
+          "name",
+          "note",
+          "kind",
+          "recipient",
+          "handle",
+          "address",
+          "resolution",
+          "createdAt",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "An address book entry identified by its recipient. A handle’s cached resolution can be out of date."
+      },
+      "chip0002_chainIdResult": { "type": "string" },
+      "chip0002_connectResult": { "type": "boolean" },
+      "chip0002_getPublicKeysResult": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "chip0002_filterUnlockedCoinsResult": {
+        "type": "object",
+        "properties": {
+          "coin_ids": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["coin_ids"],
+        "additionalProperties": false
+      },
+      "chip0002_getAssetCoinsResult": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "coin": { "$ref": "#/components/schemas/Coin" },
+            "coinName": { "type": "string" },
+            "puzzle": { "type": "string" },
+            "confirmedBlockIndex": { "type": "number" },
+            "locked": { "type": "boolean" },
+            "lineageProof": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "parentName": { "type": ["string", "null"] },
+                    "innerPuzzleHash": { "type": ["string", "null"] },
+                    "amount": { "type": ["number", "string", "null"] }
+                  },
+                  "required": ["parentName", "innerPuzzleHash", "amount"],
+                  "additionalProperties": false
+                },
+                { "type": "null" }
+              ]
+            }
+          },
+          "required": [
+            "coin",
+            "coinName",
+            "puzzle",
+            "confirmedBlockIndex",
+            "locked",
+            "lineageProof"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "chip0002_getAssetBalanceResult": {
+        "type": "object",
+        "properties": {
+          "confirmed": { "type": "string" },
+          "spendable": { "type": "string" },
+          "spendableCoinCount": { "type": "number" }
+        },
+        "required": ["confirmed", "spendable", "spendableCoinCount"],
+        "additionalProperties": false
+      },
+      "chip0002_signCoinSpendsResult": { "type": "string" },
+      "chip0002_signMessageResult": { "type": "string" },
+      "chip0002_sendTransactionResult": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "number" },
+          "error": { "type": ["string", "null"] }
+        },
+        "required": ["status", "error"],
+        "additionalProperties": false
+      },
+      "chia_takeOfferResult": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "chia_createPartialOfferResult": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "offer": { "type": "string" },
+          "transactionId": { "type": "string" }
+        },
+        "required": ["id", "offer", "transactionId"],
+        "additionalProperties": false
+      },
+      "chia_importOfferResult": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "chia_createOfferResult": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "offer": { "type": "string" }
+        },
+        "required": ["id", "offer"],
+        "additionalProperties": false
+      },
+      "chia_cancelOfferResult": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "chia_getAllOffersResult": {
+        "type": "object",
+        "properties": {
+          "offers": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Offer" }
+          },
+          "total": { "type": "number" }
+        },
+        "required": ["offers", "total"],
+        "additionalProperties": false
+      },
+      "chia_getNftsResult": {
+        "type": "object",
+        "properties": {
+          "nfts": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Nft" }
+          }
+        },
+        "required": ["nfts"],
+        "additionalProperties": false
+      },
+      "chia_getWalletBalancesResult": {
+        "type": "object",
+        "properties": {
+          "balances": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "assetId": { "type": ["string", "null"] },
+                "confirmed": { "type": "string" },
+                "spendable": { "type": "string" }
+              },
+              "required": ["assetId", "confirmed", "spendable"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["balances"],
+        "additionalProperties": false
+      },
+      "chia_sendResult": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "chia_bulkMintNftsResult": {
+        "type": "object",
+        "properties": {
+          "nftIds": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["nftIds"],
+        "additionalProperties": false
+      },
+      "chia_getAddressResult": {
+        "type": "object",
+        "properties": { "address": { "type": "string" } },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "chia_signMessageByAddressResult": {
+        "type": "object",
+        "properties": {
+          "publicKey": { "type": "string" },
+          "signature": { "type": "string" }
+        },
+        "required": ["publicKey", "signature"],
+        "additionalProperties": false
+      },
+      "chia_getHandleResult": {
+        "type": "object",
+        "properties": {
+          "handle": { "$ref": "#/components/schemas/Handle" },
+          "slot": { "$ref": "#/components/schemas/HandleSlot" },
+          "pendingTransferStatus": {
+            "type": "string",
+            "enum": ["none", "verified", "unverified", "unavailable"]
+          },
+          "pendingTransfer": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PendingTransfer" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": [
+          "handle",
+          "slot",
+          "pendingTransferStatus",
+          "pendingTransfer"
+        ],
+        "additionalProperties": false
+      },
+      "chia_getOwnedHandlesResult": {
+        "type": "object",
+        "properties": {
+          "handles": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Handle" }
+          },
+          "total": { "type": "number" }
+        },
+        "required": ["handles", "total"],
+        "additionalProperties": false
+      },
+      "chia_getContactsResult": {
+        "type": "object",
+        "properties": {
+          "contacts": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Contact" }
+          },
+          "total": { "type": "number" }
+        },
+        "required": ["contacts", "total"],
+        "additionalProperties": false
+      },
+      "chia_updateCatResult": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  }
+}

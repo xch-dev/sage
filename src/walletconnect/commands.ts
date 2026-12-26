@@ -261,7 +261,7 @@ export const walletConnectCommands = {
   },
   chip0002_filterUnlockedCoins: {
     paramsType: z.object({ coinNames: z.array(z.string()).min(1) }),
-    returnType: z.array(z.string()),
+    returnType: z.object({ coin_ids: z.array(z.string()) }),
     confirm: false,
   },
   chip0002_getAssetCoins: {
@@ -627,6 +627,24 @@ export const walletConnectCommands = {
 
 // Define a union of valid commands
 export type WalletConnectCommand = keyof typeof walletConnectCommands;
+
+// The documentation generator names these shared schemas without registering
+// global Zod metadata in the wallet.
+export {
+  assetAmount,
+  coinSpendType,
+  coinType,
+  contactRecord,
+  handleRecord,
+  handleSlot,
+  nft,
+  nftMint,
+  offerAssetRecord,
+  offerRecord,
+  partialOfferRecord,
+  pendingTransfer,
+  spendBundleType,
+};
 
 type Config<C extends WalletConnectCommand> = (typeof walletConnectCommands)[C];
 

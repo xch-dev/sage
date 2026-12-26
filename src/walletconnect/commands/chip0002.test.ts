@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   commands: {
+    filterUnlockedCoins: vi.fn(),
     getAssetBalance: vi.fn(),
     getAssetCoins: vi.fn(),
   },
@@ -12,8 +13,22 @@ vi.mock('@/bindings', () => ({
   events: { syncEvent: { listen: vi.fn() } },
 }));
 
-const { handleGetAssetBalance } = await import('./chip0002');
-const { parseCommand } = await import('../commands');
+const { handleFilterUnlockedCoins, handleGetAssetBalance } =
+  await import('./chip0002');
+const { parseCommand, walletConnectCommands } = await import('../commands');
+
+it('describes the unlocked coin IDs exactly as the handler returns them', async () => {
+  const unlocked = 'a'.repeat(64);
+  const response = { coin_ids: [unlocked] };
+  mocks.commands.filterUnlockedCoins.mockResolvedValue(response);
+  const result = await handleFilterUnlockedCoins({
+    coinNames: [unlocked, 'b'.repeat(64)],
+  });
+  expect(result).toEqual(response);
+  expect(
+    walletConnectCommands.chip0002_filterUnlockedCoins.returnType.parse(result),
+  ).toEqual(response);
+});
 
 describe('chip0002_getAssetBalance', () => {
   beforeEach(() => {
