@@ -476,6 +476,57 @@ async fn test_unguaranteed_payments() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The wallet can insist on a payment by a coin that anyone can take the rest of. That payment is still
+/// guaranteed, as long as it isn't made twice.
+#[test(tokio::test)]
+async fn test_guaranteed_payment_next_to_another() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let own = alice.puzzle_hash;
+    let coin = wallet_coin(&alice, 1);
+    let settlement = Coin::new(coin.coin_id(), settlement_puzzle_hash(), 1000);
+    let mut ctx = SpendContext::new();
+
+    let pay = |nonce, puzzle_hash, amount| {
+        let payment = Payment::new(puzzle_hash, amount, Memos::None);
+        NotarizedPayment::new(nonce, vec![payment])
+    };
+    let change = pay(coin.coin_id(), own, 100);
+    let hash = tree_hash_notarized_payment(&ctx, &change);
+    let given = Conditions::new()
+        .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+        .with(payment_assertion(settlement_puzzle_hash(), hash));
+    let given = spend(&alice, coin, given)?;
+
+    let payments_of = vec![change, pay(OTHER, OTHER, 800), pay(OTHER, own, 50)];
+    let paid =
+        SettlementLayer.construct_spend(&mut ctx, SettlementPaymentsSolution::new(payments_of))?;
+    ctx.spend(settlement, paid)?;
+    let paid = ctx.take().remove(0);
+    let left_out = [(settlement.coin_id(), vec![(own, 50)])];
+
+    let result = requested(&alice, vec![given.clone(), paid.clone()]).await?;
+    assert_eq!(result.certain.inputs.len(), 1);
+    assert_eq!(payments(&result.unguaranteed), left_out);
+
+    // Another coin makes the same payment, and it only has to be made once.
+    let (again, _) = settle(OTHER, 100, coin.coin_id(), &[(own, 100)])?;
+    let again_coin_id = again.coin.coin_id();
+    let shown_again = (again_coin_id, vec![(own, 100)]);
+    for coin_spends in [
+        vec![given.clone(), paid.clone(), again.clone()],
+        vec![given, again, paid],
+    ] {
+        let result = requested(&alice, coin_spends).await?;
+        assert!(shown(&result.certain).contains(&shown_again));
+        assert_eq!(
+            payments(&result.unguaranteed),
+            [(settlement.coin_id(), vec![(own, 100), (own, 50)])]
+        );
+    }
+
+    Ok(())
+}
+
 /// If the change is insisted on, it's clear where all of the coin goes.
 #[test(tokio::test)]
 async fn test_payment_from_own_settlement_coin() -> anyhow::Result<()> {

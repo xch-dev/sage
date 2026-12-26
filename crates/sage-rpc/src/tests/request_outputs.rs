@@ -361,6 +361,70 @@ async fn payments_that_are_not_guaranteed_are_listed() -> Result<()> {
     Ok(())
 }
 
+/// Whatever else others can still do with a payment is shown as well.
+#[tokio::test]
+async fn payments_that_are_not_guaranteed_keep_their_warnings() -> Result<()> {
+    let requester = Requester::new().await?;
+    let own = requester.puzzle_hash;
+    let mut ctx = SpendContext::new();
+    requester.layer.spend(
+        &mut ctx,
+        requester.coin,
+        Conditions::new().reserve_fee(1000),
+    )?;
+    let own_spends = ctx.take();
+
+    let view = async |mut others: Vec<CoinSpend>| {
+        others.extend(own_spends.clone());
+        let summary = requester.view(&others).await?;
+        assert_eq!(summary.inputs.len(), 1);
+        assert_eq!(summary.fee.to_u64(), Some(1000));
+        let mut payments = summary.unguaranteed_payments;
+        assert_eq!(payments.len(), 1);
+        assert_eq!(payments[0].outputs.len(), 1);
+        let input = payments.remove(0);
+        anyhow::Ok((input.asset.expect("no asset"), input.outputs[0].clone()))
+    };
+
+    let (asset, output) = view(vec![token_spend(OTHER, Some(OTHER), own)?]).await?;
+    assert!(asset.revocation_address.is_some());
+    assert!(output.receiving);
+
+    let clawback = ClawbackV2::new(OTHER, own, 1 << 40, 1, true);
+    let memos = ctx.memos(&(own, (clawback.memo(), ())))?;
+    let given = Conditions::new().create_coin(clawback.tree_hash().into(), 1, memos);
+    spend_other_nft(&mut ctx, given)?;
+    let (asset, output) = view(ctx.take()).await?;
+    assert_eq!(asset.kind, AssetKind::Nft);
+    let clawback = output.clawback.expect("no clawback");
+    assert_eq!(clawback.receiver_address, address(own)?);
+    assert_eq!(clawback.sender_address, address(OTHER)?);
+
+    for list in [Some(OTHER), None] {
+        let puzzle = ctx.alloc(&1)?;
+        let anyone = ctx.tree_hash(puzzle).into();
+        let launcher = Launcher::new(MERCHANT, 1);
+        let (_, did) = launcher.create_eve_did(&mut ctx, anyone, list, 1, HashedPtr::NIL)?;
+        ctx.take();
+        let mut received = did.info;
+        received.p2_puzzle_hash = own;
+        let hint = ctx.hint(own)?;
+        let given = Conditions::new().create_coin(
+            received.inner_puzzle_hash().into(),
+            did.coin.amount,
+            hint,
+        );
+        let solution = ctx.alloc(&given)?;
+        did.spend(&mut ctx, Spend::new(puzzle, solution))?;
+        let (asset, output) = view(ctx.take()).await?;
+        assert_eq!(asset.kind, AssetKind::Did);
+        assert_eq!(output.address, address(own)?);
+        assert_eq!(output.is_recoverable, list.is_some());
+    }
+
+    Ok(())
+}
+
 /// What a genuine swap pays is guaranteed, even if there's something else that isn't.
 #[tokio::test]
 async fn payments_of_a_swap_are_guaranteed() -> Result<()> {

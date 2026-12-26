@@ -35,17 +35,15 @@ impl Wallet {
         coin_spends: Vec<CoinSpend>,
         signed: &SignedCoins,
     ) -> Result<RequestedTransaction, WalletError> {
-        let mut certain = self
+        let (mut certain, mut guaranteed) = self
             .certain_transaction(coin_spends.clone(), signed)
             .await?;
 
         // If the wallet doesn't sign anything, it doesn't insist on anything either.
-        let guaranteed: HashSet<Bytes32> = if signed.is_empty() {
-            HashSet::new()
-        } else {
+        if !signed.is_empty() {
             let outputs = certain.inputs.iter().flat_map(|input| &input.outputs);
-            outputs.map(|output| output.coin.coin_id()).collect()
-        };
+            guaranteed.extend(outputs.map(|output| output.coin.coin_id()));
+        }
         let spent: HashSet<Bytes32> = coin_spends
             .iter()
             .map(|coin_spend| coin_spend.coin.coin_id())
@@ -114,13 +112,16 @@ impl Wallet {
     ///
     /// If the wallet doesn't sign anything, it has nothing to lose, so everything is included.
     /// Otherwise, spends of others that can't be read are left out as well.
+    ///
+    /// This also returns the coins that the wallet insists on even though they aren't included,
+    /// because they come from a settlement coin that anyone can take the rest of.
     async fn certain_transaction(
         &self,
         coin_spends: Vec<CoinSpend>,
         signed: &SignedCoins,
-    ) -> Result<Transaction, WalletError> {
+    ) -> Result<(Transaction, HashSet<Bytes32>), WalletError> {
         if signed.is_empty() {
-            return Transaction::from_coin_spends(coin_spends);
+            return Ok((Transaction::from_coin_spends(coin_spends)?, HashSet::new()));
         }
 
         let transaction = Transaction::from_coin_spends(
@@ -166,6 +167,7 @@ impl Wallet {
 
         // Making a payment once is enough, no matter how many times it's asked for.
         let mut payments = certain.asserted;
+        let mut omitted: HashMap<Announcement, Vec<Bytes32>> = HashMap::new();
         let mut declared_fee = 0;
         let mut left_over = 0i128;
         let mut certain_inputs = Vec::new();
@@ -208,6 +210,7 @@ impl Wallet {
                 input.outputs.clear();
             } else {
                 let mut paid = HashSet::new();
+                let mut bound: HashMap<Announcement, Vec<Bytes32>> = HashMap::new();
                 let mut outputs = Vec::new();
 
                 for payment in notarized_payments {
@@ -231,6 +234,11 @@ impl Wallet {
                         let mut output = input.outputs.swap_remove(index);
                         output.is_shared = !is_bound && !is_strike;
 
+                        if is_bound {
+                            let coin_ids = bound.entry(payment.announcement).or_default();
+                            coin_ids.push(output.coin.coin_id());
+                        }
+
                         // Whoever made an option is owed the strike payment for what's in it.
                         if is_bound || !self.is_receiving(&output).await? {
                             outputs.push(output);
@@ -247,12 +255,16 @@ impl Wallet {
 
                 // Anyone can take whatever isn't paid to somebody from what the wallet sent here.
                 if input.outputs.is_empty() || (is_created && left > 0) {
+                    for (announcement, coin_ids) in bound {
+                        omitted.entry(announcement).or_insert(coin_ids);
+                    }
                     continue;
                 }
 
                 // Paying more than the coin has uses what others leave, such as the wallet's coins.
                 unused = left.min(0);
                 payments.retain(|announcement| !paid.contains(announcement));
+                omitted.retain(|announcement, _| !paid.contains(announcement));
             }
 
             input
@@ -292,13 +304,14 @@ impl Wallet {
             .actual_fee
             .and_then(|fee| fee.checked_sub(others_fee));
 
-        Ok(Transaction {
+        let transaction = Transaction {
             // Only this transaction can count on these fees.
             fee: declared_fee,
             // Spends that aren't certain can't be relied on to use what the wallet's coins leave.
             actual_fee: actual_fee.max(u64::try_from(left_over).ok()),
             inputs: certain_inputs,
-        })
+        };
+        Ok((transaction, omitted.into_values().flatten().collect()))
     }
 
     /// The XCH in a coin that this wallet has saved the puzzle of. A singleton needs 1 mojo for itself.
