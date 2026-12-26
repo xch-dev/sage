@@ -1,14 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   appIconFromCommonView,
   AppModalShell,
   UpdateDecisionPermissionEditor,
 } from 'sage-app-ui';
-import {
-  formatSageError,
-  getSageSystemClient,
-  type SageGrantedPermissionsInput,
-} from 'sage-system-app-sdk';
+import { formatSageError, getSageSystemClient } from 'sage-system-app-sdk';
 import type { LoadState } from '../types';
 import { definitionMap } from '../utils/definitions';
 import { NoUpdateBody } from './NoUpdateBody';
@@ -53,32 +49,11 @@ export function UpdateReviewBody({
         }
       : null;
 
-  const sensitiveGrants =
+  const review =
     pendingUpdate?.decision.kind === 'review'
-      ? pendingUpdate.decision.sensitiveGrants
-      : [];
-  const additionalGrantedPermissions =
-    useMemo<SageGrantedPermissionsInput>(() => {
-      const decision = pendingUpdate?.decision;
-
-      if (decision?.kind !== 'review') {
-        return {
-          capabilities: [],
-          network: {
-            whitelist: [],
-            whitelistByNetwork: {},
-          },
-        };
-      }
-
-      return {
-        capabilities: decision.requiredUserGrantableCapabilities ?? [],
-        network: {
-          whitelist: decision.requiredNetworkWhitelist ?? [],
-          whitelistByNetwork: decision.requiredNetworkWhitelistByNetwork ?? {},
-        },
-      };
-    }, [pendingUpdate?.decision]);
+      ? pendingUpdate.decision
+      : undefined;
+  const sensitiveGrants = review?.sensitiveGrants ?? [];
 
   async function close() {
     const client = await getSageSystemClient();
@@ -102,7 +77,13 @@ export function UpdateReviewBody({
 
       await client.appUpdate.applyUpdate({
         appId,
-        additionalGrantedPermissions,
+        additionalGrantedPermissions: {
+          capabilities: review?.requiredUserGrantableCapabilities ?? [],
+          network: {
+            whitelist: review?.requiredNetworkWhitelist ?? [],
+            whitelistByNetwork: review?.requiredNetworkWhitelistByNetwork ?? {},
+          },
+        },
         reviewedManifestHash,
         reviewedSensitiveCapabilities: sensitiveGrants.map(
           ({ capability }) => capability,

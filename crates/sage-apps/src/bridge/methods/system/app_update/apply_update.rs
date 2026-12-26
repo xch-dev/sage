@@ -70,7 +70,7 @@ impl BridgeMethod for AppUpdateApplyUpdate {
                     tools.host_state,
                     &params.app_id,
                     Some(review),
-                    Some(&params.reviewed_manifest_hash),
+                    &params.reviewed_manifest_hash,
                 )
                 .await
             }

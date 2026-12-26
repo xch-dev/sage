@@ -56,7 +56,7 @@ it('allows retrying or closing an unavailable review', async () => {
   expect(applyUpdate).not.toHaveBeenCalled();
 });
 
-it.each([
+const cases = [
   {
     kind: 'installed',
     capability: 'wallet.get_secret_key',
@@ -70,85 +70,106 @@ it.each([
     retained: false,
   },
   { kind: 'installed', capability: null, label: null, retained: false },
-] as const)(
-  'reviews $kind updates with $capability separately from new grants',
-  async ({ kind, capability, label, retained }) => {
-    vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'macos' });
-    const required: UserBridgeCapability[] =
-      kind === 'installed' ? ['wallet.get_wallet'] : [];
-    const appUrl = 'https://example.com/app/';
-    const manifest = { name: 'Test app' } as SageAppPackageManifest;
-    const pendingUpdate: UserSageAppPendingUpdateView = {
-      manifest,
-      appUrl,
-      manifestHash: 'reviewed',
-      decision: {
-        kind: 'review',
-        sensitiveGrants: capability ? [{ capability, retained }] : [],
-        requiredUserGrantableCapabilities: required,
-        requiredNetworkWhitelist: [],
-        requiredNetworkWhitelistByNetwork: {},
-      },
-    };
-    const id = 'test.app';
-    const common = {
-      identity: { id },
-      activeSnapshot: { manifest },
-    } as SageAppCommonView;
-    const target: AppUpdateTargetView =
-      kind === 'installed'
-        ? {
-            kind,
-            app: {
-              common,
-              source: { kind: 'url', app_url: appUrl },
-              pendingUpdate,
-            },
-          }
-        : {
-            kind,
-            app: {
-              id,
-              appDir: 'app',
-              error: 'Missing snapshot',
-              manifestHeader: manifest,
-            },
-            pendingUpdate,
-          };
-    const flags = {
-      externallyObservable: false,
-      accessesSensitiveSecret: false,
-      requestableByApp: true,
-      userGrantable: true,
-    };
-    const state: ComponentProps<typeof UpdateReviewBody>['state'] = {
-      kind: 'ready',
-      mode: 'review-update',
-      permissionsContext: null,
-      wallets: [],
-      updateContext: {
-        target,
-        preview: {
-          appUrl,
-          manifestHash: pendingUpdate.manifestHash,
-          icon: null,
-          manifest: { kind: 'full', manifest },
-        },
-      },
-      definitions: [
-        {
-          key: 'wallet.get_wallet',
-          label: 'Read wallet',
-          description: 'Wallet details',
-          flags,
-        },
-        ...(capability
-          ? [{ key: capability, label, description: label, flags }]
-          : []),
-      ],
-    };
+] as const;
 
-    render(<UpdateReviewBody state={state} onReload={vi.fn()} />);
+function renderReview({
+  kind,
+  capability,
+  label,
+  retained,
+}: (typeof cases)[number]) {
+  vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'macos' });
+  const required: UserBridgeCapability[] =
+    kind === 'installed' ? ['wallet.get_wallet'] : [];
+  const appUrl = 'https://example.com/app/';
+  const manifest = { name: 'Test app' } as SageAppPackageManifest;
+  const pendingUpdate: UserSageAppPendingUpdateView = {
+    manifest,
+    appUrl,
+    manifestHash: 'reviewed',
+    decision: {
+      kind: 'review',
+      sensitiveGrants: capability ? [{ capability, retained }] : [],
+      requiredUserGrantableCapabilities: required,
+      requiredNetworkWhitelist: [],
+      requiredNetworkWhitelistByNetwork: {},
+    },
+  };
+  const id = 'test.app';
+  const common = {
+    identity: { id },
+    activeSnapshot: { manifest },
+  } as SageAppCommonView;
+  const target: AppUpdateTargetView =
+    kind === 'installed'
+      ? {
+          kind,
+          app: {
+            common,
+            source: { kind: 'url', app_url: appUrl },
+            pendingUpdate,
+          },
+        }
+      : {
+          kind,
+          app: {
+            id,
+            appDir: 'app',
+            error: 'Missing snapshot',
+            manifestHeader: manifest,
+          },
+          pendingUpdate,
+        };
+  const flags = {
+    externallyObservable: false,
+    accessesSensitiveSecret: false,
+    requestableByApp: true,
+    userGrantable: true,
+  };
+  const state: ComponentProps<typeof UpdateReviewBody>['state'] = {
+    kind: 'ready',
+    mode: 'review-update',
+    permissionsContext: null,
+    wallets: [],
+    updateContext: {
+      target,
+      preview: {
+        appUrl,
+        manifestHash: pendingUpdate.manifestHash,
+        icon: null,
+        manifest: { kind: 'full', manifest },
+      },
+    },
+    definitions: [
+      {
+        key: 'wallet.get_wallet',
+        label: 'Read wallet',
+        description: 'Wallet details',
+        flags,
+      },
+      ...(capability
+        ? [{ key: capability, label, description: label, flags }]
+        : []),
+    ],
+  };
+
+  render(<UpdateReviewBody state={state} onReload={vi.fn()} />);
+  return { required, id };
+}
+
+it('cancels a sensitive update without applying it', async () => {
+  renderReview(cases[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(closeSelf).toHaveBeenCalledOnce());
+  expect(applyUpdate).not.toHaveBeenCalled();
+});
+
+it.each(cases)(
+  'reviews $kind updates with $capability separately from new grants',
+  async (example) => {
+    const { capability, label, retained } = example;
+    const { required, id } = renderReview(example);
+
     if (label) {
       screen.getByText('Sensitive permissions');
       screen.getByText(label);
@@ -166,6 +187,7 @@ it.each([
       name: 'Confirm update',
     });
     await waitFor(() => expect(confirm.disabled).toBe(false));
+    expect(applyUpdate).not.toHaveBeenCalled();
     fireEvent.click(confirm);
     await waitFor(() =>
       expect(applyUpdate).toHaveBeenCalledWith({
@@ -178,5 +200,7 @@ it.each([
         },
       }),
     );
+    await waitFor(() => expect(closeSelf).toHaveBeenCalledOnce());
+    expect(applyUpdate).toHaveBeenCalledOnce();
   },
 );

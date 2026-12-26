@@ -178,7 +178,7 @@ pub(crate) async fn apply_app_update_inner(
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
     review: Option<AppUpdateReview>,
-    expected_manifest_hash: Option<&str>,
+    expected_manifest_hash: &str,
 ) -> Result<SageAppView> {
     let _update_guard = apps_state
         .try_begin_app_update(app_id)
@@ -186,9 +186,7 @@ pub(crate) async fn apply_app_update_inner(
 
     let preflight = preflight_apply_app_update(app_handle, apps_state, app_id).await?;
 
-    if preflight.compatibility.ensure_installable().is_err()
-        || (review.is_none() && preflight.needs_review())
-    {
+    if preflight.should_open_review(app_id, expected_manifest_hash, review.as_ref())? {
         open_update_runtime(
             app_handle,
             apps_state,
@@ -204,12 +202,6 @@ pub(crate) async fn apply_app_update_inner(
 
         return Ok(resolved.with_app(|app| app.into()));
     }
-
-    ensure_pending_update_matches_review(
-        app_id,
-        preflight.pending.manifest_hash(),
-        expected_manifest_hash,
-    )?;
 
     apply_prepared_update(app_handle, apps_state, app_id, preflight, review).await
 }
@@ -471,6 +463,28 @@ struct ApplyAppUpdatePreflight {
 }
 
 impl ApplyAppUpdatePreflight {
+    fn should_open_review(
+        &self,
+        app_id: &str,
+        expected_manifest_hash: &str,
+        review: Option<&AppUpdateReview>,
+    ) -> Result<bool> {
+        ensure_pending_update_matches_review(
+            app_id,
+            self.pending.manifest_hash(),
+            Some(expected_manifest_hash),
+        )?;
+        if review.is_none() {
+            return Ok(self.needs_review());
+        }
+
+        // A submitted review must report failures back to the open dialog.
+        self.compatibility
+            .ensure_installable()
+            .map_err(io::Error::other)?;
+        Ok(false)
+    }
+
     fn automatic(app: &SageApp, current_version: &semver::Version) -> Option<Self> {
         Self::capture(app, current_version).filter(|update| !update.needs_review())
     }
@@ -579,7 +593,7 @@ impl ReopenAfterUpdate {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use semver::Version;
     use tempfile::tempdir;
@@ -745,6 +759,54 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn an_incompatible_update_cannot_acknowledge_a_submitted_review() -> anyhow::Result<()> {
+        let root = tempdir()?;
+        let (app, _) = app_with_pending_update(root.path()).await?;
+        let preflight =
+            super::ApplyAppUpdatePreflight::capture(&app, &Version::new(0, 13, 0)).unwrap();
+        let review = super::AppUpdateReview {
+            sensitive_capabilities: BTreeSet::new(),
+            additional_granted_permissions: SageGrantedPermissionsInput::default(),
+        };
+        assert!(preflight.should_open_review(app.id(), "new-hash", None)?);
+        let stale = preflight
+            .should_open_review(app.id(), "old-hash", Some(&review))
+            .unwrap_err();
+        assert!(stale.to_string().contains("changed since it was reviewed"));
+        let incompatible = preflight
+            .should_open_review(app.id(), "new-hash", Some(&review))
+            .unwrap_err();
+        assert!(incompatible.to_string().contains("requires Sage"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_newer_pending_manifest_is_preserved_during_download() -> anyhow::Result<()> {
+        let root = tempdir()?;
+        let (mut app, snapshot) = app_with_pending_update(root.path()).await?;
+        let preflight =
+            super::ApplyAppUpdatePreflight::automatic(&app, &Version::new(0, 14, 0)).unwrap();
+        app.set_pending_update(Some(crate::UserSageAppPendingUpdate::new(
+            preflight.pending.app_url().clone(),
+            "newer-hash".into(),
+            preflight.pending.manifest().clone(),
+        )))?;
+        let grants = app.granted_permissions().clone();
+        let err = preflight.apply(&mut app, grants, snapshot).unwrap_err();
+        assert!(err.to_string().contains("newer update"));
+        assert_eq!(app.active_snapshot().manifest_hash(), "fake-hash");
+        assert_eq!(
+            app.as_user()
+                .unwrap()
+                .pending_update()
+                .unwrap()
+                .manifest_hash(),
+            "newer-hash"
+        );
+        Ok(())
+    }
+
     #[test]
     fn snapshot_directory_is_removed_unless_preserved() {
         let root = tempdir().unwrap();
@@ -793,7 +855,7 @@ mod tests {
             &active_grants,
             &pending_requested,
             Some(super::AppUpdateReview {
-                sensitive_capabilities: Default::default(),
+                sensitive_capabilities: BTreeSet::new(),
                 additional_granted_permissions: additional,
             }),
         )
