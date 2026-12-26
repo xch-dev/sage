@@ -195,13 +195,25 @@ fn unix_time_ms() -> u64 {
 }
 
 /// Refuses what no grantee may do before waiting for the lock. Many of these operations take the
-/// write lock, and waiting for it holds up everyone else. RPC may have full access, which isn't
-/// known until then.
-fn refuse_owner_only(subject: &Subject, operation: &str) -> Result<(), Refusal> {
-    match (subject, policy_for(operation)) {
-        (Subject::Owner | Subject::Rpc, _) | (_, Some(Access::Grant(_))) => Ok(()),
-        (Subject::Grantee(_), Some(Access::OwnerOnly) | None) => Err(permission_denied(operation)),
+/// write lock, and waiting for it holds up everyone else. RPC's access may change while it waits,
+/// so [`allow`] decides again.
+async fn refuse_owner_only(
+    sage: &RwLock<Sage>,
+    subject: &Subject,
+    operation: &str,
+) -> Result<(), Refusal> {
+    if matches!(policy_for(operation), Some(Access::Grant(_))) {
+        return Ok(());
     }
+    let limited = match subject {
+        Subject::Owner => false,
+        Subject::Rpc => rpc_caller(sage.read().await.config.rpc.access).is_some(),
+        Subject::Grantee(_) => true,
+    };
+    if limited {
+        return Err(permission_denied(operation));
+    }
+    Ok(())
 }
 
 fn permission_denied(operation: &str) -> Refusal {
@@ -293,7 +305,7 @@ impl_endpoints! {
         (repeat
             #[allow(unused_mut)]
             pub async fn endpoint(self, req: sage_api::Endpoint) -> Result<sage_api::EndpointResponse, GateError> {
-                refuse_owner_only(&self.subject, endpoint_string)?;
+                refuse_owner_only(&self.sage, &self.subject, endpoint_string).await?;
                 let mut sage = self.sage.read_or_write().await;
                 let allowed = allow(&self.subject, self.approval, &sage, endpoint_string, &req).await?;
                 let response = sage.endpoint(req) maybe_await?;
@@ -550,12 +562,39 @@ mod tests {
 
         let session = Gate::new(sage.clone()).rpc();
         let call = tokio::spawn(session.logout(Logout {}));
+        // Has no early check, so only the one made under the lock can refuse it.
+        let send = tokio::spawn(Gate::new(sage.clone()).rpc().send_xch(send_xch()));
         tokio::time::sleep(Duration::from_millis(100)).await;
         held.set_rpc_access(RpcAccess::ReadOnly).unwrap();
         drop(held);
 
         assert_eq!(refusal(call.await.unwrap()).code(), "permission_denied");
+        assert_eq!(refusal(send.await.unwrap()).code(), "permission_denied");
         assert!(sage.read().await.wallet().is_ok());
+    }
+
+    #[tokio::test]
+    async fn limited_rpc_is_refused_under_the_lock_too() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let mut sage = sage.write().await;
+        sage.set_rpc_access(RpcAccess::ReadOnly).unwrap();
+        let result = allow(&Subject::Rpc, None, &sage, "logout", &Logout {}).await;
+        assert_eq!(refusal(result).code(), "permission_denied");
+    }
+
+    #[tokio::test]
+    async fn limited_rpc_is_refused_without_waiting_for_the_lock() {
+        let (sage, _, _, _dir) = two_wallets().await;
+        for access in [RpcAccess::ReadOnly, RpcAccess::PrepareOnly] {
+            sage.write().await.set_rpc_access(access).unwrap();
+            let _held = sage.read().await;
+            let logout = Gate::new(sage.clone()).rpc().logout(Logout {});
+            let result = tokio::time::timeout(Duration::from_secs(5), logout)
+                .await
+                .expect("it waited for the lock");
+            assert_eq!(refusal(result).code(), "permission_denied");
+        }
     }
 
     #[tokio::test]
