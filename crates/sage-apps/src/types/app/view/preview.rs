@@ -16,10 +16,16 @@ pub struct UserSageAppPendingUpdateView {
     decision: UserSageAppPendingUpdateDecisionView,
 }
 
-#[allow(clippy::struct_field_names)]
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SensitiveAppGrantView {
+    capability: UserBridgeCapability,
+    retained: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UserSageAppPendingUpdateDecisionReviewView {
+    sensitive_grants: Vec<SensitiveAppGrantView>,
     required_user_grantable_capabilities: Vec<UserBridgeCapability>,
     required_network_whitelist: Vec<SageNetworkWhitelistEntry>,
     required_network_whitelist_by_network:
@@ -59,6 +65,23 @@ impl UserSageAppPendingUpdateDecisionView {
         active_grants: &SageGrantedPermissions,
         pending_permissions: &SageRequestedPermissions,
     ) -> Self {
+        // Check the installed app's grants, including optional and host-only
+        // permissions. These explain the review and must never be re-granted as new.
+        let sensitive_grants = active_grants
+            .capabilities()
+            .copied()
+            .filter(|capability| {
+                *capability == UserBridgeCapability::WalletSendXchAutoSubmit
+                    || get_user_capability_definition(*capability)
+                        .flags()
+                        .accesses_sensitive_secret()
+            })
+            .map(|capability| SensitiveAppGrantView {
+                capability,
+                retained: pending_permissions.capabilities().is_allowed(capability),
+            })
+            .collect::<Vec<_>>();
+
         let required_user_grantable_capabilities = pending_permissions
             .capabilities()
             .required()
@@ -105,13 +128,15 @@ impl UserSageAppPendingUpdateDecisionView {
             })
             .collect::<std::collections::BTreeMap<_, _>>();
 
-        if required_user_grantable_capabilities.is_empty()
+        if sensitive_grants.is_empty()
+            && required_user_grantable_capabilities.is_empty()
             && required_network_whitelist.is_empty()
             && required_network_whitelist_by_network.is_empty()
         {
             Self::Apply
         } else {
             Self::Review(UserSageAppPendingUpdateDecisionReviewView {
+                sensitive_grants,
                 required_user_grantable_capabilities,
                 required_network_whitelist,
                 required_network_whitelist_by_network,
@@ -159,6 +184,70 @@ mod tests {
     }
 
     #[test]
+    fn pending_update_reviews_existing_sensitive_grants_without_requesting_them_again() {
+        use UserBridgeCapability::{WalletGetSecretKey, WalletSendXch, WalletSendXchAutoSubmit};
+
+        // Auto-submit is granted separately and cannot appear in an app manifest.
+        for (requested, granted, sensitive, retained) in [
+            (
+                SageRequestedCapabilities::new([WalletSendXch], []),
+                vec![WalletSendXch, WalletSendXchAutoSubmit],
+                WalletSendXchAutoSubmit,
+                false,
+            ),
+            (
+                SageRequestedCapabilities::new([WalletGetSecretKey], []),
+                vec![WalletGetSecretKey],
+                WalletGetSecretKey,
+                true,
+            ),
+            (
+                SageRequestedCapabilities::new([], [WalletGetSecretKey]),
+                vec![WalletGetSecretKey],
+                WalletGetSecretKey,
+                true,
+            ),
+        ] {
+            let permissions =
+                SageRequestedPermissions::new(SageRequestedNetworkPermissions::empty(), requested)
+                    .unwrap();
+            let grants =
+                SageGrantedPermissions::new(&permissions, granted, [], BTreeMap::new()).unwrap();
+            let decision =
+                UserSageAppPendingUpdateDecisionView::from_pending_update(&grants, &permissions);
+            let UserSageAppPendingUpdateDecisionView::Review(review) = decision else {
+                panic!("expected review for {:?}", grants.capabilities_vec());
+            };
+
+            assert_eq!(review.sensitive_grants.len(), 1);
+            assert_eq!(review.sensitive_grants[0].capability, sensitive);
+            assert_eq!(review.sensitive_grants[0].retained, retained);
+            assert!(review.required_user_grantable_capabilities.is_empty());
+            assert!(review.required_network_whitelist.is_empty());
+            assert!(review.required_network_whitelist_by_network.is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_update_allows_ordinary_grants_and_ungranted_optional_secrets() {
+        use UserBridgeCapability::{WalletGetSecretKey, WalletSendXch};
+
+        let permissions = SageRequestedPermissions::new(
+            SageRequestedNetworkPermissions::empty(),
+            SageRequestedCapabilities::new([WalletSendXch], [WalletGetSecretKey]),
+        )
+        .unwrap();
+        let grants =
+            SageGrantedPermissions::new(&permissions, [WalletSendXch], [], BTreeMap::new())
+                .unwrap();
+
+        assert!(
+            !UserSageAppPendingUpdateDecisionView::from_pending_update(&grants, &permissions)
+                .is_review()
+        );
+    }
+
+    #[test]
     fn pending_update_decision_reviews_new_required_network_specific_entries() {
         let old_permissions = SageRequestedPermissions::empty();
         let active_grants =
@@ -190,6 +279,7 @@ mod tests {
             panic!("expected pending update to require review");
         };
 
+        assert!(review.sensitive_grants.is_empty());
         assert!(review.required_user_grantable_capabilities.is_empty());
         assert!(review.required_network_whitelist.is_empty());
         assert_eq!(

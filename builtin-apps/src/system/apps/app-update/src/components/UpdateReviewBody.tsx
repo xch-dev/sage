@@ -9,10 +9,18 @@ import {
   getSageSystemClient,
   type SageGrantedPermissionsInput,
 } from 'sage-system-app-sdk';
+import type { LoadState } from '../types';
+import { definitionMap } from '../utils/definitions';
 import { NoUpdateBody } from './NoUpdateBody';
 import { PartialUpdateBody } from './PartialUpdateBody';
 
-export function UpdateReviewBody({ state, onReload }: any) {
+export function UpdateReviewBody({
+  state,
+  onReload,
+}: {
+  state: Extract<LoadState, { kind: 'ready'; mode: 'review-update' }>;
+  onReload: () => Promise<void>;
+}) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
@@ -185,6 +193,12 @@ export function UpdateReviewBody({ state, onReload }: any) {
     );
   }
 
+  const sensitiveGrants =
+    pendingUpdate.decision.kind === 'review'
+      ? pendingUpdate.decision.sensitiveGrants
+      : [];
+  const definitions = definitionMap(state.definitions);
+
   return (
     <AppModalShell
       title='Review app update'
@@ -203,7 +217,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
           </button>
 
           <button
-            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground'
+            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-60'
             disabled={submitting || needsReload || !permissionsViewed}
             onClick={submit}
           >
@@ -220,6 +234,28 @@ export function UpdateReviewBody({ state, onReload }: any) {
             {compatibility.currentVersion}.
           </div>
         ) : null}
+
+        {sensitiveGrants.length > 0 && (
+          <section className='space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm'>
+            <h2 className='font-semibold'>Sensitive permissions</h2>
+            <p>
+              Apps with these permissions need your approval for every update.
+            </p>
+            <ul className='space-y-2'>
+              {sensitiveGrants.map(({ capability, retained }) => (
+                <li
+                  key={capability}
+                  className='flex items-baseline justify-between gap-3'
+                >
+                  <span className='font-medium'>
+                    {definitions.get(capability)?.label ?? capability}
+                  </span>
+                  <span>{retained ? 'Kept' : 'Removed'}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <UpdateDecisionPermissionEditor
           pendingUpdate={pendingUpdate}
