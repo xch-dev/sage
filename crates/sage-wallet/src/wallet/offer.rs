@@ -1485,10 +1485,12 @@ mod tests {
                 .wallet
                 .find_signed_coins(&spend_bundle.coin_spends, &taker.agg_sig, None)
                 .await?;
-            let transaction = taker
+            let requested = taker
                 .wallet
-                .certain_transaction(spend_bundle.coin_spends, &signed)
+                .requested_transaction(spend_bundle.coin_spends, &signed)
                 .await?;
+            assert!(requested.unguaranteed.is_empty());
+            let transaction = requested.certain;
             assert_eq!(transaction.actual_fee, Some(fee));
             let shown = transaction
                 .inputs

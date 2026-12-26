@@ -241,6 +241,8 @@ pub struct WalletSignCoinSpendsApprovalSummary {
     /// The sum of the transaction's `RESERVE_FEE` conditions.
     pub declared_fee: WalletSignCoinSpendsAmount,
     pub inputs: Vec<WalletSignCoinSpendsApprovalInput>,
+    /// The spends that seem to pay this wallet, although its signature doesn't insist on it.
+    pub unguaranteed_payments: Vec<WalletSignCoinSpendsApprovalInput>,
 }
 
 impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
@@ -249,6 +251,11 @@ impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
             fee: summary.fee.into(),
             declared_fee: summary.declared_fee.into(),
             inputs: summary.inputs.into_iter().map(Into::into).collect(),
+            unguaranteed_payments: summary
+                .unguaranteed_payments
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }

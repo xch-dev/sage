@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
@@ -7,7 +7,7 @@ use sage_api::{
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
-use sage_wallet::{CoinKind, Transaction, compute_nft_info};
+use sage_wallet::{CoinKind, RequestedTransaction, Transaction, compute_nft_info};
 
 use crate::{Error, HandleSend, Result, Sage};
 
@@ -28,17 +28,17 @@ impl Sage {
     pub(crate) async fn summarize(
         &self,
         coin_spends: Vec<CoinSpend>,
-        cache: ConfirmationInfo,
+        mut cache: ConfirmationInfo,
     ) -> Result<TransactionSummary> {
         let cost = self.cost_rules().await?.cost(&coin_spends);
         let transaction = Transaction::from_coin_spends(coin_spends)?;
 
-        self.summarize_transaction(transaction, cost, cache, false)
+        self.summarize_transaction(transaction, cost, &mut cache, false)
             .await
     }
 
     /// Summarizes a transaction that Sage didn't make, with only what's certain to happen if the
-    /// wallet signs it.
+    /// wallet signs it. Other payments to the wallet are listed separately.
     pub(crate) async fn summarize_request(
         &self,
         coin_spends: Vec<CoinSpend>,
@@ -50,26 +50,28 @@ impl Sage {
             .await?;
 
         let cost = self.cost_rules().await?.cost(&coin_spends);
-        let transaction = wallet.certain_transaction(coin_spends, &signed).await?;
+        let RequestedTransaction {
+            certain,
+            unguaranteed,
+        } = wallet.requested_transaction(coin_spends, &signed).await?;
 
-        self.summarize_transaction(transaction, cost, ConfirmationInfo::default(), true)
-            .await
+        let mut cache = ConfirmationInfo::default();
+        let mut summary = self
+            .summarize_transaction(certain, cost, &mut cache, true)
+            .await?;
+        summary.unguaranteed_payments = self
+            .summarize_inputs(unguaranteed, &mut cache, true)
+            .await?;
+        Ok(summary)
     }
 
     async fn summarize_transaction(
         &self,
         transaction: Transaction,
         cost: Option<u64>,
-        mut cache: ConfirmationInfo,
+        cache: &mut ConfirmationInfo,
         is_request: bool,
     ) -> Result<TransactionSummary> {
-        let wallet = self.wallet()?;
-        // Coins which aren't known to be anything else still hold XCH, so they aren't left out.
-        let default_asset = if is_request {
-            wallet.db.asset(Bytes32::default()).await?
-        } else {
-            None
-        };
         let declared_fee = transaction.fee;
         // A transaction that leaves less than its declared fee can't be valid on its own, so
         // the rest must come from spends that aren't here, like one that creates more than it
@@ -79,8 +81,33 @@ impl Sage {
             .filter(|actual_fee| *actual_fee >= declared_fee)
             .unwrap_or(declared_fee);
 
-        let input_coins: HashMap<Bytes32, Coin> = transaction
-            .inputs
+        Ok(TransactionSummary {
+            fee: Amount::u64(fee),
+            declared_fee: Amount::u64(declared_fee),
+            cost,
+            inputs: self
+                .summarize_inputs(transaction.inputs, cache, is_request)
+                .await?,
+            unguaranteed_payments: Vec::new(),
+            handles: mem::take(&mut cache.handles),
+        })
+    }
+
+    async fn summarize_inputs(
+        &self,
+        transaction_inputs: Vec<sage_wallet::TransactionInput>,
+        cache: &mut ConfirmationInfo,
+        is_request: bool,
+    ) -> Result<Vec<TransactionInput>> {
+        let wallet = self.wallet()?;
+        // Coins which aren't known to be anything else still hold XCH, so they aren't left out.
+        let default_asset = if is_request {
+            wallet.db.asset(Bytes32::default()).await?
+        } else {
+            None
+        };
+
+        let input_coins: HashMap<Bytes32, Coin> = transaction_inputs
             .iter()
             .map(|input| {
                 let coin = input.coin_spend.coin;
@@ -88,9 +115,9 @@ impl Sage {
             })
             .collect();
 
-        let mut inputs = Vec::with_capacity(transaction.inputs.len());
+        let mut inputs = Vec::with_capacity(transaction_inputs.len());
 
-        for input in transaction.inputs {
+        for input in transaction_inputs {
             let coin = input.coin_spend.coin;
 
             let mut p2_puzzle_hash = coin.puzzle_hash;
@@ -143,7 +170,7 @@ impl Sage {
                             info.launcher_id,
                             metadata,
                             info.metadata_updater_puzzle_hash,
-                            &mut cache,
+                            cache,
                         )
                         .await?,
                     )
@@ -234,13 +261,7 @@ impl Sage {
             });
         }
 
-        Ok(TransactionSummary {
-            fee: Amount::u64(fee),
-            declared_fee: Amount::u64(declared_fee),
-            cost,
-            inputs,
-            handles: cache.handles,
-        })
+        Ok(inputs)
     }
 
     fn encode_address(&self, puzzle_hash: Bytes32) -> Result<String> {

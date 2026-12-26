@@ -17,8 +17,9 @@ use chia_wallet_sdk::{
 };
 use sage::json_spend;
 use sage_api::{
-    Amount, ImportOffer, Login, OutputPurpose, SignCoinSpends, TakeOffer, TransactionOutput,
-    TransactionSummary, ViewCoinSpends, ViewOffer,
+    Amount, AssetKind, GetCats, ImportOffer, IssueCat, Login, MakeOffer, OfferAmount,
+    OutputPurpose, SignCoinSpends, TakeOffer, TransactionOutput, TransactionSummary,
+    ViewCoinSpends, ViewOffer,
 };
 use sage_wallet::WalletError;
 
@@ -76,6 +77,28 @@ impl Requester {
     }
 }
 
+/// Spends an NFT of somebody else, which was just minted.
+fn spend_other_nft(ctx: &mut SpendContext, conditions: Conditions) -> Result<()> {
+    let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+    let launcher = Coin::new(OTHER, SINGLETON_LAUNCHER_HASH.into(), 1);
+    let info = NftInfo::new(
+        launcher.coin_id(),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        None,
+        OTHER,
+        0,
+        ctx.tree_hash(puzzle).into(),
+    );
+    let proof = Proof::Eve(EveProof {
+        parent_parent_coin_info: OTHER,
+        parent_amount: 1,
+    });
+    let coin = Coin::new(launcher.coin_id(), info.puzzle_hash().into(), 1);
+    let _ = Nft::new(coin, proof, info).spend(ctx, Spend::new(puzzle, NodePtr::NIL))?;
+    Ok(())
+}
+
 fn payment(receiver: Bytes32, amount: u64) -> NotarizedPayment {
     let payment = Payment::new(receiver, amount, Memos::None);
     NotarizedPayment::new(Bytes32::default(), vec![payment])
@@ -109,6 +132,21 @@ fn outputs(summary: &TransactionSummary) -> Vec<&TransactionOutput> {
         .inputs
         .iter()
         .flat_map(|input| &input.outputs)
+        .collect()
+}
+
+/// What the payments that aren't guaranteed are of, how much, and whether the wallet receives them.
+fn unguaranteed(summary: &TransactionSummary) -> Vec<(Option<AssetKind>, Option<u64>, bool)> {
+    summary
+        .unguaranteed_payments
+        .iter()
+        .flat_map(|input| {
+            let kind = input.asset.as_ref().map(|asset| asset.kind);
+            input
+                .outputs
+                .iter()
+                .map(move |output| (kind, output.amount.to_u64(), output.receiving))
+        })
         .collect()
 }
 
@@ -214,35 +252,21 @@ async fn what_is_left_over_is_not_shown_as_returned() -> Result<()> {
     let returned = Conditions::new()
         .create_coin(OTHER, 1, Memos::None)
         .create_coin(own, 1000, Memos::None);
-    let puzzle = ctx.alloc(&clvm_quote!(returned))?;
+    let puzzle = ctx.alloc(&clvm_quote!(returned.clone()))?;
     let puzzle_hash = ctx.tree_hash(puzzle).into();
-
-    let launcher = Coin::new(OTHER, SINGLETON_LAUNCHER_HASH.into(), 1);
-    let info = NftInfo::new(
-        launcher.coin_id(),
-        HashedPtr::NIL,
-        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
-        None,
-        OTHER,
-        0,
-        puzzle_hash,
-    );
-    let nft = Nft::new(
-        Coin::new(launcher.coin_id(), info.puzzle_hash().into(), 1),
-        Proof::Eve(EveProof {
-            parent_parent_coin_info: OTHER,
-            parent_amount: 1,
-        }),
-        info,
-    );
 
     let empty = Conditions::new();
     requester.layer.spend(&mut ctx, requester.coin, empty)?;
-    let _ = nft.spend(&mut ctx, Spend::new(puzzle, NodePtr::NIL))?;
+    spend_other_nft(&mut ctx, returned)?;
     let summary = requester.view(&ctx.take()).await?;
+    // It's listed as a payment that isn't guaranteed, which doesn't make up for the fee.
     assert_eq!(summary.fee.to_u64(), Some(1000));
     assert_eq!(summary.declared_fee.to_u64(), Some(0));
     assert!(outputs(&summary).iter().all(|output| !output.receiving));
+    assert_eq!(
+        unguaranteed(&summary),
+        [(Some(AssetKind::Nft), Some(1000), true)]
+    );
 
     // The same goes for tokens.
     let cat = |p2_puzzle_hash, amount| {
@@ -265,6 +289,163 @@ async fn what_is_left_over_is_not_shown_as_returned() -> Result<()> {
     let summary = requester.view(&ctx.take()).await?;
     assert!(!summary.inputs.is_empty());
     assert!(outputs(&summary).iter().all(|output| !output.receiving));
+    assert_eq!(
+        unguaranteed(&summary),
+        [(Some(AssetKind::Token), Some(1000), true)]
+    );
+
+    Ok(())
+}
+
+/// Payments to the wallet that its signature doesn't insist on are listed separately, no matter what
+/// they're of. They don't change the rest of the summary, and the request can still be signed.
+#[tokio::test]
+async fn payments_that_are_not_guaranteed_are_listed() -> Result<()> {
+    let requester = Requester::new().await?;
+    let own = requester.puzzle_hash;
+    let mut ctx = SpendContext::new();
+
+    let given = Conditions::new()
+        .create_coin(MERCHANT, 700, Memos::None)
+        .reserve_fee(100);
+    requester.layer.spend(&mut ctx, requester.coin, given)?;
+    let own_spends = ctx.take();
+
+    let hint = ctx.hint(own)?;
+    let paid = Conditions::new().create_coin(own, 5000, Memos::None);
+    spend_other(&mut ctx, OTHER, 5000, paid)?;
+    spend_other_nft(&mut ctx, Conditions::new().create_coin(own, 1, hint))?;
+    let mut other_spends = ctx.take();
+    other_spends.push(token_spend(OTHER, None, own)?);
+
+    let expected = requester.view(&own_spends).await?;
+    assert!(expected.unguaranteed_payments.is_empty());
+    assert_eq!(expected.fee.to_u64(), Some(300));
+    assert_eq!(expected.declared_fee.to_u64(), Some(100));
+
+    let request = [own_spends, other_spends.clone()].concat();
+    let summary = requester.view(&request).await?;
+    assert_eq!(summary.fee.to_u64(), Some(300));
+    assert_eq!(summary.declared_fee.to_u64(), Some(100));
+    assert_eq!(
+        serde_json::to_value(&summary.inputs)?,
+        serde_json::to_value(&expected.inputs)?
+    );
+    let payments = [
+        (Some(AssetKind::Token), Some(5000), true),
+        (Some(AssetKind::Nft), Some(1), true),
+        (Some(AssetKind::Token), Some(1000), true),
+    ];
+    assert_eq!(unguaranteed(&summary), payments);
+    let assets = &summary.unguaranteed_payments;
+    let asset_id = |index: usize| assets[index].asset.as_ref()?.asset_id.clone();
+    assert_eq!(asset_id(0), None);
+    assert_eq!(asset_id(2), Some(hex::encode(OTHER)));
+
+    let coin_spends = request.iter().map(json_spend).collect();
+    requester
+        .app
+        .sign_coin_spends(SignCoinSpends {
+            coin_spends,
+            auto_submit: false,
+            partial: true,
+            aggregated_signature: None,
+        })
+        .await?;
+
+    // It's the same if the wallet doesn't sign any of it.
+    let summary = requester.view(&other_spends).await?;
+    assert_eq!(unguaranteed(&summary), payments);
+    assert!(outputs(&summary).iter().all(|output| !output.receiving));
+
+    Ok(())
+}
+
+/// What a genuine swap pays is guaranteed, even if there's something else that isn't.
+#[tokio::test]
+async fn payments_of_a_swap_are_guaranteed() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let alice = app.setup_bls(1000).await?;
+    let bob = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    app.issue_cat(IssueCat {
+        name: "Test".to_string(),
+        ticker: "TST".to_string(),
+        amount: Amount::u64(300),
+        fee: Amount::u64(0),
+        revocable: false,
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+    let asset_id = app.get_cats(GetCats {}).await?.cats[0].asset_id.clone();
+
+    let amount = |asset_id: Option<String>, amount: u64| OfferAmount {
+        asset_id,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+    let offer = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![amount(None, 100)],
+            offered_assets: vec![amount(asset_id, 300)],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: None,
+            auto_import: false,
+            coin_ids: None,
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+        })
+        .await?
+        .offer;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+    let own = {
+        let wallet = app.sage.read().await.wallet()?;
+        wallet.db.selectable_xch_coins().await?[0].puzzle_hash
+    };
+    let mut coin_spends = app
+        .take_offer(TakeOffer {
+            offer,
+            amount: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            auto_submit: false,
+        })
+        .await?
+        .spend_bundle
+        .coin_spends;
+
+    let received = |summary: &TransactionSummary| {
+        outputs(summary)
+            .into_iter()
+            .filter(|output| output.receiving)
+            .map(|output| output.amount.to_u64())
+            .collect::<Vec<_>>()
+    };
+    let view = async |coin_spends| {
+        let response = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+        anyhow::Ok(response.summary)
+    };
+
+    let swap = view(coin_spends.clone()).await?;
+    assert!(received(&swap).contains(&Some(300)));
+    assert!(swap.unguaranteed_payments.is_empty());
+
+    coin_spends.push(json_spend(&token_spend(OTHER, None, own)?));
+    let mixed = view(coin_spends).await?;
+    assert_eq!(received(&mixed), received(&swap));
+    assert_eq!(mixed.fee.to_u64(), swap.fee.to_u64());
+    assert_eq!(
+        unguaranteed(&mixed),
+        [(Some(AssetKind::Token), Some(1000), true)]
+    );
 
     Ok(())
 }

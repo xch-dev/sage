@@ -555,6 +555,7 @@ async fn test_summary_of_requested_spends() -> Result<()> {
     assert_eq!(summary.inputs.len(), 1);
     assert_eq!(summary.inputs[0].amount.to_u64(), Some(1000));
     assert_eq!(summary.inputs[0].outputs.len(), 2);
+    assert_eq!(summary.unguaranteed_payments.len(), 1);
 
     // The wallet can take this back by itself, so it's still for the receiver.
     let receiver = Address::new(Bytes32::new([9; 32]), "txch".to_string()).encode()?;
@@ -589,14 +590,15 @@ async fn test_summary_of_requested_spends() -> Result<()> {
         })
         .await?
         .summary;
-    let output = &summary.inputs[0].outputs[0];
+    let output = &summary.unguaranteed_payments[0].outputs[0];
     assert_eq!(
         Address::decode(&output.address)?.puzzle_hash,
         clawback_puzzle_hash
     );
     assert!(!output.receiving);
+    assert!(output.clawback.is_some());
 
-    // The wallet doesn't sign anything here, so it's all shown, including what it's of.
+    // The wallet doesn't sign anything here, so it doesn't insist on the payment either.
     let summary = app
         .view_coin_spends(ViewCoinSpends {
             coin_spends: vec![paid],
@@ -605,7 +607,9 @@ async fn test_summary_of_requested_spends() -> Result<()> {
         .summary;
     assert_eq!(summary.inputs.len(), 1);
     assert!(summary.inputs[0].asset.is_some());
-    assert!(summary.inputs[0].outputs[0].receiving);
+    assert!(summary.inputs[0].outputs.is_empty());
+    assert!(summary.unguaranteed_payments[0].asset.is_some());
+    assert!(summary.unguaranteed_payments[0].outputs[0].receiving);
 
     Ok(())
 }

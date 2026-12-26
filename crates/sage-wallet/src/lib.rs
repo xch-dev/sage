@@ -12,6 +12,7 @@ mod wallet;
 mod wallet_peer;
 mod xchandles;
 
+pub use certain_transaction::*;
 pub use child_kind::*;
 pub use coin_kind::*;
 pub use database::*;

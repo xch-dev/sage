@@ -17,7 +17,93 @@ use crate::{
     has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions, runs_custom_program,
 };
 
+/// What a transaction that Sage didn't make does, once the wallet signs it.
+#[derive(Debug, Clone)]
+pub struct RequestedTransaction {
+    /// Everything that's certain to happen.
+    pub certain: Transaction,
+    /// The spends that seem to pay the wallet even though what it signs doesn't insist on it, with
+    /// only those payments. They have nothing to do with the fee.
+    pub unguaranteed: Vec<TransactionInput>,
+}
+
 impl Wallet {
+    /// Splits a transaction that Sage didn't make into what's certain to happen, and what else it
+    /// says that this wallet receives.
+    pub async fn requested_transaction(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+        signed: &SignedCoins,
+    ) -> Result<RequestedTransaction, WalletError> {
+        let mut certain = self
+            .certain_transaction(coin_spends.clone(), signed)
+            .await?;
+
+        // If the wallet doesn't sign anything, it doesn't insist on anything either.
+        let guaranteed: HashSet<Bytes32> = if signed.is_empty() {
+            HashSet::new()
+        } else {
+            let outputs = certain.inputs.iter().flat_map(|input| &input.outputs);
+            outputs.map(|output| output.coin.coin_id()).collect()
+        };
+        let spent: HashSet<Bytes32> = coin_spends
+            .iter()
+            .map(|coin_spend| coin_spend.coin.coin_id())
+            .collect();
+
+        let mut unguaranteed = Vec::new();
+        let mut unguaranteed_coin_ids = HashSet::new();
+
+        for coin_spend in coin_spends {
+            // Spends that can't be read were already left out, or refused.
+            let Ok(transaction) = Transaction::from_coin_spends(vec![coin_spend]) else {
+                continue;
+            };
+
+            for mut input in transaction.inputs {
+                let mut payments = Vec::new();
+
+                for output in input.outputs {
+                    let coin_id = output.coin.coin_id();
+
+                    // The wallet doesn't keep a coin that's spent again.
+                    if !guaranteed.contains(&coin_id)
+                        && !spent.contains(&coin_id)
+                        && self.is_paid_by(&output).await?
+                        && unguaranteed_coin_ids.insert(coin_id)
+                    {
+                        payments.push(output);
+                    }
+                }
+
+                if !payments.is_empty() {
+                    input.outputs = payments;
+                    unguaranteed.push(input);
+                }
+            }
+        }
+
+        for input in &mut certain.inputs {
+            input
+                .outputs
+                .retain(|output| !unguaranteed_coin_ids.contains(&output.coin.coin_id()));
+        }
+
+        Ok(RequestedTransaction {
+            certain,
+            unguaranteed,
+        })
+    }
+
+    /// Whether an output is meant for this wallet, even if somebody else can still take it back.
+    async fn is_paid_by(&self, output: &TransactionOutput) -> Result<bool, WalletError> {
+        let puzzle_hash = output
+            .kind
+            .receiver_custody_p2_puzzle_hash()
+            .unwrap_or(output.coin.puzzle_hash);
+        Ok(self.db.is_custody_p2_puzzle_hash(puzzle_hash).await?)
+    }
+
     /// What's certain to happen in a transaction that Sage didn't make, once the wallet signs it.
     ///
     /// The wallet only decides what its own coins do. Its signatures are added together, so either
@@ -28,7 +114,7 @@ impl Wallet {
     ///
     /// If the wallet doesn't sign anything, it has nothing to lose, so everything is included.
     /// Otherwise, spends of others that can't be read are left out as well.
-    pub async fn certain_transaction(
+    async fn certain_transaction(
         &self,
         coin_spends: Vec<CoinSpend>,
         signed: &SignedCoins,

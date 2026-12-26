@@ -22,6 +22,11 @@ pub struct TransactionSummary {
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub cost: Option<u64>,
     pub inputs: Vec<TransactionInput>,
+    /// The spends that seem to pay this wallet in a transaction that was made elsewhere, although
+    /// the wallet's signature doesn't insist on it. These payments could be left out afterwards, so
+    /// they aren't a part of `inputs` or `fee`. Only the payments are listed as outputs
+    #[serde(default)]
+    pub unguaranteed_payments: Vec<TransactionInput>,
     /// The handle recipients of the transaction, and the verified addresses they were
     /// resolved to
     #[serde(default)]

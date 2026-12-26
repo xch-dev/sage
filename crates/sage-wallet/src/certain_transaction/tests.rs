@@ -90,21 +90,31 @@ fn settle(
     Ok((ctx.take().remove(0), assertion))
 }
 
-async fn certain(alice: &TestWallet, coin_spends: Vec<CoinSpend>) -> anyhow::Result<Transaction> {
+async fn requested(
+    alice: &TestWallet,
+    coin_spends: Vec<CoinSpend>,
+) -> anyhow::Result<RequestedTransaction> {
     let signed = alice
         .wallet
         .find_signed_coins(&coin_spends, &alice.agg_sig, None)
         .await?;
     Ok(alice
         .wallet
-        .certain_transaction(coin_spends, &signed)
+        .requested_transaction(coin_spends, &signed)
         .await?)
+}
+
+async fn certain(alice: &TestWallet, coin_spends: Vec<CoinSpend>) -> anyhow::Result<Transaction> {
+    Ok(requested(alice, coin_spends).await?.certain)
 }
 
 /// The coins that are spent, and who gets how much from each.
 fn shown(transaction: &Transaction) -> Vec<(Bytes32, Vec<(Bytes32, u64)>)> {
-    transaction
-        .inputs
+    payments(&transaction.inputs)
+}
+
+fn payments(inputs: &[TransactionInput]) -> Vec<(Bytes32, Vec<(Bytes32, u64)>)> {
+    inputs
         .iter()
         .map(|input| {
             let outputs = input
@@ -390,6 +400,78 @@ async fn test_trade() -> anyhow::Result<()> {
     let given = spend(&alice, coin, offered)?;
     let transaction = certain(&alice, vec![given, taken, paid]).await?;
     assert_eq!(shown(&transaction), expected[..1]);
+
+    Ok(())
+}
+
+/// Payments to the wallet that it doesn't insist on are listed separately. They don't change anything
+/// else, such as the fee.
+#[test(tokio::test)]
+async fn test_unguaranteed_payments() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let own = alice.puzzle_hash;
+    let coin = wallet_coin(&alice, 1);
+    let nonce = coin.coin_id();
+    let pay = |amount| Conditions::new().create_coin(own, amount, Memos::None);
+
+    // The settlement coin makes one payment that the wallet insists on, and one that it doesn't.
+    let (paid, assertion) = settle(OTHER, 6000, nonce, &[(own, 6000)])?;
+    let (again, _) = settle(own, 700, nonce, &[(own, 500), (OTHER, 200)])?;
+    let given = Conditions::new()
+        .create_coin(OTHER, 400, Memos::None)
+        .reserve_fee(100)
+        .with(assertion);
+    let given = spend(&alice, coin, given)?;
+    let gift = quoted_spend(OTHER, 600, pay(600))?;
+
+    let expected = requested(&alice, vec![given.clone(), paid.clone()]).await?;
+    assert!(expected.unguaranteed.is_empty());
+    assert_eq!(shown(&expected.certain)[1].1, [(own, 6000)]);
+    // The wallet leaves 600, which is exactly what somebody else seems to give back.
+    assert_eq!(expected.certain.actual_fee, Some(600));
+    assert_eq!(expected.certain.fee, 100);
+
+    let coin_spends = vec![given, paid, again.clone(), gift.clone()];
+    let mixed = requested(&alice, coin_spends).await?;
+    assert_eq!(shown(&mixed.certain), shown(&expected.certain));
+    assert_eq!(mixed.certain.actual_fee, Some(600));
+    assert_eq!(mixed.certain.fee, 100);
+    assert_eq!(
+        payments(&mixed.unguaranteed),
+        [
+            (again.coin.coin_id(), vec![(own, 500)]),
+            (gift.coin.coin_id(), vec![(own, 600)]),
+        ]
+    );
+
+    // A swap can ask for a payment that another one could count on as well.
+    let (paid, assertion) = settle(OTHER, 6000, Bytes32::default(), &[(own, 6000)])?;
+    let given = Conditions::new()
+        .create_coin(settlement_puzzle_hash(), 1000, Memos::None)
+        .with(assertion);
+    let swap = requested(&alice, vec![spend(&alice, coin, given)?, paid.clone()]).await?;
+    assert_eq!(shown(&swap.certain).len(), 1);
+    assert_eq!(
+        payments(&swap.unguaranteed),
+        [(paid.coin.coin_id(), vec![(own, 6000)])]
+    );
+
+    // The wallet doesn't insist on anything if it doesn't sign.
+    let unsigned = requested(&alice, vec![gift.clone()]).await?;
+    assert_eq!(
+        shown(&unsigned.certain),
+        [(gift.coin.coin_id(), Vec::new())]
+    );
+    assert_eq!(
+        payments(&unsigned.unguaranteed),
+        [(gift.coin.coin_id(), vec![(own, 600)])]
+    );
+
+    // The wallet spends the coin again, so it doesn't keep it.
+    let received = Coin::new(gift.coin.coin_id(), own, 600);
+    let passed_on = Conditions::new().create_coin(OTHER, 600, Memos::None);
+    let passed_on = requested(&alice, vec![gift, spend(&alice, received, passed_on)?]).await?;
+    assert!(passed_on.unguaranteed.is_empty());
 
     Ok(())
 }
@@ -1577,9 +1659,13 @@ async fn assert_all_shown(
     expected
         .inputs
         .retain(|input| Some(input.coin_spend.coin.coin_id()) != except);
-    let transaction = certain(alice, coin_spends).await?;
-    assert_eq!(shown(&transaction), shown(&expected));
+    let requested = requested(alice, coin_spends).await?;
+    let transaction = &requested.certain;
+    assert_eq!(shown(transaction), shown(&expected));
     assert_eq!(transaction.actual_fee, Some(fee));
+    if except.is_none() {
+        assert!(requested.unguaranteed.is_empty());
+    }
     Ok(())
 }
 
@@ -1639,11 +1725,13 @@ async fn test_strike_payment_for_something_else() -> anyhow::Result<()> {
         let mut outputs = all.inputs.iter().flat_map(|input| &input.outputs);
         assert!(outputs.any(is_strike));
 
-        let transaction = certain(&alice, request).await?;
+        let requested = requested(&alice, request).await?;
         assert_eq!(
-            shown(&transaction),
+            shown(&requested.certain),
             [(coin.coin_id(), vec![(bob.puzzle_hash, coin.amount)])]
         );
+        let unguaranteed = [(paid.coin.coin_id(), vec![(alice.puzzle_hash, 200)])];
+        assert_eq!(payments(&requested.unguaranteed), unguaranteed);
     }
 
     // Both can happen at once, and there's only one payment.
