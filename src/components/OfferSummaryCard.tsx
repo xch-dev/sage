@@ -8,6 +8,7 @@ import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { AssetIcon } from './AssetIcon';
 import { MutableNftBadge } from './MutableNftBadge';
+import { OfferPrice } from './OfferPrice';
 import {
   PartialOfferBadge,
   PartialOfferProgress,
@@ -65,6 +66,9 @@ export function OfferSummaryCard({
                 <span>Block: {record.summary.expiration_height}</span>
               </div>
             )}
+            <div className='text-muted-foreground text-sm min-w-0'>
+              <OfferPrice summary={record.summary} />
+            </div>
             {record.summary.partial && (
               <PartialOfferProgress
                 partial={record.summary.partial}
