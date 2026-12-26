@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import type { ComponentProps } from 'react';
+import type {
+  AppUpdateTargetView,
+  SageAppCommonView,
+  SageAppPackageManifest,
+  UserBridgeCapability,
+  UserSageAppPendingUpdateView,
+} from 'sage-system-app-sdk';
+import { afterEach, expect, it, vi } from 'vitest';
+import { UpdateReviewBody } from './UpdateReviewBody';
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it.each([
+  {
+    kind: 'installed',
+    capability: 'wallet.get_secret_key',
+    label: 'Read wallet secret key',
+    retained: true,
+  },
+  {
+    kind: 'recoverable',
+    capability: 'wallet.send_xch_auto_submit',
+    label: 'Automatic XCH send',
+    retained: false,
+  },
+  { kind: 'installed', capability: null, label: null, retained: false },
+] as const)(
+  'reviews $kind updates with $capability separately from new grants',
+  async ({ kind, capability, label, retained }) => {
+    const applyUpdate = vi.fn();
+    vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'macos' });
+    vi.stubGlobal('__SAGE_SYSTEM__', {
+      appUpdate: { applyUpdate },
+      runtimeManager: { closeSelf: vi.fn() },
+    });
+    const required: UserBridgeCapability[] =
+      kind === 'installed' ? ['wallet.get_wallet'] : [];
+    const appUrl = 'https://example.com/app/';
+    const manifest = { name: 'Test app' } as SageAppPackageManifest;
+    const pendingUpdate: UserSageAppPendingUpdateView = {
+      manifest,
+      appUrl,
+      manifestHash: 'reviewed',
+      decision: {
+        kind: 'review',
+        sensitiveGrants: capability ? [{ capability, retained }] : [],
+        requiredUserGrantableCapabilities: required,
+        requiredNetworkWhitelist: [],
+        requiredNetworkWhitelistByNetwork: {},
+      },
+    };
+    const id = 'test.app';
+    const common = {
+      identity: { id },
+      activeSnapshot: { manifest },
+    } as SageAppCommonView;
+    const target: AppUpdateTargetView =
+      kind === 'installed'
+        ? {
+            kind,
+            app: {
+              common,
+              source: { kind: 'url', app_url: appUrl },
+              pendingUpdate,
+            },
+          }
+        : {
+            kind,
+            app: {
+              id,
+              appDir: 'app',
+              error: 'Missing snapshot',
+              manifestHeader: manifest,
+            },
+            pendingUpdate,
+          };
+    const flags = {
+      externallyObservable: false,
+      accessesSensitiveSecret: false,
+      requestableByApp: true,
+      userGrantable: true,
+    };
+    const state: ComponentProps<typeof UpdateReviewBody>['state'] = {
+      kind: 'ready',
+      mode: 'review-update',
+      permissionsContext: null,
+      wallets: [],
+      updateContext: {
+        target,
+        preview: {
+          appUrl,
+          manifestHash: pendingUpdate.manifestHash,
+          icon: null,
+          manifest: { kind: 'full', manifest },
+        },
+      },
+      definitions: [
+        {
+          key: 'wallet.get_wallet',
+          label: 'Read wallet',
+          description: 'Wallet details',
+          flags,
+        },
+        ...(capability
+          ? [{ key: capability, label, description: label, flags }]
+          : []),
+      ],
+    };
+
+    render(<UpdateReviewBody state={state} onReload={vi.fn()} />);
+    if (label) {
+      screen.getByText('Sensitive permissions');
+      screen.getByText(label);
+      screen.getByText(retained ? 'Kept' : 'Removed');
+    } else {
+      expect(screen.queryByText('Sensitive permissions')).toBeNull();
+    }
+    screen.getByText(
+      required.length
+        ? 'Read wallet'
+        : 'This update does not require any new permissions.',
+    );
+
+    const confirm = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Confirm update',
+    });
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(applyUpdate).toHaveBeenCalledWith({
+        appId: id,
+        reviewedManifestHash: 'reviewed',
+        reviewedSensitiveCapabilities: capability ? [capability] : [],
+        additionalGrantedPermissions: {
+          capabilities: required,
+          network: { whitelist: [], whitelistByNetwork: {} },
+        },
+      }),
+    );
+  },
+);

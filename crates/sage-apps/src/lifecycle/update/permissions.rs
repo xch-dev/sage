@@ -6,8 +6,9 @@ use crate::{
     GrantCapabilityOutcome, GrantNetworkWhitelistOutcome, GrantedCapabilitiesChangeEvent,
     GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, SageAppRuntimeVisibility,
     SageGrantedPermissions, SageNetworkWhitelistEntry, SharedSageApp, UserBridgeCapability,
-    emit_user_runtime_event_to_app_id, find_runtime_by_app_id_optional, kill_taskbar_runtime,
-    reload_app_runtime, resolve_app, start_user_app,
+    emit_pending_update_changed, emit_user_runtime_event_to_app_id,
+    find_runtime_by_app_id_optional, kill_taskbar_runtime, reload_app_runtime, resolve_app,
+    start_user_app,
 };
 
 pub async fn grant_permissions(
@@ -171,6 +172,12 @@ async fn apply_granted_permissions(
             .await?;
 
     emit_granted_permissions_change(app_handle, &app_id, update_result.change()).await;
+    if app.with(|app| {
+        app.as_user()
+            .is_some_and(|user| user.pending_update().is_some())
+    }) {
+        emit_pending_update_changed(app_handle, apps_state, app).await;
+    }
 
     let next_persistent_storage =
         app.with(|sage_app| sage_app.common().has_persistent_webview_storage());

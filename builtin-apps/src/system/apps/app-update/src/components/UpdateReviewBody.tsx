@@ -53,6 +53,10 @@ export function UpdateReviewBody({
         }
       : null;
 
+  const sensitiveGrants =
+    pendingUpdate?.decision.kind === 'review'
+      ? pendingUpdate.decision.sensitiveGrants
+      : [];
   const additionalGrantedPermissions =
     useMemo<SageGrantedPermissionsInput>(() => {
       const decision = pendingUpdate?.decision;
@@ -100,6 +104,9 @@ export function UpdateReviewBody({
         appId,
         additionalGrantedPermissions,
         reviewedManifestHash,
+        reviewedSensitiveCapabilities: sensitiveGrants.map(
+          ({ capability }) => capability,
+        ),
       });
 
       await close();
@@ -193,10 +200,6 @@ export function UpdateReviewBody({
     );
   }
 
-  const sensitiveGrants =
-    pendingUpdate.decision.kind === 'review'
-      ? pendingUpdate.decision.sensitiveGrants
-      : [];
   const definitions = definitionMap(state.definitions);
 
   return (

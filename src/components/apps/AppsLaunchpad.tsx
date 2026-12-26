@@ -19,7 +19,11 @@ import { AppsPageActionsMenu } from '@/components/apps/AppsPageActionsMenu';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTile } from '@/components/apps/AppTile';
 import { formatAppError } from '@/lib/apps/formatAppError.ts';
-import { openAppPermissionsReview } from '@/lib/apps/openAppUpdate.ts';
+import {
+  openAppPermissionsReview,
+  openAppUpdate,
+  type PendingAppUpdate,
+} from '@/lib/apps/openAppUpdate.ts';
 
 type UserInstalledEntry = { kind: 'user' } & UserSageAppView;
 type SystemInstalledEntry = { kind: 'system' } & SystemSageAppView;
@@ -239,7 +243,7 @@ export function AppsLaunchpad() {
     }
   }
 
-  async function handleApplyUpdate(appId: string, manifestHash: string) {
+  async function handleApplyUpdate(appId: string, update: PendingAppUpdate) {
     setClearDataErrorByAppId((prev) => ({
       ...prev,
       [appId]: null,
@@ -248,7 +252,7 @@ export function AppsLaunchpad() {
     setBusy(appId, true);
 
     try {
-      await commands.appsApplyAppUpdate(appId, manifestHash);
+      await openAppUpdate(appId, update);
     } catch (err) {
       const message = formatAppError(err);
 
@@ -596,11 +600,10 @@ export function AppsLaunchpad() {
           }
 
           const appId = contextMenu.app.common.identity.id;
-          const manifestHash = contextMenuPendingUpdate.manifestHash;
 
           closeContextMenu();
 
-          void handleApplyUpdate(appId, manifestHash);
+          void handleApplyUpdate(appId, contextMenuPendingUpdate);
         }}
         onChangePermissions={() => {
           if (!contextMenu || !isUserInstalledEntry(contextMenu.app)) {

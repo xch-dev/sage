@@ -10,7 +10,6 @@ use crate::{
     SageAppIdentity, SageAppManifestRecoveryHeaderV0, SageAppSnapshot, SageAppStorage, SageAppUrl,
     SageAppWalletScope, SageGrantedPermissions, SageGrantedSystemPermissions,
     SageRequestedPermissions, SharedRuntime, SystemSageApp, UserSageAppPendingUpdate,
-    UserSageAppPendingUpdateView,
 };
 
 #[derive(Debug)]
@@ -102,23 +101,6 @@ impl SharedSageApp {
     pub(crate) fn replace_committed(&self, next: SageApp) {
         let mut app = self.inner.write();
         *app = next;
-    }
-
-    pub(crate) fn should_review_pending_update(&self) -> bool {
-        self.with(|sage_app| {
-            let Some(user_app) = sage_app.as_user() else {
-                return false;
-            };
-
-            user_app.pending_update().is_some_and(|pending| {
-                UserSageAppPendingUpdateView::from_pending_update(
-                    pending,
-                    user_app.common().granted_permissions(),
-                )
-                .decision()
-                .is_review()
-            })
-        })
     }
 
     pub(crate) fn runtime_can_persist_secrets(&self) -> bool {

@@ -54,10 +54,6 @@ impl UserSageAppPendingUpdateView {
             ),
         }
     }
-
-    pub fn decision(&self) -> &UserSageAppPendingUpdateDecisionView {
-        &self.decision
-    }
 }
 
 impl UserSageAppPendingUpdateDecisionView {
@@ -68,14 +64,7 @@ impl UserSageAppPendingUpdateDecisionView {
         // Check the installed app's grants, including optional and host-only
         // permissions. These explain the review and must never be re-granted as new.
         let sensitive_grants = active_grants
-            .capabilities()
-            .copied()
-            .filter(|capability| {
-                *capability == UserBridgeCapability::WalletSendXchAutoSubmit
-                    || get_user_capability_definition(*capability)
-                        .flags()
-                        .accesses_sensitive_secret()
-            })
+            .sensitive_capabilities()
             .map(|capability| SensitiveAppGrantView {
                 capability,
                 retained: pending_permissions.capabilities().is_allowed(capability),
@@ -275,7 +264,7 @@ mod tests {
 
         let view = UserSageAppPendingUpdateView::from_pending_update(&pending, &active_grants);
 
-        let UserSageAppPendingUpdateDecisionView::Review(review) = view.decision() else {
+        let UserSageAppPendingUpdateDecisionView::Review(review) = &view.decision else {
             panic!("expected pending update to require review");
         };
 
