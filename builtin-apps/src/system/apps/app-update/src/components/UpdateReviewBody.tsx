@@ -281,10 +281,12 @@ export function UpdateReviewBody({
   );
 }
 
-function UpdateIssueFooter({
+export function UpdateIssueFooter({
+  reloadLabel = 'Re-check update',
   onReload,
   onClose,
 }: {
+  reloadLabel?: string;
   onReload: () => void;
   onClose: () => void;
 }) {
@@ -294,7 +296,7 @@ function UpdateIssueFooter({
         className='rounded-md border border-border px-4 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
         onClick={onReload}
       >
-        Re-check update
+        {reloadLabel}
       </button>
 
       <button

@@ -4,11 +4,11 @@ use tauri::{AppHandle, Manager, State};
 use crate::{
     AppMutationManager, AppState, AppUpdateResult, AppsHostState, CreateInstalledRuntimeArgs,
     GrantCapabilityOutcome, GrantNetworkWhitelistOutcome, GrantedCapabilitiesChangeEvent,
-    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, SageAppRuntimeVisibility,
-    SageGrantedPermissions, SageNetworkWhitelistEntry, SharedSageApp, UserBridgeCapability,
-    emit_pending_update_changed, emit_user_runtime_event_to_app_id,
-    find_runtime_by_app_id_optional, kill_taskbar_runtime, reload_app_runtime, resolve_app,
-    start_user_app,
+    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, PendingUpdateChangedEvent,
+    SageAppRuntimeVisibility, SageGrantedPermissions, SageNetworkWhitelistEntry, SharedSageApp,
+    UserBridgeCapability, emit_system_runtime_event_to_listeners,
+    emit_user_runtime_event_to_app_id, find_runtime_by_app_id_optional, kill_taskbar_runtime,
+    reload_app_runtime, resolve_app, start_user_app,
 };
 
 pub async fn grant_permissions(
@@ -172,11 +172,10 @@ async fn apply_granted_permissions(
             .await?;
 
     emit_granted_permissions_change(app_handle, &app_id, update_result.change()).await;
-    if app.with(|app| {
-        app.as_user()
-            .is_some_and(|user| user.pending_update().is_some())
+    if let Some(event) = app.with(|app| {
+        PendingUpdateChangedEvent::after_permission_change(app, &app_handle.package_info().version)
     }) {
-        emit_pending_update_changed(app_handle, apps_state, app).await;
+        emit_system_runtime_event_to_listeners(app_handle, apps_state, event).await;
     }
 
     let next_persistent_storage =

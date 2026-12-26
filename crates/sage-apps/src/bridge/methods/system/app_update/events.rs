@@ -59,36 +59,42 @@ impl SystemRuntimeEvent for PendingUpdateChangedEvent {
     const REQUIRED_CAPABILITY: SystemBridgeCapability = SystemBridgeCapability::AppUpdateRead;
 }
 
+impl PendingUpdateChangedEvent {
+    fn for_app(app: &SageApp, version: &semver::Version) -> Option<Self> {
+        let user = app.as_user()?;
+        Some(Self {
+            app_id: app.id().to_string(),
+            status: pending_update_status_view(
+                version,
+                user.pending_update(),
+                app.granted_permissions(),
+            ),
+        })
+    }
+
+    pub(crate) fn after_permission_change(
+        app: &SageApp,
+        version: &semver::Version,
+    ) -> Option<Self> {
+        Self::for_app(app, version)
+            .filter(|event| !matches!(event.status, PendingUpdateStatusView::None))
+    }
+}
+
 pub(crate) async fn emit_pending_update_changed(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     shared_sage_app: &SharedSageApp,
 ) {
-    let Some((app_id, status)) = shared_sage_app.with(|sage_app| match sage_app {
-        SageApp::User(user_app) => {
-            let status = pending_update_status_view(
-                app_handle,
-                user_app.pending_update(),
-                user_app.common().granted_permissions(),
-            );
-
-            Some((user_app.common().id().to_string(), status))
-        }
-        SageApp::System(_) => None,
-    }) else {
-        return;
-    };
-
-    emit_system_runtime_event_to_listeners(
-        app_handle,
-        apps_state,
-        PendingUpdateChangedEvent { app_id, status },
-    )
-    .await;
+    if let Some(event) = shared_sage_app
+        .with(|app| PendingUpdateChangedEvent::for_app(app, &app_handle.package_info().version))
+    {
+        emit_system_runtime_event_to_listeners(app_handle, apps_state, event).await;
+    }
 }
 
 fn pending_update_status_view(
-    app_handle: &AppHandle,
+    version: &semver::Version,
     pending_update: Option<&UserSageAppPendingUpdate>,
     granted_permissions: &SageGrantedPermissions,
 ) -> PendingUpdateStatusView {
@@ -97,14 +103,13 @@ fn pending_update_status_view(
     };
 
     let manifest_hash = pending.manifest_hash().to_string();
-    let compatibility =
-        SageAppCompatibility::for_app(app_handle, pending.manifest().sage_version());
+    let compatibility = SageAppCompatibility::evaluate(version, pending.manifest().sage_version());
 
     match compatibility.status() {
         SageAppCompatibilityStatus::RequiresNewerSage { minimum_version } => {
             PendingUpdateStatusView::RequiresNewerSage {
                 manifest_hash,
-                current_version: app_handle.package_info().version.to_string(),
+                current_version: version.to_string(),
                 minimum_version: minimum_version.clone(),
             }
         }
@@ -114,7 +119,7 @@ fn pending_update_status_view(
         SageAppCompatibilityStatus::UntestedNewerSage { tested_max_version } => {
             PendingUpdateStatusView::UntestedNewerSage {
                 manifest_hash,
-                current_version: app_handle.package_info().version.to_string(),
+                current_version: version.to_string(),
                 tested_max_version: tested_max_version.clone(),
             }
         }

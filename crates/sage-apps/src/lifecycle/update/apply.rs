@@ -20,21 +20,6 @@ pub(crate) struct AppUpdateReview {
     pub additional_granted_permissions: SageGrantedPermissionsInput,
 }
 
-impl AppUpdateReview {
-    fn validate(self, grants: &SageGrantedPermissions) -> Result<SageGrantedPermissionsInput> {
-        if !grants
-            .sensitive_capabilities()
-            .eq(self.sensitive_capabilities)
-        {
-            return Err(io::Error::other(
-                "Sensitive permissions changed since this update was reviewed. Review the latest permissions before applying.",
-            ).into());
-        }
-
-        Ok(self.additional_granted_permissions)
-    }
-}
-
 pub(crate) enum RecoverableAppUpdateOutcome {
     Applied(Box<SageAppView>),
     ReviewOpened,
@@ -90,13 +75,13 @@ pub(crate) async fn apply_recoverable_app_update_inner(
 
     let compatibility =
         SageAppCompatibility::for_app(app_handle, pending.manifest().sage_version());
-    let needs_review = update_needs_review(
-        recoverable.granted_permissions(),
-        pending.manifest().permissions(),
-        &compatibility,
-    );
-
-    if needs_review && review.is_none() {
+    if review.is_none()
+        && update_needs_review(
+            recoverable.granted_permissions(),
+            pending.manifest().permissions(),
+            &compatibility,
+        )
+    {
         if open_review_when_needed {
             open_update_runtime(
                 app_handle,
@@ -120,9 +105,7 @@ pub(crate) async fn apply_recoverable_app_update_inner(
     let granted_permissions = resolve_updated_permissions(
         recoverable.granted_permissions(),
         pending.manifest().permissions(),
-        review
-            .map(|r| r.validate(recoverable.granted_permissions()))
-            .transpose()?,
+        review,
     )
     .map_err(|err| io::Error::other(format!("invalid recovery update permissions: {err}")))?;
 
@@ -203,30 +186,9 @@ pub(crate) async fn apply_app_update_inner(
 
     let preflight = preflight_apply_app_update(app_handle, apps_state, app_id).await?;
 
-    if preflight.compatibility.ensure_installable().is_err() {
-        open_update_runtime(
-            app_handle,
-            apps_state,
-            app_id,
-            None,
-            "failed to open incompatible app update details",
-        )
-        .await;
-
-        let resolved = resolve_app(app_handle, app_id).await.map_err(|err| {
-            io::Error::other(format!("failed to read installed app {app_id}: {err}"))
-        })?;
-
-        return Ok(resolved.with_app(|app| app.into()));
-    }
-
-    let needs_review = update_needs_review(
-        &preflight.granted_permissions,
-        preflight.pending.manifest().permissions(),
-        &preflight.compatibility,
-    );
-
-    if needs_review && review.is_none() {
+    if preflight.compatibility.ensure_installable().is_err()
+        || (review.is_none() && preflight.needs_review())
+    {
         open_update_runtime(
             app_handle,
             apps_state,
@@ -249,16 +211,23 @@ pub(crate) async fn apply_app_update_inner(
         expected_manifest_hash,
     )?;
 
-    let additional_granted_permissions_input = review
-        .map(|r| r.validate(&preflight.granted_permissions))
-        .transpose()?;
+    apply_prepared_update(app_handle, apps_state, app_id, preflight, review).await
+}
+
+async fn apply_prepared_update(
+    app_handle: &AppHandle,
+    apps_state: &State<'_, AppsHostState>,
+    app_id: &str,
+    preflight: ApplyAppUpdatePreflight,
+    review: Option<AppUpdateReview>,
+) -> Result<SageAppView> {
     let mut reopen_after_update = ReopenAfterUpdate::default();
 
     let update_result = execute_app_update(
         app_handle,
         app_id,
         preflight,
-        additional_granted_permissions_input,
+        review,
         &mut reopen_after_update,
     )
     .await;
@@ -294,35 +263,27 @@ pub(crate) async fn try_auto_apply_pending_update(
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
 ) -> Result<bool> {
-    let should_attempt_apply = {
+    let _update_guard = apps_state
+        .try_begin_app_update(app_id)
+        .map_err(io::Error::other)?;
+    let preflight = {
         let resolved = resolve_app(app_handle, app_id).await.map_err(|err| {
             io::Error::other(format!("failed to read installed app {app_id}: {err}"))
         })?;
-
-        if let ResolvedApp::Running(_) = resolved {
+        let ResolvedApp::Stopped(stopped) = resolved else {
             return Ok(false);
-        }
-
-        resolved.with_app(|app| {
+        };
+        stopped.with_app(|app| {
             app.with(|app| {
-                let Some(pending) = app.as_user().and_then(|user| user.pending_update()) else {
-                    return false;
-                };
-                !update_needs_review(
-                    app.granted_permissions(),
-                    pending.manifest().permissions(),
-                    &SageAppCompatibility::for_app(app_handle, pending.manifest().sage_version()),
-                )
+                ApplyAppUpdatePreflight::automatic(app, &app_handle.package_info().version)
             })
         })
     };
-
-    if !should_attempt_apply {
+    let Some(preflight) = preflight else {
         return Ok(false);
-    }
+    };
 
-    apply_app_update_inner(app_handle, apps_state, app_id, None, None).await?;
-
+    apply_prepared_update(app_handle, apps_state, app_id, preflight, None).await?;
     Ok(true)
 }
 
@@ -347,7 +308,7 @@ async fn execute_app_update(
     app_handle: &AppHandle,
     app_id: &str,
     preflight: ApplyAppUpdatePreflight,
-    additional_granted_permissions_input: Option<SageGrantedPermissionsInput>,
+    review: Option<AppUpdateReview>,
     reopen_after_update: &mut ReopenAfterUpdate,
 ) -> Result<SharedSageApp> {
     let apps_state: State<'_, AppsHostState> = app_handle.state();
@@ -358,7 +319,7 @@ async fn execute_app_update(
     let granted_permissions = resolve_updated_permissions(
         &preflight.granted_permissions,
         pending.manifest().permissions(),
-        additional_granted_permissions_input,
+        review,
     )
     .map_err(|err| io::Error::other(format!("invalid update permissions: {err}")))?;
 
@@ -443,12 +404,21 @@ impl Drop for SnapshotDirCleanup {
 fn resolve_updated_permissions(
     active_grants: &SageGrantedPermissions,
     requested: &SageRequestedPermissions,
-    additional: Option<SageGrantedPermissionsInput>,
+    review: Option<AppUpdateReview>,
 ) -> anyhow::Result<SageGrantedPermissions> {
     let retained = SageGrantedPermissionsInput::from((active_grants, requested));
-    let granted = match additional {
-        Some(additional) => retained.with_additional(additional),
-        None => retained,
+    let granted = if let Some(review) = review {
+        if !active_grants
+            .sensitive_capabilities()
+            .eq(review.sensitive_capabilities)
+        {
+            anyhow::bail!(
+                "Sensitive permissions changed since this update was reviewed. Review the latest permissions before applying."
+            );
+        }
+        retained.with_additional(review.additional_granted_permissions)
+    } else {
+        retained
     };
 
     granted.resolve(requested)
@@ -501,14 +471,21 @@ struct ApplyAppUpdatePreflight {
 }
 
 impl ApplyAppUpdatePreflight {
-    fn capture(app: &SageApp, current_version: &semver::Version) -> anyhow::Result<Self> {
-        let user = app
-            .as_user()
-            .ok_or_else(|| anyhow::anyhow!("system app cannot receive user update"))?;
-        let pending = user
-            .pending_update()
-            .ok_or_else(|| anyhow::anyhow!("app {} has no pending update", app.id()))?;
-        Ok(Self {
+    fn automatic(app: &SageApp, current_version: &semver::Version) -> Option<Self> {
+        Self::capture(app, current_version).filter(|update| !update.needs_review())
+    }
+
+    fn needs_review(&self) -> bool {
+        update_needs_review(
+            &self.granted_permissions,
+            self.pending.manifest().permissions(),
+            &self.compatibility,
+        )
+    }
+
+    fn capture(app: &SageApp, current_version: &semver::Version) -> Option<Self> {
+        let pending = app.as_user()?.pending_update()?;
+        Some(Self {
             pending: pending.clone(),
             granted_permissions: app.granted_permissions().clone(),
             app_dir: app.app_path(),
@@ -554,20 +531,15 @@ async fn preflight_apply_app_update(
         .map_err(|err| io::Error::other(format!("failed to read installed app {app_id}: {err}")))?;
 
     let preflight = resolved.with_app(|app| {
-        app.try_with(|app| {
-            ApplyAppUpdatePreflight::capture(app, &app_handle.package_info().version)
-        })
+        app.with(|app| ApplyAppUpdatePreflight::capture(app, &app_handle.package_info().version))
     });
 
-    match preflight {
-        Ok(preflight) => Ok(preflight),
-        Err(err) => {
-            let app = resolved.clone_app_for_operation();
-            emit_pending_update_changed(app_handle, apps_state, &app).await;
-
-            Err(io::Error::other(err).into())
-        }
-    }
+    let Some(preflight) = preflight else {
+        let app = resolved.clone_app_for_operation();
+        emit_pending_update_changed(app_handle, apps_state, &app).await;
+        return Err(io::Error::other(format!("app {app_id} has no pending update")).into());
+    };
+    Ok(preflight)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -649,27 +621,30 @@ mod tests {
         let with_key = empty
             .with_capability_added(&requested, WalletGetSecretKey)
             .unwrap();
-        let review = |grants: &SageGrantedPermissions| super::AppUpdateReview {
-            sensitive_capabilities: grants.sensitive_capabilities().collect(),
-            additional_granted_permissions: SageGrantedPermissionsInput::default(),
+        let resolve = |active: &SageGrantedPermissions, reviewed: &SageGrantedPermissions| {
+            resolve_updated_permissions(
+                active,
+                &requested,
+                Some(super::AppUpdateReview {
+                    sensitive_capabilities: reviewed.sensitive_capabilities().collect(),
+                    additional_granted_permissions: SageGrantedPermissionsInput::default(),
+                }),
+            )
         };
 
-        assert!(review(&empty).validate(&with_key).is_err());
-        assert!(review(&with_key).validate(&empty).is_err());
-        assert_eq!(
-            review(&with_key).validate(&with_key).unwrap(),
-            SageGrantedPermissionsInput::default()
-        );
+        assert!(resolve(&with_key, &empty).is_err());
+        assert!(resolve(&empty, &with_key).is_err());
+        assert_eq!(resolve(&with_key, &with_key).unwrap(), with_key);
     }
 
-    #[tokio::test]
-    async fn granting_a_key_during_download_leaves_the_update_pending() -> anyhow::Result<()> {
+    async fn app_with_pending_update(
+        root: &std::path::Path,
+    ) -> anyhow::Result<(crate::SageApp, crate::SageAppSnapshot)> {
         use crate::{
             FakeInstallSource, SageAppPackageManifest, SageAppSnapshot, SageAppUrl,
             UserSageAppPendingUpdate, UserSageAppSource, install_app_from_source_for_test,
         };
 
-        let root = tempdir()?;
         let url = "https://example.com/app/";
         let manifest: SageAppPackageManifest = serde_json::from_value(serde_json::json!({
             "name": "Test app", "version": "1.0.0", "sageVersion": { "min": "0.14.0" },
@@ -678,7 +653,7 @@ mod tests {
             "entry": "index.html",
         }))?;
         let mut app = install_app_from_source_for_test(
-            root.path(),
+            root,
             SageGrantedPermissionsInput::default(),
             FakeInstallSource {
                 manifest: manifest.clone(),
@@ -699,24 +674,53 @@ mod tests {
             manifest,
         )))?;
 
+        Ok((app, snapshot))
+    }
+
+    #[tokio::test]
+    async fn changing_key_access_refreshes_pending_status_for_the_same_manifest()
+    -> anyhow::Result<()> {
+        use crate::{PendingUpdateChangedEvent, PendingUpdateStatusView};
+        let root = tempdir()?;
+        let (mut app, _) = app_with_pending_update(root.path()).await?;
         let version = Version::new(0, 14, 0);
-        let preflight = super::ApplyAppUpdatePreflight::capture(&app, &version)?;
-        assert!(!update_needs_review(
-            &preflight.granted_permissions,
-            preflight.pending.manifest().permissions(),
-            &preflight.compatibility
-        ));
+        let status = |app: &crate::SageApp| {
+            PendingUpdateChangedEvent::after_permission_change(app, &version)
+                .map(|event| event.status)
+        };
+        let original = app.granted_permissions().clone();
+        let with_key = original.with_capability_added(
+            app.requested_permissions(),
+            UserBridgeCapability::WalletGetSecretKey,
+        )?;
+        app.common_mut().update_permissions(&with_key)?;
+        assert!(
+            matches!(status(&app), Some(PendingUpdateStatusView::RequiresReview {manifest_hash}) if manifest_hash == "new-hash")
+        );
+        app.common_mut().update_permissions(&original)?;
+        assert!(
+            matches!(status(&app), Some(PendingUpdateStatusView::ReadyToApply {manifest_hash}) if manifest_hash == "new-hash")
+        );
+        app.set_pending_update(None)?;
+        assert!(status(&app).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn granting_a_key_during_download_leaves_the_update_pending() -> anyhow::Result<()> {
+        let root = tempdir()?;
+        let (mut app, snapshot) = app_with_pending_update(root.path()).await?;
+        let version = Version::new(0, 14, 0);
+        let preflight = super::ApplyAppUpdatePreflight::automatic(&app, &version).unwrap();
         let grants = resolve_updated_permissions(
             &preflight.granted_permissions,
             preflight.pending.manifest().permissions(),
             None,
         )?;
         let mut unchanged = app.clone_for_rollback()?;
-        super::ApplyAppUpdatePreflight::capture(&unchanged, &version)?.apply(
-            &mut unchanged,
-            grants.clone(),
-            snapshot.clone(),
-        )?;
+        super::ApplyAppUpdatePreflight::automatic(&unchanged, &version)
+            .unwrap()
+            .apply(&mut unchanged, grants.clone(), snapshot.clone())?;
         assert_eq!(unchanged.active_snapshot().manifest_hash(), "new-hash");
         assert!(unchanged.as_user().unwrap().pending_update().is_none());
 
@@ -725,6 +729,7 @@ mod tests {
             UserBridgeCapability::WalletGetSecretKey,
         )?;
         app.common_mut().update_permissions(&with_key)?;
+        assert!(super::ApplyAppUpdatePreflight::automatic(&app, &version).is_none());
         let error = preflight.apply(&mut app, grants, snapshot).unwrap_err();
         assert!(error.to_string().contains("permissions changed"));
         assert_eq!(app.active_snapshot().manifest_hash(), "fake-hash");
@@ -784,9 +789,15 @@ mod tests {
             BTreeMap::new(),
         );
 
-        let resolved =
-            resolve_updated_permissions(&active_grants, &pending_requested, Some(additional))
-                .unwrap();
+        let resolved = resolve_updated_permissions(
+            &active_grants,
+            &pending_requested,
+            Some(super::AppUpdateReview {
+                sensitive_capabilities: Default::default(),
+                additional_granted_permissions: additional,
+            }),
+        )
+        .unwrap();
 
         assert!(resolved.has_capability(UserBridgeCapability::WalletSendXch));
         assert!(!resolved.has_capability(UserBridgeCapability::StoragePersistentWebview));
@@ -851,7 +862,10 @@ mod tests {
             let approved = resolve_updated_permissions(
                 &grants,
                 &requested,
-                Some(SageGrantedPermissionsInput::default()),
+                Some(super::AppUpdateReview {
+                    sensitive_capabilities: [capability].into(),
+                    additional_granted_permissions: SageGrantedPermissionsInput::default(),
+                }),
             )
             .unwrap();
             assert_eq!(

@@ -15,11 +15,45 @@ import type {
   UserSageAppPendingUpdateView,
 } from 'sage-system-app-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
+import { App } from '../App';
 import { UpdateReviewBody } from './UpdateReviewBody';
+
+const { applyUpdate, closeSelf, getReviewContext } = vi.hoisted(() => ({
+  applyUpdate: vi.fn(),
+  closeSelf: vi.fn(),
+  getReviewContext: vi.fn(),
+}));
+
+vi.mock('sage-system-app-sdk', () => {
+  const client = {
+    appUpdate: { applyUpdate, getReviewContext },
+    capabilities: { listUserDefinitions: async () => [] },
+    wallet: { listWallets: async () => ({ wallets: [] }) },
+    runtimeManager: { closeSelf },
+  };
+  return {
+    getSageSystemClient: async () => client,
+    useSageSystemClient: () => client,
+    formatSageError: String,
+  };
+});
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it('allows retrying or closing an unavailable review', async () => {
+  vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'macos' });
+  window.history.replaceState(null, '', '?appId=test.app');
+  getReviewContext.mockRejectedValue('Unable to reach the publisher.');
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+  expect(getReviewContext).toHaveBeenCalledTimes(2);
+  expect(closeSelf).toHaveBeenCalledOnce();
+  expect(applyUpdate).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -39,12 +73,7 @@ it.each([
 ] as const)(
   'reviews $kind updates with $capability separately from new grants',
   async ({ kind, capability, label, retained }) => {
-    const applyUpdate = vi.fn();
     vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'macos' });
-    vi.stubGlobal('__SAGE_SYSTEM__', {
-      appUpdate: { applyUpdate },
-      runtimeManager: { closeSelf: vi.fn() },
-    });
     const required: UserBridgeCapability[] =
       kind === 'installed' ? ['wallet.get_wallet'] : [];
     const appUrl = 'https://example.com/app/';
