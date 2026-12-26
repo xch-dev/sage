@@ -19,7 +19,12 @@ import { platform } from '@tauri-apps/plugin-os';
 import { TrashIcon } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { commands, RpcAccess, RpcStatus } from '../../bindings';
-import { SettingItem, SettingsSection } from './SettingsSection';
+import { AgentSettings } from './AgentSettings';
+import {
+  ServerStatusIndicator,
+  SettingItem,
+  SettingsSection,
+} from './SettingsSection';
 
 export function ConnectionSettings() {
   const isMobile = platform() === 'ios' || platform() === 'android';
@@ -28,6 +33,7 @@ export function ConnectionSettings() {
     <>
       <WalletConnectSettings />
       {!isMobile && <RpcSettings />}
+      {!isMobile && <AgentSettings />}
     </>
   );
 }
@@ -161,16 +167,7 @@ export function RpcSettings() {
     <SettingsSection title={t`RPC Server`}>
       <div className='p-3'>
         <div className='flex items-center justify-between'>
-          <div className='flex items-center gap-3'>
-            <div
-              className={`h-3 w-3 rounded-full ${
-                status.running ? 'bg-green-500' : 'bg-red-500'
-              }`}
-            />
-            <span className='font-medium'>
-              {status.running ? <Trans>Running</Trans> : <Trans>Stopped</Trans>}
-            </span>
-          </div>
+          <ServerStatusIndicator running={status.running} />
           <Button
             variant={status.running ? 'destructive' : 'default'}
             size='sm'

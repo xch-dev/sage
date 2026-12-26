@@ -16,6 +16,7 @@ pub enum CallerId {
 
 /// Which wallets a caller may use. Matches the format Sage Apps already store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum WalletScope {
     AllWallets,

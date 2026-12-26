@@ -1,5 +1,5 @@
 //! One permission layer for Apps, MCP and RPC callers. A transport reaches the wallet only
-//! through a [`Gate`] session. RPC and Apps use it, RPC as the owner unless the user limits it.
+//! through a [`Gate`] session. RPC acts as the owner unless the user limits it.
 //! The UI's own Tauri commands stay outside it.
 //!
 //! To add an endpoint, give it a row in `policy.rs`. Use owner-only if unsure. Never add an

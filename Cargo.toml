@@ -57,8 +57,9 @@ sage-keychain = { path = "./crates/sage-keychain" }
 sage-wallet = { path = "./crates/sage-wallet" }
 sage-assets = { path = "./crates/sage-assets" }
 sage-apps = { path = "./crates/sage-apps" }
-sage-rpc = { path = "./crates/sage-rpc" }
 sage-auth = { path = "./crates/sage-auth" }
+sage-mcp = { path = "./crates/sage-mcp" }
+sage-rpc = { path = "./crates/sage-rpc" }
 
 # Serialization
 serde = "1.0.204"

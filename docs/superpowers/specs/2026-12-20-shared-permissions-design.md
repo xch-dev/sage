@@ -267,9 +267,9 @@ Each is its own PR, stacked in order.
 2. **RPC access setting.** The user picks full access (the default), prepare only or read-only for the RPC
    certificate. It comes before Apps because it's small and is the first real use of a limited caller.
 3. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the stricter approval and a few error codes in rare cases, listed in that PR.
-4. **MCP (#1005).** Rebased onto the others. Keeps the server, agent store, token handling and UI. The
-   agent store moves out of `sage-auth` if that keeps phase 1 free of agents. Still read-only: it
-   offers the same 12 tools.
+4. **MCP (#1005).** Stacked on the others. Keeps the server, agent store, token handling and UI. The
+   agent records, tokens and store move to `sage-mcp`, so `sage-auth` knows nothing about them. Still
+   read-only: it offers the same 12 tools.
 5. **Scoped RPC tokens and signing for agents.** Separate design. It adds `Service` callers and an
    approval dialog for callers without a webview, and settles whether a waiting call holds its
    connection or returns "pending". MCP clients' timeouts need checking first. #1019's pairing flow

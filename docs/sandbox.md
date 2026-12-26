@@ -14,8 +14,8 @@ offers, mint, and so on. For automated coverage of backend behavior, use the tes
 pnpm sandbox
 ```
 
-The first run builds the `sage-sandbox` binary, which takes a while. After that a start takes a few
-seconds. When everything is ready it prints:
+The first run builds the `sage-sandbox` binary and the workspace packages the UI imports (through
+`pnpm dev:prepare`, which caches them), which takes a while. After that a start takes a few seconds. When everything is ready it prints:
 
 ```
   alice  http://alice.localhost:<port>  (bridge http://127.0.0.1:<port>/alice)
@@ -152,6 +152,8 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
   in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
   certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
   the settings show a server that fails to start.
+- The agent (MCP) server settings, since starting it would bind a real port. Settings shows it
+  stopped with no agents, and changing anything there fails.
 - CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
   The backends run in Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never
