@@ -326,6 +326,9 @@ impl Sage {
         if remove_key {
             self.keychain.remove(req.fingerprint);
         }
+        if let Some(deleted_wallets) = &self.deleted_wallets {
+            let _ = deleted_wallets.send(req.fingerprint);
+        }
         Ok(DeleteWalletResponse {})
     }
 

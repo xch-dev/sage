@@ -200,21 +200,32 @@ impl AgentStore {
 
     /// Drops wallets that no longer exist from every agent's scope, and returns the agents.
     pub async fn retain_agent_wallets(&self, existing: &[u32]) -> Result<Vec<Agent>> {
-        let mut agents = self.list_agents().await?;
-        let mut edited_meanwhile = false;
+        self.keep_wallets(|fingerprint| existing.contains(&fingerprint))
+            .await
+    }
 
-        for agent in &mut agents {
-            let WalletScope::SelectedWallets { fingerprints } = &agent.wallet_scope else {
-                continue;
-            };
+    /// Drops a deleted wallet from every agent's scope, even if it has been imported again since.
+    pub async fn forget_wallet(&self, deleted: u32) -> Result<()> {
+        self.keep_wallets(|fingerprint| fingerprint != deleted)
+            .await?;
+        Ok(())
+    }
 
-            let kept: Vec<u32> = fingerprints
-                .iter()
-                .copied()
-                .filter(|fingerprint| existing.contains(fingerprint))
-                .collect();
+    async fn keep_wallets(&self, keep: impl Fn(u32) -> bool) -> Result<Vec<Agent>> {
+        loop {
+            let mut agents = self.list_agents().await?;
+            let mut edited_meanwhile = false;
 
-            if kept.len() != fingerprints.len() {
+            for agent in &mut agents {
+                let WalletScope::SelectedWallets { fingerprints } = &agent.wallet_scope else {
+                    continue;
+                };
+
+                let kept: Vec<u32> = fingerprints.iter().copied().filter(|f| keep(*f)).collect();
+                if kept.len() == fingerprints.len() {
+                    continue;
+                }
+
                 let scope = WalletScope::SelectedWallets { fingerprints: kept };
                 let now = unix_timestamp_ms();
                 if self
@@ -227,13 +238,12 @@ impl AgentStore {
                     edited_meanwhile = true;
                 }
             }
-        }
 
-        if edited_meanwhile {
-            return self.list_agents().await;
+            // An edit saved since the agents were read may still have a wallet to drop.
+            if !edited_meanwhile {
+                return Ok(agents);
+            }
         }
-
-        Ok(agents)
     }
 
     /// Changes only the wallet scope, and only if it is still `expected`, so that an edit saved
@@ -466,6 +476,27 @@ mod tests {
                 fingerprints: vec![8]
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_wallet_is_dropped_from_every_scope() {
+        let (store, _dir) = store().await;
+        for (id, fingerprints) in [("both", &[7, 8][..]), ("only", &[7]), ("other", &[8])] {
+            store
+                .insert_agent(&scoped(id, fingerprints), id)
+                .await
+                .unwrap();
+        }
+
+        store.forget_wallet(7).await.unwrap();
+
+        for (id, expected) in [("both", vec![8]), ("only", vec![]), ("other", vec![8])] {
+            let agent = store.find_agent_by_token_hash(id).await.unwrap().unwrap();
+            let expected = WalletScope::SelectedWallets {
+                fingerprints: expected,
+            };
+            assert_eq!(agent.wallet_scope, expected, "{id}");
+        }
     }
 
     #[tokio::test]

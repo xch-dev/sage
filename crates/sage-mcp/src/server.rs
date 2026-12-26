@@ -1,11 +1,12 @@
 use std::{
+    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
     extract::{Request, State},
     http::{
@@ -126,21 +127,55 @@ fn build_router(
     version: String,
     config: StreamableHttpServerConfig,
 ) -> Router {
-    let handler = AgentMcpHandler {
-        store: db.clone(),
-        gate,
-        version,
-    };
-    let service = StreamableHttpService::new(
-        move || Ok(handler.clone()),
-        LocalSessionManager::default().into(),
+    let services = AgentServices {
+        handler: AgentMcpHandler {
+            store: db.clone(),
+            gate,
+            version,
+        },
         config,
-    );
+        services: Arc::default(),
+    };
 
-    // rmcp's tower service mounts directly on axum 0.7 via nest_service.
     Router::new()
-        .nest_service("/mcp", service)
+        .nest("/mcp", Router::new().fallback(serve_agent))
+        .with_state(services)
         .layer(middleware::from_fn_with_state(db, authenticate))
+}
+
+type AgentService = StreamableHttpService<AgentMcpHandler, LocalSessionManager>;
+
+/// Keeps each agent's MCP sessions apart, so one can't use another's by learning its ID. rmcp
+/// doesn't check who a session belongs to.
+#[derive(Clone)]
+struct AgentServices {
+    handler: AgentMcpHandler,
+    config: StreamableHttpServerConfig,
+    services: Arc<Mutex<HashMap<String, AgentService>>>,
+}
+
+impl AgentServices {
+    fn for_agent(&self, id: &str) -> AgentService {
+        let mut services = self.services.lock().unwrap_or_else(PoisonError::into_inner);
+        let service = services.entry(id.to_string()).or_insert_with(|| {
+            let handler = self.handler.clone();
+            StreamableHttpService::new(
+                move || Ok(handler.clone()),
+                LocalSessionManager::default().into(),
+                self.config.clone(),
+            )
+        });
+        service.clone()
+    }
+}
+
+async fn serve_agent(
+    State(services): State<AgentServices>,
+    Extension(authenticated): Extension<AuthenticatedAgent>,
+    request: Request,
+) -> Response {
+    let service = services.for_agent(&authenticated.agent.id);
+    service.handle(request).await.map(Body::new)
 }
 
 async fn authenticate(State(db): State<AgentStore>, mut request: Request, next: Next) -> Response {
@@ -861,6 +896,55 @@ mod tests {
             message["result"]["content"][0]["text"],
             "no_wallet: no wallet is open"
         );
+    }
+
+    /// Everything in the response's event stream, which must end.
+    async fn stream_text(response: Response<Body>) -> String {
+        let read = to_bytes(response.into_body(), usize::MAX);
+        let bytes = timeout(Duration::from_secs(5), read).await.unwrap();
+        String::from_utf8(bytes.unwrap().to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_agent_cannot_use_another_agents_session() {
+        let (f, first, _) = wallet_fixture(&[Capability::WalletGetWallet], only).await;
+        let token = AgentToken::generate();
+        let mut other = agent(&[], WalletScope::AllWallets);
+        other.id = "agent-2".to_string();
+        f.db.insert_agent(&other, &token.hash()).await.unwrap();
+        let (auth, intruder) = (f.bearer(), format!("Bearer {}", token.expose()));
+
+        let session = initialize(&f.router, &auth).await;
+        let call = json!({ "name": "get_wallet", "arguments": {} });
+        // The connection drops while the call waits for the wallet, so a reconnect gets its result.
+        let sage = f.sage.write().await;
+        drop(rpc(&f.router, &auth, &session, "tools/call", call).await);
+
+        let request = |auth: &str, method: &str| {
+            Request::builder()
+                .method(method)
+                .uri("/mcp")
+                .header(HOST, "127.0.0.1")
+                .header(ACCEPT, "text/event-stream")
+                .header(AUTHORIZATION, auth)
+                .header("mcp-session-id", &session)
+                .header("last-event-id", "0/0")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let replay = send(&f.router, request(&intruder, "GET")).await;
+        assert_eq!(replay.status(), StatusCode::NOT_FOUND);
+        let replay = send(&f.router, request(&auth, "GET")).await;
+        drop(sage);
+        let text = stream_text(replay).await;
+        assert!(text.contains(&first.to_string()), "{text}");
+
+        let list = rpc(&f.router, &intruder, &session, "tools/list", json!({})).await;
+        assert_eq!(list.status(), StatusCode::NOT_FOUND);
+
+        send(&f.router, request(&intruder, "DELETE")).await;
+        let list = rpc(&f.router, &auth, &session, "tools/list", json!({})).await;
+        assert_eq!(list.status(), StatusCode::OK);
     }
 
     #[tokio::test]

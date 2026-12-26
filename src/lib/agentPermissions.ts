@@ -27,8 +27,8 @@ export function toEditorDefinitions(
     label: view.label,
     description: view.description,
     flags: {
-      externallyObservable: false,
-      accessesSensitiveSecret: false,
+      externallyObservable: view.externallyObservable,
+      accessesSensitiveSecret: view.revealsSecrets,
       requestableByApp: true,
       userGrantable: true,
     },

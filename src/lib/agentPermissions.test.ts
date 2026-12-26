@@ -18,12 +18,16 @@ const defA: AgentCapabilityView = {
   key: 'wallet.get_coins',
   label: 'Read coins',
   description: 'Lists coins.',
+  externallyObservable: false,
+  revealsSecrets: false,
 };
 
 const defB: AgentCapabilityView = {
   key: 'wallet.get_transactions',
   label: 'Read transactions',
   description: 'Lists transactions.',
+  externallyObservable: false,
+  revealsSecrets: false,
 };
 
 function agentWith(capabilities: Capability[]): Agent {
@@ -41,19 +45,31 @@ function agentWith(capabilities: Capability[]): Agent {
 describe('toEditorDefinitions', () => {
   it('adapts agent capabilities to editor definitions the user can grant', () => {
     const [d] = toEditorDefinitions([
-      { key: 'wallet.get_coins', label: 'L', description: 'D' },
+      {
+        key: 'wallet.get_coins',
+        label: 'L',
+        description: 'D',
+        externallyObservable: true,
+        revealsSecrets: false,
+      },
     ]);
     expect(d).toEqual({
       key: 'wallet.get_coins',
       label: 'L',
       description: 'D',
       flags: {
-        externallyObservable: false,
+        externallyObservable: true,
         accessesSensitiveSecret: false,
         requestableByApp: true,
         userGrantable: true,
       },
     });
+  });
+
+  it('marks capabilities that reveal secrets', () => {
+    const [d] = toEditorDefinitions([{ ...defA, revealsSecrets: true }]);
+    expect(d.flags.accessesSensitiveSecret).toBe(true);
+    expect(d.flags.externallyObservable).toBe(false);
   });
 });
 

@@ -9,7 +9,7 @@ use sage_mcp::{
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
 use tauri::{AppHandle, Manager, State, command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use tracing::error;
 use uuid::Uuid;
 
@@ -39,6 +39,8 @@ pub struct AgentCapabilityView {
     pub key: String,
     pub label: String,
     pub description: String,
+    pub externally_observable: bool,
+    pub reveals_secrets: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -210,6 +212,8 @@ fn capability_views() -> Vec<AgentCapabilityView> {
             key: capability.key().to_string(),
             label: capability.label().to_string(),
             description: capability.description().to_string(),
+            externally_observable: capability.externally_observable(),
+            reveals_secrets: capability.reveals_secrets(),
         })
         .collect()
 }
@@ -276,16 +280,34 @@ fn server_starter(app_handle: &AppHandle, store: &AgentStore) -> impl FnOnce(u16
     move |port| Box::pin(start_agent_server(store, gate, version, port))
 }
 
+/// Drops deleted wallets from agent scopes, now and whenever one is deleted. Importing a wallet
+/// again mustn't give an agent its access back.
+async fn forget_deleted_wallets(app_state: &AppState, store: &AgentStore) {
+    let (sender, mut deleted) = mpsc::unbounded_channel();
+    app_state.write().await.deleted_wallets = Some(sender);
+
+    let wallets = wallet_fingerprints(app_state).await;
+    if let Err(err) = store.retain_agent_wallets(&wallets).await {
+        error!("failed to drop deleted wallets from agent scopes: {err:#}");
+    }
+
+    let store = store.clone();
+    tokio::spawn(async move {
+        while let Some(fingerprint) = deleted.recv().await {
+            if let Err(err) = store.forget_wallet(fingerprint).await {
+                error!("failed to drop wallet {fingerprint} from agent scopes: {err:#}");
+            }
+        }
+    });
+}
+
 pub async fn start_agent_server_if_enabled(app_handle: AppHandle) {
     let state = app_handle.state::<AgentsState>();
     let Some(store) = &state.store else {
         return;
     };
 
-    let wallets = wallet_fingerprints(&app_handle.state::<AppState>()).await;
-    if let Err(err) = store.retain_agent_wallets(&wallets).await {
-        error!("failed to drop deleted wallets from agent scopes: {err}");
-    }
+    forget_deleted_wallets(&app_handle.state::<AppState>(), store).await;
 
     let settings = match store.get_server_settings().await {
         Ok(settings) => settings,
@@ -469,13 +491,78 @@ pub async fn agents_revoke_agent(state: State<'_, AgentsState>, id: String) -> R
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, sync::Arc};
+    use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
+    use rustls::crypto::aws_lc_rs::default_provider;
     use sage::Sage;
+    use sage_api::{DeleteWallet, ImportWallet};
     use tempfile::tempdir;
-    use tokio::sync::RwLock;
+    use tokio::{
+        sync::RwLock,
+        time::{sleep, timeout},
+    };
 
     use super::*;
+
+    #[tokio::test]
+    async fn an_imported_wallet_is_not_given_back_to_agents() {
+        let _ = default_provider().install_default();
+        let dir = tempdir().unwrap();
+        let store = AgentStore::open(dir.path()).await.unwrap();
+        let mut sage = Sage::new(dir.path(), true);
+        sage.config.network.discover_peers = false;
+        let _events = sage.initialize().await.unwrap();
+        let import = || ImportWallet {
+            name: "Test".to_string(),
+            key: format!("{}about", "abandon ".repeat(11)),
+            derivation_index: 0,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: false,
+            emoji: None,
+        };
+        let fingerprint = sage.import_wallet(import()).await.unwrap().fingerprint;
+        let app_state: AppState = Arc::new(RwLock::new(sage));
+
+        let agent = Agent {
+            id: "a".to_string(),
+            name: "agent".to_string(),
+            capabilities: BTreeSet::new(),
+            wallet_scope: WalletScope::SelectedWallets {
+                fingerprints: vec![fingerprint],
+            },
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_used_at_ms: None,
+        };
+        store.insert_agent(&agent, "hash").await.unwrap();
+        forget_deleted_wallets(&app_state, &store).await;
+        let scope = async || store.get_agent("a").await.unwrap().unwrap().wallet_scope;
+        assert_eq!(scope().await, agent.wallet_scope);
+
+        // Imported again under the same lock, so only the deletion itself can drop it.
+        let mut sage = app_state.write().await;
+        sage.delete_wallet(DeleteWallet {
+            fingerprint,
+            delete_keys: true,
+        })
+        .await
+        .unwrap();
+        sage.import_wallet(import()).await.unwrap();
+        drop(sage);
+
+        let none = WalletScope::SelectedWallets {
+            fingerprints: Vec::new(),
+        };
+        timeout(Duration::from_secs(5), async {
+            while scope().await != none {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     /// Starts servers for a wallet that no test uses.
     fn starter(store: &AgentStore) -> impl FnOnce(u16) -> ServerStart + use<> {

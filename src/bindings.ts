@@ -723,7 +723,7 @@ export type AddressKind = "own" | "burn" | "launcher" | "offer" | "external" | "
  * A registered agent and its grant.
  */
 export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
-export type AgentCapabilityView = { key: string; label: string; description: string }
+export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean }
 export type AgentServerStatus = { running: boolean; enabled: boolean; port: number; 
 /**
  * Why the server failed to start with Sage, while it is still stopped.

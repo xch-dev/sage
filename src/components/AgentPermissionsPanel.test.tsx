@@ -18,11 +18,15 @@ const definitions: AgentCapabilityView[] = [
     key: 'wallet.get_coins',
     label: 'Read coins',
     description: 'Lists coins.',
+    externallyObservable: false,
+    revealsSecrets: false,
   },
   {
     key: 'wallet.get_transactions',
     label: 'Read transactions',
     description: 'Lists transactions.',
+    externallyObservable: false,
+    revealsSecrets: false,
   },
 ];
 

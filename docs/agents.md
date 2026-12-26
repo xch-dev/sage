@@ -68,7 +68,7 @@ Every tool except `get_version` and `get_xch_usd_price` acts on the wallet curre
 - **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Update your client with the new token.
 - **Revoke** deletes the agent after a confirmation. Its token stops working immediately, even for connected clients.
 
-If the current wallet is outside an agent's scope, calls that act on the wallet fail with `wallet_not_in_scope` until you switch back. A deleted wallet is dropped from every agent's scope the next time Sage starts or Settings lists the agents, so importing it again later doesn't give an agent access back.
+If the current wallet is outside an agent's scope, calls that act on the wallet fail with `wallet_not_in_scope` until you switch back. Deleting a wallet drops it from every agent's selected wallets, so importing it again later doesn't give an agent access back. An agent allowed to use all wallets can use it again.
 
 ## Where agents are stored
 
