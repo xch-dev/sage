@@ -120,7 +120,7 @@ pub(crate) enum Started {
 }
 
 /// Refuses what the app may not do, before its request is parsed.
-pub(crate) async fn precheck(
+async fn precheck(
     gate: &Gate,
     app: &SharedSageApp,
     method: &dyn BridgeMethod,
@@ -128,7 +128,7 @@ pub(crate) async fn precheck(
     let BridgeMethodCapability::Wallet(operation) = method.capability() else {
         return Ok(());
     };
-    gate.session(Arc::new(AppCallerSource::new(app)))
+    app_session(gate, app)
         .precheck(operation)
         .await
         .map_err(|err| {
@@ -136,6 +136,31 @@ pub(crate) async fn precheck(
                 BridgeMethodHandleError::internal_error(err.to_string())
             })
         })
+}
+
+fn app_session(gate: &Gate, app: &SharedSageApp) -> Session {
+    gate.session(Arc::new(AppCallerSource::new(app)))
+}
+
+/// Runs a wallet method that never needs approval.
+pub(crate) async fn run_wallet_method(
+    gate: &Gate,
+    app: &SharedSageApp,
+    method: &dyn BridgeMethod,
+    request: &RustBridgeRequest,
+) -> BridgeHandleResult {
+    precheck(gate, app, method).await?;
+    handle_as_app(gate, app, method, request).await
+}
+
+/// The gate checks the app again under the lock that the operation runs under.
+async fn handle_as_app(
+    gate: &Gate,
+    app: &SharedSageApp,
+    method: &dyn BridgeMethod,
+    request: &RustBridgeRequest,
+) -> BridgeHandleResult {
+    method.handle_wallet(app_session(gate, app), request).await
 }
 
 /// Runs the call, unless the gate says that the user has to approve it first.
@@ -147,7 +172,7 @@ pub(crate) async fn start_wallet_call(
 ) -> Result<Started, BridgeMethodHandleError> {
     precheck(gate, app, method).await?;
     let call = method.call(gate, request).await?;
-    let session = gate.session(Arc::new(AppCallerSource::new(app)));
+    let session = app_session(gate, app);
 
     Ok(match Box::pin(call.clone().run(session)).await {
         Ok(result) => Started::Done(Ok(result)),
@@ -215,9 +240,7 @@ pub(crate) async fn finish_wallet_call(
     let (approval, _) = pending
         .approve(changed, now_ms)
         .map_err(|(refusal, _)| refused(refusal.into()))?;
-    let session = gate
-        .session(Arc::new(AppCallerSource::new(app)))
-        .with_approval(approval.ok_or_else(missing)?);
+    let session = app_session(gate, app).with_approval(approval.ok_or_else(missing)?);
 
     Box::pin(call.run(session)).await.map_err(refused)
 }
@@ -225,7 +248,10 @@ pub(crate) async fn finish_wallet_call(
 #[cfg(test)]
 mod tests {
     use sage_api::{GetDerivations, ImportWatchWallet, Login, Logout, SetNetworkOverride};
-    use sage_auth::{APPROVAL_TIMEOUT_MS, ApprovalQueue, GateError, Pendable, Pending};
+    use sage_auth::{
+        APPROVAL_TIMEOUT_MS, Access, ApprovalQueue, GateError, Pendable, Pending, WalletRule,
+        policy_for,
+    };
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -262,12 +288,18 @@ mod tests {
 
         /// Grants only what `method` needs. An app can't hold the secret key and send as well.
         fn grant(&self, method: &str) {
+            self.grant_in(method, SageAppWalletScope::AllWallets);
+        }
+
+        fn grant_in(&self, method: &str, scope: SageAppWalletScope) {
             let registry = BridgeRegistry::new(BridgeRegistryKind::User);
             let capability = registry.get(method).unwrap().capability().required();
             let Some(BridgeCapability::User(capability)) = capability else {
                 panic!("{method} doesn't need a grant");
             };
-            self.app.replace_committed(sage_app(&[], &[capability]));
+            let mut app = sage_app(&[], &[capability]);
+            app.common_mut().update_wallet_scope(scope);
+            self.app.replace_committed(app);
         }
 
         async fn start(&self, method: &str, params: &Value) -> Result<Started, &'static str> {
@@ -318,8 +350,7 @@ mod tests {
 
         /// Asks for approval of a call that a test changed.
         async fn ask_again(&self, call: WalletCall) -> Started {
-            let source = Arc::new(AppCallerSource::new(&self.app));
-            let session = self.gate.session(source);
+            let session = app_session(&self.gate, &self.app);
             let Err(GateError::NeedsApproval(needed)) = Box::pin(call.clone().run(session)).await
             else {
                 panic!("the call didn't need approval");
@@ -431,6 +462,138 @@ mod tests {
                 json!({ "coinSpends": [coin_spend()], "partialSign": true }),
             ),
         ]
+    }
+
+    /// A request for each wallet method that never needs approval.
+    fn direct_requests() -> [(&'static str, Value); 23] {
+        let page = || json!({ "offset": 0, "limit": 10, "ascending": true, "find_value": null });
+        [
+            ("wallet.checkAddress", json!({ "address": ADDRESS })),
+            (
+                "wallet.filterUnlockedCoins",
+                json!({ "coinNames": ["11".repeat(32)] }),
+            ),
+            ("wallet.getAssetBalance", json!({})),
+            ("wallet.getAssetCoins", json!({})),
+            ("wallet.getCoins", page()),
+            ("wallet.getCoinsByIds", json!({ "coin_ids": [] })),
+            ("wallet.getContacts", page()),
+            (
+                "wallet.getDerivations",
+                json!({ "hardened": false, "offset": 0, "limit": 1 }),
+            ),
+            ("wallet.getHandle", json!({ "handle": "alice" })),
+            ("wallet.getHandles", page()),
+            ("wallet.getPendingTransactions", json!({})),
+            ("wallet.getPublicKeys", json!({})),
+            ("wallet.getSpendableCoinCount", json!({ "asset_id": null })),
+            ("wallet.getSyncStatus", json!({})),
+            ("wallet.getTransaction", json!({ "height": 1 })),
+            ("wallet.getTransactions", page()),
+            ("wallet.getVersion", json!({})),
+            ("wallet.getWallet", json!({})),
+            ("wallet.getXchUsdPrice", json!({})),
+            ("wallet.lookupAddressContacts", json!({ "addresses": [] })),
+            ("wallet.lookupAddressHandles", json!({ "addresses": [] })),
+            ("wallet.resolveHandle", json!({ "handle": "alice" })),
+            (
+                "wallet.sendTransaction",
+                json!({ "spendBundle": {
+                    "coin_spends": [coin_spend()],
+                    "aggregated_signature": format!("c0{}", "00".repeat(95)),
+                } }),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_method_without_approval_is_checked_as_it_runs() {
+        let bridge = Bridge::new(&[]).await;
+        let registry = BridgeRegistry::new(BridgeRegistryKind::User);
+        let requests = direct_requests();
+
+        let mut methods: Vec<_> = registry
+            .iter()
+            .filter(|(_, method)| {
+                matches!(method.capability(), BridgeMethodCapability::Wallet(_))
+                    && method.wallet_call().is_none()
+            })
+            .map(|(name, _)| name)
+            .collect();
+        methods.sort_unstable();
+        assert_eq!(methods, requests.each_ref().map(|(name, _)| *name));
+
+        // Skips the check that comes before parsing, which would refuse these first.
+        for (name, params) in &requests {
+            let method = registry.get(name).unwrap();
+            let request = bridge_request(name, params);
+            let result = handle_as_app(&bridge.gate, &bridge.app, method, &request).await;
+            assert_eq!(result.err().unwrap().code, "permission_denied", "{name}");
+        }
+
+        login(&bridge.state, bridge.second).await;
+        for (name, params) in &requests {
+            let method = registry.get(name).unwrap();
+            let BridgeMethodCapability::Wallet(operation) = method.capability() else {
+                unreachable!();
+            };
+            let Some(Access::Grant(policy)) = policy_for(operation) else {
+                panic!("{name} can't be granted");
+            };
+            if matches!(policy.wallet, WalletRule::None) {
+                continue;
+            }
+            let scope = SageAppWalletScope::SelectedWallets {
+                fingerprints: vec![bridge.first],
+            };
+            bridge.grant_in(name, scope);
+            let request = bridge_request(name, params);
+            let result = handle_as_app(&bridge.gate, &bridge.app, method, &request).await;
+            assert_eq!(
+                result.err().unwrap().code,
+                "app_not_enabled_for_scope",
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_method_without_approval_runs_with_the_grant() {
+        let bridge = Bridge::new(&[]).await;
+        let registry = BridgeRegistry::new(BridgeRegistryKind::User);
+        let run = async |name: &str, params: Value| {
+            let method = registry.get(name).unwrap();
+            let request = bridge_request(name, &params);
+            run_wallet_method(&bridge.gate, &bridge.app, method, &request)
+                .await
+                .map(|result| {
+                    erased_serde::serialize(&*result, serde_json::value::Serializer).unwrap()
+                })
+                .map_err(|err| err.code)
+        };
+
+        let malformed = json!({ "refresh": 1 });
+        assert_eq!(
+            run("wallet.getHandles", malformed.clone()).await,
+            Err("permission_denied")
+        );
+        bridge.grant("wallet.getHandles");
+        assert_eq!(
+            run("wallet.getHandles", malformed).await,
+            Err("invalid_request")
+        );
+        let mut params = json!({ "offset": 0, "limit": 10 });
+        assert!(run("wallet.getHandles", params.clone()).await.is_ok());
+        // Only the owner may refresh, so this shows that the method runs as the app.
+        params["refresh"] = json!(true);
+        assert_eq!(
+            run("wallet.getHandles", params).await,
+            Err("invalid_request")
+        );
+
+        bridge.grant("wallet.getWallet");
+        let wallet = run("wallet.getWallet", json!({})).await.unwrap();
+        assert_eq!(wallet["wallet"]["fingerprint"], bridge.first);
     }
 
     #[tokio::test]

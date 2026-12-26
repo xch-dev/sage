@@ -14,7 +14,7 @@ use crate::{
     bridge_subscription, comms_debug, emit_bridge_response_to_app,
     emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
     ensure_approval_expiry_loop, finish_wallet_call, get_system_capability_definition,
-    get_user_capability_definition, list_pending_approvals, precheck, resolve_app,
+    get_user_capability_definition, list_pending_approvals, resolve_app, run_wallet_method,
     start_bridge_approval_runtime, start_wallet_call, subscribe_bridge,
     sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
@@ -155,8 +155,13 @@ async fn process_shared(
 
     let started = if let Some(method) = method.wallet_call() {
         start_wallet_call(&Gate::new(app_state.inner().clone()), app, method, request).await
+    } else if matches!(method.capability(), BridgeMethodCapability::Wallet(_)) {
+        let gate = Gate::new(app_state.inner().clone());
+        Ok(Started::Done(
+            run_wallet_method(&gate, app, method, request).await,
+        ))
     } else {
-        if let Err(response) = verify_access(app_state, app, method, request).await {
+        if let Err(response) = verify_access(app, method, request) {
             return Ok(response.into());
         }
 
@@ -247,7 +252,7 @@ async fn execute_approved_bridge_request(
         return bridge_handle_result_to_response(&request.id, method.name(), result);
     }
 
-    if let Err(response) = verify_access(app_state, &origin.app, method, &request).await {
+    if let Err(response) = verify_access(&origin.app, method, &request) {
         return response;
     }
 
@@ -391,8 +396,7 @@ async fn wait_for_answer(
 }
 
 /// Checks what the app may do before its request is parsed.
-async fn verify_access(
-    app_state: &AppState,
+fn verify_access(
     app: &SharedSageApp,
     method: &dyn BridgeMethod,
     request: &RustBridgeRequest,
@@ -400,9 +404,12 @@ async fn verify_access(
     match method.capability() {
         BridgeMethodCapability::Ungated => Ok(()),
         BridgeMethodCapability::Required(capability) => verify_capability(app, request, capability),
-        BridgeMethodCapability::Wallet(_) => precheck(&Gate::new(app_state.clone()), app, method)
-            .await
-            .map_err(|err| RustBridgeResponse::error(&request.id, err.code, err.message)),
+        // The gate runs these, so reaching here is a mistake.
+        BridgeMethodCapability::Wallet(_) => Err(RustBridgeResponse::error(
+            &request.id,
+            "internal_error",
+            format!("{} skipped the gate", method.name()),
+        )),
     }
 }
 

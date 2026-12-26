@@ -1,12 +1,12 @@
 use async_trait::async_trait;
 use sage_api::wallet_connect::GetAssetBalance;
+use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest,
-    WalletAssetCoinType, parse_required_params, wallet_method_error,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
+    RustBridgeRequest, WalletAssetCoinType, parse_required_params, wallet_method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -57,27 +57,15 @@ impl BridgeMethod for WalletGetAssetBalance {
         BridgeMethodCapability::Wallet("get_asset_balance")
     }
 
-    fn approval_request(
+    async fn handle_wallet(
         &self,
-        _ctx: BridgeContext<'_>,
-        request: &RustBridgeRequest,
-    ) -> BridgeApprovalRequestResult {
-        let params: WalletGetAssetBalanceParams = parse_required_params(self, request)?;
-        validate_params(&params)?;
-        Ok(None)
-    }
-
-    async fn handle(
-        &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: WalletGetAssetBalanceParams = parse_required_params(self, request)?;
         validate_params(&params)?;
 
-        let balance = tools
-            .session(ctx.app)
+        let balance = session
             .get_asset_balance(GetAssetBalance {
                 kind: params.kind.map(Into::into),
                 asset_id: params.asset_id,

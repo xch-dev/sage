@@ -11,12 +11,13 @@ use sage_api::{
     AddressContactsRecord, ContactKind, ContactRecord, ErrorKind, GetContacts, GetContactsResponse,
     HandleRecord, LookupAddressContacts, LookupAddressContactsResponse,
 };
+use sage_auth::Session;
 use serde::Serialize;
 use specta::Type;
 
 use crate::{
-    BridgeContext, BridgeHandleResult, BridgeMethod, BridgeMethodCapability,
-    BridgeMethodHandleError, BridgeTools, RustBridgeRequest, gate_error, parse_required_params,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
+    RustBridgeRequest, gate_error, parse_required_params,
 };
 
 /// A contact as apps see it. Its row ID is left out: apps can't change contacts, so they've
@@ -154,15 +155,13 @@ impl BridgeMethod for WalletGetContacts {
         BridgeMethodCapability::Wallet("get_contacts")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: GetContacts = parse_required_params(self, request)?;
-        let result = tools
-            .session(ctx.app)
+        let result = session
             .get_contacts(params)
             .await
             .map_err(|err| gate_error(self, err, false, |err| contact_error(self.name(), &err)))?;
@@ -184,15 +183,13 @@ impl BridgeMethod for WalletLookupAddressContacts {
         BridgeMethodCapability::Wallet("lookup_address_contacts")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: LookupAddressContacts = parse_required_params(self, request)?;
-        let result = tools
-            .session(ctx.app)
+        let result = session
             .lookup_address_contacts(params)
             .await
             .map_err(|err| gate_error(self, err, false, |err| contact_error(self.name(), &err)))?;

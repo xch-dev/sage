@@ -1,13 +1,10 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
-use sage_auth::{Access, Gate, Session, policy_for};
+use sage_auth::{Access, Session, policy_for};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    AppCallerSource, AppState, AppsHostState, BridgeCapability, RustBridgeApprovalRequest,
-    RustBridgeRequest, SharedSageApp, SystemBridgeCapability, UserBridgeCapability,
-    WalletCallMethod,
+    AppState, AppsHostState, BridgeCapability, RustBridgeApprovalRequest, RustBridgeRequest,
+    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, WalletCallMethod,
 };
 
 #[async_trait]
@@ -32,6 +29,19 @@ pub(crate) trait BridgeMethod: Send + Sync {
     /// `approval_request` aren't used.
     fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
         None
+    }
+
+    /// Runs a wallet method that never needs approval, with the app's own access. These don't use
+    /// `handle` or `approval_request` either.
+    async fn handle_wallet(
+        &self,
+        _session: Session,
+        _request: &RustBridgeRequest,
+    ) -> BridgeHandleResult {
+        Err(BridgeMethodHandleError::internal_error(format!(
+            "{} has no wallet handler",
+            self.name()
+        )))
     }
 
     async fn handle(
@@ -65,17 +75,6 @@ pub(crate) struct BridgeTools<'a> {
     pub app_handle: &'a tauri::AppHandle,
     pub app_state: &'a tauri::State<'a, AppState>,
     pub host_state: &'a tauri::State<'a, AppsHostState>,
-}
-
-impl BridgeTools<'_> {
-    pub fn gate(&self) -> Gate {
-        Gate::new(self.app_state.inner().clone())
-    }
-
-    /// Acts on the wallet as the app.
-    pub fn session(&self, app: &SharedSageApp) -> Session {
-        self.gate().session(Arc::new(AppCallerSource::new(app)))
-    }
 }
 
 #[derive(Debug, Clone)]
