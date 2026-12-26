@@ -41,5 +41,6 @@ bip39 = { workspace = true }
 chia-wallet-sdk = { workspace = true, features = ["peer-simulator"] }
 sage-wallet = { workspace = true }
 sage-database = { workspace = true }
+sage-config = { workspace = true }
 hex = { workspace = true }
 sqlx = { workspace = true, features = ["sqlite", "runtime-tokio"] }

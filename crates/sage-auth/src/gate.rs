@@ -16,13 +16,14 @@ use sage_api::{
     },
 };
 use sage_api_macro::impl_endpoints;
+use sage_config::RpcAccess;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::{
-    Access, Approval, ApprovalRequest, Caller, CallerSource, Capability, GateError, Policy,
-    Refusal, WalletRule, policy_for,
+    Access, Approval, ApprovalRequest, Caller, CallerId, CallerSource, Capability, GateError,
+    PermissionSet, Policy, Refusal, WalletRule, WalletScope, policy_for,
 };
 
 /// The only way for a grantee to reach the wallet.
@@ -41,6 +42,12 @@ impl Gate {
         self.start(Subject::Owner)
     }
 
+    /// A session that may do what the RPC access setting allows. The setting is read under the lock
+    /// that the operation runs under, so a change applies to requests that are already waiting.
+    pub fn rpc(&self) -> Session {
+        self.start(Subject::Rpc)
+    }
+
     /// A session that may do what `source`'s caller has been granted.
     pub fn session(&self, source: Arc<dyn CallerSource>) -> Session {
         self.start(Subject::Grantee(source))
@@ -57,7 +64,32 @@ impl Gate {
 
 enum Subject {
     Owner,
+    Rpc,
     Grantee(Arc<dyn CallerSource>),
+}
+
+impl Subject {
+    /// Who is calling, or `None` for the owner.
+    async fn resolve(&self, sage: &Sage) -> Result<Option<Caller>, Refusal> {
+        match self {
+            Self::Owner => Ok(None),
+            Self::Rpc => Ok(rpc_caller(sage.config.rpc.access)),
+            Self::Grantee(source) => Ok(Some(source.resolve().await?)),
+        }
+    }
+}
+
+fn rpc_caller(access: RpcAccess) -> Option<Caller> {
+    let permissions = match access {
+        RpcAccess::Full => return None,
+        RpcAccess::PrepareOnly => PermissionSet::PrepareOnly,
+        RpcAccess::ReadOnly => PermissionSet::ReadOnly,
+    };
+    Some(Caller {
+        id: CallerId::Rpc,
+        capabilities: permissions.capabilities(),
+        wallet_scope: WalletScope::AllWallets,
+    })
 }
 
 /// Runs one operation.
@@ -85,11 +117,13 @@ impl Session {
     /// Checks everything that doesn't depend on the request, so a transport can refuse
     /// before parsing it.
     pub async fn precheck(&self, operation: &str) -> Result<(), GateError> {
-        let Subject::Grantee(source) = &self.subject else {
+        if matches!(self.subject, Subject::Owner) {
+            return Ok(());
+        }
+        let sage = self.sage.read().await;
+        let Some(caller) = self.subject.resolve(&sage).await? else {
             return Ok(());
         };
-        let sage = self.sage.read().await;
-        let caller = source.resolve().await.map_err(Refusal::from)?;
         let policy = grant_for(&caller, operation)?;
         if policy.wallet != WalletRule::Target {
             check_wallet(&caller, policy, &sage, &Value::Null)?;
@@ -110,25 +144,22 @@ async fn allow(
     operation: &'static str,
     request: &impl Serialize,
 ) -> Result<Allowed, GateError> {
-    let Subject::Grantee(source) = subject else {
+    let Some(caller) = subject.resolve(sage).await? else {
         return Ok(None);
     };
     let request =
         serde_json::to_value(request).map_err(|e| Refusal::InvalidRequest(e.to_string()))?;
-    authorize(source.as_ref(), approval, sage, operation, &request)
-        .await
-        .map(Some)
+    authorize(caller, approval, sage, operation, &request).map(Some)
 }
 
 /// The whole check for grantees.
-async fn authorize(
-    source: &dyn CallerSource,
+fn authorize(
+    caller: Caller,
     approval: Option<Approval>,
     sage: &Sage,
     operation: &'static str,
     request: &Value,
 ) -> Result<(Caller, &'static Policy), GateError> {
-    let caller = source.resolve().await.map_err(Refusal::from)?;
     let policy = grant_for(&caller, operation)?;
     let prepares = policy.prepares(&caller, request);
     if !prepares && !caller.capabilities.contains(&policy.capability) {
@@ -164,10 +195,11 @@ fn unix_time_ms() -> u64 {
 }
 
 /// Refuses what no grantee may do before waiting for the lock. Many of these operations take the
-/// write lock, and waiting for it holds up everyone else.
+/// write lock, and waiting for it holds up everyone else. RPC may have full access, which isn't
+/// known until then.
 fn refuse_owner_only(subject: &Subject, operation: &str) -> Result<(), Refusal> {
     match (subject, policy_for(operation)) {
-        (Subject::Owner, _) | (_, Some(Access::Grant(_))) => Ok(()),
+        (Subject::Owner | Subject::Rpc, _) | (_, Some(Access::Grant(_))) => Ok(()),
         (Subject::Grantee(_), Some(Access::OwnerOnly) | None) => Err(permission_denied(operation)),
     }
 }
@@ -342,8 +374,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerLookupError, Pendable, TestSource,
-        WalletScope, caller, login, login_watch_wallet, operations, two_wallets,
+        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerLookupError, Pendable, TestSource, caller, login,
+        login_watch_wallet, operations, two_wallets,
     };
 
     type MakeId = fn(String) -> CallerId;
@@ -477,6 +509,53 @@ mod tests {
         assert_eq!(wallets.wallets.len(), 2);
         gate.owner().login(Login { fingerprint: a }).await.unwrap();
         assert_eq!(sage.read().await.wallet().unwrap().fingerprint, a);
+    }
+
+    #[tokio::test]
+    async fn rpc_follows_its_access_setting() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let gate = Gate::new(sage.clone());
+        for (access, prepares) in [(RpcAccess::ReadOnly, false), (RpcAccess::PrepareOnly, true)] {
+            sage.write().await.set_rpc_access(access).unwrap();
+            gate.rpc().get_coins(get_coins()).await.unwrap();
+            let result = gate.rpc().send_xch(send_xch()).await;
+            if prepares {
+                assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
+            } else {
+                assert_eq!(refusal(result).code(), "permission_denied");
+            }
+            for operation in ["logout", "get_secret_key", "sign_coin_spends", "nope"] {
+                let result = gate.rpc().precheck(operation).await;
+                assert_eq!(refusal(result).code(), "permission_denied", "{operation}");
+            }
+            assert_eq!(
+                refusal(gate.rpc().logout(Logout {}).await).code(),
+                "permission_denied"
+            );
+        }
+
+        let access = RpcAccess::Full;
+        sage.write().await.set_rpc_access(access).unwrap();
+        gate.rpc().precheck("logout").await.unwrap();
+        gate.rpc().logout(Logout {}).await.unwrap();
+        assert!(sage.read().await.wallet().is_err());
+    }
+
+    #[tokio::test]
+    async fn rpc_access_is_read_after_the_lock_is_taken() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let mut held = sage.clone().write_owned().await;
+
+        let session = Gate::new(sage.clone()).rpc();
+        let call = tokio::spawn(session.logout(Logout {}));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        held.set_rpc_access(RpcAccess::ReadOnly).unwrap();
+        drop(held);
+
+        assert_eq!(refusal(call.await.unwrap()).code(), "permission_denied");
+        assert!(sage.read().await.wallet().is_ok());
     }
 
     #[tokio::test]

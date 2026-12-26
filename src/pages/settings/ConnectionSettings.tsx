@@ -1,6 +1,13 @@
 import { PasteInput } from '@/components/PasteInput';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
@@ -11,7 +18,7 @@ import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
 import { TrashIcon } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { commands, RpcStatus } from '../../bindings';
+import { commands, RpcAccess, RpcStatus } from '../../bindings';
 import { SettingItem, SettingsSection } from './SettingsSection';
 
 export function ConnectionSettings() {
@@ -185,8 +192,76 @@ export function RpcSettings() {
         }
       />
 
+      <RpcAccessSetting />
+
       <RpcPortSetting />
     </SettingsSection>
+  );
+}
+
+function RpcAccessSetting() {
+  const { addError } = useErrors();
+  const { promptIfEnabled } = useBiometric();
+
+  const [access, setAccess] = useState<RpcAccess | null>(null);
+
+  useEffect(() => {
+    commands.getRpcAccess().then(setAccess).catch(addError);
+  }, [addError]);
+
+  const change = async (value: RpcAccess) => {
+    if (!(await promptIfEnabled())) return;
+
+    commands
+      .setRpcAccess(value)
+      .then(() => setAccess(value))
+      .catch(addError);
+  };
+
+  const levels: Record<RpcAccess, { label: string; description: string }> = {
+    full: {
+      label: t`Full access`,
+      description: t`Clients can do anything, including sending funds and reading secret keys.`,
+    },
+    prepare_only: {
+      label: t`Prepare only`,
+      description: t`Clients can read your wallets and build unsigned transactions, but can't sign or submit them, switch wallets, or change settings.`,
+    },
+    read_only: {
+      label: t`Read-only`,
+      description: t`Clients can read your wallets, but can't make transactions, switch wallets, or change settings.`,
+    },
+  };
+
+  return (
+    <SettingItem
+      label={t`Access`}
+      description={t`What RPC clients can do, including the sage command line tool. A change applies right away.`}
+      control={
+        <Select
+          value={access ?? ''}
+          disabled={access === null}
+          onValueChange={(value) => change(value as RpcAccess)}
+        >
+          <SelectTrigger className='w-[160px]' aria-label={t`Access`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {Object.entries(levels).map(([value, { label }]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    >
+      {access && (
+        <p className='mt-2 text-sm text-muted-foreground'>
+          {levels[access].description}
+        </p>
+      )}
+    </SettingItem>
   );
 }
 
