@@ -22,7 +22,7 @@ function assetLabel(asset: Input['asset']) {
 
 function Warning({ children }: { children: ReactNode }) {
   return (
-    <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+    <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground'>
       {children}
     </div>
   );
@@ -41,17 +41,26 @@ function OutputDetails({
   input,
   output,
   title,
+  isSpent = false,
 }: {
   input: Input;
   output: Output;
   title: string;
+  /** Whether the transaction spends it again, so nobody keeps it. */
+  isSpent?: boolean;
 }) {
   return (
     <div className='space-y-1 rounded-md border px-2 py-2'>
       <div className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
         {title}
         {createsXch(input, output) ? ' · XCH' : ''}
-        {output.burning ? ' · Burn' : output.receiving ? ' · Receiving' : ''}
+        {isSpent
+          ? ' · Spent again'
+          : output.burning
+            ? ' · Burn'
+            : output.receiving
+              ? ' · Receiving'
+              : ''}
       </div>
       <ApprovalDetailRow label='Amount' value={String(output.amount)} />
       {output.purpose === 'trade' ? (
@@ -88,6 +97,7 @@ function OutputDetails({
 
 export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const { summary } = approval;
+  const spentCoinIds = new Set(summary.inputs.map((input) => input.coinId));
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
   return (
@@ -136,7 +146,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             key={input.coinId}
             className='space-y-2 rounded-xl border bg-background/70 p-3'
           >
-            <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+            <div className='break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
               Input {inputIndex + 1} · {assetLabel(input.asset)}
             </div>
             {input.asset?.isRevocable ? (
@@ -165,6 +175,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                   input={input}
                   output={output}
                   title={`Output ${outputIndex + 1}`}
+                  isSpent={spentCoinIds.has(output.coinId)}
                 />
               ))}
             </div>
@@ -176,7 +187,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             key={input.coinId}
             className='space-y-2 rounded-xl border bg-background/70 p-3'
           >
-            <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+            <div className='break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
               Not guaranteed · {assetLabel(input.asset)}
             </div>
             <Warning>
