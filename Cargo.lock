@@ -6923,6 +6923,7 @@ dependencies = [
  "sage",
  "sage-api",
  "sage-assets",
+ "sage-auth",
  "sage-wallet",
  "semver",
  "serde",

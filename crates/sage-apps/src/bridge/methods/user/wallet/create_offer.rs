@@ -10,11 +10,11 @@ use specta::Type;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeApprovalBody,
-    RustBridgeApprovalRequest, RustBridgeApprovalResponse, RustBridgeRequest, UserBridgeCapability,
-    parse_required_params, unix_timestamp_ms,
+    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeApprovalBody,
+    RustBridgeRequest, WalletCall, WalletCallMethod, gate_error, parse_required_params,
+    unix_timestamp_ms,
 };
+use sage_auth::Gate;
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletCreateOffer;
@@ -399,19 +399,6 @@ fn leg_royalty(leg: &ValidatedLeg, royalties: &MakeOfferRoyalties) -> u64 {
     }
 }
 
-async fn offer_royalties(
-    tools: &BridgeTools<'_>,
-    offer: &ValidatedOffer,
-) -> Result<MakeOfferRoyalties, BridgeMethodHandleError> {
-    tools
-        .app_state
-        .read()
-        .await
-        .make_offer_royalties(offer.to_request())
-        .await
-        .map_err(|err| make_offer_error("wallet.createOffer", err))
-}
-
 /// Reports a failure to make or price the offer. Errors caused by the request itself, such as an
 /// NFT id that can't be found, are the app's to fix and are reported as invalid requests.
 fn make_offer_error(method: &str, err: SageError) -> BridgeMethodHandleError {
@@ -426,50 +413,6 @@ fn make_offer_error(method: &str, err: SageError) -> BridgeMethodHandleError {
     }
 }
 
-/// The royalties the user approved, rebuilt from the approval's offered assets, which carry
-/// the royalty [`Sage::make_offer_royalties`] returned for each. They are passed to
-/// [`Sage::make_offer_with_royalties`], which refuses to make an offer that pays anything else.
-///
-/// [`Sage::make_offer_royalties`]: sage::Sage::make_offer_royalties
-/// [`Sage::make_offer_with_royalties`]: sage::Sage::make_offer_with_royalties
-fn approved_royalties(
-    summary: &WalletCreateOfferApprovalSummary,
-) -> Result<MakeOfferRoyalties, BridgeMethodHandleError> {
-    let mut royalties = MakeOfferRoyalties::default();
-
-    for asset in &summary.offered {
-        let royalty = asset.royalty.parse::<u64>().map_err(|_| {
-            BridgeMethodHandleError::internal_error(format!(
-                "the approved royalty is not an amount: {:?}",
-                asset.royalty
-            ))
-        })?;
-
-        if royalty == 0 {
-            continue;
-        }
-
-        match (asset.kind, &asset.asset_id) {
-            (WalletCreateOfferApprovalAssetKind::Xch, _) => royalties.xch = royalty,
-            (WalletCreateOfferApprovalAssetKind::Cat, Some(asset_id)) => {
-                royalties.cats.insert(asset_id.clone(), royalty);
-            }
-            (
-                WalletCreateOfferApprovalAssetKind::Cat
-                | WalletCreateOfferApprovalAssetKind::Nft
-                | WalletCreateOfferApprovalAssetKind::Option,
-                _,
-            ) => {
-                return Err(BridgeMethodHandleError::internal_error(
-                    "only offered XCH and CATs with an asset id pay royalties",
-                ));
-            }
-        }
-    }
-
-    Ok(royalties)
-}
-
 /// Folds the Cyrillic, Greek and small capital lookalikes of the letters in "XCH" to them.
 /// Fullwidth, mathematical and Roman numeral forms are folded by NFKC first.
 fn fold_xch_lookalike(c: char) -> char {
@@ -481,20 +424,67 @@ fn fold_xch_lookalike(c: char) -> char {
     }
 }
 
+/// Shows the offer that will be made, with the royalties it pays on top of the offered XCH and CATs.
+pub(crate) async fn create_offer_approval(
+    gate: &Gate,
+    offer: &MakeOffer,
+    royalties: &MakeOfferRoyalties,
+) -> Result<RustBridgeApprovalBody, BridgeMethodHandleError> {
+    let mut offered = Vec::with_capacity(offer.offered_assets.len());
+    for leg in approval_legs(&offer.offered_assets, "offerAssets")? {
+        let royalty = leg_royalty(&leg, royalties);
+        offered.push(approval_asset(gate, leg, royalty).await?);
+    }
+
+    let mut requested = Vec::with_capacity(offer.requested_assets.len());
+    for leg in approval_legs(&offer.requested_assets, "requestAssets")? {
+        requested.push(approval_asset(gate, leg, 0).await?);
+    }
+
+    Ok(RustBridgeApprovalBody::CreateOffer {
+        summary: approval_summary(offer, offered, requested)?,
+    })
+}
+
+fn approval_legs(
+    amounts: &[OfferAmount],
+    field: &str,
+) -> Result<Vec<ValidatedLeg>, BridgeMethodHandleError> {
+    amounts
+        .iter()
+        .map(|leg| {
+            Ok(ValidatedLeg {
+                kind: asset_kind(leg.asset_id.as_deref(), field)?,
+                asset_id: leg.asset_id.clone(),
+                amount: offer_mojos(&leg.amount)?,
+            })
+        })
+        .collect()
+}
+
+/// An amount in an offer made by [`ValidatedOffer::to_request`], where they're all whole mojos.
+fn offer_mojos(amount: &Amount) -> Result<u64, BridgeMethodHandleError> {
+    amount
+        .to_u64()
+        .ok_or_else(|| BridgeMethodHandleError::internal_error("the offer has an invalid amount"))
+}
+
 /// The approval for an offer, with its offered and requested assets already labelled. Every
 /// fee the offer may pay is part of it.
 fn approval_summary(
-    offer: &ValidatedOffer,
+    offer: &MakeOffer,
     offered: Vec<WalletCreateOfferApprovalAsset>,
     requested: Vec<WalletCreateOfferApprovalAsset>,
-) -> WalletCreateOfferApprovalSummary {
-    WalletCreateOfferApprovalSummary {
+) -> Result<WalletCreateOfferApprovalSummary, BridgeMethodHandleError> {
+    let pre_split_fee = offer.pre_split_fee.as_ref().map(offer_mojos).transpose()?;
+
+    Ok(WalletCreateOfferApprovalSummary {
         offered,
         requested,
-        fee: offer.fee.to_string(),
-        pre_split_fee: offer.pre_split_fee.map(|fee| fee.to_string()),
+        fee: offer_mojos(&offer.fee)?.to_string(),
+        pre_split_fee: pre_split_fee.map(|fee| fee.to_string()),
         expires_at_second: offer.expires_at_second,
-    }
+    })
 }
 
 /// Whether a label reads as "XCH", ignoring case, spaces, punctuation and invisible characters
@@ -553,17 +543,16 @@ fn approval_asset_from_labels(
 }
 
 async fn approval_asset(
-    tools: &BridgeTools<'_>,
+    gate: &Gate,
     leg: ValidatedLeg,
     royalty: u64,
 ) -> Result<WalletCreateOfferApprovalAsset, BridgeMethodHandleError> {
     // Labels are best effort: a CAT, NFT or option the wallet has never seen has
     // no record, and the approval then shows its kind and id.
-    let app_state = tools.app_state.read().await;
-
     let (name, ticker, precision) = match leg.kind {
         WalletCreateOfferApprovalAssetKind::Xch | WalletCreateOfferApprovalAssetKind::Cat => {
-            let token = app_state
+            let token = gate
+                .owner()
                 .get_token(GetToken {
                     asset_id: leg.asset_id.clone(),
                 })
@@ -578,7 +567,8 @@ async fn approval_asset(
         }
         WalletCreateOfferApprovalAssetKind::Nft => {
             let name = match leg.asset_id.clone() {
-                Some(nft_id) => app_state
+                Some(nft_id) => gate
+                    .owner()
                     .get_nft(GetNft { nft_id })
                     .await
                     .ok()
@@ -590,7 +580,8 @@ async fn approval_asset(
         }
         WalletCreateOfferApprovalAssetKind::Option => {
             let name = match leg.asset_id.clone() {
-                Some(option_id) => app_state
+                Some(option_id) => gate
+                    .owner()
                     .get_option(GetOption { option_id })
                     .await
                     .ok()
@@ -601,8 +592,6 @@ async fn approval_asset(
             (name, None, None)
         }
     };
-
-    drop(app_state);
 
     approval_asset_from_labels(leg, royalty, name, ticker, precision)
 }
@@ -616,97 +605,36 @@ impl BridgeMethod for WalletCreateOffer {
     // Its own capability, so an app that only makes offers isn't granted signing
     // of arbitrary coin spends. Every offer still needs per-request approval.
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletCreateOffer)
+        BridgeMethodCapability::Wallet("make_offer_with_royalties")
     }
 
-    fn requires_signing(&self) -> bool {
-        true
+    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+        Some(self)
     }
+}
 
-    fn binds_approval_to_wallet(&self) -> bool {
-        true
-    }
-
-    async fn prepare_approval(
+#[async_trait]
+impl WalletCallMethod for WalletCreateOffer {
+    /// Prices the royalties as well. Requesting a royalty NFT makes the offer pay its royalty, so
+    /// the user has to see and approve them.
+    async fn call(
         &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        gate: &Gate,
         request: &RustBridgeRequest,
-    ) -> BridgeApprovalRequestResult {
+    ) -> Result<WalletCall, BridgeMethodHandleError> {
         let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let offer = validate_params(&params, now_seconds())?;
-        // Requesting a royalty NFT makes the offer pay its royalty on top of the offered XCH and
-        // CATs, so the approval shows those totals rather than the app's amounts alone.
-        let royalties = offer_royalties(&tools, &offer).await?;
-
-        let mut offered = Vec::with_capacity(offer.offered.len());
-        for leg in &offer.offered {
-            let royalty = leg_royalty(leg, &royalties);
-            offered.push(approval_asset(&tools, leg.clone(), royalty).await?);
-        }
-
-        let mut requested = Vec::with_capacity(offer.requested.len());
-        for leg in &offer.requested {
-            requested.push(approval_asset(&tools, leg.clone(), 0).await?);
-        }
-
-        Ok(Some(RustBridgeApprovalRequest {
-            body: RustBridgeApprovalBody::CreateOffer {
-                summary: approval_summary(&offer, offered, requested),
-            },
-        }))
-    }
-
-    async fn handle_approved(
-        &self,
-        approval: &RustBridgeApprovalRequest,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
-        request: &RustBridgeRequest,
-        response: Option<&RustBridgeApprovalResponse>,
-    ) -> BridgeHandleResult {
-        if response.is_some() {
-            return Err(BridgeMethodHandleError::invalid_request(format!(
-                "{} does not accept approval response data",
-                self.name()
-            )));
-        }
-
-        let RustBridgeApprovalBody::CreateOffer { summary } = &approval.body else {
-            return Err(BridgeMethodHandleError::invalid_request(format!(
-                "{} approval does not match the request",
-                self.name()
-            )));
-        };
-
-        // The offer is only made if it pays the royalties the user approved, checked against
-        // the lookup it's built from.
-        let royalties = approved_royalties(summary)?;
-        let params: WalletCreateOfferParams = parse_required_params(self, request)?;
-        let offer = validate_params(&params, now_seconds())?;
-
-        let response = tools
-            .lock_wallet()
-            .await?
-            .make_offer_with_royalties(offer.to_request(), &royalties)
+        let offer = validate_params(&params, now_seconds())?.to_request();
+        let royalties = gate
+            .owner()
+            .make_offer_royalties(offer.clone())
             .await
-            .map_err(|err| make_offer_error(self.name(), err))?;
+            .map_err(|err| gate_error(self, err, false, |err| self.wallet_error(err)))?;
 
-        Ok(Box::new(WalletCreateOfferResult::from(response)))
+        Ok(WalletCall::CreateOffer { offer, royalties })
     }
 
-    async fn handle(
-        &self,
-        _ctx: BridgeContext<'_>,
-        _tools: BridgeTools<'_>,
-        _request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        // Every offer is approved, which is what fixes the royalties it may pay, so this can't
-        // be reached. Making the offer here would skip that check.
-        Err(BridgeMethodHandleError::invalid_request(format!(
-            "{} requires approval",
-            self.name()
-        )))
+    fn wallet_error(&self, error: SageError) -> BridgeMethodHandleError {
+        make_offer_error(self.name(), error)
     }
 }
 
@@ -828,10 +756,11 @@ mod tests {
     fn approval_shows_the_pre_split_fee() {
         let summary = |params: serde_json::Value| {
             approval_summary(
-                &validate(params).expect("valid params"),
+                &validate(params).expect("valid params").to_request(),
                 Vec::new(),
                 Vec::new(),
             )
+            .expect("the amounts are valid")
         };
 
         let split = summary(json!({
@@ -1208,7 +1137,6 @@ mod tests {
         assert!(nft.precision_known);
     }
 
-    const OTHER_CAT_ID: &str = "b628c1c2c6fcb74d53746157e438e108eab5c0bb3e5c80ff9b1910b3e4832913";
     const NFT_ID: &str = "nft1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
     const OPTION_ID: &str = "option1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 
@@ -1312,74 +1240,5 @@ mod tests {
         xch.amount = u64::MAX;
 
         assert!(approval_asset_from_labels(xch, 1, None, None, None).is_err());
-    }
-
-    #[test]
-    fn approved_royalties_round_trip_through_the_approval() {
-        let offer = validate(json!({
-            "offerAssets": [
-                { "amount": 1000 },
-                { "assetId": CAT_ID, "amount": 100 },
-                { "assetId": OTHER_CAT_ID, "amount": 100 }
-            ],
-            "requestAssets": [{ "assetId": NFT_ID, "amount": 1 }]
-        }))
-        .expect("valid params");
-
-        let summary = |royalties: &MakeOfferRoyalties| WalletCreateOfferApprovalSummary {
-            offered: offer
-                .offered
-                .iter()
-                .map(|leg| {
-                    approval_asset_from_labels(
-                        leg.clone(),
-                        leg_royalty(leg, royalties),
-                        None,
-                        None,
-                        None,
-                    )
-                    .expect("labels are valid")
-                })
-                .collect(),
-            requested: Vec::new(),
-            fee: "0".to_string(),
-            pre_split_fee: None,
-            expires_at_second: None,
-        };
-
-        // OTHER_CAT_ID pays no royalty, and isn't listed, as make_offer_royalties leaves it out.
-        let royalties = royalties();
-        assert_eq!(
-            approved_royalties(&summary(&royalties)).expect("valid approval"),
-            royalties
-        );
-
-        let none = MakeOfferRoyalties::default();
-        assert_eq!(
-            approved_royalties(&summary(&none)).expect("valid approval"),
-            none
-        );
-    }
-
-    #[test]
-    fn approved_royalties_reject_a_royalty_on_an_nft() {
-        let mut nft = approval_asset_from_labels(
-            leg(WalletCreateOfferApprovalAssetKind::Nft, Some(NFT_ID)),
-            0,
-            None,
-            None,
-            None,
-        )
-        .expect("labels are valid");
-        nft.royalty = "1".to_string();
-
-        let summary = WalletCreateOfferApprovalSummary {
-            offered: vec![nft],
-            requested: Vec::new(),
-            fee: "0".to_string(),
-            pre_split_fee: None,
-            expires_at_second: None,
-        };
-        assert!(approved_royalties(&summary).is_err());
     }
 }

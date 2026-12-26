@@ -1,12 +1,12 @@
 use async_trait::async_trait;
-use sage_api::{GetDerivations, GetDerivationsResponse};
+use sage_api::GetDerivations;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest,
-    UserBridgeCapability, parse_optional_params,
+    BridgeMethodCapability, BridgeTools, RustBridgeRequest, parse_optional_params,
+    wallet_method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -38,18 +38,6 @@ impl From<WalletGetPublicKeysParams> for GetDerivations {
 #[serde(transparent)]
 pub struct WalletGetPublicKeysResult(pub Vec<String>);
 
-impl From<GetDerivationsResponse> for WalletGetPublicKeysResult {
-    fn from(response: GetDerivationsResponse) -> Self {
-        Self(
-            response
-                .derivations
-                .into_iter()
-                .map(|derivation| derivation.public_key)
-                .collect(),
-        )
-    }
-}
-
 #[async_trait]
 impl BridgeMethod for WalletGetPublicKeys {
     fn name(&self) -> &'static str {
@@ -57,7 +45,7 @@ impl BridgeMethod for WalletGetPublicKeys {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletGetPublicKeys)
+        BridgeMethodCapability::Wallet("get_public_keys")
     }
 
     fn approval_request(
@@ -71,21 +59,17 @@ impl BridgeMethod for WalletGetPublicKeys {
 
     async fn handle(
         &self,
-        _ctx: BridgeContext<'_>,
+        ctx: BridgeContext<'_>,
         tools: BridgeTools<'_>,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: WalletGetPublicKeysParams = parse_optional_params(self, request)?;
         let response = tools
-            .app_state
-            .read()
+            .session(ctx.app)
+            .get_public_keys(params.into())
             .await
-            .get_derivations(params.into())
-            .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
+            .map_err(|err| wallet_method_error(self, err))?;
 
-        Ok(Box::new(WalletGetPublicKeysResult::from(response)))
+        Ok(Box::new(WalletGetPublicKeysResult(response)))
     }
 }

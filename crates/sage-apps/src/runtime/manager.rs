@@ -6,11 +6,11 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, State};
 
 use crate::{
     AppPresentation, AppsHostState, ResolvedRunningApp, SageAppRuntimeRecord,
-    SageAppRuntimeVisibility, SharedRuntime, emit_active_taskbar_runtime_changed,
-    emit_runtime_manager_runtimes_changed, ensure_apps_workspace_active,
-    find_active_taskbar_runtime, find_runtime_by_runtime_id_optional, get_sage_window,
-    get_taskbar_runtimes, get_webview_in_sage_window, kill_runtime_inner, list_runtimes,
-    resolve_running_app,
+    SageAppRuntimeVisibility, SharedRuntime, cancel_approvals_on_network_change,
+    emit_active_taskbar_runtime_changed, emit_runtime_manager_runtimes_changed,
+    ensure_apps_workspace_active, find_active_taskbar_runtime, find_runtime_by_runtime_id_optional,
+    get_sage_window, get_taskbar_runtimes, get_webview_in_sage_window, kill_runtime_inner,
+    list_runtimes, resolve_running_app,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -72,6 +72,8 @@ pub async fn process_sage_network_change(
             }
         }
     }
+
+    cancel_approvals_on_network_change(app_handle, apps_state).await;
 }
 
 pub(crate) async fn focus_taskbar_runtime(

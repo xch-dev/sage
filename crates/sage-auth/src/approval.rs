@@ -119,6 +119,11 @@ impl<T> ApprovalQueue<T> {
             .collect()
     }
 
+    /// Oldest first.
+    pub fn into_pending(self) -> Vec<Pending<T>> {
+        self.pending
+    }
+
     pub fn next_expiry(&self) -> Option<u64> {
         self.iter().map(|pending| pending.expires_at_ms).min()
     }

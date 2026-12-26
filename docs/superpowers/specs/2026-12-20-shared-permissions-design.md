@@ -26,7 +26,7 @@ and brings over #1019's policy table, caller IDs and approval binding.
 - The check never branches on what kind of caller is asking.
 - Adding an endpoint without deciding its policy fails a test, and is owner-only at runtime.
 - Nothing changes for installed apps, existing RPC clients or the CLI, except that app approvals get
-  stricter in two cases (see Approvals).
+  stricter in one case (see Approvals).
 
 ## Non-goals
 
@@ -217,16 +217,13 @@ and goes only to the user.
 count towards the same limit, as they do now. They have no operation, so the gate never sees them; the
 bridge acts on them.
 
-**Two app approvals get stricter**, because every approval is now tied to a wallet and network:
+**App approvals get stricter in one case**, because every approval is now tied to a wallet and network.
+Changing network while an approval waits now refuses it. Apps get `wallet_changed`, the code they already
+get when the wallet changes, so there is no new error code. The waiting
+requests are cancelled and their dialogs close, because Sage reloads apps when the network changes.
 
-- **Secret key:** today the dialog names one wallet, but if the user switches wallets before
-  approving, the app gets the new wallet's key. It will be refused, and Apps return their
-  existing `wallet_changed` code. The approved call always names the wallet the user was shown, so
-  after a switch the gate refuses it with `wallet_not_in_scope`, which the bridge reports as
-  `wallet_changed`. #1107
-  has since fixed this for Apps on `main`.
-- **Network:** changing network while an approval waits now refuses it. Apps get `wallet_changed` for
-  this too, so there is no new error code.
+Apps on `main` already refuse an approval after a wallet switch (#1107, #1110). The gate does that now.
+`wallet.getSecretKey` also names the wallet the user was shown in the request itself.
 
 Showing the dialog and delivering the answer belong to each transport. In this work only Apps do so,
 with the dialogs, events and waiting behaviour they have now.
@@ -269,7 +266,7 @@ Each is its own PR, stacked in order.
    approvals, and RPC calling the gate as owner. No visible change.
 2. **RPC access setting.** The user picks full access (the default), prepare only or read-only for the RPC
    certificate. It comes before Apps because it's small and is the first real use of a limited caller.
-3. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the two stricter approvals and a few error codes in rare cases, listed in that PR.
+3. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the stricter approval and a few error codes in rare cases, listed in that PR.
 4. **MCP (#1005).** Rebased onto the others. Keeps the server, agent store, token handling and UI. The
    agent store moves out of `sage-auth` if that keeps phase 1 free of agents. Still read-only: it
    offers the same 12 tools.
@@ -295,7 +292,7 @@ Each is its own PR, stacked in order.
 - **Approvals:** wrong caller, operation, request, wallet or network; expired; used twice; over the
   limit.
 - **RPC:** existing tests pass unchanged.
-- **Apps:** existing tests pass, with new ones for the two stricter approvals, effective grants, error
+- **Apps:** existing tests pass, with new ones for the stricter approval, effective grants, error
   order and the Donation app's automatic send. The sandbox
   can't run apps, so someone also checks a read, an approved send, a rejected send and an automatic
   send by hand in a dev build with test wallets.
@@ -368,7 +365,8 @@ All use the `Active` rule and `Always` need approval, except as noted.
 
 ### Host operations
 
-`Sage` methods without an endpoint, used by Apps today. All use the `Active` rule.
+`Sage` methods without an endpoint, used by Apps today. All use the `Active` rule, except
+the owner-only `make_offer_royalties`, which prices the royalties that the offer dialog shows.
 
 | Capability                     | `Sage` method                       | Approval | Signs |
 | ------------------------------ | ----------------------------------- | -------- | ----- |
@@ -404,3 +402,4 @@ ask. Phase 5 should decide whether they become one.
 - **Network:** `add_peer`, `remove_peer`, `set_discover_peers`, `set_mempool_discovery`,
   `set_target_peers`, `set_network`, `set_network_override`
 - **Settings:** `set_transaction_expiration`, `save_user_theme`, `delete_user_theme`
+- **Host operations:** `make_offer_royalties`
