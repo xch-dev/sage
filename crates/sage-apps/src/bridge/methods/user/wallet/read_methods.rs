@@ -4,11 +4,11 @@ use sage_api::{
     GetSpendableCoinCount, GetSyncStatus, GetTransaction, GetTransactions, GetVersion,
     GetXchUsdPrice,
 };
+use sage_auth::Session;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest, gate_error,
-    parse_required_params,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
+    RustBridgeRequest, gate_error, parse_required_params,
 };
 
 macro_rules! define_wallet_read_no_params_method {
@@ -26,32 +26,19 @@ macro_rules! define_wallet_read_no_params_method {
                 BridgeMethodCapability::Wallet(stringify!($handler))
             }
 
-            fn approval_request(
+            async fn handle_wallet(
                 &self,
-                _ctx: BridgeContext<'_>,
-                _request: &RustBridgeRequest,
-            ) -> BridgeApprovalRequestResult {
-                Ok(None)
-            }
-
-            async fn handle(
-                &self,
-                ctx: BridgeContext<'_>,
-                tools: BridgeTools<'_>,
+                session: Session,
                 _request: &RustBridgeRequest,
             ) -> BridgeHandleResult {
-                let result = tools
-                    .session(ctx.app)
-                    .$handler($request_ident {})
-                    .await
-                    .map_err(|err| {
-                        gate_error(self, err, false, |err| {
-                            BridgeMethodHandleError::internal_error(format!(
-                                "failed to execute {}: {err}",
-                                self.name()
-                            ))
-                        })
-                    })?;
+                let result = session.$handler($request_ident {}).await.map_err(|err| {
+                    gate_error(self, err, false, |err| {
+                        BridgeMethodHandleError::internal_error(format!(
+                            "failed to execute {}: {err}",
+                            self.name()
+                        ))
+                    })
+                })?;
 
                 Ok(Box::new(result))
             }
@@ -74,34 +61,21 @@ macro_rules! define_wallet_read_params_method {
                 BridgeMethodCapability::Wallet(stringify!($handler))
             }
 
-            fn approval_request(
+            async fn handle_wallet(
                 &self,
-                _ctx: BridgeContext<'_>,
-                _request: &RustBridgeRequest,
-            ) -> BridgeApprovalRequestResult {
-                Ok(None)
-            }
-
-            async fn handle(
-                &self,
-                ctx: BridgeContext<'_>,
-                tools: BridgeTools<'_>,
+                session: Session,
                 request: &RustBridgeRequest,
             ) -> BridgeHandleResult {
                 let params: $request_ty = parse_required_params(self, request)?;
 
-                let result = tools
-                    .session(ctx.app)
-                    .$handler(params)
-                    .await
-                    .map_err(|err| {
-                        gate_error(self, err, false, |err| {
-                            BridgeMethodHandleError::internal_error(format!(
-                                "failed to execute {}: {err}",
-                                self.name()
-                            ))
-                        })
-                    })?;
+                let result = session.$handler(params).await.map_err(|err| {
+                    gate_error(self, err, false, |err| {
+                        BridgeMethodHandleError::internal_error(format!(
+                            "failed to execute {}: {err}",
+                            self.name()
+                        ))
+                    })
+                })?;
 
                 Ok(Box::new(result))
             }

@@ -15,10 +15,11 @@
 use async_trait::async_trait;
 use sage::Error;
 use sage_api::{GetHandle, GetHandles, HandleErrorCode, LookupAddressHandles, ResolveHandle};
+use sage_auth::Session;
 
 use crate::{
-    BridgeContext, BridgeHandleResult, BridgeMethod, BridgeMethodCapability,
-    BridgeMethodHandleError, BridgeTools, RustBridgeRequest, gate_error, parse_required_params,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
+    RustBridgeRequest, gate_error, parse_required_params,
 };
 
 /// Maps a failed request to a bridge error, giving each kind of `XCHandles` failure its own
@@ -50,15 +51,13 @@ impl BridgeMethod for WalletResolveHandle {
         BridgeMethodCapability::Wallet("resolve_handle")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: ResolveHandle = parse_required_params(self, request)?;
-        let result = tools
-            .session(ctx.app)
+        let result = session
             .resolve_handle(params)
             .await
             .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
@@ -80,15 +79,13 @@ impl BridgeMethod for WalletGetHandle {
         BridgeMethodCapability::Wallet("get_handle")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: GetHandle = parse_required_params(self, request)?;
-        let result = tools
-            .session(ctx.app)
+        let result = session
             .get_handle(params)
             .await
             .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
@@ -110,15 +107,13 @@ impl BridgeMethod for WalletGetHandles {
         BridgeMethodCapability::Wallet("get_handles")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: GetHandles = parse_required_params(self, request)?;
-        let result = tools
-            .session(ctx.app)
+        let result = session
             .get_handles(params)
             .await
             .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
@@ -140,15 +135,13 @@ impl BridgeMethod for WalletLookupAddressHandles {
         BridgeMethodCapability::Wallet("lookup_address_handles")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: LookupAddressHandles = parse_required_params(self, request)?;
-        let result = tools
-            .session(ctx.app)
+        let result = session
             .lookup_address_handles(params)
             .await
             .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
