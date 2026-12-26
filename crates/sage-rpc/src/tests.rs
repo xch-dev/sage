@@ -676,8 +676,13 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
                 })
                 .await?
                 .summary;
-            let asset = summary.inputs[0].asset.as_ref().expect("no asset");
-            let output = &summary.inputs[0].outputs[0];
+            // The wallet doesn't sign any of it, so nothing guarantees the payment.
+            assert!(summary.inputs[0].outputs.is_empty());
+            let [payment] = summary.unguaranteed_payments.as_slice() else {
+                panic!("expected one payment");
+            };
+            let asset = payment.asset.as_ref().expect("no asset");
+            let output = &payment.outputs[0];
             let is_revocable = hidden_puzzle_hash.is_some();
             assert_eq!(asset.revocation_address.is_some(), is_revocable);
             assert_eq!(output.receiving, is_kept);
