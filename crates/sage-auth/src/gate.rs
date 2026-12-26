@@ -332,6 +332,7 @@ macro_rules! host_operations {
 }
 
 host_operations! {
+    make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
     get_asset_balance(GetAssetBalance) -> GetAssetBalanceResponse;
     get_asset_coins(GetAssetCoins) -> GetAssetCoinsResponse;
     filter_unlocked_coins(FilterUnlockedCoins) -> FilterUnlockedCoinsResponse;
@@ -1615,6 +1616,14 @@ mod tests {
             ),
             "make_offer_with_royalties",
         );
+        for_each_kind(async |make_id| {
+            let everything = session(&sage, grantee(make_id, Capability::ALL));
+            assert_denied(
+                refusal(everything.make_offer_royalties(make_offer()).await),
+                "make_offer_royalties",
+            );
+        })
+        .await;
         let message: SignMessageWithPublicKey = parse(json!({"message": "", "publicKey": ""}));
         assert_denied(
             refusal(denied().sign_message_with_public_key(message).await),

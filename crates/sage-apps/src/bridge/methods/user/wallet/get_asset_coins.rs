@@ -9,7 +9,7 @@ use specta::Type;
 use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest,
-    UserBridgeCapability, parse_required_params,
+    parse_required_params, wallet_method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -169,7 +169,7 @@ impl BridgeMethod for WalletGetAssetCoins {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletGetAssetCoins)
+        BridgeMethodCapability::Wallet("get_asset_coins")
     }
 
     fn approval_request(
@@ -184,7 +184,7 @@ impl BridgeMethod for WalletGetAssetCoins {
 
     async fn handle(
         &self,
-        _ctx: BridgeContext<'_>,
+        ctx: BridgeContext<'_>,
         tools: BridgeTools<'_>,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
@@ -192,14 +192,10 @@ impl BridgeMethod for WalletGetAssetCoins {
         validate_params(&params)?;
 
         let response = tools
-            .app_state
-            .read()
-            .await
+            .session(ctx.app)
             .get_asset_coins(params.into())
             .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
+            .map_err(|err| wallet_method_error(self, err))?;
 
         Ok(Box::new(WalletGetAssetCoinsResult::from(response)))
     }

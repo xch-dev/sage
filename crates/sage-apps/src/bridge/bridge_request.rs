@@ -1,20 +1,21 @@
 use std::time::Duration;
 
+use sage_auth::{APPROVAL_TIMEOUT_MS, ApprovalRequest, Gate, MAX_PENDING_PER_CALLER, Pending};
 use tauri::{AppHandle, Manager, State, Webview};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use crate::{
-    AppState, AppsHostState, BRIDGE_APPROVAL_TIMEOUT_MS, BridgeApprovalsChangedEvent,
-    BridgeCapability, BridgeContext, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    BridgeOrigin, BridgeRegistry, BridgeRegistryKind, BridgeTools, MAX_PENDING_APPROVALS_PER_APP,
-    PendingBridgeApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
-    RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp,
-    SystemBridgeCapability, UserBridgeCapability, active_wallet_fingerprint, assert_bridge_origin,
+    AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
+    BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
+    BridgeTools, PendingAppApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
+    RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp, Started,
+    SystemBridgeCapability, UserBridgeCapability, WalletCall, assert_bridge_origin,
     bridge_subscription, comms_debug, emit_bridge_response_to_app,
     emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
-    ensure_approval_expiry_loop, get_system_capability_definition, get_user_capability_definition,
-    list_pending_approvals, resolve_app, start_bridge_approval_runtime, subscribe_bridge,
+    ensure_approval_expiry_loop, finish_wallet_call, get_system_capability_definition,
+    get_user_capability_definition, list_pending_approvals, precheck, resolve_app,
+    start_bridge_approval_runtime, start_wallet_call, subscribe_bridge,
     sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
@@ -70,9 +71,13 @@ pub(crate) async fn process_after_approval(
     args: ResolveBridgeApprovalArgs,
 ) -> Result<(), String> {
     // If this fails before answering, dropping the waiting request answers it with an error.
-    let (pending, waiting_request) = take_pending_approval(&apps_state.bridge, &args.approval_id)
+    let mut pending = take_pending_approval(&apps_state.bridge, &args.approval_id)
         .await
         .ok_or_else(|| format!("No pending approval with id {}", args.approval_id))?;
+    let waiting_request = pending.data.waiting_request.take();
+    let app_id = pending.data.app_id.clone();
+    let registry_kind = pending.data.registry_kind;
+    let request_id = pending.data.request.id.clone();
 
     sync_bridge_approval_runtime(app_handle, apps_state).await?;
 
@@ -81,36 +86,30 @@ pub(crate) async fn process_after_approval(
 
     emit_system_runtime_event_to_listeners(app_handle, apps_state, approvals_changed_event).await;
 
-    let app = resolve_app(app_handle, &pending.app_id)
+    let app = resolve_app(app_handle, &app_id)
         .await
         .map_err(|err| format!("Failed to resolve app: {err}"))?;
 
     let origin =
         assert_bridge_origin(app_handle, &app.with_app(SharedSageApp::webview_label)).await?;
 
-    let invoke_result = if !args.approved {
-        RustBridgeInvokeResult::error(
-            &pending.request.id,
-            "user_denied",
-            args.reason
-                .unwrap_or_else(|| "User denied the request".to_string()),
-        )
-    } else if unix_timestamp_ms() as u64 >= pending.expires_at_ms {
-        RustBridgeInvokeResult::error(
-            &pending.request.id,
-            "approval_timeout",
-            "Approval expired before it was resolved".to_string(),
-        )
-    } else {
+    let invoke_result = if args.approved {
         execute_approved_bridge_request(
             app_handle,
             app_state,
             &origin,
-            &pending,
+            pending,
             args.approval_response.as_ref(),
         )
         .await
         .into()
+    } else {
+        RustBridgeInvokeResult::error(
+            &request_id,
+            "user_denied",
+            args.reason
+                .unwrap_or_else(|| "User denied the request".to_string()),
+        )
     };
 
     let response = invoke_result.try_into()?;
@@ -121,17 +120,11 @@ pub(crate) async fn process_after_approval(
         Some(waiting_request) => waiting_request
             .send(response)
             .map_err(|_| "the request stopped waiting".to_string()),
-        None => {
-            emit_bridge_response_to_app(app_handle, &origin.app, pending.registry_kind, &response)
-        }
+        None => emit_bridge_response_to_app(app_handle, &origin.app, registry_kind, &response),
     };
 
     if let Err(err) = delivered {
-        comms_debug!(
-            "approval:response_undelivered app={} error={}",
-            pending.app_id,
-            err,
-        );
+        comms_debug!("approval:response_undelivered app={} error={}", app_id, err,);
     }
 
     Ok(())
@@ -160,61 +153,60 @@ async fn process_shared(
         Err(response) => return Ok(response.into()),
     };
 
-    match method.capability() {
-        BridgeMethodCapability::Ungated => {}
+    let started = if let Some(method) = method.wallet_call() {
+        start_wallet_call(&Gate::new(app_state.inner().clone()), app, method, request).await
+    } else {
+        if let Err(response) = verify_access(app_state, app, method, request).await {
+            return Ok(response.into());
+        }
 
-        BridgeMethodCapability::Required(capability) => {
-            if let Err(response) = verify_capability(&origin.app, request, capability) {
-                return Ok(response.into());
+        match method.approval_request(BridgeContext { app }, request) {
+            Ok(Some(approval)) => {
+                return request_approval(
+                    app_handle,
+                    origin,
+                    registry_kind,
+                    request,
+                    approval,
+                    None,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return Ok(RustBridgeInvokeResult::error(
+                    &request.id,
+                    err.code,
+                    err.message,
+                ));
             }
         }
-    }
 
-    if method.requires_signing() && app_state.read().await.is_watch_only() {
-        return Ok(RustBridgeInvokeResult::error(
-            &request.id,
-            "watch_only",
-            "Watch-only wallets can't create or sign transactions",
-        ));
-    }
+        let tools = BridgeTools {
+            app_handle,
+            app_state,
+            host_state: &app_handle.state::<AppsHostState>(),
+        };
+        Ok(Started::Done(
+            method.handle(BridgeContext { app }, tools, request).await,
+        ))
+    };
 
-    match method
-        .prepare_approval(
-            BridgeContext { app },
-            BridgeTools {
-                app_handle,
-                app_state,
-                host_state: &app_handle.state::<AppsHostState>(),
-                approved_fingerprint: None,
-            },
-            request,
-        )
-        .await
-    {
-        Ok(Some(approval)) => {
-            let subscribed = bridge_subscription(
-                &app_handle.state::<AppsHostState>().bridge,
-                &app.webview_label(),
-                registry_kind,
-            )
-            .is_some();
-
+    match started {
+        Ok(Started::NeedsApproval { needed, body, call }) => {
+            let approval = RustBridgeApprovalRequest { body };
             request_approval(
                 app_handle,
-                app_state,
-                app.id(),
+                origin,
                 registry_kind,
-                approval,
                 request,
-                subscribed,
+                approval,
+                Some((needed, call)),
             )
             .await
         }
-        Ok(None) => {
-            let response =
-                execute_bridge_request(app_handle, app_state, origin, registry, request).await;
-
-            Ok(response.into())
+        Ok(Started::Done(result)) => {
+            Ok(bridge_handle_result_to_response(&request.id, method.name(), result).into())
         }
         Err(err) => Ok(RustBridgeInvokeResult::error(
             &request.id,
@@ -224,86 +216,70 @@ async fn process_shared(
     }
 }
 
-async fn execute_bridge_request(
-    app_handle: &AppHandle,
-    app_state: &State<'_, AppState>,
-    origin: &BridgeOrigin,
-    registry: BridgeRegistry,
-    request: &RustBridgeRequest,
-) -> RustBridgeResponse {
-    let method = match assert_method(&registry, request) {
-        Ok(method) => method,
-        Err(response) => return response,
-    };
-
-    let result = method
-        .handle(
-            BridgeContext { app: &origin.app },
-            BridgeTools {
-                app_handle,
-                app_state,
-                host_state: &app_handle.state::<AppsHostState>(),
-                approved_fingerprint: None,
-            },
-            request,
-        )
-        .await;
-
-    bridge_handle_result_to_response(&request.id, method.name(), result)
-}
-
 async fn execute_approved_bridge_request(
     app_handle: &AppHandle,
     app_state: &State<'_, AppState>,
     origin: &BridgeOrigin,
-    pending: &PendingBridgeApproval,
+    pending: Pending<PendingAppApproval>,
     response: Option<&crate::RustBridgeApprovalResponse>,
 ) -> RustBridgeResponse {
-    if let Err(err) = ensure_app_is_enabled_for_scope(app_state, &origin.app).await {
-        return RustBridgeResponse::error(&pending.request.id, "app_not_enabled_for_scope", err);
+    let request = pending.data.request.clone();
+    let now_ms = unix_timestamp_ms() as u64;
+
+    if now_ms >= pending.expires_at_ms() {
+        return approval_expired(&request);
     }
 
-    let registry = BridgeRegistry::new(pending.registry_kind);
-    let method = match assert_method(&registry, &pending.request) {
+    if let Err(err) = ensure_app_is_enabled_for_scope(app_state, &origin.app).await {
+        return RustBridgeResponse::error(&request.id, "app_not_enabled_for_scope", err);
+    }
+
+    let registry = BridgeRegistry::new(pending.data.registry_kind);
+    let method = match assert_method(&registry, &request) {
         Ok(method) => method,
         Err(response) => return response,
     };
 
-    if let BridgeMethodCapability::Required(capability) = method.capability()
-        && let Err(response) = verify_capability(&origin.app, &pending.request, capability)
-    {
+    if let Some(wallet_method) = method.wallet_call() {
+        let gate = Gate::new(app_state.inner().clone());
+        let result =
+            finish_wallet_call(&gate, &origin.app, wallet_method, pending, response, now_ms).await;
+        return bridge_handle_result_to_response(&request.id, method.name(), result);
+    }
+
+    if let Err(response) = verify_access(app_state, &origin.app, method, &request).await {
         return response;
     }
 
-    let approved_fingerprint = match bound_fingerprint(pending, method) {
-        Ok(fingerprint) => fingerprint,
-        Err(err) => return RustBridgeResponse::error(&pending.request.id, err.code, err.message),
-    };
+    if response.is_some() {
+        return RustBridgeResponse::error(
+            &request.id,
+            "invalid_request",
+            format!("{} does not accept approval response data", method.name()),
+        );
+    }
+
+    if pending.approve(None, now_ms).is_err() {
+        return approval_expired(&request);
+    }
 
     let tools = BridgeTools {
         app_handle,
         app_state,
         host_state: &app_handle.state::<AppsHostState>(),
-        approved_fingerprint,
     };
+    let context = BridgeContext { app: &origin.app };
+    let result = method.handle(context, tools, &request).await;
 
-    // The method checks this again under the lock it acts with. Checking here as well means one
-    // that forgets to still can't run long after a switch.
-    if let Err(err) = tools.lock_wallet().await {
-        return RustBridgeResponse::error(&pending.request.id, err.code, err.message);
-    }
+    bridge_handle_result_to_response(&request.id, method.name(), result)
+}
 
-    let result = method
-        .handle_approved(
-            &pending.approval,
-            BridgeContext { app: &origin.app },
-            tools,
-            &pending.request,
-            response,
-        )
-        .await;
-
-    bridge_handle_result_to_response(&pending.request.id, method.name(), result)
+fn approval_expired(request: &RustBridgeRequest) -> RustBridgeResponse {
+    RustBridgeResponse::error(
+        &request.id,
+        "approval_timeout",
+        "Approval expired before it was resolved",
+    )
 }
 
 fn bridge_handle_result_to_response(
@@ -324,23 +300,6 @@ fn bridge_handle_result_to_response(
     }
 }
 
-/// The wallet that must be active to run an approved request, which the method checks when it locks
-/// the wallet. `None` means the approval isn't bound to one.
-fn bound_fingerprint(
-    pending: &PendingBridgeApproval,
-    method: &dyn BridgeMethod,
-) -> Result<Option<u32>, BridgeMethodHandleError> {
-    if !method.binds_approval_to_wallet() {
-        return Ok(None);
-    }
-
-    // Without a wallet when the approval was requested, no wallet is covered by it.
-    pending
-        .approved_fingerprint
-        .map(Some)
-        .ok_or_else(BridgeMethodHandleError::wallet_changed)
-}
-
 /// Asks the user to approve a request.
 ///
 /// An app that subscribed hears the answer through its subscription, so the request is answered
@@ -348,39 +307,38 @@ fn bound_fingerprint(
 /// anything else, so their request waits for the user's decision and returns it as its result.
 async fn request_approval(
     app_handle: &AppHandle,
-    app_state: &State<'_, AppState>,
-    app_id: String,
+    origin: &BridgeOrigin,
     registry_kind: BridgeRegistryKind,
-    approval: RustBridgeApprovalRequest,
     request: &RustBridgeRequest,
-    subscribed: bool,
+    approval: RustBridgeApprovalRequest,
+    wallet_call: Option<(ApprovalRequest, WalletCall)>,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
-    let approved_fingerprint = active_wallet_fingerprint(&*app_state.read().await);
+    let app_id = origin.app.id();
+    let webview_label = origin.app.webview_label();
+    let subscribed =
+        bridge_subscription(&apps_state.bridge, &webview_label, registry_kind).is_some();
     let (waiting_request, answer) = if subscribed {
         (None, None)
     } else {
         let (sender, receiver) = oneshot::channel();
         (Some(sender), Some(receiver))
     };
-
-    let Ok(approval_id) = write_pending_approval(
-        &apps_state.bridge,
-        app_id.clone(),
+    let (needed, call) = wallet_call.unzip();
+    let data = PendingAppApproval {
+        app_id: app_id.clone(),
         registry_kind,
-        &approval,
-        request,
-        approved_fingerprint,
+        approval,
+        request: request.clone(),
+        call,
         waiting_request,
-    )
-    .await
-    else {
+    };
+
+    let Ok(approval_id) = write_pending_approval(&apps_state.bridge, needed, data).await else {
         return Ok(RustBridgeInvokeResult::error(
             &request.id,
             "too_many_pending_approvals",
-            format!(
-                "This app already has {MAX_PENDING_APPROVALS_PER_APP} requests waiting for approval"
-            ),
+            format!("This app already has {MAX_PENDING_PER_CALLER} requests waiting for approval"),
         ));
     };
 
@@ -408,7 +366,7 @@ async fn request_approval(
         Some(answer) => Ok(wait_for_answer(
             &request.id,
             answer,
-            Duration::from_millis(BRIDGE_APPROVAL_TIMEOUT_MS),
+            Duration::from_millis(APPROVAL_TIMEOUT_MS),
         )
         .await
         .into()),
@@ -429,6 +387,22 @@ async fn wait_for_answer(
             "approval_failed",
             "The approval ended without an answer",
         ),
+    }
+}
+
+/// Checks what the app may do before its request is parsed.
+async fn verify_access(
+    app_state: &AppState,
+    app: &SharedSageApp,
+    method: &dyn BridgeMethod,
+    request: &RustBridgeRequest,
+) -> Result<(), RustBridgeResponse> {
+    match method.capability() {
+        BridgeMethodCapability::Ungated => Ok(()),
+        BridgeMethodCapability::Required(capability) => verify_capability(app, request, capability),
+        BridgeMethodCapability::Wallet(_) => precheck(&Gate::new(app_state.clone()), app, method)
+            .await
+            .map_err(|err| RustBridgeResponse::error(&request.id, err.code, err.message)),
     }
 }
 
@@ -476,14 +450,7 @@ fn verify_user_capability(
         ));
     }
 
-    let effective_capabilities = app.with(|app| {
-        app.common()
-            .requested_permissions()
-            .capabilities()
-            .resolve_effective_grants(app.common().granted_permissions().capabilities().copied())
-    });
-
-    if !effective_capabilities.contains(&capability) {
+    if !app.effective_capabilities().contains(&capability) {
         return Err(RustBridgeResponse::error(
             &request.id,
             "permission_denied",

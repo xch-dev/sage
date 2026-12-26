@@ -5,8 +5,8 @@ use specta::Type;
 
 use crate::{
     BridgeRegistryKind, SageAppCapabilityDefinitionView, SageNetworkWhitelistEntry, SharedSageApp,
-    UserBridgeCapability, WalletCreateOfferApprovalSummary, WalletSendXchParams,
-    WalletSignCoinSpendsApprovalSummary,
+    UserBridgeCapability, WaitingRequest, WalletCall, WalletCreateOfferApprovalSummary,
+    WalletSendXchParams, WalletSignCoinSpendsApprovalSummary,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -171,16 +171,16 @@ pub(crate) struct BridgeOrigin {
     pub app: SharedSageApp,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PendingBridgeApproval {
-    pub approval_id: String,
+/// What the bridge keeps with an approval that waits for the user.
+#[derive(Debug)]
+pub(crate) struct PendingAppApproval {
     pub app_id: String,
     pub registry_kind: BridgeRegistryKind,
     pub approval: RustBridgeApprovalRequest,
     pub request: RustBridgeRequest,
-    pub created_at_ms: u64,
-    pub expires_at_ms: u64,
-    pub approved_fingerprint: Option<u32>,
+    /// `None` for approvals that aren't for the wallet, such as opening a URL.
+    pub call: Option<WalletCall>,
+    pub waiting_request: Option<WaitingRequest>,
 }
 
 impl RustBridgeInvokeResult {

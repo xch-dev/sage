@@ -158,6 +158,7 @@ pub const HOST_OPERATIONS: &[&str] = &[
     "get_asset_balance",
     "get_asset_coins",
     "filter_unlocked_coins",
+    "make_offer_royalties",
     "make_offer_with_royalties",
     "sign_message_with_public_key",
     "send_transaction_immediately",
@@ -408,6 +409,7 @@ static TABLE: &[(&[&str], Access)] = &[
             "set_transaction_expiration",
             "save_user_theme",
             "delete_user_theme",
+            "make_offer_royalties",
         ],
         Access::OwnerOnly,
     ),
@@ -524,6 +526,7 @@ mod tests {
             "set_transaction_expiration",
             "save_user_theme",
             "delete_user_theme",
+            "make_offer_royalties",
         ]
         .into();
         let actual: BTreeSet<&str> = operations()

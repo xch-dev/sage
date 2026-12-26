@@ -9,7 +9,7 @@ use specta::Type;
 use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest,
-    UserBridgeCapability, parse_required_params,
+    parse_required_params, wallet_method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -138,7 +138,7 @@ impl BridgeMethod for WalletSendTransaction {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletSendTransaction)
+        BridgeMethodCapability::Wallet("send_transaction_immediately")
     }
 
     fn approval_request(
@@ -153,7 +153,7 @@ impl BridgeMethod for WalletSendTransaction {
 
     async fn handle(
         &self,
-        _ctx: BridgeContext<'_>,
+        ctx: BridgeContext<'_>,
         tools: BridgeTools<'_>,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
@@ -161,14 +161,10 @@ impl BridgeMethod for WalletSendTransaction {
         validate_params(&params)?;
 
         let response = tools
-            .app_state
-            .read()
-            .await
+            .session(ctx.app)
             .send_transaction_immediately(params.into())
             .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
+            .map_err(|err| wallet_method_error(self, err))?;
 
         Ok(Box::new(map_response(response)?))
     }

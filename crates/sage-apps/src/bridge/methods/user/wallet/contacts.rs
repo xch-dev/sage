@@ -16,13 +16,12 @@ use specta::Type;
 
 use crate::{
     BridgeContext, BridgeHandleResult, BridgeMethod, BridgeMethodCapability,
-    BridgeMethodHandleError, BridgeTools, RustBridgeRequest, UserBridgeCapability,
-    parse_required_params, without_history,
+    BridgeMethodHandleError, BridgeTools, RustBridgeRequest, gate_error, parse_required_params,
 };
 
 /// A contact as apps see it. Its row ID is left out: apps can't change contacts, so they've
 /// no use for it, and it would hint at how many contacts were ever made. The recipient
-/// identifies the contact instead.
+/// identifies the contact instead. The gate leaves out how a handle was used before.
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct WalletContact {
     /// The contact's name. No two contacts on the network have names which look the same,
@@ -73,10 +72,7 @@ impl From<ContactRecord> for WalletContact {
             recipient,
             handle,
             address,
-            resolution: resolution.map(|mut record| {
-                without_history(&mut record);
-                record
-            }),
+            resolution,
             created_at,
             updated_at,
         }
@@ -155,22 +151,21 @@ impl BridgeMethod for WalletGetContacts {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletGetContacts)
+        BridgeMethodCapability::Wallet("get_contacts")
     }
 
     async fn handle(
         &self,
-        _ctx: BridgeContext<'_>,
+        ctx: BridgeContext<'_>,
         tools: BridgeTools<'_>,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: GetContacts = parse_required_params(self, request)?;
-        let sage = tools.app_state.read().await;
-
-        let result = sage
+        let result = tools
+            .session(ctx.app)
             .get_contacts(params)
             .await
-            .map_err(|err| contact_error(self.name(), &err))?;
+            .map_err(|err| gate_error(self, err, false, |err| contact_error(self.name(), &err)))?;
 
         Ok(Box::new(WalletGetContactsResult::from(result)))
     }
@@ -186,22 +181,21 @@ impl BridgeMethod for WalletLookupAddressContacts {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletGetContacts)
+        BridgeMethodCapability::Wallet("lookup_address_contacts")
     }
 
     async fn handle(
         &self,
-        _ctx: BridgeContext<'_>,
+        ctx: BridgeContext<'_>,
         tools: BridgeTools<'_>,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: LookupAddressContacts = parse_required_params(self, request)?;
-        let sage = tools.app_state.read().await;
-
-        let result = sage
+        let result = tools
+            .session(ctx.app)
             .lookup_address_contacts(params)
             .await
-            .map_err(|err| contact_error(self.name(), &err))?;
+            .map_err(|err| gate_error(self, err, false, |err| contact_error(self.name(), &err)))?;
 
         Ok(Box::new(WalletLookupAddressContactsResult::from(result)))
     }
@@ -209,35 +203,10 @@ impl BridgeMethod for WalletLookupAddressContacts {
 
 #[cfg(test)]
 mod tests {
-    use sage_api::{HandleStatus, HandleVerification};
-
     use super::*;
 
     #[test]
-    fn contacts_are_shared_without_their_ids_or_handle_history() {
-        let resolution = HandleRecord {
-            handle: "alice".to_string(),
-            handle_hash: "aa".to_string(),
-            address: "txch1new".to_string(),
-            status: HandleStatus::Changed,
-            previous_address: Some("txch1old".to_string()),
-            last_sent_address: Some("txch1paid".to_string()),
-            changed_from: Some("txch1old".to_string()),
-            cached: true,
-            verification: HandleVerification::Verified,
-            verification_reason: None,
-            owner_launcher_id: "bb".to_string(),
-            resolved_launcher_id: "cc".to_string(),
-            expiration: 2_000_000_000,
-            slot_coin_id: "dd".to_string(),
-            slot_confirmation_height: 1,
-            resolved_coin_id: "ee".to_string(),
-            resolved_confirmation_height: 1,
-            updated_height: 1,
-            verified_height: 2,
-            verified_timestamp: 3,
-            last_verified_at: 4,
-        };
+    fn contacts_are_shared_without_their_ids() {
         let contact = ContactRecord {
             id: 7,
             name: "Alice".to_string(),
@@ -246,20 +215,9 @@ mod tests {
             recipient: "@alice".to_string(),
             handle: Some("alice".to_string()),
             address: Some("txch1new".to_string()),
-            resolution: Some(resolution),
+            resolution: None,
             created_at: 1,
             updated_at: 2,
-        };
-
-        // Whether the handle changed hands is still shown, but not the addresses it was used
-        // with, which may come from another wallet.
-        let assert_shared = |contact: &serde_json::Value| {
-            assert!(contact.get("id").is_none());
-            assert_eq!(contact["resolution"]["status"], "changed");
-            assert_eq!(contact["resolution"]["address"], "txch1new");
-            assert!(contact["resolution"]["previous_address"].is_null());
-            assert!(contact["resolution"]["last_sent_address"].is_null());
-            assert!(contact["resolution"]["changed_from"].is_null());
         };
 
         let result = WalletGetContactsResult::from(GetContactsResponse {
@@ -269,7 +227,7 @@ mod tests {
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(json["total"], 1);
         assert_eq!(json["contacts"][0]["recipient"], "@alice");
-        assert_shared(&json["contacts"][0]);
+        assert!(json["contacts"][0].get("id").is_none());
 
         let result = WalletLookupAddressContactsResult::from(LookupAddressContactsResponse {
             results: vec![AddressContactsRecord {
@@ -280,7 +238,7 @@ mod tests {
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(json["results"][0]["address"], "txch1alice");
         assert_eq!(json["results"][0]["contacts"][0]["name"], "Alice");
-        assert_shared(&json["results"][0]["contacts"][0]);
+        assert!(json["results"][0]["contacts"][0].get("id").is_none());
     }
 
     #[test]
@@ -293,18 +251,5 @@ mod tests {
             contact_error("wallet.getContacts", &Error::NotLoggedIn).code,
             "internal_error"
         );
-    }
-
-    #[test]
-    fn contact_methods_require_their_capability() {
-        for method in [
-            &WalletGetContacts as &dyn BridgeMethod,
-            &WalletLookupAddressContacts,
-        ] {
-            assert_eq!(
-                method.capability(),
-                BridgeMethodCapability::user(UserBridgeCapability::WalletGetContacts)
-            );
-        }
     }
 }

@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeApprovalBody,
-    RustBridgeApprovalRequest, RustBridgeRequest, UserBridgeCapability, parse_required_params,
+    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeApprovalBody,
+    RustBridgeRequest, WalletCall, WalletCallMethod, parse_required_params,
 };
+use sage_auth::Gate;
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSignCoinSpends;
@@ -92,17 +92,6 @@ impl WalletSignCoinSpendsParams {
             auto_submit: false,
             partial: self.partial_sign.unwrap_or(false),
             aggregated_signature: None,
-        }
-    }
-
-    fn preview_request(&self) -> ViewCoinSpends {
-        ViewCoinSpends {
-            coin_spends: self
-                .coin_spends
-                .clone()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
         }
     }
 }
@@ -240,66 +229,48 @@ impl BridgeMethod for WalletSignCoinSpends {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletSignCoinSpends)
+        BridgeMethodCapability::Wallet("sign_coin_spends")
     }
 
-    fn binds_approval_to_wallet(&self) -> bool {
-        true
+    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+        Some(self)
     }
+}
 
-    fn requires_signing(&self) -> bool {
-        true
-    }
-
-    async fn prepare_approval(
+#[async_trait]
+impl WalletCallMethod for WalletSignCoinSpends {
+    async fn call(
         &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        _gate: &Gate,
         request: &RustBridgeRequest,
-    ) -> BridgeApprovalRequestResult {
+    ) -> Result<WalletCall, BridgeMethodHandleError> {
         let params: WalletSignCoinSpendsParams = parse_required_params(self, request)?;
         validate_params(&params)?;
-
-        let summary = tools
-            .app_state
-            .read()
-            .await
-            .view_coin_spends(params.preview_request())
-            .await
-            .map_err(|err| {
-                BridgeMethodHandleError::invalid_request(format!(
-                    "failed to preview coin spends: {err}"
-                ))
-            })?
-            .summary
-            .into();
-
-        Ok(Some(RustBridgeApprovalRequest {
-            body: RustBridgeApprovalBody::SignCoinSpends {
-                summary,
-                partial_sign: params.partial_sign.unwrap_or(false),
-            },
-        }))
+        Ok(WalletCall::SignCoinSpends(params.into_request()))
     }
+}
 
-    async fn handle(
-        &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletSignCoinSpendsParams = parse_required_params(self, request)?;
-        validate_params(&params)?;
+/// Previews the coin spends that will be signed.
+pub(crate) async fn sign_coin_spends_approval(
+    gate: &Gate,
+    request: &SignCoinSpends,
+) -> Result<RustBridgeApprovalBody, BridgeMethodHandleError> {
+    let summary = gate
+        .owner()
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: request.coin_spends.clone(),
+        })
+        .await
+        .map_err(|err| {
+            BridgeMethodHandleError::invalid_request(format!(
+                "failed to preview coin spends: {err}"
+            ))
+        })?
+        .summary
+        .into();
 
-        let response = tools
-            .lock_wallet()
-            .await?
-            .sign_coin_spends(params.into_request())
-            .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
-
-        Ok(Box::new(WalletSignCoinSpendsResult::from(response)))
-    }
+    Ok(RustBridgeApprovalBody::SignCoinSpends {
+        summary,
+        partial_sign: request.partial,
+    })
 }
