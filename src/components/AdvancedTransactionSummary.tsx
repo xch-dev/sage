@@ -375,6 +375,25 @@ export function calculateTransaction(
     }
   }
 
+  const unguaranteed = summary.unguaranteed_payments ?? [];
+  if (unguaranteed.length > 0) {
+    // Whoever sends these could leave them out, so what they spend isn't listed.
+    const payments = calculateTransaction(xch, {
+      ...summary,
+      inputs: unguaranteed,
+      unguaranteed_payments: [],
+    });
+    const warning = t`This payment isn't guaranteed. You might not receive it, even after you sign.`;
+
+    for (const payment of payments.created) {
+      created.push({
+        ...payment,
+        toSelf: true,
+        warnings: [warning, ...payment.warnings],
+      });
+    }
+  }
+
   return { spent, created };
 }
 

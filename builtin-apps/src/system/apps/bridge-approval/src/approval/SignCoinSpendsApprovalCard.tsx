@@ -9,6 +9,7 @@ interface Props {
 }
 
 type Input = Props['approval']['summary']['inputs'][number];
+type Output = Input['outputs'][number];
 
 function assetLabel(asset: Input['asset']) {
   if (!asset) return 'XCH';
@@ -28,11 +29,60 @@ function Warning({ children }: { children: ReactNode }) {
 }
 
 /** Only an odd amount is the singleton itself. Anything else it creates is XCH. */
-function createsXch(input: Input, output: Input['outputs'][number]) {
+function createsXch(input: Input, output: Output) {
   return (
     input.asset !== null &&
     input.asset.kind !== 'token' &&
     BigInt(output.amount) % 2n === 0n
+  );
+}
+
+function OutputDetails({
+  input,
+  output,
+  title,
+}: {
+  input: Input;
+  output: Output;
+  title: string;
+}) {
+  return (
+    <div className='space-y-1 rounded-md border px-2 py-2'>
+      <div className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
+        {title}
+        {createsXch(input, output) ? ' · XCH' : ''}
+        {output.burning ? ' · Burn' : output.receiving ? ' · Receiving' : ''}
+      </div>
+      <ApprovalDetailRow label='Amount' value={String(output.amount)} />
+      {output.purpose === 'trade' ? (
+        <ApprovalDetailRow label='To' value='Whoever completes the trade' />
+      ) : (
+        <ApprovalDetailRow
+          label='To'
+          value={output.clawback?.receiverAddress ?? output.address}
+          mono
+          breakAll
+        />
+      )}
+      {output.clawback ? (
+        <>
+          <ApprovalDetailRow
+            label='Can be taken back by'
+            value={output.clawback.senderAddress}
+            mono
+            breakAll
+          />
+          <Warning>
+            Until it&apos;s claimed, somebody else can take this back.
+          </Warning>
+        </>
+      ) : null}
+      {output.isRecoverable ? (
+        <Warning>
+          Others can take over this profile, along with everything it holds.
+        </Warning>
+      ) : null}
+    </div>
   );
 }
 
@@ -110,59 +160,42 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
 
             <div className='space-y-2 border-t pt-2'>
               {input.outputs.map((output, outputIndex) => (
-                <div
+                <OutputDetails
                   key={output.coinId}
-                  className='space-y-1 rounded-md border px-2 py-2'
-                >
-                  <div className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
-                    Output {outputIndex + 1}
-                    {createsXch(input, output) ? ' · XCH' : ''}
-                    {output.burning
-                      ? ' · Burn'
-                      : output.receiving
-                        ? ' · Receiving'
-                        : ''}
-                  </div>
-                  <ApprovalDetailRow
-                    label='Amount'
-                    value={String(output.amount)}
-                  />
-                  {output.purpose === 'trade' ? (
-                    <ApprovalDetailRow
-                      label='To'
-                      value='Whoever completes the trade'
-                    />
-                  ) : (
-                    <ApprovalDetailRow
-                      label='To'
-                      value={output.clawback?.receiverAddress ?? output.address}
-                      mono
-                      breakAll
-                    />
-                  )}
-                  {output.clawback ? (
-                    <>
-                      <ApprovalDetailRow
-                        label='Can be taken back by'
-                        value={output.clawback.senderAddress}
-                        mono
-                        breakAll
-                      />
-                      <Warning>
-                        Until it&apos;s claimed, somebody else can take this
-                        back.
-                      </Warning>
-                    </>
-                  ) : null}
-                  {output.isRecoverable ? (
-                    <Warning>
-                      Others can take over this profile, along with everything
-                      it holds.
-                    </Warning>
-                  ) : null}
-                </div>
+                  input={input}
+                  output={output}
+                  title={`Output ${outputIndex + 1}`}
+                />
               ))}
             </div>
+          </div>
+        ))}
+
+        {summary.unguaranteedPayments.map((input) => (
+          <div
+            key={input.coinId}
+            className='space-y-2 rounded-xl border bg-background/70 p-3'
+          >
+            <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+              Not guaranteed · {assetLabel(input.asset)}
+            </div>
+            <Warning>
+              This payment isn&apos;t guaranteed. You might not receive it, even
+              after you sign.
+            </Warning>
+            {input.asset?.isRevocable ? (
+              <Warning>
+                The issuer can take this token back at any time.
+              </Warning>
+            ) : null}
+            {input.outputs.map((output) => (
+              <OutputDetails
+                key={output.coinId}
+                input={input}
+                output={output}
+                title='Payment'
+              />
+            ))}
           </div>
         ))}
       </div>
