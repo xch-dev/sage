@@ -608,7 +608,11 @@ export function WalletCard({
                     <Trans>Secret Key</Trans>
                   </h3>
                   <p className='break-all text-sm text-muted-foreground'>
-                    <Spoiler theme={currentTheme?.mostLike ?? 'light'}>
+                    <Spoiler
+                      className='block'
+                      forceFallback
+                      theme={currentTheme?.mostLike ?? 'light'}
+                    >
                       {secrets.secret_key}
                     </Spoiler>
                   </p>
@@ -619,7 +623,11 @@ export function WalletCard({
                       <Trans>Mnemonic</Trans>
                     </h3>
                     <p className='wrap-break-word text-sm text-muted-foreground'>
-                      <Spoiler theme={currentTheme?.mostLike ?? 'light'}>
+                      <Spoiler
+                        className='block'
+                        forceFallback
+                        theme={currentTheme?.mostLike ?? 'light'}
+                      >
                         {secrets.mnemonic}
                       </Spoiler>
                     </p>

@@ -11,6 +11,7 @@ use chia_wallet_sdk::{
             DerivableKey, master_to_wallet_hardened, master_to_wallet_hardened_intermediate,
             master_to_wallet_unhardened_intermediate,
         },
+        protocol::Message,
         puzzle_types::{DeriveSynthetic, standard::StandardArgs},
     },
     client::{Connector, PeerOptions},
@@ -18,7 +19,7 @@ use chia_wallet_sdk::{
     prelude::*,
     test::PeerSimulator,
 };
-use futures_util::future::BoxFuture;
+use futures_util::{StreamExt, future::BoxFuture, stream};
 use sage_config::TESTNET11;
 use sage_database::{Database, Derivation, SharedDatabase};
 use sqlx::{SqlitePool, migrate};
@@ -28,7 +29,7 @@ use tokio::{
         Mutex,
         mpsc::{Receiver, Sender},
     },
-    time::timeout,
+    time::{sleep, timeout},
 };
 use tokio_tungstenite::{accept_async, connect_async};
 use tracing::debug;
@@ -376,6 +377,36 @@ pub async fn unresponsive_peer() -> anyhow::Result<WalletPeer> {
     let (peer, _receiver) = Peer::from_websocket(ws, PeerOptions::default())?;
 
     Ok(WalletPeer::new(peer))
+}
+
+/// Connects to the simulator through a proxy that holds back each message it sends for 30 to
+/// 200 ms, like a node that's far away or busy, so replies can arrive long after their request
+/// and out of order.
+pub async fn slow_peer(sim: &PeerSimulator) -> anyhow::Result<(Peer, Receiver<Message>)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let sim_addr = sim.socket_addr();
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let (to_wallet, from_wallet) = accept_async(stream).await?.split();
+        let (ws, _) = connect_async(format!("ws://{sim_addr}")).await?;
+        let (to_sim, from_sim) = ws.split();
+
+        let delayed = from_sim
+            .zip(stream::iter((0..).map(|index| 30 + index * 37 % 171)))
+            .map(|(message, delay)| async move {
+                sleep(Duration::from_millis(delay)).await;
+                message
+            })
+            .buffer_unordered(usize::MAX);
+
+        tokio::try_join!(delayed.forward(to_wallet), from_wallet.forward(to_sim))?;
+        anyhow::Ok(())
+    });
+
+    let (ws, _) = connect_async(format!("ws://{addr}")).await?;
+    Ok(Peer::from_websocket(ws, PeerOptions::default())?)
 }
 
 /// Connects to a local websocket server that closes each connection as soon as it's accepted,
