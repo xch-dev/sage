@@ -1,0 +1,30 @@
+[package]
+name = "sage-auth"
+version = "0.14.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Shared permissions for Sage wallet callers."
+authors = ["Rigidity <me@rigidnetwork.com>"]
+repository = "https://github.com/rigidity/sage"
+readme = { workspace = true }
+keywords = { workspace = true }
+categories = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.89"
+sage = { workspace = true }
+sage-api = { workspace = true }
+sage-api-macro = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+rustls = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
