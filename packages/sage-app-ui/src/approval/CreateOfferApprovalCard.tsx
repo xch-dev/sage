@@ -74,7 +74,7 @@ export function AssetList({
               </div>
             </div>
             {asset.revocationAddress ? (
-              <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
+              <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground'>
                 This token can be taken back at any time, even after you receive
                 it. Usually only the issuer can do that, but check that you
                 trust whoever has this address:
