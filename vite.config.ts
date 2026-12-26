@@ -116,6 +116,17 @@ export default defineConfig({
     },
   },
   test: {
+    // Built-in app tests run before workspace packages have a dist directory.
+    alias: {
+      'sage-app-ui': path.resolve(
+        import.meta.dirname,
+        'packages/sage-app-ui/src/index.ts',
+      ),
+      'sage-system-app-sdk': path.resolve(
+        import.meta.dirname,
+        'packages/sage-system-app-sdk/src/index.ts',
+      ),
+    },
     setupFiles: ['./src/bignumberConfig.ts'],
   },
 });

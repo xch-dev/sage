@@ -4,8 +4,9 @@ use tauri::{AppHandle, Manager, State};
 use crate::{
     AppMutationManager, AppState, AppUpdateResult, AppsHostState, CreateInstalledRuntimeArgs,
     GrantCapabilityOutcome, GrantNetworkWhitelistOutcome, GrantedCapabilitiesChangeEvent,
-    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, SageAppRuntimeVisibility,
-    SageGrantedPermissions, SageNetworkWhitelistEntry, SharedSageApp, UserBridgeCapability,
+    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, PendingUpdateChangedEvent,
+    SageAppRuntimeVisibility, SageGrantedPermissions, SageNetworkWhitelistEntry, SharedSageApp,
+    UserBridgeCapability, emit_system_runtime_event_to_listeners,
     emit_user_runtime_event_to_app_id, find_runtime_by_app_id_optional, kill_taskbar_runtime,
     reload_app_runtime, resolve_app, start_user_app,
 };
@@ -171,6 +172,11 @@ async fn apply_granted_permissions(
             .await?;
 
     emit_granted_permissions_change(app_handle, &app_id, update_result.change()).await;
+    if let Some(event) = app.with(|app| {
+        PendingUpdateChangedEvent::after_permission_change(app, &app_handle.package_info().version)
+    }) {
+        emit_system_runtime_event_to_listeners(app_handle, apps_state, event).await;
+    }
 
     let next_persistent_storage =
         app.with(|sage_app| sage_app.common().has_persistent_webview_storage());

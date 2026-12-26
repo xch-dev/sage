@@ -1,6 +1,9 @@
 import { SystemModalShell } from 'sage-app-ui';
 import { useLoadState } from './hooks/useLoadState';
-import { UpdateReviewBody } from './components/UpdateReviewBody';
+import {
+  UpdateIssueFooter,
+  UpdateReviewBody,
+} from './components/UpdateReviewBody';
 import { PermissionsReviewBody } from './components/PermissionsReviewBody';
 import { useSageSystemClient } from 'sage-system-app-sdk';
 
@@ -18,8 +21,18 @@ export function App() {
 
   if (state.kind === 'error') {
     return (
-      <SystemModalShell>
-        <div className='text-destructive'>{state.error}</div>
+      <SystemModalShell contentClassName='flex flex-col gap-4 p-6'>
+        <div
+          role='alert'
+          className='overflow-auto text-sm wrap-anywhere text-destructive'
+        >
+          {state.error}
+        </div>
+        <UpdateIssueFooter
+          reloadLabel='Retry'
+          onReload={reload}
+          onClose={() => void sage.runtimeManager.closeSelf()}
+        />
       </SystemModalShell>
     );
   }

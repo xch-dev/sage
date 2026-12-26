@@ -23,14 +23,12 @@ pub async fn apps_apply_app_update(
     app_id: String,
     expected_manifest_hash: String,
 ) -> Result<SageAppView> {
-    let expected_manifest_hash = Some(expected_manifest_hash.as_str());
-
     apply_app_update_inner(
         &app_handle,
         &apps_state,
         &app_id,
         None,
-        expected_manifest_hash,
+        &expected_manifest_hash,
     )
     .await
 }

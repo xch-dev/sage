@@ -1,18 +1,22 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   appIconFromCommonView,
   AppModalShell,
   UpdateDecisionPermissionEditor,
 } from 'sage-app-ui';
-import {
-  formatSageError,
-  getSageSystemClient,
-  type SageGrantedPermissionsInput,
-} from 'sage-system-app-sdk';
+import { formatSageError, getSageSystemClient } from 'sage-system-app-sdk';
+import type { LoadState } from '../types';
+import { definitionMap } from '../utils/definitions';
 import { NoUpdateBody } from './NoUpdateBody';
 import { PartialUpdateBody } from './PartialUpdateBody';
 
-export function UpdateReviewBody({ state, onReload }: any) {
+export function UpdateReviewBody({
+  state,
+  onReload,
+}: {
+  state: Extract<LoadState, { kind: 'ready'; mode: 'review-update' }>;
+  onReload: () => Promise<void>;
+}) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
@@ -45,28 +49,11 @@ export function UpdateReviewBody({ state, onReload }: any) {
         }
       : null;
 
-  const additionalGrantedPermissions =
-    useMemo<SageGrantedPermissionsInput>(() => {
-      const decision = pendingUpdate?.decision;
-
-      if (decision?.kind !== 'review') {
-        return {
-          capabilities: [],
-          network: {
-            whitelist: [],
-            whitelistByNetwork: {},
-          },
-        };
-      }
-
-      return {
-        capabilities: decision.requiredUserGrantableCapabilities ?? [],
-        network: {
-          whitelist: decision.requiredNetworkWhitelist ?? [],
-          whitelistByNetwork: decision.requiredNetworkWhitelistByNetwork ?? {},
-        },
-      };
-    }, [pendingUpdate?.decision]);
+  const review =
+    pendingUpdate?.decision.kind === 'review'
+      ? pendingUpdate.decision
+      : undefined;
+  const sensitiveGrants = review?.sensitiveGrants ?? [];
 
   async function close() {
     const client = await getSageSystemClient();
@@ -90,8 +77,17 @@ export function UpdateReviewBody({ state, onReload }: any) {
 
       await client.appUpdate.applyUpdate({
         appId,
-        additionalGrantedPermissions,
+        additionalGrantedPermissions: {
+          capabilities: review?.requiredUserGrantableCapabilities ?? [],
+          network: {
+            whitelist: review?.requiredNetworkWhitelist ?? [],
+            whitelistByNetwork: review?.requiredNetworkWhitelistByNetwork ?? {},
+          },
+        },
         reviewedManifestHash,
+        reviewedSensitiveCapabilities: sensitiveGrants.map(
+          ({ capability }) => capability,
+        ),
       });
 
       await close();
@@ -185,6 +181,8 @@ export function UpdateReviewBody({ state, onReload }: any) {
     );
   }
 
+  const definitions = definitionMap(state.definitions);
+
   return (
     <AppModalShell
       title='Review app update'
@@ -203,7 +201,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
           </button>
 
           <button
-            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground'
+            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-60'
             disabled={submitting || needsReload || !permissionsViewed}
             onClick={submit}
           >
@@ -220,6 +218,28 @@ export function UpdateReviewBody({ state, onReload }: any) {
             {compatibility.currentVersion}.
           </div>
         ) : null}
+
+        {sensitiveGrants.length > 0 && (
+          <section className='space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm'>
+            <h2 className='font-semibold'>Sensitive permissions</h2>
+            <p>
+              Apps with these permissions need your approval for every update.
+            </p>
+            <ul className='space-y-2'>
+              {sensitiveGrants.map(({ capability, retained }) => (
+                <li
+                  key={capability}
+                  className='flex items-baseline justify-between gap-3'
+                >
+                  <span className='font-medium'>
+                    {definitions.get(capability)?.label ?? capability}
+                  </span>
+                  <span>{retained ? 'Kept' : 'Removed'}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <UpdateDecisionPermissionEditor
           pendingUpdate={pendingUpdate}
@@ -242,10 +262,12 @@ export function UpdateReviewBody({ state, onReload }: any) {
   );
 }
 
-function UpdateIssueFooter({
+export function UpdateIssueFooter({
+  reloadLabel = 'Re-check update',
   onReload,
   onClose,
 }: {
+  reloadLabel?: string;
   onReload: () => void;
   onClose: () => void;
 }) {
@@ -255,7 +277,7 @@ function UpdateIssueFooter({
         className='rounded-md border border-border px-4 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
         onClick={onReload}
       >
-        Re-check update
+        {reloadLabel}
       </button>
 
       <button

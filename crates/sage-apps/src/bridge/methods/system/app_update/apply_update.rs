@@ -1,12 +1,15 @@
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    AppUpdateReview, BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RecoverableAppUpdateOutcome,
     RustBridgeRequest, SageAppView, SageGrantedPermissionsInput, SystemBridgeCapability,
-    apply_app_update_inner, apply_recoverable_app_update_inner, parse_required_params,
+    UserBridgeCapability, apply_app_update_inner, apply_recoverable_app_update_inner,
+    parse_required_params,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -17,6 +20,8 @@ pub struct AppUpdateApplyUpdateParams {
     /// Manifest hash of the pending update the user reviewed. Apply is rejected
     /// if the pending update no longer matches this hash.
     pub reviewed_manifest_hash: String,
+    /// Existing sensitive grants shown in the dialog, separate from new grants.
+    pub reviewed_sensitive_capabilities: BTreeSet<UserBridgeCapability>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -53,6 +58,10 @@ impl BridgeMethod for AppUpdateApplyUpdate {
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: AppUpdateApplyUpdateParams = parse_required_params(self, request)?;
+        let review = AppUpdateReview {
+            sensitive_capabilities: params.reviewed_sensitive_capabilities,
+            additional_granted_permissions: params.additional_granted_permissions,
+        };
 
         let app = match tools.host_state.db.get_user_app(&params.app_id).await {
             Ok(Some(_)) => {
@@ -60,8 +69,8 @@ impl BridgeMethod for AppUpdateApplyUpdate {
                     tools.app_handle,
                     tools.host_state,
                     &params.app_id,
-                    Some(params.additional_granted_permissions),
-                    Some(&params.reviewed_manifest_hash),
+                    Some(review),
+                    &params.reviewed_manifest_hash,
                 )
                 .await
             }
@@ -69,7 +78,7 @@ impl BridgeMethod for AppUpdateApplyUpdate {
                 tools.app_handle,
                 tools.host_state,
                 &params.app_id,
-                Some(params.additional_granted_permissions),
+                Some(review),
                 Some(&params.reviewed_manifest_hash),
                 false,
             )

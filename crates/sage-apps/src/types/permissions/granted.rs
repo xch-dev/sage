@@ -277,6 +277,15 @@ impl SageGrantedPermissions {
         self.capabilities.iter()
     }
 
+    pub(crate) fn sensitive_capabilities(&self) -> impl Iterator<Item = UserBridgeCapability> {
+        self.capabilities().copied().filter(|capability| {
+            *capability == UserBridgeCapability::WalletSendXchAutoSubmit
+                || get_user_capability_definition(*capability)
+                    .flags()
+                    .accesses_sensitive_secret()
+        })
+    }
+
     pub fn has_capability(&self, capability: UserBridgeCapability) -> bool {
         self.capabilities.contains(&capability)
     }

@@ -17,6 +17,7 @@ import { AppHost } from '@/components/apps/AppHost';
 import { AppsLaunchpad } from '@/components/apps/AppsLaunchpad';
 import { SystemAppModalLayer } from '@/components/apps/SystemAppModalLayer';
 import { formatAppError } from '@/lib/apps/formatAppError.ts';
+import { openAppUpdate, type PendingAppUpdate } from '@/lib/apps/openAppUpdate';
 
 export function Apps() {
   const [workspaceActive, setWorkspaceActive] = useState(false);
@@ -136,7 +137,7 @@ export function Apps() {
     return out;
   }, [runtimes, getListedApp, activeTaskbarRuntime?.appId]);
 
-  async function handleApplyActiveUpdate(manifestHash: string) {
+  async function handleApplyActiveUpdate(update: PendingAppUpdate) {
     if (!activeAppId) {
       return;
     }
@@ -144,7 +145,7 @@ export function Apps() {
     setBusy(activeAppId, true);
 
     try {
-      await commands.appsApplyAppUpdate(activeAppId, manifestHash);
+      await openAppUpdate(activeAppId, update);
     } catch (err) {
       console.error('Failed to apply app update:', err);
       toast.error(`Update failed: ${formatAppError(err)}`);
@@ -231,7 +232,7 @@ export function Apps() {
                 if (!activeAppId) {
                   return;
                 }
-                void handleApplyActiveUpdate(activePendingUpdate.manifestHash);
+                void handleApplyActiveUpdate(activePendingUpdate);
               }}
             >
               {activePendingUpdate.kind === 'requiresNewerSage'
