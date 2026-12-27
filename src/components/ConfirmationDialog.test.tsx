@@ -593,8 +593,23 @@ describe('TransactionReview', () => {
     expect(within(alert).getByText('0.000000000001 TXCH')).toBeTruthy();
     expect(within(alert).getByText('unknown')).toBeTruthy();
     expect(within(alert).queryByText('known')).toBeNull();
+    expect(within(alert).queryByText(/coins:/)).toBeNull();
     // It isn't called XCH in the list of coins either.
     expect(screen.getAllByText('Unidentified')).toHaveLength(1);
+    cleanup();
+
+    // Some of them have to be scrolled to.
+    const many = [1, 2, 3, 4].map((amount) => ({
+      coin_id: `unknown ${amount}`,
+      amount,
+    }));
+    show(
+      <TransactionReview
+        summary={summary({ inputs, unidentified: many })}
+        source='external'
+      />,
+    );
+    expect(screen.getByText('4 coins:')).toBeTruthy();
   });
 
   it("warns about what isn't certain to go anywhere", () => {

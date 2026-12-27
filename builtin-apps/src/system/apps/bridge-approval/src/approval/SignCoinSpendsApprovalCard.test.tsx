@@ -90,7 +90,7 @@ it("lists what isn't certain to go anywhere", () => {
   );
   expect(screen.getByText(warning)).toBeTruthy();
   expect(screen.getByText('XCH')).toBeTruthy();
-  expect(screen.getByText('7')).toBeTruthy();
+  expect(screen.getByText('0.000000000007')).toBeTruthy();
   expect(screen.getByText('CAT TKN')).toBeTruthy();
   expect(screen.getByText('600')).toBeTruthy();
   expect(screen.getByText('a1')).toBeTruthy();
@@ -106,7 +106,16 @@ it("warns that a coin it can't identify could be worth more", () => {
   const inputs = [input('own', 'change'), input('odd', 'gone')];
   show(inputs, [], [], [{ coinId: 'odd', amount: 3 }]);
   expect(screen.getByText(warning)).toBeTruthy();
-  expect(screen.getByText('3')).toBeTruthy();
+  expect(screen.getByText('0.000000000003')).toBeTruthy();
   expect(screen.getByText(/Input 1 · XCH/)).toBeTruthy();
   expect(screen.getByText(/Input 2 · Unidentified/)).toBeTruthy();
+  expect(screen.queryByText('Unidentified coins')).toBeNull();
+  cleanup();
+
+  // Some of them have to be scrolled to.
+  const many = [1, 2, 3, 4].map((amount) => ({ coinId: `${amount}`, amount }));
+  show(inputs, [], [], many);
+  expect(screen.getByText('Unidentified coins').nextSibling?.textContent).toBe(
+    '4',
+  );
 });

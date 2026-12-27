@@ -19,8 +19,8 @@ export function formatMojos(mojos: bigint, precision: number) {
   return fraction.length > 0 ? `${whole}.${fraction}` : whole.toString();
 }
 
-function formatXch(mojos: bigint) {
-  return formatMojos(mojos, MOJO_DECIMAL_PLACES);
+export function formatXch(mojos: bigint | number | string) {
+  return formatMojos(BigInt(mojos), MOJO_DECIMAL_PLACES);
 }
 
 export function parseMojos(value: string): ParsedFee | null {

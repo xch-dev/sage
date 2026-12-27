@@ -169,6 +169,15 @@ function TransactionWarnings({
               that Sage doesn&apos;t recognize can be tokens, NFTs, or anything
               else. Only approve this if you know what they are.
             </Trans>
+            {unidentified.length > 3 && (
+              <p className='mt-2'>
+                <Plural
+                  value={unidentified.length}
+                  one='# coin:'
+                  other='# coins:'
+                />
+              </p>
+            )}
             <ul
               className={`mt-2 space-y-1 ${unidentified.length > 3 ? 'max-h-52 overflow-y-auto pr-1' : ''}`}
               tabIndex={unidentified.length > 3 ? 0 : undefined}

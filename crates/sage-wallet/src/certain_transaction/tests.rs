@@ -1272,6 +1272,8 @@ async fn test_fee_of_own_coins_with_open_spends() -> anyhow::Result<()> {
         };
         assert_eq!(requested.certain.actual_fee, Some(fee));
         assert_eq!(requested.unaccounted, unaccounted);
+        // It's one of the wallet's own puzzles once it's saved.
+        assert_eq!(requested.unidentified.is_empty(), is_saved);
     }
 
     Ok(())
@@ -2484,6 +2486,57 @@ async fn test_unaccounted_assets() -> anyhow::Result<()> {
             amount: 1,
         }]
     );
+
+    Ok(())
+}
+
+/// Most kinds of signatures don't say which coin they're for, so it doesn't matter what's known about
+/// the one that's shown.
+#[test(tokio::test)]
+async fn test_signatures_without_a_coin_id() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let key = public_key(&alice);
+    let message = Bytes::from(vec![7; 32]);
+    let kinds = [
+        Conditions::new().agg_sig_parent(key, message.clone()),
+        Conditions::new().agg_sig_puzzle(key, message.clone()),
+        Conditions::new().agg_sig_amount(key, message.clone()),
+        Conditions::new().agg_sig_puzzle_amount(key, message.clone()),
+        Conditions::new().agg_sig_parent_amount(key, message.clone()),
+        Conditions::new().agg_sig_parent_puzzle(key, message.clone()),
+    ];
+    let mut ctx = SpendContext::new();
+
+    for conditions in kinds {
+        let custom = ctx.delegated_spend(conditions.clone())?;
+        let cat = wallet_cat(&alice, 0, None).child(ctx.tree_hash(custom.puzzle).into(), 0);
+        Cat::spend_all(&mut ctx, &[CatSpend::new(cat, custom)])?;
+        let requested_cat = requested(&alice, ctx.take()).await?;
+        assert_eq!(requested_cat.unidentified, [cat.coin]);
+
+        let coin = wallet_coin(&alice, 1);
+        let own = spend(&alice, coin, conditions.clone())?;
+        assert_eq!(requested(&alice, vec![own]).await?.unidentified, [coin]);
+
+        // That includes a coin that comes from one of the wallet's own.
+        let made = quoted_spend(coin.coin_id(), 1, conditions)?;
+        let created = Conditions::new().create_coin(made.coin.puzzle_hash, 1, Memos::None);
+        let own = spend(&alice, coin, created)?;
+        let made_coin = made.coin;
+        assert_eq!(
+            requested(&alice, vec![own, made]).await?.unidentified,
+            [made_coin]
+        );
+    }
+
+    // This kind says which one it's for.
+    let only = Conditions::new().agg_sig_me(key, message);
+    let coin = wallet_coin(&alice, 1);
+    let made = quoted_spend(coin.coin_id(), 1, only)?;
+    let created = Conditions::new().create_coin(made.coin.puzzle_hash, 1, Memos::None);
+    let own = spend(&alice, coin, created)?;
+    let requested = requested(&alice, vec![own, made]).await?;
+    assert!(requested.unidentified.is_empty());
 
     Ok(())
 }

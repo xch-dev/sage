@@ -15,11 +15,11 @@ use chia_wallet_sdk::{
     types::{MAINNET_CONSTANTS, announcement_id, payment_assertion, tree_hash_notarized_payment},
 };
 use indexmap::IndexMap;
+use itertools::Itertools;
 
 use crate::{
-    ChildKind, CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet,
-    WalletError, has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions,
-    runs_custom_program,
+    CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet, WalletError,
+    has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions, runs_custom_program,
 };
 
 /// What a transaction that Sage didn't make does, once the wallet signs it.
@@ -37,7 +37,8 @@ pub struct RequestedTransaction {
     /// it gives up the options for what's in them.
     pub exercised: Vec<TransactionInput>,
     /// The coins that the wallet signs away, or gets from its options, without it being known what they
-    /// are. The XCH in them might not be all that they're worth.
+    /// are. The XCH in them might not be all that they're worth. If a signature isn't tied to
+    /// the coin's ID, the coin is here no matter what it is.
     pub unidentified: Vec<Coin>,
 }
 
@@ -91,10 +92,17 @@ impl Wallet {
             .map(|coin_spend| coin_spend.coin.coin_id())
             .collect();
 
+        let untied: Vec<Coin> = coin_spends
+            .iter()
+            .map(|coin_spend| coin_spend.coin)
+            .filter(|coin| signed.untied.contains(&coin.coin_id()))
+            .collect();
+
         let mut unguaranteed = Vec::new();
         let mut unguaranteed_coin_ids = HashSet::new();
+        let mut created_clawbacks = HashSet::new();
 
-        for coin_spend in coin_spends.clone() {
+        for coin_spend in coin_spends {
             // Spends that can't be read were already left out, or refused.
             let Ok(transaction) = Transaction::from_coin_spends(vec![coin_spend]) else {
                 continue;
@@ -105,6 +113,10 @@ impl Wallet {
 
                 for output in input.outputs {
                     let coin_id = output.coin.coin_id();
+
+                    if output.kind.clawback_puzzle_hashes().is_some() {
+                        created_clawbacks.insert(coin_id);
+                    }
 
                     // The wallet doesn't keep a coin that's spent again.
                     if !guaranteed.contains(&coin_id)
@@ -152,8 +164,10 @@ impl Wallet {
             .iter()
             .filter(|input| signed.open.contains(&input.coin_spend.coin.coin_id()));
         let unidentified = self
-            .find_unidentified(&coin_spends, open, &exercised)
+            .find_unidentified(open, &exercised, &created_clawbacks)
             .await?;
+        // These signatures don't say which coin they're for.
+        let unidentified = untied.into_iter().chain(unidentified).unique().collect();
 
         Ok(RequestedTransaction {
             certain,
@@ -169,9 +183,9 @@ impl Wallet {
     /// that it has saved.
     async fn find_unidentified(
         &self,
-        coin_spends: &[CoinSpend],
         given: impl Iterator<Item = &TransactionInput>,
         exercised: &[TransactionInput],
+        created_clawbacks: &HashSet<Bytes32>,
     ) -> Result<Vec<Coin>, WalletError> {
         let mut unidentified = Vec::new();
 
@@ -180,7 +194,7 @@ impl Wallet {
 
             if matches!(input.kind, CoinKind::Unknown)
                 && !self.db.is_p2_puzzle_hash(coin.puzzle_hash).await?
-                && !is_created_clawback(coin_spends, coin)
+                && !created_clawbacks.contains(&coin.coin_id())
             {
                 unidentified.push(coin);
             }
@@ -531,18 +545,6 @@ fn find_exercised(
         })
         .cloned()
         .collect()
-}
-
-/// Whether another spend creates this coin as a clawback, which the wallet might not have saved yet.
-fn is_created_clawback(coin_spends: &[CoinSpend], coin: Coin) -> bool {
-    coin_spends
-        .iter()
-        .filter(|parent| parent.coin.coin_id() == coin.parent_coin_info)
-        .any(|parent| {
-            // Spends of others that can't be read don't say anything.
-            ChildKind::from_parent(parent.coin, &parent.puzzle_reveal, &parent.solution, coin)
-                .is_ok_and(|kind| kind.clawback_puzzle_hashes().is_some())
-        })
 }
 
 /// Whether it's known what this coin of an option holds. If it's XCH, there's nothing around the puzzle
