@@ -15,6 +15,7 @@ import {
 import {
   MAX_PENDING_REQUESTS_PER_SESSION,
   TOO_MANY_PENDING_REQUESTS_ERROR,
+  USER_REJECTED_ERROR,
   WRONG_WALLET_ERROR,
 } from './sessions';
 
@@ -28,7 +29,7 @@ const messageEncoding =
   'Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `"123456"` decodes to three bytes. Other messages use UTF-8. Sage signs the CLVM tree hash of the pair `("Chia Signed Message" . decoded_message)` and returns the signature in hex.';
 const partialTerms =
   'When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `"0"` as a placeholder. Treat the price as unknown.';
-const lookupLimit = `The two live handle lookups share a limit of ${RESOLVE_LIMIT} requests per ${RESOLVE_WINDOW_MS / 1000} seconds. On \`rate_limited\`, wait for the oldest request to leave that window before retrying.`;
+const lookupLimit = `Use 3–63 lowercase ASCII letters or digits, optionally prefixed with @. The two live handle lookups share a limit of ${RESOLVE_LIMIT} requests per ${RESOLVE_WINDOW_MS / 1000} seconds. On \`rate_limited\`, wait for the oldest request to leave that window before retrying.`;
 
 // Keep the reference text out of the wallet bundle. Adding a method requires
 // documenting it, but its parameters and result always come from the handler schemas.
@@ -186,7 +187,7 @@ const methods = {
   chia_addContact: [
     'Contacts',
     'Suggest a new contact',
-    `Adds an address or handle after review. Names are limited to ${CONTACT_NAME_LIMIT} characters and notes to ${CONTACT_NOTE_LIMIT} after trimming. Existing contacts cannot be edited through this method.`,
+    `Adds an address or handle after review. Prefix handle recipients with @ (for example, @alice). Names are limited to ${CONTACT_NAME_LIMIT} characters and notes to ${CONTACT_NOTE_LIMIT} after trimming. Existing contacts cannot be edited through this method.`,
   ],
 } satisfies Record<
   WalletConnectCommand,
@@ -311,7 +312,7 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.offerRecord, {
       id: 'Offer',
       description:
-        'An offer from the maker’s perspective. The signed offer string is optional and requires approval to share. ' +
+        'An offer from the maker’s perspective. For a verified partial offer, `offered` and `requested` show the original totals. Use `partial.remainingOfferedAmount` and `partial.remainingRequestedAmount` for the amounts left. The signed offer string is optional and requires approval to share. ' +
         partialTerms,
     })
     .add(wire.offerAssetRecord, {
@@ -399,10 +400,11 @@ export function walletConnectOpenApi(version: string) {
       version,
       description: [
         'Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.',
-        'Use decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.',
+        'Individual transaction amounts and fees must be unsigned 64-bit integers in mojos. Aggregate balances can be larger. Use decimal strings outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.',
         'Signing requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.',
         `A session can have ${MAX_PENDING_REQUESTS_PER_SESSION} requests waiting for approval. On \`too_many_pending_requests\` (${TOO_MANY_PENDING_REQUESTS_ERROR.code}), wait for one to finish. On \`wrong_wallet\` (${WRONG_WALLET_ERROR.code}), switch back to the session’s wallet and network.`,
-        'Code 4001 can mean rejection or a request error such as `not_found` or `rate_limited`. If present, parse `error.data` as JSON. It can contain a specific `code` (for example, `{"code":"not_found"}`) or a list of affected `recipients`.',
+        `Code ${USER_REJECTED_ERROR.code} can mean rejection or a request error such as` +
+          ' `not_found` or `rate_limited`. If present, parse `error.data` as JSON. It can contain a specific `code` (for example, `{"code":"not_found"}`) or a list of affected `recipients`.',
       ].join('\n\n'),
     },
     paths,

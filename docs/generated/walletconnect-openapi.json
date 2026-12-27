@@ -3,7 +3,7 @@
   "info": {
     "title": "Sage WalletConnect",
     "version": "0.14.0",
-    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nUse decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.\n\nSigning requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.\n\nA session can have 3 requests waiting for approval. On `too_many_pending_requests` (-32005), wait for one to finish. On `wrong_wallet` (4100), switch back to the session’s wallet and network.\n\nCode 4001 can mean rejection or a request error such as `not_found` or `rate_limited`. If present, parse `error.data` as JSON. It can contain a specific `code` (for example, `{\"code\":\"not_found\"}`) or a list of affected `recipients`."
+    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nIndividual transaction amounts and fees must be unsigned 64-bit integers in mojos. Aggregate balances can be larger. Use decimal strings outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.\n\nSigning requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.\n\nA session can have 3 requests waiting for approval. On `too_many_pending_requests` (-32005), wait for one to finish. On `wrong_wallet` (4100), switch back to the session’s wallet and network.\n\nCode 4001 can mean rejection or a request error such as `not_found` or `rate_limited`. If present, parse `error.data` as JSON. It can contain a specific `code` (for example, `{\"code\":\"not_found\"}`) or a list of affected `recipients`."
   },
   "paths": {
     "/chip0002_chainId": {
@@ -715,7 +715,7 @@
         "operationId": "chia_resolveHandle",
         "tags": ["XCHandles"],
         "summary": "Resolve a handle",
-        "description": "Check the verification state before using the address. The two live handle lookups share a limit of 20 requests per 60 seconds. On `rate_limited`, wait for the oldest request to leave that window before retrying.\n\nSage does not prompt for this method after session approval.",
+        "description": "Check the verification state before using the address. Use 3–63 lowercase ASCII letters or digits, optionally prefixed with @. The two live handle lookups share a limit of 20 requests per 60 seconds. On `rate_limited`, wait for the oldest request to leave that window before retrying.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -744,7 +744,7 @@
         "operationId": "chia_getHandle",
         "tags": ["XCHandles"],
         "summary": "Inspect a handle",
-        "description": "Returns the mapping, slot and pending transfer information. Check the verification and pending transfer states before use. The two live handle lookups share a limit of 20 requests per 60 seconds. On `rate_limited`, wait for the oldest request to leave that window before retrying.\n\nSage does not prompt for this method after session approval.",
+        "description": "Returns the mapping, slot and pending transfer information. Check the verification and pending transfer states before use. Use 3–63 lowercase ASCII letters or digits, optionally prefixed with @. The two live handle lookups share a limit of 20 requests per 60 seconds. On `rate_limited`, wait for the oldest request to leave that window before retrying.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -836,7 +836,7 @@
         "operationId": "chia_addContact",
         "tags": ["Contacts"],
         "summary": "Suggest a new contact",
-        "description": "Adds an address or handle after review. Names are limited to 64 characters and notes to 1000 after trimming. Existing contacts cannot be edited through this method.\n\nSage asks the user to approve each request.",
+        "description": "Adds an address or handle after review. Prefix handle recipients with @ (for example, @alice). Names are limited to 64 characters and notes to 1000 after trimming. Existing contacts cannot be edited through this method.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -1320,7 +1320,7 @@
           "partial"
         ],
         "additionalProperties": false,
-        "description": "An offer from the maker’s perspective. The signed offer string is optional and requires approval to share. When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `\"0\"` as a placeholder. Treat the price as unknown."
+        "description": "An offer from the maker’s perspective. For a verified partial offer, `offered` and `requested` show the original totals. Use `partial.remainingOfferedAmount` and `partial.remainingRequestedAmount` for the amounts left. The signed offer string is optional and requires approval to share. When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `\"0\"` as a placeholder. Treat the price as unknown."
       },
       "OfferAsset": {
         "type": "object",

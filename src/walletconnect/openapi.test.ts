@@ -7,7 +7,9 @@ import {
   walletConnectCommands,
   type WalletConnectCommand,
 } from './commands';
+import { requestError } from './errors';
 import { walletConnectOpenApi } from './openapi';
+import { USER_REJECTED_ERROR } from './sessions';
 
 const spec = walletConnectOpenApi(version);
 const { schemas } = spec.components;
@@ -160,10 +162,15 @@ describe('WalletConnect OpenAPI', () => {
       /status.*changed.*resolved address.*verification.*previousAddress.*null/,
     );
     expect(spec.info.description).toContain('error.data');
+    expect(requestError(new Error()).code).toBe(USER_REJECTED_ERROR.code);
+    expect(spec.info.description).toContain(String(USER_REJECTED_ERROR.code));
     expect(spec.info.description).toContain('recipients');
     expect(spec.info.description).toContain('too_many_pending_requests');
     expect(spec.info.description).toContain('unsigned 32-bit');
+    expect(spec.info.description).toContain('unsigned 64-bit');
+    expect(spec.paths['/chia_addContact'].post.description).toContain('@alice');
     for (const name of ['chia_resolveHandle', 'chia_getHandle']) {
+      expect(spec.paths['/' + name].post.description).toContain('3–63');
       expect(spec.paths['/' + name].post.description).toMatch(
         /20.*rate_limited/,
       );
@@ -198,6 +205,9 @@ describe('WalletConnect OpenAPI', () => {
       'unknown terms',
     );
     expect(schemas.Offer.description).toMatch(/isVerified.*"0".*placeholder/);
+    expect(schemas.Offer.description).toMatch(
+      /original.*remainingOfferedAmount.*remainingRequestedAmount/,
+    );
   });
 
   it('distinguishes watch-only balance queries from building coin puzzles', () => {

@@ -7,6 +7,7 @@ import { RESOLVE_LIMIT } from '../limits';
 const mocks = vi.hoisted(() => ({
   commands: {
     resolveHandle: vi.fn(),
+    getHandle: vi.fn(),
     getHandles: vi.fn(),
   },
   features: { xchandlesEnabled: true },
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/bindings', () => ({ commands: mocks.commands }));
 vi.mock('@/lib/features', () => mocks.features);
 
-const { handleGetOwnedHandles, handleResolveHandle } =
+const { handleGetHandle, handleGetOwnedHandles, handleResolveHandle } =
   await import('./xchandles');
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
@@ -117,7 +118,7 @@ describe('XCHandles WalletConnect methods', () => {
     expect(mocks.commands.resolveHandle).not.toHaveBeenCalled();
   });
 
-  it('rate limits resolution', async () => {
+  it('shares the rate limit across both live handle lookups', async () => {
     mocks.commands.resolveHandle.mockResolvedValue({ handle: record });
 
     for (let i = 0; i < RESOLVE_LIMIT; i++) {
@@ -130,6 +131,10 @@ describe('XCHandles WalletConnect methods', () => {
     expect(error).toBeInstanceOf(WalletConnectError);
     expect(error.code).toBe('rate_limited');
     expect(mocks.commands.resolveHandle).toHaveBeenCalledTimes(RESOLVE_LIMIT);
+    await expect(handleGetHandle({ handle: 'alice' })).rejects.toMatchObject({
+      code: 'rate_limited',
+    });
+    expect(mocks.commands.getHandle).not.toHaveBeenCalled();
 
     vi.setSystemTime(Date.now() + 61_000);
     await expect(
