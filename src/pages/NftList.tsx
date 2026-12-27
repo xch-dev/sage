@@ -222,6 +222,9 @@ export function NftList() {
         <MultiSelectActions
           selected={selected}
           onConfirm={() => setMultiSelect(false)}
+          onRedownloadRequested={(requested) =>
+            setSelected((current) => current.filter((id) => !requested.has(id)))
+          }
           onSelectAll={() => selectAll(nfts.map((nft) => nft.launcher_id))}
           onClearSelection={clear}
           aria-label={t`Actions for selected NFTs`}

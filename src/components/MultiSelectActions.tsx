@@ -1,18 +1,26 @@
 import { commands, NftRecord, TransactionResponse } from '@/bindings';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
+import { toCustomError } from '@/lib/errors';
 import { feeParams } from '@/lib/fees';
 import { withHandleConfirmation } from '@/lib/handles';
 import { useErrors } from '@/hooks/useErrors';
 import useOfferStateWithDefault from '@/hooks/useOfferStateWithDefault';
 import { offersEnabled } from '@/lib/features';
 import { useWalletState } from '@/state';
-import { t } from '@lingui/core/macro';
+import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { Flame, HandCoins, SendIcon, UserRoundPlus } from 'lucide-react';
+import {
+  Flame,
+  HandCoins,
+  RefreshCcw,
+  SendIcon,
+  UserRoundPlus,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
+import { useIsMounted } from 'usehooks-ts';
 import { AssignNftDialog } from './AssignNftDialog';
 import ConfirmationDialog from './ConfirmationDialog';
 import { NftConfirmation } from './confirmations/NftConfirmation';
@@ -26,6 +34,7 @@ export interface MultiSelectActionsProps {
   nfts?: NftRecord[];
   thumbnails?: Record<string, string | null>;
   onConfirm: () => void;
+  onRedownloadRequested: (requested: ReadonlySet<string>) => void;
   onSelectAll?: () => void;
   onClearSelection?: () => void;
 }
@@ -35,6 +44,7 @@ export function MultiSelectActions({
   nfts: propNfts,
   thumbnails: propThumbnails,
   onConfirm,
+  onRedownloadRequested,
   onSelectAll,
   onClearSelection,
 }: MultiSelectActionsProps) {
@@ -44,7 +54,9 @@ export function MultiSelectActions({
 
   const { addError } = useErrors();
   const navigate = useNavigate();
+  const isMounted = useIsMounted();
 
+  const [isRedownloading, setIsRedownloading] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [burnOpen, setBurnOpen] = useState(false);
@@ -70,6 +82,45 @@ export function MultiSelectActions({
     : fetchedThumbnails;
 
   const selectedCount = selected.length;
+  const disableTransactions = isTransactionDisabled || isRedownloading;
+
+  const redownload = async () => {
+    setIsRedownloading(true);
+    const requested = new Set<string>();
+    let firstError: CustomError | undefined;
+
+    // Each request writes to the wallet database. Selections can span many pages.
+    for (const id of selected) {
+      try {
+        await commands.redownloadNft({ nft_id: id });
+        requested.add(id);
+      } catch (error) {
+        firstError ??= toCustomError(error);
+      }
+      if (!isMounted()) return;
+    }
+
+    setIsRedownloading(false);
+    if (requested.size) onRedownloadRequested(requested);
+    if (firstError) {
+      const failed = selectedCount - requested.size;
+      const reason = firstError.reason;
+      addError({
+        ...firstError,
+        reason:
+          selectedCount === 1
+            ? t`Couldn't request an NFT redownload. ${reason}`
+            : t`Couldn't queue ${failed} of ${selectedCount} NFTs for redownload. ${reason}`,
+      });
+    } else {
+      toast.success(
+        plural(selectedCount, {
+          one: 'Redownload requested for # NFT',
+          other: 'Redownload requested for # NFTs',
+        }),
+      );
+    }
+  };
 
   // Fetch NFT records if not provided as props
   useEffect(() => {
@@ -191,7 +242,7 @@ export function MultiSelectActions({
       >
         <DropdownMenuItem
           className='cursor-pointer'
-          disabled={isTransactionDisabled}
+          disabled={disableTransactions}
           onClick={(e) => {
             e.stopPropagation();
             setTransferOpen(true);
@@ -206,7 +257,7 @@ export function MultiSelectActions({
 
         <DropdownMenuItem
           className='cursor-pointer'
-          disabled={isTransactionDisabled}
+          disabled={disableTransactions}
           onClick={(e) => {
             e.stopPropagation();
             setAssignOpen(true);
@@ -221,7 +272,7 @@ export function MultiSelectActions({
 
         <DropdownMenuItem
           className='cursor-pointer'
-          disabled={isTransactionDisabled}
+          disabled={disableTransactions}
           onClick={(e) => {
             e.stopPropagation();
             setBurnOpen(true);
@@ -240,7 +291,7 @@ export function MultiSelectActions({
 
             <DropdownMenuItem
               className='cursor-pointer'
-              disabled={isTransactionDisabled}
+              disabled={disableTransactions}
               onClick={(e) => {
                 e.stopPropagation();
 
@@ -283,6 +334,31 @@ export function MultiSelectActions({
             </DropdownMenuItem>
           </>
         )}
+
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className='cursor-pointer'
+          disabled={isRedownloading || selectedCount === 0}
+          onSelect={(event) => {
+            event.preventDefault();
+            redownload();
+          }}
+          aria-label={
+            isRedownloading
+              ? t`Requesting redownload…`
+              : plural(selectedCount, {
+                  one: 'Redownload # selected NFT',
+                  other: 'Redownload # selected NFTs',
+                })
+          }
+        >
+          <RefreshCcw className='mr-2 h-4 w-4' aria-hidden='true' />
+          {isRedownloading ? (
+            <Trans>Requesting…</Trans>
+          ) : (
+            <Trans>Redownload</Trans>
+          )}
+        </DropdownMenuItem>
       </MultiSelectActionBar>
 
       <TransferDialog
