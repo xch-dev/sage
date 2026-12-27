@@ -781,14 +781,22 @@ async fn assets_that_are_not_accounted_for_are_listed() -> Result<()> {
         Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
 
         // The wallet's key is only a part of what this coin is for.
+        let mut unidentified = Vec::new();
         if left.is_some() {
             let message = vec![7; 32].into();
             let given =
                 Conditions::new().with(AggSigMe::new(requester.layer.synthetic_key, message));
-            spend_other(&mut ctx, OTHER, 5000, given)?;
+            let coin = spend_other(&mut ctx, OTHER, 5000, given)?;
+            unidentified.push((hex::encode(coin.coin_id()), Some(5000)));
         }
 
         let summary = requester.view(&ctx.take()).await?;
+        let shown: Vec<_> = summary
+            .unidentified
+            .iter()
+            .map(|coin| (coin.coin_id.clone(), coin.amount.to_u64()))
+            .collect();
+        assert_eq!(shown, unidentified);
         let unaccounted: Vec<_> = summary
             .unaccounted
             .iter()

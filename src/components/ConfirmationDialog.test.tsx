@@ -14,6 +14,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { bech32m } from 'bech32';
 import { ReactNode } from 'react';
@@ -564,6 +565,36 @@ describe('TransactionReview', () => {
     expect(screen.getAllByText('You')).toHaveLength(2);
     expect(screen.getByText('Undeclared Fee')).toBeTruthy();
     expect(screen.getAllByText(notGuaranteed)).toHaveLength(1);
+  });
+
+  it("warns that a coin it can't identify could be worth more", () => {
+    const title = "Sage can't identify some of this";
+    const inputs = [
+      spend('known', xch, [output(BOB, 1e12)], 1e12),
+      spend('unknown', xch, [], 1),
+    ];
+    show(<TransactionReview summary={summary({ inputs })} source='external' />);
+    expect(screen.queryByText(title)).toBeNull();
+    expect(screen.queryByText('Unidentified')).toBeNull();
+    cleanup();
+
+    const unidentified = [{ coin_id: 'unknown', amount: 1 }];
+    show(
+      <TransactionReview
+        summary={summary({ inputs, unidentified })}
+        source='external'
+      />,
+    );
+    const [alert] = screen.getAllByRole('alert');
+    expect(within(alert).getByText(title)).toBeTruthy();
+    expect(
+      within(alert).getByText(/could be worth more than the TXCH shown/),
+    ).toBeTruthy();
+    expect(within(alert).getByText('0.000000000001 TXCH')).toBeTruthy();
+    expect(within(alert).getByText('unknown')).toBeTruthy();
+    expect(within(alert).queryByText('known')).toBeNull();
+    // It isn't called XCH in the list of coins either.
+    expect(screen.getAllByText('Unidentified')).toHaveLength(1);
   });
 
   it("warns about what isn't certain to go anywhere", () => {

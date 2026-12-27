@@ -4680,6 +4680,12 @@ unguaranteed_payments?: TransactionInput[];
  */
 unaccounted?: UnaccountedAsset[]; 
 /**
+ * The coins that this wallet would sign away in a transaction that was made elsewhere, or get
+ * from its options, although Sage can't identify what they are. The XCH in them might not be all
+ * that they're worth
+ */
+unidentified?: UnidentifiedCoin[]; 
+/**
  * The handle recipients of the transaction, and the verified addresses they were
  * resolved to
  */
@@ -4798,6 +4804,14 @@ confirmed_handles?: HandleConfirmation[] }
 export type UnaccountedAsset = { asset: Asset | null; 
 /**
  * How much of the asset it is, which is 1 for an NFT, DID, or option
+ */
+amount: Amount }
+/**
+ * A coin that isn't known to be XCH, a token, an NFT, a DID, or an option
+ */
+export type UnidentifiedCoin = { coin_id: string; 
+/**
+ * The XCH in it, which says nothing about what else it could be worth
  */
 amount: Amount }
 export type Unit = { ticker: string; precision: number }

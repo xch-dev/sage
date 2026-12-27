@@ -34,6 +34,7 @@ function show(
   inputs: unknown[],
   unguaranteedPayments: unknown[],
   unaccounted: unknown[] = [],
+  unidentified: unknown[] = [],
 ) {
   const summary = {
     fee: 0,
@@ -41,6 +42,7 @@ function show(
     inputs,
     unguaranteedPayments,
     unaccounted,
+    unidentified,
   };
   const approval = { kind: 'signCoinSpends', partialSign: false, summary };
   render(
@@ -92,4 +94,19 @@ it("lists what isn't certain to go anywhere", () => {
   expect(screen.getByText('CAT TKN')).toBeTruthy();
   expect(screen.getByText('600')).toBeTruthy();
   expect(screen.getByText('a1')).toBeTruthy();
+});
+
+it("warns that a coin it can't identify could be worth more", () => {
+  const warning = /^Sage can't identify the following/;
+  show([input('own', 'change')], []);
+  expect(screen.queryByText(warning)).toBeNull();
+  expect(screen.queryByText(/Unidentified/)).toBeNull();
+  cleanup();
+
+  const inputs = [input('own', 'change'), input('odd', 'gone')];
+  show(inputs, [], [], [{ coinId: 'odd', amount: 3 }]);
+  expect(screen.getByText(warning)).toBeTruthy();
+  expect(screen.getByText('3')).toBeTruthy();
+  expect(screen.getByText(/Input 1 · XCH/)).toBeTruthy();
+  expect(screen.getByText(/Input 2 · Unidentified/)).toBeTruthy();
 });

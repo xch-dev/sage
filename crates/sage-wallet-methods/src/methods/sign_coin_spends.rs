@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use sage_api::{
     Amount, Asset, AssetKind, CoinJson, CoinSpendJson, OutputClawback, OutputPurpose,
     SignCoinSpends, SignCoinSpendsResponse, TransactionInput, TransactionOutput,
-    TransactionSummary, UnaccountedAsset, ViewCoinSpends,
+    TransactionSummary, UnaccountedAsset, UnidentifiedCoin, ViewCoinSpends,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -247,6 +247,22 @@ impl From<UnaccountedAsset> for WalletSignCoinSpendsApprovalUnaccounted {
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct WalletSignCoinSpendsApprovalUnidentified {
+    pub coin_id: String,
+    pub amount: WalletSignCoinSpendsAmount,
+}
+
+impl From<UnidentifiedCoin> for WalletSignCoinSpendsApprovalUnidentified {
+    fn from(coin: UnidentifiedCoin) -> Self {
+        Self {
+            coin_id: coin.coin_id,
+            amount: coin.amount.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsApprovalSummary {
     /// The fee the transaction actually pays, including any that isn't declared.
     pub fee: WalletSignCoinSpendsAmount,
@@ -257,6 +273,8 @@ pub struct WalletSignCoinSpendsApprovalSummary {
     pub unguaranteed_payments: Vec<WalletSignCoinSpendsApprovalInput>,
     /// What this wallet would sign away without it being certain where that goes.
     pub unaccounted: Vec<WalletSignCoinSpendsApprovalUnaccounted>,
+    /// The coins that could be worth more than the XCH in them, since Sage can't identify them.
+    pub unidentified: Vec<WalletSignCoinSpendsApprovalUnidentified>,
 }
 
 impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
@@ -271,6 +289,7 @@ impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
                 .map(Into::into)
                 .collect(),
             unaccounted: summary.unaccounted.into_iter().map(Into::into).collect(),
+            unidentified: summary.unidentified.into_iter().map(Into::into).collect(),
         }
     }
 }

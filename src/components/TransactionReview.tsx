@@ -60,6 +60,7 @@ export function TransactionReview({
       <TransactionWarnings
         summary={summary}
         unaccounted={transaction.unaccounted}
+        unidentified={transaction.unidentified}
       />
 
       {showSent && <SentAssets sent={sent} source={source} />}
@@ -106,9 +107,11 @@ function feePerCost({ fee, cost }: TransactionSummary): BigNumber | null {
 function TransactionWarnings({
   summary,
   unaccounted,
+  unidentified,
 }: {
   summary: TransactionSummary;
   unaccounted: CalculatedTransaction['unaccounted'];
+  unidentified: CalculatedTransaction['unidentified'];
 }) {
   const { unit } = useWalletState().sync;
   const ticker = unit.ticker;
@@ -153,6 +156,33 @@ function TransactionWarnings({
         declaredFee={summary.declared_fee}
         unit={unit}
       />
+
+      {unidentified.length > 0 && (
+        <Alert variant='warning'>
+          <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
+          <AlertTitle>
+            <Trans>Sage can&apos;t identify some of this</Trans>
+          </AlertTitle>
+          <AlertDescription className='wrap-anywhere'>
+            <Trans>
+              The following could be worth more than the {ticker} shown. Coins
+              that Sage doesn&apos;t recognize can be tokens, NFTs, or anything
+              else. Only approve this if you know what they are.
+            </Trans>
+            <ul
+              className={`mt-2 space-y-1 ${unidentified.length > 3 ? 'max-h-52 overflow-y-auto pr-1' : ''}`}
+              tabIndex={unidentified.length > 3 ? 0 : undefined}
+            >
+              {unidentified.map(({ label, coinId }) => (
+                <li key={coinId}>
+                  <div className='font-medium'>{label}</div>
+                  <div className='font-mono text-xs'>{coinId}</div>
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {unaccounted.length > 0 && (
         <Alert variant='warning'>

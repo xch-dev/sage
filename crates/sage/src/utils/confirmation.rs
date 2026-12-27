@@ -3,7 +3,7 @@ use std::{collections::HashMap, mem};
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
     Amount, CoinJson, CoinSpendJson, HandleRecord, OutputClawback, OutputPurpose, SpendBundleJson,
-    TransactionInput, TransactionOutput, TransactionSummary, UnaccountedAsset,
+    TransactionInput, TransactionOutput, TransactionSummary, UnaccountedAsset, UnidentifiedCoin,
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
@@ -55,6 +55,7 @@ impl Sage {
             unguaranteed,
             unaccounted,
             exercised,
+            unidentified,
         } = wallet.requested_transaction(coin_spends, &signed).await?;
 
         let mut cache = ConfirmationInfo::default();
@@ -93,6 +94,14 @@ impl Sage {
             });
         }
 
+        summary.unidentified = unidentified
+            .into_iter()
+            .map(|coin| UnidentifiedCoin {
+                coin_id: hex::encode(coin.coin_id()),
+                amount: Amount::u64(coin.amount),
+            })
+            .collect();
+
         Ok(summary)
     }
 
@@ -121,6 +130,7 @@ impl Sage {
                 .await?,
             unguaranteed_payments: Vec::new(),
             unaccounted: Vec::new(),
+            unidentified: Vec::new(),
             handles: mem::take(&mut cache.handles),
         })
     }

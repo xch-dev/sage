@@ -8,14 +8,18 @@ use chia_wallet_sdk::{
     clvm_traits::match_quote,
     driver::spend_bundle_conditions,
     prelude::*,
-    puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
+    puzzles::{
+        NFT_INTERMEDIATE_LAUNCHER_HASH, P2_1_OF_N_HASH, SETTLEMENT_PAYMENT_HASH,
+        SINGLETON_LAUNCHER_HASH,
+    },
     types::{MAINNET_CONSTANTS, announcement_id, payment_assertion, tree_hash_notarized_payment},
 };
 use indexmap::IndexMap;
 
 use crate::{
-    CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet, WalletError,
-    has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions, runs_custom_program,
+    ChildKind, CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet,
+    WalletError, has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions,
+    runs_custom_program,
 };
 
 /// What a transaction that Sage didn't make does, once the wallet signs it.
@@ -32,6 +36,9 @@ pub struct RequestedTransaction {
     /// The spends of what the wallet's options hold, if it exercises them. They aren't its own, but
     /// it gives up the options for what's in them.
     pub exercised: Vec<TransactionInput>,
+    /// The coins that the wallet signs away, or gets from its options, without it being known what they
+    /// are. The XCH in them might not be all that they're worth.
+    pub unidentified: Vec<Coin>,
 }
 
 /// What's certain to happen in a transaction that Sage didn't make.
@@ -87,7 +94,7 @@ impl Wallet {
         let mut unguaranteed = Vec::new();
         let mut unguaranteed_coin_ids = HashSet::new();
 
-        for coin_spend in coin_spends {
+        for coin_spend in coin_spends.clone() {
             // Spends that can't be read were already left out, or refused.
             let Ok(transaction) = Transaction::from_coin_spends(vec![coin_spend]) else {
                 continue;
@@ -139,12 +146,53 @@ impl Wallet {
             unaccounted.insert(0, Unaccounted::Xch(xch));
         }
 
+        // The rest have the puzzle of one of the wallet's keys.
+        let open = certain
+            .inputs
+            .iter()
+            .filter(|input| signed.open.contains(&input.coin_spend.coin.coin_id()));
+        let unidentified = self
+            .find_unidentified(&coin_spends, open, &exercised)
+            .await?;
+
         Ok(RequestedTransaction {
             certain,
             unguaranteed,
             unaccounted,
             exercised,
+            unidentified,
         })
+    }
+
+    /// Finds which of the coins that the wallet gives away, and of those that its options hold, could be
+    /// anything. A known asset has a puzzle around it that says so, and the wallet's XCH has a puzzle
+    /// that it has saved.
+    async fn find_unidentified(
+        &self,
+        coin_spends: &[CoinSpend],
+        given: impl Iterator<Item = &TransactionInput>,
+        exercised: &[TransactionInput],
+    ) -> Result<Vec<Coin>, WalletError> {
+        let mut unidentified = Vec::new();
+
+        for input in given {
+            let coin = input.coin_spend.coin;
+
+            if matches!(input.kind, CoinKind::Unknown)
+                && !self.db.is_p2_puzzle_hash(coin.puzzle_hash).await?
+                && !is_created_clawback(coin_spends, coin)
+            {
+                unidentified.push(coin);
+            }
+        }
+
+        for input in exercised {
+            if !holds_known_asset(input)? {
+                unidentified.push(input.coin_spend.coin);
+            }
+        }
+
+        Ok(unidentified)
     }
 
     /// Whether an output is meant for this wallet, even if somebody else can still take it back.
@@ -483,6 +531,30 @@ fn find_exercised(
         })
         .cloned()
         .collect()
+}
+
+/// Whether another spend creates this coin as a clawback, which the wallet might not have saved yet.
+fn is_created_clawback(coin_spends: &[CoinSpend], coin: Coin) -> bool {
+    coin_spends
+        .iter()
+        .filter(|parent| parent.coin.coin_id() == coin.parent_coin_info)
+        .any(|parent| {
+            // Spends of others that can't be read don't say anything.
+            ChildKind::from_parent(parent.coin, &parent.puzzle_reveal, &parent.solution, coin)
+                .is_ok_and(|kind| kind.clawback_puzzle_hashes().is_some())
+        })
+}
+
+/// Whether it's known what this coin of an option holds. If it's XCH, there's nothing around the puzzle
+/// that all options use.
+fn holds_known_asset(input: &TransactionInput) -> Result<bool, WalletError> {
+    if !matches!(input.kind, CoinKind::Unknown) {
+        return Ok(true);
+    }
+
+    let mut allocator = Allocator::new();
+    let puzzle = input.coin_spend.puzzle_reveal.to_clvm(&mut allocator)?;
+    Ok(Puzzle::parse(&allocator, puzzle).mod_hash() == P2_1_OF_N_HASH.into())
 }
 
 /// The coin with what an option holds, if this uses the option up.

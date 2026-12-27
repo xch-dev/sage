@@ -31,6 +31,11 @@ pub struct TransactionSummary {
     /// certain that any of the `inputs` send it somewhere, or that it's a part of the `fee`
     #[serde(default)]
     pub unaccounted: Vec<UnaccountedAsset>,
+    /// The coins that this wallet would sign away in a transaction that was made elsewhere, or get
+    /// from its options, although Sage can't identify what they are. The XCH in them might not be all
+    /// that they're worth
+    #[serde(default)]
+    pub unidentified: Vec<UnidentifiedCoin>,
     /// The handle recipients of the transaction, and the verified addresses they were
     /// resolved to
     #[serde(default)]
@@ -110,6 +115,16 @@ pub struct UnaccountedAsset {
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub asset: Option<Asset>,
     /// How much of the asset it is, which is 1 for an NFT, DID, or option
+    pub amount: Amount,
+}
+
+/// A coin that isn't known to be XCH, a token, an NFT, a DID, or an option
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct UnidentifiedCoin {
+    pub coin_id: String,
+    /// The XCH in it, which says nothing about what else it could be worth
     pub amount: Amount,
 }
 

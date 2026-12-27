@@ -53,11 +53,19 @@ export interface UnaccountedItem {
   assetId: string | null;
 }
 
+export interface UnidentifiedItem {
+  /** The XCH in it, which might not be all that it's worth. */
+  label: string;
+  coinId: string;
+}
+
 export interface CalculatedTransaction {
   spent: SpentCoin[];
   created: CreatedCoin[];
   /** What the wallet would sign away without it being certain where that goes. */
   unaccounted: UnaccountedItem[];
+  /** The coins that the wallet would sign away, although it can't tell what they are. */
+  unidentified: UnidentifiedItem[];
 }
 
 export function calculateTransaction(
@@ -76,9 +84,12 @@ export function calculateTransaction(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
   );
 
+  const unidentified = summary.unidentified ?? [];
+  const unidentifiedCoinIds = new Set(unidentified.map((coin) => coin.coin_id));
+
   const spendXch = (coinId: string, mojos: Amount | BigNumber) => {
     spent.push({
-      badge: 'Chia',
+      badge: unidentifiedCoinIds.has(coinId) ? t`Unidentified` : 'Chia',
       label: formatFungibleAmount({ ...xch, mojos: BigNumber(mojos) }),
       coinId,
       sort: 1,
@@ -246,6 +257,10 @@ export function calculateTransaction(
     unaccounted: (summary.unaccounted ?? []).map((item) =>
       describeUnaccounted(xch, item),
     ),
+    unidentified: unidentified.map(({ coin_id, amount }) => ({
+      label: formatFungibleAmount({ ...xch, mojos: BigNumber(amount) }),
+      coinId: coin_id,
+    })),
   };
 }
 

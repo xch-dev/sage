@@ -149,6 +149,9 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const xchAmount = (mojos: string | number) =>
     `${formatMojos(BigInt(mojos), 12)} ${approval.ticker}`;
   const spentCoinIds = new Set(summary.inputs.map((input) => input.coinId));
+  const unidentifiedCoinIds = new Set(
+    summary.unidentified.map((coin) => coin.coinId),
+  );
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
   return (
@@ -197,6 +200,20 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             </Warning>
           </>
         ) : null}
+        {summary.unidentified.length > 0 ? (
+          <Warning>
+            Sage can&apos;t identify the following, so it could be worth more
+            than the XCH shown. Coins that Sage doesn&apos;t recognize can be
+            tokens, NFTs, or anything else. Only approve this if you know what
+            they are.
+          </Warning>
+        ) : null}
+        {summary.unidentified.map(({ coinId, amount }) => (
+          <div key={coinId} className='space-y-1'>
+            <ApprovalDetailRow label='XCH' value={String(amount)} />
+            <ApprovalDetailRow label='Coin ID' value={coinId} mono breakAll />
+          </div>
+        ))}
         {summary.unaccounted.length > 0 ? (
           <Warning>
             If you approve this, you could lose the following. It isn&apos;t
@@ -229,7 +246,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             className='space-y-2 rounded-xl border bg-background/70 p-3'
           >
             <div className='break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
-              Input {inputIndex + 1} · {assetLabel(input.asset)}
+              Input {inputIndex + 1} ·{' '}
+              {unidentifiedCoinIds.has(input.coinId)
+                ? 'Unidentified'
+                : assetLabel(input.asset)}
             </div>
             <ApprovalDetailRow
               label='Amount'
