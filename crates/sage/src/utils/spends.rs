@@ -2,7 +2,7 @@ use chia_wallet_sdk::prelude::*;
 use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
 use tracing::warn;
 
-use crate::{CheckedHandleSends, Deadline, Error, Result, Sage};
+use crate::{CheckedHandleSends, Error, Result, Sage, SubmissionMode};
 
 impl Sage {
     pub(crate) async fn sign(
@@ -46,16 +46,9 @@ impl Sage {
         spend_bundle: SpendBundle,
         spends: &SpendGuard<'_>,
     ) -> Result<()> {
-        // A transaction past its deadline can't be included in a block, which is how a taken
-        // offer that expired while it waited to be submitted would fail.
-        if self
-            .deadline_has_passed(Deadline::of_spends(&spend_bundle.coin_spends))
-            .await
-        {
-            return Err(Error::TransactionExpired);
-        }
-
-        let checked = self.recheck_handle_sends(&spend_bundle.coin_spends).await?;
+        let checked = self
+            .check_submission(&spend_bundle.coin_spends, SubmissionMode::Queued)
+            .await?;
         self.submit_rechecked(spend_bundle, spends, checked).await
     }
 

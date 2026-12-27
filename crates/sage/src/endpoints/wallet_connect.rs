@@ -23,8 +23,8 @@ use sage_wallet::{Status, WalletError, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Error, Result, Sage, parse_asset_id, parse_coin_id, parse_did_id, parse_hash, parse_nft_id,
-    parse_program, parse_public_key, parse_signature, parse_signature_message,
+    Error, Result, Sage, SubmissionMode, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
+    parse_nft_id, parse_program, parse_public_key, parse_signature, parse_signature_message,
 };
 
 impl Sage {
@@ -275,7 +275,10 @@ impl Sage {
         let spend_bundle = rust_bundle(req.spend_bundle)?;
         // This endpoint broadcasts before queueing. Check the draft first and keep
         // the wallet's handle history out of the response to the requesting app.
-        let Ok(checked) = self.recheck_handle_sends(&spend_bundle.coin_spends).await else {
+        let Ok(checked) = self
+            .check_submission(&spend_bundle.coin_spends, SubmissionMode::Immediate)
+            .await
+        else {
             return Ok(SendTransactionImmediatelyResponse {
                 status: 3,
                 error: Some("Could not verify transaction recipients".to_string()),

@@ -49,7 +49,24 @@ impl Database {
     ) -> Result<()> {
         // An address-only draft can match a previously reviewed handle payment.
         // Avoid a write transaction for unrelated payments.
-        if recipients.is_empty() && self.pending_handle_sends(key).await?.is_empty() {
+        if recipients.is_empty() {
+            let key = key.as_ref();
+            let matching = sqlx::query_scalar!(
+                "SELECT EXISTS(SELECT 1 FROM pending_handle_sends
+                 WHERE spend_key = ? AND record_sent) AS \"matching!: bool\"",
+                key
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            if matching {
+                sqlx::query!(
+                    "UPDATE pending_handle_sends SET record_sent = FALSE
+                     WHERE spend_key = ? AND record_sent",
+                    key
+                )
+                .execute(&self.pool)
+                .await?;
+            }
             return Ok(());
         }
 

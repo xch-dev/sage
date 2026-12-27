@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE pending_handle_sends SET record_sent = FALSE\n                     WHERE spend_key = ? AND record_sent",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "62a7d6575a3c044cd1649a4ef79ac317c2c3df18a89c048a1e3275fed8c708fd"
+}

@@ -23,13 +23,18 @@ use sage_api::{HandleConfirmation, RecipientError, RecipientErrorKind};
 use sage_wallet::{Handle, HandleResolution, XchandlesError};
 use tracing::warn;
 
-use crate::{ConfirmationInfo, Error, Result, Sage};
+use crate::{ConfirmationInfo, Deadline, Error, Result, Sage};
 
 /// A handle recipient, and the verified address it was resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandleSend {
     pub handle: Handle,
     pub puzzle_hash: Bytes32,
+}
+
+pub(crate) enum SubmissionMode {
+    Queued,
+    Immediate,
 }
 
 /// A successful recheck. Even if no handle can be acknowledged, the draft's
@@ -351,12 +356,23 @@ impl Sage {
     }
 
     /// Keep these rows until submission succeeds, including on a failed lookup or retry.
-    pub(crate) async fn recheck_handle_sends(
+    pub(crate) async fn check_submission(
         &self,
         coin_spends: &[CoinSpend],
+        mode: SubmissionMode,
     ) -> Result<Option<CheckedHandleSends>> {
         let key = pending_key(coin_spends);
         let rows = self.wallet()?.db.pending_handle_sends(key).await?;
+
+        // Immediate submission leaves unrelated bundles to the peer. Never look
+        // up a draft's handles when it can no longer be included in a block.
+        if (matches!(mode, SubmissionMode::Queued) || !rows.is_empty())
+            && self
+                .deadline_has_passed(Deadline::of_spends(coin_spends))
+                .await
+        {
+            return Err(Error::TransactionExpired);
+        }
         if rows.is_empty() {
             return Ok(None);
         }

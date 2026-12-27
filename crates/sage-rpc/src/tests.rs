@@ -12,7 +12,10 @@ mod watch_wallets;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -81,6 +84,7 @@ struct TestApp {
 /// fall back to the mappings stored in the wallet.
 #[derive(Debug, Clone, Default)]
 struct MockXchandles {
+    requests: Arc<AtomicUsize>,
     responses: Arc<StdMutex<HashMap<String, (StatusCode, String)>>>,
 }
 
@@ -97,6 +101,10 @@ impl MockXchandles {
         Ok(url)
     }
 
+    fn request_count(&self) -> usize {
+        self.requests.load(Ordering::Relaxed)
+    }
+
     fn respond(&self, path: &str, status: StatusCode, body: &str) {
         self.responses
             .lock()
@@ -106,6 +114,7 @@ impl MockXchandles {
 }
 
 async fn mock_xchandles_response(State(mock): State<MockXchandles>, uri: Uri) -> Response {
+    mock.requests.fetch_add(1, Ordering::Relaxed);
     let response = mock
         .responses
         .lock()
