@@ -328,6 +328,26 @@ async fn a_send_the_wallet_cannot_cover_was_not_sent() {
     let error = f.collect(&id).await.unwrap_err();
     assert_eq!(error.code, "insufficient_funds", "{error:?}");
     assert!(!error.message.contains("get_transactions"), "{error:?}");
+
+    // The user isn't told that it may have been, either.
+    f.ask("send_xch", &with_repeat(&send("1"), &id)).await;
+    let earlier = f.broker.pending().await.unwrap().remove(0).earlier.unwrap();
+    assert!(earlier.error.is_some() && !earlier.may_have_been_sent);
+}
+
+#[tokio::test]
+async fn an_offer_the_wallet_cannot_cover_was_not_sent() {
+    let f = Fixture::new().await;
+    let whole = json!({ "offerAssets": [{ "amount": 1000 }], "requestAssets": [] });
+    let mut split = whole.clone();
+    split["preSplitFee"] = json!("1");
+    for offer in [whole, split] {
+        let id = f.ask("create_offer", &offer).await;
+        f.broker.resolve(&id, approve()).unwrap();
+        let error = f.collect(&id).await.unwrap_err();
+        assert_eq!(error.code, "insufficient_funds", "{error:?}");
+        assert!(!error.message.contains("get_transactions"), "{error:?}");
+    }
 }
 
 #[tokio::test]
@@ -350,8 +370,10 @@ async fn a_failed_send_counts_as_sent() {
     // The user is told the error, without the advice for the agent.
     f.ask("send_xch", &with_repeat(&send("1"), &id)).await;
     let pending = f.broker.pending().await.unwrap().remove(0);
-    let earlier = pending.earlier.unwrap().error.unwrap();
-    assert!(!earlier.contains("get_transactions"), "{earlier}");
+    let earlier = pending.earlier.unwrap();
+    assert!(earlier.may_have_been_sent);
+    let error = earlier.error.unwrap();
+    assert!(!error.contains("get_transactions"), "{error}");
 }
 
 #[tokio::test]

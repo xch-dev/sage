@@ -80,7 +80,7 @@ A request waits for 3 minutes. An agent can have 3 waiting at once, and Sage sho
 
 MCP clients give up on a slow call, so after 45 seconds the agent gets a `requestId` instead of a result, and collects the result with `get_request_result`. Sage keeps the result of a call that ran for 10 minutes.
 
-If an agent repeats a request that already ran in the last 10 minutes, it gets the earlier result and nothing is done again. To really do it again it has to say so with `repeatOf`, and the dialog tells you that it's a repeat. Asking with a different fee still counts as the same send.
+If an agent repeats a request that already ran in the last 10 minutes, it gets the earlier result, marked `repeated`, and nothing is done again. To really do it again it has to say so with `repeatOf`, and the dialog tells you that it's a repeat. Asking with a different fee still counts as the same send.
 
 If the wallet can't cover a request you approved, the agent gets `insufficient_funds` and nothing was sent. Coins in a transaction that isn't confirmed yet can't be spent.
 

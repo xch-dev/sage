@@ -419,10 +419,11 @@ fn make_offer_error(method: &str, err: SageError) -> MethodError {
     }
 }
 
-/// Folds the Cyrillic, Greek and small capital lookalikes of the letters in "XCH" to them.
+/// Folds the Cyrillic, Greek and small capital lookalikes of the letters in "TXCH" to them.
 /// Fullwidth, mathematical and Roman numeral forms are folded by NFKC first.
 fn fold_xch_lookalike(c: char) -> char {
     match c {
+        'Т' | 'т' | 'Τ' | 'τ' | 'ᴛ' => 't',
         'Х' | 'х' | 'Χ' | 'χ' => 'x',
         'С' | 'с' | 'Ϲ' | 'ϲ' | 'ᴄ' => 'c',
         'Н' | 'н' | 'Η' | 'һ' | 'ʜ' => 'h',
@@ -492,16 +493,17 @@ fn approval_summary(
     })
 }
 
-/// Whether a label reads as "XCH", ignoring case, spaces, punctuation and invisible characters
+/// Whether a label reads as "XCH", or "TXCH" as on testnets, ignoring case, spaces, punctuation and invisible characters
 /// such as zero-width spaces, and with lookalike letters folded.
 fn is_xch_label(label: Option<&str>) -> bool {
     label.is_some_and(|label| {
-        label
+        let label = label
             .nfkc()
             .filter(|c| c.is_alphanumeric())
             .map(fold_xch_lookalike)
             .collect::<String>()
-            .eq_ignore_ascii_case("xch")
+            .to_ascii_lowercase();
+        matches!(label.as_str(), "xch" | "txch")
     })
 }
 
@@ -1073,6 +1075,9 @@ mod tests {
             (None, Some("\u{1D417}\u{1D402}\u{1D407}")),
             (None, Some("X\u{1D04}\u{029C}")),
             (None, Some("XC\u{04BB}")),
+            // The name on testnets.
+            (None, Some("TXCH")),
+            (Some("\u{0422}\u{0425}CH"), None),
         ] {
             for kind in [
                 WalletCreateOfferApprovalAssetKind::Cat,

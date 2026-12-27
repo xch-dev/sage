@@ -167,6 +167,9 @@ impl Requests {
                 Progress::Finished { at_ms, outcome, .. } => Some(EarlierAgentRequest {
                     finished_at_ms: *at_ms,
                     error: outcome.as_ref().err().map(|err| err.message.clone()),
+                    may_have_been_sent: outcome
+                        .as_ref()
+                        .is_err_and(|err| may_have_been_sent(record.identity.tool, err)),
                 }),
                 _ => None,
             }
@@ -268,6 +271,12 @@ fn unknown_request() -> ToolError {
 /// Whether running the tool can put a transaction on the network.
 fn sends(tool: &str) -> bool {
     matches!(tool, "send_xch" | "create_offer")
+}
+
+/// Whether a call that ran may have put a transaction on the network although it failed. The other
+/// codes are for failures before that.
+fn may_have_been_sent(tool: &str, error: &ToolError) -> bool {
+    sends(tool) && error.code == "internal_error"
 }
 
 /// The call without what the user can change in the dialog, or what makes no difference.
@@ -791,7 +800,7 @@ impl AgentBroker {
             }),
             Ok(value) => Ok(CallOutcome::Done(value)),
             Err(mut error) => {
-                if *ran && sends(record.identity.tool) && error.code == "internal_error" {
+                if *ran && may_have_been_sent(record.identity.tool, &error) {
                     error.add(MAY_HAVE_BEEN_SENT);
                 }
                 if repeated {

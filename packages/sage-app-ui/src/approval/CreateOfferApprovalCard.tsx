@@ -70,7 +70,8 @@ function AssetList({ title, assets }: { title: string; assets: OfferAsset[] }) {
             {asset.impersonatesXch ? (
               <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
                 This is not XCH. It is {asset.kind === 'option' ? 'an' : 'a'}{' '}
-                {KIND_LABELS[asset.kind]} whose name or ticker is XCH. Check the
+                {KIND_LABELS[asset.kind]} whose name or ticker looks like XCH.
+                Check the
                 {asset.kind === 'cat'
                   ? ' asset'
                   : ` ${KIND_LABELS[asset.kind]}`}{' '}

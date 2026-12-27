@@ -1486,9 +1486,13 @@ offer_id: string | null }
  */
 export type EarlierAgentRequest = { finishedAtMs: number; 
 /**
- * Why it failed. It may still have taken effect.
+ * Why it failed.
  */
-error: string | null }
+error: string | null; 
+/**
+ * Whether it may have put a transaction on the network although it failed.
+ */
+mayHaveBeenSent: boolean }
 export type EmptyResponse = Record<string, never>
 export type EnvironmentThemeView = { name: string; displayName: string; mostLike?: string | null; inherits?: string | null; cssVars: Partial<{ [key in string]: string }> }
 export type Error = { kind: ErrorKind; reason: string; 

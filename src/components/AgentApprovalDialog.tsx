@@ -134,7 +134,6 @@ export function AgentApprovalDialog({
   const { earlier, similarApprovedAtMs } = approval;
   const earlierAgo = earlier && minutesAgo(earlier.finishedAtMs, now);
   const earlierError = earlier?.error;
-  const sends = ['sendXch', 'createOffer'].includes(approval.body.kind);
 
   return (
     <Dialog open onOpenChange={(open) => !open && void answer(reject)}>
@@ -189,7 +188,7 @@ export function AgentApprovalDialog({
                   You approved the same request {earlierAgo}, and it was done.
                   The agent asks to do it again.
                 </Trans>
-              ) : !sends ? (
+              ) : !earlier.mayHaveBeenSent ? (
                 <Trans>
                   You approved the same request {earlierAgo}, and it failed. The
                   error: {earlierError}

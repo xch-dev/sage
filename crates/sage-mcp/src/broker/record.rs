@@ -214,8 +214,10 @@ pub enum AgentGrantBody {
 #[serde(rename_all = "camelCase")]
 pub struct EarlierAgentRequest {
     pub finished_at_ms: u64,
-    /// Why it failed. It may still have taken effect.
+    /// Why it failed.
     pub error: Option<String>,
+    /// Whether it may have put a transaction on the network although it failed.
+    pub may_have_been_sent: bool,
 }
 
 /// A request that waits for the user, with everything its dialog shows.

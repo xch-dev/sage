@@ -246,14 +246,22 @@ describe("an agent's request", () => {
     await show([request({ similarApprovedAtMs: ago })]);
     expect(dialog()?.textContent).toContain('for this agent 2 minutes ago');
 
-    const earlier = { finishedAtMs: ago, error: 'No peers' };
+    const earlier = {
+      finishedAtMs: ago,
+      error: 'No peers',
+      mayHaveBeenSent: false,
+    };
     await change([request({ id: 'again', earlier })]);
     expect(dialog()?.textContent).not.toContain('may still have gone through');
     expect(dialog()?.textContent).toContain('No peers');
 
     const summary = { address: 'txch1to', amount: '1', fee: '0' };
     const body = { kind: 'sendXch', summary, ticker: 'TXCH' } as const;
-    await change([request({ id: 'send', earlier, body })]);
+    await change([request({ id: 'unsent', earlier, body })]);
+    expect(dialog()?.textContent).not.toContain('may still have gone through');
+
+    const sent = { ...earlier, mayHaveBeenSent: true };
+    await change([request({ id: 'send', earlier: sent, body })]);
     expect(dialog()?.textContent).toContain('may still have gone through');
     expect(dialog()?.textContent).toContain('No peers');
   });
