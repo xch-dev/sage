@@ -237,7 +237,7 @@ export function Transactions() {
 
         <div ref={listRef} className='relative'>
           <AnimatePresence>
-            {isPaginationLoading && (
+            {isPaginationLoading && history && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -277,7 +277,7 @@ export function Transactions() {
                 setIsPaginationLoading(true);
                 setParams({ ascending: value, page: 1 });
               }}
-              isLoading={isLoading && !isPaginationLoading}
+              isLoading={isLoading}
               summarized={summarized}
             />
           )}

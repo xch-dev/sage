@@ -566,6 +566,7 @@ mod tests {
         }
 
         tx.insert_asset(Asset {
+            name: Some("Test Token".to_string()),
             ticker: Some("TST".to_string()),
             ..token(cat_asset_id, AssetKind::Token)
         })
@@ -647,18 +648,19 @@ mod tests {
         assert_eq!(page[0].created.len(), 3);
 
         // A search counts the transactions with a matching coin, and only returns matching coins.
-        let (page, total) = db
-            .transactions(
-                Some(TransactionSearch::Text("TST".to_string())),
-                false,
-                10,
-                0,
-            )
-            .await?;
-        assert_eq!(total, 1);
-        assert_eq!(heights(&page), vec![2]);
-        assert_eq!(coin_ids(&page[0].created), vec![cat_coin]);
-        assert!(page[0].spent.is_empty());
+        for text in [
+            "TST".to_string(),
+            "token".to_string(),
+            hex::encode(cat_asset_id),
+        ] {
+            let (page, total) = db
+                .transactions(Some(TransactionSearch::Text(text)), false, 10, 0)
+                .await?;
+            assert_eq!(total, 1);
+            assert_eq!(heights(&page), vec![2]);
+            assert_eq!(coin_ids(&page[0].created), vec![cat_coin]);
+            assert!(page[0].spent.is_empty());
+        }
 
         let (page, total) = db
             .transactions(Some(TransactionSearch::Text("2".to_string())), false, 10, 0)

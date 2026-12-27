@@ -49,15 +49,20 @@ vi.mock('@/components/TransactionListView', () => ({
   TransactionListView: ({
     transactions,
     pendingTransactions,
+    isLoading,
   }: {
     transactions: { height: number }[];
     pendingTransactions: unknown[];
-  }) => (
-    <div>
-      Heights {transactions.map((t) => t.height).join(',')} · Pending{' '}
-      {pendingTransactions.length}
-    </div>
-  ),
+    isLoading: boolean;
+  }) =>
+    isLoading ? (
+      <div>Loading history</div>
+    ) : (
+      <div>
+        Heights {transactions.map((t) => t.height).join(',')} · Pending{' '}
+        {pendingTransactions.length}
+      </div>
+    ),
 }));
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
@@ -135,6 +140,7 @@ it('removes the previous history and page count when the next filter fails', asy
   const next = () => screen.getByRole('button', { name: 'Go to next page' });
   expect(next()).toHaveProperty('disabled', false);
   fireEvent.click(screen.getByText('Filter'));
+  expect(screen.getByText('Loading history')).toBeDefined();
   expect(next()).toHaveProperty('disabled', true);
   await act(async () => fail({ kind: 'api', reason: 'Search failed' }));
   expect(screen.queryByText('Heights 1 · Pending 1')).toBeNull();
@@ -156,6 +162,39 @@ it('removes the previous history and page count when the next filter fails', asy
     expect.objectContaining({ reason: 'Refresh failed' }),
   );
   expect(screen.getByText('Heights 2 · Pending 0')).toBeDefined();
+});
+
+it('keeps a submitted search if Next is clicked before navigation renders', async () => {
+  getTransactions
+    .mockResolvedValueOnce({ transactions: [{ height: 1 }], total: 21 })
+    .mockResolvedValue({ transactions: [{ height: 2 }], total: 1 });
+  getPendingTransactions.mockResolvedValue({ transactions: [] });
+  render(
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter>
+        <Transactions />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+  await screen.findByText('Heights 1 · Pending 0');
+  const next = screen.getByRole('button', { name: 'Go to next page' });
+  expect(next).toHaveProperty('disabled', false);
+  vi.useFakeTimers();
+  try {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '2' } });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+      fireEvent.click(next);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(getTransactions).toHaveBeenLastCalledWith(
+    expect.objectContaining({ find_value: '2', offset: 0 }),
+  );
+  expect(
+    screen.getByRole('button', { name: 'Export transactions' }),
+  ).toHaveProperty('disabled', false);
 });
 
 it('exports only the address search committed by the textbox', async () => {
@@ -187,14 +226,18 @@ it('exports only the address search committed by the textbox', async () => {
     </I18nProvider>,
   );
   const submitImport = importDialog.mock.calls[0][0].onSubmitted;
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: address } });
   const exportButton = screen.getByRole('button', {
     name: 'Export transactions',
   });
+  await waitFor(() => expect(exportButton).toHaveProperty('disabled', false));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: address } });
   expect(exportButton).toHaveProperty('disabled', true);
+  fireEvent.click(exportButton);
+  expect(getTransactions).toHaveBeenCalledTimes(1);
   await screen.findByText('Heights 3 · Pending 0');
   expect(getTransactions).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByRole('button', { name: 'Export transactions' }));
+  expect(exportButton).toHaveProperty('disabled', false);
+  fireEvent.click(exportButton);
   await waitFor(() => expect(exportText).toHaveBeenCalledOnce());
   expect(getTransactions).toHaveBeenLastCalledWith(
     expect.objectContaining({ find_value: address, offset: 0, limit: 1000000 }),

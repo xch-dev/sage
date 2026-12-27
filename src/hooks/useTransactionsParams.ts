@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useLocalStorage } from 'usehooks-ts';
 
@@ -51,6 +52,14 @@ export function useTransactionsParams(): [
     ? params.get('summarized') === 'true'
     : storedViewMode;
 
+  // React Router builds each update from the last rendered URL. If another
+  // control changes while a search is navigating, keep the submitted filter
+  // and reset to its first page instead of paging through the old results.
+  const pendingSearch = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingSearch.current === search) pendingSearch.current = null;
+  }, [search]);
+
   const updateParams = ({
     page,
     pageSize,
@@ -58,25 +67,22 @@ export function useTransactionsParams(): [
     ascending,
     summarized,
   }: Partial<TransactionParams>) => {
+    if (search !== undefined) pendingSearch.current = search;
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-
-        if (page !== undefined) {
+        const filter = pendingSearch.current;
+        if (filter !== null && filter !== (prev.get('search') ?? '')) {
+          next.set('page', '1');
+          if (filter) next.set('search', filter);
+          else next.delete('search');
+        } else if (page !== undefined) {
           next.set('page', page.toString());
         }
 
         if (pageSize !== undefined) {
           next.set('pageSize', pageSize.toString());
           setStoredPageSize(pageSize);
-        }
-
-        if (search !== undefined) {
-          if (search) {
-            next.set('search', search);
-          } else {
-            next.delete('search');
-          }
         }
 
         if (ascending !== undefined) {

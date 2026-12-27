@@ -5,6 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
+function normalizeSearch(text: string) {
+  return text.trim() === '' ? null : text;
+}
+
 export interface DebouncedSearchInputProps {
   value: string | null;
   onChange: (value: string | null) => void;
@@ -50,7 +54,7 @@ export function DebouncedSearchInput({
   }, [value]);
 
   useEffect(() => {
-    onPendingChange?.((text.trim() === '' ? null : text) !== value);
+    onPendingChange?.(normalizeSearch(text) !== value);
   }, [onPendingChange, text, value]);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
@@ -59,7 +63,7 @@ export function DebouncedSearchInput({
     setText(next);
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
-      const normalized = next.trim() === '' ? null : next;
+      const normalized = normalizeSearch(next);
       if (normalized !== (lastSentRef.current || null)) {
         lastSentRef.current = normalized;
         pending.current.push(normalized);
