@@ -20,6 +20,7 @@ it('submits a search once while the router is still applying the change', () => 
   i18n.loadAndActivate({ locale: 'en', messages: {} });
   vi.useFakeTimers();
   const change = vi.fn();
+  const onExport = vi.fn();
   const options = (search: string) => (
     <TransactionOptions
       params={{
@@ -31,15 +32,21 @@ it('submits a search once while the router is still applying the change', () => 
       }}
       onParamsChange={(params) => change(params)}
       renderPagination={() => null}
+      onExport={onExport}
     />
   );
 
   const { rerender } = render(options(''));
+  const button = screen.getByRole('button', { name: 'Export transactions' });
+  expect(button).toHaveProperty('disabled', false);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '42' } });
   act(() => vi.advanceTimersByTime(400));
 
-  // The loading overlay re-renders the parent before the URL changes.
+  // The parent can re-render before the URL changes.
   rerender(options(''));
+  expect(button).toHaveProperty('disabled', true);
+  fireEvent.click(button);
+  expect(onExport).not.toHaveBeenCalled();
   expect(change).toHaveBeenCalledTimes(1);
   expect(change).toHaveBeenCalledWith({ search: '42', page: 1 });
 
@@ -50,7 +57,9 @@ it('submits a search once while the router is still applying the change', () => 
   expect(change).toHaveBeenLastCalledWith({ search: '', page: 1 });
   rerender(options('42'));
   expect(screen.getByRole('textbox')).toHaveProperty('value', '');
+  expect(button).toHaveProperty('disabled', true);
   rerender(options(''));
+  expect(button).toHaveProperty('disabled', false);
   expect(change).toHaveBeenCalledTimes(2);
 
   // The reverse also matters: re-entering a filter while its clear is pending.

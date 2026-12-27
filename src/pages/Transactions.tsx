@@ -1,7 +1,6 @@
 import Container from '@/components/Container';
 import { ImportSpendBundleDialog } from '@/components/dialogs/ImportSpendBundleDialog';
 import Header from '@/components/Header';
-import { Loading } from '@/components/Loading';
 import { Pagination } from '@/components/Pagination';
 import { ReceiveAddress } from '@/components/ReceiveAddress';
 import { TransactionListView } from '@/components/TransactionListView';
@@ -18,9 +17,8 @@ import {
 } from '@/lib/exportTransactions';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { AnimatePresence, motion } from 'framer-motion';
 import { Info } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   commands,
   events,
@@ -32,18 +30,27 @@ export function Transactions() {
   const { addError } = useErrors();
   const [params, setParams] = useTransactionsParams();
   const { page, pageSize, search, ascending, summarized } = params;
-  const [history, setHistory] = useState<{
-    transactions: TransactionRecord[];
-    pending: PendingTransactionRecord[];
-    total: number;
+  const query = useMemo(
+    () => ({ search, ascending, page, pageSize }),
+    [search, ascending, page, pageSize],
+  );
+  const [result, setResult] = useState<{
+    query: typeof query;
+    history: {
+      transactions: TransactionRecord[];
+      pending: PendingTransactionRecord[];
+      total: number;
+    } | null;
   } | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const isLoading = result?.query !== query;
+  const history = isLoading ? null : result.history;
   const loadFailed = !isLoading && !history;
-  const totalTransactions = history?.total ?? 0;
+  // The page selector stays mounted when paging within the same filter.
+  const totalTransactions =
+    result?.query.search === search ? (result.history?.total ?? 0) : 0;
   const optionsRef = useRef<HTMLDivElement>(null);
   const [isOptionsVisible, setIsOptionsVisible] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
-  const [isPaginationLoading, setIsPaginationLoading] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
 
   useIntersectionObserver(optionsRef, ([entry]) => {
@@ -66,32 +73,33 @@ export function Transactions() {
       }
       loading = true;
       try {
-        const [result, pendingResult] = await Promise.all([
-          queryTransactions({ search, ascending, page, pageSize }),
+        const [confirmed, pendingResult] = await Promise.all([
+          queryTransactions(query),
           // Only confirmed transactions support filtering and export.
-          search ? null : commands.getPendingTransactions({}),
+          query.search ? null : commands.getPendingTransactions({}),
         ]);
         if (!active) return;
-        setHistory({ ...result, pending: pendingResult?.transactions ?? [] });
+        setResult({
+          query,
+          history: { ...confirmed, pending: pendingResult?.transactions ?? [] },
+        });
       } catch (error: unknown) {
-        if (active) addError(error as CustomError);
+        if (!active) return;
+        // A failed refresh may retain valid results only for this exact query.
+        setResult((previous) =>
+          previous?.query === query ? previous : { query, history: null },
+        );
+        addError(error as CustomError);
       } finally {
         loading = false;
-        if (active) {
-          setIsLoading(false);
-          setIsPaginationLoading(false);
-          if (refreshQueued) {
-            refreshQueued = false;
-            void refresh();
-          }
+        if (active && refreshQueued) {
+          refreshQueued = false;
+          void refresh();
         }
       }
     };
 
     refreshTransactions.current = refresh;
-    // Only a refresh of this exact query may keep its previous rows on error.
-    setHistory(null);
-    setIsLoading(true);
     void refresh();
 
     const unlisten = events.syncEvent.listen((data) => {
@@ -110,22 +118,10 @@ export function Transactions() {
       active = false;
       unlisten.then((u) => u());
     };
-  }, [search, page, pageSize, ascending, addError]);
-
-  // Add a new useEffect to handle summarized view toggle
-  useEffect(() => {
-    // This effect only handles the loading state for summarized view toggle
-    // It doesn't need to fetch new data, just update the UI state
-    if (isPaginationLoading && !isLoading) {
-      // If we're in pagination loading state but not in the main loading state,
-      // it might be due to a summarized view toggle, so clear the loading state
-      setIsPaginationLoading(false);
-    }
-  }, [summarized, isPaginationLoading, isLoading]);
+  }, [query, addError]);
 
   const handlePageChange = useCallback(
     (newPage: number, compact?: boolean) => {
-      setIsPaginationLoading(true);
       setParams({ page: newPage });
       if (compact) {
         listRef.current?.scrollIntoView({
@@ -139,7 +135,6 @@ export function Transactions() {
 
   const handlePageSizeChange = useCallback(
     (newSize: number, compact?: boolean) => {
-      setIsPaginationLoading(true);
       setParams({ pageSize: newSize, page: 1 });
       if (compact) {
         listRef.current?.scrollIntoView({
@@ -161,7 +156,7 @@ export function Transactions() {
         onPageSizeChange={(newSize) => handlePageSizeChange(newSize, compact)}
         pageSizeOptions={[10, 25, 50, 100, 250, 500]}
         compact={compact}
-        isLoading={isLoading || isPaginationLoading}
+        isLoading={isLoading}
       />
     ),
     [
@@ -169,7 +164,6 @@ export function Transactions() {
       pageSize,
       totalTransactions,
       isLoading,
-      isPaginationLoading,
       handlePageChange,
       handlePageSizeChange,
     ],
@@ -188,9 +182,7 @@ export function Transactions() {
       <Container>
         {!search &&
           history?.transactions.length === 0 &&
-          history.pending.length === 0 &&
-          !isLoading &&
-          !isPaginationLoading && (
+          history.pending.length === 0 && (
             <Alert className='mb-4'>
               <Info className='h-4 w-4' aria-hidden='true' />
               <AlertTitle>
@@ -205,16 +197,7 @@ export function Transactions() {
         <div ref={optionsRef}>
           <TransactionOptions
             params={params}
-            onParamsChange={(newParams) => {
-              if (
-                newParams.page !== params.page ||
-                newParams.pageSize !== params.pageSize ||
-                newParams.summarized !== params.summarized
-              ) {
-                setIsPaginationLoading(true);
-              }
-              setParams(newParams);
-            }}
+            onParamsChange={setParams}
             className='mb-4'
             renderPagination={() => renderPagination(false)}
             onExport={
@@ -235,21 +218,7 @@ export function Transactions() {
           </p>
         )}
 
-        <div ref={listRef} className='relative'>
-          <AnimatePresence>
-            {isPaginationLoading && history && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className='absolute inset-0 flex items-center justify-center bg-background/80 backdrop-blur-xs z-10 rounded-md'
-                style={{ minHeight: '200px' }}
-              >
-                <Loading size={40} text={t`Loading transactions...`} />
-              </motion.div>
-            )}
-          </AnimatePresence>
-
+        <div ref={listRef}>
           {loadFailed ? (
             <Alert
               variant='destructive'
@@ -262,7 +231,7 @@ export function Transactions() {
                 size='sm'
                 variant='outline'
                 onClick={() => {
-                  setIsLoading(true);
+                  setResult(null);
                   refreshTransactions.current?.();
                 }}
               >
@@ -274,7 +243,6 @@ export function Transactions() {
               transactions={history?.transactions ?? []}
               pendingTransactions={history?.pending ?? []}
               onSortingChange={(value) => {
-                setIsPaginationLoading(true);
                 setParams({ ascending: value, page: 1 });
               }}
               isLoading={isLoading}

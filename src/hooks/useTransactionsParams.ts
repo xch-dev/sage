@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useLocalStorage } from 'usehooks-ts';
 
 export const TRANSACTION_PAGE_SIZE_STORAGE_KEY =
@@ -41,7 +41,8 @@ export function useTransactionsParams(): [
   );
 
   const page = parseInt(params.get('page') ?? '1');
-  const search = params.get('search') ?? '';
+  const rawSearch = params.get('search');
+  const search = rawSearch?.trim() ? rawSearch : '';
   const ascending = params.get('ascending')
     ? params.get('ascending') === 'true'
     : storedSortMode;
@@ -55,10 +56,12 @@ export function useTransactionsParams(): [
   // React Router builds each update from the last rendered URL. If another
   // control changes while a search is navigating, keep the submitted filter
   // and reset to its first page instead of paging through the old results.
+  const { key } = useLocation();
   const pendingSearch = useRef<string | null>(null);
   useEffect(() => {
-    if (pendingSearch.current === search) pendingSearch.current = null;
-  }, [search]);
+    // A sidebar or history navigation can supersede the submitted search.
+    pendingSearch.current = null;
+  }, [key]);
 
   const updateParams = ({
     page,

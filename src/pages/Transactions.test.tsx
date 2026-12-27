@@ -189,12 +189,88 @@ it('keeps a submitted search if Next is clicked before navigation renders', asyn
   } finally {
     vi.useRealTimers();
   }
+  expect(getTransactions).toHaveBeenCalledTimes(2);
   expect(getTransactions).toHaveBeenLastCalledWith(
     expect.objectContaining({ find_value: '2', offset: 0 }),
   );
   expect(
     screen.getByRole('button', { name: 'Export transactions' }),
   ).toHaveProperty('disabled', false);
+});
+
+it('treats a whitespace-only search link as unfiltered history', async () => {
+  getTransactions.mockResolvedValue({
+    transactions: [{ height: 1 }],
+    total: 1,
+  });
+  getPendingTransactions.mockResolvedValue({ transactions: [{}] });
+  render(
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter initialEntries={['/?search=+++']}>
+        <Transactions />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+  await screen.findByText(/Heights 1/);
+  expect(getTransactions).toHaveBeenCalledWith(
+    expect.objectContaining({ find_value: null }),
+  );
+  expect(screen.getByText('Heights 1 · Pending 1')).toBeDefined();
+  expect(
+    screen.getByRole('button', { name: 'Export transactions' }),
+  ).toHaveProperty('disabled', false);
+});
+
+it('discards an interrupted search when returning through the sidebar', async () => {
+  getTransactions.mockResolvedValue({
+    transactions: [{ height: 1 }],
+    total: 21,
+  });
+  getPendingTransactions.mockResolvedValue({ transactions: [{}] });
+  render(
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter initialEntries={['/?search=1']}>
+        <Link to='/'>Transactions</Link>
+        <Transactions />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+  await screen.findByText('Heights 1 · Pending 0');
+  vi.useFakeTimers();
+  try {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '2' } });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+      fireEvent.click(screen.getByText('Transactions'));
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  await screen.findByText('Heights 1 · Pending 1');
+  fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+  await waitFor(() => expect(getTransactions).toHaveBeenCalledTimes(3));
+  expect(getTransactions).toHaveBeenLastCalledWith(
+    expect.objectContaining({ find_value: null, offset: 10 }),
+  );
+});
+
+it('keeps the same page selector mounted while fetching a different page', async () => {
+  getTransactions
+    .mockResolvedValueOnce({ transactions: [{ height: 1 }], total: 21 })
+    .mockReturnValueOnce(new Promise(() => undefined));
+  getPendingTransactions.mockResolvedValue({ transactions: [] });
+  render(
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter>
+        <Transactions />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+  await screen.findByText('Heights 1 · Pending 0');
+  const selector = screen.getByLabelText('Current page 1 of 3');
+  fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+  await screen.findByText('Loading history');
+  expect(document.body.contains(selector)).toBe(true);
 });
 
 it('exports only the address search committed by the textbox', async () => {
