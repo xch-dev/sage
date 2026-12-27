@@ -319,15 +319,21 @@ impl Setup {
     }
 }
 
-struct MockIndex(Mutex<VecDeque<HandleResponse>>);
+struct MockIndex {
+    responses: Mutex<VecDeque<HandleResponse>>,
+    calls: Cell<usize>,
+}
 
 impl MockIndex {
     fn new(responses: impl IntoIterator<Item = HandleResponse>) -> Self {
-        Self(Mutex::new(responses.into_iter().collect()))
+        Self {
+            responses: Mutex::new(responses.into_iter().collect()),
+            calls: Cell::new(0),
+        }
     }
 
     fn remaining(&self) -> usize {
-        self.0.lock().unwrap().len()
+        self.responses.lock().unwrap().len()
     }
 }
 
@@ -336,8 +342,9 @@ impl XchandlesIndex for MockIndex {
         &self,
         _handle: &Handle,
     ) -> impl Future<Output = Result<HandleResponse, XchandlesApiError>> + Send {
+        self.calls.set(self.calls.get() + 1);
         let response = self
-            .0
+            .responses
             .lock()
             .unwrap()
             .pop_front()
@@ -587,6 +594,37 @@ async fn retry_cannot_verify_a_coin_already_seen_spent() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn retry_cannot_verify_after_a_same_height_fork() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
+    let alternate = setup.peer.socket_addr();
+    let peers = &state;
+    let result = resolve_handle(
+        &MockIndex::new([setup.response()]),
+        peers,
+        genesis_challenge(),
+        setup.registry.launcher_id,
+        &setup.handle,
+        |peer, height| async move {
+            if peer.socket_addr() != alternate {
+                return Err(WalletError::PeerMisbehaved);
+            }
+            let mut state = peers.lock().await;
+            for i in 0..2 {
+                let ip = std::net::IpAddr::from([10, 0, 0, i]);
+                if state.peer(ip).unwrap().peer.same_connection(&peer) {
+                    state.update_peak(ip, height, Bytes32::new([9; 32]));
+                }
+            }
+            Ok(tip(1000))
+        },
+    )
+    .await;
+    assert!(result.is_err(), "accepted an owner on the replacement fork");
+    Ok(())
+}
+
+#[tokio::test]
 async fn retrying_a_missing_slot_fetches_a_fresh_tip() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
     let empty = PeerSimulator::new().await?;
@@ -644,6 +682,7 @@ async fn rejected_handle_and_api_failures_are_not_retried() -> anyhow::Result<()
         lookup().await,
         Err(XchandlesError::Api(XchandlesApiError::IndexStale))
     ));
+    assert_eq!(index.calls.get(), 2);
     Ok(())
 }
 
@@ -660,11 +699,12 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
     let start = Instant::now();
     let first = peers[0].socket_addr();
     let second = peers[1].socket_addr();
-    let result = timeout(
+    let state = peer_state(&peers[..1]);
+    let lookup = timeout(
         RESOLVE_TIMEOUT,
         resolve_handle(
             &index,
-            &peer_state(&peers),
+            &state,
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
@@ -677,10 +717,13 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
                 }
             },
         ),
-    )
-    .await?;
+    );
+    let (result, ()) = tokio::join!(lookup, async {
+        sleep(Duration::from_secs(2)).await;
+        *state.lock().await = PeerState::with_peers_at_peak(&peers);
+    });
     assert!(matches!(
-        result,
+        result?,
         Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
     ));
     assert!(start.elapsed().abs_diff(RESOLVE_TIMEOUT / 2) < Duration::from_millis(10));
@@ -690,10 +733,12 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
 #[tokio::test]
 async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
+    let state = peer_state(&[setup.peer.clone(), unresponsive_peer().await?]);
+    let index = MockIndex::new([setup.response()]);
     pause();
-    let result = resolve_handle(
-        &MockIndex::new([setup.response()]),
-        &peer_state(&[setup.peer]),
+    let lookup = resolve_handle(
+        &index,
+        &state,
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
@@ -701,8 +746,11 @@ async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
             sleep(Duration::from_secs(8)).await;
             Err(WalletError::PeerMisbehaved)
         },
-    )
-    .await;
+    );
+    let (result, ()) = tokio::join!(lookup, async {
+        sleep(Duration::from_secs(2)).await;
+        *state.lock().await = PeerState::with_peers_at_peak(&[setup.peer]);
+    });
     assert!(matches!(
         result,
         Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
@@ -1268,6 +1316,7 @@ mod store {
             },
         );
         let result = resolve_and_store(&db, registry, handle, NOW, lookup).await?;
+        assert_eq!(index.calls.get(), 1);
         assert!(!result.cached);
         assert_eq!(result.row.resolved_coin_id, moved.coin.coin_id());
         assert_eq!(result.row.resolved_puzzle_hash, B);

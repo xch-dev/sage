@@ -50,7 +50,6 @@ pub(crate) struct VerificationPeer {
     pub peer: WalletPeer,
     pub height: u32,
     header_hash: Bytes32,
-    pub has_alternate: bool,
 }
 
 impl PeerState {
@@ -74,26 +73,33 @@ impl PeerState {
         &self,
         previous: Option<&VerificationPeer>,
     ) -> Option<VerificationPeer> {
-        let mut peers = self.ranked_peers().peekable();
-        let best = peers.peek()?;
-        let (height, header_hash) = (best.claimed_peak, best.header_hash);
-        if let Some(first) = previous
-            && (height < first.height
-                || (height == first.height && header_hash != first.header_hash))
-        {
-            return None;
-        }
-        let mut candidates = peers.filter(|info| {
-            info.claimed_peak == height
-                && info.header_hash == header_hash
-                && previous.is_none_or(|first| !first.peer.same_connection(&info.peer))
-        });
+        let candidate = self
+            .verification_candidates(previous)
+            .find(|info| previous.is_none_or(|first| !first.peer.same_connection(&info.peer)))?;
         Some(VerificationPeer {
-            peer: candidates.next()?.peer.clone(),
-            height,
-            header_hash,
-            has_alternate: candidates.next().is_some(),
+            peer: candidate.peer.clone(),
+            height: candidate.claimed_peak,
+            header_hash: candidate.header_hash,
         })
+    }
+
+    pub(crate) fn still_at_peak(&self, selected: &VerificationPeer) -> bool {
+        self.verification_candidates(Some(selected))
+            .any(|info| selected.peer.same_connection(&info.peer))
+    }
+
+    fn verification_candidates(
+        &self,
+        previous: Option<&VerificationPeer>,
+    ) -> impl Iterator<Item = &PeerInfo> {
+        let peak = self.peak().filter(|&(height, hash)| {
+            previous.is_none_or(|first| {
+                height > first.height || (height == first.height && hash == first.header_hash)
+            })
+        });
+        self.peers
+            .values()
+            .filter(move |info| Some((info.claimed_peak, info.header_hash)) == peak)
     }
 
     /// A height that at least half of the connected peers claim to have reached: the lower
@@ -435,7 +441,7 @@ mod tests {
         add_peer(&mut state, 4, 200, now, false).await?;
         let primary = state.verification_peer(None).unwrap();
         assert_eq!(primary.height, 100);
-        assert!(primary.has_alternate);
+        assert!(state.still_at_peak(&primary));
         assert!(primary.peer.same_connection(&state.acquire_peer().unwrap()));
         let alternate = state.verification_peer(Some(&primary)).unwrap();
         let ip = |candidate: &VerificationPeer| {
@@ -457,7 +463,7 @@ mod tests {
 
         state.update_peak(first_ip, 101, Bytes32::new([1; 32]));
         let advanced = state.verification_peer(None).unwrap();
-        assert!(!advanced.has_alternate);
+        assert!(!state.still_at_peak(&replacement));
         assert!(state.verification_peer(Some(&advanced)).is_none());
         state.remove_peer(first_ip);
         // The remaining peer is now preferred but still a block behind.
@@ -471,10 +477,21 @@ mod tests {
         let now = Instant::now();
         let mut state = PeerState::default();
         let first = add_peer(&mut state, 1, 100, now, false).await?;
-        let primary = state.verification_peer(None).unwrap();
-        state.remove_peer(first);
         let second = add_peer(&mut state, 2, 100, now, false).await?;
         state.update_peak(second, 100, Bytes32::new([1; 32]));
+        let primary = state.verification_peer(None).unwrap();
+        assert!(state.verification_peer(Some(&primary)).is_none());
+        let (first, second) = if state
+            .peer(first)
+            .unwrap()
+            .peer
+            .same_connection(&primary.peer)
+        {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        state.remove_peer(first);
         assert!(state.verification_peer(Some(&primary)).is_none());
         state.update_peak(second, 101, Bytes32::new([2; 32]));
         assert_eq!(state.verification_peer(Some(&primary)).unwrap().height, 101);

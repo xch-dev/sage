@@ -605,7 +605,7 @@ fn offer_handle_failure(
             OfferHandleStatus::Unavailable,
             Some(format!("{handle} couldn't be verified right now: {error}")),
         ))
-    } else if error.is_not_registered() || error.is_rejection() {
+    } else if error.is_rejection() {
         Ok((
             OfferHandleStatus::NotAssociated,
             Some(format!("{handle} couldn't be verified: {error}")),

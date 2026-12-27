@@ -3,7 +3,7 @@ use std::time::Duration;
 use chia_wallet_sdk::prelude::*;
 use tokio::{
     sync::Mutex,
-    time::{Instant, timeout},
+    time::{Instant, sleep},
 };
 use tracing::debug;
 
@@ -38,9 +38,9 @@ pub async fn chain_tip(peer: &WalletPeer, peak_height: u32) -> Result<ChainTip, 
     Err(WalletError::PeerMisbehaved)
 }
 
-/// Verify against the preferred peer, trying one other peer at the same peak if the
-/// first can't answer. Fetch the index entry before querying peers, and again only
-/// if a neighboring registration or update has spent its slot.
+/// Try a different connection at the preferred block if the first can't answer.
+/// The retry may advance to a newer peak, but must not go backwards or switch
+/// blocks at the original height. Only a spent slot triggers another index request.
 pub async fn resolve_handle<F>(
     index: &impl XchandlesIndex,
     state: &Mutex<PeerState>,
@@ -85,33 +85,38 @@ where
             .await
         };
 
-        // A single puzzle request can take the full lookup timeout. Leave time for
-        // the alternate, without cutting short a lookup with only one peer.
-        let result = if !retried && selected.has_alternate {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            timeout(remaining / 2, check)
-                .await
-                .unwrap_or(Err(XchandlesError::Timeout))
-        } else {
-            check.await
+        // A puzzle request can use the full deadline. Halfway through, switch
+        // only if another peer is eligible then. A None result leaves the
+        // original request running, even if an alternate was available before.
+        let alternate = async {
+            sleep(deadline.saturating_duration_since(Instant::now()) / 2).await;
+            state.lock().await.verification_peer(Some(&selected))
         };
-
-        match result {
-            Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
-                debug!("Slot {coin_id} for {handle} was spent, fetching it again");
-                attempt += 1;
-                response = index.handle(handle).await?;
-            }
-            Err(error) if !retried && retry_on_another_peer(&error) => {
-                let Some(next) = state.lock().await.verification_peer(Some(&selected)) else {
-                    return Err(error);
-                };
-                selected = next;
-                retried = true;
-                tip = None;
-            }
-            result => return result,
-        }
+        let next = tokio::select! {
+            biased;
+            result = check => match result {
+                Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
+                    debug!("Slot {coin_id} for {handle} was spent, fetching it again");
+                    attempt += 1;
+                    response = index.handle(handle).await?;
+                    continue;
+                }
+                Err(error) if !retried && retry_on_another_peer(&error) => {
+                    let Some(next) = state.lock().await.verification_peer(Some(&selected)) else {
+                        return Err(error);
+                    };
+                    next
+                }
+                Ok(_) if retried && !state.lock().await.still_at_peak(&selected) => {
+                    return Err(XchandlesError::NoPeers);
+                }
+                result => return result,
+            },
+            Some(next) = alternate, if !retried => next,
+        };
+        selected = next;
+        retried = true;
+        tip = None;
     }
 }
 
