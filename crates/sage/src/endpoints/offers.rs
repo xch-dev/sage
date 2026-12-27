@@ -615,14 +615,9 @@ impl Sage {
             });
         }
 
-        self.cache_offer_cats(
-            &wallet.db,
-            offer.asset_info(),
-            requested_amounts.cats,
-            &requested_royalties,
-        )
-        .try_for_each(|_| async { Ok(()) })
-        .await?;
+        self.cache_offer_cats(&wallet.db, offer.asset_info(), requested_amounts.cats)
+            .try_for_each(|_| async { Ok(()) })
+            .await?;
 
         for &launcher_id in offer.requested_payments().nfts.keys() {
             let nft = offer

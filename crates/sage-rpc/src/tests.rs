@@ -53,7 +53,7 @@ use sage_api::{
     UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
-use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
+use sage_database::{Asset, AssetKind, OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
 use sage_wallet::{SyncCommand, SyncEvent};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::TempDir;
@@ -843,22 +843,17 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
     assert_only_second_offer_completed(&mut app, alice, bob, first, second).await
 }
 
-#[tokio::test]
-async fn overflowing_requested_cat_rejects_import_before_caching_any_cats() -> Result<()> {
+fn offer_requesting_cats(cats: [(Bytes32, Option<Bytes32>, [u64; 2]); 2]) -> Result<String> {
     use chia_wallet_sdk::{
         chia::puzzle_types::offer::{NotarizedPayment, Payment},
         driver::encode_offer,
     };
 
-    let mut app = TestApp::new().await?;
-    app.setup_bls(0).await?;
     let mut ctx = SpendContext::new();
     let mut info = AssetInfo::new();
     let mut requested = RequestedPayments::new();
-    let first = Bytes32::new([1; 32]);
-    let second = Bytes32::new([2; 32]);
-    for (id, amounts) in [(first, [1, 2]), (second, [u64::MAX, 1])] {
-        info.insert_cat(id, CatAssetInfo::new(None))?;
+    for (id, hidden_puzzle_hash, amounts) in cats {
+        info.insert_cat(id, CatAssetInfo::new(hidden_puzzle_hash))?;
         let hint = ctx.hint(id)?;
         let payments = amounts.map(|amount| Payment::new(id, amount, hint));
         requested
@@ -871,7 +866,75 @@ async fn overflowing_requested_cat_rejects_import_before_caching_any_cats() -> R
         requested,
         info,
     );
-    let offer = encode_offer(&offer.to_spend_bundle(&mut ctx)?)?;
+    Ok(encode_offer(&offer.to_spend_bundle(&mut ctx)?)?)
+}
+
+#[tokio::test]
+async fn requested_cats_keep_their_amounts_and_metadata_when_viewed_and_imported() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    app.setup_bls(0).await?;
+    let hash = |n| Bytes32::new([n; 32]);
+    let cats = [
+        (hash(2), hash(3), [10, 20], "Red"),
+        (hash(1), hash(4), [30, 40], "Blue"),
+    ];
+    let wallet = app.sage.read().await.wallet()?;
+    for (hash, revocation, _, name) in cats {
+        wallet
+            .db
+            .insert_asset(Asset {
+                hash,
+                name: Some(name.to_string()),
+                ticker: Some(name.to_uppercase()),
+                precision: 3,
+                icon_url: None,
+                description: None,
+                is_sensitive_content: false,
+                is_visible: true,
+                hidden_puzzle_hash: Some(revocation),
+                kind: AssetKind::Token,
+            })
+            .await?;
+    }
+
+    let offer =
+        offer_requesting_cats(cats.map(|(id, hash, amounts, _)| (id, Some(hash), amounts)))?;
+    let viewed = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?
+        .offer;
+    let offer_id = app.import_offer(ImportOffer { offer }).await?.offer_id;
+    let stored = app.get_offer(GetOffer { offer_id }).await?.offer.summary;
+    for summary in [viewed, stored] {
+        assert!(summary.maker.is_empty());
+        assert_eq!(summary.taker.len(), cats.len());
+        for (id, revocation, amounts, name) in cats {
+            let id = hex::encode(id);
+            let item = summary
+                .taker
+                .iter()
+                .find(|item| item.asset.asset_id.as_ref() == Some(&id))
+                .expect("missing requested CAT");
+            assert_eq!(item.amount.to_u64(), Some(amounts.into_iter().sum()));
+            assert_eq!(item.royalty.to_u64(), Some(0));
+            assert_eq!(item.asset.name.as_deref(), Some(name));
+            assert_eq!(item.asset.ticker, Some(name.to_uppercase()));
+            let address = item.asset.revocation_address.as_deref().unwrap();
+            assert_eq!(Address::decode(address)?.puzzle_hash, revocation);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn overflowing_requested_cat_rejects_import_before_caching_any_cats() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    app.setup_bls(0).await?;
+    let first = Bytes32::new([1; 32]);
+    let second = Bytes32::new([2; 32]);
+    let offer = offer_requesting_cats([(first, None, [1, 2]), (second, None, [u64::MAX, 1])])?;
 
     let sage = app.sage.read().await;
     assert!(matches!(

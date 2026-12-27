@@ -47,7 +47,19 @@ impl CatLookup {
         // A CAT may also have been added during the fetch. Check and insert under the same
         // write lock so a stale result can't overwrite the new entry.
         let mut tx = db.tx().await?;
-        let asset = if let Some(current) = tx.asset(asset.hash).await? {
+        let asset = if let Some(mut current) = tx.asset(asset.hash).await? {
+            // Keep the revocation warning from this lookup. Only fill a missing address in
+            // the cache if no wallet coin has established that the CAT is non-revocable.
+            if current.kind == AssetKind::Token
+                && current.hidden_puzzle_hash.is_none()
+                && asset.hidden_puzzle_hash.is_some()
+            {
+                current.hidden_puzzle_hash = asset.hidden_puzzle_hash;
+                if tx.existing_hidden_puzzle_hash(asset.hash).await?.is_none() {
+                    tx.update_hidden_puzzle_hash(asset.hash, asset.hidden_puzzle_hash)
+                        .await?;
+                }
+            }
             current
         } else {
             tx.insert_asset(asset.clone()).await?;
@@ -63,15 +75,13 @@ fn offer_cats<F: Future<Output = Result<CatLookup>>>(
     db: &Database,
     info: &AssetInfo,
     cats: IndexMap<Bytes32, u128>,
-    royalties: &OfferAmounts,
     lookup: impl Fn(Bytes32, Option<Bytes32>) -> F,
-) -> impl Stream<Item = Result<(Asset, u128, u128)>> {
+) -> impl Stream<Item = Result<(Asset, u128)>> {
     stream::iter(cats)
         .map(move |(asset_id, amount)| {
             let hidden_puzzle_hash = info.cat(asset_id).and_then(|cat| cat.hidden_puzzle_hash);
-            let royalty = royalties.cats.get(&asset_id).copied().unwrap_or(0);
             let asset = lookup(asset_id, hidden_puzzle_hash);
-            async move { Ok((asset.await?, amount, royalty)) }
+            async move { Ok((asset.await?, amount)) }
         })
         // Finish the whole group before resolving any result. A suspended cache read can
         // otherwise hold the last database connection while resolution waits to acquire it.
@@ -80,9 +90,7 @@ fn offer_cats<F: Future<Output = Result<CatLookup>>>(
         .flat_map(stream::iter)
         // Only overlap the lookups. Write one result at a time, so an error processing a CAT
         // stops the rest of the offer from changing the wallet's cache.
-        .and_then(move |(cat, amount, royalty)| async move {
-            Ok((cat.resolve(db).await?, amount, royalty))
-        })
+        .and_then(move |(cat, amount)| async move { Ok((cat.resolve(db).await?, amount)) })
 }
 
 impl Sage {
@@ -91,9 +99,8 @@ impl Sage {
         db: &Database,
         info: &AssetInfo,
         cats: IndexMap<Bytes32, u128>,
-        royalties: &OfferAmounts,
-    ) -> impl Stream<Item = Result<(Asset, u128, u128)>> {
-        offer_cats(db, info, cats, royalties, move |id, hash| {
+    ) -> impl Stream<Item = Result<(Asset, u128)>> {
+        offer_cats(db, info, cats, move |id, hash| {
             CatLookup::lookup(db, id, self.fetch_cat(id, hash))
         })
     }
@@ -279,43 +286,32 @@ mod tests {
         let db = database().await?;
         let mut info = AssetInfo::new();
         let mut amounts = IndexMap::new();
-        let mut royalties = OfferAmounts::new();
         for id in 1..=6 {
             let hash = Bytes32::new([id; 32]);
             info.insert_cat(hash, CatAssetInfo::new(Some(Bytes32::new([id + 1; 32]))))?;
             amounts.insert(hash, u128::from(id) * 100);
-            if id % 2 == 0 {
-                royalties.cats.insert(hash, u128::from(id));
-            }
         }
 
         // Hold the first lookup while the others finish. Even a large offer shouldn't start
         // every request at once or let a fast lookup jump ahead of a slow one.
         let started = &Cell::new(0);
         let first = &Notify::new();
-        let mut cats = pin!(offer_cats(
-            &db,
-            &info,
-            amounts,
-            &royalties,
-            |id, hint| async move {
-                started.set(started.get() + 1);
-                if id == Bytes32::new([1; 32]) {
-                    first.notified().await;
-                }
-                Ok(CatLookup::Fetched(asset(id, hint)))
+        let mut cats = pin!(offer_cats(&db, &info, amounts, |id, hint| async move {
+            started.set(started.get() + 1);
+            if id == Bytes32::new([1; 32]) {
+                first.notified().await;
             }
-        ));
+            Ok(CatLookup::Fetched(asset(id, hint)))
+        }));
         assert!(poll!(cats.try_next()).is_pending());
         assert_eq!(started.get(), 4);
         first.notify_one();
 
         for id in 1..=6 {
-            let (asset, amount, royalty) = cats.try_next().await?.unwrap();
+            let (asset, amount) = cats.try_next().await?.unwrap();
             assert_eq!(asset.hash, Bytes32::new([id; 32]));
             assert_eq!(asset.hidden_puzzle_hash, Some(Bytes32::new([id + 1; 32])));
             assert_eq!(amount, u128::from(id) * 100);
-            assert_eq!(royalty, if id % 2 == 0 { u128::from(id) } else { 0 });
             let saved = db.asset(asset.hash).await?.unwrap();
             assert_eq!(saved.hidden_puzzle_hash, asset.hidden_puzzle_hash);
         }
@@ -332,7 +328,6 @@ mod tests {
             &db,
             &AssetInfo::new(),
             IndexMap::from([(first, 100), (later, 200)]),
-            &OfferAmounts::new(),
             |id, hint| async move {
                 if id == first {
                     tokio::task::yield_now().await;
@@ -368,7 +363,7 @@ mod tests {
         let dir = TempDir::new()?;
         let sage = Sage::new(dir.path(), true);
         let items = sage
-            .cache_offer_cats(&db, &AssetInfo::new(), amounts, &OfferAmounts::new())
+            .cache_offer_cats(&db, &AssetInfo::new(), amounts)
             .try_collect::<Vec<_>>()
             .await?;
         assert_eq!(items.len(), 6);
@@ -384,17 +379,61 @@ mod tests {
 
         let mut info = AssetInfo::new();
         info.insert_cat(id, CatAssetInfo::new(Some(Bytes32::new([3; 32]))))?;
-        let items = offer_cats(
-            &db,
-            &info,
-            IndexMap::from([(id, 100)]),
-            &OfferAmounts::new(),
-            |id, _| CatLookup::lookup(&db, id, async { panic!("cached CAT reached Dexie") }),
-        )
+        let items = offer_cats(&db, &info, IndexMap::from([(id, 100)]), |id, _| {
+            CatLookup::lookup(&db, id, async { panic!("cached CAT reached Dexie") })
+        })
         .try_collect::<Vec<_>>()
         .await?;
         assert_eq!(items[0].0.hidden_puzzle_hash, saved);
         assert_eq!(db.asset(id).await?.unwrap().hidden_puzzle_hash, saved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetched_revocation_survives_a_concurrent_plain_catalog_entry() -> Result<()> {
+        fetched_revocation_with_plain_entry(false).await
+    }
+
+    #[tokio::test]
+    async fn fetched_revocation_does_not_reclassify_a_plain_wallet_coin() -> Result<()> {
+        fetched_revocation_with_plain_entry(true).await
+    }
+
+    async fn fetched_revocation_with_plain_entry(has_coin: bool) -> Result<()> {
+        let db = database().await?;
+        let id = Bytes32::new([1; 32]);
+        let revocation = Some(Bytes32::new([2; 32]));
+        let pending = CatLookup::lookup(&db, id, async { asset(id, revocation) }).await?;
+
+        // The offer missed the cache, but a catalog refresh or coin sync filled it first.
+        let mut current = asset(id, None);
+        current.name = Some("Current".to_string());
+        db.insert_asset(current.clone()).await?;
+        if has_coin {
+            let coin = Coin::new(id, Bytes32::default(), 100);
+            db.insert_block(1, id, None, true).await?;
+            let mut tx = db.tx().await?;
+            tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+            tx.update_coin(coin.coin_id(), id, Bytes32::default())
+                .await?;
+            tx.commit().await?;
+            assert_eq!(db.existing_hidden_puzzle_hash(id).await?, Some(None));
+        }
+
+        let shown = pending.resolve(&db).await?;
+        assert_eq!(shown.name, current.name);
+        assert_eq!(shown.hidden_puzzle_hash, revocation);
+        let saved = db.asset(id).await?.unwrap();
+        assert_eq!(saved.name, current.name);
+        assert_eq!(
+            saved.hidden_puzzle_hash,
+            if has_coin { None } else { revocation }
+        );
+        let cached = CatLookup::lookup(&db, id, async { panic!("cached CAT reached Dexie") })
+            .await?
+            .resolve(&db)
+            .await?;
+        assert_eq!(cached.hidden_puzzle_hash, saved.hidden_puzzle_hash);
         Ok(())
     }
 
@@ -420,16 +459,15 @@ mod tests {
             db.insert_asset(stale).await?;
             CatLookup::Cached(later)
         } else {
+            stale.hidden_puzzle_hash = Some(Bytes32::new([4; 32]));
             CatLookup::Fetched(stale)
         }));
         let release = &Notify::new();
         let info = AssetInfo::new();
-        let royalties = OfferAmounts::new();
         let mut cats = pin!(offer_cats(
             &db,
             &info,
             IndexMap::from([(first, 100), (later, 200)]),
-            &royalties,
             |id, hint| async move {
                 if id == first {
                     release.notified().await;

@@ -44,8 +44,9 @@ impl Sage {
             push(asset, amounts.xch, royalties.xch)?;
         }
 
-        let mut cats = pin!(self.cache_offer_cats(db, info, amounts.cats, royalties));
-        while let Some((asset, amount, royalty)) = cats.try_next().await? {
+        let mut cats = pin!(self.cache_offer_cats(db, info, amounts.cats));
+        while let Some((asset, amount)) = cats.try_next().await? {
+            let royalty = royalties.cats.get(&asset.hash).copied().unwrap_or(0);
             push(asset, amount, royalty)?;
         }
 
