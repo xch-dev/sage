@@ -197,6 +197,29 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
             </Warning>
           </>
         ) : null}
+        {summary.unaccounted.length > 0 ? (
+          <Warning>
+            If you approve this, you could lose the following. It isn&apos;t
+            certain where it goes.
+          </Warning>
+        ) : null}
+        {summary.unaccounted.map(({ asset, amount }) => (
+          <div key={asset?.assetId ?? 'xch'} className='space-y-1'>
+            <ApprovalDetailRow
+              label={assetLabel(asset)}
+              value={String(amount)}
+              breakAll
+            />
+            {asset?.assetId ? (
+              <ApprovalDetailRow
+                label='Asset ID'
+                value={asset.assetId}
+                mono
+                breakAll
+              />
+            ) : null}
+          </div>
+        ))}
       </div>
 
       <div className='space-y-3'>

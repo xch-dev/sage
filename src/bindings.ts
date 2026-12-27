@@ -4675,6 +4675,11 @@ cost?: number | null; inputs: TransactionInput[];
  */
 unguaranteed_payments?: TransactionInput[]; 
 /**
+ * What this wallet would sign away in a transaction that was made elsewhere, without it being
+ * certain that any of the `inputs` send it somewhere, or that it's a part of the `fee`
+ */
+unaccounted?: UnaccountedAsset[]; 
+/**
  * The handle recipients of the transaction, and the verified addresses they were
  * resolved to
  */
@@ -4787,6 +4792,14 @@ auto_submit?: boolean;
  * confirmed here before it can be used.
  */
 confirmed_handles?: HandleConfirmation[] }
+/**
+ * A part of what this wallet's coins hold that could go anywhere
+ */
+export type UnaccountedAsset = { asset: Asset | null; 
+/**
+ * How much of the asset it is, which is 1 for an NFT, DID, or option
+ */
+amount: Amount }
 export type Unit = { ticker: string; precision: number }
 /**
  * Update a `CAT` token's metadata and visibility

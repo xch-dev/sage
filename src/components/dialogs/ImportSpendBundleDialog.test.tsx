@@ -93,6 +93,7 @@ it("reviews a bundle as someone else's transaction", async () => {
           outputs: [],
         },
       ],
+      unaccounted: [{ asset: null, amount: 1 }],
     },
   });
   render(
@@ -107,7 +108,9 @@ it("reviews a bundle as someone else's transaction", async () => {
   });
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
 
-  expect(await screen.findByText(/also spends 1 coin/)).toBeTruthy();
+  expect(
+    await screen.findByText(/Some of this isn.t accounted for/),
+  ).toBeTruthy();
   expect(screen.getByText('known-coin')).toBeTruthy();
   expect(screen.getByText('Sending')).toBeTruthy();
   expect(screen.queryByText('You Send')).toBeNull();

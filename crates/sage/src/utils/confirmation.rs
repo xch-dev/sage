@@ -3,11 +3,11 @@ use std::{collections::HashMap, mem};
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, prelude::*, puzzles::SETTLEMENT_PAYMENT_HASH};
 use sage_api::{
     Amount, CoinJson, CoinSpendJson, HandleRecord, OutputClawback, OutputPurpose, SpendBundleJson,
-    TransactionInput, TransactionOutput, TransactionSummary,
+    TransactionInput, TransactionOutput, TransactionSummary, UnaccountedAsset,
 };
 use sage_assets::{Data, base64_data_uri};
 use sage_database::{Asset, AssetKind, Database, ParsedNftMetadata};
-use sage_wallet::{CoinKind, RequestedTransaction, Transaction, compute_nft_info};
+use sage_wallet::{CoinKind, RequestedTransaction, Transaction, Unaccounted, compute_nft_info};
 
 use crate::{Error, HandleSend, Result, Sage};
 
@@ -53,6 +53,7 @@ impl Sage {
         let RequestedTransaction {
             certain,
             unguaranteed,
+            unaccounted,
         } = wallet.requested_transaction(coin_spends, &signed).await?;
 
         let mut cache = ConfirmationInfo::default();
@@ -62,6 +63,28 @@ impl Sage {
         summary.unguaranteed_payments = self
             .summarize_inputs(unguaranteed, &mut cache, true)
             .await?;
+
+        for unaccounted in unaccounted {
+            let (asset, amount) = match unaccounted {
+                Unaccounted::Xch(amount) => {
+                    let asset = wallet.db.asset(Bytes32::default()).await?;
+                    (
+                        asset.map(|asset| self.encode_asset(asset)).transpose()?,
+                        amount,
+                    )
+                }
+                Unaccounted::Asset { coin_id, amount } => {
+                    let coin_id = hex::encode(coin_id);
+                    let input = summary.inputs.iter().find(|input| input.coin_id == coin_id);
+                    (input.and_then(|input| input.asset.clone()), amount)
+                }
+            };
+            summary.unaccounted.push(UnaccountedAsset {
+                asset,
+                amount: Amount::u64(amount),
+            });
+        }
+
         Ok(summary)
     }
 
@@ -89,6 +112,7 @@ impl Sage {
                 .summarize_inputs(transaction.inputs, cache, is_request)
                 .await?,
             unguaranteed_payments: Vec::new(),
+            unaccounted: Vec::new(),
             handles: mem::take(&mut cache.handles),
         })
     }

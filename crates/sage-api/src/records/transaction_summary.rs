@@ -27,6 +27,10 @@ pub struct TransactionSummary {
     /// they aren't a part of `inputs` or `fee`. Only the payments are listed as outputs
     #[serde(default)]
     pub unguaranteed_payments: Vec<TransactionInput>,
+    /// What this wallet would sign away in a transaction that was made elsewhere, without it being
+    /// certain that any of the `inputs` send it somewhere, or that it's a part of the `fee`
+    #[serde(default)]
+    pub unaccounted: Vec<UnaccountedAsset>,
     /// The handle recipients of the transaction, and the verified addresses they were
     /// resolved to
     #[serde(default)]
@@ -96,6 +100,17 @@ pub struct TransactionOutput {
     /// holds as well
     #[serde(default)]
     pub is_recoverable: bool,
+}
+
+/// A part of what this wallet's coins hold that could go anywhere
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct UnaccountedAsset {
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub asset: Option<Asset>,
+    /// How much of the asset it is, which is 1 for an NFT, DID, or option
+    pub amount: Amount,
 }
 
 /// What a coin is for that a transaction creates, if it isn't simply sent to somebody

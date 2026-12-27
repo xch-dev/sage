@@ -11,6 +11,7 @@ use chia_wallet_sdk::{
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
     types::{MAINNET_CONSTANTS, announcement_id, payment_assertion, tree_hash_notarized_payment},
 };
+use indexmap::IndexMap;
 
 use crate::{
     CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet, WalletError,
@@ -25,6 +26,20 @@ pub struct RequestedTransaction {
     /// The spends that seem to pay the wallet even though what it signs doesn't insist on it, with
     /// only those payments. They have nothing to do with the fee.
     pub unguaranteed: Vec<TransactionInput>,
+    /// What the wallet signs away without it being certain where that goes, or that it's a part of
+    /// the fee.
+    pub unaccounted: Vec<Unaccounted>,
+}
+
+/// A part of what the wallet's coins hold that isn't accounted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unaccounted {
+    Xch(u64),
+    /// Some of a token, or a whole NFT, DID, or option. It's the asset of the coin with this ID.
+    Asset {
+        coin_id: Bytes32,
+        amount: u64,
+    },
 }
 
 impl Wallet {
@@ -87,9 +102,26 @@ impl Wallet {
                 .retain(|output| !unguaranteed_coin_ids.contains(&output.coin.coin_id()));
         }
 
+        let mut unaccounted = find_unaccounted(&certain, |coin_id| signed.contains(coin_id));
+        let mut xch = 0u64;
+
+        for input in &certain.inputs {
+            let coin = input.coin_spend.coin;
+
+            // Only the XCH at the wallet's own addresses is counted as a part of the fee.
+            if signed.open.contains(&coin.coin_id()) {
+                xch = xch.saturating_add(held_xch(input) - self.own_xch(input).await?);
+            }
+        }
+
+        if xch > 0 {
+            unaccounted.insert(0, Unaccounted::Xch(xch));
+        }
+
         Ok(RequestedTransaction {
             certain,
             unguaranteed,
+            unaccounted,
         })
     }
 
@@ -314,19 +346,18 @@ impl Wallet {
         Ok((transaction, omitted.into_values().flatten().collect()))
     }
 
-    /// The XCH in a coin that this wallet has saved the puzzle of. A singleton needs 1 mojo for itself.
+    /// The XCH in a coin that this wallet has saved the puzzle of.
     async fn own_xch(&self, input: &TransactionInput) -> Result<u64, WalletError> {
-        let coin = input.coin_spend.coin;
-        let (p2_puzzle_hash, amount) = match &input.kind {
-            CoinKind::Unknown => (coin.puzzle_hash, coin.amount),
-            CoinKind::Did { info } => (info.p2_puzzle_hash, coin.amount.saturating_sub(1)),
-            CoinKind::Nft { info, .. } => (info.p2_puzzle_hash, coin.amount.saturating_sub(1)),
-            CoinKind::Option { info } => (info.p2_puzzle_hash, coin.amount.saturating_sub(1)),
+        let p2_puzzle_hash = match &input.kind {
+            CoinKind::Unknown => input.coin_spend.coin.puzzle_hash,
+            CoinKind::Did { info } => info.p2_puzzle_hash,
+            CoinKind::Nft { info, .. } => info.p2_puzzle_hash,
+            CoinKind::Option { info } => info.p2_puzzle_hash,
             CoinKind::Cat { .. } | CoinKind::Launcher => return Ok(0),
         };
 
         Ok(if self.db.is_p2_puzzle_hash(p2_puzzle_hash).await? {
-            amount
+            held_xch(input)
         } else {
             0
         })
@@ -347,6 +378,111 @@ impl Wallet {
 
         Ok(false)
     }
+}
+
+/// The XCH in a coin. A singleton needs 1 mojo for itself.
+fn held_xch(input: &TransactionInput) -> u64 {
+    let amount = input.coin_spend.coin.amount;
+
+    match &input.kind {
+        CoinKind::Unknown | CoinKind::Launcher => amount,
+        CoinKind::Did { .. } | CoinKind::Nft { .. } | CoinKind::Option { .. } => {
+            amount.saturating_sub(1)
+        }
+        CoinKind::Cat { .. } => 0,
+    }
+}
+
+/// Finds the tokens, NFTs, DIDs, and options in the wallet's own coins that the outputs of those, and
+/// of what comes from them, don't have all of. What others spend is theirs to lose.
+fn find_unaccounted(
+    transaction: &Transaction,
+    is_own: impl Fn(&Bytes32) -> bool,
+) -> Vec<Unaccounted> {
+    let by_coin_id: HashMap<Bytes32, &TransactionInput> = transaction
+        .inputs
+        .iter()
+        .map(|input| (input.coin_spend.coin.coin_id(), input))
+        .collect();
+    let mut own = HashSet::new();
+    let mut created = HashSet::new();
+    let mut remaining: Vec<Bytes32> = by_coin_id
+        .keys()
+        .copied()
+        .filter(|coin_id| is_own(coin_id))
+        .collect();
+
+    while let Some(coin_id) = remaining.pop() {
+        if let Some(input) = by_coin_id.get(&coin_id)
+            && own.insert(coin_id)
+        {
+            let coin_ids = input.outputs.iter().map(|output| output.coin.coin_id());
+            created.extend(coin_ids.clone());
+            remaining.extend(coin_ids);
+        }
+    }
+
+    // The first coin of each asset, and what's left of all of them.
+    let mut left = IndexMap::<Bytes32, (Bytes32, i128)>::new();
+
+    for input in &transaction.inputs {
+        let coin = input.coin_spend.coin;
+        let coin_id = coin.coin_id();
+
+        if !own.contains(&coin_id) {
+            continue;
+        }
+
+        let (asset_id, is_token) = match &input.kind {
+            CoinKind::Cat { info } => (info.asset_id, true),
+            CoinKind::Did { info } => (info.launcher_id, false),
+            CoinKind::Nft { info, .. } => (info.launcher_id, false),
+            CoinKind::Option { info } => {
+                // It's used up to get what's in it.
+                if is_exercised(transaction, info.underlying_coin_id) {
+                    continue;
+                }
+                (info.launcher_id, false)
+            }
+            CoinKind::Unknown | CoinKind::Launcher => continue,
+        };
+        // A singleton is all or nothing, no matter how much XCH it has.
+        let amount = |coin: Coin| {
+            i128::from(if is_token {
+                coin.amount
+            } else {
+                coin.amount % 2
+            })
+        };
+
+        let (_, left) = left.entry(asset_id).or_insert((coin_id, 0));
+
+        if !created.contains(&coin_id) {
+            *left += amount(coin);
+        }
+
+        *left -= input
+            .outputs
+            .iter()
+            .filter(|output| !own.contains(&output.coin.coin_id()))
+            .map(|output| amount(output.coin))
+            .sum::<i128>();
+    }
+
+    left.into_values()
+        .filter(|&(_, left)| left > 0)
+        .map(|(coin_id, left)| Unaccounted::Asset {
+            coin_id,
+            amount: u64::try_from(left).unwrap_or(u64::MAX),
+        })
+        .collect()
+}
+
+/// Whether it's certain who gets what an option holds.
+fn is_exercised(transaction: &Transaction, underlying_coin_id: Bytes32) -> bool {
+    transaction.inputs.iter().any(|input| {
+        input.coin_spend.coin.parent_coin_info == underlying_coin_id && !input.outputs.is_empty()
+    })
 }
 
 /// The coins that come from some of the inputs, including through others.

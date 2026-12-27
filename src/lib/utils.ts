@@ -300,8 +300,3 @@ export function fromHexStrict(hex: string): Uint8Array {
 
   return fromHex(normalized);
 }
-
-/** Whether the text is shaped like an address, rather than being a label shown in place of one. */
-export function isAddress(text: string): boolean {
-  return /^[a-z]+1[02-9ac-hj-np-z]{58}$/.test(text);
-}

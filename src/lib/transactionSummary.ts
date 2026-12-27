@@ -7,6 +7,7 @@ import {
   TransactionInput,
   TransactionOutput,
   TransactionSummary,
+  UnaccountedAsset,
   Unit,
 } from '@/bindings';
 import { formatNumber } from '@/i18n';
@@ -45,20 +46,18 @@ export interface FungibleAmount {
   ticker: string;
 }
 
+export interface UnaccountedItem {
+  /** How much of what it is. */
+  label: string;
+  /** What tells it apart from others with the same name, unless it's XCH. */
+  assetId: string | null;
+}
+
 export interface CalculatedTransaction {
   spent: SpentCoin[];
   created: CreatedCoin[];
-  /**
-   * Spent coins that Sage can't describe, so they aren't in the lists: XCH that isn't this
-   * wallet's, or a kind it doesn't recognize. A coin that only links others isn't counted, such as
-   * the launcher of a new NFT, since both the coins it comes from and goes to are accounted for.
-   */
-  unlistedCoins: number;
-  /**
-   * What's spent without all of it being shown as going somewhere. XCH isn't in here, since that's
-   * a part of the fee.
-   */
-  unaccounted: string[];
+  /** What the wallet would sign away without it being certain where that goes. */
+  unaccounted: UnaccountedItem[];
 }
 
 export function calculateTransaction(
@@ -222,8 +221,6 @@ export function calculateTransaction(
     }
   }
 
-  const unaccounted = findUnaccounted(inputs, inputCoinIds, outputCoinIds);
-
   const unguaranteed = summary.unguaranteed_payments ?? [];
   if (unguaranteed.length > 0) {
     // Whoever sends these could leave them out, so what they spend isn't listed.
@@ -246,55 +243,39 @@ export function calculateTransaction(
   return {
     spent: spent.sort((a, b) => a.sort - b.sort),
     created: created.sort((a, b) => a.sort - b.sort),
-    unlistedCoins: inputs.filter(
-      (input) =>
-        input.asset === null &&
-        !(
-          outputCoinIds.has(input.coin_id) &&
-          input.outputs.length > 0 &&
-          input.outputs.every((output) => inputCoinIds.has(output.coin_id))
-        ),
-    ).length,
-    unaccounted,
+    unaccounted: (summary.unaccounted ?? []).map((item) =>
+      describeUnaccounted(xch, item),
+    ),
   };
 }
 
-/** The names of what's spent without the outputs having all of it, apart from XCH. */
-function findUnaccounted(
-  inputs: TransactionInput[],
-  inputCoinIds: Set<string>,
-  outputCoinIds: Set<string>,
-): string[] {
-  const left = new Map<string, { name: string; amount: BigNumber }>();
+function describeUnaccounted(
+  xch: Unit,
+  { asset, amount }: UnaccountedAsset,
+): UnaccountedItem {
+  const assetId = asset?.asset_id ?? null;
 
-  for (const input of inputs) {
-    if (!input.asset?.asset_id) continue;
-
-    const isToken = input.asset.kind === 'token';
-    const key = isToken ? `cat:${input.asset.asset_id}` : singletonKey(input);
-    const name = isToken
-      ? input.asset.ticker || input.asset.name || input.asset.asset_id
-      : describeSingleton(input.asset).label;
-    // A singleton is all or nothing, no matter how much XCH it has.
-    const amountOf = ({ amount }: { amount: Amount }) =>
-      isToken ? BigNumber(amount) : BigNumber(amount).mod(2);
-
-    let { amount } = left.get(key) ?? { amount: BigNumber(0) };
-    if (!outputCoinIds.has(input.coin_id))
-      amount = amount.plus(amountOf(input));
-
-    for (const output of input.outputs) {
-      if (!inputCoinIds.has(output.coin_id)) {
-        amount = amount.minus(amountOf(output));
-      }
-    }
-
-    left.set(key, { name, amount });
+  if (!asset || !assetId) {
+    return {
+      label: formatFungibleAmount({ ...xch, mojos: BigNumber(amount) }),
+      assetId,
+    };
   }
 
-  return [...left.values()]
-    .filter(({ amount }) => amount.gt(0))
-    .map(({ name }) => name);
+  if (asset.kind === 'token') {
+    const ticker = asset.ticker || 'CAT';
+    return {
+      label: formatFungibleAmount({
+        mojos: BigNumber(amount),
+        precision: 3,
+        ticker,
+      }),
+      assetId,
+    };
+  }
+
+  const { badge, label } = describeSingleton(asset);
+  return { label: `${badge} ${label}`, assetId };
 }
 
 function singletonKey({ asset, coin_id }: TransactionInput) {

@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use sage_api::{
     Amount, Asset, AssetKind, CoinJson, CoinSpendJson, OutputClawback, OutputPurpose,
     SignCoinSpends, SignCoinSpendsResponse, TransactionInput, TransactionOutput,
-    TransactionSummary, ViewCoinSpends,
+    TransactionSummary, UnaccountedAsset, ViewCoinSpends,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -231,6 +231,22 @@ impl From<TransactionInput> for WalletSignCoinSpendsApprovalInput {
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct WalletSignCoinSpendsApprovalUnaccounted {
+    pub asset: Option<WalletSignCoinSpendsApprovalAsset>,
+    pub amount: WalletSignCoinSpendsAmount,
+}
+
+impl From<UnaccountedAsset> for WalletSignCoinSpendsApprovalUnaccounted {
+    fn from(unaccounted: UnaccountedAsset) -> Self {
+        Self {
+            asset: unaccounted.asset.map(Into::into),
+            amount: unaccounted.amount.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsApprovalSummary {
     /// The fee the transaction actually pays, including any that isn't declared.
     pub fee: WalletSignCoinSpendsAmount,
@@ -239,6 +255,8 @@ pub struct WalletSignCoinSpendsApprovalSummary {
     pub inputs: Vec<WalletSignCoinSpendsApprovalInput>,
     /// The spends that seem to pay this wallet, although its signature doesn't insist on it.
     pub unguaranteed_payments: Vec<WalletSignCoinSpendsApprovalInput>,
+    /// What this wallet would sign away without it being certain where that goes.
+    pub unaccounted: Vec<WalletSignCoinSpendsApprovalUnaccounted>,
 }
 
 impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
@@ -252,6 +270,7 @@ impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            unaccounted: summary.unaccounted.into_iter().map(Into::into).collect(),
         }
     }
 }

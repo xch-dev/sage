@@ -59,9 +59,7 @@ export function TransactionReview({
     <div className='space-y-4'>
       <TransactionWarnings
         summary={summary}
-        // The ones this wallet builds can spend the coins of an offer's maker, or a launcher.
-        unlistedCoins={source === 'external' ? transaction.unlistedCoins : 0}
-        unaccounted={source === 'external' ? transaction.unaccounted : []}
+        unaccounted={transaction.unaccounted}
       />
 
       {showSent && <SentAssets sent={sent} source={source} />}
@@ -107,12 +105,10 @@ function feePerCost({ fee, cost }: TransactionSummary): BigNumber | null {
 
 function TransactionWarnings({
   summary,
-  unlistedCoins,
   unaccounted,
 }: {
   summary: TransactionSummary;
-  unlistedCoins: number;
-  unaccounted: string[];
+  unaccounted: CalculatedTransaction['unaccounted'];
 }) {
   const { unit } = useWalletState().sync;
   const ticker = unit.ticker;
@@ -121,7 +117,6 @@ function TransactionWarnings({
   const rate = feePerCost(summary);
   const rateLabel = rate?.toString();
   const minimumLabel = minimum?.toString();
-  const names = unaccounted.join(', ');
 
   return (
     <>
@@ -163,29 +158,23 @@ function TransactionWarnings({
         <Alert variant='warning'>
           <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
           <AlertTitle>
-            <Trans>Something is left out</Trans>
+            <Trans>Some of this isn&apos;t accounted for</Trans>
           </AlertTitle>
           <AlertDescription className='wrap-anywhere'>
             <Trans>
-              This transaction spends more than it&apos;s certain to send
-              anywhere, so you could lose the rest: {names}
+              If you approve this, you could lose the following. It isn&apos;t
+              certain where it goes.
             </Trans>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {unlistedCoins > 0 && (
-        <Alert variant='warning'>
-          <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
-          <AlertTitle>
-            <Trans>Some coins aren&apos;t shown</Trans>
-          </AlertTitle>
-          <AlertDescription>
-            <Plural
-              value={unlistedCoins}
-              one='This transaction also spends # coin that Sage doesn’t recognize as yours, so it may do more than what’s shown here.'
-              other='This transaction also spends # coins that Sage doesn’t recognize as yours, so it may do more than what’s shown here.'
-            />
+            <ul className='mt-2 space-y-1'>
+              {unaccounted.map(({ label, assetId }) => (
+                <li key={assetId ?? 'xch'}>
+                  <div className='font-medium'>{label}</div>
+                  {assetId && (
+                    <div className='font-mono text-xs'>{assetId}</div>
+                  )}
+                </li>
+              ))}
+            </ul>
           </AlertDescription>
         </Alert>
       )}
@@ -445,7 +434,7 @@ function RemainingLines({
 }
 
 function TransactionCoins({
-  transaction: { spent, created, unlistedCoins },
+  transaction: { spent, created },
   fee,
 }: {
   transaction: CalculatedTransaction;
@@ -461,11 +450,7 @@ function TransactionCoins({
         </h3>
         {spent.length === 0 && (
           <p className='text-sm text-muted-foreground'>
-            {unlistedCoins > 0 ? (
-              <Trans>None that Sage recognizes as yours.</Trans>
-            ) : (
-              <Trans>No coins being spent.</Trans>
-            )}
+            <Trans>No coins being spent.</Trans>
           </p>
         )}
         {spent.map((coin) => (

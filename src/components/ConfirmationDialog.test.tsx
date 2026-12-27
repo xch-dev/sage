@@ -538,24 +538,6 @@ describe('TransactionReview', () => {
     ]);
   });
 
-  it.each([
-    ['external', 1],
-    ['wallet', 0],
-  ] as const)(
-    "warns about coins that aren't listed in an %s transaction",
-    (source, count) => {
-      show(
-        <TransactionReview
-          summary={summary({
-            inputs: [...summary().inputs, spend('x', null, [])],
-          })}
-          source={source}
-        />,
-      );
-      expect(screen.queryAllByText(/also spends 1 coin/)).toHaveLength(count);
-    },
-  );
-
   it('only warns about payments that are not guaranteed', () => {
     const notGuaranteed = /^This payment isn't guaranteed\./;
     const spent = {
@@ -584,28 +566,33 @@ describe('TransactionReview', () => {
     expect(screen.getAllByText(notGuaranteed)).toHaveLength(1);
   });
 
-  it.each([
-    ['external', 1],
-    ['wallet', 0],
-  ] as const)(
-    "warns when an %s transaction doesn't say where a token goes",
-    (source, count) => {
-      show(
-        <TransactionReview
-          summary={summary({
-            inputs: [
-              spend('token', cat, [output(ALICE, 400, true)], 1000),
-              spend('paid', { ...cat, asset_id: 'b', ticker: 'PAID' }, [], 0),
-            ],
-          })}
-          source={source}
-        />,
-      );
-      const warnings = screen.queryAllByText(/^This transaction spends more/);
-      expect(warnings).toHaveLength(count);
-      if (count) expect(warnings[0].textContent).toMatch(/the rest: TXCH$/);
-    },
-  );
+  it("warns about what isn't certain to go anywhere", () => {
+    const unaccounted = [
+      { asset: xch, amount: 5e11 },
+      { asset: { ...cat, ticker: 'TXCH' }, amount: 600 },
+      {
+        asset: { ...cat, asset_id: 'nft1', name: 'Art', kind: 'nft' },
+        amount: 1,
+      },
+    ] as TransactionSummary['unaccounted'];
+    show(
+      <TransactionReview
+        summary={summary({ unaccounted })}
+        source='external'
+      />,
+    );
+    const [alert] = screen.getAllByRole('alert');
+    expect(
+      Array.from(alert.querySelectorAll('li')).map((item) =>
+        Array.from(item.children).map((line) => line.textContent),
+      ),
+    ).toEqual([
+      ['0.5 TXCH'],
+      // Its ID tells it apart from the real thing.
+      ['0.6 TXCH', cat.asset_id],
+      ['NFT Art', 'nft1'],
+    ]);
+  });
 
   it('says who can still take something back, wherever it is listed', () => {
     const clawback = { sender_address: BOB, receiver_address: ALICE };
@@ -660,19 +647,6 @@ describe('TransactionReview', () => {
     expect(screen.getByText(status)).toBeTruthy();
     expect(screen.getByText(ALICE)).toBeTruthy();
     expect(screen.getByText('Last updated at height 9')).toBeTruthy();
-  });
-
-  it("doesn't say nothing is spent when it only spends coins Sage doesn't know", () => {
-    show(
-      <TransactionReview
-        summary={summary({ inputs: [spend('x', null, [])] })}
-        source='external'
-      />,
-    );
-    expect(
-      screen.getByText('None that Sage recognizes as yours.'),
-    ).toBeTruthy();
-    expect(screen.queryByText('No coins being spent.')).toBeNull();
   });
 
   it.each([

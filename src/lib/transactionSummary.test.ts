@@ -41,72 +41,6 @@ describe('calculateTransaction', () => {
     expect(created).toHaveLength(1);
   });
 
-  describe('coins that are not listed', () => {
-    const unlisted = (inputs: unknown[]) =>
-      calculateTransaction(xch, {
-        fee: 0,
-        handles: [],
-        inputs,
-      } as unknown as TransactionSummary).unlistedCoins;
-    const unknown = (coin_id: string, outputs: unknown[]) => ({
-      ...input(coin_id, 0, outputs),
-      asset: null,
-    });
-
-    it('leaves out the launchers of something new', () => {
-      expect(
-        unlisted([
-          input('base', 5, [output('intermediate', 0), output('change', 4)]),
-          unknown('intermediate', [output('launcher', 1)]),
-          unknown('launcher', [output('nft', 1)]),
-          {
-            ...input('nft', 1, [output('minted', 1)]),
-            asset: { asset_id: 'nft1', kind: 'nft' },
-          },
-        ]),
-      ).toBe(0);
-    });
-
-    it("counts someone else's coins", () => {
-      expect(
-        unlisted([
-          input('base', 5, [output('change', 5)]),
-          unknown('theirs', [output('payment', 1)]),
-          unknown('no outputs', []),
-        ]),
-      ).toBe(2);
-    });
-
-    it.each([
-      [
-        "wasn't made here, although its output is spent here",
-        unknown('theirs', [output('nft', 1)]),
-      ],
-      ['was made here but has no outputs', unknown('made here', [])],
-      [
-        'was made here but only has one of its outputs spent here',
-        unknown('made here', [output('nft', 1), output('elsewhere', 1)]),
-      ],
-    ])('counts a coin that %s', (_, coin) => {
-      expect(
-        unlisted([
-          input('base', 5, [output('made here', 5)]),
-          coin,
-          input('nft', 1, []),
-        ]),
-      ).toBe(1);
-    });
-
-    it("counts a coin made here whose own outputs aren't accounted for", () => {
-      expect(
-        unlisted([
-          input('base', 5, [output('puzzle', 5)]),
-          unknown('puzzle', [output('elsewhere', 5)]),
-        ]),
-      ).toBe(1);
-    });
-  });
-
   it.each([null, 'xch1issuer'])(
     'reports whether a token is revocable by %s',
     (revocation_address) => {
@@ -325,64 +259,6 @@ describe('what others can do with an output', () => {
         'Others can take over this profile, along with everything it holds.',
       ]);
     }
-  });
-});
-
-describe("what isn't accounted for", () => {
-  const nft = { asset_id: 'nft1', name: 'Art', kind: 'nft' };
-  const unaccounted = (inputs: unknown[]) =>
-    calculateTransaction(xch, {
-      fee: 0,
-      handles: [],
-      inputs,
-    } as unknown as TransactionSummary).unaccounted;
-
-  it.each([
-    ['all of a token', [{ ...spend(cat('a'), []), amount: 5 }], ['TKN']],
-    [
-      'a part of a token',
-      [{ ...spend(cat('a'), [send('alice', 3)]), amount: 5 }],
-      ['TKN'],
-    ],
-    ['an NFT', [{ ...spend(nft, []), amount: 1 }], ['Art']],
-    [
-      'an NFT that only pays XCH',
-      [{ ...spend(nft, [send('alice', 2)]), amount: 3 }],
-      ['Art'],
-    ],
-    // That's a part of the fee.
-    ['XCH', [{ ...spend(asset, []), amount: 5 }], []],
-  ])('names %s', (_, inputs, names) => {
-    expect(unaccounted(inputs)).toEqual(names);
-  });
-
-  it('adds up every coin of a token, and follows the ones in between', () => {
-    const between = { ...send('between', 7), coin_id: 'between' };
-
-    expect(
-      unaccounted([
-        { ...spend(cat('a'), [between]), coin_id: 'one', amount: 4 },
-        { ...spend(cat('a'), []), coin_id: 'two', amount: 3 },
-        {
-          ...spend(cat('a'), [send('alice', 7)]),
-          coin_id: 'between',
-          amount: 7,
-        },
-        { ...spend(cat('b'), [send('bob', 9)]), coin_id: 'made', amount: 0 },
-        { ...spend(nft, [send('bob', 1001)]), coin_id: 'nft', amount: 1 },
-      ]),
-    ).toEqual([]);
-  });
-
-  it("doesn't count payments that aren't guaranteed towards it", () => {
-    expect(
-      calculateTransaction(xch, {
-        fee: 0,
-        handles: [],
-        inputs: [{ ...spend(cat('a'), []), amount: 5 }],
-        unguaranteed_payments: [spend(cat('a'), [send('me', 5)])],
-      } as unknown as TransactionSummary).unaccounted,
-    ).toEqual(['TKN']);
   });
 });
 
