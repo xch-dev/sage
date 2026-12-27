@@ -37,7 +37,7 @@ export function DebouncedSearchInput({
   }, [onChange]);
 
   useEffect(() => {
-    const index = pending.current.lastIndexOf(value);
+    const index = pending.current.indexOf(value);
     if (index !== -1) {
       pending.current.splice(0, index + 1);
       return;

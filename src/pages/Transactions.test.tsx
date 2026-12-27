@@ -63,6 +63,7 @@ vi.mock('@/components/TransactionListView', () => ({
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 afterEach(() => {
   cleanup();
+  getTransactions.mockReset();
   vi.clearAllMocks();
 });
 
@@ -109,6 +110,54 @@ it('keeps the latest results when a previous search finishes last', async () => 
   await screen.findByText('Heights 2,1 · Pending 1');
 });
 
+it('removes the previous history and page count when the next filter fails', async () => {
+  let fail!: (error: unknown) => void;
+  getPendingTransactions.mockResolvedValue({ transactions: [{}] });
+  getTransactions
+    .mockResolvedValueOnce({ transactions: [{ height: 1 }], total: 21 })
+    .mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    )
+    .mockResolvedValueOnce({ transactions: [{ height: 2 }], total: 1 })
+    .mockRejectedValueOnce({ kind: 'api', reason: 'Refresh failed' });
+  render(
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter>
+        <Link to='/?search=2'>Filter</Link>
+        <Transactions />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+
+  await screen.findByText('Heights 1 · Pending 1');
+  const next = () => screen.getByRole('button', { name: 'Go to next page' });
+  expect(next()).toHaveProperty('disabled', false);
+  fireEvent.click(screen.getByText('Filter'));
+  expect(next()).toHaveProperty('disabled', true);
+  await act(async () => fail({ kind: 'api', reason: 'Search failed' }));
+  expect(screen.queryByText('Heights 1 · Pending 1')).toBeNull();
+  expect(next()).toHaveProperty('disabled', true);
+  expect(
+    screen.getByRole('button', { name: 'Export transactions' }),
+  ).toHaveProperty('disabled', true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText('Heights 2 · Pending 0');
+  expect(getTransactions).toHaveBeenLastCalledWith(
+    expect.objectContaining({ find_value: '2' }),
+  );
+
+  // A failed background refresh can keep the result for the same query.
+  const notify = sync.mock.calls[sync.mock.calls.length - 1][0];
+  await act(async () => notify({ payload: { type: 'coin_state' } }));
+  expect(addError).toHaveBeenLastCalledWith(
+    expect.objectContaining({ reason: 'Refresh failed' }),
+  );
+  expect(screen.getByText('Heights 2 · Pending 0')).toBeDefined();
+});
+
 it('exports only the address search committed by the textbox', async () => {
   const address = 'txch1example';
   const deposit = {
@@ -153,9 +202,11 @@ it('exports only the address search committed by the textbox', async () => {
   expect(exportText.mock.calls[0][0]).toContain(`,${address},deposit,`);
 
   // A dialog opened before editing the filter may finish after the search.
+  getTransactions.mockClear();
   await act(async () => submitImport());
+  expect(getTransactions).toHaveBeenCalledTimes(1);
   expect(getTransactions).toHaveBeenLastCalledWith(
-    expect.objectContaining({ find_value: address }),
+    expect.objectContaining({ find_value: address, offset: 0, limit: 10 }),
   );
 });
 

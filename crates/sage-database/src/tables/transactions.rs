@@ -571,16 +571,22 @@ mod tests {
         })
         .await?;
 
+        let other_address = Bytes32::new([2; 32]);
         tx.insert_external_p2_puzzle(p2_puzzle_hash).await?;
+        tx.insert_external_p2_puzzle(other_address).await?;
 
         let mut seed = 0u8;
         let mut insert = async |asset_hash: Bytes32, created: u32, spent: Option<u32>| {
             seed += 1;
-            let coin = Coin::new(Bytes32::new([seed; 32]), p2_puzzle_hash, 1);
+            let address = if created == 2 {
+                other_address
+            } else {
+                p2_puzzle_hash
+            };
+            let coin = Coin::new(Bytes32::new([seed; 32]), address, 1);
             tx.insert_coin(CoinState::new(coin, spent, Some(created)))
                 .await?;
-            tx.update_coin(coin.coin_id(), asset_hash, p2_puzzle_hash)
-                .await?;
+            tx.update_coin(coin.coin_id(), asset_hash, address).await?;
             anyhow::Ok(coin.coin_id())
         };
 
@@ -630,12 +636,12 @@ mod tests {
         assert_eq!(total, 3);
         assert_eq!(heights(&page), vec![1, 2]);
 
-        // The same watched address appears at all three heights. Count it
-        // once per height even when we created and spent multiple coins.
+        // Filter before paging. The second matching height is 3, even
+        // though another wallet address has many coins at height 2.
         let (page, total) = db
-            .transactions(Some(TransactionSearch::Address(p2_puzzle_hash)), true, 1, 2)
+            .transactions(Some(TransactionSearch::Address(p2_puzzle_hash)), true, 1, 1)
             .await?;
-        assert_eq!(total, 3);
+        assert_eq!(total, 2);
         assert_eq!(heights(&page), vec![3]);
         assert_eq!(coin_ids(&page[0].spent), vec![spent_later]);
         assert_eq!(page[0].created.len(), 3);

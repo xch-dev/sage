@@ -79,7 +79,7 @@ export function TransactionOptions({
             size='icon'
             aria-label={t`Export transactions`}
             title={t`Export transactions`}
-            disabled={searchPending}
+            disabled={searchPending || !onExport}
             onClick={onExport}
           >
             <Download className='h-4 w-4' aria-hidden='true' />

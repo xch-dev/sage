@@ -7,6 +7,7 @@ import { ReceiveAddress } from '@/components/ReceiveAddress';
 import { TransactionListView } from '@/components/TransactionListView';
 import { TransactionOptions } from '@/components/TransactionOptions';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useErrors } from '@/hooks/useErrors';
 import { useIntersectionObserver } from '@/hooks/useIntersectionObserver';
@@ -31,12 +32,14 @@ export function Transactions() {
   const { addError } = useErrors();
   const [params, setParams] = useTransactionsParams();
   const { page, pageSize, search, ascending, summarized } = params;
-  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
-  const [pendingTransactions, setPendingTransactions] = useState<
-    PendingTransactionRecord[]
-  >([]);
-  const [totalTransactions, setTotalTransactions] = useState(0);
-  const [isLoading, setIsLoading] = useState(false);
+  const [history, setHistory] = useState<{
+    transactions: TransactionRecord[];
+    pending: PendingTransactionRecord[];
+    total: number;
+  } | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const loadFailed = !isLoading && !history;
+  const totalTransactions = history?.total ?? 0;
   const optionsRef = useRef<HTMLDivElement>(null);
   const [isOptionsVisible, setIsOptionsVisible] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
@@ -69,9 +72,7 @@ export function Transactions() {
           search ? null : commands.getPendingTransactions({}),
         ]);
         if (!active) return;
-        setTransactions(result.transactions);
-        setTotalTransactions(result.total);
-        setPendingTransactions(pendingResult?.transactions ?? []);
+        setHistory({ ...result, pending: pendingResult?.transactions ?? [] });
       } catch (error: unknown) {
         if (active) addError(error as CustomError);
       } finally {
@@ -88,6 +89,8 @@ export function Transactions() {
     };
 
     refreshTransactions.current = refresh;
+    // Only a refresh of this exact query may keep its previous rows on error.
+    setHistory(null);
     setIsLoading(true);
     void refresh();
 
@@ -184,8 +187,8 @@ export function Transactions() {
       </Header>
       <Container>
         {!search &&
-          transactions.length === 0 &&
-          pendingTransactions.length === 0 &&
+          history?.transactions.length === 0 &&
+          history.pending.length === 0 &&
           !isLoading &&
           !isPaginationLoading && (
             <Alert className='mb-4'>
@@ -214,17 +217,16 @@ export function Transactions() {
             }}
             className='mb-4'
             renderPagination={() => renderPagination(false)}
-            onExport={() =>
-              exportTransactions({
-                search,
-                ascending,
-              })
+            onExport={
+              history
+                ? () => exportTransactions({ search, ascending })
+                : undefined
             }
             onImportSpendBundle={() => setIsImportOpen(true)}
           />
         </div>
 
-        {search && (
+        {search && history && (
           <p className='mb-3 text-sm text-muted-foreground' role='status'>
             <Trans>
               Amounts reflect matching confirmed coins, including change. Clear
@@ -248,16 +250,37 @@ export function Transactions() {
             )}
           </AnimatePresence>
 
-          <TransactionListView
-            transactions={transactions}
-            pendingTransactions={pendingTransactions}
-            onSortingChange={(value) => {
-              setIsPaginationLoading(true);
-              setParams({ ascending: value, page: 1 });
-            }}
-            isLoading={isLoading && !isPaginationLoading}
-            summarized={summarized}
-          />
+          {loadFailed ? (
+            <Alert
+              variant='destructive'
+              className='flex items-center justify-between'
+            >
+              <AlertDescription>
+                <Trans>Could not load transactions.</Trans>
+              </AlertDescription>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  setIsLoading(true);
+                  refreshTransactions.current?.();
+                }}
+              >
+                <Trans>Retry</Trans>
+              </Button>
+            </Alert>
+          ) : (
+            <TransactionListView
+              transactions={history?.transactions ?? []}
+              pendingTransactions={history?.pending ?? []}
+              onSortingChange={(value) => {
+                setIsPaginationLoading(true);
+                setParams({ ascending: value, page: 1 });
+              }}
+              isLoading={isLoading && !isPaginationLoading}
+              summarized={summarized}
+            />
+          )}
         </div>
       </Container>
 
