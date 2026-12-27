@@ -20,7 +20,7 @@ interface Props {
   onHandleChangeAcknowledgedChange: (value: boolean) => void;
 }
 
-export function AppApprovalBody({
+export function ApprovalBody({
   approval,
   appName,
   expanded,

@@ -1,9 +1,9 @@
-import { PermissionEditor, type RequestedPermissionsView } from 'sage-app-ui';
 import type {
   RustBridgeApprovalRequest,
   SageGrantedPermissionsView,
   SageNetworkWhitelistEntry,
 } from 'sage-system-app-sdk';
+import { PermissionEditor, type RequestedPermissionsView } from '../components';
 
 interface Props {
   approval: Extract<RustBridgeApprovalRequest, { kind: 'permissionGrants' }>;

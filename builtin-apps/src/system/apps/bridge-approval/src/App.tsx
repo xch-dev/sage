@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AppIcon, appIconFromCommonView, AppModalShell } from 'sage-app-ui';
+import {
+  AppIcon,
+  appIconFromCommonView,
+  AppModalShell,
+  ApprovalBody,
+  approvalTitle,
+  useApprovalDecision,
+} from 'sage-app-ui';
 import {
   useSageSystemClient,
   type PendingBridgeApprovalView,
   type SageAppRuntimeRecordView,
 } from 'sage-system-app-sdk';
 import { Clock } from 'lucide-react';
-import { AppApprovalBody } from './approval/AppApprovalBody';
-import { parseXchFee } from './approval/fee';
-import { sendXchHandleState } from './approval/handle';
 
 function appNameFromRuntime(
   runtime: SageAppRuntimeRecordView | null,
@@ -27,29 +31,6 @@ function appIdFromRuntime(
   runtime: SageAppRuntimeRecordView | null,
 ): string | null {
   return runtime?.app.common.identity.id ?? null;
-}
-
-function titleForApproval(approval: PendingBridgeApprovalView) {
-  switch (approval.approval.kind) {
-    case 'sendXch':
-      return 'Approve XCH transaction';
-    case 'getSecretKey':
-      return 'Approve secret key access';
-    case 'signCoinSpends':
-      return 'Approve coin-spend signatures';
-    case 'createOffer':
-      return 'Approve offer';
-    case 'signMessage':
-      return 'Approve message signature';
-    case 'openExternalUrl':
-      return 'Approve external link';
-    case 'capabilityGrant':
-      return 'Approve permission grant';
-    case 'networkWhitelistGrant':
-      return 'Approve network access';
-    case 'permissionGrants':
-      return 'Approve permissions';
-  }
 }
 
 function formatCountdown(expiresAt: number, now: number) {
@@ -82,12 +63,6 @@ export function App() {
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
-  const [feeDraft, setFeeDraft] = useState<{
-    approvalId: string | null;
-    value: string;
-  }>({ approvalId: null, value: '0' });
-  // The approval whose changed handle the user acknowledged, if any.
-  const [handleAck, setHandleAck] = useState<string | null>(null);
 
   async function refreshActiveRuntime() {
     const active = await sage.runtimeManager.getActiveTaskbarRuntime();
@@ -155,21 +130,10 @@ export function App() {
   }, [approvals, activeAppId]);
 
   const activeApproval = activeApprovals[0] ?? null;
-  const feeInput =
-    activeApproval && feeDraft.approvalId === activeApproval.approvalId
-      ? feeDraft.value
-      : '0';
-  const selectedFee =
-    activeApproval?.approval.kind === 'sendXch' ? parseXchFee(feeInput) : null;
-  const handle =
-    activeApproval?.approval.kind === 'sendXch'
-      ? sendXchHandleState(activeApproval.approval)
-      : null;
-  const handleChangeAcknowledged =
-    !!activeApproval && handleAck === activeApproval.approvalId;
-  const handleBlocked =
-    !!handle &&
-    (!!handle.error || (!!handle.previousAddress && !handleChangeAcknowledged));
+  const decision = useApprovalDecision(
+    activeApproval?.approvalId ?? null,
+    activeApproval?.approval ?? null,
+  );
   const pendingForActiveAppCount = activeApprovals.length;
   const queuedApprovalCount = Math.max(0, pendingForActiveAppCount - 1);
 
@@ -185,25 +149,9 @@ export function App() {
   async function resolve(approved: boolean) {
     if (!activeApproval || working) return;
 
-    const selectedFeeMojos =
-      approved && activeApproval.approval.kind === 'sendXch'
-        ? selectedFee?.mojos
-        : undefined;
-    if (
-      approved &&
-      activeApproval.approval.kind === 'sendXch' &&
-      !selectedFeeMojos
-    ) {
-      setError('Enter a valid network fee before approving.');
-      return;
-    }
-
-    if (approved && handleBlocked) {
-      setError(
-        handle?.error
-          ? 'The handle could not be verified.'
-          : 'Confirm the new address before approving.',
-      );
+    const decided = decision.decide();
+    if (approved && decided.error !== null) {
+      setError(decided.error);
       return;
     }
 
@@ -215,17 +163,8 @@ export function App() {
         approvalId: activeApproval.approvalId,
         approved,
         reason: approved ? null : 'User denied the request',
-        approvalResponse: selectedFeeMojos
-          ? {
-              kind: 'sendXch',
-              response: {
-                selectedFee: selectedFeeMojos,
-                // Sage rejects the send if the handle resolves anywhere else
-                // by the time it's submitted.
-                confirmedAddress: handle?.address ?? null,
-              },
-            }
-          : undefined,
+        approvalResponse:
+          approved && decided.error === null ? decided.response : undefined,
       });
 
       setApprovals(await sage.bridgeApprovals.listPending());
@@ -285,7 +224,7 @@ export function App() {
 
   return (
     <AppModalShell
-      title={titleForApproval(activeApproval)}
+      title={approvalTitle(activeApproval.approval.kind)}
       appName={activeAppName}
       appIcon={activeAppIcon}
       footer={
@@ -302,12 +241,7 @@ export function App() {
 
             <button
               type='button'
-              disabled={
-                working ||
-                handleBlocked ||
-                (activeApproval.approval.kind === 'sendXch' &&
-                  selectedFee === null)
-              }
+              disabled={working || !decision.canApprove}
               onClick={() => void resolve(true)}
               className='rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50'
             >
@@ -331,22 +265,12 @@ export function App() {
           {moreText ? <MetaPill>{moreText}</MetaPill> : null}
         </div>
 
-        <AppApprovalBody
+        <ApprovalBody
           approval={activeApproval.approval}
           appName={activeAppName}
           expanded={expanded}
           working={working}
-          feeInput={feeInput}
-          onFeeInputChange={(value) =>
-            setFeeDraft({
-              approvalId: activeApproval.approvalId,
-              value,
-            })
-          }
-          handleChangeAcknowledged={handleChangeAcknowledged}
-          onHandleChangeAcknowledgedChange={(value) =>
-            setHandleAck(value ? activeApproval.approvalId : null)
-          }
+          {...decision.inputs}
         />
 
         {error ? (
