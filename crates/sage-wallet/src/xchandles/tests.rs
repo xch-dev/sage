@@ -322,6 +322,7 @@ impl Setup {
 struct MockIndex {
     responses: Mutex<VecDeque<HandleResponse>>,
     calls: Cell<usize>,
+    delay: Duration,
 }
 
 impl MockIndex {
@@ -329,6 +330,7 @@ impl MockIndex {
         Self {
             responses: Mutex::new(responses.into_iter().collect()),
             calls: Cell::new(0),
+            delay: Duration::ZERO,
         }
     }
 
@@ -349,7 +351,13 @@ impl XchandlesIndex for MockIndex {
             .unwrap()
             .pop_front()
             .ok_or(XchandlesApiError::IndexStale);
-        std::future::ready(response)
+        let delay = self.delay;
+        async move {
+            if !delay.is_zero() {
+                sleep(delay).await;
+            }
+            response
+        }
     }
 }
 
@@ -596,31 +604,32 @@ async fn retry_cannot_verify_a_coin_already_seen_spent() -> anyhow::Result<()> {
 #[tokio::test]
 async fn retry_cannot_verify_after_a_same_height_fork() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
-    let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
-    let alternate = setup.peer.socket_addr();
-    let peers = &state;
-    let result = resolve_handle(
-        &MockIndex::new([setup.response()]),
-        peers,
-        genesis_challenge(),
-        setup.registry.launcher_id,
-        &setup.handle,
-        |peer, height| async move {
-            if peer.socket_addr() != alternate {
-                return Err(WalletError::PeerMisbehaved);
-            }
-            let mut state = peers.lock().await;
-            for i in 0..2 {
-                let ip = std::net::IpAddr::from([10, 0, 0, i]);
-                if state.peer(ip).unwrap().peer.same_connection(&peer) {
-                    state.update_peak(ip, height, Bytes32::new([9; 32]));
+    for timestamp in [1000, FAR_FUTURE] {
+        let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
+        let alternate = setup.peer.socket_addr();
+        let peers = &state;
+        let result = resolve_handle(
+            &MockIndex::new([setup.response()]),
+            peers,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            |peer, height| async move {
+                if peer.socket_addr() != alternate {
+                    return Err(WalletError::PeerMisbehaved);
                 }
-            }
-            Ok(tip(1000))
-        },
-    )
-    .await;
-    assert!(result.is_err(), "accepted an owner on the replacement fork");
+                let mut state = peers.lock().await;
+                let ip = state.ip_for_peer(&peer);
+                state.update_peak(ip, height, Bytes32::new([9; 32]));
+                Ok(tip(timestamp))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(XchandlesError::NoPeers)), "{result:?}");
+        let state = peers.lock().await;
+        let ip = state.ip_for_peer(&setup.peer);
+        assert_eq!(state.peak_of(ip).unwrap().1, Bytes32::new([9; 32]));
+    }
     Ok(())
 }
 
@@ -689,7 +698,8 @@ async fn rejected_handle_and_api_failures_are_not_retried() -> anyhow::Result<()
 #[tokio::test]
 async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
-    let index = MockIndex::new([setup.response()]);
+    let mut index = MockIndex::new([setup.response()]);
+    index.delay = Duration::from_secs(9);
     let peers = [
         unresponsive_peer().await?,
         unresponsive_peer().await?,
@@ -699,7 +709,7 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
     let start = Instant::now();
     let first = peers[0].socket_addr();
     let second = peers[1].socket_addr();
-    let state = peer_state(&peers[..1]);
+    let state = peer_state(&peers[2..]);
     let lookup = timeout(
         RESOLVE_TIMEOUT,
         resolve_handle(
@@ -719,14 +729,19 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
         ),
     );
     let (result, ()) = tokio::join!(lookup, async {
+        // The original peer disappears while the index answers. Another
+        // connection catches up while the replacement peer is still silent.
         sleep(Duration::from_secs(2)).await;
+        *state.lock().await = PeerState::with_peers_at_peak(&peers[..1]);
+        sleep(Duration::from_secs(8)).await;
         *state.lock().await = PeerState::with_peers_at_peak(&peers);
     });
     assert!(matches!(
         result?,
         Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
     ));
-    assert!(start.elapsed().abs_diff(RESOLVE_TIMEOUT / 2) < Duration::from_millis(10));
+    let expected = index.delay + (RESOLVE_TIMEOUT - index.delay) / 2;
+    assert!(start.elapsed().abs_diff(expected) < Duration::from_millis(10));
     Ok(())
 }
 
@@ -736,21 +751,29 @@ async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
     let state = peer_state(&[setup.peer.clone(), unresponsive_peer().await?]);
     let index = MockIndex::new([setup.response()]);
     pause();
+    let start = Instant::now();
+    let first = setup.peer.socket_addr();
+    let checked = Cell::new(false);
     let lookup = resolve_handle(
         &index,
         &state,
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |_, _| async {
-            sleep(Duration::from_secs(8)).await;
-            Err(WalletError::PeerMisbehaved)
+        |peer, _| {
+            assert!(!checked.replace(true));
+            assert_eq!(peer.socket_addr(), first);
+            async {
+                sleep(Duration::from_secs(8)).await;
+                Err(WalletError::PeerMisbehaved)
+            }
         },
     );
     let (result, ()) = tokio::join!(lookup, async {
         sleep(Duration::from_secs(2)).await;
         *state.lock().await = PeerState::with_peers_at_peak(&[setup.peer]);
     });
+    assert!(start.elapsed().abs_diff(Duration::from_secs(8)) < Duration::from_millis(10));
     assert!(matches!(
         result,
         Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))

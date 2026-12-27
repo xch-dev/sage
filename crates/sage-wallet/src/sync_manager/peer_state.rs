@@ -308,6 +308,14 @@ impl PeerState {
         self.peers.insert(state.peer.socket_addr().ip(), state);
     }
 
+    #[cfg(test)]
+    pub(crate) fn ip_for_peer(&self, peer: &WalletPeer) -> IpAddr {
+        self.peers
+            .iter()
+            .find_map(|(ip, info)| info.peer.same_connection(peer).then_some(*ip))
+            .unwrap()
+    }
+
     /// Add local peers at the same peak in the requested order, regardless of the
     /// hash map's tie-breaking order.
     #[cfg(test)]
@@ -435,27 +443,17 @@ mod tests {
         let now = Instant::now();
         let mut state = PeerState::default();
         assert!(state.verification_peer(None).is_none());
-        let a = add_peer(&mut state, 1, 100, now, false).await?;
-        let b = add_peer(&mut state, 2, 100, now, false).await?;
-        let c = add_peer(&mut state, 3, 100, now, false).await?;
+        for i in 1..=3 {
+            add_peer(&mut state, i, 100, now, false).await?;
+        }
         add_peer(&mut state, 4, 200, now, false).await?;
         let primary = state.verification_peer(None).unwrap();
         assert_eq!(primary.height, 100);
         assert!(state.still_at_peak(&primary));
         assert!(primary.peer.same_connection(&state.acquire_peer().unwrap()));
         let alternate = state.verification_peer(Some(&primary)).unwrap();
-        let ip = |candidate: &VerificationPeer| {
-            [a, b, c]
-                .into_iter()
-                .find(|ip| {
-                    candidate
-                        .peer
-                        .same_connection(&state.peer(*ip).unwrap().peer)
-                })
-                .unwrap()
-        };
-        let first_ip = ip(&primary);
-        let other_ip = ip(&alternate);
+        let first_ip = state.ip_for_peer(&primary.peer);
+        let other_ip = state.ip_for_peer(&alternate.peer);
         state.remove_peer(other_ip);
         let replacement = state.verification_peer(Some(&primary)).unwrap();
         assert!(!replacement.peer.same_connection(&primary.peer));
@@ -481,17 +479,9 @@ mod tests {
         state.update_peak(second, 100, Bytes32::new([1; 32]));
         let primary = state.verification_peer(None).unwrap();
         assert!(state.verification_peer(Some(&primary)).is_none());
-        let (first, second) = if state
-            .peer(first)
-            .unwrap()
-            .peer
-            .same_connection(&primary.peer)
-        {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        state.remove_peer(first);
+        let selected = state.ip_for_peer(&primary.peer);
+        let second = if first == selected { second } else { first };
+        state.remove_peer(selected);
         assert!(state.verification_peer(Some(&primary)).is_none());
         state.update_peak(second, 101, Bytes32::new([2; 32]));
         assert_eq!(state.verification_peer(Some(&primary)).unwrap().height, 101);

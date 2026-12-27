@@ -95,6 +95,12 @@ where
         let next = tokio::select! {
             biased;
             result = check => match result {
+                // A conflict must block a cached payment even if the peer has
+                // moved on. Other answers, including expiry, require a live peer.
+                Err(XchandlesError::ConflictingSpend(_)) => return result,
+                _ if retried && !state.lock().await.still_at_peak(&selected) => {
+                    return Err(XchandlesError::NoPeers);
+                }
                 Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
                     debug!("Slot {coin_id} for {handle} was spent, fetching it again");
                     attempt += 1;
@@ -106,9 +112,6 @@ where
                         return Err(error);
                     };
                     next
-                }
-                Ok(_) if retried && !state.lock().await.still_at_peak(&selected) => {
-                    return Err(XchandlesError::NoPeers);
                 }
                 result => return result,
             },
@@ -128,9 +131,7 @@ fn retry_on_another_peer(error: &XchandlesError) -> bool {
             error.is_peer_fault()
                 || matches!(error, WalletError::MissingSpend(_) | WalletError::NoPeers)
         }
-        XchandlesError::Timeout
-        | XchandlesError::SlotNotFound(_)
-        | XchandlesError::ResolvedSingletonNotFound(_) => true,
+        XchandlesError::SlotNotFound(_) | XchandlesError::ResolvedSingletonNotFound(_) => true,
         _ => false,
     }
 }
