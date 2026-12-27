@@ -146,6 +146,17 @@ impl Sage {
         confirmations: &[HandleConfirmation],
         info: &mut ConfirmationInfo,
     ) -> Result<Vec<Bytes32>> {
+        self.resolve_with_destinations(inputs, confirmations, info, &HashMap::new())
+            .await
+    }
+
+    async fn resolve_with_destinations(
+        &self,
+        inputs: &[&str],
+        confirmations: &[HandleConfirmation],
+        info: &mut ConfirmationInfo,
+        destinations: &HashMap<Handle, Bytes32>,
+    ) -> Result<Vec<Bytes32>> {
         // Surrounding whitespace is ignored, as it is when recipients are previewed.
         let inputs: Vec<&str> = inputs.iter().map(|input| input.trim()).collect();
         let inputs = inputs.as_slice();
@@ -187,7 +198,7 @@ impl Sage {
         let mut reported = HashSet::new();
 
         for &input in inputs {
-            match self.check_recipient(input, &confirmed, &resolutions)? {
+            match self.check_recipient(input, &confirmed, &resolutions, destinations)? {
                 Ok(puzzle_hash) => puzzle_hashes.push(puzzle_hash),
                 Err(error) => {
                     if reported.insert(input) {
@@ -280,6 +291,7 @@ impl Sage {
         input: &str,
         confirmed: &HashMap<Handle, Bytes32>,
         resolutions: &HashMap<Handle, std::result::Result<HandleResolution, XchandlesError>>,
+        destinations: &HashMap<Handle, Bytes32>,
     ) -> Result<std::result::Result<Bytes32, RecipientError>> {
         let invalid = |reason: String, handle: Option<&Handle>| RecipientError {
             recipient: input.to_string(),
@@ -322,7 +334,12 @@ impl Sage {
 
         let current = resolution.row.resolved_puzzle_hash;
 
-        let Some(previous) = unconfirmed_change(resolution, confirmed.get(&handle).copied()) else {
+        let previous = destinations
+            .get(&handle)
+            .copied()
+            .filter(|&address| address != current)
+            .or_else(|| unconfirmed_change(resolution, confirmed.get(&handle).copied()));
+        let Some(previous) = previous else {
             return Ok(Ok(current));
         };
 
@@ -419,19 +436,12 @@ impl Sage {
             .map(|send| send.handle.to_string())
             .collect::<Vec<_>>();
         let inputs = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let current = self
-            .resolve_recipients(&inputs, confirmations, info)
+        let destinations = previous
+            .into_iter()
+            .map(|send| (send.handle, send.puzzle_hash))
+            .collect();
+        self.resolve_with_destinations(&inputs, confirmations, info, &destinations)
             .await?;
-        for (send, address) in previous.iter().zip(current) {
-            if send.puzzle_hash != address {
-                return Err(Error::Recipients(vec![self.changed_recipient_error(
-                    &send.handle.to_string(),
-                    &send.handle,
-                    send.puzzle_hash,
-                    address,
-                )?]));
-            }
-        }
         Ok(())
     }
 

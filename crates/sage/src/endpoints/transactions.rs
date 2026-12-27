@@ -398,9 +398,12 @@ impl Sage {
             nft_ids.push(Address::new(nft.info.launcher_id, "nft".to_string()).encode()?);
         }
 
-        let response = self
-            .transact_with(coin_spends, req.auto_submit, info, &spends)
+        self.submit_or_remember(&coin_spends, req.auto_submit, &mut info, &spends)
             .await?;
+        // The summary can still download previews when the caller supplied
+        // hashes. At this point we're done selecting and recording spends.
+        drop(spends);
+        let response = self.transaction_response(coin_spends, info).await?;
 
         Ok(BulkMintNftsResponse {
             nft_ids,
@@ -750,18 +753,37 @@ impl Sage {
         mut info: ConfirmationInfo,
         spends: &SpendGuard<'_>,
     ) -> Result<TransactionResponse> {
+        self.submit_or_remember(&coin_spends, auto_submit, &mut info, spends)
+            .await?;
+        self.transaction_response(coin_spends, info).await
+    }
+
+    async fn submit_or_remember(
+        &self,
+        coin_spends: &[CoinSpend],
+        auto_submit: bool,
+        info: &mut ConfirmationInfo,
+        spends: &SpendGuard<'_>,
+    ) -> Result<()> {
         let handle_sends = std::mem::take(&mut info.handle_sends);
 
         if auto_submit {
             // The handles were resolved while the transaction was created, so there is
             // nothing to check again.
-            let spend_bundle = self.sign(coin_spends.clone(), false).await?;
+            let spend_bundle = self.sign(coin_spends.to_vec(), false).await?;
             self.submit_unchecked(spend_bundle, spends).await?;
             self.record_handle_sends(&handle_sends).await;
         } else {
-            self.remember_handle_sends(&coin_spends, handle_sends);
+            self.remember_handle_sends(coin_spends, handle_sends);
         }
+        Ok(())
+    }
 
+    async fn transaction_response(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+        info: ConfirmationInfo,
+    ) -> Result<TransactionResponse> {
         let json_spends = coin_spends.iter().map(json_spend).collect();
 
         Ok(TransactionResponse {

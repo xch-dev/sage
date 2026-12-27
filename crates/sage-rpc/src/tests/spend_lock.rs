@@ -143,6 +143,15 @@ async fn send_can_finish_while_a_bulk_mint_waits_for_nft_data() -> Result<()> {
         () = std::future::ready(()) => {},
     }
 
+    let payment = serde_json::from_value(serde_json::json!({
+        "actions": [{"type": "send", "id": {"type": "xch"}, "address": address, "amount": 10}]
+    }))?;
+    timeout(
+        Duration::from_secs(5),
+        Box::pin(sage.create_transaction(payment)),
+    )
+    .await??;
+
     // A second mint, even through create_transaction, waits for the first
     // without holding up a payment.
     let action = serde_json::from_value(serde_json::json!({
@@ -184,26 +193,37 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
     let mut app = TestApp::new().await?;
     let (_, did_id) = wallet_with_did(&mut app).await?;
     let before = pending_transactions(&app).await?;
+    let wallet = app.sage.read().await.wallet()?;
     let mut lookups = app.xchandles.pause_replies();
 
     for (current, last_sent) in [(2, None), (1, Some(puzzle_hash(2)))] {
         store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+        store_handle(&app, "bob", puzzle_hash(3), |_| {}).await?;
         let request = serde_json::from_value(serde_json::json!({
-            "mints": [{"address": "@alice"}],
+            "mints": [{"address": "@alice", "royalty_address": "@bob"}],
             "did_id": did_id,
             "fee": 0,
             "auto_submit": true
         }))?;
-        // The handle either moved or a payment to a different address
-        // completed while the mint was being prepared.
+        // Bob moved. Alice either moved too, or a payment to a different
+        // address completed while the mint was being prepared.
         let change = async {
-            lookups.recv().await.unwrap().send(()).unwrap();
+            for _ in 0..2 {
+                lookups.recv().await.unwrap().send(()).unwrap();
+            }
             let resume = lookups.recv().await.unwrap();
+            tokio::select! {
+                biased;
+                _ = wallet.lock_spends() => panic!("destinations must be rechecked under the spend lock"),
+                () = std::future::ready(()) => (),
+            }
+            store_handle(&app, "bob", puzzle_hash(4), |_| {}).await?;
             store_handle(&app, "alice", puzzle_hash(current), |row| {
                 row.last_sent_puzzle_hash = last_sent;
             })
             .await?;
             resume.send(()).unwrap();
+            lookups.recv().await.unwrap().send(()).unwrap();
             anyhow::Ok(())
         };
         let sage = app.sage.read().await;
@@ -215,7 +235,14 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         let sage::Error::Recipients(errors) = mint.await.unwrap_err() else {
             panic!("expected a changed recipient");
         };
-        assert_eq!(errors[0].kind, sage_api::RecipientErrorKind::Changed);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors[0].handle.as_deref(), Some("alice"));
+        assert_eq!(errors[1].handle.as_deref(), Some("bob"));
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.kind == sage_api::RecipientErrorKind::Changed)
+        );
         assert_eq!(
             stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
             last_sent
@@ -234,6 +261,49 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         }))?)
         .await?;
     assert_eq!(response.nft_ids.len(), 1);
+    assert_eq!(response.summary.handles.len(), 1);
+    assert_eq!(response.summary.handles[0].handle, "alice");
+    assert_eq!(response.summary.handles[0].address, address(1));
+
+    store_handle(&app, "alice", puzzle_hash(3), |_| {}).await?;
+    let err = app
+        .sign_coin_spends(SignCoinSpends {
+            coin_spends: response.coin_spends,
+            auto_submit: true,
+            partial: false,
+            aggregated_signature: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        super::recipients::error_body(&err).1["recipients"][0]["kind"],
+        "changed"
+    );
+    assert_eq!(pending_transactions(&app).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_mint_releases_the_spend_lock_before_loading_the_preview() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_, did_id) = wallet_with_did(&mut app).await?;
+    let request = serde_json::from_value(serde_json::json!({
+        "mints": [{"data_hash": "01".repeat(32)}],
+        "did_id": did_id,
+        "fee": 0
+    }))?;
+    let sage = app.sage.read().await;
+    let wallet = sage.wallet()?;
+    // With no fee rate, the first peak lookup is in summarize. Stop it
+    // there, before it can fetch the NFT preview by hash.
+    let _peak = sage.peer_state.lock().await;
+    tokio::select! {
+        biased;
+        result = Box::pin(sage.bulk_mint_nfts(request)) => panic!("expected a pending preview: {result:?}"),
+        guard = timeout(Duration::from_secs(5), wallet.lock_spends()) => {
+            drop(guard.expect("the preview should not hold up other spends"));
+        }
+    }
     Ok(())
 }
 
