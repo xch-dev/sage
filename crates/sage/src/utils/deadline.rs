@@ -1,6 +1,6 @@
 use chia_wallet_sdk::prelude::*;
 
-use crate::{OfferExpiration, Sage, unix_time};
+use crate::{Sage, unix_time};
 
 /// The earliest absolute block height and time that spends assert they're included before,
 /// with `ASSERT_BEFORE_HEIGHT_ABSOLUTE` and `ASSERT_BEFORE_SECONDS_ABSOLUTE`. This is how an
@@ -66,15 +66,6 @@ impl Deadline {
                 .height
                 .zip(peak_height)
                 .is_some_and(|(height, peak_height)| peak_height >= height)
-    }
-}
-
-impl From<&OfferExpiration> for Deadline {
-    fn from(expiration: &OfferExpiration) -> Self {
-        Self {
-            height: expiration.expiration_height,
-            timestamp: expiration.expiration_timestamp,
-        }
     }
 }
 

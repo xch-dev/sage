@@ -25,9 +25,9 @@ use tracing::{debug, warn};
 
 use crate::{
     ConfirmationInfo, Deadline, Error, Result, Sage, build_with_fee, decode_offer_status,
-    encode_nft_updater_kind, encode_offer_status, is_partial_offer, json_bundle, offer_expiration,
-    parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id,
-    parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
+    encode_nft_updater_kind, encode_offer_status, is_partial_offer, json_bundle, parse_amount,
+    parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id, parse_offer_id,
+    parse_option_id, selectable_coin_ids, unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -558,13 +558,9 @@ impl Sage {
 
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
-        let coin_ids = offer
-            .cancellable_coin_spends()?
-            .into_iter()
-            .map(|cs| cs.coin.coin_id())
-            .collect_vec();
-
-        let status = offer_expiration(&mut ctx, &offer)?;
+        let inputs = offer.cancellable_coin_spends()?;
+        let deadline = Deadline::of_spends(&inputs);
+        let coin_ids = inputs.iter().map(|cs| cs.coin.coin_id()).collect_vec();
 
         let offered_amounts = offer.offered_coins().amounts();
         let requested_amounts = offer.requested_payments().amounts();
@@ -699,8 +695,8 @@ impl Sage {
             row: OfferRow {
                 offer_id,
                 encoded_offer,
-                expiration_height: status.expiration_height,
-                expiration_timestamp: status.expiration_timestamp,
+                expiration_height: deadline.height,
+                expiration_timestamp: deadline.timestamp,
                 fee: offer.offered_coins().fee,
                 status: OfferStatus::Active,
                 inserted_timestamp: 0,

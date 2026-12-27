@@ -9,10 +9,7 @@ use sage_wallet::{
     FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, OfferSettlement, WalletError, fetch_coins_from_peers,
 };
 
-use crate::{
-    ConfirmationInfo, Deadline, Error, Result, Sage, encode_nft_updater_kind, offer_expiration,
-    unix_time,
-};
+use crate::{ConfirmationInfo, Deadline, Error, Result, Sage, encode_nft_updater_kind, unix_time};
 
 impl Sage {
     pub(crate) async fn summarize_offer(
@@ -25,8 +22,8 @@ impl Sage {
 
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
 
-        // Get expiration information
-        let status = offer_expiration(&mut ctx, &offer)?;
+        let inputs = offer.cancellable_coin_spends()?;
+        let deadline = Deadline::of_spends(&inputs);
 
         let offered_amounts = offer.offered_coins().amounts();
         let requested_amounts = offer.requested_payments().amounts();
@@ -231,8 +228,8 @@ impl Sage {
             fee: Amount::u64(offer.offered_coins().fee),
             maker,
             taker,
-            expiration_height: status.expiration_height,
-            expiration_timestamp: status.expiration_timestamp,
+            expiration_height: deadline.height,
+            expiration_timestamp: deadline.timestamp,
             partial: None,
         };
 
@@ -250,18 +247,12 @@ impl Sage {
         };
 
         // This is the same check that's made before the offer is taken.
-        if Deadline::from(&status).has_passed(unix_time(), peak.map(|(height, _)| height)) {
+        if deadline.has_passed(unix_time(), peak.map(|(height, _)| height)) {
             offer_status = OfferStatus::Expired;
         }
 
-        let settlement = OfferSettlement::new(&offer);
-
-        let coin_ids = status
-            .cancellable_coins
-            .keys()
-            .copied()
-            .chain(settlement.coin_ids())
-            .collect_vec();
+        let settlement = OfferSettlement::new(&offer, &inputs)?;
+        let coin_ids = settlement.coin_ids().collect_vec();
 
         if !coin_ids.is_empty() && !peers.is_empty() {
             let coin_states = fetch_coins_from_peers(
@@ -275,18 +266,8 @@ impl Sage {
             .map(|coin_state| (coin_state.coin.coin_id(), coin_state))
             .collect::<HashMap<_, _>>();
 
-            for (coin_id, coin_state) in &coin_states {
-                if status.cancellable_coins.get(coin_id) == Some(&false)
-                    && coin_state.spent_height.is_some()
-                {
-                    offer_status = OfferStatus::Cancelled;
-                }
-            }
-
-            // Settlement coins can also be created by another offer which spends the same coins,
-            // so this checks that they were created by taking this one.
-            if settlement.is_settled_on_peers(&peers, &coin_states).await? {
-                offer_status = OfferStatus::Completed;
+            if let Some(status) = settlement.status_on_peers(&peers, &coin_states).await? {
+                offer_status = status;
             }
         }
 

@@ -61,7 +61,6 @@ impl OfferQueue {
         }
 
         let mut settlements = HashMap::new();
-        let mut input_coin_ids = HashMap::new();
         let mut pending_offer_coins = HashMap::new();
 
         for row in &offers {
@@ -70,23 +69,15 @@ impl OfferQueue {
             let spend_bundle = decode_offer(&row.encoded_offer)?;
             let offer = Offer::from_spend_bundle(&mut allocator, &spend_bundle)?;
 
-            settlements.insert(row.offer_id, OfferSettlement::new(&offer));
-
-            let input_coins = offer
-                .cancellable_coin_spends()?
-                .into_iter()
-                .map(|coin_spend| coin_spend.coin)
-                .collect::<Vec<_>>();
-
-            for coin in &input_coins {
-                input_coin_ids
-                    .entry(coin.coin_id())
-                    .or_insert(HashSet::new())
-                    .insert(row.offer_id);
-            }
+            let inputs = offer.cancellable_coin_spends()?;
+            settlements.insert(row.offer_id, OfferSettlement::new(&offer, &inputs)?);
 
             if row.status == OfferStatus::Pending {
-                pending_offer_coins.insert(row.offer_id, input_coins);
+                let coins = inputs
+                    .into_iter()
+                    .map(|input| input.coin)
+                    .collect::<Vec<_>>();
+                pending_offer_coins.insert(row.offer_id, coins);
             }
         }
 
@@ -107,7 +98,6 @@ impl OfferQueue {
                 settlements
                     .values()
                     .flat_map(OfferSettlement::coin_ids)
-                    .chain(input_coin_ids.keys().copied())
                     .chain(split_coin_ids.iter().copied())
                     .collect::<HashSet<_>>()
                     .into_iter()
@@ -140,31 +130,17 @@ impl OfferQueue {
         let mut unchecked_offer_ids = HashSet::new();
 
         for (&offer_id, settlement) in &settlements {
-            match settlement.is_settled(&peer, &chain_coin_states).await {
-                Ok(true) => {
-                    new_offer_statuses.insert(offer_id, OfferStatus::Completed);
+            match settlement.status(&peer, &chain_coin_states).await {
+                Ok(Some(status)) => {
+                    new_offer_statuses.insert(offer_id, status);
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(err) => {
                     warn!(
                         "Settlement lookup for offer {offer_id} failed for {}: {err}",
                         peer.socket_addr()
                     );
                     unchecked_offer_ids.insert(offer_id);
-                }
-            }
-        }
-
-        for coin_state in chain_coin_states.values() {
-            if coin_state.spent_height.is_none() {
-                continue;
-            }
-
-            if let Some(offer_ids) = input_coin_ids.get(&coin_state.coin.coin_id()) {
-                for &offer_id in offer_ids {
-                    new_offer_statuses
-                        .entry(offer_id)
-                        .or_insert(OfferStatus::Cancelled);
                 }
             }
         }
@@ -390,13 +366,180 @@ impl OfferQueue {
 mod tests {
     use std::cell::Cell;
 
-    use chia_wallet_sdk::driver::encode_offer;
+    use chia_wallet_sdk::{
+        chia::puzzle_types::{
+            LineageProof, Proof,
+            offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+            singleton::{SingletonArgs, SingletonSolution},
+        },
+        driver::encode_offer,
+        puzzles::{SETTLEMENT_PAYMENT, SETTLEMENT_PAYMENT_HASH},
+        test::PeerSimulator,
+    };
     use sage_database::OfferRow;
     use test_log::test;
 
-    use crate::{Offered, PreSplitOffer, Requested, TestWallet};
+    use crate::{Offered, PreSplitOffer, Requested, TestWallet, WalletPeer, quoted_spend};
 
     use super::*;
+
+    // A singleton whose inner puzzle returns its solution as the conditions.
+    fn singleton_spend(conditions: Conditions) -> anyhow::Result<CoinSpend> {
+        let mut ctx = SpendContext::new();
+        let inner = ctx.alloc(&1)?;
+        let inner_hash = ctx.tree_hash(inner).into();
+        let puzzle = ctx.curry(SingletonArgs::new(Bytes32::new([1; 32]), inner))?;
+        let parent = Coin::new(Bytes32::new([2; 32]), ctx.tree_hash(puzzle).into(), 1);
+        let solution = SingletonSolution {
+            lineage_proof: Proof::Lineage(LineageProof {
+                parent_parent_coin_info: parent.parent_coin_info,
+                parent_inner_puzzle_hash: inner_hash,
+                parent_amount: 1,
+            }),
+            amount: 1,
+            inner_solution: conditions.create_coin(inner_hash, 1, Memos::None),
+        };
+        Ok(CoinSpend::new(
+            Coin::new(parent.coin_id(), parent.puzzle_hash, 1),
+            ctx.serialize(&puzzle)?,
+            ctx.serialize(&solution)?,
+        ))
+    }
+
+    async fn active_offer_queue(
+        peer: &WalletPeer,
+        offers: &[&SpendBundle],
+    ) -> anyhow::Result<OfferQueue> {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+        sqlx::migrate!("../../migrations").run(&pool).await?;
+        let db = Database::new(pool);
+        let mut tx = db.tx().await?;
+        for offer in offers {
+            tx.insert_offer(OfferRow {
+                offer_id: offer.name(),
+                encoded_offer: encode_offer(offer)?,
+                expiration_height: None,
+                expiration_timestamp: None,
+                fee: 0,
+                status: OfferStatus::Active,
+                inserted_timestamp: 0,
+            })
+            .await?;
+        }
+        tx.commit().await?;
+        let mut state = PeerState::default();
+        state.add_peer_at(peer.socket_addr().ip(), peer.clone());
+        let (sender, _) = mpsc::channel(1);
+        Ok(OfferQueue::new(
+            db,
+            TESTNET11_CONSTANTS.genesis_challenge,
+            Arc::new(Mutex::new(state)),
+            sender,
+        ))
+    }
+
+    #[test(tokio::test)]
+    async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
+        let sim = PeerSimulator::with_mempool().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let mut ctx = SpendContext::new();
+        let payment = quoted_spend(
+            Bytes32::new([3; 32]),
+            1000,
+            Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 900, Memos::None),
+        )?;
+        let bundle = |conditions| -> anyhow::Result<_> {
+            Ok(SpendBundle::new(
+                vec![payment.clone(), singleton_spend(conditions)?],
+                Signature::default(),
+            ))
+        };
+        // All three offers create the same settlement coin. Only the singleton
+        // solution distinguishes the one taken from the one with a later deadline.
+        let taken = bundle(Conditions::new().assert_before_height_absolute(100))?;
+        let other = bundle(Conditions::new().assert_before_height_absolute(200))?;
+        let original = taken.coin_spends[1].coin;
+        let bound = bundle(Conditions::new().assert_my_coin_id(original.coin_id()))?;
+        let mut queue = active_offer_queue(&peer, &[&taken, &other, &bound]).await?;
+
+        sim.lock().await.insert_coin(original);
+        sim.lock().await.insert_coin(payment.coin);
+        let roll = singleton_spend(Conditions::new())?;
+        let mut tip = original;
+        for _ in 0..2 {
+            let ack = peer
+                .send_transaction(SpendBundle::new(vec![roll.clone()], Signature::default()))
+                .await?;
+            assert_eq!(ack.status, 1, "{ack:?}");
+            sim.farm_block(1).await;
+            tip = Coin::new(tip.coin_id(), tip.puzzle_hash, tip.amount);
+        }
+        queue.process_batch().await?;
+        for offer in [&taken, &other] {
+            assert_eq!(
+                queue.db.offer(offer.name()).await?.unwrap().status,
+                OfferStatus::Active
+            );
+        }
+        assert_eq!(
+            queue.db.offer(bound.name()).await?.unwrap().status,
+            OfferStatus::Cancelled
+        );
+
+        let offer = Offer::from_spend_bundle(&mut ctx, &taken)?;
+        let settlement = OfferSettlement::new(&offer, &offer.cancellable_coin_spends()?)?;
+        let states = peer
+            .fetch_coins(settlement.coin_ids().collect(), queue.genesis_challenge)
+            .await?
+            .into_iter()
+            .map(|s| (s.coin.coin_id(), s))
+            .collect();
+        // The offer summary may ask a peer behind the coin states for the singleton's child.
+        let behind = PeerSimulator::new().await?;
+        let stale = WalletPeer::new(behind.connect().await?);
+        assert_eq!(
+            settlement
+                .status_on_peers(&[stale, peer.clone()], &states)
+                .await?,
+            None
+        );
+
+        // Submit the unchanged offer. The node rewrites the singleton's lineage.
+        let settlement = offer.offered_coins().xch[0];
+        let take = CoinSpend::new(
+            settlement,
+            SETTLEMENT_PAYMENT.to_vec().into(),
+            ctx.serialize(&SettlementPaymentsSolution::new(vec![
+                NotarizedPayment::new(
+                    Bytes32::new([4; 32]),
+                    vec![Payment::new(Bytes32::new([5; 32]), 900, Memos::None)],
+                ),
+            ]))?,
+        );
+
+        let ack = peer
+            .send_transaction(offer.take(SpendBundle::new(vec![take], Signature::default())))
+            .await?;
+        assert_eq!(ack.status, 1, "{ack:?}");
+        sim.farm_block(1).await;
+        let genesis = queue.genesis_challenge;
+        let current = peer.fetch_coin(tip.coin_id(), genesis).await?;
+        let settled = peer.fetch_coin(settlement.coin_id(), genesis).await?;
+        assert_eq!(current.spent_height, settled.created_height);
+        let confirmed = peer.fetch_coin_spend(tip.coin_id(), genesis).await?;
+        assert_ne!(taken.coin_spends[1].solution, confirmed.solution);
+
+        queue.process_batch().await?;
+        assert_eq!(
+            queue.db.offer(taken.name()).await?.unwrap().status,
+            OfferStatus::Completed
+        );
+        assert_eq!(
+            queue.db.offer(other.name()).await?.unwrap().status,
+            OfferStatus::Cancelled
+        );
+        Ok(())
+    }
 
     /// Makes an offer of 300 mojos from a wallet with a single 1000 mojo coin, so the coin has
     /// to be split.
