@@ -22,7 +22,7 @@ import { exportNfts } from '@/lib/exportNfts';
 import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { ImageIcon, ImagePlusIcon, LoaderCircleIcon } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { useIsMounted } from 'usehooks-ts';
@@ -48,6 +48,8 @@ export function NftList() {
   const { wallet } = useWallet();
   const isMounted = useIsMounted();
   const [redownloadCount, setRedownloadCount] = useState(0);
+  const [galleryNetwork, setGalleryNetwork] = useState<string>();
+  const selectionCleared = useRef(false);
   const {
     nfts,
     collections,
@@ -87,9 +89,30 @@ export function NftList() {
     setIsOptionsVisible(entry.isIntersecting);
   });
 
+  // Network settings can change without refreshing WalletContext.
+  useEffect(() => {
+    let cancelled = false;
+    commands
+      .getWallet({})
+      .then(({ wallet }) => {
+        if (!cancelled) setGalleryNetwork(wallet?.network_id);
+      })
+      .catch((error) => {
+        if (!cancelled) addError(toCustomError(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [addError]);
+
+  useEffect(() => {
+    if (selected.length === 0) selectionCleared.current = true;
+  }, [selected.length]);
+
   // The gallery owns the batch so clearing the selection won't interrupt it.
   const redownload = async () => {
     const selectedCount = selected.length;
+    selectionCleared.current = false;
     setRedownloadCount(selectedCount);
     const requested = new Set<string>();
     let firstError: CustomError | undefined;
@@ -103,7 +126,7 @@ export function NftList() {
         if (
           !wallet ||
           current?.fingerprint !== wallet.fingerprint ||
-          current.network_id !== wallet.network_id
+          current.network_id !== galleryNetwork
         ) {
           firstError = {
             kind: 'wallet',
@@ -114,14 +137,23 @@ export function NftList() {
         await commands.redownloadNft({ nft_id: id });
         requested.add(id);
       } catch (error) {
-        firstError ??= toCustomError(error);
+        if (!isMounted()) return;
+        const failure = toCustomError(error);
+        if (failure.kind === 'unauthorized') {
+          firstError = { kind: 'wallet', reason: failure.reason };
+          break;
+        }
+        firstError ??= failure;
       }
       if (!isMounted()) return;
     }
 
     setRedownloadCount(0);
-    if (requested.size) {
-      setSelected((current) => current.filter((id) => !requested.has(id)));
+    if (requested.size && !selectionCleared.current) {
+      setSelected((current) => {
+        const remaining = current.filter((id) => !requested.has(id));
+        return current.length === remaining.length ? current : remaining;
+      });
     }
     if (firstError) {
       const failed = selectedCount - requested.size;
@@ -303,7 +335,7 @@ export function NftList() {
         <MultiSelectActions
           selected={selected}
           onConfirm={() => setMultiSelect(false)}
-          onRedownload={redownload}
+          onRedownload={galleryNetwork ? redownload : undefined}
           isRedownloading={redownloadCount > 0}
           onSelectAll={() => selectAll(nfts.map((nft) => nft.launcher_id))}
           onClearSelection={clear}

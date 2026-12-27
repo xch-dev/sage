@@ -16,7 +16,7 @@ import {
   SendIcon,
   UserRoundPlus,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ComponentProps, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { AssignNftDialog } from './AssignNftDialog';
@@ -32,7 +32,7 @@ export interface MultiSelectActionsProps {
   nfts?: NftRecord[];
   thumbnails?: Record<string, string | null>;
   onConfirm: () => void;
-  onRedownload: () => void;
+  onRedownload?: () => void;
   isRedownloading: boolean;
   onSelectAll?: () => void;
   onClearSelection?: () => void;
@@ -58,13 +58,11 @@ export function MultiSelectActions({
   const [transferOpen, setTransferOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [burnOpen, setBurnOpen] = useState(false);
-  const [isBurning, setIsBurning] = useState(false);
-  const [isTransferring, setIsTransferring] = useState(false);
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
-  const [transferAddress, setTransferAddress] = useState('');
-  const [assignedProfileId, setAssignedProfileId] = useState<string | null>(
-    null,
-  );
+  // The form can close before preparation finishes. Preview the submitted records
+  // even if the user changes the gallery selection while waiting.
+  const [preview, setPreview] = useState<ComponentProps<
+    typeof NftConfirmation
+  > | null>(null);
   const [response, setResponse] = useState<TransactionResponse | null>(null);
 
   // State for fetched NFT data when props aren't provided
@@ -80,10 +78,11 @@ export function MultiSelectActions({
     : fetchedThumbnails;
 
   const selectedCount = selected.length;
+  const busy = isRedownloading || preview !== null;
   // Requests use the selected IDs, but transaction previews also need matching records.
   const disableTransactions =
     isTransactionDisabled ||
-    isRedownloading ||
+    busy ||
     nfts.length !== selectedCount ||
     nfts.some((nft, i) => nft.launcher_id !== selected[i]);
 
@@ -99,9 +98,15 @@ export function MultiSelectActions({
         for (const nftId of selected) {
           const response = await commands.getNft({ nft_id: nftId });
           if (cancelled) return;
-          if (response.nft) {
-            records.push(response.nft);
+          if (!response.nft) {
+            setFetchedNfts([]);
+            addError({
+              kind: 'not_found',
+              reason: t`A selected NFT is no longer available. Clear the selection and choose your NFTs again.`,
+            });
+            return;
           }
+          records.push(response.nft);
         }
         setFetchedNfts(records);
       } catch (error: unknown) {
@@ -150,8 +155,8 @@ export function MultiSelectActions({
   }, [fetchedNfts, propNfts, propThumbnails, addError]);
 
   const onTransferSubmit = (address: string, fee: string) => {
-    setIsTransferring(true);
-    setTransferAddress(address);
+    if (disableTransactions) return;
+    setPreview({ type: 'transfer', nfts, thumbnails, address });
     withHandleConfirmation(async (confirmed_handles) =>
       commands.transferNfts({
         nft_ids: selected,
@@ -162,15 +167,15 @@ export function MultiSelectActions({
     )
       .then(setResponse)
       .catch((err: unknown) => {
-        setIsTransferring(false);
+        setPreview(null);
         addError(err as CustomError);
       })
       .finally(() => setTransferOpen(false));
   };
 
   const onAssignSubmit = (profile: string | null, fee: string) => {
-    setIsEditingProfile(true);
-    setAssignedProfileId(profile);
+    if (disableTransactions) return;
+    setPreview({ type: 'edit', nfts, thumbnails, profileId: profile });
     feeParams(fee, walletState.sync.unit.precision)
       .then((fees) =>
         commands.assignNftsToDid({
@@ -181,14 +186,15 @@ export function MultiSelectActions({
       )
       .then(setResponse)
       .catch((err: unknown) => {
-        setIsEditingProfile(false);
+        setPreview(null);
         addError(err as CustomError);
       })
       .finally(() => setAssignOpen(false));
   };
 
   const onBurnSubmit = (fee: string) => {
-    setIsBurning(true);
+    if (disableTransactions) return;
+    setPreview({ type: 'burn', nfts, thumbnails });
     feeParams(fee, walletState.sync.unit.precision)
       .then((fees) =>
         commands.transferNfts({
@@ -199,7 +205,7 @@ export function MultiSelectActions({
       )
       .then(setResponse)
       .catch((err: unknown) => {
-        setIsBurning(false);
+        setPreview(null);
         addError(err as CustomError);
       })
       .finally(() => setBurnOpen(false));
@@ -266,7 +272,7 @@ export function MultiSelectActions({
 
             <DropdownMenuItem
               className='cursor-pointer'
-              disabled={disableTransactions}
+              disabled={isTransactionDisabled || busy}
               onClick={(e) => {
                 e.stopPropagation();
 
@@ -313,10 +319,10 @@ export function MultiSelectActions({
         <DropdownMenuSeparator />
         <DropdownMenuItem
           className='cursor-pointer'
-          disabled={isRedownloading || selectedCount === 0}
+          disabled={busy || !onRedownload}
           onSelect={(event) => {
             event.preventDefault();
-            onRedownload();
+            onRedownload?.();
           }}
           aria-label={
             isRedownloading
@@ -381,48 +387,21 @@ export function MultiSelectActions({
         showRecipientDetails={false}
         close={() => {
           setResponse(null);
-          setIsBurning(false);
-          setIsTransferring(false);
-          setIsEditingProfile(false);
+          setPreview(null);
           onConfirm();
         }}
         additionalData={
-          isBurning && response && nfts.length > 0
+          preview && response
             ? {
-                title: t`Burn NFT`,
-                content: (
-                  <NftConfirmation
-                    type='burn'
-                    nfts={nfts}
-                    thumbnails={thumbnails}
-                  />
-                ),
+                title:
+                  preview.type === 'burn'
+                    ? t`Burn NFT`
+                    : preview.type === 'transfer'
+                      ? t`Transfer NFT`
+                      : t`Edit NFT Profile`,
+                content: <NftConfirmation {...preview} />,
               }
-            : isTransferring && response && nfts.length > 0
-              ? {
-                  title: t`Transfer NFT`,
-                  content: (
-                    <NftConfirmation
-                      type='transfer'
-                      nfts={nfts}
-                      thumbnails={thumbnails}
-                      address={transferAddress}
-                    />
-                  ),
-                }
-              : isEditingProfile && response && nfts.length > 0
-                ? {
-                    title: t`Edit NFT Profile`,
-                    content: (
-                      <NftConfirmation
-                        type='edit'
-                        nfts={nfts}
-                        thumbnails={thumbnails}
-                        profileId={assignedProfileId}
-                      />
-                    ),
-                  }
-                : undefined
+            : undefined
         }
       />
     </>

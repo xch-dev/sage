@@ -17,15 +17,21 @@ import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const { redownloadNft, getNft, getWallet, transferNfts, addError } = vi.hoisted(
-  () => ({
-    redownloadNft: vi.fn(),
-    getNft: vi.fn(),
-    getWallet: vi.fn(),
-    transferNfts: vi.fn(),
-    addError: vi.fn(),
-  }),
-);
+const {
+  redownloadNft,
+  getNft,
+  getWallet,
+  transferNfts,
+  assignNftsToDid,
+  addError,
+} = vi.hoisted(() => ({
+  redownloadNft: vi.fn(),
+  getNft: vi.fn(),
+  getWallet: vi.fn(),
+  transferNfts: vi.fn(),
+  assignNftsToDid: vi.fn(),
+  addError: vi.fn(),
+}));
 let readOnly = false;
 const wallet = { fingerprint: 1, network_id: 'testnet11' };
 
@@ -36,6 +42,7 @@ vi.mock('@/bindings', () => ({
     getNftThumbnail: async () => ({ thumbnail: null }),
     redownloadNft,
     transferNfts,
+    assignNftsToDid,
   },
 }));
 vi.mock('@/contexts/WalletContext', () => ({
@@ -57,16 +64,18 @@ vi.mock('@/hooks/useIntersectionObserver', () => ({
   useIntersectionObserver: vi.fn(),
 }));
 vi.mock('@/hooks/useNftData', () => ({
-  useNftData: () => ({
-    nfts: ['a', 'b', 'c'].map((launcher_id) => ({
-      launcher_id,
-      coin_id: launcher_id,
-    })),
+  useNftData: ({ page, pageSize }: { page: number; pageSize: number }) => ({
+    nfts: Array.from('abcdefghijklmnopqrstuvwxyz')
+      .slice((page - 1) * pageSize, page * pageSize)
+      .map((launcher_id) => ({
+        launcher_id,
+        coin_id: 'coin-' + launcher_id,
+      })),
     collections: [],
     ownerDids: [],
     minterDids: [],
     loaded: true,
-    total: 3,
+    total: 26,
   }),
 }));
 vi.mock('./Header', () => ({ default: () => null }));
@@ -91,22 +100,30 @@ vi.mock('./NftCard', () => ({
     </button>
   ),
 }));
-vi.mock('./AssignNftDialog', () => ({ AssignNftDialog: () => null }));
-vi.mock('./TransferDialog', () => ({ TransferDialog: () => null }));
-vi.mock('./FeeOnlyDialog', () => ({
-  FeeOnlyDialog: ({
-    open,
-    onSubmit,
-  }: {
-    open: boolean;
-    onSubmit: (fee: string) => void;
-  }) =>
-    open ? (
-      <button type='button' onClick={() => onSubmit('0')}>
-        Preview
-      </button>
-    ) : null,
-}));
+function SubmitDialog({
+  open,
+  setOpen,
+  onSubmit,
+}: {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  onSubmit: (value: string, fee: string) => void;
+}) {
+  return open ? (
+    <button
+      type='button'
+      onClick={() => onSubmit('0', '0')}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setOpen(false);
+      }}
+    >
+      Preview
+    </button>
+  ) : null;
+}
+vi.mock('./AssignNftDialog', () => ({ AssignNftDialog: SubmitDialog }));
+vi.mock('./TransferDialog', () => ({ TransferDialog: SubmitDialog }));
+vi.mock('./FeeOnlyDialog', () => ({ FeeOnlyDialog: SubmitDialog }));
 vi.mock('./ConfirmationDialog', () => ({
   default: ({
     additionalData,
@@ -115,8 +132,8 @@ vi.mock('./ConfirmationDialog', () => ({
   }) => additionalData?.content ?? null,
 }));
 vi.mock('./confirmations/NftConfirmation', () => ({
-  NftConfirmation: ({ nfts }: { nfts: NftRecord[] }) => (
-    <div data-testid='preview'>
+  NftConfirmation: ({ nfts, type }: { nfts: NftRecord[]; type: string }) => (
+    <div data-testid='preview' data-type={type}>
       {nfts.map((nft) => nft.launcher_id).join(',')}
     </div>
   ),
@@ -304,9 +321,10 @@ it.each([
   { ...wallet, network_id: 'mainnet' },
 ])('stops when the backend wallet changes to %j', async (next) => {
   getWallet
+    .mockResolvedValueOnce({ wallet }) // Gallery network
     .mockResolvedValueOnce({ wallet })
     .mockResolvedValue({ wallet: next });
-  const { item } = await openActions('a', 'b');
+  const { item } = await openActions('a', 'b', 'c');
   fireEvent.click(item);
   await waitFor(() => expect(redownloadNft).toHaveBeenCalled());
   expect(redownloadNft.mock.calls).toEqual([[{ nft_id: 'a' }]]);
@@ -324,4 +342,131 @@ it('stops submitting requests when the wallet view is closed', async () => {
   await act(async () => first.resolve());
   expect(redownloadNft).toHaveBeenCalledTimes(1);
   expect(toast.success).not.toHaveBeenCalled();
+});
+
+it.each([
+  { type: 'burn', label: /Burn 2/, prepare: transferNfts },
+  { type: 'transfer', label: /Transfer 2/, prepare: transferNfts },
+  { type: 'edit', label: /Edit profile for 2/, prepare: assignNftsToDid },
+])(
+  'keeps a pending $type preview fixed after Escape',
+  async ({ type, label, prepare }) => {
+    const pending = deferred();
+    prepare.mockReturnValueOnce(pending.promise);
+    redownloadNft.mockResolvedValueOnce({}).mockRejectedValueOnce('offline');
+    await openActions('a', 'b');
+    fireEvent.click(menuItem(label));
+    fireEvent.click(button('Preview'));
+    await waitFor(() =>
+      expect(prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ nft_ids: ['a', 'b'] }),
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(button('Preview'));
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(button('Preview'), { key: 'Escape' });
+    fireEvent.keyDown(button(/Actions for/), { key: 'Enter' });
+    const action = await screen.findByRole('menuitem', { name: /Redownload/ });
+    await act(async () => {
+      fireEvent.click(action);
+    });
+    closeMenu();
+    fireEvent.click(button('a'));
+    await act(async () => pending.resolve({}));
+    expect(screen.getByTestId('preview').textContent).toBe('a,b');
+    expect(screen.getByTestId('preview').dataset.type).toBe(type);
+    expect(redownloadNft).not.toHaveBeenCalled();
+  },
+);
+
+it('uses the network the gallery opened on after a settings change', async () => {
+  getWallet.mockResolvedValue({ wallet: { ...wallet, network_id: 'mainnet' } });
+  const { item } = await openActions('a', 'b');
+  await act(async () => {
+    fireEvent.click(item);
+  });
+  expect(redownloadNft).toHaveBeenCalledTimes(2);
+  expect(addError).not.toHaveBeenCalled();
+});
+
+it('uses launcher IDs from selections on two different pages', async () => {
+  await openActions('a');
+  closeMenu();
+  fireEvent.click(button('Go to next page'));
+  expect(screen.queryByRole('button', { name: 'a' })).toBeNull();
+  fireEvent.click(button('y'));
+  fireEvent.keyDown(button(/Actions for 2/), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Redownload/ }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  expect(redownloadNft.mock.calls).toEqual([
+    [{ nft_id: 'a' }],
+    [{ nft_id: 'y' }],
+  ]);
+});
+
+it('blocks previews when selection IDs change without a change in count', async () => {
+  await openActions('a');
+  closeMenu();
+  getNft.mockReturnValue(deferred().promise);
+  fireEvent.click(button('b'));
+  fireEvent.click(button('a'));
+  fireEvent.keyDown(button(/Actions for 1/), { key: 'Enter' });
+  const burn = await screen.findByRole('menuitem', { name: /Burn 1/ });
+  expect(burn.getAttribute('aria-disabled')).toBe('true');
+  expect(menuItem(/Add .* to offer/i).getAttribute('aria-disabled')).toBeNull();
+});
+
+it('surfaces a wallet error and stops if authorization is lost after a wallet check', async () => {
+  redownloadNft.mockRejectedValueOnce({
+    kind: 'unauthorized',
+    reason: 'Logged out',
+  });
+  const { item } = await openActions('a', 'b');
+  await act(async () => {
+    fireEvent.click(item);
+  });
+  expect(addError).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'wallet' }),
+  );
+  expect(redownloadNft).toHaveBeenCalledTimes(1);
+});
+
+it('explains how to recover when a selected NFT is no longer available', async () => {
+  getNft.mockResolvedValue({ nft: null });
+  await openActions('a');
+  expect(addError).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reason: expect.stringMatching(/clear.*selection/i),
+    }),
+  );
+});
+
+it('preserves a fresh selection of the same NFT after clearing', async () => {
+  const first = deferred();
+  redownloadNft.mockReturnValueOnce(first.promise);
+  const { item } = await openActions('a', 'b');
+  fireEvent.click(item);
+  closeMenu();
+  fireEvent.click(button('Toggle multi-select'));
+  fireEvent.click(button('Toggle multi-select'));
+  fireEvent.click(button('a'));
+  await act(async () => first.resolve());
+  expect(button('a').getAttribute('aria-pressed')).toBe('true');
+});
+
+it('keeps the loaded records when the selection has no requests left to clear', async () => {
+  const first = deferred();
+  redownloadNft.mockReturnValueOnce(first.promise);
+  const { item } = await openActions('a');
+  fireEvent.click(item);
+  closeMenu();
+  fireEvent.click(button('b'));
+  fireEvent.click(button('a'));
+  await waitFor(() => expect(getNft).toHaveBeenLastCalledWith({ nft_id: 'b' }));
+  getNft.mockClear();
+  await act(async () => first.resolve());
+  expect(button('b').getAttribute('aria-pressed')).toBe('true');
+  expect(getNft).not.toHaveBeenCalled();
 });
