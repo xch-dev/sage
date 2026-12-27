@@ -1,4 +1,9 @@
-import type { Agent, AgentCapabilityView, Capability } from '@/bindings';
+import type {
+  Agent,
+  AgentCapabilityView,
+  Capability,
+  WalletScope,
+} from '@/bindings';
 import { describe, expect, it } from 'vitest';
 import {
   agentGrantedPermissions,
@@ -42,6 +47,8 @@ function agentWith(capabilities: Capability[]): Agent {
     name: 'agent',
     capabilities,
     walletScope: { kind: 'allWallets' },
+    canRequestPermissions: true,
+    paused: false,
     createdAtMs: 0,
     updatedAtMs: 0,
     lastUsedAtMs: null,
@@ -188,32 +195,35 @@ describe('hasSelectableWallet', () => {
 
 describe('hasUnsavedAgentChanges', () => {
   const agent = agentWith(['wallet.get_coins']);
+  const scope = agent.walletScope;
 
   it('is false for the untouched form', () => {
-    expect(
-      hasUnsavedAgentChanges(agent, 'agent', null, agent.walletScope),
-    ).toBe(false);
+    expect(hasUnsavedAgentChanges(agent, 'agent', null, scope, true)).toBe(
+      false,
+    );
   });
 
   it('detects a renamed agent', () => {
-    expect(
-      hasUnsavedAgentChanges(agent, 'renamed', null, agent.walletScope),
-    ).toBe(true);
-  });
-
-  it('detects edited capabilities', () => {
-    expect(hasUnsavedAgentChanges(agent, 'agent', [], agent.walletScope)).toBe(
+    expect(hasUnsavedAgentChanges(agent, 'renamed', null, scope, true)).toBe(
       true,
     );
   });
 
+  it('detects edited capabilities', () => {
+    expect(hasUnsavedAgentChanges(agent, 'agent', [], scope, true)).toBe(true);
+  });
+
   it('detects a changed wallet scope', () => {
-    expect(
-      hasUnsavedAgentChanges(agent, 'agent', null, {
-        kind: 'selectedWallets',
-        fingerprints: [7],
-      }),
-    ).toBe(true);
+    const other: WalletScope = { kind: 'selectedWallets', fingerprints: [7] };
+    expect(hasUnsavedAgentChanges(agent, 'agent', null, other, true)).toBe(
+      true,
+    );
+  });
+
+  it('detects a change to asking for more permissions', () => {
+    expect(hasUnsavedAgentChanges(agent, 'agent', null, scope, false)).toBe(
+      true,
+    );
   });
 });
 
