@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,13 +14,13 @@ use sage_api::{
 };
 use sage_config::XchandlesConfig;
 use sage_database::{
-    NftUpdaterKindExt, ParsedNftMetadata, XchandleFilter, XchandleQuery, XchandleRow,
-    XchandleStatus,
+    NftUpdaterKindExt, ParsedNftMetadata, SharedDatabase, XchandleFilter, XchandleQuery,
+    XchandleRow, XchandleStatus,
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    Wallet, WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store,
-    resolve_handle, verify_pending_transfer,
+    WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
+    verify_pending_transfer,
 };
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
@@ -62,7 +61,8 @@ fn parse_handle(input: &str) -> Result<Handle> {
 /// are made until the caller runs the lookup.
 #[derive(Debug)]
 pub struct HandleLookup {
-    wallet: Arc<Wallet>,
+    shared_db: SharedDatabase,
+    genesis_challenge: Bytes32,
     handle: Handle,
     prefix: String,
     registry: Bytes32,
@@ -88,7 +88,7 @@ impl HandleLookup {
             resolve_handle(
                 &client,
                 &peer,
-                self.wallet.genesis_challenge,
+                self.genesis_challenge,
                 self.registry,
                 &self.handle,
                 async { Ok(chain_tip(&peer, peak_height).await?) },
@@ -101,7 +101,7 @@ impl HandleLookup {
                 .unwrap_or(Err(XchandlesError::Timeout))
         };
         Ok(resolve_and_store(
-            &self.wallet.shared_db,
+            &self.shared_db,
             self.registry,
             &self.handle,
             self.now,
@@ -370,7 +370,9 @@ impl Sage {
         handle: &Handle,
         now: u64,
     ) -> impl Future<Output = Result<HandleLookup>> + use<> {
-        let wallet = self.wallet();
+        let context = self
+            .wallet()
+            .map(|wallet| (wallet.shared_db.clone(), wallet.genesis_challenge));
         let peer = self.verification_peer();
         let client = self.xchandles_client(config);
         let registry = config.registry_launcher_id;
@@ -378,14 +380,15 @@ impl Sage {
         let handle = handle.clone();
 
         async move {
-            let wallet = wallet?;
+            let (shared_db, genesis_challenge) = context?;
             // Selecting a peer and querying the network share one timeout.
             let deadline = Instant::now() + RESOLVE_TIMEOUT;
             let peer = timeout_at(deadline, peer)
                 .await
                 .unwrap_or(Err(XchandlesError::Timeout));
             Ok(HandleLookup {
-                wallet,
+                shared_db,
+                genesis_challenge,
                 handle,
                 prefix,
                 registry,

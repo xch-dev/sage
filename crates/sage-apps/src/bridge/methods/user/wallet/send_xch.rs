@@ -355,6 +355,7 @@ mod tests {
     use sage_wallet::{Handle, SyncCommand};
     use tempfile::TempDir;
     use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
         sync::{RwLock, mpsc},
         time::{sleep, timeout},
@@ -418,9 +419,7 @@ mod tests {
         Ok(approval)
     }
 
-    #[tokio::test]
-    async fn stale_lookup_cannot_use_a_new_network_peer() {
-        let (_dir, state) = test_wallet().await;
+    async fn local_api(state: &AppState) -> TcpListener {
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut sage = state.write().await;
         let mut config = sage.network().xchandles().unwrap();
@@ -432,18 +431,15 @@ mod tests {
             .find(|n| n.name == current)
             .unwrap()
             .xchandles = Some(config);
-        let peers = sage.peer_state.clone();
-        assert_eq!(peers.lock().await.peer_count(), 0);
+        api
+    }
 
-        // Delay the first poll after snapshotting, so the sole peer belongs to the new network.
-        let lookup = prepare_handle(&sage, &state, "@alice");
-        sage.set_network(SetNetwork {
-            name: "testnet11".to_owned(),
-        })
-        .await
-        .unwrap();
+    async fn connect_peer(state: &AppState) -> PeerSimulator {
         let sim = PeerSimulator::new().await.unwrap();
         let (peer, receiver) = sim.connect_raw().await.unwrap();
+        let sage = state.read().await;
+        let peers = sage.peer_state.clone();
+        assert_eq!(peers.lock().await.peer_count(), 0);
         sage.command_sender
             .send(SyncCommand::AddPeer { peer, receiver })
             .await
@@ -456,11 +452,67 @@ mod tests {
         })
         .await
         .unwrap();
+        sim
+    }
+
+    #[tokio::test]
+    async fn stale_lookup_cannot_use_a_new_network_peer() {
+        let (_dir, state) = test_wallet().await;
+        let api = local_api(&state).await;
+        let mut sage = state.write().await;
+        // Delay the first poll after snapshotting, so the sole peer belongs to the new network.
+        let lookup = prepare_handle(&sage, &state, "@alice");
+        sage.set_network(SetNetwork {
+            name: "testnet11".to_owned(),
+        })
+        .await
+        .unwrap();
+        drop(sage);
+        let _sim = connect_peer(&state).await;
 
         tokio::select! {
             _ = api.accept() => panic!("old network API contacted using a replacement network peer"),
             result = lookup => assert_eq!(result.unwrap_err().code, "wallet_changed"),
         }
+    }
+
+    #[tokio::test]
+    async fn wallet_can_reopen_while_waiting_for_the_handle_api() {
+        let (_dir, state) = test_wallet().await;
+        let api = local_api(&state).await;
+        let _sim = connect_peer(&state).await;
+        let mut lookup = pin!(handle_approval(&state));
+        let request = async {
+            let mut connection = BufReader::new(api.accept().await.unwrap().0);
+            let mut line = String::new();
+            connection.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /handle/alice?"));
+            connection.into_inner()
+        };
+        let mut connection = tokio::select! {
+            result = &mut lookup => panic!("lookup ended before the API request: {result:?}"),
+            request = timeout(Duration::from_secs(5), request) => request.unwrap(),
+        };
+
+        // Keep the response pending until the same wallet has reopened on the same network.
+        assert!(poll!(&mut lookup).is_pending());
+        let mut sage = state
+            .try_write()
+            .expect("writer blocked during HTTP lookup");
+        let wallet = sage.wallet().unwrap();
+        sage.switch_wallet().await.unwrap();
+        let reopened = sage.wallet().unwrap();
+        assert!(!Arc::ptr_eq(&wallet, &reopened));
+        assert_eq!(wallet.fingerprint, reopened.fingerprint);
+        assert_eq!(wallet.genesis_challenge, reopened.genesis_challenge);
+        drop(sage);
+
+        connection
+            .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        let approval = lookup.await.unwrap();
+        assert_stale_approval(&state, &approval).await;
     }
 
     #[tokio::test]
@@ -570,10 +622,20 @@ mod tests {
     async fn handle_lookup_allows_a_wallet_writer() {
         let (_dir, state) = test_wallet().await;
         // Pause the real lookup at peer selection, before it can report that there are no peers.
-        let peers = state.read().await.peer_state.clone();
+        let sage = state.read().await;
+        let peers = sage.peer_state.clone();
+        let wallet = sage.wallet().unwrap();
+        drop(sage);
         let paused = peers.lock().await;
+        // A single poll on this thread cannot change the sync worker's reference count.
+        let refs = Arc::strong_count(&wallet);
         let mut lookup = pin!(handle_approval(&state));
         assert!(poll!(&mut lookup).is_pending());
+        assert_eq!(
+            Arc::strong_count(&wallet),
+            refs,
+            "lookup retained the wallet"
+        );
         assert!(
             state.try_write().is_ok(),
             "wallet writer blocked during lookup"
@@ -614,12 +676,12 @@ mod tests {
         .unwrap();
         assert_eq!(sage.wallet().unwrap().fingerprint, fingerprint);
         drop(sage);
+        assert_stale_approval(&state, &approval).await;
+    }
+
+    async fn assert_stale_approval(state: &AppState, approval: &RustBridgeApprovalRequest) {
         assert_eq!(
-            approval
-                .approval_fingerprint(&state)
-                .await
-                .unwrap_err()
-                .code,
+            approval.approval_fingerprint(state).await.unwrap_err().code,
             "wallet_changed"
         );
         let sage = state.read().await;
