@@ -843,7 +843,9 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
     assert_only_second_offer_completed(&mut app, alice, bob, first, second).await
 }
 
-fn offer_requesting_cats(cats: [(Bytes32, Option<Bytes32>, [u64; 2]); 2]) -> Result<String> {
+fn offer_requesting_cats(
+    cats: impl IntoIterator<Item = (Bytes32, Option<Bytes32>, [u64; 2])>,
+) -> Result<String> {
     use chia_wallet_sdk::{
         chia::puzzle_types::offer::{NotarizedPayment, Payment},
         driver::encode_offer,
@@ -2615,7 +2617,8 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
     app.wait_for_coins().await;
 
     let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
-    let did_id = hex::encode(Address::decode(&did_id)?.puzzle_hash);
+    let did_hash = Address::decode(&did_id)?.puzzle_hash;
+    let did_id = hex::encode(did_hash);
 
     let token = app
         .get_token(GetToken {
@@ -2624,6 +2627,16 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
         .await?
         .token;
     assert!(token.is_none(), "a DID isn't a token: {token:?}");
+
+    let offer = offer_requesting_cats([(did_hash, None, [1, 2])])?;
+    assert!(
+        app.view_offer(ViewOffer {
+            offer: offer.clone()
+        })
+        .await
+        .is_err()
+    );
+    assert!(app.import_offer(ImportOffer { offer }).await.is_err());
 
     let mut record = app
         .get_token(GetToken { asset_id: None })

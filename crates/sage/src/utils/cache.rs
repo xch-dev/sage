@@ -19,6 +19,14 @@ enum CatLookup {
     Fetched(Asset),
 }
 
+// An offer can request an arbitrary CAT ID, including the launcher ID of an existing NFT.
+fn require_cat(asset: Asset) -> Result<Asset> {
+    if asset.kind != AssetKind::Token {
+        return Err(Error::MissingCat(asset.hash));
+    }
+    Ok(asset)
+}
+
 impl CatLookup {
     async fn lookup(
         db: &Database,
@@ -36,10 +44,11 @@ impl CatLookup {
         // slower lookup. Read a cached CAT only when its turn comes.
         let asset = match self {
             Self::Cached(id) => {
-                return db
+                let current = db
                     .asset(id)
                     .await?
-                    .ok_or(Error::Wallet(WalletError::MissingAsset(id)));
+                    .ok_or(Error::Wallet(WalletError::MissingAsset(id)))?;
+                return require_cat(current);
             }
             Self::Fetched(asset) => asset,
         };
@@ -47,21 +56,23 @@ impl CatLookup {
         // A CAT may also have been added during the fetch. Check and insert under the same
         // write lock so a stale result can't overwrite the new entry.
         let mut tx = db.tx().await?;
-        let asset = if let Some(mut current) = tx.asset(asset.hash).await? {
-            if current.kind == AssetKind::Token
-                && asset.hidden_puzzle_hash.is_some()
+        let asset = if let Some(current) = tx.asset(asset.hash).await? {
+            let mut current = require_cat(current)?;
+            let missing = current.hidden_puzzle_hash.is_none();
+            // When two offers supplied different addresses, only consider this offer's
+            // explicit hint if the fetch agrees. A stale catalog value cannot replace it.
+            if asset.hidden_puzzle_hash.is_some()
                 && current.hidden_puzzle_hash != asset.hidden_puzzle_hash
+                && (missing || hint == asset.hidden_puzzle_hash)
             {
-                let missing = current.hidden_puzzle_hash.is_none();
                 let no_coins = tx.existing_hidden_puzzle_hash(asset.hash).await?.is_none();
                 // Only fill a missing address if no coin has established that the CAT is plain.
                 if missing && no_coins {
                     tx.update_hidden_puzzle_hash(asset.hash, asset.hidden_puzzle_hash)
                         .await?;
                 }
-                // Keep the warning on a miss. If two offers supplied different addresses,
-                // show this offer's own hint only when the fetch agrees and no coin decides it.
-                if missing || (no_coins && hint == asset.hidden_puzzle_hash) {
+                // Keep the warning on a miss, but respect a revoker established by wallet coins.
+                if missing || no_coins {
                     current.hidden_puzzle_hash = asset.hidden_puzzle_hash;
                 }
             }
@@ -120,7 +131,7 @@ impl Sage {
         let wallet = self.wallet()?;
 
         if let Some(asset) = wallet.db.asset(asset_id).await? {
-            return Ok(asset);
+            return require_cat(asset);
         }
 
         CatLookup::Fetched(self.fetch_cat(asset_id, hidden_puzzle_hash).await)
@@ -405,6 +416,35 @@ mod tests {
         .await?;
         assert_eq!(items[0].0.hidden_puzzle_hash, saved);
         assert_eq!(db.asset(id).await?.unwrap().hidden_puzzle_hash, saved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn offer_cat_rejects_an_nft_inserted_while_fetching() -> Result<()> {
+        let db = database().await?;
+        let id = Bytes32::new([1; 32]);
+        let hint = Some(Bytes32::new([2; 32]));
+        let pending = CatLookup::lookup(&db, id, async { asset(id, hint) }).await?;
+
+        // An offer can request a CAT with the same ID as an NFT that sync is discovering.
+        let mut nft = asset(id, None);
+        nft.kind = AssetKind::Nft;
+        nft.name = Some("Existing NFT".to_string());
+        db.insert_asset(nft.clone()).await?;
+
+        let cached =
+            CatLookup::lookup(&db, id, async { panic!("cached asset reached Dexie") }).await?;
+        for lookup in [pending, cached] {
+            let result = lookup.resolve(&db, hint).await;
+            assert!(
+                matches!(result, Err(Error::MissingCat(hash)) if hash == id),
+                "unexpected CAT lookup result: {result:?}"
+            );
+        }
+        let saved = db.asset(id).await?.unwrap();
+        assert_eq!(saved.kind, nft.kind);
+        assert_eq!(saved.name, nft.name);
+        assert!(saved.hidden_puzzle_hash.is_none());
         Ok(())
     }
 
