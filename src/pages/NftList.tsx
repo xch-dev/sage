@@ -49,7 +49,7 @@ export function NftList() {
   const isMounted = useIsMounted();
   const [redownloadCount, setRedownloadCount] = useState(0);
   const [galleryNetwork, setGalleryNetwork] = useState<string>();
-  const selectionCleared = useRef(false);
+  const stillSelected = useRef<Set<string> | null>(null);
   const {
     nfts,
     collections,
@@ -106,13 +106,19 @@ export function NftList() {
   }, [addError]);
 
   useEffect(() => {
-    if (selected.length === 0) selectionCleared.current = true;
-  }, [selected.length]);
+    // A deselected ID belongs to a new selection if it's checked again.
+    if (!stillSelected.current) return;
+    const current = new Set(selected);
+    for (const id of stillSelected.current) {
+      if (!current.has(id)) stillSelected.current.delete(id);
+    }
+  }, [selected]);
 
   // The gallery owns the batch so clearing the selection won't interrupt it.
   const redownload = async () => {
     const selectedCount = selected.length;
-    selectionCleared.current = false;
+    const originalSelection = new Set(selected);
+    stillSelected.current = originalSelection;
     setRedownloadCount(selectedCount);
     const requested = new Set<string>();
     let firstError: CustomError | undefined;
@@ -149,9 +155,12 @@ export function NftList() {
     }
 
     setRedownloadCount(0);
-    if (requested.size && !selectionCleared.current) {
+    stillSelected.current = null;
+    if (requested.size && originalSelection.size) {
       setSelected((current) => {
-        const remaining = current.filter((id) => !requested.has(id));
+        const remaining = current.filter(
+          (id) => !requested.has(id) || !originalSelection.has(id),
+        );
         return current.length === remaining.length ? current : remaining;
       });
     }

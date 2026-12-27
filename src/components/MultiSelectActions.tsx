@@ -12,6 +12,7 @@ import { Trans } from '@lingui/react/macro';
 import {
   Flame,
   HandCoins,
+  LoaderCircleIcon,
   RefreshCcw,
   SendIcon,
   UserRoundPlus,
@@ -20,12 +21,15 @@ import { ComponentProps, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { AssignNftDialog } from './AssignNftDialog';
+import { Banner } from './Banner';
 import ConfirmationDialog from './ConfirmationDialog';
 import { NftConfirmation } from './confirmations/NftConfirmation';
 import { FeeOnlyDialog } from './FeeOnlyDialog';
 import { MultiSelectActionBar } from './MultiSelectActionBar';
 import { TransferDialog } from './TransferDialog';
 import { DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu';
+
+type NftPreview = Omit<ComponentProps<typeof NftConfirmation>, 'thumbnails'>;
 
 export interface MultiSelectActionsProps {
   selected: string[];
@@ -60,9 +64,7 @@ export function MultiSelectActions({
   const [burnOpen, setBurnOpen] = useState(false);
   // The form can close before preparation finishes. Preview the submitted records
   // even if the user changes the gallery selection while waiting.
-  const [preview, setPreview] = useState<ComponentProps<
-    typeof NftConfirmation
-  > | null>(null);
+  const [preview, setPreview] = useState<NftPreview | null>(null);
   const [response, setResponse] = useState<TransactionResponse | null>(null);
 
   // State for fetched NFT data when props aren't provided
@@ -88,8 +90,7 @@ export function MultiSelectActions({
 
   // Fetch NFT records if not provided as props
   useEffect(() => {
-    // Skip if we already have NFT records from props or if there are no selected NFTs
-    if ((propNfts && propNfts.length > 0) || selected.length === 0) return;
+    if (isTransactionDisabled || propNfts?.length || !selected.length) return;
 
     let cancelled = false;
     const fetchNftRecords = async () => {
@@ -118,18 +119,17 @@ export function MultiSelectActions({
     return () => {
       cancelled = true;
     };
-  }, [selected, propNfts, addError]);
+  }, [isTransactionDisabled, selected, propNfts, addError]);
 
-  // Fetch NFT data if not provided as props
+  // Artwork can arrive after submission. Keep loading the preview's own IDs.
+  const nftsToFetch = preview?.nfts ?? nfts;
   useEffect(() => {
-    // Skip if we already have NFT data from props or if there are no NFT records
     if (
+      isTransactionDisabled ||
       (propThumbnails && Object.keys(propThumbnails).length > 0) ||
-      (fetchedNfts.length === 0 && (!propNfts || propNfts.length === 0))
+      !nftsToFetch.length
     )
       return;
-
-    const nftsToFetch = propNfts?.length ? propNfts : fetchedNfts;
 
     let cancelled = false;
     const fetchNftData = async () => {
@@ -152,11 +152,11 @@ export function MultiSelectActions({
     return () => {
       cancelled = true;
     };
-  }, [fetchedNfts, propNfts, propThumbnails, addError]);
+  }, [isTransactionDisabled, nftsToFetch, propThumbnails, addError]);
 
   const onTransferSubmit = (address: string, fee: string) => {
     if (disableTransactions) return;
-    setPreview({ type: 'transfer', nfts, thumbnails, address });
+    setPreview({ type: 'transfer', nfts, address });
     withHandleConfirmation(async (confirmed_handles) =>
       commands.transferNfts({
         nft_ids: selected,
@@ -175,7 +175,7 @@ export function MultiSelectActions({
 
   const onAssignSubmit = (profile: string | null, fee: string) => {
     if (disableTransactions) return;
-    setPreview({ type: 'edit', nfts, thumbnails, profileId: profile });
+    setPreview({ type: 'edit', nfts, profileId: profile });
     feeParams(fee, walletState.sync.unit.precision)
       .then((fees) =>
         commands.assignNftsToDid({
@@ -194,7 +194,7 @@ export function MultiSelectActions({
 
   const onBurnSubmit = (fee: string) => {
     if (disableTransactions) return;
-    setPreview({ type: 'burn', nfts, thumbnails });
+    setPreview({ type: 'burn', nfts });
     feeParams(fee, walletState.sync.unit.precision)
       .then((fees) =>
         commands.transferNfts({
@@ -213,6 +213,18 @@ export function MultiSelectActions({
 
   return (
     <>
+      {preview && !response && (
+        <Banner
+          className='order-first'
+          icon={
+            <LoaderCircleIcon
+              className='h-4 w-4 animate-spin'
+              aria-hidden='true'
+            />
+          }
+          message={t`Preparing transaction preview…`}
+        />
+      )}
       <MultiSelectActionBar
         selectedCount={selectedCount}
         regionAriaLabel={t`Selected NFTs actions`}
@@ -399,7 +411,9 @@ export function MultiSelectActions({
                     : preview.type === 'transfer'
                       ? t`Transfer NFT`
                       : t`Edit NFT Profile`,
-                content: <NftConfirmation {...preview} />,
+                content: (
+                  <NftConfirmation {...preview} thumbnails={thumbnails} />
+                ),
               }
             : undefined
         }
