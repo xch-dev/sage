@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use chia_wallet_sdk::{prelude::*, utils::Address};
 use futures_util::future::join_all;
 use indexmap::{IndexMap, IndexSet};
-use sage_api::{HandleConfirmation, RecipientError, RecipientErrorKind};
+use sage_api::{HandleConfirmation, HandleRecord, RecipientError, RecipientErrorKind};
 use sage_wallet::{Handle, HandleResolution, XchandlesError};
 use tracing::warn;
 
@@ -389,12 +389,7 @@ impl Sage {
     /// so that a handle which changed since the transaction was reviewed can't redirect it.
     ///
     /// Returns the handle sends to record once the transaction has been submitted.
-    pub(crate) async fn recheck_handle_sends(
-        &self,
-        coin_spends: &[CoinSpend],
-    ) -> Result<Vec<HandleSend>> {
-        let key = pending_key(coin_spends);
-
+    pub(crate) async fn recheck_handle_sends(&self, key: Bytes32) -> Result<Vec<HandleSend>> {
         let Some(sends) = self
             .pending_handle_sends
             .lock()
@@ -423,26 +418,22 @@ impl Sage {
     /// Check both the original destinations and the current confirmation rules.
     pub(crate) async fn recheck_mint_recipients(
         &self,
-        info: &mut ConfirmationInfo,
+        sends: &[HandleSend],
         confirmations: &[HandleConfirmation],
-    ) -> Result<()> {
-        if info.handle_sends.is_empty() {
-            return Ok(());
-        }
-        let previous = std::mem::take(&mut info.handle_sends);
-        info.handles.clear();
-        let names = previous
+    ) -> Result<Vec<HandleRecord>> {
+        let names = sends
             .iter()
             .map(|send| send.handle.to_string())
             .collect::<Vec<_>>();
         let inputs = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let destinations = previous
-            .into_iter()
-            .map(|send| (send.handle, send.puzzle_hash))
+        let destinations = sends
+            .iter()
+            .map(|send| (send.handle.clone(), send.puzzle_hash))
             .collect();
-        self.resolve_with_destinations(&inputs, confirmations, info, &destinations)
+        let mut info = ConfirmationInfo::default();
+        self.resolve_with_destinations(&inputs, confirmations, &mut info, &destinations)
             .await?;
-        Ok(())
+        Ok(info.handles)
     }
 
     async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {

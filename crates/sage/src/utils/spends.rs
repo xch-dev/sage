@@ -54,13 +54,12 @@ impl Sage {
             return Err(Error::TransactionExpired);
         }
 
-        let handle_sends = self.recheck_handle_sends(&spend_bundle.coin_spends).await?;
+        let key = pending_key(&spend_bundle.coin_spends);
+        let handle_sends = self.recheck_handle_sends(key).await?;
 
         if handle_sends.is_empty() {
             return self.submit_unchecked(spend_bundle, spends).await;
         }
-
-        let key = pending_key(&spend_bundle.coin_spends);
 
         if let Err(error) = self.submit_unchecked(spend_bundle, spends).await {
             // It may be submitted again, and has to be checked again then.

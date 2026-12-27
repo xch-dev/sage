@@ -383,11 +383,9 @@ impl Sage {
             mints.push(self.convert_nft_mint(item, &recipients, &mut info).await?);
         }
 
-        // URI downloads don't select coins. Let other spends proceed until
-        // the first fee calculation, then check the recipients are still current.
+        // Once we start selecting coins, keep the lock through fee retries
+        // and submission. File downloads can run alongside other spends.
         let spends = wallet.lock_spends().await;
-        self.recheck_mint_recipients(&mut info, &req.confirmed_handles)
-            .await?;
         let (coin_spends, nfts) = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .bulk_mint_nfts(fee, did_id, mints.clone())
             .await?);
@@ -399,13 +397,27 @@ impl Sage {
         }
 
         if req.auto_submit {
+            info.handles = self
+                .recheck_mint_recipients(&info.handle_sends, &req.confirmed_handles)
+                .await?;
             self.submit_created(&coin_spends, &mut info, &spends)
                 .await?;
         }
-        // The summary can still download previews when the caller supplied
-        // hashes. At this point we're done selecting and recording spends.
+        // The summary can still download previews for caller-supplied hashes.
         drop(spends);
-        let response = self.transaction_response(coin_spends, info).await?;
+        let draft = std::mem::take(&mut info.handle_sends);
+        let key = (!draft.is_empty()).then(|| pending_key(&coin_spends));
+        let mut response = self.transaction_response(coin_spends, info).await?;
+
+        if let Some(key) = key {
+            // Another payment may have updated the last address sent to
+            // during the preview. Check and register the draft only now.
+            let _spends = wallet.lock_spends().await;
+            response.summary.handles = self
+                .recheck_mint_recipients(&draft, &req.confirmed_handles)
+                .await?;
+            self.remember_handle_sends(key, draft);
+        }
 
         Ok(BulkMintNftsResponse {
             nft_ids,
@@ -757,6 +769,11 @@ impl Sage {
     ) -> Result<TransactionResponse> {
         if auto_submit {
             self.submit_created(&coin_spends, &mut info, spends).await?;
+        } else if !info.handle_sends.is_empty() {
+            self.remember_handle_sends(
+                pending_key(&coin_spends),
+                std::mem::take(&mut info.handle_sends),
+            );
         }
         self.transaction_response(coin_spends, info).await
     }
@@ -778,20 +795,11 @@ impl Sage {
     async fn transaction_response(
         &self,
         coin_spends: Vec<CoinSpend>,
-        mut info: ConfirmationInfo,
+        info: ConfirmationInfo,
     ) -> Result<TransactionResponse> {
         let json_spends = coin_spends.iter().map(json_spend).collect();
-        let handle_sends = std::mem::take(&mut info.handle_sends);
-        let key = (!handle_sends.is_empty()).then(|| pending_key(&coin_spends));
-        let summary = self.summarize(coin_spends, info).await?;
-
-        // Other drafts can fill the bounded cache while the preview downloads.
-        // Only start tracking this draft when it is ready to return.
-        if let Some(key) = key {
-            self.remember_handle_sends(key, handle_sends);
-        }
         Ok(TransactionResponse {
-            summary,
+            summary: self.summarize(coin_spends, info).await?,
             coin_spends: json_spends,
         })
     }

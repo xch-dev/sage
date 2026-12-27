@@ -168,22 +168,27 @@ async fn send_can_finish_while_a_bulk_mint_waits_for_nft_data() -> Result<()> {
 }
 
 #[tokio::test]
-async fn bulk_mint_doesnt_select_a_coin_a_concurrent_send_spends() -> Result<()> {
-    let mut app = TestApp::new().await?;
-    let (address, did_id) = wallet_with_did(&mut app).await?;
-    let request = serde_json::from_value(serde_json::json!({
-        "mints": [{}],
-        "did_id": did_id,
-        "fee": 400,
-        "auto_submit": true
-    }))?;
-    let sage = app.sage.read().await;
-    let (sent, minted) = concurrently(
-        Box::pin(sage.send_xch(send(&address, true))),
-        Box::pin(sage.bulk_mint_nfts(request)),
-    )
-    .await;
-    assert_first_wins(&sent, &minted);
+async fn concurrent_mint_and_payment_only_spend_the_coin_once() -> Result<()> {
+    for mint_first in [false, true] {
+        let mut app = TestApp::new().await?;
+        let (address, did_id) = wallet_with_did(&mut app).await?;
+        let request = serde_json::from_value(serde_json::json!({
+            "mints": [{}],
+            "did_id": did_id,
+            "fee": 400,
+            "auto_submit": true
+        }))?;
+        let sage = app.sage.read().await;
+        let payment = Box::pin(sage.send_xch(send(&address, true)));
+        let mint = Box::pin(sage.bulk_mint_nfts(request));
+        if mint_first {
+            let (minted, sent) = concurrently(mint, payment).await;
+            assert_first_wins(&minted, &sent);
+        } else {
+            let (sent, minted) = concurrently(payment, mint).await;
+            assert_first_wins(&sent, &minted);
+        }
+    }
     Ok(())
 }
 
@@ -196,14 +201,18 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
     let wallet = app.sage.read().await.wallet()?;
     let mut lookups = app.xchandles.pause_replies();
 
-    for (current, last_sent) in [(2, None), (1, Some(puzzle_hash(2)))] {
+    for (auto_submit, current, last_sent) in [
+        (true, 2, None),
+        (true, 1, Some(puzzle_hash(2))),
+        (false, 1, Some(puzzle_hash(2))),
+    ] {
         store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
         store_handle(&app, "bob", puzzle_hash(3), |_| {}).await?;
         let request = serde_json::from_value(serde_json::json!({
             "mints": [{"address": "@alice", "royalty_address": "@bob"}],
             "did_id": did_id,
             "fee": 0,
-            "auto_submit": true
+            "auto_submit": auto_submit
         }))?;
         // Bob moved. Alice either moved too, or a payment to a different
         // address completed while the mint was being prepared.
@@ -254,9 +263,8 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         assert_eq!(pending_transactions(&app).await?, before);
     }
 
-    // Explicit confirmation allows the preview. Pause it at the first
-    // peak lookup after revalidation, while other drafts fill the bounded
-    // handle cache. The caller hasn't received this draft yet.
+    // Allow the draft with explicit confirmation. Fill the cache while the
+    // final check is in flight, before the caller receives the preview.
     let request = serde_json::from_value(serde_json::json!({
         "mints": [{"address": "@alice"}],
         "did_id": did_id,
@@ -268,21 +276,23 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         let fill_cache = async {
             lookups.recv().await.unwrap().send(()).unwrap();
             let resume = lookups.recv().await.unwrap();
-            let _peak = sage.peer_state.lock().await;
-            resume.send(()).unwrap();
-            let _spends = wallet.lock_spends().await;
             let mut pending = sage.pending_handle_sends.lock().unwrap();
             for key in 0..64 {
                 pending.insert(puzzle_hash(key), Vec::new());
             }
+            resume
         };
         let mut preview = Box::pin(sage.bulk_mint_nfts(request));
-        tokio::select! {
+        let resume = tokio::select! {
             result = &mut preview => panic!("expected a pending preview: {result:?}"),
             result = timeout(Duration::from_secs(5), fill_cache) => result?,
-        }
+        };
+        // summarize needs the peak. It must already be done by the final
+        // handle check, so holding the peak lock must not stall this draft.
+        let _peak = sage.peer_state.lock().await;
+        resume.send(()).unwrap();
         drop(lookups);
-        preview.await?
+        timeout(Duration::from_secs(5), preview).await??
     };
     assert_eq!(response.nft_ids.len(), 1);
     assert_eq!(response.summary.handles.len(), 1);
