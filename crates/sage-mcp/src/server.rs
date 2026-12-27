@@ -313,20 +313,25 @@ fn outcome_json(outcome: CallOutcome) -> Value {
         } => {
             let (status, message) = if running {
                 ("running", "The user approved this and it's running.")
+            } else if expires_at_ms.is_none() {
+                ("preparing", "Sage is still preparing this for the user.")
             } else {
                 (
                     "waiting_for_approval",
                     "The user has to approve this in Sage.",
                 )
             };
-            json!({
+            let mut waiting = json!({
                 "status": status,
                 "requestId": request_id,
-                "expiresAtMs": expires_at_ms,
                 "message": format!(
                     "{message} Call get_request_result with this requestId to get the result."
                 ),
-            })
+            });
+            if let Some(expires_at_ms) = expires_at_ms {
+                waiting["expiresAtMs"] = json!(expires_at_ms);
+            }
+            waiting
         }
     }
 }
@@ -648,6 +653,24 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_waiting_call_says_what_it_waits_for() {
+        let waiting = |expires_at_ms, running| {
+            outcome_json(CallOutcome::Waiting {
+                request_id: "r".to_string(),
+                expires_at_ms,
+                running,
+            })
+        };
+        let preparing = waiting(None, false);
+        assert_eq!(preparing["status"], "preparing");
+        assert_eq!(preparing["requestId"], "r");
+        assert!(preparing.get("expiresAtMs").is_none());
+        assert_eq!(waiting(Some(5), false)["status"], "waiting_for_approval");
+        assert_eq!(waiting(Some(5), false)["expiresAtMs"], 5);
+        assert_eq!(waiting(Some(5), true)["status"], "running");
     }
 
     #[tokio::test]

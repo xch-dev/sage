@@ -75,7 +75,8 @@ pub(crate) enum CallOutcome {
     /// Not finished yet. The agent collects it with `get_request_result`.
     Waiting {
         request_id: String,
-        expires_at_ms: u64,
+        /// Unset until the user is shown the request.
+        expires_at_ms: Option<u64>,
         running: bool,
     },
 }

@@ -731,7 +731,8 @@ impl AgentBroker {
                 if timed_out {
                     return Ok(CallOutcome::Waiting {
                         request_id: id.to_string(),
-                        expires_at_ms: record.expires_at_ms,
+                        expires_at_ms: (!matches!(record.progress, Progress::Preparing))
+                            .then_some(record.expires_at_ms),
                         running: matches!(record.progress, Progress::Running { .. }),
                     });
                 }
