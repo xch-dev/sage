@@ -238,6 +238,10 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(errors[0].handle.as_deref(), Some("alice"));
         assert_eq!(errors[1].handle.as_deref(), Some("bob"));
+        assert_eq!(errors[0].previous_address, Some(address(3 - current)));
+        assert_eq!(errors[0].address, Some(address(current)));
+        assert_eq!(errors[1].previous_address, Some(address(3)));
+        assert_eq!(errors[1].address, Some(address(4)));
         assert!(
             errors
                 .iter()
@@ -250,16 +254,36 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         assert_eq!(pending_transactions(&app).await?, before);
     }
 
-    // Explicitly confirming the current address allows the mint again.
-    drop(lookups);
-    let response = app
-        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
-            "mints": [{"address": "@alice"}],
-            "did_id": did_id,
-            "fee": 0,
-            "confirmed_handles": [confirm("alice", address(1))]
-        }))?)
-        .await?;
+    // Explicit confirmation allows the preview. Pause it at the first
+    // peak lookup after revalidation, while other drafts fill the bounded
+    // handle cache. The caller hasn't received this draft yet.
+    let request = serde_json::from_value(serde_json::json!({
+        "mints": [{"address": "@alice"}],
+        "did_id": did_id,
+        "fee": 0,
+        "confirmed_handles": [confirm("alice", address(1))]
+    }))?;
+    let response = {
+        let sage = app.sage.read().await;
+        let fill_cache = async {
+            lookups.recv().await.unwrap().send(()).unwrap();
+            let resume = lookups.recv().await.unwrap();
+            let _peak = sage.peer_state.lock().await;
+            resume.send(()).unwrap();
+            let _spends = wallet.lock_spends().await;
+            let mut pending = sage.pending_handle_sends.lock().unwrap();
+            for key in 0..64 {
+                pending.insert(puzzle_hash(key), Vec::new());
+            }
+        };
+        let mut preview = Box::pin(sage.bulk_mint_nfts(request));
+        tokio::select! {
+            result = &mut preview => panic!("expected a pending preview: {result:?}"),
+            result = timeout(Duration::from_secs(5), fill_cache) => result?,
+        }
+        drop(lookups);
+        preview.await?
+    };
     assert_eq!(response.nft_ids.len(), 1);
     assert_eq!(response.summary.handles.len(), 1);
     assert_eq!(response.summary.handles[0].handle, "alice");
@@ -297,13 +321,32 @@ async fn bulk_mint_releases_the_spend_lock_before_loading_the_preview() -> Resul
     // With no fee rate, the first peak lookup is in summarize. Stop it
     // there, before it can fetch the NFT preview by hash.
     let _peak = sage.peer_state.lock().await;
+    let mut preview = Box::pin(sage.bulk_mint_nfts(request));
     tokio::select! {
         biased;
-        result = Box::pin(sage.bulk_mint_nfts(request)) => panic!("expected a pending preview: {result:?}"),
+        result = &mut preview => panic!("expected a pending preview: {result:?}"),
         guard = timeout(Duration::from_secs(5), wallet.lock_spends()) => {
             drop(guard.expect("the preview should not hold up other spends"));
         }
     }
+
+    // Retain the mint lock until the preview releases its downloaded files.
+    let invalid = serde_json::from_value(serde_json::json!({
+        "mints": [{"data_hash": "00"}],
+        "did_id": did_id,
+        "fee": 0
+    }))?;
+    let mut next = Box::pin(sage.bulk_mint_nfts(invalid));
+    tokio::select! {
+        biased;
+        result = &mut next => panic!("second mint started during preview: {result:?}"),
+        () = std::future::ready(()) => (),
+    }
+    drop(preview);
+    assert!(matches!(
+        timeout(Duration::from_secs(5), next).await?,
+        Err(sage::Error::InvalidHash(_))
+    ));
     Ok(())
 }
 

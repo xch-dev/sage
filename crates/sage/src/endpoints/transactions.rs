@@ -23,8 +23,8 @@ use tokio::time::timeout;
 use crate::{
     ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
     json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, rust_bundle,
-    rust_spend, selectable_coin_ids,
+    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, pending_key,
+    rust_bundle, rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -398,8 +398,10 @@ impl Sage {
             nft_ids.push(Address::new(nft.info.launcher_id, "nft".to_string()).encode()?);
         }
 
-        self.submit_or_remember(&coin_spends, req.auto_submit, &mut info, &spends)
-            .await?;
+        if req.auto_submit {
+            self.submit_created(&coin_spends, &mut info, &spends)
+                .await?;
+        }
         // The summary can still download previews when the caller supplied
         // hashes. At this point we're done selecting and recording spends.
         drop(spends);
@@ -753,41 +755,43 @@ impl Sage {
         mut info: ConfirmationInfo,
         spends: &SpendGuard<'_>,
     ) -> Result<TransactionResponse> {
-        self.submit_or_remember(&coin_spends, auto_submit, &mut info, spends)
-            .await?;
+        if auto_submit {
+            self.submit_created(&coin_spends, &mut info, spends).await?;
+        }
         self.transaction_response(coin_spends, info).await
     }
 
-    async fn submit_or_remember(
+    async fn submit_created(
         &self,
         coin_spends: &[CoinSpend],
-        auto_submit: bool,
         info: &mut ConfirmationInfo,
         spends: &SpendGuard<'_>,
     ) -> Result<()> {
-        let handle_sends = std::mem::take(&mut info.handle_sends);
-
-        if auto_submit {
-            // The handles were resolved while the transaction was created, so there is
-            // nothing to check again.
-            let spend_bundle = self.sign(coin_spends.to_vec(), false).await?;
-            self.submit_unchecked(spend_bundle, spends).await?;
-            self.record_handle_sends(&handle_sends).await;
-        } else {
-            self.remember_handle_sends(coin_spends, handle_sends);
-        }
+        // The handles were verified while the transaction was created.
+        let spend_bundle = self.sign(coin_spends.to_vec(), false).await?;
+        self.submit_unchecked(spend_bundle, spends).await?;
+        self.record_handle_sends(&std::mem::take(&mut info.handle_sends))
+            .await;
         Ok(())
     }
 
     async fn transaction_response(
         &self,
         coin_spends: Vec<CoinSpend>,
-        info: ConfirmationInfo,
+        mut info: ConfirmationInfo,
     ) -> Result<TransactionResponse> {
         let json_spends = coin_spends.iter().map(json_spend).collect();
+        let handle_sends = std::mem::take(&mut info.handle_sends);
+        let key = (!handle_sends.is_empty()).then(|| pending_key(&coin_spends));
+        let summary = self.summarize(coin_spends, info).await?;
 
+        // Other drafts can fill the bounded cache while the preview downloads.
+        // Only start tracking this draft when it is ready to return.
+        if let Some(key) = key {
+            self.remember_handle_sends(key, handle_sends);
+        }
         Ok(TransactionResponse {
-            summary: self.summarize(coin_spends, info).await?,
+            summary,
             coin_spends: json_spends,
         })
     }

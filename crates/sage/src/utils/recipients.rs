@@ -374,7 +374,7 @@ impl Sage {
 
     /// Remembers the handle recipients of a transaction which wasn't submitted, so that
     /// they can be checked again when it is.
-    pub(crate) fn remember_handle_sends(&self, coin_spends: &[CoinSpend], sends: Vec<HandleSend>) {
+    pub(crate) fn remember_handle_sends(&self, key: Bytes32, sends: Vec<HandleSend>) {
         if sends.is_empty() {
             return;
         }
@@ -382,7 +382,7 @@ impl Sage {
         self.pending_handle_sends
             .lock()
             .expect("pending handle sends lock poisoned")
-            .insert(pending_key(coin_spends), sends);
+            .insert(key, sends);
     }
 
     /// Resolves the handle recipients of a transaction again right before it's submitted,
