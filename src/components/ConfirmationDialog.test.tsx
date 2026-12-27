@@ -137,8 +137,13 @@ function summary(
   } as unknown as TransactionSummary;
 }
 
-function spend(coin_id: string, asset: unknown, outputs: unknown[]) {
-  return { coin_id, amount: 1, address: 'txch1own', asset, outputs };
+function spend(
+  coin_id: string,
+  asset: unknown,
+  outputs: unknown[],
+  amount = 1,
+) {
+  return { coin_id, amount, address: 'txch1own', asset, outputs };
 }
 
 function show(children: ReactNode) {
@@ -550,6 +555,86 @@ describe('TransactionReview', () => {
       expect(screen.queryAllByText(/also spends 1 coin/)).toHaveLength(count);
     },
   );
+
+  it('only warns about payments that are not guaranteed', () => {
+    const notGuaranteed = /^This payment isn't guaranteed\./;
+    const spent = {
+      fee: 5e11,
+      declared_fee: 0,
+      inputs: [spend('own', xch, [output(ALICE, 5e11, true)], 1e12)],
+    };
+    show(<TransactionReview summary={summary(spent)} source='external' />);
+    expect(screen.getAllByText('You')).toHaveLength(1);
+    expect(screen.getByText('Undeclared Fee')).toBeTruthy();
+    expect(screen.queryByText(notGuaranteed)).toBeNull();
+    cleanup();
+
+    // Getting as much as the fee doesn't make up for it.
+    const unguaranteed_payments = [
+      spend('gift', xch, [output(BOB, 5e11, true)], 5e11),
+    ];
+    show(
+      <TransactionReview
+        summary={summary({ ...spent, unguaranteed_payments })}
+        source='external'
+      />,
+    );
+    expect(screen.getAllByText('You')).toHaveLength(2);
+    expect(screen.getByText('Undeclared Fee')).toBeTruthy();
+    expect(screen.getAllByText(notGuaranteed)).toHaveLength(1);
+  });
+
+  it.each([
+    ['external', 1],
+    ['wallet', 0],
+  ] as const)(
+    "warns when an %s transaction doesn't say where a token goes",
+    (source, count) => {
+      show(
+        <TransactionReview
+          summary={summary({
+            inputs: [
+              spend('token', cat, [output(ALICE, 400, true)], 1000),
+              spend('paid', { ...cat, asset_id: 'b', ticker: 'PAID' }, [], 0),
+            ],
+          })}
+          source={source}
+        />,
+      );
+      const warnings = screen.queryAllByText(/^This transaction spends more/);
+      expect(warnings).toHaveLength(count);
+      if (count) expect(warnings[0].textContent).toMatch(/the rest: TXCH$/);
+    },
+  );
+
+  it('says who can still take something back, wherever it is listed', () => {
+    const clawback = { sender_address: BOB, receiver_address: ALICE };
+    show(
+      <TransactionReview
+        summary={summary({
+          inputs: [
+            spend(
+              'token',
+              { ...cat, revocation_address: BOB },
+              [{ ...output(ALICE, 1000), clawback }],
+              1000,
+            ),
+          ],
+        })}
+        source='external'
+      />,
+    );
+    // What's sent, and its coin.
+    expect(
+      screen.getAllByText(
+        `Until it's claimed, this can be taken back by ${BOB}`,
+      ),
+    ).toHaveLength(2);
+    // The coin that's spent, too.
+    expect(
+      screen.getAllByText('The issuer can take this token back at any time.'),
+    ).toHaveLength(3);
+  });
 
   it.each([
     [false, 'Verified'],

@@ -61,6 +61,7 @@ export function TransactionReview({
         summary={summary}
         // The ones this wallet builds can spend the coins of an offer's maker, or a launcher.
         unlistedCoins={source === 'external' ? transaction.unlistedCoins : 0}
+        unaccounted={source === 'external' ? transaction.unaccounted : []}
       />
 
       {showSent && <SentAssets sent={sent} source={source} />}
@@ -107,9 +108,11 @@ function feePerCost({ fee, cost }: TransactionSummary): BigNumber | null {
 function TransactionWarnings({
   summary,
   unlistedCoins,
+  unaccounted,
 }: {
   summary: TransactionSummary;
   unlistedCoins: number;
+  unaccounted: string[];
 }) {
   const { unit } = useWalletState().sync;
   const ticker = unit.ticker;
@@ -118,6 +121,7 @@ function TransactionWarnings({
   const rate = feePerCost(summary);
   const rateLabel = rate?.toString();
   const minimumLabel = minimum?.toString();
+  const names = unaccounted.join(', ');
 
   return (
     <>
@@ -154,6 +158,21 @@ function TransactionWarnings({
         declaredFee={summary.declared_fee}
         unit={unit}
       />
+
+      {unaccounted.length > 0 && (
+        <Alert variant='warning'>
+          <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
+          <AlertTitle>
+            <Trans>Something is left out</Trans>
+          </AlertTitle>
+          <AlertDescription className='wrap-anywhere'>
+            <Trans>
+              This transaction spends more than it&apos;s certain to send
+              anywhere, so you could lose the rest: {names}
+            </Trans>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {unlistedCoins > 0 && (
         <Alert variant='warning'>
