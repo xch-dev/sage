@@ -29,11 +29,16 @@ pub struct PeerInfo {
     /// Whether the peer announces the wallet's mempool transactions (CHIP-26). Nodes older than
     /// that don't, so the wallet would only see its transactions once they're confirmed.
     pub sends_mempool_updates: bool,
+    /// Don't subscribe again on this connection until its old subscriptions are cleared.
+    pub(super) clearing_subscriptions: Option<JoinHandle<()>>,
 }
 
 impl Drop for PeerInfo {
     fn drop(&mut self) {
         self.receive_message_task.abort();
+        if let Some(task) = &self.clearing_subscriptions {
+            task.abort();
+        }
     }
 }
 
@@ -178,11 +183,28 @@ impl PeerState {
     }
 
     pub(super) fn sync_peer_at_least(&self, height: u32) -> Option<WalletPeer> {
+        self.select_sync_peer(height, false)
+    }
+
+    /// A working subscription should only move for a capability it lacks.
+    pub(super) fn mempool_upgrade(&self, ip: IpAddr, height: u32) -> Option<WalletPeer> {
+        if self.peer(ip)?.sends_mempool_updates {
+            return None;
+        }
+        self.select_sync_peer(height, true)
+    }
+
+    fn select_sync_peer(&self, height: u32, upgrade: bool) -> Option<WalletPeer> {
         let agreed_peak = self.agreed_peak();
 
         self.peers
             .values()
             .filter(|info| info.claimed_peak >= height)
+            .filter(|info| {
+                info.clearing_subscriptions
+                    .as_ref()
+                    .is_none_or(JoinHandle::is_finished)
+            })
             .max_by_key(|info| {
                 (
                     is_near(info.claimed_peak, agreed_peak),
@@ -190,22 +212,22 @@ impl PeerState {
                     info.claimed_peak,
                 )
             })
+            // Outlying peaks are a fallback only for wallets without a subscription.
+            .filter(|info| {
+                !upgrade || (info.sends_mempool_updates && is_near(info.claimed_peak, agreed_peak))
+            })
             .map(|info| info.peer.clone())
     }
 
-    /// Only replace a working subscription for a capability it lacks. An outlying
-    /// peak may be a fallback for an idle wallet, but shouldn't displace a live peer.
-    pub(super) fn has_mempool_upgrade(&self, ip: IpAddr, minimum_height: u32) -> bool {
-        if self.peer(ip).is_none_or(|peer| peer.sends_mempool_updates) {
-            return false;
+    pub(super) fn clear_peer_subscriptions(&mut self, ip: IpAddr) {
+        if let Some(info) = self.peers.get_mut(&ip) {
+            let peer = info.peer.clone();
+            info.clearing_subscriptions = Some(tokio::spawn(async move {
+                if let Err(error) = peer.unsubscribe().await {
+                    debug!("Failed to clear subscriptions from {ip}: {error}");
+                }
+            }));
         }
-
-        let agreed_peak = self.agreed_peak();
-        self.peers.values().any(|peer| {
-            peer.sends_mempool_updates
-                && peer.claimed_peak >= minimum_height
-                && is_near(peer.claimed_peak, agreed_peak)
-        })
     }
 
     pub(super) fn set_sends_mempool_updates(&mut self, ip: IpAddr) {
@@ -295,6 +317,7 @@ impl PeerState {
                 receive_message_task: tokio::spawn(async {}),
                 user_managed: false,
                 sends_mempool_updates: false,
+                clearing_subscriptions: None,
             },
         );
     }
@@ -364,6 +387,7 @@ mod tests {
                 receive_message_task: tokio::spawn(async {}),
                 user_managed,
                 sends_mempool_updates: false,
+                clearing_subscriptions: None,
             },
         );
         Ok(ip)
@@ -431,20 +455,20 @@ mod tests {
         // One that's too far behind isn't preferred.
         state.set_sends_mempool_updates(older);
         assert_eq!(sync_addr(&state), addr(&state, old));
-        assert!(!state.has_mempool_upgrade(old, 0));
+        assert!(state.mempool_upgrade(old, 0).is_none());
 
         // One a few blocks behind is.
         let new = add_peer(&mut state, 6, 30 - MAX_PEER_LAG, now, false).await?;
         state.set_sends_mempool_updates(new);
         assert_eq!(sync_addr(&state), addr(&state, new));
-        assert!(state.has_mempool_upgrade(old, 27));
-        assert!(!state.has_mempool_upgrade(old, 28));
+        assert!(state.mempool_upgrade(old, 27).is_some());
+        assert!(state.mempool_upgrade(old, 28).is_none());
 
         // Among those, the highest peak wins.
         let newer = add_peer(&mut state, 7, 29, now, false).await?;
         state.set_sends_mempool_updates(newer);
         assert_eq!(sync_addr(&state), addr(&state, newer));
-        assert!(!state.has_mempool_upgrade(new, 0));
+        assert!(state.mempool_upgrade(new, 0).is_none());
 
         Ok(())
     }

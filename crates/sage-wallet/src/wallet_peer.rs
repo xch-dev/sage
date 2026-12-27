@@ -434,16 +434,19 @@ impl WalletPeer {
     }
 
     pub async fn unsubscribe(&self) -> Result<(), WalletError> {
-        self.request_infallible::<RespondRemovePuzzleSubscriptions, _>(
-            Duration::from_secs(10),
-            RequestRemovePuzzleSubscriptions::new(None),
-        )
-        .await?;
-        self.request_infallible::<RespondRemoveCoinSubscriptions, _>(
-            Duration::from_secs(10),
-            RequestRemoveCoinSubscriptions::new(None),
-        )
-        .await?;
+        // A slow reply for either kind shouldn't prevent clearing the other.
+        let (puzzles, coins) = tokio::join!(
+            self.request_infallible::<RespondRemovePuzzleSubscriptions, _>(
+                Duration::from_secs(10),
+                RequestRemovePuzzleSubscriptions::new(None),
+            ),
+            self.request_infallible::<RespondRemoveCoinSubscriptions, _>(
+                Duration::from_secs(10),
+                RequestRemoveCoinSubscriptions::new(None),
+            ),
+        );
+        puzzles?;
+        coins?;
 
         Ok(())
     }
@@ -644,6 +647,22 @@ mod tests {
     fn coin_state(parent_coin_info: Bytes32, amount: u64) -> CoinState {
         let coin = Coin::new(parent_coin_info, Bytes32::default(), amount);
         CoinState::new(coin, None, Some(1))
+    }
+
+    #[tokio::test]
+    async fn both_subscriptions_are_cleared_without_waiting_for_a_reply() -> anyhow::Result<()> {
+        let (peer, mut node) = connect_to_test().await?;
+        let task = tokio::spawn(async move { peer.unsubscribe().await });
+        let requests = timeout(ATTEMPT_TIMEOUT, async {
+            let first = next_request(&mut node).await?;
+            let second = next_request(&mut node).await?;
+            anyhow::Ok([first.msg_type, second.msg_type])
+        })
+        .await??;
+        assert!(requests.contains(&ProtocolMessageTypes::RequestRemovePuzzleSubscriptions));
+        assert!(requests.contains(&ProtocolMessageTypes::RequestRemoveCoinSubscriptions));
+        task.abort();
+        Ok(())
     }
 
     /// Switching wallets stops everything that's still waiting for a reply. The replies still

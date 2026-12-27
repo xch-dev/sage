@@ -504,6 +504,7 @@ impl SyncManager {
             last_peak_at: Instant::now(),
             user_managed,
             sends_mempool_updates: false,
+            clearing_subscriptions: None,
             receive_message_task: tokio::spawn(async move {
                 while let Some(message) = receiver.recv().await {
                     debug!("Received message from peer {}: {:?}", ip, message.msg_type);
