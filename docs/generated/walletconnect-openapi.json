@@ -3,7 +3,7 @@
   "info": {
     "title": "Sage WalletConnect",
     "version": "0.14.0",
-    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nUse decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.\n\nSigning requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.\n\nFor errors such as `not_found` and `rate_limited`, Sage sends JSON-RPC error code 4001. When `error.data` is present, read `JSON.parse(error.data).code` for the specific code. For example, a missing offer includes `{\"code\":\"not_found\"}` as a JSON string."
+    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nUse decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.\n\nSigning requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.\n\nA session can have 3 requests waiting for approval. On `too_many_pending_requests` (-32005), wait for one to finish. On `wrong_wallet` (4100), switch back to the session’s wallet and network.\n\nCode 4001 can mean rejection or a request error such as `not_found` or `rate_limited`. If present, parse `error.data` as JSON. It can contain a specific `code` (for example, `{\"code\":\"not_found\"}`) or a list of affected `recipients`."
   },
   "paths": {
     "/chip0002_chainId": {
@@ -135,7 +135,7 @@
         "operationId": "chip0002_getAssetCoins",
         "tags": ["Coins"],
         "summary": "List coins for an asset",
-        "description": "For XCH set `type` and `assetId` to null. Use a hex asset ID for a CAT. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.\n\nSage does not prompt for this method after session approval.",
+        "description": "A null `type` always selects XCH and ignores `assetId`. For a CAT set `type` to `cat` and pass a 64-digit hex ID without `0x`. For `nft` or `did`, use a Bech32m ID (`nft1…` or `did:chia:1…`) or null for the entire category. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -167,7 +167,7 @@
         "operationId": "chip0002_getAssetBalance",
         "tags": ["Coins"],
         "summary": "Get an asset balance",
-        "description": "Set both fields to null for XCH. Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select. A watch-only wallet reports no spendable coins.\n\nSage does not prompt for this method after session approval.",
+        "description": "A null `type` always selects XCH and ignores `assetId`. For a CAT set `type` to `cat` and pass a 64-digit hex ID without `0x`. For `nft` or `did`, use a Bech32m ID (`nft1…` or `did:chia:1…`) or null for the entire category. Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select. A watch-only wallet reports no spendable coins.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -187,6 +187,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/chip0002_getAssetBalanceResult"
+                },
+                "example": {
+                  "confirmed": "900",
+                  "spendable": "0",
+                  "spendableCoinCount": 0
                 }
               }
             }
@@ -280,7 +285,8 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/chip0002_sendTransactionResult"
-                }
+                },
+                "example": { "status": 1, "error": null }
               }
             }
           }
@@ -321,7 +327,7 @@
         "operationId": "chia_createPartialOffer",
         "tags": ["Offers"],
         "summary": "Create a partially fillable offer",
-        "description": "Submits a transaction locking the offered funds. `fee` pays for creation, `requiredFee` applies per fill, and `minRequestAmount` sets the minimum requested per fill. `expiresAt` uses Unix seconds.\n\nSage asks the user to approve each request.",
+        "description": "Trades two different fungible assets (XCH or CATs) in positive whole mojos. Sage submits a transaction that locks the offered funds on chain. `fee` pays for creation and `requiredFee` applies per fill. Set `minRequestAmount` between one mojo and the requested amount inclusive. Optional `expiresAt` uses Unix seconds.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -329,6 +335,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/chia_createPartialOfferParams"
+              },
+              "example": {
+                "offerAsset": { "assetId": "", "amount": "1000000000000" },
+                "requestAsset": {
+                  "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "amount": "1000"
+                },
+                "minRequestAmount": "100"
               }
             }
           }
@@ -383,7 +397,7 @@
         "operationId": "chia_createOffer",
         "tags": ["Offers"],
         "summary": "Create a signed offer",
-        "description": "Specify what the maker offers and requests. The result contains the signed offer and its ID. Use `expiresAt` for a Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nSage asks the user to approve each request.",
+        "description": "Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -391,6 +405,15 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/chia_createOfferParams"
+              },
+              "example": {
+                "offerAssets": [{ "assetId": "", "amount": "1000000000000" }],
+                "requestAssets": [
+                  {
+                    "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "amount": "1000"
+                  }
+                ]
               }
             }
           }
@@ -414,7 +437,7 @@
         "operationId": "chia_cancelOffer",
         "tags": ["Offers"],
         "summary": "Cancel an offer",
-        "description": "By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. Open partial offers cannot be removed this way.\n\nSage asks the user to approve each request.",
+        "description": "By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. A partial offer with unknown terms can be removed locally. Import its terms before cancelling on chain. A partial offer with known terms must be completed or cancelled before removal, even after expiry.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -445,7 +468,7 @@
         "operationId": "chia_getAllOffers",
         "tags": ["Offers"],
         "summary": "List saved offers",
-        "description": "Returns up to 50 offers by default, newest first, and a total before pagination. Filter by status or kind. The maximum page size is 100.\n\nSage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.",
+        "description": "Returns up to 50 offers by default, newest first, and a total before pagination. Filter by status or kind. The maximum page size is 100. When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `\"0\"` as a placeholder. Treat the price as unknown.\n\nSage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.",
         "x-sage-approval": "includeOfferData",
         "requestBody": {
           "required": false,
@@ -482,7 +505,7 @@
         "operationId": "chia_getOfferRecord",
         "tags": ["Offers"],
         "summary": "Look up a saved offer",
-        "description": "Pass the 32-byte offer ID as 64 hex digits. A missing offer produces a `not_found` error.\n\nSage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.",
+        "description": "Pass the 32-byte offer ID as 64 hex digits. A missing offer produces a `not_found` error. When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `\"0\"` as a placeholder. Treat the price as unknown.\n\nSage asks for approval only when `includeOfferData` is true. Signed offers can be taken by anyone who has them.",
         "x-sage-approval": "includeOfferData",
         "requestBody": {
           "required": true,
@@ -1297,7 +1320,7 @@
           "partial"
         ],
         "additionalProperties": false,
-        "description": "An offer from the maker’s perspective. The signed offer string is optional and requires approval to share."
+        "description": "An offer from the maker’s perspective. The signed offer string is optional and requires approval to share. When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `\"0\"` as a placeholder. Treat the price as unknown."
       },
       "OfferAsset": {
         "type": "object",
@@ -1380,7 +1403,7 @@
           "fills"
         ],
         "additionalProperties": false,
-        "description": "A partial offer’s remaining funds, terms and fills. Amounts that depend on unknown terms are null."
+        "description": "A partial offer’s remaining funds, terms and fills. When terms are unknown, fields such as `remainingRequestedAmount` and `priceNumerator` here are null."
       },
       "Handle": {
         "type": "object",

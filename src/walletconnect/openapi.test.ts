@@ -64,9 +64,12 @@ describe('WalletConnect OpenAPI', () => {
     expect(expand(schema)).toEqual(
       expand(z.toJSONSchema(paramsType, { io: 'input' })),
     );
-    expect(
-      expand(post.responses['200'].content['application/json'].schema),
-    ).toEqual(expand(z.toJSONSchema(returnType, { io: 'output' })));
+    const response = post.responses['200'].content['application/json'];
+    if (response.example !== undefined)
+      expect(returnType.parse(response.example)).toEqual(response.example);
+    expect(expand(response.schema)).toEqual(
+      expand(z.toJSONSchema(returnType, { io: 'output' })),
+    );
     const approval = post['x-sage-approval'];
     expect(approval === 'required').toBe(requiresApproval(name, {}));
     expect(approval !== 'none').toBe(
@@ -74,7 +77,25 @@ describe('WalletConnect OpenAPI', () => {
     );
   });
 
-  it('explains pending funds and the limits of peer acknowledgements', () => {
+  it('supplies valid examples where viewers invent forbidden fields or statuses', () => {
+    for (const name of ['chia_createOffer', 'chia_createPartialOffer']) {
+      const { example } =
+        spec.paths['/' + name].post.requestBody.content['application/json'];
+      expect(example).toBeDefined();
+      expect(example).not.toHaveProperty('expiresAtSecond');
+    }
+    const { post } = spec.paths['/chip0002_sendTransaction'];
+    expect(
+      post.responses['200'].content['application/json'].example,
+    ).toBeDefined();
+  });
+
+  it('explains the effect of asset filters and the limits of peer acknowledgements', () => {
+    for (const name of ['chip0002_getAssetBalance', 'chip0002_getAssetCoins']) {
+      expect(spec.paths['/' + name].post.description).toMatch(
+        /null.*XCH.*cat.*64/,
+      );
+    }
     for (const name of ['chip0002_getAssetBalance', 'chia_getWalletBalances']) {
       expect(spec.paths['/' + name].post.description).toMatch(
         /confirmed.*pending.*spendable/,
@@ -99,12 +120,27 @@ describe('WalletConnect OpenAPI', () => {
       'transaction ID',
     );
     expect(spec.info.description).toContain('error.data');
+    expect(spec.info.description).toContain('recipients');
+    expect(spec.info.description).toContain('too_many_pending_requests');
     expect(spec.info.description).toContain('unsigned 32-bit');
     for (const name of ['chia_resolveHandle', 'chia_getHandle']) {
       expect(spec.paths['/' + name].post.description).toMatch(
         /20.*rate_limited/,
       );
     }
+  });
+
+  it('explains offer reservations and unknown partial offer terms', () => {
+    expect(spec.paths['/chia_createOffer'].post.description).toMatch(
+      /reserves.*coins/,
+    );
+    expect(spec.paths['/chia_createPartialOffer'].post.description).toMatch(
+      /different.*minRequestAmount/,
+    );
+    expect(spec.paths['/chia_cancelOffer'].post.description).toContain(
+      'unknown terms',
+    );
+    expect(schemas.Offer.description).toMatch(/isVerified.*"0".*placeholder/);
   });
 
   it('links offer lists and individual results to the same documented offer', () => {

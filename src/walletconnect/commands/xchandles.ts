@@ -3,7 +3,11 @@ import { xchandlesEnabled } from '@/lib/features';
 import { t } from '@lingui/core/macro';
 import { Params, Return } from '../commands';
 import { WalletConnectError } from '../errors';
-import { RESOLVE_LIMIT, RESOLVE_WINDOW_MS } from '../limits';
+import {
+  OWNED_HANDLES_PAGE_SIZE,
+  RESOLVE_LIMIT,
+  RESOLVE_WINDOW_MS,
+} from '../limits';
 
 type WalletConnectHandle = Return<'chia_resolveHandle'>;
 
@@ -151,7 +155,7 @@ export async function handleGetOwnedHandles(
       include_unverified: false,
       refresh: false,
       offset: params?.offset ?? 0,
-      limit: params?.limit ?? 50,
+      limit: params?.limit ?? OWNED_HANDLES_PAGE_SIZE,
     });
 
     return {

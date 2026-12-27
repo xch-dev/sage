@@ -4,14 +4,26 @@ import type { WalletConnectCommand } from './commands';
 import {
   CONTACT_NAME_LIMIT,
   CONTACT_NOTE_LIMIT,
+  CONTACTS_PAGE,
+  OFFERS_PAGE,
+  OWNED_HANDLES_PAGE_SIZE,
   RESOLVE_LIMIT,
   RESOLVE_WINDOW_MS,
 } from './limits';
+import {
+  MAX_PENDING_REQUESTS_PER_SESSION,
+  TOO_MANY_PENDING_REQUESTS_ERROR,
+  WRONG_WALLET_ERROR,
+} from './sessions';
 
+const assetFilter =
+  'A null `type` always selects XCH and ignores `assetId`. For a CAT set `type` to `cat` and pass a 64-digit hex ID without `0x`. For `nft` or `did`, use a Bech32m ID (`nft1…` or `did:chia:1…`) or null for the entire category.';
 const balances =
   'Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select.';
 const messageEncoding =
   'Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `"123456"` signs three bytes. Other messages use UTF-8.';
+const partialTerms =
+  'When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `"0"` as a placeholder. Treat the price as unknown.';
 const lookupLimit = `The two live handle lookups share a limit of ${RESOLVE_LIMIT} requests per ${RESOLVE_WINDOW_MS / 1000} seconds. On \`rate_limited\`, wait for the oldest request to leave that window before retrying.`;
 
 // Keep the reference text out of the wallet bundle. Adding a method requires
@@ -40,12 +52,14 @@ const methods = {
   chip0002_getAssetCoins: [
     'Coins',
     'List coins for an asset',
-    'For XCH set `type` and `assetId` to null. Use a hex asset ID for a CAT. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.',
+    assetFilter +
+      ' The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.',
   ],
   chip0002_getAssetBalance: [
     'Coins',
     'Get an asset balance',
-    'Set both fields to null for XCH. ' +
+    assetFilter +
+      ' ' +
       balances +
       ' A watch-only wallet reports no spendable coins.',
   ],
@@ -68,12 +82,12 @@ const methods = {
   chia_createOffer: [
     'Offers',
     'Create a signed offer',
-    'Specify what the maker offers and requests. The result contains the signed offer and its ID. Use `expiresAt` for a Unix timestamp in seconds. Sage rejects `expiresAtSecond`.',
+    'Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.',
   ],
   chia_createPartialOffer: [
     'Offers',
     'Create a partially fillable offer',
-    'Submits a transaction locking the offered funds. `fee` pays for creation, `requiredFee` applies per fill, and `minRequestAmount` sets the minimum requested per fill. `expiresAt` uses Unix seconds.',
+    'Trades two different fungible assets (XCH or CATs) in positive whole mojos. Sage submits a transaction that locks the offered funds on chain. `fee` pays for creation and `requiredFee` applies per fill. Set `minRequestAmount` between one mojo and the requested amount inclusive. Optional `expiresAt` uses Unix seconds.',
   ],
   chia_importOffer: [
     'Offers',
@@ -88,17 +102,19 @@ const methods = {
   chia_cancelOffer: [
     'Offers',
     'Cancel an offer',
-    'By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. Open partial offers cannot be removed this way.',
+    'By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. A partial offer with unknown terms can be removed locally. Import its terms before cancelling on chain. A partial offer with known terms must be completed or cancelled before removal, even after expiry.',
   ],
   chia_getAllOffers: [
     'Offers',
     'List saved offers',
-    'Returns up to 50 offers by default, newest first, and a total before pagination. Filter by status or kind. The maximum page size is 100.',
+    `Returns up to ${OFFERS_PAGE.default} offers by default, newest first, and a total before pagination. Filter by status or kind. The maximum page size is ${OFFERS_PAGE.max}. ` +
+      partialTerms,
   ],
   chia_getOfferRecord: [
     'Offers',
     'Look up a saved offer',
-    'Pass the 32-byte offer ID as 64 hex digits. A missing offer produces a `not_found` error.',
+    'Pass the 32-byte offer ID as 64 hex digits. A missing offer produces a `not_found` error. ' +
+      partialTerms,
   ],
   chia_getNfts: [
     'NFTs',
@@ -151,12 +167,12 @@ const methods = {
   chia_getOwnedHandles: [
     'XCHandles',
     'List owned handles',
-    'Lists previously verified handles owned by the wallet without refreshing them. The default page size is 50.',
+    `Lists previously verified handles owned by the wallet without refreshing them. The default page size is ${OWNED_HANDLES_PAGE_SIZE}.`,
   ],
   chia_getContacts: [
     'Contacts',
     'Read a page of contacts',
-    'Searches the address book. Each approval shares up to 100 contacts, with a default of 50. Handle resolutions are cached.',
+    `Searches the address book. Each approval shares up to ${CONTACTS_PAGE.max} contacts, with a default of ${CONTACTS_PAGE.default}. Handle resolutions are cached.`,
   ],
   chia_addContact: [
     'Contacts',
@@ -170,9 +186,17 @@ const methods = {
 
 // Viewers can otherwise suggest a maximum integer as the first page offset
 // or fill mutually dependent fields with unrelated placeholder strings.
-const examples: { [M in WalletConnectCommand]?: wire.Params<M> } = {
+const xch = { assetId: '', amount: '1000000000000' };
+const cat = { assetId: 'a'.repeat(64), amount: '1000' };
+const requests: { [M in WalletConnectCommand]?: wire.Params<M> } = {
   chip0002_getAssetBalance: { type: null, assetId: null },
   chip0002_getAssetCoins: { type: null, assetId: null, limit: 10 },
+  chia_createOffer: { offerAssets: [xch], requestAssets: [cat] },
+  chia_createPartialOffer: {
+    offerAsset: xch,
+    requestAsset: cat,
+    minRequestAmount: '100',
+  },
   chia_getAllOffers: {
     offset: 0,
     limit: 10,
@@ -182,6 +206,15 @@ const examples: { [M in WalletConnectCommand]?: wire.Params<M> } = {
   chia_getOfferRecord: { id: 'a'.repeat(64), includeOfferData: false },
   chia_getContacts: { offset: 0, limit: 10 },
   chia_getWalletBalances: { assetIds: [null] },
+};
+
+const results: { [M in WalletConnectCommand]?: wire.Return<M> } = {
+  chip0002_sendTransaction: { status: 1, error: null },
+  chip0002_getAssetBalance: {
+    confirmed: '900',
+    spendable: '0',
+    spendableCoinCount: 0,
+  },
 };
 
 const approvalNotes = {
@@ -269,7 +302,8 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.offerRecord, {
       id: 'Offer',
       description:
-        'An offer from the maker’s perspective. The signed offer string is optional and requires approval to share.',
+        'An offer from the maker’s perspective. The signed offer string is optional and requires approval to share. ' +
+        partialTerms,
     })
     .add(wire.offerAssetRecord, {
       id: 'OfferAsset',
@@ -279,7 +313,7 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.partialOfferRecord, {
       id: 'PartialOffer',
       description:
-        'A partial offer’s remaining funds, terms and fills. Amounts that depend on unknown terms are null.',
+        'A partial offer’s remaining funds, terms and fills. When terms are unknown, fields such as `remainingRequestedAmount` and `priceNumerator` here are null.',
     })
     .add(wire.handleRecord, {
       id: 'Handle',
@@ -329,7 +363,7 @@ export function walletConnectOpenApi(version: string) {
                 inputs,
                 command.paramsType,
                 method + 'Params',
-                examples[method],
+                requests[method],
               ),
             },
             responses: {
@@ -339,6 +373,7 @@ export function walletConnectOpenApi(version: string) {
                   outputs,
                   command.returnType,
                   method + 'Result',
+                  results[method],
                 ),
               },
             },
@@ -357,7 +392,8 @@ export function walletConnectOpenApi(version: string) {
         'Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.',
         'Use decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.',
         'Signing requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.',
-        'For errors such as `not_found` and `rate_limited`, Sage sends JSON-RPC error code 4001. When `error.data` is present, read `JSON.parse(error.data).code` for the specific code. For example, a missing offer includes `{"code":"not_found"}` as a JSON string.',
+        `A session can have ${MAX_PENDING_REQUESTS_PER_SESSION} requests waiting for approval. On \`too_many_pending_requests\` (${TOO_MANY_PENDING_REQUESTS_ERROR.code}), wait for one to finish. On \`wrong_wallet\` (${WRONG_WALLET_ERROR.code}), switch back to the session’s wallet and network.`,
+        'Code 4001 can mean rejection or a request error such as `not_found` or `rate_limited`. If present, parse `error.data` as JSON. It can contain a specific `code` (for example, `{"code":"not_found"}`) or a list of affected `recipients`.',
       ].join('\n\n'),
     },
     paths,

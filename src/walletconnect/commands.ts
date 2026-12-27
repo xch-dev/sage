@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { CONTACT_NAME_LIMIT, CONTACT_NOTE_LIMIT } from './limits';
+import {
+  CONTACT_NAME_LIMIT,
+  CONTACT_NOTE_LIMIT,
+  CONTACTS_PAGE,
+  OFFERS_PAGE,
+} from './limits';
 
 const safeAmount = z.number().or(z.string());
 
@@ -415,7 +420,7 @@ export const walletConnectCommands = {
       .object({
         offset: z.number().int().min(0).optional(),
         // Each record is read with its assets, so a call returns at most a page.
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(OFFERS_PAGE.max).optional(),
         status: offerStatus.optional(),
         kind: offerKind.optional(),
         sortMode: z.enum(['created', 'expiration']).optional(),
@@ -571,7 +576,7 @@ export const walletConnectCommands = {
       .object({
         search: z.string().optional(),
         // One approval shares at most a page of contacts.
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(CONTACTS_PAGE.max).optional(),
         offset: z.number().int().min(0).optional(),
       })
       .optional(),

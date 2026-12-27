@@ -36,8 +36,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
-      - name: Check WalletConnect reference
-        run: pnpm exec vitest run --dir src src/walletconnect/openapi.test.ts
+      - name: Check WalletConnect methods and reference
+        run: pnpm exec vitest run --dir src src/walletconnect
 
       - name: Prettier
         run: |
