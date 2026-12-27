@@ -1642,6 +1642,7 @@ async fn test_own_options() -> anyhow::Result<()> {
         (token(400), xch(5000)),
         (xch(3000), xch(200)),
         (xch(3000), token(70)),
+        (token(50), token(20)),
     ] {
         let mint = WalletOptionMint {
             expiration_seconds: 1 << 40,
@@ -1657,14 +1658,14 @@ async fn test_own_options() -> anyhow::Result<()> {
         let underlying_coin_id = Some(option.info.underlying_coin_id);
         // The creator is owed the strike payment for the underlying asset, so it can't count for
         // anything else that happens when the option is exercised.
-        for coin_spends in [
-            alice.wallet.cancel_options(option_ids.clone(), 10).await?,
-            alice
-                .wallet
-                .exercise_options(option_ids.clone(), 10)
-                .await?,
-        ] {
-            let transaction = certain(&alice, coin_spends).await?;
+        let cancel = alice.wallet.cancel_options(option_ids.clone(), 10).await?;
+        let exercise = alice
+            .wallet
+            .exercise_options(option_ids.clone(), 10)
+            .await?;
+        for (coin_spends, is_cancelled) in [(cancel, true), (exercise, false)] {
+            let requested = requested(&alice, coin_spends).await?;
+            let transaction = requested.certain;
             let is_paid = |amounts: RangeInclusive<u64>| {
                 let mut outputs = transaction.inputs.iter().flat_map(|input| &input.outputs);
                 outputs.any(|output| {
@@ -1673,7 +1674,13 @@ async fn test_own_options() -> anyhow::Result<()> {
                 })
             };
             let strike = strike_type.amount();
-            assert!(!is_paid(strike..=strike));
+
+            // It's only certain if the wallet uses it again, and then nothing is lost.
+            assert_eq!(is_paid(strike..=strike), is_cancelled);
+            if is_cancelled {
+                assert!(requested.unaccounted.is_empty());
+                assert_eq!(transaction.actual_fee, Some(10));
+            }
 
             // The fee can come from the underlying asset, and so can what the option itself holds.
             let underlying = underlying_type.amount();

@@ -307,8 +307,10 @@ impl Wallet {
                             coin_ids.push(output.coin.coin_id());
                         }
 
-                        // Whoever made an option is owed the strike payment for what's in it.
-                        if is_bound || !self.is_receiving(&output).await? {
+                        // Whoever made an option is owed the strike payment for what's in it. If the
+                        // wallet exercises its own and uses that payment again, it doesn't lose it.
+                        let is_used = is_strike && is_custody(&output.coin.coin_id());
+                        if is_bound || is_used || !self.is_receiving(&output).await? {
                             outputs.push(output);
                         }
                     }
