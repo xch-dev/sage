@@ -6963,6 +6963,7 @@ dependencies = [
  "sage-api",
  "sage-assets",
  "sage-auth",
+ "sage-mcp",
  "sage-wallet",
  "sage-wallet-methods",
  "semver",

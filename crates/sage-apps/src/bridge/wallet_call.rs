@@ -125,6 +125,8 @@ pub(crate) async fn finish_app_call(
 
 #[cfg(test)]
 mod tests {
+    mod parity;
+
     use sage_api::{GetDerivations, ImportWatchWallet, Login, Logout, SetNetworkOverride};
     use sage_auth::{
         APPROVAL_TIMEOUT_MS, Access, ApprovalQueue, GateError, Pendable, Pending, WalletRule,
@@ -183,7 +185,7 @@ mod tests {
         app: SharedSageApp,
         first: u32,
         second: u32,
-        _dir: TempDir,
+        dir: TempDir,
     }
 
     impl Bridge {
@@ -195,7 +197,7 @@ mod tests {
                 state,
                 first,
                 second,
-                _dir: dir,
+                dir,
             }
         }
 

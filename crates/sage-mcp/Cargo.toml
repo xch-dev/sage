@@ -3,7 +3,7 @@ name = "sage-mcp"
 version = "0.14.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "MCP server exposing read-only Sage wallet tools to agents."
+description = "MCP server that lets AI agents use Sage wallets."
 authors = ["Rigidity <me@rigidnetwork.com>"]
 repository = "https://github.com/rigidity/sage"
 readme = { workspace = true }
