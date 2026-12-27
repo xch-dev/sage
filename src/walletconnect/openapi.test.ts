@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import committed from '../../docs/generated/walletconnect-openapi.json';
+import { version } from '../../src-tauri/tauri.conf.json';
 import {
   requiresApproval,
   walletConnectCommands,
@@ -7,7 +9,7 @@ import {
 } from './commands';
 import { walletConnectOpenApi } from './openapi';
 
-const spec = walletConnectOpenApi('1.2.3');
+const spec = walletConnectOpenApi(version);
 const { schemas } = spec.components;
 const names = Object.keys(walletConnectCommands) as WalletConnectCommand[];
 
@@ -32,9 +34,16 @@ function expand(schema: unknown) {
 }
 
 describe('WalletConnect OpenAPI', () => {
+  it('matches the committed reference', () => {
+    expect(
+      spec,
+      'Run pnpm generate:walletconnect-openapi and commit the result',
+    ).toEqual(committed);
+  });
+
   it('publishes one documented operation per method at the release version', () => {
     expect(spec.openapi).toBe('3.1.0');
-    expect(spec.info.version).toBe('1.2.3');
+    expect(spec.info.version).toBe(version);
     expect(Object.keys(spec.paths).sort()).toEqual(
       names.map((name) => '/' + name).sort(),
     );
@@ -45,6 +54,7 @@ describe('WalletConnect OpenAPI', () => {
     const { post } = spec.paths['/' + name];
     expect(post.operationId).toBe(name);
     expect(post.summary).toBeTruthy();
+    expect(post.description).toMatch(/.+\n\nSage /);
     expect(post.requestBody.required).toBe(
       !paramsType.safeParse(undefined).success,
     );
@@ -62,6 +72,39 @@ describe('WalletConnect OpenAPI', () => {
     expect(approval !== 'none').toBe(
       requiresApproval(name, { includeOfferData: true }),
     );
+  });
+
+  it('explains pending funds and the limits of peer acknowledgements', () => {
+    for (const name of ['chip0002_getAssetBalance', 'chia_getWalletBalances']) {
+      expect(spec.paths['/' + name].post.description).toMatch(
+        /confirmed.*pending.*spendable/,
+      );
+    }
+    const { description } = spec.paths['/chip0002_sendTransaction'].post;
+    expect(description).toMatch(/1.*mempool.*2.*pending.*3.*unknown/);
+  });
+
+  it('documents runtime restrictions that JSON Schema cannot infer', () => {
+    for (const name of ['chip0002_signMessage', 'chia_signMessageByAddress']) {
+      expect(spec.paths['/' + name].post.description).toMatch(
+        /hex.*0x.*odd.*UTF-8/,
+      );
+    }
+    expect(spec.paths['/chia_send'].post.description).toMatch(/memos.*hex/);
+    expect(spec.paths['/chia_updateCat'].post.description).toContain('HTTPS');
+    expect(spec.paths['/chia_addContact'].post.description).toMatch(
+      /64.*1000.*trim/,
+    );
+    expect(spec.paths['/chia_takeOffer'].post.description).toContain(
+      'transaction ID',
+    );
+    expect(spec.info.description).toContain('error.data');
+    expect(spec.info.description).toContain('unsigned 32-bit');
+    for (const name of ['chia_resolveHandle', 'chia_getHandle']) {
+      expect(spec.paths['/' + name].post.description).toMatch(
+        /20.*rate_limited/,
+      );
+    }
   });
 
   it('links offer lists and individual results to the same documented offer', () => {

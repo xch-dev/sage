@@ -37,7 +37,7 @@ jobs:
         run: pnpm install
 
       - name: Check WalletConnect reference
-        run: pnpm generate:walletconnect-openapi --check
+        run: pnpm exec vitest run --dir src src/walletconnect/openapi.test.ts
 
       - name: Prettier
         run: |

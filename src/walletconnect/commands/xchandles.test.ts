@@ -2,6 +2,7 @@ import { i18n } from '@lingui/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HandleRecord } from '@/bindings';
 import { WalletConnectError } from '../errors';
+import { RESOLVE_LIMIT } from '../limits';
 
 const mocks = vi.hoisted(() => ({
   commands: {
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/bindings', () => ({ commands: mocks.commands }));
 vi.mock('@/lib/features', () => mocks.features);
 
-const { handleGetOwnedHandles, handleResolveHandle, RESOLVE_LIMIT } =
+const { handleGetOwnedHandles, handleResolveHandle } =
   await import('./xchandles');
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });

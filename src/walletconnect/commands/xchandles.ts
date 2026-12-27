@@ -3,13 +3,12 @@ import { xchandlesEnabled } from '@/lib/features';
 import { t } from '@lingui/core/macro';
 import { Params, Return } from '../commands';
 import { WalletConnectError } from '../errors';
+import { RESOLVE_LIMIT, RESOLVE_WINDOW_MS } from '../limits';
 
 type WalletConnectHandle = Return<'chia_resolveHandle'>;
 
 // Resolving a handle contacts the XCHandles API and peers while holding the
 // wallet, so sites may only resolve a limited number of handles per minute.
-export const RESOLVE_LIMIT = 20;
-const RESOLVE_WINDOW_MS = 60_000;
 const recentResolutions: number[] = [];
 
 function checkResolveRateLimit() {

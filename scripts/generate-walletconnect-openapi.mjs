@@ -14,12 +14,4 @@ const spec = await format(JSON.stringify(walletConnectOpenApi(version)), {
   filepath: file,
 });
 
-if (process.argv.includes('--check')) {
-  if ((await readFile(file, 'utf8')) !== spec) {
-    throw new Error(
-      'WalletConnect reference is stale. Run pnpm generate:walletconnect-openapi and commit the result.',
-    );
-  }
-} else {
-  await writeFile(file, spec);
-}
+await writeFile(file, spec);

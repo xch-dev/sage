@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONTACT_NAME_LIMIT, CONTACT_NOTE_LIMIT } from './limits';
 
 const safeAmount = z.number().or(z.string());
 
@@ -588,12 +589,18 @@ export const walletConnectCommands = {
         .string()
         .trim()
         .min(1)
-        .refine((name) => [...name].length <= 64, 'name is too long'),
+        .refine(
+          (name) => [...name].length <= CONTACT_NAME_LIMIT,
+          'name is too long',
+        ),
       recipient: z.string().trim().min(1),
       note: z
         .string()
         .trim()
-        .refine((note) => [...note].length <= 1000, 'note is too long')
+        .refine(
+          (note) => [...note].length <= CONTACT_NOTE_LIMIT,
+          'note is too long',
+        )
         .optional(),
     }),
     returnType: contactRecord,

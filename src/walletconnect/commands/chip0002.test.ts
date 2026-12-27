@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   commands: {
-    filterUnlockedCoins: vi.fn(),
+    filterUnlockedCoins:
+      vi.fn<typeof import('@/bindings').commands.filterUnlockedCoins>(),
     getAssetBalance: vi.fn(),
     getAssetCoins: vi.fn(),
   },

@@ -184,7 +184,7 @@ The `sqlx=off` portion gets rid of noisy log spam from SQLx.
 
 Most of the tests for the underlying coin spend implementations live in the Wallet SDK repo.
 
-After changing the [WalletConnect schemas](src/walletconnect/commands.ts) or [method descriptions](src/walletconnect/openapi.ts), run `pnpm generate:walletconnect-openapi` and commit the updated file. CI runs `pnpm generate:walletconnect-openapi --check` to catch stale output.
+After changing the [WalletConnect schemas](src/walletconnect/commands.ts) or [method descriptions](src/walletconnect/openapi.ts), run `pnpm generate:walletconnect-openapi` and commit the updated file. CI compares it with the current schemas in [the reference tests](src/walletconnect/openapi.test.ts).
 
 ### Before Release
 

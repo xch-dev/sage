@@ -3,7 +3,7 @@
   "info": {
     "title": "Sage WalletConnect",
     "version": "0.14.0",
-    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nFor amounts larger than JavaScript’s safe integer range, use decimal strings. Sage also checks constraints such as expiration times and HTTPS icon URLs at runtime."
+    "description": "Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nUse decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.\n\nSigning requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.\n\nFor errors such as `not_found` and `rate_limited`, Sage sends JSON-RPC error code 4001. When `error.data` is present, read `JSON.parse(error.data).code` for the specific code. For example, a missing offer includes `{\"code\":\"not_found\"}` as a JSON string."
   },
   "paths": {
     "/chip0002_chainId": {
@@ -167,7 +167,7 @@
         "operationId": "chip0002_getAssetBalance",
         "tags": ["Coins"],
         "summary": "Get an asset balance",
-        "description": "Returns confirmed and spendable amounts as decimal strings, plus the spendable coin count. Set both fields to null for XCH. A watch-only wallet reports no spendable coins.\n\nSage does not prompt for this method after session approval.",
+        "description": "Set both fields to null for XCH. Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select. A watch-only wallet reports no spendable coins.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -230,7 +230,7 @@
         "operationId": "chip0002_signMessage",
         "tags": ["Signing"],
         "summary": "Sign a message with a public key",
-        "description": "Returns the signature for the message using the wallet key identified by `publicKey`.\n\nSage asks the user to approve each request.",
+        "description": "Returns the signature from the wallet key identified by `publicKey`. Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `\"123456\"` signs three bytes. Other messages use UTF-8.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -261,7 +261,7 @@
         "operationId": "chip0002_sendTransaction",
         "tags": ["Signing"],
         "summary": "Submit a signed spend bundle",
-        "description": "Submits an already signed bundle to peers. A status of 1 means success, 2 means pending and 3 means failure.\n\nSage does not prompt for this method after session approval.",
+        "description": "Submits a signed bundle to peers. Status 1 means a peer accepted it into its mempool, 2 means a peer is holding it pending, and 3 means rejection or an unknown outcome. If no peer responds, Sage returns 3 with a null error. No status proves on-chain confirmation.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -292,7 +292,7 @@
         "operationId": "chia_takeOffer",
         "tags": ["Offers"],
         "summary": "Take an offer",
-        "description": "For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.\n\nSage asks the user to approve each request.",
+        "description": "Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -542,7 +542,7 @@
         "operationId": "chia_getWalletBalances",
         "tags": ["Tokens"],
         "summary": "Get balances for multiple assets",
-        "description": "Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances.\n\nSage does not prompt for this method after session approval.",
+        "description": "Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances. Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -574,7 +574,7 @@
         "operationId": "chia_send",
         "tags": ["Tokens"],
         "summary": "Send XCH or a CAT",
-        "description": "Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos.\n\nSage asks the user to approve each request.",
+        "description": "Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos. Encode each entry in `memos` as even-length hex without a `0x` prefix.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -661,7 +661,7 @@
         "operationId": "chia_signMessageByAddress",
         "tags": ["Signing"],
         "summary": "Sign a message by address",
-        "description": "Returns the public key and signature for the supplied message and wallet address.\n\nSage asks the user to approve each request.",
+        "description": "Returns the public key and signature for the supplied message and wallet address. Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `\"123456\"` signs three bytes. Other messages use UTF-8.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -692,7 +692,7 @@
         "operationId": "chia_resolveHandle",
         "tags": ["XCHandles"],
         "summary": "Resolve a handle",
-        "description": "Check the verification state before using the address. Sage limits lookups and can return `rate_limited`.\n\nSage does not prompt for this method after session approval.",
+        "description": "Check the verification state before using the address. The two live handle lookups share a limit of 20 requests per 60 seconds. On `rate_limited`, wait for the oldest request to leave that window before retrying.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -721,7 +721,7 @@
         "operationId": "chia_getHandle",
         "tags": ["XCHandles"],
         "summary": "Inspect a handle",
-        "description": "Returns the verified mapping, slot and pending transfer information. Check the verification and pending transfer states before use.\n\nSage does not prompt for this method after session approval.",
+        "description": "Returns the mapping, slot and pending transfer information. Check the verification and pending transfer states before use. The two live handle lookups share a limit of 20 requests per 60 seconds. On `rate_limited`, wait for the oldest request to leave that window before retrying.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -813,7 +813,7 @@
         "operationId": "chia_addContact",
         "tags": ["Contacts"],
         "summary": "Suggest a new contact",
-        "description": "Adds an address or handle after review. Names are limited to 64 characters and notes to 1,000 after trimming. Existing contacts cannot be edited through this method.\n\nSage asks the user to approve each request.",
+        "description": "Adds an address or handle after review. Names are limited to 64 characters and notes to 1000 after trimming. Existing contacts cannot be edited through this method.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,

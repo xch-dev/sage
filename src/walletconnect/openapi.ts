@@ -1,6 +1,18 @@
 import { z } from 'zod';
 import * as wire from './commands';
 import type { WalletConnectCommand } from './commands';
+import {
+  CONTACT_NAME_LIMIT,
+  CONTACT_NOTE_LIMIT,
+  RESOLVE_LIMIT,
+  RESOLVE_WINDOW_MS,
+} from './limits';
+
+const balances =
+  'Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select.';
+const messageEncoding =
+  'Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `"123456"` signs three bytes. Other messages use UTF-8.';
+const lookupLimit = `The two live handle lookups share a limit of ${RESOLVE_LIMIT} requests per ${RESOLVE_WINDOW_MS / 1000} seconds. On \`rate_limited\`, wait for the oldest request to leave that window before retrying.`;
 
 // Keep the reference text out of the wallet bundle. Adding a method requires
 // documenting it, but its parameters and result always come from the handler schemas.
@@ -33,7 +45,9 @@ const methods = {
   chip0002_getAssetBalance: [
     'Coins',
     'Get an asset balance',
-    'Returns confirmed and spendable amounts as decimal strings, plus the spendable coin count. Set both fields to null for XCH. A watch-only wallet reports no spendable coins.',
+    'Set both fields to null for XCH. ' +
+      balances +
+      ' A watch-only wallet reports no spendable coins.',
   ],
   chip0002_signCoinSpends: [
     'Signing',
@@ -43,12 +57,13 @@ const methods = {
   chip0002_signMessage: [
     'Signing',
     'Sign a message with a public key',
-    'Returns the signature for the message using the wallet key identified by `publicKey`.',
+    'Returns the signature from the wallet key identified by `publicKey`. ' +
+      messageEncoding,
   ],
   chip0002_sendTransaction: [
     'Signing',
     'Submit a signed spend bundle',
-    'Submits an already signed bundle to peers. A status of 1 means success, 2 means pending and 3 means failure.',
+    'Submits a signed bundle to peers. Status 1 means a peer accepted it into its mempool, 2 means a peer is holding it pending, and 3 means rejection or an unknown outcome. If no peer responds, Sage returns 3 with a null error. No status proves on-chain confirmation.',
   ],
   chia_createOffer: [
     'Offers',
@@ -68,7 +83,7 @@ const methods = {
   chia_takeOffer: [
     'Offers',
     'Take an offer',
-    'For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.',
+    'Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.',
   ],
   chia_cancelOffer: [
     'Offers',
@@ -98,12 +113,13 @@ const methods = {
   chia_getWalletBalances: [
     'Tokens',
     'Get balances for multiple assets',
-    'Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances.',
+    'Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances. ' +
+      balances,
   ],
   chia_send: [
     'Tokens',
     'Send XCH or a CAT',
-    'Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos.',
+    'Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos. Encode each entry in `memos` as even-length hex without a `0x` prefix.',
   ],
   chia_updateCat: [
     'Tokens',
@@ -118,17 +134,19 @@ const methods = {
   chia_signMessageByAddress: [
     'Signing',
     'Sign a message by address',
-    'Returns the public key and signature for the supplied message and wallet address.',
+    'Returns the public key and signature for the supplied message and wallet address. ' +
+      messageEncoding,
   ],
   chia_resolveHandle: [
     'XCHandles',
     'Resolve a handle',
-    'Check the verification state before using the address. Sage limits lookups and can return `rate_limited`.',
+    'Check the verification state before using the address. ' + lookupLimit,
   ],
   chia_getHandle: [
     'XCHandles',
     'Inspect a handle',
-    'Returns the verified mapping, slot and pending transfer information. Check the verification and pending transfer states before use.',
+    'Returns the mapping, slot and pending transfer information. Check the verification and pending transfer states before use. ' +
+      lookupLimit,
   ],
   chia_getOwnedHandles: [
     'XCHandles',
@@ -143,7 +161,7 @@ const methods = {
   chia_addContact: [
     'Contacts',
     'Suggest a new contact',
-    'Adds an address or handle after review. Names are limited to 64 characters and notes to 1,000 after trimming. Existing contacts cannot be edited through this method.',
+    `Adds an address or handle after review. Names are limited to ${CONTACT_NAME_LIMIT} characters and notes to ${CONTACT_NOTE_LIMIT} after trimming. Existing contacts cannot be edited through this method.`,
   ],
 } satisfies Record<
   WalletConnectCommand,
@@ -335,8 +353,12 @@ export function walletConnectOpenApi(version: string) {
     info: {
       title: 'Sage WalletConnect',
       version,
-      description:
-        'Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.\n\nFor amounts larger than JavaScript’s safe integer range, use decimal strings. Sage also checks constraints such as expiration times and HTTPS icon URLs at runtime.',
+      description: [
+        'Use the operation ID as the WalletConnect method in an approved Chia session. The POST paths are for documentation only. Send the request body as `params` and read the success response as `result`.',
+        'Use decimal strings for amounts outside JavaScript’s safe integer range. The backend requires unsigned 32-bit integers for `offset` and `limit`, even where the request schema accepts larger values. Some methods impose a smaller page size.',
+        'Signing requires a wallet with signing keys. Builds without XCHandles disable handle lookups and support only address contacts.',
+        'For errors such as `not_found` and `rate_limited`, Sage sends JSON-RPC error code 4001. When `error.data` is present, read `JSON.parse(error.data).code` for the specific code. For example, a missing offer includes `{"code":"not_found"}` as a JSON string.',
+      ].join('\n\n'),
     },
     paths,
     components: {
