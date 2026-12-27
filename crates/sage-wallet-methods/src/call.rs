@@ -6,7 +6,7 @@ use sage_api::{
     wallet_connect::SignMessageWithPublicKey,
 };
 use sage_auth::{ApprovalRequest, CallerSource, Gate, GateError, Pending, Session};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     CallError, CallResult, MethodError, MethodOutput, MethodParams, WalletApprovalBody,
@@ -31,6 +31,21 @@ pub enum WalletCall {
 }
 
 impl WalletCall {
+    /// The call as JSON, which is the same for two calls that ask for the same thing.
+    pub fn to_json(&self) -> Result<Value, serde_json::Error> {
+        match self {
+            Self::GetSecretKey(request) => serde_json::to_value(request),
+            Self::SendXch(request) => serde_json::to_value(request),
+            Self::SignCoinSpends(request) => serde_json::to_value(request),
+            Self::SignMessage(request) => serde_json::to_value(request),
+            Self::CreateOffer { offer, royalties } => Ok(json!({
+                "offer": serde_json::to_value(offer)?,
+                "xch": royalties.xch,
+                "cats": serde_json::to_value(&royalties.cats)?,
+            })),
+        }
+    }
+
     /// What the user is shown.
     async fn approval_body(&self, gate: &Gate) -> Result<WalletApprovalBody, MethodError> {
         match self {
@@ -125,6 +140,17 @@ pub async fn run_wallet_method(
     method.run(gate.session(source), params).await
 }
 
+/// Checks the caller and then its request, without running anything.
+pub async fn prepare_wallet_call(
+    gate: &Gate,
+    source: &Arc<dyn CallerSource>,
+    method: &dyn WalletCallMethod,
+    params: MethodParams<'_>,
+) -> Result<WalletCall, CallError> {
+    precheck(gate, source, method).await?;
+    method.call(gate, params).await
+}
+
 /// Runs the call, unless the gate says that the user has to approve it first.
 pub async fn start_wallet_call(
     gate: &Gate,
@@ -132,9 +158,17 @@ pub async fn start_wallet_call(
     method: &dyn WalletCallMethod,
     params: MethodParams<'_>,
 ) -> Result<Started, CallError> {
-    precheck(gate, &source, method).await?;
-    let call = method.call(gate, params).await?;
+    let call = prepare_wallet_call(gate, &source, method, params).await?;
+    start_prepared_call(gate, source, method, call).await
+}
 
+/// [`start_wallet_call`] for a call that [`prepare_wallet_call`] returned.
+pub async fn start_prepared_call(
+    gate: &Gate,
+    source: Arc<dyn CallerSource>,
+    method: &dyn WalletCallMethod,
+    call: WalletCall,
+) -> Result<Started, CallError> {
     match Box::pin(call.clone().run(gate.session(source))).await {
         Ok(result) => Ok(Started::Done(result)),
         Err(GateError::NeedsApproval(needed)) => {

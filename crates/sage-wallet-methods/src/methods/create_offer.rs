@@ -11,6 +11,7 @@ use sage_api::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use unicode_normalization::UnicodeNormalization;
+use utoipa::ToSchema;
 
 use crate::{
     CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
@@ -21,7 +22,7 @@ use sage_auth::Gate;
 #[derive(Debug, Clone, Copy)]
 pub struct WalletCreateOffer;
 
-#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Deserialize, Serialize, Type, ToSchema)]
 #[serde(untagged)]
 pub enum WalletCreateOfferAmount {
     String(String),
@@ -51,7 +52,7 @@ impl WalletCreateOfferAmount {
 
 /// One asset leg of an offer. An empty or missing `assetId` is XCH; otherwise it
 /// is a CAT asset id, an NFT id or an option id, as `chia_createOffer` accepts.
-#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Deserialize, Serialize, Type, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WalletCreateOfferAsset {
     #[serde(default)]
@@ -61,6 +62,7 @@ pub struct WalletCreateOfferAsset {
     /// swap in a revocable variant of the CAT the user thinks they are receiving.
     #[serde(default, skip_serializing)]
     #[specta(skip)]
+    #[schema(ignore)]
     pub hidden_puzzle_hash: Option<String>,
     pub amount: WalletCreateOfferAmount,
 }
@@ -76,7 +78,7 @@ impl WalletCreateOfferAsset {
 }
 
 /// Mirrors the `WalletConnect` command `chia_createOffer`, plus an optional expiration.
-#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Deserialize, Serialize, Type, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WalletCreateOfferParams {
     pub offer_assets: Vec<WalletCreateOfferAsset>,

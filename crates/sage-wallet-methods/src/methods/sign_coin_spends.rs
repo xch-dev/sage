@@ -5,6 +5,7 @@ use sage_api::{
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{
     CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
@@ -15,7 +16,7 @@ use sage_auth::Gate;
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSignCoinSpends;
 
-#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Deserialize, Serialize, Type, ToSchema)]
 #[serde(untagged)]
 pub enum WalletSignCoinSpendsAmount {
     String(String),
@@ -40,7 +41,7 @@ impl From<Amount> for WalletSignCoinSpendsAmount {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSignCoinSpendsCoin {
     pub parent_coin_info: String,
@@ -58,7 +59,7 @@ impl From<WalletSignCoinSpendsCoin> for CoinJson {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSignCoinSpend {
     pub coin: WalletSignCoinSpendsCoin,
@@ -76,7 +77,7 @@ impl From<WalletSignCoinSpend> for CoinSpendJson {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsParams {

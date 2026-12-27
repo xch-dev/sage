@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use sage_api::wallet_connect::{SignMessageWithPublicKey, SignMessageWithPublicKeyResponse};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{CallError, MethodParams, WalletCall, WalletCallMethod, WalletMethod};
 use sage_auth::Gate;
@@ -9,7 +10,7 @@ use sage_auth::Gate;
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSignMessage;
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSignMessageParams {

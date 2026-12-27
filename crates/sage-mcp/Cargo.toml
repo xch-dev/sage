@@ -35,6 +35,8 @@ futures = "0.3.32"
 hex = { workspace = true }
 rand = { workspace = true }
 sha2 = "0.10.9"
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 specta = { workspace = true, features = ["derive"], optional = true }
 sqlx = { workspace = true, features = ["sqlite", "runtime-tokio"] }
 

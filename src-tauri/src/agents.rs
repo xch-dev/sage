@@ -1,15 +1,15 @@
-use std::{collections::BTreeSet, fmt, future::Future, path::Path, pin::Pin};
+use std::{collections::BTreeSet, fmt, future::Future, path::Path, pin::Pin, sync::Arc};
 
 use sage_api::ErrorKind;
 use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
-    Agent, AgentCapabilityGroup, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
-    DEFAULT_AGENT_SERVER_PORT, capability_group, grantable_capabilities, is_default_capability,
-    start_agent_server, unix_timestamp_ms,
+    Agent, AgentBroker, AgentCapabilityGroup, AgentServerHandle, AgentServerSettings, AgentStore,
+    AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, capability_group,
+    grantable_capabilities, is_default_capability, start_agent_server, unix_timestamp_ms,
 };
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
-use tauri::{AppHandle, Manager, State, command};
+use tauri::{AppHandle, Emitter, Manager, State, command};
 use tokio::sync::{Mutex, mpsc};
 use tracing::error;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ use crate::{
 
 const MAX_AGENT_NAME_LEN: usize = 64;
 const MIN_AGENT_SERVER_PORT: u16 = 1024;
+const AGENT_APPROVALS_EVENT: &str = "agent-approvals-changed";
 
 type ServerStart = Pin<Box<dyn Future<Output = anyhow::Result<AgentServerHandle>> + Send>>;
 
@@ -69,9 +70,21 @@ struct AgentServerState {
     start_error: Option<String>,
 }
 
+/// Shows agents' requests in the main window.
+pub struct MainWindow(pub AppHandle);
+
+impl ApprovalHost for MainWindow {
+    fn approvals_changed(&self, _arrived: bool) {
+        if let Err(err) = self.0.emit_to("main", AGENT_APPROVALS_EVENT, ()) {
+            error!("failed to tell the main window about an agent's request: {err}");
+        }
+    }
+}
+
 /// The agent store and server, managed on desktop only.
 #[derive(Debug)]
 pub struct AgentsState {
+    broker: Option<AgentBroker>,
     store: Option<AgentStore>,
     open_error: Option<String>,
     server: Mutex<AgentServerState>,
@@ -79,7 +92,7 @@ pub struct AgentsState {
 
 impl AgentsState {
     /// Opens the store in `path`, keeping the error instead if it can't be opened.
-    pub async fn open(path: &Path) -> Self {
+    pub async fn open(path: &Path, gate: Gate, host: Arc<dyn ApprovalHost>) -> Self {
         let (store, open_error) = match AgentStore::open(path).await {
             Ok(store) => (Some(store), None),
             Err(err) => {
@@ -89,6 +102,9 @@ impl AgentsState {
         };
 
         Self {
+            broker: store
+                .clone()
+                .map(|store| AgentBroker::new(gate, store, host)),
             store,
             open_error,
             server: Mutex::default(),
@@ -96,15 +112,21 @@ impl AgentsState {
     }
 
     fn store(&self) -> Result<&AgentStore> {
-        self.store.as_ref().ok_or_else(|| {
-            error(
-                ErrorKind::Internal,
-                format!(
-                    "The agents database couldn't be opened: {}",
-                    self.open_error.as_deref().unwrap_or_default()
-                ),
-            )
-        })
+        self.store.as_ref().ok_or_else(|| self.unavailable())
+    }
+
+    fn broker(&self) -> Result<&AgentBroker> {
+        self.broker.as_ref().ok_or_else(|| self.unavailable())
+    }
+
+    fn unavailable(&self) -> Error {
+        error(
+            ErrorKind::Internal,
+            format!(
+                "The agents database couldn't be opened: {}",
+                self.open_error.as_deref().unwrap_or_default()
+            ),
+        )
     }
 }
 
@@ -254,7 +276,7 @@ where
 
 /// Stores `next` and moves the server to it, restoring the stored settings if either step fails.
 async fn apply_server_settings<F, Fut>(
-    store: &AgentStore,
+    broker: &AgentBroker,
     server: &mut Option<AgentServerHandle>,
     next: AgentServerSettings,
     start: F,
@@ -263,10 +285,17 @@ where
     F: FnOnce(u16) -> Fut,
     Fut: Future<Output = anyhow::Result<AgentServerHandle>>,
 {
+    let store = broker.store();
     let previous = store.get_server_settings().await?;
 
     let result = match store.set_server_settings(next).await {
-        Ok(_) => change_server(server, next.enabled, next.port, start).await,
+        Ok(_) => {
+            // The setting already stops new calls. This ends those that were let in before.
+            if !next.enabled {
+                broker.close_all(CloseReason::ServerOff);
+            }
+            change_server(server, next.enabled, next.port, start).await
+        }
         Err(err) => Err(err),
     };
 
@@ -278,11 +307,10 @@ where
     result
 }
 
-fn server_starter(app_handle: &AppHandle, store: &AgentStore) -> impl FnOnce(u16) -> ServerStart {
-    let store = store.clone();
-    let gate = Gate::new(app_handle.state::<AppState>().inner().clone());
+fn server_starter(app_handle: &AppHandle, broker: &AgentBroker) -> impl FnOnce(u16) -> ServerStart {
+    let broker = broker.clone();
     let version = app_handle.package_info().version.to_string();
-    move |port| Box::pin(start_agent_server(store, gate, version, port))
+    move |port| Box::pin(start_agent_server(broker, version, port))
 }
 
 /// Drops deleted wallets from agent scopes, now and whenever one is deleted. Importing a wallet
@@ -308,7 +336,7 @@ async fn forget_deleted_wallets(app_state: &AppState, store: &AgentStore) {
 
 pub async fn start_agent_server_if_enabled(app_handle: AppHandle) {
     let state = app_handle.state::<AgentsState>();
-    let Some(store) = &state.store else {
+    let (Some(store), Some(broker)) = (&state.store, &state.broker) else {
         return;
     };
 
@@ -327,7 +355,7 @@ pub async fn start_agent_server_if_enabled(app_handle: AppHandle) {
     }
 
     let mut server = state.server.lock().await;
-    let start = server_starter(&app_handle, store);
+    let start = server_starter(&app_handle, broker);
     if let Err(err) = change_server(&mut server.handle, true, settings.port, start).await {
         error!("failed to start agent server: {err}");
         server.start_error = Some(err.to_string());
@@ -366,8 +394,9 @@ pub async fn agents_set_server_settings(
 
     let mut server = state.server.lock().await;
     let settings = AgentServerSettings { enabled, port };
-    let start = server_starter(&app_handle, store);
-    apply_server_settings(store, &mut server.handle, settings, start)
+    let broker = state.broker()?;
+    let start = server_starter(&app_handle, broker);
+    apply_server_settings(broker, &mut server.handle, settings, start)
         .await
         .map_err(internal)?;
     server.start_error = None;
@@ -481,6 +510,7 @@ pub async fn agents_rotate_agent_token(
         return Err(not_found(&id));
     }
 
+    state.broker()?.close_agent(&id, CloseReason::TokenRotated);
     Ok(token.expose().to_string())
 }
 
@@ -491,12 +521,13 @@ pub async fn agents_revoke_agent(state: State<'_, AgentsState>, id: String) -> R
     if !store.delete_agent(&id).await.map_err(internal)? {
         return Err(not_found(&id));
     }
+    state.broker()?.close_agent(&id, CloseReason::Revoked);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+    use std::{net::Ipv4Addr, time::Duration};
 
     use rustls::crypto::aws_lc_rs::default_provider;
     use sage::Sage;
@@ -570,10 +601,20 @@ mod tests {
     }
 
     /// Starts servers for a wallet that no test uses.
-    fn starter(store: &AgentStore) -> impl FnOnce(u16) -> ServerStart + use<> {
-        let store = store.clone();
+    fn starter(broker: &AgentBroker) -> impl FnOnce(u16) -> ServerStart + use<> {
+        let broker = broker.clone();
+        move |port| Box::pin(start_agent_server(broker, "test".to_string(), port))
+    }
+
+    struct NoHost;
+
+    impl ApprovalHost for NoHost {
+        fn approvals_changed(&self, _arrived: bool) {}
+    }
+
+    fn broker(store: &AgentStore) -> AgentBroker {
         let gate = Gate::new(Arc::new(RwLock::new(Sage::new(Path::new("unused"), true))));
-        move |port| Box::pin(start_agent_server(store, gate, "test".to_string(), port))
+        AgentBroker::new(gate, store.clone(), Arc::new(NoHost))
     }
 
     #[tokio::test]
@@ -591,7 +632,7 @@ mod tests {
 
         let mut server = None;
         assert!(
-            apply_server_settings(&store, &mut server, next, starter(&store))
+            apply_server_settings(&broker(&store), &mut server, next, starter(&broker(&store)))
                 .await
                 .is_err()
         );
@@ -604,7 +645,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = AgentStore::open(dir.path()).await.unwrap();
         let mut server = None;
-        change_server(&mut server, true, 0, starter(&store))
+        change_server(&mut server, true, 0, starter(&broker(&store)))
             .await
             .unwrap();
         let old_port = server.as_ref().unwrap().port();
@@ -612,7 +653,7 @@ mod tests {
         let occupied = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy_port = occupied.local_addr().unwrap().port();
         assert!(
-            change_server(&mut server, true, busy_port, starter(&store))
+            change_server(&mut server, true, busy_port, starter(&broker(&store)))
                 .await
                 .is_err()
         );
@@ -678,7 +719,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = AgentStore::open(dir.path()).await.unwrap();
         let mut server = None;
-        change_server(&mut server, true, 0, starter(&store))
+        change_server(&mut server, true, 0, starter(&broker(&store)))
             .await
             .unwrap();
         let old_port = server.as_ref().unwrap().port();
@@ -686,13 +727,13 @@ mod tests {
         let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let new_port = free.local_addr().unwrap().port();
         drop(free);
-        change_server(&mut server, true, new_port, starter(&store))
+        change_server(&mut server, true, new_port, starter(&broker(&store)))
             .await
             .unwrap();
         assert_eq!(server.as_ref().map(AgentServerHandle::port), Some(new_port));
         std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, old_port)).expect("old port freed");
 
-        change_server(&mut server, false, new_port, starter(&store))
+        change_server(&mut server, false, new_port, starter(&broker(&store)))
             .await
             .unwrap();
         assert!(server.is_none());
@@ -737,7 +778,7 @@ mod tests {
         );
         assert_eq!(validate_capabilities("a", Vec::new()), Ok(BTreeSet::new()));
         for capability in [
-            Capability::WalletSendXch,
+            Capability::WalletSendXchAutoSubmit,
             Capability::WalletGetSecretKey,
             Capability::WalletGetNfts,
         ] {

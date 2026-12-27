@@ -1,3 +1,5 @@
+#[cfg(not(mobile))]
+use std::sync::Arc;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -25,6 +27,9 @@ mod linux_webview;
 
 #[cfg(not(mobile))]
 use sage_apps as apps;
+
+#[cfg(not(mobile))]
+use sage_auth::Gate;
 
 #[cfg(not(mobile))]
 use sage_apps::{
@@ -402,7 +407,12 @@ pub fn run() {
                 }
 
                 // Sage still opens without the agents database, and reports why in agent settings.
-                app.manage(tauri::async_runtime::block_on(agents::AgentsState::open(&path)));
+                let agents = agents::AgentsState::open(
+                    &path,
+                    Gate::new(app.state::<AppState>().inner().clone()),
+                    Arc::new(agents::MainWindow(app.handle().clone())),
+                );
+                app.manage(tauri::async_runtime::block_on(agents));
 
                 let apps_db = tauri::async_runtime::block_on(apps::AppsDb::initialize(&path))
                     .expect("failed to initialize Sage apps database");

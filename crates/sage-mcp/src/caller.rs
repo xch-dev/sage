@@ -3,7 +3,8 @@ use sage_auth::{Caller, CallerId, CallerLookupError, CallerSource};
 
 use crate::AgentStore;
 
-/// The agent that holds a token, as the gate sees it. Looked up by the token rather than the agent's
+/// The agent that holds a token, as the gate sees it. Nobody holds one while the user has the
+/// server turned off, so that a call which was already waiting is refused as well. Looked up by the token rather than the agent's
 /// ID, so that a call made with a replaced token is refused even if it was already waiting.
 pub(crate) struct AgentCallerSource {
     store: AgentStore,
@@ -19,14 +20,19 @@ impl AgentCallerSource {
 #[async_trait]
 impl CallerSource for AgentCallerSource {
     async fn resolve(&self) -> Result<Caller, CallerLookupError> {
+        let unreadable = |err| {
+            tracing::error!("agent lookup failed: {err:#}");
+            CallerLookupError::Unavailable("the agents database can't be read".to_string())
+        };
+        let settings = self.store.get_server_settings().await;
+        if !settings.map_err(unreadable)?.enabled {
+            return Err(CallerLookupError::Revoked);
+        }
         let agent = self
             .store
             .find_agent_by_token_hash(&self.token_hash)
             .await
-            .map_err(|err| {
-                tracing::error!("agent lookup failed: {err:#}");
-                CallerLookupError::Unavailable("the agents database can't be read".to_string())
-            })?
+            .map_err(unreadable)?
             .ok_or(CallerLookupError::Revoked)?;
         Ok(Caller {
             id: CallerId::Agent(agent.id),
@@ -42,12 +48,12 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::agent;
+    use crate::{AgentServerSettings, agent, open_store};
 
     #[tokio::test]
     async fn the_caller_is_the_agent_as_it_is_now() {
         let dir = tempdir().unwrap();
-        let store = AgentStore::open(dir.path()).await.unwrap();
+        let store = open_store(dir.path()).await;
         let agent = agent(&[WalletGetCoins], WalletScope::AllWallets);
         store.insert_agent(&agent, "old").await.unwrap();
         let source = AgentCallerSource::new(store.clone(), "old".to_string());
@@ -79,6 +85,13 @@ mod tests {
 
         let source = AgentCallerSource::new(store.clone(), "new".to_string());
         assert_eq!(source.resolve().await, Ok(expected));
+
+        let mut settings = AgentServerSettings::default();
+        store.set_server_settings(settings).await.unwrap();
+        assert_eq!(source.resolve().await, Err(CallerLookupError::Revoked));
+        settings.enabled = true;
+        store.set_server_settings(settings).await.unwrap();
+
         store.delete_agent(&agent.id).await.unwrap();
         assert_eq!(source.resolve().await, Err(CallerLookupError::Revoked));
 

@@ -11,17 +11,21 @@ use sage_auth::{
     policy_for,
 };
 use sage_wallet_methods::{
-    CallError, EnvironmentGetNetworkResult, MethodParams, WalletCheckAddress,
-    WalletFilterUnlockedCoins, WalletFilterUnlockedCoinsParams, WalletGetAssetBalance,
-    WalletGetAssetBalanceParams, WalletGetAssetCoins, WalletGetAssetCoinsParams, WalletGetCoins,
-    WalletGetCoinsByIds, WalletGetContacts, WalletGetDerivations, WalletGetHandle,
-    WalletGetHandles, WalletGetPendingTransactions, WalletGetPublicKeys, WalletGetPublicKeysParams,
+    CallError, EnvironmentGetNetworkResult, MethodParams, WalletCallMethod, WalletCheckAddress,
+    WalletCreateOffer, WalletCreateOfferParams, WalletFilterUnlockedCoins,
+    WalletFilterUnlockedCoinsParams, WalletGetAssetBalance, WalletGetAssetBalanceParams,
+    WalletGetAssetCoins, WalletGetAssetCoinsParams, WalletGetCoins, WalletGetCoinsByIds,
+    WalletGetContacts, WalletGetDerivations, WalletGetHandle, WalletGetHandles,
+    WalletGetPendingTransactions, WalletGetPublicKeys, WalletGetPublicKeysParams,
     WalletGetSpendableCoinCount, WalletGetSyncStatus, WalletGetTransaction, WalletGetTransactions,
     WalletGetVersion, WalletGetWallet, WalletGetXchUsdPrice, WalletLookupAddressContacts,
-    WalletLookupAddressHandles, WalletMethod, WalletResolveHandle, run_wallet_method,
+    WalletLookupAddressHandles, WalletMethod, WalletResolveHandle, WalletSendTransaction,
+    WalletSendTransactionParams, WalletSendXch, WalletSendXchParams, WalletSignCoinSpends,
+    WalletSignCoinSpendsParams, WalletSignMessage, WalletSignMessageParams, run_wallet_method,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use crate::schema_of;
 
@@ -33,6 +37,24 @@ pub(crate) struct ToolError {
 }
 
 impl ToolError {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Adds a sentence for the agent.
+    pub(crate) fn add(&mut self, sentence: &str) {
+        let end = if self.message.ends_with(['.', '!', '?']) {
+            " "
+        } else {
+            ". "
+        };
+        self.message.push_str(end);
+        self.message.push_str(sentence);
+    }
+
     fn internal(message: String) -> Self {
         Self {
             code: "internal_error",
@@ -65,7 +87,7 @@ impl ToolError {
     }
 
     /// Names the tool where the method's own message names the app method.
-    fn from_call(tool: &AgentTool, method: &dyn WalletMethod, error: CallError) -> Self {
+    pub(crate) fn from_call(tool: &AgentTool, method: &dyn WalletMethod, error: CallError) -> Self {
         match error {
             CallError::Refused { refusal, .. } => Self::from_refusal(tool, &refusal),
             CallError::Method(error) => Self {
@@ -86,6 +108,8 @@ pub(crate) enum ToolKind {
     Permissions,
     /// The network in use. Needs no capability.
     Network,
+    /// Collects the result of a call that had to wait. Needs no capability.
+    Collect,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,7 +125,7 @@ impl AgentTool {
         let operation = match self.kind {
             ToolKind::Method(method) => method.operation(),
             ToolKind::Token => "get_token",
-            ToolKind::Permissions | ToolKind::Network => return None,
+            ToolKind::Permissions | ToolKind::Network | ToolKind::Collect => return None,
         };
         match policy_for(operation) {
             Some(Access::Grant(policy)) => Some(policy),
@@ -114,13 +138,27 @@ impl AgentTool {
         self.policy().map(|policy| policy.capability)
     }
 
+    /// The method, if a call of the tool may need approval.
+    pub(crate) fn call_method(&self) -> Option<&'static dyn WalletCallMethod> {
+        match self.kind {
+            ToolKind::Method(method) => method.call_method(),
+            _ => None,
+        }
+    }
+
     /// Hints for clients that ask the user themselves. Sage's own checks don't depend on them.
     pub(crate) fn annotations(&self) -> ToolAnnotations {
+        let reads = self.capability().is_none_or(|capability| {
+            matches!(
+                capability_group(capability),
+                AgentCapabilityGroup::Read | AgentCapabilityGroup::LookUpOnline
+            )
+        });
         ToolAnnotations::from_raw(
             None,
-            Some(true),
-            Some(false),
-            Some(true),
+            Some(reads),
+            Some(!reads),
+            Some(reads),
             Some(
                 self.capability()
                     .is_some_and(Capability::externally_observable),
@@ -162,6 +200,11 @@ impl AgentTool {
                 let caller = caller.map_err(|err| ToolError::from_refusal(self, &err.into()))?;
                 self.encode(&AgentPermissions::of(&caller))
             }
+            // The broker does this.
+            ToolKind::Collect => Err(ToolError::internal(format!(
+                "{} needs the request broker",
+                self.name
+            ))),
             ToolKind::Network => {
                 let network = gate.session(source).current_network().await;
                 let network = network.map_err(|err| ToolError::from_gate(self, err))?;
@@ -170,11 +213,48 @@ impl AgentTool {
         }
     }
 
-    fn encode(&self, output: &(impl Serialize + ?Sized)) -> Result<Value, ToolError> {
+    /// Refuses arguments the tool doesn't have. Some app methods ignore unknown fields, which would
+    /// let an agent believe that they did something.
+    pub(crate) fn check_fields(&self, arguments: &Value) -> Result<(), ToolError> {
+        let schema = (self.input_schema)();
+        let known = &schema["properties"];
+        for (field, _) in arguments.as_object().into_iter().flatten() {
+            if known.get(field).is_none() {
+                return Err(ToolError::new(
+                    "invalid_request",
+                    format!("{} has no parameter `{field}`", self.name),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn encode(&self, output: &(impl Serialize + ?Sized)) -> Result<Value, ToolError> {
         serde_json::to_value(output).map_err(|err| {
             ToolError::internal(format!("failed to encode {} result: {err}", self.name))
         })
     }
+}
+
+/// Parameters of a call that the user approves, which may also name one to repeat.
+fn approved_params<T: ToSchema>() -> Value {
+    let mut schema = schema_of::<T>();
+    schema["properties"]["repeatOf"] = json!({
+        "type": "string",
+        "description": "Ask the user to do an identical request again. The requestId of the \
+            latest one that ran.",
+    });
+    schema["additionalProperties"] = json!(false);
+    schema
+}
+
+fn request_id_params() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "requestId": { "type": "string" } },
+        "required": ["requestId"],
+        "additionalProperties": false,
+    })
 }
 
 /// What `get_permissions` returns.
@@ -239,6 +319,13 @@ static TOOLS: &[AgentTool] = &[
         description: "Get the network Sage is using, such as mainnet or testnet.",
         input_schema: no_params,
         kind: ToolKind::Network,
+    },
+    AgentTool {
+        name: "get_request_result",
+        description: "Get the result of a request that is waiting for the user's approval or still \
+             running. Waits up to 45 seconds, and can be called again if there's no result yet.",
+        input_schema: request_id_params,
+        kind: ToolKind::Collect,
     },
     tool(
         "get_wallet",
@@ -378,6 +465,38 @@ static TOOLS: &[AgentTool] = &[
         schema_of::<GetHandle>,
         "Look up an XCHandles handle's details. Sends the handle to the XCHandles API.",
     ),
+    tool(
+        "send_xch",
+        &WalletSendXch,
+        approved_params::<WalletSendXchParams>,
+        "Send XCH to an address or an XCHandles handle written as @handle. Amounts are in mojos. \
+         The user approves each send in Sage and chooses the fee.",
+    ),
+    tool(
+        "sign_coin_spends",
+        &WalletSignCoinSpends,
+        approved_params::<WalletSignCoinSpendsParams>,
+        "Sign coin spends without broadcasting them. The user approves each signature in Sage.",
+    ),
+    tool(
+        "sign_message",
+        &WalletSignMessage,
+        approved_params::<WalletSignMessageParams>,
+        "Sign a message with one of the wallet's public keys. The user approves each signature in \
+         Sage.",
+    ),
+    tool(
+        "create_offer",
+        &WalletCreateOffer,
+        approved_params::<WalletCreateOfferParams>,
+        "Create an offer. Leave out assetId for XCH. The user approves each offer in Sage.",
+    ),
+    tool(
+        "send_transaction",
+        &WalletSendTransaction,
+        schema_of::<WalletSendTransactionParams>,
+        "Broadcast a spend bundle that is already signed. The user isn't asked.",
+    ),
 ];
 
 /// What is ticked for a new agent: reading the wallet, but not the address book or known handles.
@@ -509,13 +628,6 @@ mod tests {
 
     /// App methods without a tool. A new app method fails the test below until someone decides.
     const NOT_FOR_AGENTS: [&str; 1] = ["wallet.getSecretKey"];
-    const NOT_YET: [&str; 5] = [
-        "wallet.sendXch",
-        "wallet.signCoinSpends",
-        "wallet.signMessage",
-        "wallet.createOffer",
-        "wallet.sendTransaction",
-    ];
 
     fn snake_case(method: &str) -> String {
         let name = method.strip_prefix("wallet.").unwrap();
@@ -532,7 +644,7 @@ mod tests {
     fn every_app_method_has_a_tool_or_a_reason() {
         for method in wallet_methods() {
             let name = method.name();
-            let left_out = NOT_FOR_AGENTS.contains(&name) || NOT_YET.contains(&name);
+            let left_out = NOT_FOR_AGENTS.contains(&name);
             let tool = find_agent_tool(&snake_case(name));
             assert_eq!(tool.is_none(), left_out, "{name}");
             if let Some(tool) = tool {
@@ -547,7 +659,15 @@ mod tests {
             .filter(|tool| !matches!(tool.kind, ToolKind::Method(_)))
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(own, ["get_permissions", "get_network", "get_token"]);
+        assert_eq!(
+            own,
+            [
+                "get_permissions",
+                "get_network",
+                "get_request_result",
+                "get_token"
+            ]
+        );
     }
 
     #[test]
@@ -577,7 +697,22 @@ mod tests {
                 "wallet.get_contacts",
                 "wallet.get_handles",
                 "wallet.resolve_handle",
+                "wallet.send_xch",
+                "wallet.sign_coin_spends",
+                "wallet.sign_message",
+                "wallet.create_offer",
+                "wallet.send_transaction",
             ]
+        );
+        let in_group = |group| {
+            let capabilities = grantable_capabilities().into_iter();
+            let own = capabilities.filter(|c| capability_group(*c) == group);
+            own.map(Capability::key).collect::<Vec<_>>()
+        };
+        assert_eq!(in_group(AgentCapabilityGroup::ActAsking).len(), 4);
+        assert_eq!(
+            in_group(AgentCapabilityGroup::ActWithoutAsking),
+            ["wallet.send_transaction"]
         );
         for capability in DEFAULT_CAPABILITIES {
             assert!(grantable_capabilities().contains(capability));
@@ -596,31 +731,48 @@ mod tests {
         assert!(!grantable.contains(&Capability::WalletSendXchAutoSubmit));
     }
 
+    /// Every tool that isn't a read has to ask the user, except `send_transaction`.
     #[test]
-    fn every_tool_is_a_read_that_needs_no_approval() {
+    fn tools_that_act_ask_the_user() {
         let reads = PermissionSet::ReadOnly.capabilities();
         for tool in TOOLS {
             let Some(policy) = tool.policy() else {
                 continue;
             };
-            assert!(
-                matches!(policy.approval, ApprovalRule::Never),
-                "{}",
-                tool.name
-            );
-            assert!(!policy.signs && !policy.preparable, "{}", tool.name);
-            let capability = policy.capability;
+            let name = tool.name;
+            let asks = !matches!(policy.approval, ApprovalRule::Never);
+            assert_eq!(asks, tool.call_method().is_some(), "{name}");
+            let repeats = (tool.input_schema)()["properties"]["repeatOf"].is_object();
+            assert_eq!(asks, repeats, "{name}");
             // Looking a handle up reads nothing from the wallet, but tells a third party about it.
-            let looks_up = capability == Capability::WalletResolveHandle;
-            assert!(reads.contains(&capability) || looks_up, "{}", tool.name);
-            assert_eq!(
-                capability.externally_observable(),
-                looks_up,
-                "{}",
-                tool.name
-            );
-            assert!(!capability.reveals_secrets(), "{}", tool.name);
+            let read = reads.contains(&policy.capability)
+                || policy.capability == Capability::WalletResolveHandle;
+            assert_eq!(!asks && name != "send_transaction", read, "{name}");
+            assert_eq!(tool.annotations().read_only_hint, Some(read), "{name}");
+            assert_eq!(tool.annotations().destructive_hint, Some(!read), "{name}");
+            assert!(!policy.capability.reveals_secrets(), "{name}");
         }
+    }
+
+    #[test]
+    fn approval_tools_have_no_hidden_fields() {
+        let send = tool("send_xch");
+        let schema = (send.input_schema)();
+        let fields = schema["properties"].as_object().unwrap().keys();
+        let fields: BTreeSet<_> = fields.map(String::as_str).collect();
+        let expected = ["address", "amount", "clawback", "fee", "memos", "repeatOf"];
+        assert_eq!(fields, expected.into());
+        for field in [
+            "confirmed_handles",
+            "fee_per_cost",
+            "coin_ids",
+            "auto_submit",
+        ] {
+            let error = send.check_fields(&json!({ "address": "a", field: 1 }));
+            assert_eq!(error.unwrap_err().code, "invalid_request", "{field}");
+        }
+        let offer = (tool("create_offer").input_schema)().to_string();
+        assert!(!offer.contains("hiddenPuzzleHash"));
     }
 
     #[test]
@@ -798,9 +950,17 @@ mod tests {
             ),
         ];
 
-        // These use the network, which tests must not.
+        // These use the network, which tests must not, or need the broker.
+        let asks = TOOLS.iter().filter(|tool| tool.call_method().is_some());
         let mut expected_tools: BTreeSet<_> = cases.iter().map(|(name, ..)| *name).collect();
-        expected_tools.extend(["get_xch_usd_price", "resolve_handle", "get_handle"]);
+        expected_tools.extend([
+            "get_request_result",
+            "get_xch_usd_price",
+            "resolve_handle",
+            "get_handle",
+            "send_transaction",
+        ]);
+        expected_tools.extend(asks.map(|tool| tool.name));
         let catalog: BTreeSet<_> = TOOLS.iter().map(|tool| tool.name).collect();
         assert_eq!(expected_tools, catalog);
 

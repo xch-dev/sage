@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use sage_api::{Amount, HandleConfirmation, RecipientErrorKind, ResolveHandle, SendXch};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{
     CallError, MethodError, MethodParams, WalletApprovalBody, WalletApprovalResponse, WalletCall,
@@ -12,7 +13,7 @@ use sage_auth::Gate;
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSendXch;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSendXchParams {
     /// An address, or an XCHandles handle written as `@handle`. Sending to a handle always

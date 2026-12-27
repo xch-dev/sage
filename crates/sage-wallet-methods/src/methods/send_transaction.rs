@@ -6,13 +6,14 @@ use sage_api::wallet_connect::{
 use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{CallResult, MethodError, MethodParams, WalletMethod, method_error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSendTransaction;
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(untagged)]
 pub enum WalletSendTransactionAmount {
     String(String),
@@ -28,7 +29,7 @@ impl From<WalletSendTransactionAmount> for Amount {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSendTransactionCoin {
     pub parent_coin_info: String,
@@ -46,7 +47,7 @@ impl From<WalletSendTransactionCoin> for Coin {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSendTransactionCoinSpend {
     pub coin: WalletSendTransactionCoin,
@@ -64,7 +65,7 @@ impl From<WalletSendTransactionCoinSpend> for CoinSpend {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSendTransactionSpendBundle {
     pub coin_spends: Vec<WalletSendTransactionCoinSpend>,
@@ -80,7 +81,7 @@ impl From<WalletSendTransactionSpendBundle> for SpendBundle {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSendTransactionParams {
