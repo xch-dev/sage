@@ -90,6 +90,26 @@ describe('WalletConnect OpenAPI', () => {
     ).toBeDefined();
   });
 
+  it('uses a partial offer example with a fillable minimum', () => {
+    const { example } =
+      spec.paths['/chia_createPartialOffer'].post.requestBody.content[
+        'application/json'
+      ];
+    const { offerAsset, requestAsset, minRequestAmount } =
+      walletConnectCommands.chia_createPartialOffer.paramsType.parse(example);
+    expect(offerAsset.assetId).not.toBe(requestAsset.assetId);
+    for (const amount of [
+      offerAsset.amount,
+      requestAsset.amount,
+      minRequestAmount,
+    ]) {
+      expect(String(amount)).toMatch(/^[1-9][0-9]*$/);
+    }
+    expect(BigInt(minRequestAmount ?? 0)).toBeLessThanOrEqual(
+      BigInt(requestAsset.amount),
+    );
+  });
+
   it('explains the effect of asset filters and the limits of peer acknowledgements', () => {
     for (const name of ['chip0002_getAssetBalance', 'chip0002_getAssetCoins']) {
       expect(spec.paths['/' + name].post.description).toMatch(
@@ -131,6 +151,18 @@ describe('WalletConnect OpenAPI', () => {
   });
 
   it('explains offer reservations and unknown partial offer terms', () => {
+    expect(
+      spec.paths['/chip0002_filterUnlockedCoins'].post.description,
+    ).toMatch(/reserved.*chip0002_getAssetCoins/);
+    expect(spec.paths['/chia_importOffer'].post.description).toMatch(
+      /maker.*reserves/,
+    );
+    expect(spec.paths['/chia_takeOffer'].post.description).toMatch(
+      /requiredFee.*network/,
+    );
+    expect(spec.paths['/chia_createPartialOffer'].post.description).toMatch(
+      /confirm.*expir/i,
+    );
     expect(spec.paths['/chia_createOffer'].post.description).toMatch(
       /reserves.*coins/,
     );
@@ -141,6 +173,16 @@ describe('WalletConnect OpenAPI', () => {
       'unknown terms',
     );
     expect(schemas.Offer.description).toMatch(/isVerified.*"0".*placeholder/);
+  });
+
+  it('distinguishes watch-only balance queries from building coin puzzles', () => {
+    for (const name of [
+      'chip0002_getAssetCoins',
+      'chip0002_getAssetBalance',
+      'chia_getWalletBalances',
+    ]) {
+      expect(spec.paths['/' + name].post.description).toMatch(/watch-only/i);
+    }
   });
 
   it('links offer lists and individual results to the same documented offer', () => {

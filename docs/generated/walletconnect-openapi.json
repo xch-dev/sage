@@ -73,7 +73,7 @@
         "operationId": "chip0002_getPublicKeys",
         "tags": ["Connection"],
         "summary": "List public keys",
-        "description": "Returns a page of derived public keys. Defaults to ten keys from offset zero, using unhardened derivation.\n\nSage does not prompt for this method after session approval.",
+        "description": "Returns a page of derived public keys. Defaults to 10 keys from offset zero, using unhardened derivation.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": false,
@@ -103,8 +103,8 @@
       "post": {
         "operationId": "chip0002_filterUnlockedCoins",
         "tags": ["Coins"],
-        "summary": "Find spendable coins",
-        "description": "Pass coin IDs in `coinNames`. The result contains the spendable subset in `coin_ids`.\n\nSage does not prompt for this method after session approval.",
+        "summary": "Filter coin IDs",
+        "description": "Pass coin IDs in `coinNames`. The returned `coin_ids` can include pending outputs and coins reserved by normal offers. For selectable inputs use `chip0002_getAssetCoins` with `includedLocked` omitted or false.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -135,7 +135,7 @@
         "operationId": "chip0002_getAssetCoins",
         "tags": ["Coins"],
         "summary": "List coins for an asset",
-        "description": "A null `type` always selects XCH and ignores `assetId`. For a CAT set `type` to `cat` and pass a 64-digit hex ID without `0x`. For `nft` or `did`, use a Bech32m ID (`nft1…` or `did:chia:1…`) or null for the entire category. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.\n\nSage does not prompt for this method after session approval.",
+        "description": "A null `type` always selects XCH and ignores `assetId`. For a CAT set `type` to `cat` and pass a 64-digit hex ID without `0x`. For `nft` or `did`, use a Bech32m ID (`nft1…` or `did:chia:1…`) or null for the entire category. The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins. Building puzzles for externally tracked addresses can fail with a watch-only error.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -298,7 +298,7 @@
         "operationId": "chia_takeOffer",
         "tags": ["Offers"],
         "summary": "Take an offer",
-        "description": "Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.\n\nSage asks the user to approve each request.",
+        "description": "Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` is the payment in mojos of the requested asset. Omit it to take the remainder. Each fill adds `requiredFee` to the network `fee`, which the user can edit during approval. For a normal offer, omit `amount` and take the whole offer.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -327,7 +327,7 @@
         "operationId": "chia_createPartialOffer",
         "tags": ["Offers"],
         "summary": "Create a partially fillable offer",
-        "description": "Trades two different fungible assets (XCH or CATs) in positive whole mojos. Sage submits a transaction that locks the offered funds on chain. `fee` pays for creation and `requiredFee` applies per fill. Set `minRequestAmount` between one mojo and the requested amount inclusive. Optional `expiresAt` uses Unix seconds.\n\nSage asks the user to approve each request.",
+        "description": "Trades two different fungible assets (XCH or CATs) in positive whole mojos. `fee` pays for creation and `requiredFee` applies per fill. `minRequestAmount` must be between one mojo (the default) and the requested amount inclusive. Sage locks the funds on chain. Wait for the funding transaction to confirm before sharing the returned offer. Optional `expiresAt` uses Unix seconds. Expiry stops fills, but the maker must cancel to recover remaining funds.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -366,7 +366,7 @@
         "operationId": "chia_importOffer",
         "tags": ["Offers"],
         "summary": "Import an offer",
-        "description": "Saves the offer and returns its ID. Importing can supply missing terms for a partial offer discovered on chain.\n\nSage asks the user to approve each request.",
+        "description": "Restores an offer in the maker’s wallet and returns its ID. Importing a normal offer requires the wallet to know its inputs and reserves them locally. To restore a partial offer’s terms, first sync until the wallet discovers its coin. To accept another maker’s offer, use `chia_takeOffer`.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -538,7 +538,7 @@
         "operationId": "chia_getNfts",
         "tags": ["NFTs"],
         "summary": "List NFTs",
-        "description": "Returns NFTs ordered by name, including hidden NFTs. The default page size is ten. Supply `collectionId` to limit results to one collection.\n\nSage does not prompt for this method after session approval.",
+        "description": "Returns NFTs ordered by name, including hidden NFTs. The default page size is 10. Supply `collectionId` to limit results to one collection.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,
@@ -565,7 +565,7 @@
         "operationId": "chia_getWalletBalances",
         "tags": ["Tokens"],
         "summary": "Get balances for multiple assets",
-        "description": "Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances. Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select.\n\nSage does not prompt for this method after session approval.",
+        "description": "Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances. Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select. A watch-only wallet can report a positive selectable balance even though it cannot sign.\n\nSage does not prompt for this method after session approval.",
         "x-sage-approval": "none",
         "requestBody": {
           "required": true,

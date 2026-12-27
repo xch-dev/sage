@@ -7,3 +7,5 @@ export const RESOLVE_WINDOW_MS = 60_000;
 export const OFFERS_PAGE = { default: 50, max: 100 } as const;
 export const CONTACTS_PAGE = { default: 50, max: 100 } as const;
 export const OWNED_HANDLES_PAGE_SIZE = 50;
+export const PUBLIC_KEYS_PAGE_SIZE = 10;
+export const NFTS_PAGE_SIZE = 10;

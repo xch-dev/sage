@@ -5,8 +5,10 @@ import {
   CONTACT_NAME_LIMIT,
   CONTACT_NOTE_LIMIT,
   CONTACTS_PAGE,
+  NFTS_PAGE_SIZE,
   OFFERS_PAGE,
   OWNED_HANDLES_PAGE_SIZE,
+  PUBLIC_KEYS_PAGE_SIZE,
   RESOLVE_LIMIT,
   RESOLVE_WINDOW_MS,
 } from './limits';
@@ -42,18 +44,18 @@ const methods = {
   chip0002_getPublicKeys: [
     'Connection',
     'List public keys',
-    'Returns a page of derived public keys. Defaults to ten keys from offset zero, using unhardened derivation.',
+    `Returns a page of derived public keys. Defaults to ${PUBLIC_KEYS_PAGE_SIZE} keys from offset zero, using unhardened derivation.`,
   ],
   chip0002_filterUnlockedCoins: [
     'Coins',
-    'Find spendable coins',
-    'Pass coin IDs in `coinNames`. The result contains the spendable subset in `coin_ids`.',
+    'Filter coin IDs',
+    'Pass coin IDs in `coinNames`. The returned `coin_ids` can include pending outputs and coins reserved by normal offers. For selectable inputs use `chip0002_getAssetCoins` with `includedLocked` omitted or false.',
   ],
   chip0002_getAssetCoins: [
     'Coins',
     'List coins for an asset',
     assetFilter +
-      ' The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins.',
+      ' The default page contains up to ten selectable coins. Set `includedLocked` to true to include locked coins. Building puzzles for externally tracked addresses can fail with a watch-only error.',
   ],
   chip0002_getAssetBalance: [
     'Coins',
@@ -87,17 +89,17 @@ const methods = {
   chia_createPartialOffer: [
     'Offers',
     'Create a partially fillable offer',
-    'Trades two different fungible assets (XCH or CATs) in positive whole mojos. Sage submits a transaction that locks the offered funds on chain. `fee` pays for creation and `requiredFee` applies per fill. Set `minRequestAmount` between one mojo and the requested amount inclusive. Optional `expiresAt` uses Unix seconds.',
+    'Trades two different fungible assets (XCH or CATs) in positive whole mojos. `fee` pays for creation and `requiredFee` applies per fill. `minRequestAmount` must be between one mojo (the default) and the requested amount inclusive. Sage locks the funds on chain. Wait for the funding transaction to confirm before sharing the returned offer. Optional `expiresAt` uses Unix seconds. Expiry stops fills, but the maker must cancel to recover remaining funds.',
   ],
   chia_importOffer: [
     'Offers',
     'Import an offer',
-    'Saves the offer and returns its ID. Importing can supply missing terms for a partial offer discovered on chain.',
+    'Restores an offer in the maker’s wallet and returns its ID. Importing a normal offer requires the wallet to know its inputs and reserves them locally. To restore a partial offer’s terms, first sync until the wallet discovers its coin. To accept another maker’s offer, use `chia_takeOffer`.',
   ],
   chia_takeOffer: [
     'Offers',
     'Take an offer',
-    'Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` specifies how much of the requested asset to pay in mojos. Omit it to take the remainder. Omit it for a normal offer, which must be taken in full.',
+    'Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` is the payment in mojos of the requested asset. Omit it to take the remainder. Each fill adds `requiredFee` to the network `fee`, which the user can edit during approval. For a normal offer, omit `amount` and take the whole offer.',
   ],
   chia_cancelOffer: [
     'Offers',
@@ -119,7 +121,7 @@ const methods = {
   chia_getNfts: [
     'NFTs',
     'List NFTs',
-    'Returns NFTs ordered by name, including hidden NFTs. The default page size is ten. Supply `collectionId` to limit results to one collection.',
+    `Returns NFTs ordered by name, including hidden NFTs. The default page size is ${NFTS_PAGE_SIZE}. Supply \`collectionId\` to limit results to one collection.`,
   ],
   chia_bulkMintNfts: [
     'NFTs',
@@ -130,7 +132,8 @@ const methods = {
     'Tokens',
     'Get balances for multiple assets',
     'Pass an empty object to get XCH (even if zero) and visible CATs with a nonzero balance. In an explicit `assetIds` list, null selects XCH. Repeated IDs are combined and missing assets have zero balances. ' +
-      balances,
+      balances +
+      ' A watch-only wallet can report a positive selectable balance even though it cannot sign.',
   ],
   chia_send: [
     'Tokens',

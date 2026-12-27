@@ -1,6 +1,7 @@
 import { commands } from '@/bindings';
 import { Params } from '../commands';
 import { HandlerContext } from '../handler';
+import { PUBLIC_KEYS_PAGE_SIZE } from '../limits';
 
 export async function handleChainId() {
   const data = await commands.getNetwork({});
@@ -17,7 +18,7 @@ export async function handleGetPublicKeys(
   params: Params<'chip0002_getPublicKeys'>,
 ) {
   const data = await commands.getDerivations({
-    limit: params?.limit ?? 10,
+    limit: params?.limit ?? PUBLIC_KEYS_PAGE_SIZE,
     offset: params?.offset ?? 0,
     hardened: params?.hardened ?? false,
   });
