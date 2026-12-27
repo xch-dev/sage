@@ -61,7 +61,7 @@ pub(crate) enum AddedCapabilities {
     Revoked,
     Paused,
     /// The user stopped it from asking for permissions.
-    MayNotAsk,
+    MayNotAsk(Option<AccessLevel>),
     Invalid(GrantError),
 }
 
@@ -277,7 +277,7 @@ impl AgentStore {
             return Ok(AddedCapabilities::Paused);
         }
         if !agent.can_request_permissions {
-            return Ok(AddedCapabilities::MayNotAsk);
+            return Ok(AddedCapabilities::MayNotAsk(agent.level));
         }
         agent.capabilities.extend(add);
         let id = CallerId::Agent(agent.id.clone());
@@ -753,7 +753,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             add(Capability::WalletGetCoins).await,
-            AddedCapabilities::MayNotAsk
+            AddedCapabilities::MayNotAsk(None)
         );
         store.set_agent_token_hash("a", "h2").await.unwrap();
         assert_eq!(
@@ -870,7 +870,7 @@ mod tests {
         // A request that was waiting when the user picked the level.
         let add = [Capability::WalletGetContacts].into();
         let added = store.add_capabilities("h", &add).await.unwrap();
-        assert_eq!(added, AddedCapabilities::MayNotAsk);
+        assert_eq!(added, AddedCapabilities::MayNotAsk(edit.access.level()));
 
         // As if the level had less when it was saved: reads are added, ways to act aren't.
         let set = async |level: &str| {

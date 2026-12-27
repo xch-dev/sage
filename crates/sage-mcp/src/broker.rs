@@ -19,7 +19,7 @@ use std::{
 
 use sage_api::{GetNetwork, GetWallet};
 use sage_auth::{
-    APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerSource, Capability, Gate,
+    APPROVAL_TIMEOUT_MS, AccessLevel, ApprovalQueue, CallerId, CallerSource, Capability, Gate,
     MAX_PENDING_PER_CALLER, Pendable, Refusal, TooManyPending, validate_grant,
 };
 use sage_wallet_methods::{
@@ -313,11 +313,17 @@ fn requested_capabilities(arguments: &Value) -> Result<BTreeSet<Capability>, Too
         .collect()
 }
 
-fn may_not_ask() -> ToolError {
+fn may_not_ask(level: Option<AccessLevel>) -> ToolError {
+    let why = match level {
+        Some(_) => "the user gave this agent an access level",
+        None => "the user doesn't let this agent ask for more permissions",
+    };
     ToolError::new(
         "permission_denied",
-        "the user has fixed what this agent may do, so asking won't change it. They can change its \
-         access in Sage's settings, under Agents",
+        format!(
+            "{why}, so asking won't change what it may do. They can change its access in Sage's \
+             settings, under Agents"
+        ),
     )
 }
 
@@ -479,7 +485,7 @@ impl AgentBroker {
     ) -> Result<CallOutcome, ToolError> {
         let own = self.agent(agent).await?;
         if !own.can_request_permissions {
-            return Err(may_not_ask());
+            return Err(may_not_ask(own.level));
         }
         tool.check_fields(&arguments)?;
         let asked = requested_capabilities(&arguments)?;
@@ -564,7 +570,7 @@ impl AgentBroker {
             AddedCapabilities::Added(agent) => permissions_json(&agent),
             AddedCapabilities::Revoked => Err(refused(&Refusal::CallerRevoked)),
             AddedCapabilities::Paused => Err(refused(&Refusal::CallerPaused)),
-            AddedCapabilities::MayNotAsk => Err(may_not_ask()),
+            AddedCapabilities::MayNotAsk(level) => Err(may_not_ask(level)),
             AddedCapabilities::Invalid(err) => {
                 Err(ToolError::new("invalid_request", err.to_string()))
             }

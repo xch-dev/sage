@@ -245,6 +245,19 @@ describe('hasUnsavedAgentChanges', () => {
     ).toBe(true);
   });
 
+  it('ignores individual choices for an agent with a level', () => {
+    const levelled: Agent = {
+      ...agent,
+      level: 'readOnly',
+      canRequestPermissions: false,
+    };
+    const unsaved = (level: 'readOnly' | 'transact' | null) =>
+      hasUnsavedAgentChanges(levelled, 'agent', level, [], scope, true);
+    expect(unsaved('readOnly')).toBe(false);
+    expect(unsaved('transact')).toBe(true);
+    expect(unsaved(null)).toBe(true);
+  });
+
   it('detects a changed wallet scope', () => {
     const other: WalletScope = { kind: 'selectedWallets', fingerprints: [7] };
     expect(

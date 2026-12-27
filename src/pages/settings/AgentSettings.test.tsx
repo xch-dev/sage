@@ -207,6 +207,21 @@ describe('AgentSettings', () => {
     expect(ask.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('can rotate the token of an agent with a level', async () => {
+    const [agent] = await commands.agentsListAgents();
+    commands.agentsListAgents.mockResolvedValue([
+      { ...agent, level: 'readOnly' },
+    ]);
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }));
+    const rotate = await screen.findByRole<HTMLButtonElement>('button', {
+      name: 'Rotate token',
+    });
+    expect(rotate.disabled).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: 'Transact' }));
+    expect(rotate.disabled).toBe(true);
+  });
+
   it('shows how to connect each client once an agent has a token', async () => {
     commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
     renderWith({ running: false, error: null });

@@ -166,9 +166,11 @@ export function hasUnsavedAgentChanges(
   return (
     name.trim() !== agent.name ||
     level !== agent.level ||
-    editedCapabilities !== null ||
     walletScope !== agent.walletScope ||
-    canRequestPermissions !== agent.canRequestPermissions
+    // With a level, the form's individual choices aren't used.
+    (level === null &&
+      (editedCapabilities !== null ||
+        canRequestPermissions !== agent.canRequestPermissions))
   );
 }
 

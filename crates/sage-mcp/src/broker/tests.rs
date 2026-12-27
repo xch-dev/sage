@@ -990,7 +990,12 @@ async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
     assert_eq!(f.code(&id).await, "permission_denied");
     let refused = f.request(&["wallet.send_xch"], soon()).await.unwrap_err();
     assert_eq!(refused.code, "permission_denied");
+    assert!(refused.message.contains("access level"));
+
     f.set_agent(&GRANT, WalletScope::AllWallets).await;
+    let refused = f.request(&[CONTACTS], soon()).await.unwrap_err();
+    assert_eq!(refused.code, "permission_denied");
+    assert!(!refused.message.contains("access level"));
 
     f.let_it_ask().await;
     let id = f.ask_for(&[CONTACTS]).await;
