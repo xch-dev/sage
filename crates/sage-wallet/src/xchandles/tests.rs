@@ -28,7 +28,9 @@ use super::*;
 const FAR_FUTURE: u64 = 4_000_000_000;
 
 fn peer_state(peers: &[WalletPeer]) -> AsyncMutex<PeerState> {
-    AsyncMutex::new(PeerState::with_peers_at_peak(peers))
+    let mut state = PeerState::default();
+    state.set_peers_at_peak(peers);
+    AsyncMutex::new(state)
 }
 
 fn genesis_challenge() -> Bytes32 {
@@ -872,9 +874,9 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
         // The original peer disappears while the index answers. Another
         // connection catches up while the replacement peer is still silent.
         sleep(Duration::from_secs(2)).await;
-        *state.lock().await = PeerState::with_peers_at_peak(&peers[..1]);
+        state.lock().await.set_peers_at_peak(&peers[..1]);
         sleep(Duration::from_secs(8)).await;
-        *state.lock().await = PeerState::with_peers_at_peak(&peers);
+        state.lock().await.set_peers_at_peak(&peers);
     });
     assert!(matches!(
         result?,
@@ -909,7 +911,7 @@ async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
     );
     let (result, ()) = tokio::join!(lookup, async {
         sleep(Duration::from_secs(2)).await;
-        *state.lock().await = PeerState::with_peers_at_peak(&[setup.peer]);
+        state.lock().await.set_peers_at_peak(&[setup.peer]);
     });
     assert!(start.elapsed().abs_diff(Duration::from_secs(8)) < Duration::from_millis(10));
     assert!(matches!(
@@ -1542,7 +1544,11 @@ mod store {
             resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
         assert_eq!(stored.row.verified_height, 10);
         let first = unresponsive_peer().await?;
-        for source in [&setup.peer, &first] {
+        for (source, during) in [
+            (&setup.peer, &setup.peer),
+            (&first, &setup.peer),
+            (&setup.peer, &first),
+        ] {
             let state = peer_state(&[first.clone(), setup.peer.clone()]);
             let index = MockIndex::new([response.clone()]);
             let lookup = resolve_handle(
@@ -1552,7 +1558,7 @@ mod store {
                 registry,
                 handle,
                 async |peer, _| {
-                    if !peer.same_connection(&setup.peer) {
+                    if !peer.same_connection(during) {
                         return Err(WalletError::PeerMisbehaved);
                     }
                     // The sync manager records the rollback before it can await the
@@ -1562,6 +1568,9 @@ mod store {
                     let peak = NewPeakWallet::new(Bytes32::new([9; 32]), 11, 1, 9);
                     assert_eq!(state.record_peak(ip, &peak), Some(10));
                     drop(state);
+                    if peer.same_connection(&first) {
+                        return Err(WalletError::PeerMisbehaved);
+                    }
                     if source.same_connection(peer) {
                         pending().await
                     } else {

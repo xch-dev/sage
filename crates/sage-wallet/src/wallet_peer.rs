@@ -75,8 +75,6 @@ struct Requests {
     rate_limiter: Mutex<RateLimiter>,
     /// Closes when the last clone is dropped. Nothing is ever sent on it.
     peer_dropped: watch::Sender<()>,
-    /// Notifies lookups on this connection before sync invalidates cached rows.
-    reorg: watch::Sender<()>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,7 +104,6 @@ impl WalletPeer {
                     V2_RATE_LIMITS.clone(),
                 )),
                 peer_dropped: watch::Sender::new(()),
-                reorg: watch::Sender::new(()),
             }),
             pending_coin_states: HashMap::new(),
             pending_coin_spends: HashMap::new(),
@@ -129,10 +126,6 @@ impl WalletPeer {
 
     pub fn socket_addr(&self) -> SocketAddr {
         self.peer.socket_addr()
-    }
-
-    pub(crate) fn reorgs(&self) -> &watch::Sender<()> {
-        &self.requests.reorg
     }
 
     pub(crate) fn same_connection(&self, other: &Self) -> bool {

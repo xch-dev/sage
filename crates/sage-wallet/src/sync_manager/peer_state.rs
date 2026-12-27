@@ -43,6 +43,8 @@ pub struct PeerState {
     pub(crate) sync_peer: Option<IpAddr>,
     peers: HashMap<IpAddr, PeerInfo>,
     banned_peers: HashMap<IpAddr, u64>,
+    /// Any peer can trigger invalidation of the shared handle cache.
+    handle_reorg: watch::Sender<()>,
 }
 
 #[derive(Debug)]
@@ -50,7 +52,6 @@ pub(crate) struct VerificationPeer {
     pub peer: WalletPeer,
     pub height: u32,
     pub header_hash: Bytes32,
-    pub reorg: watch::Receiver<()>,
 }
 
 impl PeerState {
@@ -81,7 +82,6 @@ impl PeerState {
             peer: candidate.peer.clone(),
             height: candidate.claimed_peak,
             header_hash: candidate.header_hash,
-            reorg: candidate.peer.reorgs().subscribe(),
         })
     }
 
@@ -290,6 +290,10 @@ impl PeerState {
         })
     }
 
+    pub(crate) fn handle_reorgs(&self) -> watch::Receiver<()> {
+        self.handle_reorg.subscribe()
+    }
+
     /// Record a peak announcement and return the previous height if blocks
     /// were rolled back. A lookup already in progress must see that rollback
     /// even if the new peak has advanced by the time verification finishes.
@@ -298,7 +302,7 @@ impl PeerState {
         let previous = info.claimed_peak;
         let rolled_back = peak.fork_point_with_previous_peak < previous;
         if rolled_back {
-            info.peer.reorgs().send_replace(());
+            self.handle_reorg.send_replace(());
         }
         self.update_peak(ip, peak.height, peak.header_hash);
         rolled_back.then_some(previous)
@@ -332,19 +336,18 @@ impl PeerState {
             .unwrap()
     }
 
-    /// Add local peers at the same peak in the requested order, regardless of the
-    /// hash map's tie-breaking order.
+    /// Replace the connected peers without replacing the rollback notifications.
+    /// Keep the requested order regardless of the hash map's tie-breaking order.
     #[cfg(test)]
-    pub(crate) fn with_peers_at_peak(peers: &[WalletPeer]) -> Self {
-        let mut state = Self::default();
+    pub(crate) fn set_peers_at_peak(&mut self, peers: &[WalletPeer]) {
+        self.peers.clear();
         for (i, peer) in peers.iter().enumerate() {
-            state.add_peer_at(IpAddr::from([10, 0, 0, i as u8]), peer.clone());
+            self.add_peer_at(IpAddr::from([10, 0, 0, i as u8]), peer.clone());
         }
-        for (info, peer) in state.peers.values_mut().zip(peers) {
+        for (info, peer) in self.peers.values_mut().zip(peers) {
             info.peer = peer.clone();
             info.claimed_peak = 10;
         }
-        state
     }
 
     /// Adds a peer under an IP other than its connection's, since every local test peer
