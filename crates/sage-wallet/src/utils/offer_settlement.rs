@@ -414,7 +414,9 @@ async fn follow_singleton(
         parent = Some(state.coin);
         state = *child;
     }
-    Ok(settlement_height.is_none() && matches(state.coin) && parent.is_none_or(matches))
+    // A live tip may return to the original puzzle and amount. Keep watching
+    // until settlement, a fixed input is spent elsewhere, or the singleton melts.
+    Ok(settlement_height.is_none())
 }
 
 /// Cache contiguous links for offers sharing a singleton on this peer.

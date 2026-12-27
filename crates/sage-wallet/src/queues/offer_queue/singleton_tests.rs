@@ -4,8 +4,9 @@ use chia_wallet_sdk::{
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
         singleton::{SingletonArgs, SingletonSolution},
     },
+    clvm_traits::clvm_quote,
     driver::encode_offer,
-    puzzles::{SETTLEMENT_PAYMENT, SETTLEMENT_PAYMENT_HASH},
+    puzzles::SETTLEMENT_PAYMENT_HASH,
     test::PeerSimulator,
 };
 use futures_util::FutureExt;
@@ -21,7 +22,6 @@ fn singleton_spend(
     parent_parent: Bytes32,
     parent_amount: u64,
     conditions: Conditions,
-    next_inner: Option<Bytes32>,
 ) -> anyhow::Result<CoinSpend> {
     let mut ctx = SpendContext::new();
     let inner = ctx.alloc(&1)?;
@@ -35,13 +35,28 @@ fn singleton_spend(
             parent_amount,
         }),
         amount: 1,
-        inner_solution: conditions.create_coin(next_inner.unwrap_or(inner_hash), 1, Memos::None),
+        inner_solution: if conditions
+            .iter()
+            .any(|condition| condition.is_melt_singleton())
+        {
+            conditions
+        } else {
+            conditions.create_coin(inner_hash, 1, Memos::None)
+        },
     };
     Ok(CoinSpend::new(
         Coin::new(parent.coin_id(), parent.puzzle_hash, 1),
         ctx.serialize(&puzzle)?,
         ctx.serialize(&solution)?,
     ))
+}
+
+fn settlement_spend(ctx: &mut SpendContext, coin: Coin) -> anyhow::Result<CoinSpend> {
+    let solution = SettlementPaymentsSolution::new(vec![NotarizedPayment::new(
+        [4; 32].into(),
+        vec![Payment::new([5; 32].into(), coin.amount, Memos::None)],
+    )]);
+    Ok(SettlementLayer.construct_coin_spend(ctx, coin, solution)?)
 }
 
 async fn saved_status(queue: &OfferQueue, offer: &SpendBundle) -> anyhow::Result<OfferStatus> {
@@ -95,18 +110,31 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
         Ok(SpendBundle::new(
             vec![
                 payment.clone(),
-                singleton_spend([2; 32].into(), 1, conditions, None)?,
+                singleton_spend([2; 32].into(), 1, conditions)?,
             ],
             Signature::default(),
         ))
     };
-    // All three offers create the same settlement coin. Only the singleton
+    // These three offers create the same settlement coin. Only the singleton
     // solution distinguishes the one taken from the one with a later deadline.
     let taken = bundle(Conditions::new().assert_before_height_absolute(100))?;
     let other = bundle(Conditions::new().assert_before_height_absolute(200))?;
     let original = taken.coin_spends[1].coin;
     let bound = bundle(Conditions::new().assert_my_coin_id(original.coin_id()))?;
-    let mut queue = active_offer_queue(&peer, &[&taken, &other, &bound], None).await?;
+    let fixed = quoted_spend(
+        [6; 32].into(),
+        900,
+        Conditions::new()
+            .assert_concurrent_spend(original.coin_id())
+            .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 900, Memos::None),
+    )?;
+    sim.lock().await.insert_coin(fixed.coin);
+    let concurrent_bound = SpendBundle::new(
+        vec![fixed, taken.coin_spends[1].clone()],
+        Signature::default(),
+    );
+    let mut queue =
+        active_offer_queue(&peer, &[&taken, &other, &bound, &concurrent_bound], None).await?;
 
     sim.lock().await.insert_coin(original);
     sim.lock().await.insert_coin(payment.coin);
@@ -126,6 +154,10 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
         assert_eq!(saved_status(&queue, offer).await?, OfferStatus::Active);
     }
     assert_eq!(saved_status(&queue, &bound).await?, OfferStatus::Cancelled);
+    assert_eq!(
+        saved_status(&queue, &concurrent_bound).await?,
+        OfferStatus::Cancelled
+    );
 
     let offer = Offer::from_spend_bundle(&mut ctx, &taken)?;
     let settlement = OfferSettlement::new(
@@ -160,7 +192,7 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
         .fetch_coin(tip.parent_coin_info, queue.genesis_challenge)
         .await?
         .coin;
-    let concurrent = singleton_spend(parent.parent_coin_info, 1, Conditions::new(), None)?;
+    let concurrent = singleton_spend(parent.parent_coin_info, 1, Conditions::new())?;
     let ack = peer
         .send_transaction(SpendBundle::new(vec![concurrent], Signature::default()))
         .await?;
@@ -170,16 +202,7 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
     let check = settlement;
     // Submit the unchanged offer. The node rewrites the singleton's lineage.
     let settlement = offer.offered_coins().xch[0];
-    let take = CoinSpend::new(
-        settlement,
-        SETTLEMENT_PAYMENT.to_vec().into(),
-        ctx.serialize(&SettlementPaymentsSolution::new(vec![
-            NotarizedPayment::new(
-                Bytes32::new([4; 32]),
-                vec![Payment::new(Bytes32::new([5; 32]), 900, Memos::None)],
-            ),
-        ]))?,
-    );
+    let take = settlement_spend(&mut ctx, settlement)?;
 
     let ack = peer
         .send_transaction(offer.take(SpendBundle::new(vec![take], Signature::default())))
@@ -199,14 +222,9 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
     let confirmed = peer.fetch_coin_spend(tip.coin_id(), genesis).await?;
     assert_ne!(taken.coin_spends[1].solution, confirmed.solution);
 
-    // Settlement and a change of puzzle can happen between the initial
+    // Settlement and a subsequent melt can happen between the initial
     // batch and looking up the descendants. Retry an outdated snapshot.
-    let change = singleton_spend(
-        tip.parent_coin_info,
-        1,
-        Conditions::new(),
-        Some([7; 32].into()),
-    )?;
+    let change = singleton_spend(tip.parent_coin_info, 1, Conditions::new().melt_singleton())?;
     let ack = peer
         .send_transaction(SpendBundle::new(vec![change], Signature::default()))
         .await?;
@@ -260,8 +278,6 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
 
 #[test(tokio::test)]
 async fn test_singleton_puzzle_restored_before_settlement() -> anyhow::Result<()> {
-    use chia_wallet_sdk::clvm_traits::clvm_quote;
-
     let sim = PeerSimulator::new().await?;
     let peer = WalletPeer::new(sim.connect().await?);
     let mut ctx = SpendContext::new();
@@ -277,12 +293,7 @@ async fn test_singleton_puzzle_restored_before_settlement() -> anyhow::Result<()
     // puzzle. Only the final coin and its parent are used in a rewrite.
     for restored in [false, true] {
         let mut grandparent = Bytes32::new([if restored { 5 } else { 6 }; 32]);
-        let spend = singleton_spend(
-            grandparent,
-            1,
-            Conditions::new().assert_height_absolute(0),
-            None,
-        )?;
+        let spend = singleton_spend(grandparent, 1, Conditions::new().assert_height_absolute(0))?;
         let payment = quoted_spend(
             grandparent,
             900,
@@ -311,6 +322,8 @@ async fn test_singleton_puzzle_restored_before_settlement() -> anyhow::Result<()
                 };
                 let roll = CoinSpend::new(coin, ctx.serialize(&reveal)?, ctx.serialize(&solution)?);
                 sim.lock().await.spend_coins(vec![roll], &[])?;
+                queue.process_batch().await?;
+                assert_eq!(saved_status(&queue, &bundle).await?, OfferStatus::Active);
                 grandparent = coin.parent_coin_info;
                 coin = peer
                     .try_fetch_singleton_child(coin.coin_id())
@@ -319,23 +332,12 @@ async fn test_singleton_puzzle_restored_before_settlement() -> anyhow::Result<()
                     .coin;
             }
         }
-        let actual = singleton_spend(
-            grandparent,
-            1,
-            Conditions::new().assert_height_absolute(0),
-            None,
-        )?;
+        let actual = singleton_spend(grandparent, 1, Conditions::new().assert_height_absolute(0))?;
         assert_eq!(actual.coin, coin);
-        let settle = CoinSpend::new(
+        let settle = settlement_spend(
+            &mut ctx,
             Coin::new(payment.coin.coin_id(), SETTLEMENT_PAYMENT_HASH.into(), 900),
-            SETTLEMENT_PAYMENT.to_vec().into(),
-            ctx.serialize(&SettlementPaymentsSolution::new(vec![
-                NotarizedPayment::new(
-                    [8; 32].into(),
-                    vec![Payment::new([9; 32].into(), 900, Memos::None)],
-                ),
-            ]))?,
-        );
+        )?;
         sim.lock()
             .await
             .spend_coins(vec![payment, actual, settle], &[])?;
@@ -353,10 +355,10 @@ async fn test_singleton_puzzle_restored_before_settlement() -> anyhow::Result<()
 async fn test_singleton_no_longer_forwardable() -> anyhow::Result<()> {
     let sim = PeerSimulator::new().await?;
     let peer = WalletPeer::new(sim.connect().await?);
-    // A different puzzle breaks the lineage. A different amount in the
-    // original lineage proof also prevents the node from rewriting it.
-    for (amount, next) in [(1, Some([7; 32].into())), (3, None)] {
-        let spend = singleton_spend([2; 32].into(), amount, Conditions::new(), None)?;
+    // A melt ends the lineage. A different amount in the original lineage
+    // proof prevents the node from rewriting the spend in the first place.
+    for (amount, melt) in [(1, true), (3, false)] {
+        let spend = singleton_spend([2; 32].into(), amount, Conditions::new())?;
         let payment = quoted_spend(
             [3; 32].into(),
             1000,
@@ -365,12 +367,17 @@ async fn test_singleton_no_longer_forwardable() -> anyhow::Result<()> {
         sim.lock().await.insert_coin(payment.coin);
         let offer = SpendBundle::new(vec![payment, spend.clone()], Signature::default());
         let mut queue = active_offer_queue(&peer, &[&offer], None).await?;
-        let roll = singleton_spend([2; 32].into(), amount, Conditions::new(), next)?;
+        let conditions = if melt {
+            Conditions::new().melt_singleton()
+        } else {
+            Conditions::new()
+        };
+        let roll = singleton_spend([2; 32].into(), amount, conditions)?;
         sim.lock().await.insert_coin(spend.coin);
         sim.lock().await.spend_coins(vec![roll], &[])?;
-        if next.is_some() {
-            // A different height across peer lookups is inconclusive, even
-            // though the child also has the wrong puzzle.
+        if melt {
+            // A different height across peer lookups is inconclusive even
+            // when the second peer reports no successor.
             let parsed = Offer::from_spend_bundle(&mut Allocator::new(), &offer)?;
             let check = OfferSettlement::new(
                 &parsed,
@@ -409,7 +416,6 @@ async fn test_singleton_offer_deadline_during_lookup() -> anyhow::Result<()> {
         [2; 32].into(),
         1,
         Conditions::new().assert_before_height_absolute(100),
-        None,
     )?;
     let offer = SpendBundle::new(vec![spend.clone()], Signature::default());
     let mut queue = active_offer_queue(&peer, &[&offer], Some(100)).await?;
@@ -421,11 +427,10 @@ async fn test_singleton_offer_deadline_during_lookup() -> anyhow::Result<()> {
     // crossed during the request must wait for a fresh snapshot.
     {
         let mut batch = Box::pin(queue.process_batch());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), &mut batch)
-                .await
-                .is_err()
-        );
+        tokio::select! {
+            result = &mut batch => panic!("expected a pending coin lookup, got {result:?}"),
+            () = async { while !peer.has_outstanding_request() { tokio::task::yield_now().await; } } => {},
+        }
         state
             .lock()
             .await
@@ -443,7 +448,7 @@ async fn test_singleton_offer_deadline_during_lookup() -> anyhow::Result<()> {
 async fn test_singleton_uses_offer_network() -> anyhow::Result<()> {
     let sim = PeerSimulator::new().await?;
     let peer = WalletPeer::new(sim.connect().await?);
-    let roll = singleton_spend([2; 32].into(), 1, Conditions::new(), None)?;
+    let roll = singleton_spend([2; 32].into(), 1, Conditions::new())?;
     // The mainnet signature suffix is ordinary message data on Testnet11.
     let pk = SecretKey::from_seed(&[42; 32]).public_key();
     let payment = quoted_spend(
@@ -468,7 +473,7 @@ async fn test_singleton_uses_offer_network() -> anyhow::Result<()> {
 #[test(tokio::test)]
 async fn test_deep_singleton_lineage() -> anyhow::Result<()> {
     let sim = PeerSimulator::new().await?;
-    let spend = singleton_spend([2; 32].into(), 1, Conditions::new(), None)?;
+    let spend = singleton_spend([2; 32].into(), 1, Conditions::new())?;
     let bundle = SpendBundle::new(vec![spend.clone()], Signature::default());
     let offer = Offer::from_spend_bundle(&mut Allocator::new(), &bundle)?;
     let settlement = OfferSettlement::new(
@@ -484,7 +489,7 @@ async fn test_deep_singleton_lineage() -> anyhow::Result<()> {
         for _ in 0..97 {
             let parent = roll.coin;
             chain.spend_coins(vec![roll], &[])?;
-            roll = singleton_spend(parent.parent_coin_info, 1, Conditions::new(), None)?;
+            roll = singleton_spend(parent.parent_coin_info, 1, Conditions::new())?;
         }
     }
     let (peer, _receiver) = slow_peer(&sim).await?;
@@ -516,10 +521,9 @@ async fn test_deep_singleton_lineage() -> anyhow::Result<()> {
     let tip = singleton_spend(
         roll.coin.parent_coin_info,
         1,
-        Conditions::new(),
-        Some([7; 32].into()),
+        Conditions::new().melt_singleton(),
     )?;
-    // Spend the live tip into a different puzzle after the first batch.
+    // Melt the live tip after the first batch.
     sim.lock().await.spend_coins(vec![roll], &[])?;
     sim.lock().await.spend_coins(vec![tip], &[])?;
     assert_eq!(
