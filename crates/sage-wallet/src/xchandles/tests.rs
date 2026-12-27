@@ -597,11 +597,11 @@ async fn retry_cannot_verify_a_coin_already_seen_spent() -> anyhow::Result<()> {
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer, height| async move {
+            async |peer, height| {
                 // A change of fork cannot make conflicting spend evidence safe to cache.
                 if fork && peer.socket_addr() == backup {
                     let mut state = current.lock().await;
-                    let ip = state.ip_for_peer(&peer);
+                    let ip = state.ip_for_peer(peer);
                     state.update_peak(ip, height, Bytes32::new([9; 32]));
                 }
                 Ok(header(1000))
@@ -627,6 +627,14 @@ async fn retry_must_follow_the_announced_headers() -> anyhow::Result<()> {
     let primary = unresponsive_peer().await?;
     let state = peer_state(&[primary.clone(), setup.peer.clone()]);
     let first = primary.socket_addr();
+    let peak = Bytes32::new([3; 32]);
+    {
+        let mut state = state.lock().await;
+        for peer in [&primary, &setup.peer] {
+            let ip = state.ip_for_peer(peer);
+            state.update_peak(ip, 10, peak);
+        }
+    }
     // The peak announcement is unchanged, but the block reply can already
     // reflect a reorg. Also check the link to a preceding transaction block.
     let previous = Bytes32::new([2; 32]);
@@ -637,7 +645,7 @@ async fn retry_must_follow_the_announced_headers() -> anyhow::Result<()> {
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer, height| async move {
+            async |peer, height| {
                 if peer.socket_addr() == first {
                     return Err(WalletError::PeerMisbehaved);
                 }
@@ -645,7 +653,7 @@ async fn retry_must_follow_the_announced_headers() -> anyhow::Result<()> {
                     hash: if Some(height) == mismatch {
                         Bytes32::new([1; 32])
                     } else if height == 10 {
-                        Bytes32::default()
+                        peak
                     } else {
                         previous
                     },
@@ -682,12 +690,12 @@ async fn retry_cannot_verify_after_a_same_height_fork() -> anyhow::Result<()> {
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer, height| async move {
+            async |peer, height| {
                 if peer.socket_addr() != alternate {
                     return Err(WalletError::PeerMisbehaved);
                 }
                 let mut state = peers.lock().await;
-                let ip = state.ip_for_peer(&peer);
+                let ip = state.ip_for_peer(peer);
                 state.update_peak(ip, height, Bytes32::new([9; 32]));
                 Ok(header(timestamp))
             },
@@ -713,12 +721,12 @@ async fn retrying_a_missing_slot_fetches_a_fresh_tip() -> anyhow::Result<()> {
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |peer, _| {
-            std::future::ready(Ok(if peer.socket_addr() == setup.peer.socket_addr() {
+        async |peer, _| {
+            Ok(if peer.socket_addr() == setup.peer.socket_addr() {
                 header(1001)
             } else {
                 header(1000)
-            }))
+            })
         },
     )
     .await?;
@@ -741,13 +749,13 @@ async fn rejected_handle_and_api_failures_are_not_retried() -> anyhow::Result<()
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer, _| {
+            async |peer, _| {
                 assert!(
                     !checked.replace(true),
                     "the API failure should skip verification"
                 );
                 assert_eq!(peer.socket_addr(), setup.peer.socket_addr());
-                std::future::ready(Ok(header(FAR_FUTURE)))
+                Ok(header(FAR_FUTURE))
             },
         )
     };
@@ -786,7 +794,7 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer, _| async move {
+            async |peer, _| {
                 if peer.socket_addr() == first {
                     pending().await
                 } else {
@@ -828,13 +836,11 @@ async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |peer, _| {
+        async |peer, _| {
             assert!(!checked.replace(true));
             assert_eq!(peer.socket_addr(), first);
-            async {
-                sleep(Duration::from_secs(8)).await;
-                Err(WalletError::PeerMisbehaved)
-            }
+            sleep(Duration::from_secs(8)).await;
+            Err(WalletError::PeerMisbehaved)
         },
     );
     let (result, ()) = tokio::join!(lookup, async {
@@ -880,7 +886,7 @@ async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |_, _| async { Ok(header(1000)) },
+        async |_, _| Ok(header(1000)),
     )
     .await?;
 
@@ -913,7 +919,7 @@ async fn test_resolve_gives_up_on_persistently_spent_slot() -> anyhow::Result<()
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |_, _| async { Ok(header(1000)) },
+        async |_, _| Ok(header(1000)),
     )
     .await
     .unwrap_err();
@@ -1394,7 +1400,7 @@ mod store {
             genesis_challenge(),
             registry,
             handle,
-            |peer, height| async move {
+            async |peer, height| {
                 if peer.socket_addr() == healthy {
                     // The simulator answers coin requests but lacks block headers.
                     Ok(header(NOW))

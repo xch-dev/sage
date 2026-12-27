@@ -28,17 +28,14 @@ pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Finds the latest transaction block at or below the peak, whose timestamp is what
 /// on-chain time locks such as handle expiration are checked against.
-async fn chain_tip<F>(
+async fn chain_tip(
     selected: &VerificationPeer,
-    get_header: &impl Fn(WalletPeer, u32) -> F,
-) -> Result<ChainTip, WalletError>
-where
-    F: Future<Output = Result<HeaderInfo, WalletError>>,
-{
+    get_header: &impl AsyncFn(&WalletPeer, u32) -> Result<HeaderInfo, WalletError>,
+) -> Result<ChainTip, WalletError> {
     let peak_height = selected.height;
     let mut expected = selected.header_hash;
     for height in (peak_height.saturating_sub(MAX_TIP_LOOKBACK)..=peak_height).rev() {
-        let header = get_header(selected.peer.clone(), height).await?;
+        let header = get_header(&selected.peer, height).await?;
         // A reorg can reach a header request before its peak announcement.
         // Follow the actual links, including blocks without a timestamp.
         if header.hash != expected {
@@ -56,17 +53,14 @@ where
 /// Try a different connection at the preferred block if the first can't answer.
 /// The retry may advance to a newer peak, but must not go backwards or switch
 /// blocks at the original height. Only a spent slot triggers another index request.
-pub async fn resolve_handle<F>(
+pub async fn resolve_handle(
     index: &impl XchandlesIndex,
     state: &Mutex<PeerState>,
     genesis_challenge: Bytes32,
     registry_launcher_id: Bytes32,
     handle: &Handle,
-    get_header: impl Fn(WalletPeer, u32) -> F,
-) -> Result<VerifiedHandle, XchandlesError>
-where
-    F: Future<Output = Result<HeaderInfo, WalletError>> + Send,
-{
+    get_header: impl AsyncFn(&WalletPeer, u32) -> Result<HeaderInfo, WalletError>,
+) -> Result<VerifiedHandle, XchandlesError> {
     let deadline = Instant::now() + RESOLVE_TIMEOUT;
     if state.lock().await.peer_count() == 0 {
         return Err(XchandlesError::NoPeers);
