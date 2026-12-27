@@ -23,12 +23,12 @@ const { queryTransactions, getPendingTransactions, addError } = vi.hoisted(
 
 vi.mock('../bindings', () => ({
   commands: { getPendingTransactions },
-  events: { syncEvent: { listen: async () => () => {} } },
+  events: { syncEvent: { listen: async () => () => undefined } },
 }));
 vi.mock('@/lib/exportTransactions', () => ({ queryTransactions }));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({ addError }) }));
 vi.mock('@/hooks/useIntersectionObserver', () => ({
-  useIntersectionObserver: () => {},
+  useIntersectionObserver: () => undefined,
 }));
 vi.mock('@/components/Header', () => ({ default: () => null }));
 vi.mock('@/components/ReceiveAddress', () => ({ ReceiveAddress: () => null }));

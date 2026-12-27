@@ -50,7 +50,8 @@ export function Transactions() {
   const latestRequest = useRef(0);
   const updateTransactions = useCallback(
     async (showLoader: boolean) => {
-      const request = ++latestRequest.current;
+      latestRequest.current += 1;
+      const request = latestRequest.current;
       if (showLoader) setIsLoading(true);
 
       try {
@@ -98,7 +99,7 @@ export function Transactions() {
     });
 
     return () => {
-      latestRequest.current++;
+      latestRequest.current += 1;
       unlisten.then((u) => u());
     };
   }, [updateTransactions]);
