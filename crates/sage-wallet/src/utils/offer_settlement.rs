@@ -6,8 +6,8 @@ use std::{
 use chia_wallet_sdk::{
     chia::consensus::{
         conditions::{
-            ELIGIBLE_FOR_FF, MempoolVisitor, ParseState, SpendBundleConditions,
-            process_single_spend,
+            ELIGIBLE_FOR_FF, MAX_SPENDS_PER_BLOCK, MempoolVisitor, ParseState,
+            SpendBundleConditions, process_single_spend,
         },
         fast_forward::{fast_forward_singleton, supports_fast_forward},
         flags::ConsensusFlags,
@@ -373,20 +373,28 @@ async fn follow_singleton(
     // and its immediate parent. Intermediate generations may differ.
     let matches =
         |coin: Coin| coin.puzzle_hash == spend.coin.puzzle_hash && coin.amount == spend.coin.amount;
-    // A long history can take many requests when every puzzle changes.
-    // Renew the budget only on progress through the known block range,
-    // never for an endless series of children in a single block.
+    // Even a single block can require many solution lookups. Allow each
+    // verified link its own budget within the known chain, bounded by the
+    // block's spend limit. Beyond our snapshot, keep the same deadline.
     let limit = settlement_height.unwrap_or(lookup.peak_height);
     let mut last_height = 0;
+    let mut spends_in_block = 0;
     let mut deadline = Instant::now() + SINGLETON_PROGRESS_TIMEOUT;
     let mut parent = None;
     while let Some(height) = state.spent_height {
-        if height > last_height && height <= limit {
-            last_height = height;
-            deadline = Instant::now() + SINGLETON_PROGRESS_TIMEOUT;
-        }
         if settlement_height.is_some_and(|target| height > target) {
             return Ok(false);
+        }
+        if height != last_height {
+            last_height = height;
+            spends_in_block = 0;
+        }
+        spends_in_block += 1;
+        if spends_in_block > MAX_SPENDS_PER_BLOCK {
+            return Err(WalletError::PeerMisbehaved);
+        }
+        if height <= limit {
+            deadline = Instant::now() + SINGLETON_PROGRESS_TIMEOUT;
         }
         let id = state.coin.coin_id();
         if settlement_height == Some(height)

@@ -492,6 +492,60 @@ async fn test_singleton_uses_offer_network() -> anyhow::Result<()> {
 }
 
 #[test(tokio::test)]
+async fn test_late_singleton_match_in_one_block() -> anyhow::Result<()> {
+    let sim = PeerSimulator::new().await?;
+    let genesis = TESTNET11_CONSTANTS.genesis_challenge;
+    let payment = quoted_spend(
+        [3; 32].into(),
+        900,
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 900, Memos::None),
+    )?;
+    let make = |parent| singleton_spend(parent, 1, Conditions::new().assert_height_absolute(0));
+    let mut parent = Bytes32::new([2; 32]);
+    let original = make(parent)?;
+    let bundle = SpendBundle::new(
+        vec![payment.clone(), original.clone()],
+        Signature::default(),
+    );
+    let mut ctx = SpendContext::new();
+    let offer = Offer::from_spend_bundle(&mut ctx, &bundle)?;
+    let check = OfferSettlement::new(&offer, &offer.cancellable_coin_spends()?, genesis)?;
+    let take = settlement_spend(&mut ctx, offer.offered_coins().xch[0])?;
+    let mut chain = sim.lock().await;
+    chain.insert_coin(original.coin);
+    chain.insert_coin(payment.coin);
+    let mut spends = vec![payment, take];
+    // Every intermediate spend has the right height and the wrong solution.
+    for _ in 0..275 {
+        let roll = singleton_spend(parent, 1, Conditions::new())?;
+        parent = roll.coin.parent_coin_info;
+        spends.push(roll);
+    }
+    spends.push(make(parent)?);
+    chain.spend_coins(spends, &[])?;
+    drop(chain);
+
+    let (peer, _receiver) = slow_peer(&sim).await?;
+    let peer = WalletPeer::new(peer);
+    let states = peer
+        .fetch_coins(check.coin_ids().collect(), genesis)
+        .await?
+        .into_iter()
+        .map(|s| (s.coin.coin_id(), s))
+        .collect();
+    // The replies take over 30 seconds on slow_peer. Advance in small
+    // increments so the simulator can service each request over the socket.
+    tokio::time::pause();
+    let mut lookup = OfferLookup::default();
+    let status = tokio::select! {
+        result = check.status(&peer, &states, &mut lookup) => result?,
+        () = async { loop { tokio::time::advance(Duration::from_millis(1)).await; } } => unreachable!(),
+    };
+    assert_eq!(status, Some(OfferStatus::Completed));
+    Ok(())
+}
+
+#[test(tokio::test)]
 async fn test_deep_singleton_lineage() -> anyhow::Result<()> {
     let sim = PeerSimulator::new().await?;
     let spend = singleton_spend([2; 32].into(), 1, Conditions::new())?;
