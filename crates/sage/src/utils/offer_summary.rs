@@ -5,7 +5,7 @@ use futures_util::TryStreamExt;
 use itertools::Itertools;
 use sage_api::OptionAssets;
 use sage_api::{Amount, NftRoyalty, OfferAsset, OfferSummary};
-use sage_database::{NftUpdaterKindExt, OfferStatus};
+use sage_database::{Database, NftUpdaterKindExt, OfferStatus};
 use sage_wallet::{
     FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, OfferSettlement, WalletError, fetch_coins_from_peers,
 };
@@ -16,6 +16,42 @@ use crate::{
 };
 
 impl Sage {
+    /// XCH and CATs on one side of an offer, before its NFTs and options.
+    async fn summarize_offer_amounts(
+        &self,
+        db: &Database,
+        offer: &Offer,
+        amounts: OfferAmounts,
+        royalties: &OfferAmounts,
+    ) -> Result<Vec<OfferAsset>> {
+        let mut assets = Vec::new();
+        let mut push = |asset, amount, royalty| -> Result<()> {
+            assets.push(OfferAsset {
+                amount: Amount::u128(amount),
+                royalty: Amount::u128(royalty),
+                asset: self.encode_asset(asset)?,
+                nft_royalty: None,
+                option_assets: None,
+                nft_metadata_updater_kind: None,
+            });
+            Ok(())
+        };
+
+        if amounts.xch > 0 || royalties.xch > 0 {
+            let Some(asset) = db.asset(Bytes32::default()).await? else {
+                return Err(Error::Wallet(WalletError::MissingAsset(Bytes32::default())));
+            };
+            push(asset, amounts.xch, royalties.xch)?;
+        }
+
+        let mut cats = pin!(self.cache_offer_cats(db, offer, amounts.cats, royalties));
+        while let Some((asset, amount, royalty)) = cats.try_next().await? {
+            push(asset, amount, royalty)?;
+        }
+
+        Ok(assets)
+    }
+
     pub(crate) async fn summarize_offer(
         &self,
         spend_bundle: SpendBundle,
@@ -34,39 +70,9 @@ impl Sage {
         let offered_royalties = offer.offered_royalty_amounts()?;
         let requested_royalties = offer.requested_royalty_amounts()?;
 
-        let mut maker = Vec::new();
-
-        if offered_amounts.xch > 0 || offered_royalties.xch > 0 {
-            let Some(asset) = wallet.db.asset(Bytes32::default()).await? else {
-                return Err(Error::Wallet(WalletError::MissingAsset(Bytes32::default())));
-            };
-
-            maker.push(OfferAsset {
-                amount: Amount::u128(offered_amounts.xch),
-                royalty: Amount::u128(offered_royalties.xch),
-                asset: self.encode_asset(asset)?,
-                nft_royalty: None,
-                option_assets: None,
-                nft_metadata_updater_kind: None,
-            });
-        }
-
-        let mut cats = pin!(self.cache_offer_cats(
-            &wallet.db,
-            &offer,
-            offered_amounts.cats,
-            &offered_royalties
-        ));
-        while let Some((asset, amount, royalty)) = cats.try_next().await? {
-            maker.push(OfferAsset {
-                amount: Amount::u128(amount),
-                royalty: Amount::u128(royalty),
-                asset: self.encode_asset(asset)?,
-                nft_royalty: None,
-                option_assets: None,
-                nft_metadata_updater_kind: None,
-            });
-        }
+        let mut maker = self
+            .summarize_offer_amounts(&wallet.db, &offer, offered_amounts, &offered_royalties)
+            .await?;
 
         for (&launcher_id, nft) in &offer.offered_coins().nfts {
             let asset = self
@@ -121,39 +127,9 @@ impl Sage {
             });
         }
 
-        let mut taker = Vec::new();
-
-        if requested_amounts.xch > 0 || requested_royalties.xch > 0 {
-            let Some(asset) = wallet.db.asset(Bytes32::default()).await? else {
-                return Err(Error::Wallet(WalletError::MissingAsset(Bytes32::default())));
-            };
-
-            taker.push(OfferAsset {
-                amount: Amount::u128(requested_amounts.xch),
-                royalty: Amount::u128(requested_royalties.xch),
-                asset: self.encode_asset(asset)?,
-                nft_royalty: None,
-                option_assets: None,
-                nft_metadata_updater_kind: None,
-            });
-        }
-
-        let mut cats = pin!(self.cache_offer_cats(
-            &wallet.db,
-            &offer,
-            requested_amounts.cats,
-            &requested_royalties
-        ));
-        while let Some((asset, amount, royalty)) = cats.try_next().await? {
-            taker.push(OfferAsset {
-                amount: Amount::u128(amount),
-                royalty: Amount::u128(royalty),
-                asset: self.encode_asset(asset)?,
-                nft_royalty: None,
-                option_assets: None,
-                nft_metadata_updater_kind: None,
-            });
-        }
+        let mut taker = self
+            .summarize_offer_amounts(&wallet.db, &offer, requested_amounts, &requested_royalties)
+            .await?;
 
         for (&launcher_id, payments) in &offer.requested_payments().nfts {
             let amount = payments
