@@ -5,9 +5,10 @@ use axum::http::StatusCode;
 use chia_wallet_sdk::{prelude::*, utils::Address};
 use sage_api::{
     Amount, BulkSendXch, HandleConfirmation, Login, MakeOffer, OfferAmount, OfferHandleStatus,
-    SendXch, SignCoinSpends, TakeOffer, TransactionResponse, ViewOffer,
+    SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, TransactionResponse, ViewOffer,
 };
 use sage_database::{XchandleRow, XchandleStatus};
+use sage_wallet::SyncEvent;
 use serde_json::Value;
 
 use super::{TestApp, mint_mutable_nft, mint_mutable_nft_named};
@@ -167,6 +168,20 @@ pub(super) async fn funded_app() -> Result<TestApp> {
     Ok(app)
 }
 
+async fn pending_handle_count(app: &TestApp, fingerprint: u32) -> Result<i64> {
+    let pool = app
+        .sage
+        .read()
+        .await
+        .connect_to_database(fingerprint)
+        .await?;
+    Ok(
+        sqlx::query_scalar("SELECT COUNT(*) FROM pending_handle_sends")
+            .fetch_one(&pool)
+            .await?,
+    )
+}
+
 #[tokio::test]
 async fn test_send_to_handle_records_last_sent_address() -> Result<()> {
     let mut app = funded_app().await?;
@@ -185,7 +200,9 @@ async fn test_send_to_handle_records_last_sent_address() -> Result<()> {
     assert_eq!(handle.updated_height, 20);
     assert!(pays(&response, &address(1)));
 
-    // Nothing is recorded until the transaction is submitted.
+    // A draft is tracked locally but doesn't update the last sent address.
+    let fingerprint = app.sage.read().await.wallet()?.fingerprint;
+    assert_eq!(pending_handle_count(&app, fingerprint).await?, 1);
     assert_eq!(
         stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
         None
@@ -200,6 +217,7 @@ async fn test_send_to_handle_records_last_sent_address() -> Result<()> {
     .await?;
     app.wait_for_coins().await;
 
+    assert_eq!(pending_handle_count(&app, fingerprint).await?, 0);
     assert_eq!(
         stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
         Some(puzzle_hash(1))
@@ -310,6 +328,78 @@ async fn test_handle_changed_before_submission_is_not_submitted() -> Result<()> 
     );
 
     Ok(())
+}
+
+#[tokio::test]
+async fn test_old_handle_draft_is_rechecked_after_64_more_payments() -> Result<()> {
+    let app = funded_app().await?;
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    let first = app.send_xch(send("@alice", vec![], false)).await?;
+
+    for amount in 101..=164 {
+        let mut payment = send("@alice", vec![], false);
+        payment.amount = Amount::u64(amount);
+        app.send_xch(payment).await?;
+    }
+
+    store_handle(&app, "alice", puzzle_hash(2), |_| {}).await?;
+    let submitted = app
+        .sign_coin_spends(SignCoinSpends {
+            coin_spends: first.coin_spends,
+            auto_submit: true,
+            partial: false,
+            aggregated_signature: None,
+        })
+        .await;
+    assert_changed_handle_rejected(submitted);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_handle_draft_is_rechecked_after_wallet_switch() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let first = app.setup_bls(1000).await?;
+    let other = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint: first }).await?;
+    app.wait_for_coins().await;
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    let draft = app.send_xch(send("@alice", vec![], false)).await?;
+
+    let signed = app
+        .sign_coin_spends(SignCoinSpends {
+            coin_spends: draft.coin_spends,
+            auto_submit: false,
+            partial: false,
+            aggregated_signature: None,
+        })
+        .await?;
+
+    assert_eq!(pending_handle_count(&app, other).await?, 0);
+    for fingerprint in [other, first] {
+        app.login(Login { fingerprint }).await?;
+        app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+    }
+    store_handle(&app, "alice", puzzle_hash(2), |_| {}).await?;
+    let submitted = app
+        .submit_transaction(SubmitTransaction {
+            spend_bundle: signed.spend_bundle,
+        })
+        .await;
+    assert_changed_handle_rejected(submitted);
+    assert_eq!(pending_handle_count(&app, first).await?, 1);
+    Ok(())
+}
+
+fn assert_changed_handle_rejected<T>(submitted: Result<T>) {
+    let Err(error) = submitted else {
+        panic!("Sage accepted a handle payment to the previously resolved address");
+    };
+    let (status, body) = error_body(&error);
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(recipient_kinds(&body), ["changed"]);
+    assert_eq!(body["recipients"][0]["previous_address"], address(1));
+    assert_eq!(body["recipients"][0]["address"], address(2));
 }
 
 #[tokio::test]

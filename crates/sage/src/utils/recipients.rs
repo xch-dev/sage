@@ -19,47 +19,18 @@ use std::collections::{HashMap, HashSet};
 
 use chia_wallet_sdk::{prelude::*, utils::Address};
 use futures_util::future::join_all;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexSet;
 use sage_api::{HandleConfirmation, RecipientError, RecipientErrorKind};
 use sage_wallet::{Handle, HandleResolution, XchandlesError};
 use tracing::warn;
 
 use crate::{ConfirmationInfo, Error, Result, Sage};
 
-/// How many transactions which haven't been submitted yet to remember the handle
-/// recipients of. The oldest are forgotten first, and are then submitted without being
-/// checked again, as if they had been signed elsewhere.
-const MAX_PENDING_TRANSACTIONS: usize = 64;
-
 /// A handle recipient, and the verified address it was resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandleSend {
     pub handle: Handle,
     pub puzzle_hash: Bytes32,
-}
-
-/// The handle recipients of transactions which were created but haven't been submitted,
-/// keyed by [`pending_key`].
-#[derive(Debug, Default)]
-pub struct PendingHandleSends(IndexMap<Bytes32, Vec<HandleSend>>);
-
-impl PendingHandleSends {
-    pub fn insert(&mut self, key: Bytes32, sends: Vec<HandleSend>) {
-        self.0.shift_remove(&key);
-        self.0.insert(key, sends);
-
-        while self.0.len() > MAX_PENDING_TRANSACTIONS {
-            self.0.shift_remove_index(0);
-        }
-    }
-
-    pub fn remove(&mut self, key: Bytes32) -> Option<Vec<HandleSend>> {
-        self.0.shift_remove(&key)
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
 }
 
 /// Recipients which were resolved ahead of time, keyed by the recipient as it was given.
@@ -355,53 +326,33 @@ impl Sage {
         })
     }
 
-    /// Remembers the handle recipients of a transaction which wasn't submitted, so that
-    /// they can be checked again when it is.
-    pub(crate) fn remember_handle_sends(&self, coin_spends: &[CoinSpend], sends: Vec<HandleSend>) {
-        if sends.is_empty() {
-            return;
-        }
-
-        self.pending_handle_sends
-            .lock()
-            .expect("pending handle sends lock poisoned")
-            .insert(pending_key(coin_spends), sends);
-    }
-
-    /// Resolves the handle recipients of a transaction again right before it's submitted,
-    /// so that a handle which changed since the transaction was reviewed can't redirect it.
-    ///
-    /// Returns the handle sends to record once the transaction has been submitted.
-    pub(crate) async fn recheck_handle_sends(
+    /// Save all recipients together before returning a draft. A failed write must not
+    /// leave the caller with a transaction that would skip a recipient check.
+    pub(crate) async fn remember_handle_sends(
         &self,
-        coin_spends: &[CoinSpend],
-    ) -> Result<Vec<HandleSend>> {
-        let key = pending_key(coin_spends);
-
-        let Some(sends) = self
-            .pending_handle_sends
-            .lock()
-            .expect("pending handle sends lock poisoned")
-            .remove(key)
-        else {
-            return Ok(Vec::new());
-        };
-
-        let result = self.recheck_sends(&sends).await;
-
-        if result.is_err() {
-            // The transaction may be submitted again, for example once the handle can be
-            // verified, so it has to be checked again then too.
-            self.pending_handle_sends
-                .lock()
-                .expect("pending handle sends lock poisoned")
-                .insert(key, sends.clone());
+        key: Bytes32,
+        sends: &[HandleSend],
+    ) -> Result<()> {
+        let wallet = self.wallet()?;
+        let mut tx = wallet.db.tx().await?;
+        for send in sends {
+            tx.insert_pending_handle_send(key, send.handle.as_str(), send.puzzle_hash)
+                .await?;
         }
-
-        result.map(|()| sends)
+        tx.commit().await?;
+        Ok(())
     }
 
-    async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
+    /// Keep these rows until submission succeeds, including on a failed lookup or retry.
+    pub(crate) async fn recheck_handle_sends(&self, key: Bytes32) -> Result<Vec<HandleSend>> {
+        let mut sends = Vec::new();
+        for (handle, puzzle_hash) in self.wallet()?.db.pending_handle_sends(key).await? {
+            sends.push(HandleSend {
+                handle: Handle::parse(&handle).map_err(XchandlesError::from)?,
+                puzzle_hash,
+            });
+        }
+
         let lookups = join_all(
             sends
                 .iter()
@@ -456,7 +407,7 @@ impl Sage {
         }
 
         if errors.is_empty() {
-            Ok(())
+            Ok(sends)
         } else {
             Err(Error::Recipients(errors))
         }
@@ -619,17 +570,5 @@ mod tests {
             pending_key(&[b.clone(), a.clone()])
         );
         assert_ne!(pending_key(&[a]), pending_key(&[b]));
-    }
-
-    #[test]
-    fn test_pending_handle_sends_are_bounded() {
-        let mut pending = PendingHandleSends::default();
-
-        for i in 0..=MAX_PENDING_TRANSACTIONS {
-            pending.insert(Bytes32::new([u8::try_from(i).unwrap(); 32]), Vec::new());
-        }
-
-        assert_eq!(pending.remove(Bytes32::new([0; 32])), None);
-        assert!(pending.remove(Bytes32::new([1; 32])).is_some());
     }
 }

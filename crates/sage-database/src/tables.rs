@@ -8,6 +8,7 @@ mod mempool_items;
 mod offers;
 mod p2_puzzles;
 mod partial_offers;
+mod pending_handle_sends;
 mod transactions;
 mod xchandles;
 

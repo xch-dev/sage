@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_handle_sends (spend_key, handle, puzzle_hash)\n             VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "bf9cead7e826bf22cf4550749bb4de61f05d5db67c11e08815b158a8802dcc3f"
+}

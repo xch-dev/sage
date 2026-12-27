@@ -91,6 +91,51 @@ async fn latest_coin_height_includes_creations_and_spends_without_checkpoints() 
 }
 
 #[tokio::test]
+async fn pending_handle_sends_are_scoped_to_the_draft_after_migration() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    let migrator = migrate!("../../migrations");
+    for migration in migrator.iter().filter(|m| m.version < 14) {
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
+    }
+    let db = Database::new(pool.clone());
+    let mut tx = db.tx().await?;
+    tx.insert_height(1).await?;
+    tx.commit().await?;
+    for migration in migrator.iter().filter(|m| m.version >= 14) {
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
+    }
+
+    let height: i64 = sqlx::query_scalar("SELECT height FROM blocks WHERE height = 1")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(height, 1);
+
+    let key = Bytes32::new([1; 32]);
+    let other = Bytes32::new([2; 32]);
+    let address = Bytes32::new([3; 32]);
+    assert!(db.pending_handle_sends(key).await?.is_empty());
+    let mut tx = db.tx().await?;
+    tx.insert_pending_handle_send(key, "alice", address).await?;
+    tx.insert_pending_handle_send(key, "alice", address).await?;
+    tx.insert_pending_handle_send(key, "bob", address).await?;
+    tx.insert_pending_handle_send(other, "alice", address)
+        .await?;
+    tx.commit().await?;
+
+    assert_eq!(
+        db.pending_handle_sends(key).await?,
+        vec![("alice".to_string(), address), ("bob".to_string(), address)]
+    );
+    db.remove_pending_handle_sends(key).await?;
+    assert!(db.pending_handle_sends(key).await?.is_empty());
+    assert_eq!(
+        db.pending_handle_sends(other).await?,
+        vec![("alice".to_string(), address)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn backfills_nft_metadata_updater_kinds() -> anyhow::Result<()> {
     let pool = SqlitePool::connect("sqlite::memory:").await?;
     let migrator = migrate!("../../migrations");

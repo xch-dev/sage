@@ -23,8 +23,8 @@ use tokio::time::timeout;
 use crate::{
     ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
     json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, rust_bundle,
-    rust_spend, selectable_coin_ids,
+    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, pending_key,
+    rust_bundle, rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -753,14 +753,18 @@ impl Sage {
             let spend_bundle = self.sign(coin_spends.clone(), false).await?;
             self.submit_unchecked(spend_bundle, spends).await?;
             self.record_handle_sends(&handle_sends).await;
-        } else {
-            self.remember_handle_sends(&coin_spends, handle_sends);
         }
 
+        let draft_key =
+            (!auto_submit && !handle_sends.is_empty()).then(|| pending_key(&coin_spends));
         let json_spends = coin_spends.iter().map(json_spend).collect();
+        let summary = self.summarize(coin_spends, info).await?;
+        if let Some(key) = draft_key {
+            self.remember_handle_sends(key, &handle_sends).await?;
+        }
 
         Ok(TransactionResponse {
-            summary: self.summarize(coin_spends, info).await?,
+            summary,
             coin_spends: json_spends,
         })
     }
