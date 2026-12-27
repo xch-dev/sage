@@ -7,6 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { toCustomError } from '@/lib/errors';
 import { createContext, ReactNode, useCallback, useState } from 'react';
 import { ErrorKind, RecipientError } from '../bindings';
 
@@ -18,7 +19,8 @@ export interface CustomError {
 
 export interface ErrorContextType {
   errors: CustomError[];
-  addError: (error: CustomError) => void;
+  /** Shows an error dialog. Accepts anything that was thrown. */
+  addError: (error: unknown) => void;
 }
 
 export const ErrorContext = createContext<ErrorContextType | undefined>(
@@ -28,7 +30,9 @@ export const ErrorContext = createContext<ErrorContextType | undefined>(
 export function ErrorProvider({ children }: { children: ReactNode }) {
   const [errors, setErrors] = useState<CustomError[]>([]);
 
-  const addError = useCallback((error: CustomError) => {
+  const addError = useCallback((thrown: unknown) => {
+    const error = toCustomError(thrown);
+
     // Skip unauthorized errors - they're expected during wallet transitions
     // and redundant when not logged in (user already knows they need to log in)
     if (error.kind === 'unauthorized') {
