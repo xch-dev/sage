@@ -128,7 +128,7 @@ describe('WalletConnect OpenAPI', () => {
   it('documents runtime restrictions that JSON Schema cannot infer', () => {
     for (const name of ['chip0002_signMessage', 'chia_signMessageByAddress']) {
       expect(spec.paths['/' + name].post.description).toMatch(
-        /hex.*0x.*odd.*UTF-8/,
+        /hex.*0x.*odd.*UTF-8.*Chia Signed Message/,
       );
     }
     expect(spec.paths['/chia_send'].post.description).toMatch(/memos.*hex/);
@@ -139,6 +139,7 @@ describe('WalletConnect OpenAPI', () => {
     expect(spec.paths['/chia_takeOffer'].post.description).toContain(
       'transaction ID',
     );
+    expect(schemas.Handle.description).toMatch(/status.*previousAddress.*null/);
     expect(spec.info.description).toContain('error.data');
     expect(spec.info.description).toContain('recipients');
     expect(spec.info.description).toContain('too_many_pending_requests');
@@ -151,6 +152,11 @@ describe('WalletConnect OpenAPI', () => {
   });
 
   it('explains offer reservations and unknown partial offer terms', () => {
+    expect(spec.paths['/chia_createOffer'].post.description).toMatch(
+      /royalties.*request-only.*fee/i,
+    );
+    expect(schemas.AssetAmount.description).toMatch(/nft1.*option1.*1/);
+    expect(schemas.OfferAsset.description).toMatch(/requested.*"0"/);
     expect(
       spec.paths['/chip0002_filterUnlockedCoins'].post.description,
     ).toMatch(/reserved.*chip0002_getAssetCoins/);
@@ -176,13 +182,15 @@ describe('WalletConnect OpenAPI', () => {
   });
 
   it('distinguishes watch-only balance queries from building coin puzzles', () => {
-    for (const name of [
-      'chip0002_getAssetCoins',
-      'chip0002_getAssetBalance',
-      'chia_getWalletBalances',
-    ]) {
-      expect(spec.paths['/' + name].post.description).toMatch(/watch-only/i);
-    }
+    expect(spec.paths['/chip0002_getAssetCoins'].post.description).toMatch(
+      /puzzles.*externally tracked.*fail.*watch-only/,
+    );
+    expect(spec.paths['/chip0002_getAssetBalance'].post.description).toMatch(
+      /watch-only.*no spendable coins/,
+    );
+    expect(spec.paths['/chia_getWalletBalances'].post.description).toMatch(
+      /watch-only.*positive selectable balance.*cannot sign/,
+    );
   });
 
   it('links offer lists and individual results to the same documented offer', () => {

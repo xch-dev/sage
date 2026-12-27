@@ -23,7 +23,7 @@ const assetFilter =
 const balances =
   'Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select.';
 const messageEncoding =
-  'Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `"123456"` signs three bytes. Other messages use UTF-8.';
+  'Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `"123456"` decodes to three bytes. Other messages use UTF-8. Sage signs the CLVM tree hash of the pair `("Chia Signed Message" . decoded_message)` and returns the signature in hex.';
 const partialTerms =
   'When `partial.isVerified` is false, the requested asset comes from unverified memos and `requested[0].amount` is `"0"` as a placeholder. Treat the price as unknown.';
 const lookupLimit = `The two live handle lookups share a limit of ${RESOLVE_LIMIT} requests per ${RESOLVE_WINDOW_MS / 1000} seconds. On \`rate_limited\`, wait for the oldest request to leave that window before retrying.`;
@@ -84,7 +84,7 @@ const methods = {
   chia_createOffer: [
     'Offers',
     'Create a signed offer',
-    'Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.',
+    'Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nNFT royalties can add to the XCH or CAT payment when the offer is taken. A request-only offer needs a positive network fee. For NFTs and options, use the Bech32m ID and an amount of 1 on either side.',
   ],
   chia_createPartialOffer: [
     'Offers',
@@ -285,7 +285,7 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.assetAmount, {
       id: 'AssetAmount',
       description:
-        'An offer amount in mojos. Use an empty assetId for XCH. A CAT can include a hidden puzzle hash.',
+        'Use an empty `assetId` for XCH and a 64-digit hex ID for a CAT. Amounts are in mojos. A CAT can include a hidden puzzle hash. Normal offers also accept NFT (`nft1…`) and option (`option1…`) IDs with amount 1.',
     })
     .add(wire.nftMint, {
       id: 'NftMint',
@@ -311,7 +311,7 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.offerAssetRecord, {
       id: 'OfferAsset',
       description:
-        'One side’s asset and amount. A null assetId means XCH. Royalty is an additional amount, and royaltyBasisPoints gives an NFT’s rate.',
+        'A null `assetId` means XCH. `royalty` is an additional amount, and `royaltyBasisPoints` gives an NFT’s rate. In a saved normal offer, requested NFTs and options use `"0"` as a placeholder amount. Supply 1 when creating an offer.',
     })
     .add(wire.partialOfferRecord, {
       id: 'PartialOffer',
@@ -321,7 +321,7 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.handleRecord, {
       id: 'Handle',
       description:
-        'A handle mapping with its verification state and ownership change information.',
+        'Use `status` to detect ownership changes. Handle lookups always return `previousAddress`, `lastSentAddress` and `changedFrom` as null. Approved contact results may include that history.',
     })
     .add(wire.handleSlot, {
       id: 'HandleSlot',
