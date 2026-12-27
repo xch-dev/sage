@@ -31,7 +31,7 @@ impl CatLookup {
         Ok(Self::Fetched(fetch.await))
     }
 
-    async fn resolve(self, db: &Database) -> Result<Asset> {
+    async fn resolve(self, db: &Database, hint: Option<Bytes32>) -> Result<Asset> {
         // Sync may have learned the revocation address while this result waited behind a
         // slower lookup. Read a cached CAT only when its turn comes.
         let asset = match self {
@@ -48,16 +48,21 @@ impl CatLookup {
         // write lock so a stale result can't overwrite the new entry.
         let mut tx = db.tx().await?;
         let asset = if let Some(mut current) = tx.asset(asset.hash).await? {
-            // Keep the revocation warning from this lookup. Only fill a missing address in
-            // the cache if no wallet coin has established that the CAT is non-revocable.
             if current.kind == AssetKind::Token
-                && current.hidden_puzzle_hash.is_none()
                 && asset.hidden_puzzle_hash.is_some()
+                && current.hidden_puzzle_hash != asset.hidden_puzzle_hash
             {
-                current.hidden_puzzle_hash = asset.hidden_puzzle_hash;
-                if tx.existing_hidden_puzzle_hash(asset.hash).await?.is_none() {
+                let missing = current.hidden_puzzle_hash.is_none();
+                let no_coins = tx.existing_hidden_puzzle_hash(asset.hash).await?.is_none();
+                // Only fill a missing address if no coin has established that the CAT is plain.
+                if missing && no_coins {
                     tx.update_hidden_puzzle_hash(asset.hash, asset.hidden_puzzle_hash)
                         .await?;
+                }
+                // Keep the warning on a miss. If two offers supplied different addresses,
+                // show this offer's own hint only when the fetch agrees and no coin decides it.
+                if missing || (no_coins && hint == asset.hidden_puzzle_hash) {
+                    current.hidden_puzzle_hash = asset.hidden_puzzle_hash;
                 }
             }
             current
@@ -81,7 +86,7 @@ fn offer_cats<F: Future<Output = Result<CatLookup>>>(
         .map(move |(asset_id, amount)| {
             let hidden_puzzle_hash = info.cat(asset_id).and_then(|cat| cat.hidden_puzzle_hash);
             let asset = lookup(asset_id, hidden_puzzle_hash);
-            async move { Ok((asset.await?, amount)) }
+            async move { Ok((asset.await?, amount, hidden_puzzle_hash)) }
         })
         // Finish the whole group before resolving any result. A suspended cache read can
         // otherwise hold the last database connection while resolution waits to acquire it.
@@ -90,7 +95,9 @@ fn offer_cats<F: Future<Output = Result<CatLookup>>>(
         .flat_map(stream::iter)
         // Only overlap the lookups. Write one result at a time, so an error processing a CAT
         // stops the rest of the offer from changing the wallet's cache.
-        .and_then(move |(cat, amount)| async move { Ok((cat.resolve(db).await?, amount)) })
+        .and_then(
+            move |(cat, amount, hint)| async move { Ok((cat.resolve(db, hint).await?, amount)) },
+        )
 }
 
 impl Sage {
@@ -117,7 +124,7 @@ impl Sage {
         }
 
         CatLookup::Fetched(self.fetch_cat(asset_id, hidden_puzzle_hash).await)
-            .resolve(&wallet.db)
+            .resolve(&wallet.db, hidden_puzzle_hash)
             .await
     }
 
@@ -281,12 +288,24 @@ mod tests {
         Ok(Database::new(pool))
     }
 
+    async fn add_wallet_coin(db: &Database, id: Bytes32) -> Result<()> {
+        let coin = Coin::new(id, Bytes32::default(), 100);
+        db.insert_block(1, id, None, true).await?;
+        let mut tx = db.tx().await?;
+        tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
+        tx.update_coin(coin.coin_id(), id, Bytes32::default())
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn offer_cat_lookups_overlap_with_a_limit_and_keep_offer_order() -> Result<()> {
         let db = database().await?;
         let mut info = AssetInfo::new();
         let mut amounts = IndexMap::new();
-        for id in 1..=6 {
+        let order = [4, 2, 6, 3, 1, 5];
+        for id in order {
             let hash = Bytes32::new([id; 32]);
             info.insert_cat(hash, CatAssetInfo::new(Some(Bytes32::new([id + 1; 32]))))?;
             amounts.insert(hash, u128::from(id) * 100);
@@ -298,7 +317,7 @@ mod tests {
         let first = &Notify::new();
         let mut cats = pin!(offer_cats(&db, &info, amounts, |id, hint| async move {
             started.set(started.get() + 1);
-            if id == Bytes32::new([1; 32]) {
+            if id == Bytes32::new([order[0]; 32]) {
                 first.notified().await;
             }
             Ok(CatLookup::Fetched(asset(id, hint)))
@@ -307,7 +326,7 @@ mod tests {
         assert_eq!(started.get(), 4);
         first.notify_one();
 
-        for id in 1..=6 {
+        for id in order {
             let (asset, amount) = cats.try_next().await?.unwrap();
             assert_eq!(asset.hash, Bytes32::new([id; 32]));
             assert_eq!(asset.hidden_puzzle_hash, Some(Bytes32::new([id + 1; 32])));
@@ -390,6 +409,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_offer_misses_keep_their_own_revocation_addresses() -> Result<()> {
+        conflicting_offer_misses(false, None).await
+    }
+
+    #[tokio::test]
+    async fn concurrent_offer_misses_preserve_an_address_established_by_coins() -> Result<()> {
+        conflicting_offer_misses(true, None).await
+    }
+
+    #[tokio::test]
+    async fn concurrent_offer_misses_discard_an_unrelated_dexie_address() -> Result<()> {
+        conflicting_offer_misses(false, Some(Bytes32::new([4; 32]))).await
+    }
+
+    async fn conflicting_offer_misses(has_coin: bool, catalog: Option<Bytes32>) -> Result<()> {
+        let db = &database().await?;
+        let id = Bytes32::new([1; 32]);
+        let first = Some(Bytes32::new([2; 32]));
+        let second = Some(Bytes32::new([3; 32]));
+        let mut info = AssetInfo::new();
+        info.insert_cat(id, CatAssetInfo::new(second))?;
+
+        let items = offer_cats(
+            db,
+            &info,
+            IndexMap::from([(id, 100)]),
+            |id, hint| async move {
+                // Both offers miss before the first lookup commits.
+                let earlier = CatLookup::lookup(db, id, async { asset(id, first) }).await?;
+                let pending =
+                    CatLookup::lookup(db, id, async { asset(id, catalog.or(hint)) }).await?;
+                assert_eq!(earlier.resolve(db, first).await?.hidden_puzzle_hash, first);
+                if has_coin {
+                    add_wallet_coin(db, id).await?;
+                }
+                Ok(pending)
+            },
+        )
+        .try_collect::<Vec<_>>()
+        .await?;
+        assert_eq!(
+            items[0].0.hidden_puzzle_hash,
+            if has_coin || catalog.is_some() {
+                first
+            } else {
+                second
+            }
+        );
+        assert_eq!(db.asset(id).await?.unwrap().hidden_puzzle_hash, first);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn fetched_revocation_survives_a_concurrent_plain_catalog_entry() -> Result<()> {
         fetched_revocation_with_plain_entry(false).await
     }
@@ -410,17 +482,11 @@ mod tests {
         current.name = Some("Current".to_string());
         db.insert_asset(current.clone()).await?;
         if has_coin {
-            let coin = Coin::new(id, Bytes32::default(), 100);
-            db.insert_block(1, id, None, true).await?;
-            let mut tx = db.tx().await?;
-            tx.insert_coin(CoinState::new(coin, None, Some(1))).await?;
-            tx.update_coin(coin.coin_id(), id, Bytes32::default())
-                .await?;
-            tx.commit().await?;
+            add_wallet_coin(&db, id).await?;
             assert_eq!(db.existing_hidden_puzzle_hash(id).await?, Some(None));
         }
 
-        let shown = pending.resolve(&db).await?;
+        let shown = pending.resolve(&db, revocation).await?;
         assert_eq!(shown.name, current.name);
         assert_eq!(shown.hidden_puzzle_hash, revocation);
         let saved = db.asset(id).await?.unwrap();
@@ -431,7 +497,7 @@ mod tests {
         );
         let cached = CatLookup::lookup(&db, id, async { panic!("cached CAT reached Dexie") })
             .await?
-            .resolve(&db)
+            .resolve(&db, revocation)
             .await?;
         assert_eq!(cached.hidden_puzzle_hash, saved.hidden_puzzle_hash);
         Ok(())

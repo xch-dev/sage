@@ -905,6 +905,9 @@ async fn requested_cats_keep_their_amounts_and_metadata_when_viewed_and_imported
         })
         .await?
         .offer;
+    for (item, (id, ..)) in viewed.taker.iter().zip(cats) {
+        assert_eq!(item.asset.asset_id, Some(hex::encode(id)));
+    }
     let offer_id = app.import_offer(ImportOffer { offer }).await?.offer_id;
     let stored = app.get_offer(GetOffer { offer_id }).await?.offer.summary;
     for summary in [viewed, stored] {
