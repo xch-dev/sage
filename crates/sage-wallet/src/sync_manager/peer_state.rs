@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{chia::protocol::NewPeakWallet, prelude::*};
 use itertools::Itertools;
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::debug;
@@ -22,6 +22,8 @@ pub struct PeerInfo {
     pub peer: WalletPeer,
     pub claimed_peak: u32,
     pub header_hash: Bytes32,
+    /// Changes on a rollback, even when the replacement chain is longer.
+    pub reorg_count: u64,
     /// When the peer last sent a new peak, or connected if it hasn't sent one since.
     pub last_peak_at: Instant,
     pub receive_message_task: JoinHandle<()>,
@@ -50,6 +52,7 @@ pub(crate) struct VerificationPeer {
     pub peer: WalletPeer,
     pub height: u32,
     pub header_hash: Bytes32,
+    reorg_count: u64,
 }
 
 impl PeerState {
@@ -80,12 +83,14 @@ impl PeerState {
             peer: candidate.peer.clone(),
             height: candidate.claimed_peak,
             header_hash: candidate.header_hash,
+            reorg_count: candidate.reorg_count,
         })
     }
 
     pub(crate) fn still_at_peak(&self, selected: &VerificationPeer) -> bool {
-        self.verification_candidates(Some(selected))
-            .any(|info| selected.peer.same_connection(&info.peer))
+        self.verification_candidates(Some(selected)).any(|info| {
+            selected.peer.same_connection(&info.peer) && selected.reorg_count == info.reorg_count
+        })
     }
 
     fn verification_candidates(
@@ -288,6 +293,20 @@ impl PeerState {
         })
     }
 
+    /// Record a peak announcement and return the previous height if blocks
+    /// were rolled back. A lookup already in progress must see that rollback
+    /// even if the new peak has advanced by the time verification finishes.
+    pub(crate) fn record_peak(&mut self, ip: IpAddr, peak: &NewPeakWallet) -> Option<u32> {
+        let peer = self.peers.get_mut(&ip)?;
+        let previous = peer.claimed_peak;
+        let rolled_back = peak.fork_point_with_previous_peak < previous;
+        if rolled_back {
+            peer.reorg_count += 1;
+        }
+        self.update_peak(ip, peak.height, peak.header_hash);
+        rolled_back.then_some(previous)
+    }
+
     pub fn update_peak(&mut self, ip: IpAddr, height: u32, header_hash: Bytes32) {
         if let Some(peer) = self.peers.get_mut(&ip) {
             peer.claimed_peak = height;
@@ -341,6 +360,7 @@ impl PeerState {
                 peer,
                 claimed_peak: 0,
                 header_hash: Bytes32::default(),
+                reorg_count: 0,
                 last_peak_at: Instant::now(),
                 receive_message_task: tokio::spawn(async {}),
                 user_managed: false,
@@ -410,6 +430,7 @@ mod tests {
                 peer: unresponsive_peer().await?,
                 claimed_peak,
                 header_hash: Bytes32::default(),
+                reorg_count: 0,
                 last_peak_at,
                 receive_message_task: tokio::spawn(async {}),
                 user_managed,

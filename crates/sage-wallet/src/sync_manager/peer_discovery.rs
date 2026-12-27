@@ -501,6 +501,7 @@ impl SyncManager {
             peer: WalletPeer::new(peer),
             claimed_peak: message.height,
             header_hash: message.header_hash,
+            reorg_count: 0,
             last_peak_at: Instant::now(),
             user_managed,
             sends_mempool_updates: false,

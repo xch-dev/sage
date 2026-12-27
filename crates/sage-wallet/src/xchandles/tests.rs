@@ -1,9 +1,12 @@
 use std::{cell::Cell, collections::VecDeque, future::pending, sync::Mutex, time::Duration};
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::{
-        EveProof, LineageProof, Proof,
-        singleton::{SingletonArgs, SingletonSolution},
+    chia::{
+        protocol::NewPeakWallet,
+        puzzle_types::{
+            EveProof, LineageProof, Proof,
+            singleton::{SingletonArgs, SingletonSolution},
+        },
     },
     clvm_utils::tree_hash_atom,
     driver::Slot,
@@ -678,9 +681,15 @@ async fn retry_must_follow_the_announced_headers() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn retry_cannot_verify_after_a_same_height_fork() -> anyhow::Result<()> {
+async fn retry_cannot_verify_after_a_fork() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
-    for timestamp in [1000, FAR_FUTURE] {
+    for (height, fork, timestamp) in [
+        (10, 9, 1000),
+        (10, 9, FAR_FUTURE),
+        (11, 9, 1000),
+        (11, 9, FAR_FUTURE),
+        (11, 10, 1000),
+    ] {
         let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
         let alternate = setup.peer.socket_addr();
         let peers = &state;
@@ -690,21 +699,26 @@ async fn retry_cannot_verify_after_a_same_height_fork() -> anyhow::Result<()> {
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            async |peer, height| {
+            async |peer, _| {
                 if peer.socket_addr() != alternate {
                     return Err(WalletError::PeerMisbehaved);
                 }
                 let mut state = peers.lock().await;
                 let ip = state.ip_for_peer(peer);
-                state.update_peak(ip, height, Bytes32::new([9; 32]));
+                let peak = NewPeakWallet::new(Bytes32::new([9; 32]), height, 1, fork);
+                assert_eq!(state.record_peak(ip, &peak), (fork < 10).then_some(10));
                 Ok(header(timestamp))
             },
         )
         .await;
-        assert!(matches!(result, Err(XchandlesError::NoPeers)), "{result:?}");
+        if fork < 10 {
+            assert!(matches!(result, Err(XchandlesError::NoPeers)), "{result:?}");
+        } else {
+            assert_eq!(result?.resolved_coin_id, setup.nft.coin.coin_id());
+        }
         let state = peers.lock().await;
         let ip = state.ip_for_peer(&setup.peer);
-        assert_eq!(state.peak_of(ip).unwrap().1, Bytes32::new([9; 32]));
+        assert_eq!(state.peak_of(ip).unwrap().0, height);
     }
     Ok(())
 }
@@ -914,20 +928,32 @@ async fn retry_remembers_spent_slots_across_index_refreshes() -> anyhow::Result<
         WalletPeer::new(empty.connect().await?).with_pending(spent(original), [].into()),
         setup.peer.with_pending(spent(other), [].into()),
     ];
-    let index = MockIndex::new([setup.response(), replacement, setup.response()]);
-    let result = resolve_handle(
-        &index,
-        &peer_state(&peers),
-        genesis_challenge(),
-        registry,
-        &setup.handle,
-        async |_, _| Ok(header(1000)),
-    )
-    .await;
-    assert_eq!(index.calls.get(), 3);
-    assert!(
-        matches!(result, Err(XchandlesError::ConflictingSpend(id)) if id == original.coin_id())
-    );
+    for (last, repeats_original) in [(setup.response(), true), (replacement.clone(), false)] {
+        let index = MockIndex::new([
+            setup.response(),
+            replacement.clone(),
+            last,
+            replacement.clone(),
+        ]);
+        let result = resolve_handle(
+            &index,
+            &peer_state(&peers),
+            genesis_challenge(),
+            registry,
+            &setup.handle,
+            async |_, _| Ok(header(1000)),
+        )
+        .await;
+        assert_eq!(index.calls.get(), MAX_RESOLVE_ATTEMPTS);
+        assert_eq!(index.remaining(), 1);
+        if repeats_original {
+            assert!(
+                matches!(result, Err(XchandlesError::ConflictingSpend(id)) if id == original.coin_id())
+            );
+        } else {
+            assert!(matches!(result, Err(XchandlesError::SlotSpent(id)) if id == other.coin_id()));
+        }
+    }
     Ok(())
 }
 
@@ -1452,6 +1478,43 @@ mod store {
         assert_eq!(result.row.resolved_coin_id, moved.coin.coin_id());
         assert_eq!(result.row.resolved_puzzle_hash, B);
         assert_eq!(result.changed_from(), Some(setup.owner.puzzle_hash));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn both_peers_unavailable_preserves_a_recent_mapping() -> anyhow::Result<()> {
+        let setup = Setup::new().await?;
+        let db = test_db().await?;
+        let registry = setup.registry.launcher_id;
+        let handle = &setup.handle;
+        let response = setup.response();
+        let stored =
+            resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
+        let index = MockIndex::new([response]);
+        let peers = [unresponsive_peer().await?, setup.peer.clone()];
+        let state = peer_state(&peers);
+        let calls = Cell::new(0);
+        let lookup = resolve_handle(
+            &index,
+            &state,
+            genesis_challenge(),
+            registry,
+            handle,
+            async |peer, _| {
+                assert!(peer.same_connection(&peers[calls.get()]));
+                calls.set(calls.get() + 1);
+                Err(WalletError::PeerMisbehaved)
+            },
+        );
+        let result = resolve_and_store(&db, registry, handle, NOW, lookup).await?;
+        assert_eq!(calls.get(), 2);
+        assert_eq!(index.calls.get(), 1);
+        assert!(result.cached);
+        assert_eq!(result.row, stored.row);
+        assert_eq!(
+            db.xchandle(registry, handle.as_str()).await?,
+            Some(stored.row)
+        );
         Ok(())
     }
 
