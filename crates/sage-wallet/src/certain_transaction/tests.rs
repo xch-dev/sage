@@ -2479,7 +2479,7 @@ async fn test_unaccounted_assets() -> anyhow::Result<()> {
 /// all of that.
 #[test(tokio::test)]
 async fn test_unaccounted_options() -> anyhow::Result<()> {
-    const HELD: u64 = 400;
+    let in_each = 400;
 
     let alice = TestWallet::new(0).await?;
     let layer = StandardLayer::new(public_key(&alice));
@@ -2494,15 +2494,15 @@ async fn test_unaccounted_options() -> anyhow::Result<()> {
     // The number of options, what the wallet insists on getting, and what somebody else gets. The
     // rest is the fee.
     for (count, received, taken) in [
-        (1, HELD, 0),
-        (1, HELD - 10, 0),
-        (1, 1, HELD - 1),
-        (1, 1, HELD - 11),
+        (1, in_each, 0),
+        (1, in_each - 10, 0),
+        (1, 1, in_each - 1),
+        (1, 1, in_each - 11),
         // One payment can have what both of them hold.
-        (2, 2 * HELD, 0),
-        (2, 2 * HELD - 10, 0),
-        (2, HELD, HELD),
-        (2, 1, HELD),
+        (2, 2 * in_each, 0),
+        (2, 2 * in_each - 10, 0),
+        (2, in_each, in_each),
+        (2, 1, in_each),
     ] {
         for is_token in [false, true] {
             let mut options = Vec::new();
@@ -2514,12 +2514,12 @@ async fn test_unaccounted_options() -> anyhow::Result<()> {
                 let launcher_id = Bytes32::new([20 + index; 32]);
                 let strike_type = OptionType::Xch { amount: 5 };
                 let underlying =
-                    OptionUnderlying::new(launcher_id, OTHER, 1 << 40, HELD, strike_type);
-                let cat = cat_at(launcher_id, underlying.tree_hash().into(), HELD, None);
+                    OptionUnderlying::new(launcher_id, OTHER, 1 << 40, in_each, strike_type);
+                let cat = cat_at(launcher_id, underlying.tree_hash().into(), in_each, None);
                 let coin = if is_token {
                     cat.coin
                 } else {
-                    Coin::new(launcher_id, underlying.tree_hash().into(), HELD)
+                    Coin::new(launcher_id, underlying.tree_hash().into(), in_each)
                 };
 
                 let info = OptionInfo::new(
@@ -2539,11 +2539,11 @@ async fn test_unaccounted_options() -> anyhow::Result<()> {
                     underlying.exercise_coin_spend(&mut ctx, coin, inner_puzzle_hash, 1)?;
                 }
 
-                let settled = cat.child(settlement, HELD);
+                let settled = cat.child(settlement, in_each);
                 settled_coins.push(if is_token {
                     settled.coin
                 } else {
-                    Coin::new(coin.coin_id(), settlement, HELD)
+                    Coin::new(coin.coin_id(), settlement, in_each)
                 });
                 settled_cats.push(settled);
             }
@@ -2585,7 +2585,7 @@ async fn test_unaccounted_options() -> anyhow::Result<()> {
             }
 
             let requested = requested(&alice, ctx.take()).await?;
-            let held = u64::from(count) * HELD;
+            let held = u64::from(count) * in_each;
             let unaccounted: Vec<_> = requested
                 .unaccounted
                 .iter()
