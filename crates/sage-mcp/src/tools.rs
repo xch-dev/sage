@@ -469,8 +469,9 @@ static TOOLS: &[AgentTool] = &[
         "send_xch",
         &WalletSendXch,
         approved_params::<WalletSendXchParams>,
-        "Send XCH to an address or an XCHandles handle written as @handle. Amounts are in mojos. \
-         The user approves each send in Sage and chooses the fee.",
+        "Send XCH to an address or an XCHandles handle written as @handle. Amounts are in mojos, \
+         memos are hex, and clawback is the Unix time in seconds until which it can be taken \
+         back. The user approves each send in Sage and chooses the fee.",
     ),
     tool(
         "sign_coin_spends",

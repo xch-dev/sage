@@ -12,45 +12,40 @@ import { SignMessageApprovalCard } from './SignMessageApprovalCard';
 interface Props {
   approval: RustBridgeApprovalRequest;
   appName: string;
-  expanded: boolean;
   working: boolean;
   feeInput: string;
   onFeeInputChange: (value: string) => void;
   handleChangeAcknowledged: boolean;
   onHandleChangeAcknowledgedChange: (value: boolean) => void;
+  /** Labels text the caller wrote, when it isn't clear that Sage didn't. */
+  callerTextLabel?: string;
 }
 
 export function ApprovalBody({
   approval,
   appName,
-  expanded,
   working,
   feeInput,
   onFeeInputChange,
   handleChangeAcknowledged,
   onHandleChangeAcknowledgedChange,
+  callerTextLabel,
 }: Props) {
   switch (approval.kind) {
     case 'getSecretKey':
-      return (
-        <GetSecretKeyApprovalCard
-          approval={approval}
-          appName={appName}
-          expanded={expanded}
-        />
-      );
+      return <GetSecretKeyApprovalCard approval={approval} appName={appName} />;
 
     case 'sendXch':
       return (
         <SendXchApprovalCard
           approval={approval}
           appName={appName}
-          expanded={expanded}
           working={working}
           feeInput={feeInput}
           onFeeInputChange={onFeeInputChange}
           handleChangeAcknowledged={handleChangeAcknowledged}
           onHandleChangeAcknowledgedChange={onHandleChangeAcknowledgedChange}
+          callerTextLabel={callerTextLabel}
         />
       );
 
@@ -63,7 +58,13 @@ export function ApprovalBody({
       return <CreateOfferApprovalCard approval={approval} appName={appName} />;
 
     case 'signMessage':
-      return <SignMessageApprovalCard approval={approval} appName={appName} />;
+      return (
+        <SignMessageApprovalCard
+          approval={approval}
+          appName={appName}
+          callerTextLabel={callerTextLabel}
+        />
+      );
 
     case 'openExternalUrl':
       return (
@@ -72,11 +73,7 @@ export function ApprovalBody({
 
     case 'capabilityGrant':
       return (
-        <CapabilityGrantApprovalCard
-          approval={approval}
-          appName={appName}
-          expanded={expanded}
-        />
+        <CapabilityGrantApprovalCard approval={approval} appName={appName} />
       );
 
     case 'networkWhitelistGrant':
@@ -84,7 +81,6 @@ export function ApprovalBody({
         <NetworkWhitelistGrantApprovalCard
           approval={approval}
           appName={appName}
-          expanded={expanded}
         />
       );
 

@@ -1,43 +1,31 @@
 import { Wallet } from 'lucide-react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
+import { CallerText } from './CallerText';
 import { parseMojos, parseXchFee } from './fee';
 import { sendXchHandleState } from './handle';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
+import { decodeHexText, formatTimestamp } from './text';
 
 interface Props {
   approval: Extract<RustBridgeApprovalRequest, { kind: 'sendXch' }>;
   appName: string;
-  expanded: boolean;
   working: boolean;
   feeInput: string;
   onFeeInputChange: (value: string) => void;
   handleChangeAcknowledged: boolean;
   onHandleChangeAcknowledgedChange: (value: boolean) => void;
-}
-
-function truncateMiddle(value: string, maxLength = 120) {
-  if (value.length <= maxLength) {
-    return value;
-  }
-
-  const head = Math.ceil((maxLength - 1) / 2);
-  const tail = Math.floor((maxLength - 1) / 2);
-  return `${value.slice(0, head)}…${value.slice(value.length - tail)}`;
-}
-
-function memoKey(memo: string, indexWithinSameValue: number) {
-  return `${memo}::${indexWithinSameValue}`;
+  callerTextLabel?: string;
 }
 
 export function SendXchApprovalCard({
   approval,
   appName,
-  expanded,
   working,
   feeInput,
   onFeeInputChange,
   handleChangeAcknowledged,
   onHandleChangeAcknowledgedChange,
+  callerTextLabel,
 }: Props) {
   const summary = approval.summary;
   const handle = sendXchHandleState(approval);
@@ -51,21 +39,6 @@ export function SendXchApprovalCard({
   const hasInvalidSuggestion =
     summary.fee.trim().length > 0 && suggestedFee === null;
   const memos = summary.memos ?? [];
-  const hasMemos = memos.length > 0;
-
-  const memoEntries = memos.map(
-    (memo: string, index: number, all: string[]) => {
-      const duplicateIndex = all
-        .slice(0, index)
-        .filter((previous: string) => previous === memo).length;
-
-      return {
-        key: memoKey(memo, duplicateIndex),
-        value: memo,
-      };
-    },
-  );
-
   return (
     <div className='space-y-3'>
       <div className='flex items-start gap-3'>
@@ -105,8 +78,11 @@ export function SendXchApprovalCard({
             value={`Height ${handle.updatedHeight.toLocaleString()}`}
           />
         ) : null}
-        {hasMemos ? (
-          <ApprovalDetailRow label='Memos' value={`${memos.length} attached`} />
+        {summary.clawback ? (
+          <ApprovalDetailRow
+            label='Clawback'
+            value={`You can take it back until ${formatTimestamp(summary.clawback)}. The recipient can only claim it after that.`}
+          />
         ) : null}
       </div>
 
@@ -153,6 +129,19 @@ export function SendXchApprovalCard({
             Send to the new address
           </label>
         </div>
+      ) : null}
+
+      {memos.length > 0 ? (
+        <CallerText
+          title={memos.length === 1 ? 'Memo' : `Memos (${memos.length})`}
+          label={callerTextLabel}
+        >
+          <ol className='space-y-2'>
+            {memos.map((memo, index) => (
+              <Memo key={index} hex={memo} />
+            ))}
+          </ol>
+        </CallerText>
       ) : null}
 
       <div className='space-y-3 px-1 pt-1'>
@@ -211,30 +200,19 @@ export function SendXchApprovalCard({
           </div>
         ) : null}
       </div>
-
-      {expanded && hasMemos ? (
-        <div className='rounded-xl border bg-background/70 p-3'>
-          <div className='mb-2 text-xs font-medium text-muted-foreground'>
-            Memo previews
-          </div>
-
-          <div className='space-y-2'>
-            {memoEntries.map((memo, index) => (
-              <div
-                key={memo.key}
-                className='rounded-md border px-2 py-2 text-xs'
-              >
-                <div className='mb-1 text-[11px] uppercase tracking-wide text-muted-foreground'>
-                  Memo {index + 1}
-                </div>
-                <div className='break-all font-mono'>
-                  {truncateMiddle(memo.value, 160)}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
     </div>
+  );
+}
+
+function Memo({ hex }: { hex: string }) {
+  const text = decodeHexText(hex);
+
+  return (
+    <li className='space-y-1 rounded-md border px-2 py-2 text-xs'>
+      {text !== null ? (
+        <div className='whitespace-pre-wrap wrap-anywhere text-sm'>{text}</div>
+      ) : null}
+      <div className='break-all font-mono text-muted-foreground'>{hex}</div>
+    </li>
   );
 }

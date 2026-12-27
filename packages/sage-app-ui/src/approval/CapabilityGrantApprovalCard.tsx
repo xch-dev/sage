@@ -1,17 +1,11 @@
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
-import { ApprovalDetailRow } from './shared';
 
 interface Props {
   approval: Extract<RustBridgeApprovalRequest, { kind: 'capabilityGrant' }>;
   appName: string;
-  expanded: boolean;
 }
 
-export function CapabilityGrantApprovalCard({
-  approval,
-  appName,
-  expanded,
-}: Props) {
+export function CapabilityGrantApprovalCard({ approval, appName }: Props) {
   const label = approval.definition.label;
   const description = approval.definition.description;
 
@@ -22,17 +16,6 @@ export function CapabilityGrantApprovalCard({
       <div className='mt-1 text-xs text-muted-foreground'>
         {description ?? `${appName} wants access to this permission.`}
       </div>
-
-      {expanded ? (
-        <div className='mt-3 border-t pt-3'>
-          <ApprovalDetailRow
-            label='Internal key'
-            value={approval.capability}
-            mono
-            breakAll
-          />
-        </div>
-      ) : null}
     </div>
   );
 }

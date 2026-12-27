@@ -5,7 +5,6 @@ import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
 interface Props {
   approval: Extract<RustBridgeApprovalRequest, { kind: 'getSecretKey' }>;
   appName: string;
-  expanded: boolean;
 }
 
 export function GetSecretKeyApprovalCard({ approval, appName }: Props) {

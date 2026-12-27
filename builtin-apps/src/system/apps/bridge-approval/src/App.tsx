@@ -58,7 +58,6 @@ export function App() {
   const [activeAppId, setActiveAppId] = useState<string | null>(null);
   const [activeAppName, setActiveAppName] = useState<string | null>(null);
   const [activeAppIcon, setActiveAppIcon] = useState<AppIcon | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const [working, setWorking] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -142,7 +141,6 @@ export function App() {
     : null;
 
   useEffect(() => {
-    setExpanded(false);
     setError(null);
   }, [activeApproval?.approvalId]);
 
@@ -268,7 +266,6 @@ export function App() {
         <ApprovalBody
           approval={activeApproval.approval}
           appName={activeAppName}
-          expanded={expanded}
           working={working}
           {...decision.inputs}
         />

@@ -2,6 +2,7 @@ import { Handshake } from 'lucide-react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
 import { formatMojos, parseMojos } from './fee';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
+import { formatTimestamp } from './text';
 
 interface Props {
   approval: Extract<RustBridgeApprovalRequest, { kind: 'createOffer' }>;
@@ -43,10 +44,6 @@ function assetAmount(asset: OfferAsset, mojos = asset.amount) {
   return asset.precisionKnown
     ? formatted
     : `${formatted} (precision unknown, assuming ${asset.precision} decimals)`;
-}
-
-function formatExpiry(seconds: number) {
-  return new Date(seconds * 1000).toLocaleString();
 }
 
 function AssetList({ title, assets }: { title: string; assets: OfferAsset[] }) {
@@ -174,7 +171,7 @@ export function CreateOfferApprovalCard({ approval, appName }: Props) {
           label='Expires'
           value={
             summary.expiresAtSecond !== null
-              ? formatExpiry(summary.expiresAtSecond)
+              ? formatTimestamp(summary.expiresAtSecond)
               : 'Never expires'
           }
         />

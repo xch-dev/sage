@@ -6,7 +6,6 @@ interface Props {
     { kind: 'networkWhitelistGrant' }
   >;
   appName: string;
-  expanded: boolean;
 }
 
 export function NetworkWhitelistGrantApprovalCard({ approval }: Props) {

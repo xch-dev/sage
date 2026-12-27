@@ -1,31 +1,21 @@
 import { MessageSquareText } from 'lucide-react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
+import { CallerText } from './CallerText';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
+import { decodeHexText } from './text';
 
 interface Props {
   approval: Extract<RustBridgeApprovalRequest, { kind: 'signMessage' }>;
   appName: string;
+  callerTextLabel?: string;
 }
 
-function decodeHexMessage(message: string) {
-  if (!/^(?:[0-9a-fA-F]{2})+$/.test(message)) return null;
-
-  const bytes = new Uint8Array(
-    message.match(/.{2}/g)?.map((byte) => Number.parseInt(byte, 16)) ?? [],
-  );
-  const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-
-  return /^[\t\n\r\x20-\x7e]*$/.test(decoded) ? decoded : null;
-}
-
-export function SignMessageApprovalCard({ approval, appName }: Props) {
-  let decodedMessage: string | null = null;
-
-  try {
-    decodedMessage = decodeHexMessage(approval.message);
-  } catch {
-    decodedMessage = null;
-  }
+export function SignMessageApprovalCard({
+  approval,
+  appName,
+  callerTextLabel,
+}: Props) {
+  const decodedMessage = decodeHexText(approval.message);
 
   return (
     <div className='space-y-3'>
@@ -54,23 +44,20 @@ export function SignMessageApprovalCard({ approval, appName }: Props) {
           mono
           breakAll
         />
-        <ApprovalDetailRow
-          label='Message'
-          value={approval.message}
-          mono
-          breakAll
-        />
       </div>
 
+      <CallerText title='Message' label={callerTextLabel}>
+        <div className='whitespace-pre-wrap break-all font-mono text-xs'>
+          {approval.message}
+        </div>
+      </CallerText>
+
       {decodedMessage !== null ? (
-        <div className='rounded-xl border bg-background/70 p-3'>
-          <div className='mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground'>
-            Decoded UTF-8 preview
-          </div>
-          <div className='whitespace-pre-wrap wrap-break-word text-sm'>
+        <CallerText title='Decoded UTF-8 preview' label={callerTextLabel}>
+          <div className='whitespace-pre-wrap wrap-anywhere text-sm'>
             {decodedMessage}
           </div>
-        </div>
+        </CallerText>
       ) : null}
     </div>
   );
