@@ -251,7 +251,7 @@ impl Sage {
             offer_status = OfferStatus::Expired;
         }
 
-        let settlement = OfferSettlement::new(&offer, &inputs)?;
+        let settlement = OfferSettlement::new(&offer, &inputs, wallet.genesis_challenge)?;
         let coin_ids = settlement.coin_ids().collect_vec();
 
         if !coin_ids.is_empty() && !peers.is_empty() {

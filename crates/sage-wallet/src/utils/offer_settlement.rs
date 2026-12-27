@@ -14,10 +14,9 @@ use chia_wallet_sdk::{
     prelude::*,
 };
 use sage_database::OfferStatus;
-use tokio::time::timeout;
 use tracing::warn;
 
-use crate::{FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
+use crate::{MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
 
 /// What taking an offer leaves on-chain: its settlement coins, created by the maker's spends.
 ///
@@ -28,6 +27,7 @@ use crate::{FETCH_COINS_TIMEOUT, MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
 /// was only taken if every one of the maker's spends was confirmed as it is in the offer.
 #[derive(Debug, Clone)]
 pub struct OfferSettlement {
+    genesis_challenge: Bytes32,
     settlement_coin_ids: Vec<Bytes32>,
     /// The maker's solutions for fixed spends, by coin id. A coin's puzzle is fixed by its
     /// puzzle hash, so only the solution can differ.
@@ -39,11 +39,16 @@ pub struct OfferSettlement {
 }
 
 impl OfferSettlement {
-    pub fn new(offer: &Offer, inputs: &[CoinSpend]) -> Result<Self, WalletError> {
+    pub fn new(
+        offer: &Offer,
+        inputs: &[CoinSpend],
+        genesis_challenge: Bytes32,
+    ) -> Result<Self, WalletError> {
         let settlement_coins = offer.offered_coins().flatten();
         let singletons = forwardable_spends(offer, inputs, &settlement_coins)?;
 
         Ok(Self {
+            genesis_challenge,
             inputs: inputs
                 .iter()
                 .map(|input| input.coin.coin_id())
@@ -96,6 +101,12 @@ impl OfferSettlement {
         // A rollover alone doesn't cancel an offer. Until the fixed spends settle,
         // the singleton only needs to have a live successor. Once they settle, its
         // exact spend must be in the same block or the coins went to another offer.
+        // Two different inputs can be ancestors of the same coin. Each maker
+        // spend must account for its own confirmation.
+        let mut matched = HashSet::new();
+        if height.is_some() && !self.singletons.is_empty() {
+            matched.extend(self.solution_hashes.keys().copied());
+        }
         for (id, spend) in &self.singletons {
             let Some(state) = coin_states.get(id) else {
                 if height.is_some() {
@@ -103,11 +114,15 @@ impl OfferSettlement {
                 }
                 continue;
             };
-            if !timeout(
-                FETCH_COINS_TIMEOUT,
-                follow_singleton(peer, spend, *state, height),
+            if !follow_singleton(
+                peer,
+                self.genesis_challenge,
+                spend,
+                *state,
+                height,
+                &mut matched,
             )
-            .await??
+            .await?
             {
                 return Ok(Some(OfferStatus::Cancelled));
             }
@@ -218,7 +233,19 @@ fn forwardable_spends(
         }
         let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
         let solution = spend.solution.to_clvm(&mut allocator)?;
-        if supports_fast_forward(&allocator, puzzle, solution) {
+        // A canonical encoding alone doesn't guarantee a valid rewrite. In
+        // particular, the proof must have the same parent amount as the new one.
+        if supports_fast_forward(&allocator, puzzle, solution)
+            && fast_forward_singleton(
+                &mut allocator,
+                puzzle,
+                solution,
+                &spend.coin,
+                &successor(&spend.coin),
+                &spend.coin,
+            )
+            .is_ok()
+        {
             candidates.insert(spend.coin.coin_id(), spend.clone());
         }
     }
@@ -267,20 +294,30 @@ fn forwardable_spends(
     Ok(candidates)
 }
 
+const SUCCESSORS_PER_REQUEST: usize = 64;
+
+fn successor(coin: &Coin) -> Coin {
+    Coin::new(coin.coin_id(), coin.puzzle_hash, coin.amount)
+}
+
 /// With a settlement height, find the exact spend in that block, including
 /// when several generations were spent together. Otherwise look for a live tip.
 async fn follow_singleton(
     peer: &WalletPeer,
+    genesis_challenge: Bytes32,
     spend: &CoinSpend,
     mut state: CoinState,
     settlement_height: Option<u32>,
+    matched: &mut HashSet<Bytes32>,
 ) -> Result<bool, WalletError> {
     let mut parent = None;
+    let mut children = Vec::new().into_iter();
     while let Some(height) = state.spent_height {
         if settlement_height.is_some_and(|target| height > target) {
             return Ok(false);
         }
-        if settlement_height == Some(height) {
+        let id = state.coin.coin_id();
+        if settlement_height == Some(height) && !matched.contains(&id) {
             let expected = if let Some(parent) = parent {
                 let mut allocator = Allocator::new();
                 let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
@@ -299,29 +336,32 @@ async fn follow_singleton(
             } else {
                 tree_hash_from_bytes(&spend.solution)?
             };
-            let (_, solution) = peer
-                .fetch_puzzle_solution(state.coin.coin_id(), height)
-                .await?;
+            let (_, solution) = peer.fetch_puzzle_solution(id, height).await?;
             if tree_hash_from_bytes(&solution).ok() == Some(expected) {
+                matched.insert(id);
                 return Ok(true);
             }
         }
 
-        let Some(child) = peer.try_fetch_singleton_child(state.coin.coin_id()).await? else {
-            // A peer behind the original coin states also returns no children.
-            // Make sure it knows the spend before treating a missing child as a melt.
-            if settlement_height != Some(height) {
-                peer.fetch_puzzle_solution(state.coin.coin_id(), height)
-                    .await?;
+        if children.len() == 0 {
+            // Each possible successor has a predictable id. Fetch a batch at
+            // once, including the parent so a stale peer or reorg can't turn
+            // a missing successor into cancellation. fetch_coins preserves order.
+            let ids = std::iter::successors(Some(state.coin), |coin| Some(successor(coin)))
+                .take(1 + SUCCESSORS_PER_REQUEST)
+                .map(|coin| coin.coin_id())
+                .collect();
+            children = peer.fetch_coins(ids, genesis_challenge).await?.into_iter();
+            if children.next() != Some(state) {
+                return Err(WalletError::PeerMisbehaved);
             }
+        }
+
+        let Some(child) = children.next() else {
             return Ok(false);
         };
-        if child.coin.puzzle_hash != state.coin.puzzle_hash
-            || child.coin.amount != state.coin.amount
-        {
-            return Ok(false);
-        }
-        if child.created_height != Some(height)
+        if child.coin != successor(&state.coin)
+            || child.created_height != Some(height)
             || child.spent_height.is_some_and(|spent| spent < height)
         {
             return Err(WalletError::PeerMisbehaved);
