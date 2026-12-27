@@ -838,6 +838,7 @@ impl SyncManager {
             None
         };
         let mut state = self.state.lock().await;
+        state.poll_subscription_cleanups();
         let selected = match (minimum_height, &self.initial_wallet_sync) {
             (Some(height), InitialWalletSync::Idle) => {
                 if self.options.discover_peers {
@@ -849,7 +850,7 @@ impl SyncManager {
             (Some(height), InitialWalletSync::Subscribed(ip)) => {
                 // Recheck the wallet's floor after the database read. Only the
                 // previous connection needs to wait for its cleanup to finish.
-                let peer = state.mempool_upgrade(*ip, height);
+                let peer = state.mempool_upgrade(*ip, height).cloned();
                 if peer.is_some() {
                     state.clear_peer_subscriptions(*ip);
                     self.event_sender.send(SyncEvent::Stop).await.ok();
@@ -1899,7 +1900,13 @@ mod tests {
         // The old peer can be used again once both removals have finished.
         manager.state.lock().await.remove_peer(new_ip);
         timeout(Duration::from_secs(5), async {
-            while manager.state.lock().await.acquire_sync_peer().is_none() {
+            loop {
+                let mut state = manager.state.lock().await;
+                state.poll_subscription_cleanups();
+                if state.acquire_sync_peer().is_some() {
+                    break;
+                }
+                drop(state);
                 sleep(Duration::from_millis(10)).await;
             }
         })
