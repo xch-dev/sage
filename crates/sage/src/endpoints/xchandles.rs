@@ -19,7 +19,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
+    XchandlesClient, XchandlesError, current_chain_tip, resolve_and_store, resolve_handle,
     verify_pending_transfer,
 };
 use tokio::time::timeout;
@@ -289,12 +289,14 @@ impl Sage {
         let wallet = self.wallet()?;
 
         let lookup = async {
-            let (peak_height, peers) = self
+            let peers = self
                 .peer_state
                 .lock()
                 .await
-                .peers_at_peak(2)
-                .ok_or(XchandlesError::NoPeers)?;
+                .peers_at_peak()
+                .take(2)
+                .map(|(peer, _)| peer.clone())
+                .collect::<Vec<_>>();
             let client = self.xchandles_client(config)?;
 
             resolve_handle(
@@ -303,7 +305,7 @@ impl Sage {
                 wallet.genesis_challenge,
                 config.registry_launcher_id,
                 handle,
-                |peer| chain_tip(peer, peak_height),
+                |peer| current_chain_tip(peer, &self.peer_state),
             )
             .await
         };

@@ -1,12 +1,16 @@
 use std::time::Duration;
 
 use chia_wallet_sdk::prelude::*;
-use tokio::time::{Instant, timeout};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout},
+};
 use tracing::debug;
 
+use super::verify::verify_handle_with_spends;
 use crate::{
-    ChainTip, Handle, VerifiedHandle, WalletError, WalletPeer, XchandlesError, XchandlesIndex,
-    verify_handle,
+    ChainTip, Handle, PeerState, VerifiedHandle, WalletError, WalletPeer, XchandlesError,
+    XchandlesIndex,
 };
 
 /// How many times to fetch a handle from the API when its slot has been spent in the
@@ -21,6 +25,21 @@ const MAX_TIP_LOOKBACK: u32 = 16;
 /// run, so a slow API or peer must not stall the rest of the wallet for long. A lookup that
 /// times out is treated as unavailable, and falls back to a recently verified mapping.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Peers can advance or reconnect while the index or the first peer is answering.
+/// Check the connection and peak again before starting each verification.
+pub async fn current_chain_tip(
+    peer: &WalletPeer,
+    state: &Mutex<PeerState>,
+) -> Result<ChainTip, WalletError> {
+    let height = state
+        .lock()
+        .await
+        .peers_at_peak()
+        .find_map(|(current, height)| peer.same_connection(current).then_some(height))
+        .ok_or(WalletError::NoPeers)?;
+    chain_tip(peer, height).await
+}
 
 /// Finds the latest transaction block at or below the peak, whose timestamp is what
 /// on-chain time locks such as handle expiration are checked against.
@@ -53,6 +72,7 @@ where
     let deadline = Instant::now() + RESOLVE_TIMEOUT;
     let mut response = index.handle(handle).await?;
     let mut tip = None;
+    let mut spent = Vec::new();
     let mut attempt = 1;
 
     loop {
@@ -61,13 +81,14 @@ where
                 Some(tip) => tip,
                 None => *tip.insert(chain_tip(peer).await?),
             };
-            verify_handle(
+            verify_handle_with_spends(
                 peer,
                 genesis_challenge,
                 registry_launcher_id,
                 handle,
                 &response,
                 tip,
+                &mut spent,
             )
             .await
         };
@@ -113,5 +134,28 @@ fn retry_on_another_peer(error: &XchandlesError) -> bool {
         | XchandlesError::SlotNotFound(_)
         | XchandlesError::ResolvedSingletonNotFound(_) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_retry_missing_chain_data() {
+        let id = Bytes32::default();
+        for error in [
+            XchandlesError::Wallet(WalletError::MissingSpend(id)),
+            XchandlesError::ResolvedSingletonNotFound(id),
+        ] {
+            assert!(retry_on_another_peer(&error));
+        }
+        for error in [
+            XchandlesError::ResolutionUnavailable,
+            XchandlesError::SlotSpent(id),
+            XchandlesError::ConflictingSpend(id),
+        ] {
+            assert!(!retry_on_another_peer(&error));
+        }
     }
 }

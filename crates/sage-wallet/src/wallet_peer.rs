@@ -121,6 +121,10 @@ impl WalletPeer {
         self.peer.socket_addr()
     }
 
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.requests, &other.requests)
+    }
+
     /// Sends a request, and gives up waiting for the reply after `duration`.
     ///
     /// The client reuses the ID of a request as soon as it's dropped, but the peer still replies

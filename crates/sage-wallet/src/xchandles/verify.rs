@@ -118,6 +118,29 @@ pub async fn verify_handle(
     response: &HandleResponse,
     tip: ChainTip,
 ) -> Result<VerifiedHandle, XchandlesError> {
+    verify_handle_with_spends(
+        peer,
+        genesis_challenge,
+        registry_launcher_id,
+        handle,
+        response,
+        tip,
+        &mut Vec::new(),
+    )
+    .await
+}
+
+/// A retry can start after we've seen a spend but before its successor was
+/// available. A peer still reporting that coin as unspent can't verify its owner.
+pub(super) async fn verify_handle_with_spends(
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    registry_launcher_id: Bytes32,
+    handle: &Handle,
+    response: &HandleResponse,
+    tip: ChainTip,
+    spent: &mut Vec<Bytes32>,
+) -> Result<VerifiedHandle, XchandlesError> {
     if response.registry_launcher_id != registry_launcher_id
         || response.handle != handle.as_str()
         || response.slot.handle_hash != handle.hash()
@@ -139,7 +162,11 @@ pub async fn verify_handle(
     // Slots are recreated whenever a neighboring handle changes, so a spent slot most
     // likely means the API is behind, not that the handle has changed.
     if slot_state.is_some_and(|state| state.spent_height.is_some()) {
+        spent.push(slot_coin_id);
         return Err(XchandlesError::SlotSpent(slot_coin_id));
+    }
+    if spent.contains(&slot_coin_id) {
+        return Err(XchandlesError::ConflictingSpend(slot_coin_id));
     }
 
     // The expire action can be performed once the timestamp reaches the expiration. This
@@ -159,8 +186,14 @@ pub async fn verify_handle(
         .as_ref()
         .ok_or(XchandlesError::ResolutionUnavailable)?;
 
-    let resolved =
-        verify_resolved_singleton(peer, genesis_challenge, resolved_launcher_id, singleton).await?;
+    let resolved = verify_resolved_singleton(
+        peer,
+        genesis_challenge,
+        resolved_launcher_id,
+        singleton,
+        spent,
+    )
+    .await?;
 
     Ok(VerifiedHandle {
         handle: handle.clone(),
@@ -193,6 +226,7 @@ async fn verify_resolved_singleton(
     genesis_challenge: Bytes32,
     launcher_id: Bytes32,
     singleton: &SingletonResponse,
+    spent: &mut Vec<Bytes32>,
 ) -> Result<ResolvedSingleton, XchandlesError> {
     if singleton.launcher_id != launcher_id {
         return Err(XchandlesError::ResponseMismatch);
@@ -275,6 +309,9 @@ async fn verify_resolved_singleton(
         };
 
         if coin_state.spent_height.is_none() {
+            if spent.contains(&coin_id) {
+                return Err(XchandlesError::ConflictingSpend(coin_id));
+            }
             return Ok(ResolvedSingleton {
                 kind,
                 coin,
@@ -283,6 +320,7 @@ async fn verify_resolved_singleton(
             });
         }
 
+        spent.push(coin_id);
         // The singleton has moved since the API indexed it. Its child is parsed from this
         // coin's spend on the next iteration, so nothing about it is taken on trust.
         let Some(child) = peer.try_fetch_singleton_child(coin_id).await? else {

@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::VecDeque, future::pending, sync::Mutex};
+use std::{cell::Cell, collections::VecDeque, future::pending, sync::Mutex, time::Duration};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::{
@@ -13,7 +13,7 @@ use chia_wallet_sdk::{
         SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce, XchandlesUpdateSlotValue,
     },
 };
-use tokio::time::{Instant, pause, timeout};
+use tokio::time::{Instant, pause, resume, sleep, timeout};
 
 use crate::{WalletError, WalletPeer, unresponsive_peer};
 
@@ -512,6 +512,55 @@ async fn test_expired_handle_is_rejected() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn retry_cannot_verify_a_coin_already_seen_spent() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let id = setup.nft.coin.coin_id();
+    let parent = setup.nft.coin.parent_coin_info;
+    let slot = setup.slot.coin.coin_id();
+    let old = setup.sim.lock().await.coin_state(id).unwrap();
+    let _ = transfer_nft(&setup.sim, &setup.nft, &setup.owner, Bytes32::new([5; 32])).await?;
+    let sim = setup.sim.lock().await;
+    let spent = sim.coin_state(id).unwrap();
+    assert!(spent.spent_height.is_some());
+    let states = |owner| {
+        [
+            (slot, sim.coin_state(slot).unwrap()),
+            (parent, sim.coin_state(parent).unwrap()),
+            (id, owner),
+        ]
+        .into()
+    };
+    let spends = || [(parent, sim.coin_spend(parent).unwrap())].into();
+
+    // The first peer sees the transfer but never supplies its child. The other
+    // still sees the previous owner's coin as unspent.
+    let peers = [
+        unresponsive_peer()
+            .await?
+            .with_pending(states(spent), spends()),
+        unresponsive_peer()
+            .await?
+            .with_pending(states(old), spends()),
+    ];
+    drop(sim);
+    pause();
+    let result = resolve_handle(
+        &MockIndex::new([setup.response()]),
+        &peers,
+        genesis_challenge(),
+        setup.registry.launcher_id,
+        &setup.handle,
+        |_| async { Ok(tip(1000)) },
+    )
+    .await;
+    let error = result.unwrap_err();
+    assert!(matches!(error, XchandlesError::ConflictingSpend(coin) if coin == id));
+    assert!(error.is_rejection());
+    assert!(!error.is_unavailable());
+    Ok(())
+}
+
+#[tokio::test]
 async fn retrying_a_missing_slot_fetches_a_fresh_tip() -> anyhow::Result<()> {
     let setup = Setup::new().await?;
     let empty = PeerSimulator::new().await?;
@@ -605,7 +654,30 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
         result,
         Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
     ));
-    assert!(start.elapsed() < RESOLVE_TIMEOUT);
+    assert!(start.elapsed().abs_diff(RESOLVE_TIMEOUT / 2) < Duration::from_millis(10));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    pause();
+    let result = resolve_handle(
+        &MockIndex::new([setup.response()]),
+        &[setup.peer],
+        genesis_challenge(),
+        setup.registry.launcher_id,
+        &setup.handle,
+        |_| async {
+            sleep(Duration::from_secs(8)).await;
+            Err(WalletError::PeerMisbehaved)
+        },
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
+    ));
     Ok(())
 }
 
@@ -1158,7 +1230,10 @@ mod store {
                     // The simulator answers coin requests but lacks block headers.
                     Ok(tip(NOW))
                 } else {
-                    chain_tip(peer, 10).await
+                    pause();
+                    let result = chain_tip(peer, 10).await;
+                    resume();
+                    result
                 }
             },
         );

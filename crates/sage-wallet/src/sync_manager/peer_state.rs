@@ -62,16 +62,12 @@ impl PeerState {
 
     /// Peers reporting the same block as our preferred peer. Retrying a recipient lookup
     /// against an older peak could miss a transfer and verify the previous owner.
-    pub fn peers_at_peak(&self, limit: usize) -> Option<(u32, Vec<WalletPeer>)> {
-        let mut peers = self.ranked_peers().peekable();
-        let best = peers.peek()?;
-        let (height, hash) = (best.claimed_peak, best.header_hash);
-        let peers = peers
-            .filter(|info| info.claimed_peak == height && info.header_hash == hash)
-            .take(limit)
-            .map(|info| info.peer.clone())
-            .collect();
-        Some((height, peers))
+    pub fn peers_at_peak(&self) -> impl Iterator<Item = (&WalletPeer, u32)> {
+        let peak = self.peak();
+        self.peers
+            .values()
+            .filter(move |info| Some((info.claimed_peak, info.header_hash)) == peak)
+            .map(|info| (&info.peer, info.claimed_peak))
     }
 
     /// A height that at least half of the connected peers claim to have reached: the lower
@@ -335,9 +331,9 @@ fn lower_median_peak(claimed_peaks: impl Iterator<Item = u32>) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::time::sleep;
+    use tokio::{sync::Mutex, time::sleep};
 
-    use crate::unresponsive_peer;
+    use crate::{WalletError, current_chain_tip, unresponsive_peer};
 
     use super::*;
 
@@ -392,14 +388,13 @@ mod tests {
     async fn alternate_peers_must_report_the_same_peak_block() -> anyhow::Result<()> {
         let now = Instant::now();
         let mut state = PeerState::default();
-        assert!(state.peers_at_peak(2).is_none());
+        assert!(state.peers_at_peak().next().is_none());
         add_peer(&mut state, 1, 99, now, false).await?;
         let a = add_peer(&mut state, 2, 100, now, false).await?;
         let b = add_peer(&mut state, 3, 100, now, false).await?;
         add_peer(&mut state, 4, 200, now, false).await?;
 
-        let (height, peers) = state.peers_at_peak(2).unwrap();
-        assert_eq!(height, 100);
+        let peers = state.peers_at_peak().map(|(peer, _)| peer).collect_vec();
         assert_eq!(peers.len(), 2);
         assert_eq!(
             peers[0].socket_addr(),
@@ -411,12 +406,31 @@ mod tests {
         }
 
         state.update_peak(b, 100, Bytes32::new([1; 32]));
-        let (_, peers) = state.peers_at_peak(2).unwrap();
+        let peers = state.peers_at_peak().map(|(peer, _)| peer).collect_vec();
         assert_eq!(peers.len(), 1);
         assert_eq!(
             peers[0].socket_addr(),
             state.acquire_peer().unwrap().socket_addr()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn alternate_must_still_be_at_the_peak_when_queried() -> anyhow::Result<()> {
+        let mut state = PeerState::default();
+        let ip = add_peer(&mut state, 1, 100, Instant::now(), false).await?;
+        let other = add_peer(&mut state, 2, 100, Instant::now(), false).await?;
+        let alternate = state.peers_at_peak().nth(1).unwrap().0.clone();
+        let first = if state.peer(ip).unwrap().peer.same_connection(&alternate) {
+            other
+        } else {
+            ip
+        };
+        state.update_peak(first, 101, Bytes32::new([1; 32]));
+
+        tokio::time::pause();
+        let result = current_chain_tip(&alternate, &Mutex::new(state)).await;
+        assert!(matches!(result, Err(WalletError::NoPeers)));
         Ok(())
     }
 
