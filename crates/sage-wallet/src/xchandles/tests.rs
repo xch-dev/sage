@@ -898,6 +898,40 @@ async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn retry_remembers_spent_slots_across_index_refreshes() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let registry = setup.registry.launcher_id;
+    let original = setup.slot.coin;
+    let mut replacement = setup.response();
+    replacement.slot.counter += 1;
+    let other = handle_slot(registry, &replacement)?.coin;
+
+    // The first peer reports A spent but cannot supply B. The alternate
+    // reports B spent and would accept the original A returned by the index.
+    let empty = PeerSimulator::new().await?;
+    let spent = |coin: Coin| [(coin.coin_id(), CoinState::new(coin, Some(10), Some(9)))].into();
+    let peers = [
+        WalletPeer::new(empty.connect().await?).with_pending(spent(original), [].into()),
+        setup.peer.with_pending(spent(other), [].into()),
+    ];
+    let index = MockIndex::new([setup.response(), replacement, setup.response()]);
+    let result = resolve_handle(
+        &index,
+        &peer_state(&peers),
+        genesis_challenge(),
+        registry,
+        &setup.handle,
+        async |_, _| Ok(header(1000)),
+    )
+    .await;
+    assert_eq!(index.calls.get(), 3);
+    assert!(
+        matches!(result, Err(XchandlesError::ConflictingSpend(id)) if id == original.coin_id())
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_resolve_gives_up_on_persistently_spent_slot() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     let stale = setup.response();
