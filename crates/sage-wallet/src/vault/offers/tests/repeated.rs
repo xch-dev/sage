@@ -1130,12 +1130,10 @@ async fn test_strike_price_of_an_option() -> anyhow::Result<()> {
                     .puzzle_hash()
                     .into(),
             };
+            let settlement = SettlementLayer.construct_puzzle(&mut ctx)?;
             let puzzle = match strike_type {
-                OptionType::Xch { .. } => SettlementLayer.construct_puzzle(&mut ctx)?,
-                _ => {
-                    let settlement = SettlementLayer.construct_puzzle(&mut ctx)?;
-                    CatLayer::new(asset_id, settlement).construct_puzzle(&mut ctx)?
-                }
+                OptionType::Xch { .. } => settlement,
+                _ => CatLayer::new(asset_id, settlement).construct_puzzle(&mut ctx)?,
             };
             let solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![payment]))?;
             let coin = Coin::new(Bytes32::default(), puzzle_hash, 0);

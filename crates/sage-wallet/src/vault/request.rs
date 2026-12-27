@@ -318,8 +318,9 @@ pub(crate) fn split_request(
         .map(approved_coin_ids)
         .transpose()?
         .unwrap_or_default();
+    let added = added_amounts(&coin_spends, &approved)?;
 
-    let mut transaction = Transaction::from_coin_spends(coin_spends.clone())?;
+    let mut transaction = Transaction::from_coin_spends(coin_spends)?;
     let opened = transaction
         .inputs
         .iter()
@@ -333,7 +334,7 @@ pub(crate) fn split_request(
         .filter(|input| approved.contains(&input.coin.coin_id()) && input.asset_id.is_none())
         .map(|input| i128::from(input.coin.amount) - input.created_amount())
         .sum::<i128>()
-        - added_amounts(&coin_spends, &approved)?[&None];
+        - added[&None];
     let certain = CertainSpends::from_approved(approved.clone(), &opened);
     let is_certain = |input: &OpenedInput| certain.coin_ids.contains(&input.coin.coin_id());
     let spent: HashSet<Bytes32> = opened.iter().map(|input| input.coin.coin_id()).collect();
