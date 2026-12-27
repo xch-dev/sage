@@ -1,5 +1,9 @@
 use async_trait::async_trait;
-use sage_api::{Amount, HandleConfirmation, RecipientErrorKind, ResolveHandle, SendXch};
+use chia_wallet_sdk::utils::Address;
+use sage::parse_memos;
+use sage_api::{
+    Amount, GetNetwork, HandleConfirmation, RecipientErrorKind, ResolveHandle, SendXch,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use utoipa::ToSchema;
@@ -115,6 +119,32 @@ impl From<&SendXch> for WalletSendXchParams {
     }
 }
 
+/// Refuses what couldn't be sent, so that the user is never asked about it. An invalid fee is only
+/// a suggestion, and a handle is resolved for the user to review.
+async fn validate(gate: &Gate, request: &SendXch) -> Result<(), MethodError> {
+    if !is_handle_recipient(request) {
+        let address = Address::decode(&request.address)
+            .map_err(|err| MethodError::invalid_request(format!("Invalid address: {err}")))?;
+        let network = gate.owner().get_network(GetNetwork {}).await;
+        let network = network.map_err(|err| MethodError::internal_error(err.to_string()))?;
+        let prefix = network.network.prefix();
+        if address.prefix != prefix {
+            return Err(MethodError::invalid_request(format!(
+                "Invalid address: {} addresses start with {prefix}",
+                network.network.name
+            )));
+        }
+    }
+    if request.amount.to_u64().is_none() {
+        return Err(MethodError::invalid_request(
+            "The amount must be an integer number of mojos",
+        ));
+    }
+    parse_memos(request.memos.clone())
+        .map_err(|err| MethodError::invalid_request(format!("Memos must be hex: {err}")))?;
+    Ok(())
+}
+
 fn parse_amount(value: String) -> Amount {
     match value.parse::<u64>() {
         Ok(number) => Amount::Number(number),
@@ -156,9 +186,11 @@ impl WalletMethod for WalletSendXch {
 
 #[async_trait]
 impl WalletCallMethod for WalletSendXch {
-    async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+    async fn call(&self, gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
         let params: WalletSendXchParams = params.required(self.name())?;
-        Ok(WalletCall::SendXch(params.into()))
+        let request = params.into();
+        validate(gate, &request).await?;
+        Ok(WalletCall::SendXch(request))
     }
 
     /// Apps can tell a handle which changed hands, which the user has to confirm in Sage, from one

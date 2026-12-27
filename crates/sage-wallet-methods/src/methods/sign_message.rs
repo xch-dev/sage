@@ -1,10 +1,11 @@
 use async_trait::async_trait;
+use sage::parse_public_key;
 use sage_api::wallet_connect::{SignMessageWithPublicKey, SignMessageWithPublicKeyResponse};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use utoipa::ToSchema;
 
-use crate::{CallError, MethodParams, WalletCall, WalletCallMethod, WalletMethod};
+use crate::{CallError, MethodError, MethodParams, WalletCall, WalletCallMethod, WalletMethod};
 use sage_auth::Gate;
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +57,8 @@ impl WalletMethod for WalletSignMessage {
 impl WalletCallMethod for WalletSignMessage {
     async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
         let params: WalletSignMessageParams = params.required(self.name())?;
+        parse_public_key(params.public_key.clone())
+            .map_err(|err| MethodError::invalid_request(format!("Invalid public key: {err}")))?;
         Ok(WalletCall::SignMessage(params.into()))
     }
 }

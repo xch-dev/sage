@@ -7279,6 +7279,7 @@ name = "sage-wallet-methods"
 version = "0.14.0"
 dependencies = [
  "async-trait",
+ "chia-wallet-sdk",
  "erased-serde",
  "sage",
  "sage-api",

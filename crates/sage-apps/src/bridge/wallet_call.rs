@@ -360,6 +360,9 @@ mod tests {
 
     const ADDRESS: &str = "txch19hutewzq3z4l6y3fsw5laatre79tuz5p43jlvag0yz466xx9l7vs4vnpem";
 
+    /// Valid, but no wallet has it.
+    const PUBLIC_KEY: &str = "97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
+
     /// Spends a coin whose puzzle returns its solution, with a solution that has no conditions.
     fn coin_spend() -> Value {
         json!({
@@ -380,7 +383,7 @@ mod tests {
             ("wallet.sendXch", send_to(ADDRESS)),
             (
                 "wallet.signMessage",
-                json!({ "message": "hi", "publicKey": "a".repeat(96) }),
+                json!({ "message": "hi", "publicKey": PUBLIC_KEY }),
             ),
             (
                 "wallet.createOffer",
@@ -433,6 +436,37 @@ mod tests {
                 } }),
             ),
         ]
+    }
+
+    #[tokio::test]
+    async fn what_could_not_run_never_reaches_the_user() {
+        let bridge = Bridge::new(&[WalletSendXch, WalletSignMessage]).await;
+        login(&bridge.state, bridge.first).await;
+        let with = |field: &str, value: Value| {
+            let mut send = send_to(ADDRESS);
+            send[field] = value;
+            ("wallet.sendXch", send)
+        };
+        let mainnet = "xch1a0t57qn6uhe7tzjlxlhwy2qgmuxvvft8gnfzmg5detg0q9f3yc3s2apz0h";
+        for (method, params) in [
+            with("address", json!("nonsense")),
+            with("address", json!(mainnet)),
+            with("amount", json!("1.5")),
+            with("amount", json!("-1")),
+            with("memos", json!(["not hex"])),
+            (
+                "wallet.signMessage",
+                json!({ "message": "hi", "publicKey": "a".repeat(95) }),
+            ),
+        ] {
+            let error = bridge.try_start(method, &params).await.err();
+            let error = error.unwrap_or_else(|| panic!("{params} was shown"));
+            assert_eq!(error.code, "invalid_request", "{params}");
+        }
+
+        // An invalid fee is only a suggestion.
+        let (method, params) = with("fee", json!("lots"));
+        assert!(bridge.start(method, &params).await.is_ok());
     }
 
     #[tokio::test]
