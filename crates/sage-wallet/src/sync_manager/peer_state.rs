@@ -49,7 +49,7 @@ pub struct PeerState {
 pub(crate) struct VerificationPeer {
     pub peer: WalletPeer,
     pub height: u32,
-    header_hash: Bytes32,
+    pub header_hash: Bytes32,
 }
 
 impl PeerState {
@@ -326,6 +326,7 @@ impl PeerState {
         }
         for (info, peer) in state.peers.values_mut().zip(peers) {
             info.peer = peer.clone();
+            info.claimed_peak = 10;
         }
         state
     }

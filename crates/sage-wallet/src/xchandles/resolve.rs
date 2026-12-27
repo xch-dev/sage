@@ -9,8 +9,8 @@ use tracing::debug;
 
 use super::verify::verify_handle_with_spends;
 use crate::{
-    ChainTip, Handle, PeerState, VerifiedHandle, WalletError, WalletPeer, XchandlesError,
-    XchandlesIndex,
+    ChainTip, Handle, HeaderInfo, PeerState, VerificationPeer, VerifiedHandle, WalletError,
+    WalletPeer, XchandlesError, XchandlesIndex,
 };
 
 /// How many times to fetch a handle from the API when its slot has been spent in the
@@ -28,11 +28,26 @@ pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Finds the latest transaction block at or below the peak, whose timestamp is what
 /// on-chain time locks such as handle expiration are checked against.
-pub async fn chain_tip(peer: &WalletPeer, peak_height: u32) -> Result<ChainTip, WalletError> {
+async fn chain_tip<F>(
+    selected: &VerificationPeer,
+    get_header: &impl Fn(WalletPeer, u32) -> F,
+) -> Result<ChainTip, WalletError>
+where
+    F: Future<Output = Result<HeaderInfo, WalletError>>,
+{
+    let peak_height = selected.height;
+    let mut expected = selected.header_hash;
     for height in (peak_height.saturating_sub(MAX_TIP_LOOKBACK)..=peak_height).rev() {
-        if let Some(timestamp) = peer.block_timestamp_if_transaction_block(height).await? {
+        let header = get_header(selected.peer.clone(), height).await?;
+        // A reorg can reach a header request before its peak announcement.
+        // Follow the actual links, including blocks without a timestamp.
+        if header.hash != expected {
+            return Err(WalletError::Reorg);
+        }
+        if let Some(timestamp) = header.timestamp {
             return Ok(ChainTip { height, timestamp });
         }
+        expected = header.previous_hash;
     }
 
     Err(WalletError::PeerMisbehaved)
@@ -47,10 +62,10 @@ pub async fn resolve_handle<F>(
     genesis_challenge: Bytes32,
     registry_launcher_id: Bytes32,
     handle: &Handle,
-    get_tip: impl Fn(WalletPeer, u32) -> F,
+    get_header: impl Fn(WalletPeer, u32) -> F,
 ) -> Result<VerifiedHandle, XchandlesError>
 where
-    F: Future<Output = Result<ChainTip, WalletError>> + Send,
+    F: Future<Output = Result<HeaderInfo, WalletError>> + Send,
 {
     let deadline = Instant::now() + RESOLVE_TIMEOUT;
     if state.lock().await.peer_count() == 0 {
@@ -71,7 +86,7 @@ where
         let check = async {
             let tip = match tip {
                 Some(tip) => tip,
-                None => *tip.insert(get_tip(selected.peer.clone(), selected.height).await?),
+                None => *tip.insert(chain_tip(&selected, &get_header).await?),
             };
             verify_handle_with_spends(
                 &selected.peer,

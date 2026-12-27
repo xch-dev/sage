@@ -77,6 +77,13 @@ struct Requests {
     peer_dropped: watch::Sender<()>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderInfo {
+    pub hash: Bytes32,
+    pub previous_hash: Bytes32,
+    pub timestamp: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WalletPeer {
     peer: Peer,
@@ -546,8 +553,11 @@ impl WalletPeer {
     }
 
     pub async fn block_timestamp(&self, height: u32) -> Result<(Bytes32, u64), WalletError> {
-        let (header_hash, timestamp) = self.block_header_timestamp(height).await?;
-        Ok((header_hash, timestamp.ok_or(WalletError::PeerMisbehaved)?))
+        let header = self.header_info(height).await?;
+        Ok((
+            header.hash,
+            header.timestamp.ok_or(WalletError::PeerMisbehaved)?,
+        ))
     }
 
     /// Returns the timestamp of the block at the given height, or `None` if it isn't a
@@ -556,13 +566,10 @@ impl WalletPeer {
         &self,
         height: u32,
     ) -> Result<Option<u64>, WalletError> {
-        Ok(self.block_header_timestamp(height).await?.1)
+        Ok(self.header_info(height).await?.timestamp)
     }
 
-    async fn block_header_timestamp(
-        &self,
-        height: u32,
-    ) -> Result<(Bytes32, Option<u64>), WalletError> {
+    pub async fn header_info(&self, height: u32) -> Result<HeaderInfo, WalletError> {
         let header_block = self
             .request_infallible::<RespondBlockHeader, _>(
                 Duration::from_secs(5),
@@ -570,13 +577,20 @@ impl WalletPeer {
             )
             .await?
             .header_block;
+        if header_block.height() != height {
+            return Err(WalletError::PeerMisbehaved);
+        }
 
         let timestamp = header_block
             .foliage_transaction_block
             .as_ref()
             .map(|block| block.timestamp);
 
-        Ok((header_block.header_hash(), timestamp))
+        Ok(HeaderInfo {
+            hash: header_block.header_hash(),
+            previous_hash: header_block.prev_header_hash(),
+            timestamp,
+        })
     }
 }
 

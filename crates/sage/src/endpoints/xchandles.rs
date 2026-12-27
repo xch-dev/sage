@@ -19,8 +19,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
-    verify_pending_transfer,
+    XchandlesClient, XchandlesError, resolve_and_store, resolve_handle, verify_pending_transfer,
 };
 use tokio::time::timeout;
 use tracing::{debug, warn};
@@ -296,7 +295,7 @@ impl Sage {
                 wallet.genesis_challenge,
                 config.registry_launcher_id,
                 handle,
-                |peer, height| async move { chain_tip(&peer, height).await },
+                |peer, height| async move { peer.header_info(height).await },
             )
             .await
         };
