@@ -5,14 +5,14 @@ use std::collections::{HashMap, HashSet};
 use chia_wallet_sdk::{
     chia::{
         consensus::spendbundle_conditions::get_conditions_from_spendbundle,
-        puzzle_types::nft::NftIntermediateLauncherArgs,
+        puzzle_types::{cat::CatArgs, nft::NftIntermediateLauncherArgs},
     },
     clvm_traits::{FromClvm, ToClvm, match_quote},
-    clvm_utils::{tree_hash, tree_hash_from_bytes},
+    clvm_utils::{TreeHash, tree_hash, tree_hash_from_bytes},
     clvmr::{Allocator, NodePtr},
     driver::{
-        CatInfo, ClearSigningAsset, Layer, P2DelegatedConditionsLayer, Puzzle, Reveals,
-        SingletonLayer, VaultTransaction, parse_vault_transaction,
+        CatInfo, ClearSigningAsset, Layer, Puzzle, Reveals, SingletonLayer, VaultTransaction,
+        parse_vault_transaction,
     },
     prelude::*,
     puzzles::{NFT_INTERMEDIATE_LAUNCHER_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
@@ -23,10 +23,10 @@ use chia_wallet_sdk::{
 use itertools::Itertools;
 
 use crate::{
-    Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, Transaction,
-    TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, WalletError,
-    authorizing_spend, p2_spend, parse_payments, parse_vault_address,
-    vault::{safety::run_usual_conditions, token_rules::has_unknown_rules},
+    Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, RequestedTransaction,
+    Transaction, TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, Wallet,
+    WalletError, authorizing_spend, find_unaccounted, p2_spend, parse_payments,
+    parse_vault_address, run_usual_conditions, vault::token_rules::has_unknown_rules,
 };
 
 /// How long a transaction that Sage didn't make can be valid for, in seconds. Until then, whoever
@@ -181,6 +181,29 @@ impl VaultCheck<'_> {
     }
 }
 
+impl Wallet {
+    /// Splits a transaction that Sage didn't make into what's certain to happen if this vault approves
+    /// it, and what else it says that the vault receives.
+    pub async fn requested_vault_transaction(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+    ) -> Result<RequestedTransaction, WalletError> {
+        let outputs = Transaction::from_coin_spends(coin_spends.clone())?
+            .inputs
+            .into_iter()
+            .flat_map(|input| input.outputs);
+        let mut received_coin_ids = HashSet::new();
+
+        for output in outputs {
+            if self.is_paid_by(&output).await? {
+                received_coin_ids.insert(output.coin.coin_id());
+            }
+        }
+
+        split_request(self.launcher_id()?, coin_spends, &received_coin_ids)
+    }
+}
+
 /// The vault's coin, and the ones that it sends a message to. That approves exactly what they do, which
 /// has been checked before this.
 fn approved_coin_ids(vault_spend: &CoinSpend) -> Result<HashSet<Bytes32>, WalletError> {
@@ -217,8 +240,8 @@ fn check_take_backs(
     {
         let is_taken_back_by_others = output
             .kind
-            .sender_custody_p2_puzzle_hash()
-            .is_some_and(|sender| !is_own(&sender));
+            .clawback_puzzle_hashes()
+            .is_some_and(|(sender, _)| !is_own(&sender));
         let is_received = output
             .kind
             .receiver_custody_p2_puzzle_hash()
@@ -275,209 +298,118 @@ fn check_left_over(
     Ok(())
 }
 
-/// The coins of a trade that whoever submits it could replace with others, so where they go isn't
-/// certain. That's everything that the vault's coins don't create themselves, apart from what they
-/// insist on being paid.
-pub fn replaceable_coin_ids(
+/// Splits a transaction that Sage didn't make into what's certain to happen once the vault approves
+/// it, and which payments the vault might not get. The received coins are the ones that seem to be
+/// for the vault.
+///
+/// Unlike an ordinary wallet, a vault approves its coins with messages, and doesn't sign for them. So
+/// what's certain is what it approves, along with what those coins insist on being paid.
+pub(crate) fn split_request(
     launcher_id: Bytes32,
-    coin_spends: &[CoinSpend],
-) -> Result<HashSet<Bytes32>, WalletError> {
-    let Some(vault_spend) = PendingVaultSpend::find(launcher_id, coin_spends) else {
-        return Ok(HashSet::new());
-    };
-
-    let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?
-        .inputs
-        .into_iter()
-        .map(|input| {
-            let payments = parse_payments(&input.coin_spend)?;
-            Ok((OpenedInput::new(input)?, payments))
+    coin_spends: Vec<CoinSpend>,
+    received_coin_ids: &HashSet<Bytes32>,
+) -> Result<RequestedTransaction, WalletError> {
+    let approved = PendingVaultSpend::find(launcher_id, &coin_spends)
+        .and_then(|vault_spend| {
+            coin_spends
+                .iter()
+                .find(|spend| spend.coin == vault_spend.coin)
         })
-        .collect::<Result<Vec<_>, WalletError>>()?;
-    let approved = coin_spends
-        .iter()
-        .find(|spend| spend.coin == vault_spend.coin)
         .map(approved_coin_ids)
         .transpose()?
         .unwrap_or_default();
-    let certain = CertainSpends::from_approved(approved, inputs.iter().map(|(input, _)| input));
+
+    let mut transaction = Transaction::from_coin_spends(coin_spends.clone())?;
+    let opened = transaction
+        .inputs
+        .iter()
+        .cloned()
+        .map(OpenedInput::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    // What the vault's own coins don't pass on, which goes to whoever submits the transaction. What
+    // others add can't be relied on to use it.
+    let left_over = opened
+        .iter()
+        .filter(|input| approved.contains(&input.coin.coin_id()) && input.asset_id.is_none())
+        .map(|input| i128::from(input.coin.amount) - input.created_amount())
+        .sum::<i128>()
+        - added_amounts(&coin_spends, &approved)?[&None];
+    let certain = CertainSpends::from_approved(approved.clone(), &opened);
     let is_certain = |input: &OpenedInput| certain.coin_ids.contains(&input.coin.coin_id());
+    let spent: HashSet<Bytes32> = opened.iter().map(|input| input.coin.coin_id()).collect();
 
-    if !inputs
+    // Whoever submits a trade can replace everything that the vault's coins don't create themselves.
+    let is_trade = opened
         .iter()
-        .any(|(input, _)| input.is_settlement && !is_certain(input))
-    {
-        return Ok(HashSet::new());
-    }
+        .any(|input| input.is_settlement && !is_certain(input));
 
-    let mut insisted: HashSet<Announcement> = inputs
+    let mut insisted: HashSet<Announcement> = opened
         .iter()
-        .filter(|(input, _)| is_certain(input))
-        .flat_map(|(input, _)| input.assertions.iter().copied())
+        .filter(|input| is_certain(input))
+        .flat_map(|input| input.assertions.iter().copied())
         .collect();
-    let mut replaceable = HashSet::new();
+    let mut inputs = Vec::new();
+    let mut unguaranteed = Vec::new();
 
-    for (input, payments) in &inputs {
-        if is_certain(input) {
+    for (mut input, opened) in transaction.inputs.into_iter().zip(&opened) {
+        if is_certain(opened) {
+            inputs.push(input);
             continue;
         }
 
         // Each only has to be made once, no matter how many coins do.
-        let mut paid: Vec<(Bytes32, u64)> = payments
+        let mut paid: Vec<(Bytes32, u64)> = parse_payments(&input.coin_spend)?
             .iter()
             .filter(|payment| insisted.remove(&payment.announcement))
             .flat_map(|payment| payment.recipients.iter().copied())
             .collect();
+        let mut payments = Vec::new();
+        let mut outputs = Vec::new();
 
-        for output in &input.outputs {
-            let payment = Payment::from(output);
+        for mut output in input.outputs {
+            let coin_id = output.coin.coin_id();
+            let payment = Payment::from(&output);
             let index = paid
                 .iter()
                 .position(|paid| *paid == (payment.p2_puzzle_hash, payment.amount));
 
             if let Some(index) = index {
                 paid.swap_remove(index);
+            } else if received_coin_ids.contains(&coin_id) && !spent.contains(&coin_id) {
+                // The vault doesn't keep a coin that's spent again.
+                payments.push(output);
+                continue;
             } else {
-                replaceable.insert(output.coin.coin_id());
+                output.is_shared = is_trade;
+            }
+
+            outputs.push(output);
+        }
+
+        input.outputs = outputs;
+
+        if !payments.is_empty() {
+            unguaranteed.push(TransactionInput {
+                outputs: payments,
+                ..input.clone()
+            });
+
+            if input.outputs.is_empty() {
+                continue;
             }
         }
+
+        inputs.push(input);
     }
 
-    Ok(replaceable)
-}
+    transaction.actual_fee = transaction.actual_fee.max(u64::try_from(left_over).ok());
+    transaction.inputs = inputs;
 
-/// The coins that a request pays from an ordinary wallet's coins, but which could be replaced with
-/// others after the wallet signs. It only signs for what some of its own coins do, which are the
-/// decided ones. Whatever they pay to a coin in between can end up somewhere else, unless that coin
-/// can't do anything else either.
-///
-/// Another coin could insist on a payment, but not that this is the coin which makes it, and the other
-/// coin could be left out as well. So unlike for vaults, that doesn't count.
-pub fn replaceable_own_coin_ids(
-    own_coin_ids: impl IntoIterator<Item = Bytes32>,
-    decided_coin_ids: impl IntoIterator<Item = Bytes32>,
-    coin_spends: &[CoinSpend],
-) -> Result<HashSet<Bytes32>, WalletError> {
-    let from_own = with_descendants(own_coin_ids, coin_spends.iter().map(|spend| spend.coin));
-    let inputs: Vec<_> = Transaction::from_coin_spends(coin_spends.to_vec())?
-        .inputs
-        .into_iter()
-        .filter(|input| from_own.contains(&input.coin_spend.coin.coin_id()))
-        .collect();
-
-    // Only one of the spends of a coin can happen. That could be any of them.
-    let counts = coin_spends.iter().counts_by(|spend| spend.coin.coin_id());
-
-    // Anything that can't be understood isn't certain either.
-    let opened: Vec<_> = inputs
-        .iter()
-        .filter(|input| counts[&input.coin_spend.coin.coin_id()] == 1)
-        .filter_map(|input| OpenedInput::new(input.clone()).ok())
-        .collect();
-    let parents: HashMap<Bytes32, Bytes32> = opened
-        .iter()
-        .map(|input| (input.coin.coin_id(), input.coin.parent_coin_info))
-        .collect();
-    let mut decided: Vec<_> = decided_coin_ids
-        .into_iter()
-        .filter(|coin_id| parents.contains_key(coin_id))
-        .collect();
-    let mut certain = HashSet::<Bytes32>::new();
-
-    // One that comes from another coin here is only there if that's what the other one does.
-    loop {
-        let (reached, remaining): (Vec<_>, Vec<_>) = decided.into_iter().partition(|coin_id| {
-            let parent = parents[coin_id];
-            !counts.contains_key(&parent) || certain.contains(&parent)
-        });
-
-        if reached.is_empty() {
-            break;
-        }
-
-        for coin_id in reached {
-            certain
-                .extend(CertainSpends::from_approved(HashSet::from([coin_id]), &opened).coin_ids);
-        }
-
-        decided = remaining;
-    }
-
-    Ok(inputs
-        .iter()
-        .filter(|input| !certain.contains(&input.coin_spend.coin.coin_id()))
-        .flat_map(|input| &input.outputs)
-        .map(|output| output.coin.coin_id())
-        .collect())
-}
-
-/// These coins, and all of the others that come from them.
-pub fn with_descendants(
-    coin_ids: impl IntoIterator<Item = Bytes32>,
-    coins: impl IntoIterator<Item = Coin>,
-) -> HashSet<Bytes32> {
-    let mut coin_ids: HashSet<Bytes32> = coin_ids.into_iter().collect();
-    let mut children = coins
-        .into_iter()
-        .map(|coin| (coin.parent_coin_info, coin.coin_id()))
-        .into_group_map();
-    let mut remaining: Vec<Bytes32> = coin_ids.iter().copied().collect();
-
-    while let Some(coin_id) = remaining.pop() {
-        for child in children.remove(&coin_id).unwrap_or_default() {
-            coin_ids.insert(child);
-            remaining.push(child);
-        }
-    }
-
-    coin_ids
-}
-
-/// The address whose owner decides everything which the spend of a coin does, by signing its
-/// conditions. There isn't one if the solution or a token's own rules can change what happens, since
-/// nobody signs those, or if the coin is spent in a way that doesn't take a signature. The same goes
-/// for a coin in between that has another owner as well, who could spend it first.
-pub fn deciding_p2_puzzle_hash(
-    spend: &CoinSpend,
-    is_in_between: bool,
-) -> Result<Option<Bytes32>, WalletError> {
-    let mut allocator = Allocator::new();
-    let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
-    let puzzle = Puzzle::parse(&allocator, puzzle);
-    let solution = spend.solution.to_clvm(&mut allocator)?;
-
-    // A revocable token's issuer can always take it, no matter where it comes from.
-    let is_shared = is_in_between
-        && Cat::parse(&allocator, spend.coin, puzzle, solution)?.is_none()
-        && has_other_owner(&allocator, spend.coin, puzzle, solution)?;
-
-    if is_shared || has_unknown_rules(&mut allocator, spend.coin, puzzle, solution)? {
-        return Ok(None);
-    }
-
-    let authorizing = if is_in_between {
-        p2_spend(&allocator, spend.coin, puzzle, solution)?
-    } else {
-        authorizing_spend(&allocator, spend.coin, puzzle, solution)
-    };
-    let Some((puzzle, solution)) = authorizing else {
-        return Ok(None);
-    };
-    let p2_puzzle_hash: Bytes32 = puzzle.curried_puzzle_hash().into();
-
-    if P2DelegatedConditionsLayer::parse_puzzle(&allocator, puzzle)?.is_some() {
-        return Ok(Some(p2_puzzle_hash));
-    }
-
-    if StandardLayer::parse_puzzle(&allocator, puzzle)?.is_none() {
-        return Ok(None);
-    }
-
-    let solution = StandardLayer::parse_solution(&allocator, solution)?;
-    let is_decided = solution.original_public_key.is_none()
-        && <match_quote!(NodePtr)>::from_clvm(&allocator, solution.delegated_puzzle).is_ok();
-
-    Ok(is_decided.then_some(p2_puzzle_hash))
+    Ok(RequestedTransaction {
+        unaccounted: find_unaccounted(&transaction, |coin_id| approved.contains(coin_id)),
+        certain: transaction,
+        unguaranteed,
+    })
 }
 
 /// Every payment to the vault which is shown has to be one that the vault insists on, or one from
@@ -642,19 +574,26 @@ struct Asserted {
     spends: HashSet<Bytes32>,
 }
 
-/// How much XCH has to be added to what these coins create, if they're the only ones that count. The
-/// launcher of a singleton holds less than what it creates, for example. This can be less than zero.
-pub(super) fn added_amount(
+/// How much of each token, and of XCH, has to be added to what these coins create, if they're the only
+/// ones that count. The launcher of a singleton holds less than what it creates, for example. This can
+/// be less than zero for XCH. Tokens are only counted if they're payments, since another coin could be
+/// spent with the token's own program. Whoever can take a token back could announce a payment without
+/// making it, so those aren't counted either.
+pub(super) fn added_amounts(
     coin_spends: &[CoinSpend],
     coin_ids: &HashSet<Bytes32>,
-) -> Result<i128, WalletError> {
+) -> Result<HashMap<Option<Bytes32>, i128>, WalletError> {
     let inputs = Transaction::from_coin_spends(coin_spends.to_vec())?
         .inputs
         .into_iter()
         .map(OpenedInput::new)
         .collect::<Result<Vec<_>, _>>()?;
     let certain = CertainSpends::from_approved(coin_ids.clone(), &inputs);
-    let mut added = 0;
+    let asset_ids: HashMap<Bytes32, Option<Bytes32>> = inputs
+        .iter()
+        .map(|input| (input.coin.coin_id(), input.asset_id))
+        .collect();
+    let mut added = HashMap::from([(None, 0)]);
     let mut asserted = HashSet::<Announcement>::new();
 
     for input in &inputs {
@@ -667,7 +606,8 @@ pub(super) fn added_amount(
         asserted.extend(&input.assertions);
 
         if !coin_ids.contains(&coin_id) && input.asset_id.is_none() {
-            added += input.created_amount() - i128::from(input.coin.amount);
+            *added.entry(None).or_default() +=
+                input.created_amount() - i128::from(input.coin.amount);
         }
     }
 
@@ -675,15 +615,22 @@ pub(super) fn added_amount(
     // something else makes the same one, that could be enough.
     let settlements = coin_spends
         .iter()
-        .filter(|spend| spend.coin.puzzle_hash == SETTLEMENT_PAYMENT_HASH.into())
-        .map(|spend| Ok((spend.coin, parse_payments(spend)?)))
+        .filter_map(|spend| {
+            let asset_id = *asset_ids.get(&spend.coin.coin_id())?;
+            let settlement = TreeHash::from(SETTLEMENT_PAYMENT_HASH);
+            let puzzle_hash = asset_id.map_or(settlement, |asset_id| {
+                CatArgs::curry_tree_hash(asset_id, settlement)
+            });
+            (spend.coin.puzzle_hash == puzzle_hash.into()).then_some((asset_id, spend))
+        })
+        .map(|(asset_id, spend)| Ok((asset_id, spend.coin, parse_payments(spend)?)))
         .collect::<Result<Vec<_>, WalletError>>()?;
     let made = settlements
         .iter()
-        .flat_map(|(_, payments)| payments)
+        .flat_map(|(_, _, payments)| payments)
         .counts_by(|payment| payment.announcement);
 
-    for (coin, payments) in &settlements {
+    for (asset_id, coin, payments) in &settlements {
         if !certain.created_coin_ids.contains(&coin.coin_id()) {
             continue;
         }
@@ -696,7 +643,7 @@ pub(super) fn added_amount(
             .flat_map(|payment| &payment.recipients)
             .map(|&(_, amount)| i128::from(amount))
             .sum();
-        added += (paid - i128::from(coin.amount)).max(0);
+        *added.entry(*asset_id).or_default() += (paid - i128::from(coin.amount)).max(0);
     }
 
     Ok(added)
@@ -738,7 +685,7 @@ impl OpenedInput {
 
         let is_launcher = coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into();
         let is_fixed = is_intermediate_launcher(&allocator, puzzle)
-            || (!has_other_owner(&allocator, coin, puzzle, solution)?
+            || (!input.kind.has_other_owner()
                 && !has_unknown_rules(&mut allocator, coin, puzzle, solution)?
                 && p2_puzzle.is_some_and(|puzzle| {
                     <match_quote!(NodePtr)>::from_clvm(&allocator, puzzle.ptr()).is_ok()
@@ -886,25 +833,6 @@ fn is_intermediate_launcher(allocator: &Allocator, puzzle: Puzzle) -> bool {
                 NftIntermediateLauncherArgs::curry_tree_hash(args.mint_number, args.mint_total);
             puzzle.curried_puzzle_hash() == expected
         })
-}
-
-/// Whether somebody else can spend a coin as well, no matter what its p2 puzzle is. The issuer of a
-/// revocable token can, and so can those who are able to recover a DID.
-fn has_other_owner(
-    allocator: &Allocator,
-    coin: Coin,
-    puzzle: Puzzle,
-    solution: NodePtr,
-) -> Result<bool, WalletError> {
-    if let Some(cat) = Cat::parse(allocator, coin, puzzle, solution)? {
-        return Ok(cat.cat.info.hidden_puzzle_hash.is_some());
-    }
-
-    if let Some((did, _)) = Did::parse(allocator, coin, puzzle, solution)? {
-        return Ok(did.info.recovery_list_hash.is_some());
-    }
-
-    Ok(false)
 }
 
 /// What a payment is of, with everything about it that matters to whoever gets it.

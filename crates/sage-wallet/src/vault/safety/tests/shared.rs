@@ -10,7 +10,7 @@ use chia_wallet_sdk::{
     driver::{Cat, CatInfo, CatSpend, ClawbackV2},
     prelude::*,
     puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH},
-    types::{payment_assertion, tree_hash_notarized_payment},
+    types::{payment_assertion, puzzles::RevocationArgs, tree_hash_notarized_payment},
 };
 
 use crate::{VAULT_MESSAGE_MODE, VaultSafetyError};
@@ -380,6 +380,136 @@ async fn test_rule_9_payments_count_once() -> anyhow::Result<()> {
 
         if is_accepted {
             test.accept(SPEND, coin_spends, &[1]).await?;
+        } else {
+            test.refuse(SPEND, coin_spends, VaultSafetyError::LeftOver);
+        }
+    }
+
+    Ok(())
+}
+
+/// Where the tokens go that a coin of the vault leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Payee {
+    Settlement,
+    /// Whoever can take the token back could announce the payment without making it.
+    RevocableSettlement,
+    /// It's paid with another token.
+    OtherToken,
+    /// Any other coin could be spent with the token's own program.
+    InBetween,
+}
+
+/// The same goes for tokens, but only if somebody has to pay them.
+#[test]
+fn test_rule_9_payments_of_tokens() -> anyhow::Result<()> {
+    let mut test = Test::new()?;
+    let address: Bytes32 = test.address().tree_hash().into();
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let cat_at = |asset: u8, parent: u8, p2_puzzle_hash, amount| {
+        let info = CatInfo::new(Bytes32::new([asset; 32]), None, p2_puzzle_hash);
+        let puzzle_hash = info.puzzle_hash().into();
+        let parent = Coin::new(Bytes32::new([parent; 32]), puzzle_hash, amount);
+        let proof = LineageProof {
+            parent_parent_coin_info: parent.parent_coin_info,
+            parent_inner_puzzle_hash: p2_puzzle_hash,
+            parent_amount: amount,
+        };
+        Cat::new(
+            Coin::new(parent.coin_id(), puzzle_hash, amount),
+            Some(proof),
+            info,
+        )
+    };
+    let shared_hash = take_back(&test, 100).tree_hash().into();
+    let shared_coin = test.sim.new_coin(shared_hash, 100);
+    let own = cat_at(1, 2, address, 1000);
+    let other = cat_at(2, 2, address, 1000);
+    let payment = NotarizedPayment::new(
+        Bytes32::new([1; 32]),
+        vec![Payment::new(STRANGER, 300, Memos::None)],
+    );
+
+    for (left, payee, is_made_twice, is_accepted) in [
+        (700, Payee::Settlement, false, true),
+        (699, Payee::Settlement, false, false),
+        (700, Payee::Settlement, true, false),
+        (700, Payee::RevocableSettlement, false, false),
+        (700, Payee::OtherToken, false, false),
+        (700, Payee::InBetween, false, false),
+    ] {
+        let mut ctx = SpendContext::new();
+        let in_between = ctx.delegated_spend(pay(300))?;
+        let revocable = RevocationArgs::new(STRANGER, settlement).curry_tree_hash();
+        let child_hash = match payee {
+            Payee::Settlement | Payee::OtherToken => settlement,
+            Payee::RevocableSettlement => revocable.into(),
+            Payee::InBetween => ctx.tree_hash(in_between.puzzle).into(),
+        };
+        let from = if payee == Payee::OtherToken {
+            other
+        } else {
+            own
+        };
+        let mut child = from.child(child_hash, 0);
+        if payee == Payee::RevocableSettlement {
+            child.info = CatInfo::new(own.info.asset_id, Some(STRANGER), settlement);
+        }
+        assert_eq!(child.coin.puzzle_hash, child.info.puzzle_hash().into());
+
+        let mut pays = Conditions::new().create_coin(child_hash, 0, Memos::None);
+        if payee != Payee::InBetween {
+            pays = pays.with(payment_assertion(
+                child.coin.puzzle_hash,
+                tree_hash_notarized_payment(&ctx, &payment),
+            ));
+        }
+
+        let settle = |ctx: &mut SpendContext| {
+            let solution = SettlementPaymentsSolution::new(vec![payment.clone()]);
+            SettlementLayer.construct_spend(ctx, solution)
+        };
+        let child_spend = if payee == Payee::InBetween {
+            in_between
+        } else {
+            settle(&mut ctx)?
+        };
+        let mut others = vec![CatSpend::new(child, child_spend)];
+        if is_made_twice {
+            let spend = settle(&mut ctx)?;
+            others.push(CatSpend::new(cat_at(1, 3, settlement, 300), spend));
+        }
+
+        let mut conditions = vec![
+            test.recreate(),
+            use_shared(&test, &mut ctx, shared_coin, pay(100))?,
+            expires(),
+        ];
+        let created = if payee == Payee::OtherToken {
+            vec![(own, pay(left)), (other, pay(1000).extend(pays))]
+        } else {
+            vec![(own, pay(left).extend(pays))]
+        };
+        for (cat, created) in created {
+            let delegated = ctx.delegated_spend(created)?;
+            let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
+            let custody_hash = test.vault.info.custody_hash.into();
+            let amount = test.vault.coin.amount;
+            let spend = test
+                .address()
+                .spend(&mut ctx, custody_hash, amount, delegated)?;
+            let mut cats = vec![CatSpend::new(cat, spend)];
+            if cat == from {
+                cats.append(&mut others);
+            }
+            Cat::spend_all(&mut ctx, &cats)?;
+            conditions.push(message(&mut ctx, cat.coin.coin_id(), &hash)?);
+        }
+
+        let coin_spends = test.custody(&mut ctx, &conditions)?;
+
+        if is_accepted {
+            test.check(SPEND, coin_spends)?;
         } else {
             test.refuse(SPEND, coin_spends, VaultSafetyError::LeftOver);
         }

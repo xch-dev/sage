@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::nft::NftMetadata,
-    driver::{PartialOfferAsset, PartialOfferBundle},
+    driver::{OptionType, PartialOfferAsset, PartialOfferBundle},
     prelude::*,
 };
 use indexmap::indexmap;
@@ -12,8 +12,9 @@ use test_log::test;
 use tokio::time::sleep;
 
 use crate::{
-    ChildKind, Offered, PartialOfferRequest, PreSplitOffer, WalletNftMint, WalletOptionMint, key,
-    open_vault, sign_for_vault, transact_for_vault, wait_for_balance, wait_for_sync,
+    ChildKind, Offered, PartialOfferRequest, PreSplitOffer, Requested, WalletNftMint,
+    WalletOptionMint, key, open_vault, sign_for_vault, transact_for_vault, wait_for_balance,
+    wait_for_sync,
 };
 
 use super::{
@@ -319,6 +320,173 @@ async fn test_fill_a_partial_offer_with_a_fee_after_a_take_back_is_over() -> any
     let coin_spends = taken.offer.take(taken.spend_bundle).coin_spends;
     transact_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
     wait_for_cat(&wallet, asset_id, 50).await?;
+
+    Ok(())
+}
+
+/// Signs an offer from a wallet that isn't a vault.
+async fn offer_from(
+    alice: &TestWallet,
+    offered: Offered,
+    requested: Requested,
+) -> anyhow::Result<SpendBundle> {
+    let offer = alice.wallet.make_offer(offered, requested, None).await?;
+    Ok(alice
+        .wallet
+        .sign_transaction(offer, &alice.agg_sig, alice.master_sk.clone(), false)
+        .await?)
+}
+
+/// The payment is for the coin on chain rather than the one that replaces it, so it can't be mistaken
+/// for one that fills the vault's own partial offer.
+#[test(tokio::test)]
+async fn test_take_offer_next_to_partial_offer() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(3000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_with_take_back(&mut alice).await?;
+    let own = wallet
+        .wallet
+        .db
+        .selectable_xch_coins()
+        .await?
+        .into_iter()
+        .find(|coin| coin.amount == 100)
+        .expect("the vault's own coin");
+
+    let made = wallet
+        .wallet
+        .make_partial_offer(PartialOfferRequest {
+            offered_asset_id: None,
+            offered_amount: 50,
+            requested_asset: PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash: None,
+            },
+            requested_amount: 100,
+            min_requested_amount: Some(10),
+            expires_at: Some(now() + 1000),
+            required_fee: None,
+            fee: 0,
+            selected_coin_ids: vec![own.coin_id()],
+        })
+        .await?;
+    wallet.wallet.save_partial_offer(made.partial_offer).await?;
+    transact_for_vault(&wallet, made.coin_spends, &[key(1).sk]).await?;
+    wait_for_sync(&mut wallet).await?;
+
+    let offered = Offered {
+        cats: indexmap! { asset_id => 100 },
+        ..Default::default()
+    };
+    let requested = Requested {
+        xch: 400,
+        ..Default::default()
+    };
+    let offer = offer_from(&alice, offered, requested).await?;
+    let taken = wallet.wallet.take_offer(offer, 0).await?;
+    let coin_spends = taken.spend_bundle.coin_spends;
+    wallet
+        .wallet
+        .ensure_insists_on_new(&coin_spends, &[])
+        .await?;
+    let spend_bundle = sign_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wallet.push_bundle(taken.offer.take(spend_bundle)).await?;
+    wait_for_cat(&wallet, asset_id, 100).await?;
+
+    Ok(())
+}
+
+/// Tokens can pay for an offer no matter how they were sent to the vault.
+#[test(tokio::test)]
+async fn test_pay_with_tokens_after_a_take_back_is_over() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(3000).await?;
+    let asset_id = issue(&mut alice).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[1000]).await?;
+    let until = wallet.new_block_with_current_time().await? + 3;
+    let coin_spends = alice
+        .wallet
+        .send_cat(
+            asset_id,
+            vec![(wallet.puzzle_hash, 100)],
+            0,
+            true,
+            Vec::new(),
+            Some(until),
+        )
+        .await?;
+    alice.transact(coin_spends).await?;
+    wait_for_sync(&mut alice).await?;
+
+    while wallet.new_block_with_current_time().await? <= until {
+        sleep(Duration::from_millis(200)).await;
+    }
+    wait_for_cat(&wallet, asset_id, 100).await?;
+
+    let offer = offer_from(&alice, xch(200), requested_cat(asset_id, 40)).await?;
+    let taken = wallet.wallet.take_offer(offer, 0).await?;
+    let coin_spends = taken.spend_bundle.coin_spends;
+    let spend_bundle = sign_for_vault(&wallet, coin_spends, &[key(1).sk]).await?;
+    wallet.push_bundle(taken.offer.take(spend_bundle)).await?;
+    wait_for_balance(&mut wallet, 1200).await?;
+    wait_for_cat(&wallet, asset_id, 60).await?;
+
+    Ok(())
+}
+
+/// An option can be used while it can still be taken back, whether the vault pays for what's in it or
+/// gets out what it put there.
+#[test(tokio::test)]
+async fn test_use_options_while_taking_them_back() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let (_vault, mut wallet) = open_vault(&alice, &[300, 5000]).await?;
+    let keys = [key(1).sk];
+    let (coin_spends, asset_id) = wallet.wallet.issue_cat(500, 0, None).await?;
+    transact_for_vault(&wallet, coin_spends, &keys).await?;
+    wait_for_sync(&mut wallet).await?;
+    let balance = wallet.wallet.db.selectable_xch_balance().await?;
+
+    for strike_type in [
+        OptionType::Xch { amount: 50 },
+        OptionType::Cat {
+            asset_id,
+            amount: 50,
+        },
+    ] {
+        for is_cancelled in [false, true] {
+            let mint = WalletOptionMint {
+                expiration_seconds: now() + 5000,
+                underlying_type: OptionType::Xch { amount: 100 },
+                strike_type,
+            };
+            let (coin_spends, option) = wallet.wallet.mint_option(mint, 0).await?;
+            let option_ids = vec![option.info.launcher_id];
+            transact_for_vault(&wallet, coin_spends, &keys).await?;
+            wait_for_sync(&mut wallet).await?;
+
+            let until = wallet.new_block_with_current_time().await? + 2000;
+            let coin_spends = wallet
+                .wallet
+                .transfer_options(option_ids.clone(), alice.puzzle_hash, 0, Some(until))
+                .await?;
+            transact_for_vault(&wallet, coin_spends, &keys).await?;
+            wait_for_sync(&mut wallet).await?;
+
+            let coin_spends = if is_cancelled {
+                wallet.wallet.cancel_options(option_ids, 0).await?
+            } else {
+                wallet.wallet.exercise_options(option_ids, 0).await?
+            };
+            transact_for_vault(&wallet, coin_spends, &keys).await?;
+            wait_for_sync(&mut wallet).await?;
+
+            // The vault pays itself, so it ends up with what it started with.
+            assert_eq!(wallet.wallet.db.selectable_xch_balance().await?, balance);
+            assert_eq!(
+                wallet.wallet.db.selectable_cat_balance(asset_id).await?,
+                500
+            );
+        }
+    }
 
     Ok(())
 }

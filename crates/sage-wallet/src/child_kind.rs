@@ -13,7 +13,7 @@ use sage_database::{
 };
 use tracing::{debug_span, warn};
 
-use crate::{WalletError, parse_published_partial_offer};
+use crate::{WalletError, coin_kind::is_did_recoverable, parse_published_partial_offer};
 
 /// The terms that the spend which made a partial offer published. Anyone can write some that are
 /// true for a coin, with an offer that nobody would want to have made.
@@ -535,6 +535,19 @@ impl ChildKind {
         Ok(Self::Unknown)
     }
 
+    /// What the CAT is, if the coin is one.
+    pub fn cat_info(&self) -> Option<&CatInfo> {
+        match self {
+            Self::Cat { info, .. }
+            | Self::PartialOffer {
+                cat: Some((info, _)),
+                ..
+            } => Some(info),
+            Self::VaultReserved { asset, .. } => asset.cat_info(),
+            _ => None,
+        }
+    }
+
     pub fn custody_p2_puzzle_hashes(&self) -> Vec<Bytes32> {
         match self {
             // TODO: Should we add the puzzle hash of the coin as a candidate?
@@ -575,18 +588,41 @@ impl ChildKind {
         }
     }
 
-    /// Who can take the coin back, if it was sent with a take-back.
-    pub(crate) fn sender_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
+    /// The p2 puzzle hash of the coin itself, without the layers of the asset around it. It's
+    /// [`None`] if there aren't any, since it's just the coin's puzzle hash.
+    pub fn p2_puzzle_hash(&self) -> Option<Bytes32> {
         match self {
-            Self::Clawback { info } => Some(info.sender_puzzle_hash),
-            Self::ClawbackV1 { info } => Some(info.sender_puzzle_hash),
+            Self::Launcher | Self::Unknown | Self::Clawback { .. } | Self::ClawbackV1 { .. } => {
+                None
+            }
+            Self::PartialOffer { p2_puzzle_hash, .. }
+            | Self::VaultReserved { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
+            Self::Cat { info, .. } => Some(info.p2_puzzle_hash),
+            Self::Did { info, .. } => Some(info.p2_puzzle_hash),
+            Self::Nft { info, .. } => Some(info.p2_puzzle_hash),
+            Self::Option { info, .. } => Some(info.p2_puzzle_hash),
+        }
+    }
+
+    /// Who can still take the coin back and who it's meant for, if it's a clawback.
+    pub fn clawback_puzzle_hashes(&self) -> Option<(Bytes32, Bytes32)> {
+        match self {
+            Self::Launcher | Self::Unknown | Self::PartialOffer { .. } => None,
+            Self::VaultReserved { asset, .. } => asset.clawback_puzzle_hashes(),
+            Self::Clawback { info } => Some((info.sender_puzzle_hash, info.receiver_puzzle_hash)),
+            Self::ClawbackV1 { info } => Some((info.sender_puzzle_hash, info.receiver_puzzle_hash)),
             Self::Cat { clawback, .. }
             | Self::Did { clawback, .. }
             | Self::Nft { clawback, .. }
-            | Self::Option { clawback, .. } => clawback.map(|clawback| clawback.sender_puzzle_hash),
-            Self::VaultReserved { asset, .. } => asset.sender_custody_p2_puzzle_hash(),
-            Self::Unknown | Self::Launcher | Self::PartialOffer { .. } => None,
+            | Self::Option { clawback, .. } => {
+                clawback.map(|info| (info.sender_puzzle_hash, info.receiver_puzzle_hash))
+            }
         }
+    }
+
+    /// Whether it's a DID that others are able to recover.
+    pub fn is_recoverable(&self) -> bool {
+        matches!(self.asset(), Self::Did { info, .. } if is_did_recoverable(info))
     }
 
     pub fn receiver_custody_p2_puzzle_hash(&self) -> Option<Bytes32> {
