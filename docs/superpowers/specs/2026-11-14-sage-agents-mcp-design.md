@@ -211,6 +211,11 @@ causes reads to be refused.
 
 ### Stage 2 — offers with approval (sketch)
 
+> Built differently. Agents got the wallet functions Sage Apps already have, `create_offer` among
+> them, with an approval dialog in the main window. A call that waits too long returns a request id
+> for `get_request_result`. Viewing, taking and cancelling offers are still not available to either.
+> `docs/agents.md` describes the current behaviour. The sketch below is kept as a record.
+
 - Add offer bridge methods to `sage-apps`: `wallet.view_offer` (read), `wallet.get_offers`
   (read), `wallet.make_offer`, `wallet.take_offer`, `wallet.cancel_offer`. Each new capability
   gets a definition. The three that sign set `requires_signing`, `binds_approval_to_wallet`, and

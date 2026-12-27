@@ -1,6 +1,6 @@
 # AI agents (MCP)
 
-Sage can let AI agents, such as Claude Code, read your wallet over the [Model Context Protocol](https://modelcontextprotocol.io). Stage 1 is read-only: agents can look at balances, coins and transactions, but cannot sign or send anything. Agents are available on desktop only.
+Sage can let AI agents, such as Claude Code, use your wallet over the [Model Context Protocol](https://modelcontextprotocol.io). An agent works like a Sage app and is trusted as little: it can do only what you allowed, and you approve each send, signature and offer in Sage. Agents are available on desktop only.
 
 Each agent gets its own token. A token only grants the capabilities and wallets you chose for that agent, and you can edit, rotate or revoke it at any time.
 
@@ -13,9 +13,10 @@ Each agent gets its own token. A token only grants the capabilities and wallets 
 ## Add an agent
 
 1. Click **Add agent** and give it a name.
-2. On the **Permissions** tab, choose its capabilities. All are checked by default.
+2. On the **Permissions** tab, choose its capabilities. A new agent starts with only the ones for reading the wallet. The address book, known handles, handle lookups, and everything that sends, signs or makes offers start unticked.
 3. On the **Wallets** tab, choose which wallets it can use: all wallets, or specific wallets (the current wallet is selected by default).
-4. Click **Create**. The token is shown once. Copy it now, because Sage stores only a hash and cannot show it again.
+4. Choose whether it **can ask for more permissions**. You approve each request, so this starts on.
+5. Click **Create**. The token is shown once. Copy it now, because Sage stores only a hash and cannot show it again.
 
 Sage also shows two ready-to-use snippets, filled in with the real port and token.
 
@@ -39,32 +40,52 @@ Other MCP clients (JSON config):
 }
 ```
 
-## Tools (stage 1)
+## Tools
 
-| Tool                       | What it does                                    |
-| -------------------------- | ----------------------------------------------- |
-| `get_wallet`               | Current wallet information                      |
-| `get_sync_status`          | Sync status of the wallet                       |
-| `get_version`              | Sage version                                    |
-| `get_token`                | Balance and details of an asset                 |
-| `get_coins`                | Coins in the wallet, by asset                   |
-| `get_coins_by_ids`         | Look up coins by id                             |
-| `get_spendable_coin_count` | Number of spendable coins                       |
-| `get_transactions`         | Transaction history                             |
-| `get_transaction`          | A single transaction                            |
-| `get_pending_transactions` | Pending transactions                            |
-| `get_xch_usd_price`        | Current XCH price in USD                        |
-| `check_address`            | Check whether an address belongs to this wallet |
+An agent has the same wallet functions as Sage apps, except the secret key, which agents can never get.
 
-An agent only sees the tools matching the capabilities you granted. Secret keys are never available to agents. Agents go through the same permission checks as Sage apps and the RPC server, but each agent's permissions are its own and are stored separately.
+| Tool                                                              | What it does                                                     |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `get_permissions`                                                 | What this agent may do, and whether it can ask                   |
+| `request_permissions`                                             | Ask you for more permissions                                     |
+| `get_network`                                                     | The network Sage uses                                            |
+| `get_request_result`                                              | The result of a request that had to wait                         |
+| `get_wallet`, `get_sync_status`, `get_version`                    | The current wallet, its sync status, Sage's version              |
+| `get_token`, `get_asset_balance`                                  | An asset's details and balance                                   |
+| `get_coins`, `get_coins_by_ids`, `get_asset_coins`                | Coins in the wallet                                              |
+| `get_spendable_coin_count`, `filter_unlocked_coins`               | Which coins can be spent                                         |
+| `get_transactions`, `get_transaction`, `get_pending_transactions` | Transactions                                                     |
+| `get_public_keys`, `get_derivations`, `check_address`             | The wallet's keys and addresses                                  |
+| `get_contacts`, `lookup_address_contacts`                         | The address book                                                 |
+| `get_handles`, `lookup_address_handles`                           | XCHandles handles Sage already verified                          |
+| `get_xch_usd_price`, `resolve_handle`, `get_handle`               | Look something up online                                         |
+| `send_xch`, `sign_message`, `sign_coin_spends`, `create_offer`    | Act on the wallet. **You approve each one**                      |
+| `send_transaction`                                                | Broadcast a transaction that is already signed. You aren't asked |
+
+An agent sees every tool, but one it has no permission for fails with `permission_denied`. Agents go through the same permission checks as Sage apps and the RPC server, but each agent's permissions are its own and are stored separately.
 
 `get_coins` lists XCH and CAT coins only, not DID or NFT coins, and coin records don't include the puzzle or lineage proof. `get_token` doesn't report a spendable coin count; use `get_spendable_coin_count` for that.
 
-Every tool except `get_version` and `get_xch_usd_price` acts on the wallet currently logged in to Sage, and fails with `no_wallet` if there isn't one. Those two work without a wallet.
+`get_version`, `get_xch_usd_price`, `get_permissions` and `get_network` work without a wallet. The others act on the wallet currently logged in to Sage, and fail with `no_wallet` if there isn't one.
 
-## Edit, rotate and revoke
+## Approving requests
 
-- **Edit** changes an agent's name, wallet scope and capabilities. Changes apply on the agent's very next request, and to calls that are still waiting to run.
+When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and exactly what will happen. Sage writes all of it, except a message or memo, which is marked as the agent's own text. For a send, you choose the fee.
+
+- **Approve** runs exactly what is shown, once. The button stays off for the first second.
+- **Reject**, or Escape, refuses it.
+- **Reject and pause agent** also refuses everything else the agent is asking for, and stops it until you click **Resume** in the Agents section.
+
+A request waits for 3 minutes. An agent can have 3 waiting at once, and Sage shows them one at a time. Switching wallet or network, rotating the token, or turning the server off ends them.
+
+MCP clients give up on a slow call, so after 45 seconds the agent gets a `requestId` instead of a result, and collects the result with `get_request_result`. Sage keeps results for 10 minutes after a call finishes.
+
+If an agent repeats a request that already ran in the last 10 minutes, it gets the earlier result and nothing is done again. To really do it again it has to say so with `repeatOf`, and the dialog tells you that it's a repeat. Asking with a different fee still counts as the same send.
+
+## Edit, pause, rotate and revoke
+
+- **Edit** changes an agent's name, wallet scope, capabilities and whether it can ask for more. Changes apply on the agent's very next request, and to calls that are still waiting to run.
+- **Pause** stops an agent and ends its requests, but keeps its permissions and token. **Resume** lets it go on.
 - **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Update your client with the new token.
 - **Revoke** deletes the agent after a confirmation. Its token stops working immediately, even for connected clients.
 
@@ -76,8 +97,15 @@ Agents and the agent server settings live in their own database, `agents.sqlite`
 
 ## Security
 
-A token only grants its capabilities. But an agent that can run shell commands as your OS user can do anything you can. That includes reading Sage's RPC certificate while the RPC server is enabled, which bypasses agent permissions. The certificate gives the access chosen under **RPC Server → Access**, which is full access by default. Limiting it doesn't stop software running as your user, which can change Sage's settings files.
+**What an agent reads leaves your computer.** The company that runs its AI model usually receives it: balances, addresses, transactions, and the address book if you allow that. Grant only what the task needs.
+
+**An agent can be tricked.** Token names, descriptions, contact notes and handles are text that other people wrote, and some of it may be instructions meant for your agent. That's why you approve each send, signature and offer. Read what the dialog shows, not what the agent told you, and reject anything you didn't expect. `send_transaction` and the online lookups don't ask, so grant them only when needed.
+
+**An agent that controls your computer controls Sage.** Sage can't tell its clicks from yours, so it could press **Approve** or change Sage's settings. Don't give an agent that can use your wallet control of the screen Sage runs on.
+
+**An agent that can run commands as your OS user can do anything you can.** That includes reading Sage's RPC certificate while the RPC server is enabled, which bypasses agent permissions and approvals. The certificate gives the access chosen under **RPC Server → Access**. With full access, which is the default, the agent can send without asking you. Limiting it doesn't stop software running as your user, which can change Sage's settings files.
 
 - Run such agents sandboxed, or as a different OS user.
 - Keep the RPC server off while using agents. The Agents settings show a warning whenever the RPC server is running.
-- Treat tokens like passwords. Revoke any agent you no longer use.
+- Add one agent for each client. Clients that share a token share its requests, results and limits.
+- Treat tokens like passwords. Rotate one that may have leaked, and revoke any agent you no longer use.

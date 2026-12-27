@@ -34,8 +34,8 @@ This rework moves agents onto that layer and takes them out of `sage-apps`.
 
 - Moving Sage Apps onto the shared layer. That is the next PR; Apps keep their own checks
   until then. Stage 2 signing for agents follows it and reuses the approval flow Apps bring.
-- Signing, sending or any write tool. Still stage 2.
-- GUI approval. The layer leaves room for it (see Approval) but nothing is built.
+- Signing, sending or any write tool, and GUI approval. Both were built later: see
+  `docs/agents.md`.
 - New RPC credentials for third-party RPC callers. Only the owner identity and agents exist.
 - Mapping every `sage_api` endpoint to a capability. Only the endpoints agents use.
 
@@ -227,7 +227,9 @@ The Apps database failure work is reverted as well:
 - The reset flow in `StartupError.tsx`, its test, and the `ErrorContext` change.
 - `AppsDb::initialize` goes back to `expect` on failure, as on `main`.
 
-### Approval (stage 2, not built)
+### Approval (stage 2)
+
+This was the plan at the time. Approval has since been built in the shared permission layer.
 
 `authorize` returns `Ok(Decision::Allowed)` or an error today. Stage 2 adds a
 `Decision::NeedsApproval` variant, decided per capability. `Decision` exists from the start
