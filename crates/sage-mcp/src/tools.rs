@@ -242,7 +242,7 @@ fn approved_params<T: ToSchema>() -> Value {
     schema["properties"]["repeatOf"] = json!({
         "type": "string",
         "description": "Ask the user to do an identical request again. The requestId of the \
-            latest one that ran.",
+            latest one that ran, which the same call without repeatOf returns.",
     });
     schema["additionalProperties"] = json!(false);
     schema

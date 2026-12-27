@@ -164,6 +164,7 @@ async fn an_approved_send_happens_once() -> Result<()> {
     for repeated in [first?, second?] {
         assert_eq!(repeated["repeated"], true, "{repeated}");
         assert_eq!(repeated["requestId"], json!(request.id));
+        assert_eq!(repeated["result"], sent);
     }
     assert!(broker.pending().await?.is_empty());
 

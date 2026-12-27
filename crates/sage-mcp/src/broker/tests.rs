@@ -321,13 +321,24 @@ async fn a_repeat_returns_the_earlier_result_without_asking() {
 }
 
 #[tokio::test]
-async fn a_failed_send_counts_as_sent() {
+async fn a_send_the_wallet_cannot_cover_was_not_sent() {
     let f = Fixture::new().await;
     let id = f.ask("send_xch", &send("1")).await;
     f.broker.resolve(&id, approve_fee("3")).unwrap();
-    // The wallet has no coins.
     let error = f.collect(&id).await.unwrap_err();
-    assert_eq!(error.code, "internal_error");
+    assert_eq!(error.code, "insufficient_funds", "{error:?}");
+    assert!(!error.message.contains("get_transactions"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_failed_send_counts_as_sent() {
+    let f = Fixture::new().await;
+    let id = f.ask("send_xch", &send("1")).await;
+    // The amount and the fee together are more than there can be.
+    let fee = u64::MAX.to_string();
+    f.broker.resolve(&id, approve_fee(&fee)).unwrap();
+    let error = f.collect(&id).await.unwrap_err();
+    assert_eq!(error.code, "internal_error", "{error:?}");
     assert!(error.message.starts_with("send_xch failed: "), "{error:?}");
     assert!(error.message.contains("get_transactions"), "{error:?}");
 

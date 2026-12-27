@@ -40,7 +40,7 @@ pub trait WalletCallMethod: WalletMethod {
     }
 
     fn wallet_error(&self, error: sage::Error) -> MethodError {
-        MethodError::internal_error(format!("{} failed: {error}", self.name()))
+        MethodError::from_wallet(self.name(), &error)
     }
 }
 

@@ -290,22 +290,14 @@ impl AgentMcpHandler {
 fn outcome_json(outcome: CallOutcome) -> Value {
     match outcome {
         CallOutcome::Done(value) => value,
-        CallOutcome::Repeated { request_id, value } => {
-            let mut fields = match value {
-                Value::Object(fields) => fields,
-                other => JsonObject::from_iter([("result".to_string(), other)]),
-            };
-            fields.insert("repeated".to_string(), json!(true));
-            fields.insert("requestId".to_string(), json!(request_id));
-            fields.insert(
-                "message".to_string(),
-                json!(
-                    "An identical request already ran, and this is its result. Nothing was done \
-                     again. To ask the user to do it again, pass repeatOf with this requestId."
-                ),
-            );
-            Value::Object(fields)
-        }
+        // Kept apart, so that the earlier result can't be taken for a new one.
+        CallOutcome::Repeated { request_id, value } => json!({
+            "repeated": true,
+            "requestId": request_id,
+            "message": "An identical request already ran, and this is its result. Nothing was \
+                done again. To ask the user to do it again, pass repeatOf with this requestId.",
+            "result": value,
+        }),
         CallOutcome::Waiting {
             request_id,
             expires_at_ms,

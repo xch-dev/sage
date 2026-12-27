@@ -29,6 +29,16 @@ impl MethodError {
     pub fn internal_error(message: impl Into<String>) -> Self {
         Self::new("internal_error", message)
     }
+
+    /// A failure of the wallet itself that the method has no code of its own for.
+    pub(crate) fn from_wallet(method: &str, error: &sage::Error) -> Self {
+        let message = format!("{method} failed: {error}");
+        if error.is_insufficient_funds() {
+            Self::new("insufficient_funds", message)
+        } else {
+            Self::internal_error(message)
+        }
+    }
 }
 
 /// Why a call failed. Apps and agents report the gate's refusals with different codes.
@@ -68,7 +78,42 @@ impl CallError {
 
 #[cfg(test)]
 mod tests {
+    use chia_wallet_sdk::utils::CoinSelectionError;
+    use sage_wallet::{CoinSelectionAsset, WalletError};
+
     use super::*;
+
+    #[test]
+    fn a_shortfall_has_its_own_code() {
+        let short = |error| {
+            sage::Error::Wallet(WalletError::InsufficientCoins {
+                asset: CoinSelectionAsset::Xch,
+                needed: 2,
+                available: 1,
+                error,
+            })
+        };
+        for (error, code) in [
+            (WalletError::InsufficientFunds.into(), "insufficient_funds"),
+            (
+                short(CoinSelectionError::InsufficientBalance(1)),
+                "insufficient_funds",
+            ),
+            (
+                short(CoinSelectionError::NoSpendableCoins),
+                "insufficient_funds",
+            ),
+            (
+                short(CoinSelectionError::ExceededMaxCoins),
+                "internal_error",
+            ),
+            (sage::Error::NotLoggedIn, "internal_error"),
+        ] {
+            let error = MethodError::from_wallet("wallet.sendXch", &error);
+            assert_eq!(error.code, code, "{}", error.message);
+            assert!(error.message.starts_with("wallet.sendXch failed: "));
+        }
+    }
 
     #[test]
     fn wallet_errors_are_the_methods_to_report() {

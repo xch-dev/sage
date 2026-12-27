@@ -340,7 +340,7 @@ mod tests {
         let Err(error) = started else {
             panic!("the send didn't run");
         };
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code, "insufficient_funds");
         assert!(error.message.starts_with("wallet.sendXch failed: "));
         assert!(!error.message.contains("approval"), "{}", error.message);
     }
@@ -755,7 +755,7 @@ mod tests {
 
         // The wallet has no coins, so reaching it fails. The gate would refuse with another message.
         let error = bridge.approve(pending, Some(&fee("5"))).await.unwrap_err();
-        assert_eq!(error.code, "internal_error");
+        assert_eq!(error.code, "insufficient_funds");
         assert!(!error.message.contains("approval"), "{}", error.message);
         assert!(error.message.starts_with("wallet.sendXch failed: "));
     }

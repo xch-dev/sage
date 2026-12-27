@@ -82,6 +82,8 @@ MCP clients give up on a slow call, so after 45 seconds the agent gets a `reques
 
 If an agent repeats a request that already ran in the last 10 minutes, it gets the earlier result and nothing is done again. To really do it again it has to say so with `repeatOf`, and the dialog tells you that it's a repeat. Asking with a different fee still counts as the same send.
 
+If the wallet can't cover a request you approved, the agent gets `insufficient_funds` and nothing was sent. Coins in a transaction that isn't confirmed yet can't be spent.
+
 ## Edit, pause, rotate and revoke
 
 - **Edit** changes an agent's name, wallet scope, capabilities and whether it can ask for more. Changes apply on the agent's very next request, and to calls that are still waiting to run.
