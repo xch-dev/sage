@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use chia_wallet_sdk::prelude::*;
 use sqlx::SqliteExecutor;
@@ -47,20 +47,27 @@ impl Database {
         key: Bytes32,
         recipients: &[(&str, Bytes32)],
     ) -> Result<()> {
-        let mut tx = self.tx().await?;
-        let previous = pending_handle_sends(&mut *tx.tx, key).await?;
-        let mut sends: BTreeMap<_, _> = recipients
-            .iter()
-            .map(|&recipient| (recipient, previous.is_empty()))
-            .collect();
-        for send in &previous {
-            let recipient = (send.handle.as_str(), send.puzzle_hash);
-            let record_sent = send.record_sent && sends.contains_key(&recipient);
-            sends.insert(recipient, record_sent);
+        // An address-only draft can match a previously reviewed handle payment.
+        // Avoid a write transaction for unrelated payments.
+        if recipients.is_empty() && self.pending_handle_sends(key).await?.is_empty() {
+            return Ok(());
         }
 
+        let mut tx = self.tx().await?;
+        let previous = pending_handle_sends(&mut *tx.tx, key).await?;
+        let mut changes: BTreeSet<_> = recipients.iter().copied().collect();
+        for send in &previous {
+            let recipient = (send.handle.as_str(), send.puzzle_hash);
+            if !changes.remove(&recipient) && send.record_sent {
+                changes.insert(recipient);
+            }
+        }
+
+        // After the first draft, the only changes are new aliases and recipients
+        // missing from a later draft. Neither can safely be marked as paid.
+        let record_sent = previous.is_empty();
         let key = key.as_ref();
-        for ((handle, puzzle_hash), record_sent) in sends {
+        for (handle, puzzle_hash) in changes {
             let puzzle_hash = puzzle_hash.as_ref();
             sqlx::query!(
                 "INSERT INTO pending_handle_sends (spend_key, handle, puzzle_hash, record_sent)

@@ -113,6 +113,7 @@ async fn pending_handle_sends_are_scoped_to_the_draft_after_migration() -> anyho
     let key = Bytes32::new([1; 32]);
     let other = Bytes32::new([2; 32]);
     let address = Bytes32::new([3; 32]);
+    db.save_pending_handle_sends(key, &[]).await?;
     assert!(db.pending_handle_sends(key).await?.is_empty());
     db.save_pending_handle_sends(key, &[("alice", address), ("bob", address)])
         .await?;

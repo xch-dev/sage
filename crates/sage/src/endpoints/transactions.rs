@@ -21,10 +21,10 @@ use sage_wallet::{MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletNftMint, Wa
 use tokio::time::timeout;
 
 use crate::{
-    ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
-    json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, pending_key,
-    rust_bundle, rust_spend, selectable_coin_ids,
+    CheckedHandleSends, ConfirmationInfo, Error, ResolvedRecipients, Result, Sage,
+    amount_after_fee, build_with_fee, json_bundle, json_spend, parse_amount, parse_asset_id,
+    parse_coin_ids, parse_did_id, parse_hash, parse_memos, parse_nft_id, parse_option_id,
+    parse_signature, pending_key, rust_bundle, rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -745,22 +745,27 @@ impl Sage {
         mut info: ConfirmationInfo,
         spends: &SpendGuard<'_>,
     ) -> Result<TransactionResponse> {
+        let key = pending_key(&coin_spends);
         let handle_sends = std::mem::take(&mut info.handle_sends);
-
-        if auto_submit {
-            // The handles were resolved while the transaction was created, so there is
-            // nothing to check again.
+        let draft = if auto_submit {
+            // This request just resolved the recipients. Record those recipients
+            // and retire any earlier draft with the very same spends.
             let spend_bundle = self.sign(coin_spends.clone(), false).await?;
-            self.submit_unchecked(spend_bundle, spends).await?;
-            self.record_handle_sends(&handle_sends).await;
-        }
+            let checked = CheckedHandleSends {
+                key,
+                to_record: handle_sends,
+            };
+            self.submit_rechecked(spend_bundle, spends, Some(checked))
+                .await?;
+            None
+        } else {
+            Some(handle_sends)
+        };
 
-        let draft_key =
-            (!auto_submit && !handle_sends.is_empty()).then(|| pending_key(&coin_spends));
         let json_spends = coin_spends.iter().map(json_spend).collect();
         let summary = self.summarize(coin_spends, info).await?;
-        if let Some(key) = draft_key {
-            self.remember_handle_sends(key, &handle_sends).await?;
+        if let Some(sends) = draft {
+            self.remember_handle_sends(key, &sends).await?;
         }
 
         Ok(TransactionResponse {

@@ -10,10 +10,9 @@
 //! - A transaction which isn't submitted straight away remembers which handles it pays, and
 //!   they're resolved again right before it's submitted. If any of them changed in the
 //!   meantime, it isn't submitted.
-//! - Once a transaction is submitted, the addresses its handles resolved to are recorded as
-//!   the addresses last sent to.
-//!
-//! Requests without any handles behave exactly as they did before handles were supported.
+//! - Once a transaction is submitted, its handles' addresses are recorded as last sent.
+//!   If several drafts produce identical spends, only handles common to all tracked
+//!   drafts can be acknowledged. A later address-only draft can make a match ambiguous.
 
 use std::collections::{HashMap, HashSet};
 
