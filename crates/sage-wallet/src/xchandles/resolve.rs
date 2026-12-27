@@ -1,6 +1,7 @@
-use std::{future::Future, time::Duration};
+use std::time::Duration;
 
 use chia_wallet_sdk::prelude::*;
+use tokio::time::{Instant, timeout};
 use tracing::debug;
 
 use crate::{
@@ -33,44 +34,84 @@ pub async fn chain_tip(peer: &WalletPeer, peak_height: u32) -> Result<ChainTip, 
     Err(WalletError::PeerMisbehaved)
 }
 
-/// Fetches a handle from the index and verifies it against the chain.
-///
-/// A spent slot causes the handle to be fetched again rather than rejected, since slots
-/// are recreated by unrelated activity on neighboring handles.
-///
-/// The chain tip is only fetched once the API has answered, so that peers aren't queried
-/// for a lookup which can't succeed, such as while the API is unavailable.
-pub async fn resolve_handle(
+/// Verify against the preferred peer, trying one other peer at the same peak if the
+/// first can't answer. Fetch the index entry before querying peers, and again only
+/// if a neighboring registration or update has spent its slot.
+pub async fn resolve_handle<'a, F>(
     index: &impl XchandlesIndex,
-    peer: &WalletPeer,
+    peers: &'a [WalletPeer],
     genesis_challenge: Bytes32,
     registry_launcher_id: Bytes32,
     handle: &Handle,
-    tip: impl Future<Output = Result<ChainTip, XchandlesError>>,
-) -> Result<VerifiedHandle, XchandlesError> {
+    chain_tip: impl Fn(&'a WalletPeer) -> F,
+) -> Result<VerifiedHandle, XchandlesError>
+where
+    F: Future<Output = Result<ChainTip, WalletError>> + Send,
+{
+    let (mut peer, others) = peers.split_first().ok_or(XchandlesError::NoPeers)?;
+    let mut alternate = others.first();
+    let deadline = Instant::now() + RESOLVE_TIMEOUT;
     let mut response = index.handle(handle).await?;
-    let tip = tip.await?;
-
+    let mut tip = None;
     let mut attempt = 1;
 
     loop {
-        match verify_handle(
-            peer,
-            genesis_challenge,
-            registry_launcher_id,
-            handle,
-            &response,
-            tip,
-        )
-        .await
-        {
+        let check = async {
+            let tip = match tip {
+                Some(tip) => tip,
+                None => *tip.insert(chain_tip(peer).await?),
+            };
+            verify_handle(
+                peer,
+                genesis_challenge,
+                registry_launcher_id,
+                handle,
+                &response,
+                tip,
+            )
+            .await
+        };
+
+        // A single puzzle request can take the full lookup timeout. Leave time for
+        // the alternate, without cutting short a lookup with only one peer.
+        let result = if alternate.is_some() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            timeout(remaining / 2, check)
+                .await
+                .unwrap_or(Err(XchandlesError::Timeout))
+        } else {
+            check.await
+        };
+
+        match result {
             Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
                 debug!("Slot {coin_id} for {handle} was spent, fetching it again");
+                attempt += 1;
+                response = index.handle(handle).await?;
+            }
+            Err(error)
+                if retry_on_another_peer(&error)
+                    && let Some(next) = alternate.take() =>
+            {
+                peer = next;
+                tip = None;
             }
             result => return result,
         }
+    }
+}
 
-        attempt += 1;
-        response = index.handle(handle).await?;
+/// A peer may be unable to supply the chain data. Never retry a rejected mapping,
+/// an API error, or a slot already known to have been spent.
+fn retry_on_another_peer(error: &XchandlesError) -> bool {
+    match error {
+        XchandlesError::Wallet(error) => {
+            error.is_peer_fault()
+                || matches!(error, WalletError::MissingSpend(_) | WalletError::NoPeers)
+        }
+        XchandlesError::Timeout
+        | XchandlesError::SlotNotFound(_)
+        | XchandlesError::ResolvedSingletonNotFound(_) => true,
+        _ => false,
     }
 }

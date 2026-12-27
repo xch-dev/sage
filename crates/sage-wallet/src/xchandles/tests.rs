@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::{cell::Cell, collections::VecDeque, future::pending, sync::Mutex};
 
 use chia_wallet_sdk::{
     chia::puzzle_types::{
@@ -13,8 +13,9 @@ use chia_wallet_sdk::{
         SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce, XchandlesUpdateSlotValue,
     },
 };
+use tokio::time::{Instant, pause, timeout};
 
-use crate::WalletPeer;
+use crate::{WalletError, WalletPeer, unresponsive_peer};
 
 use super::*;
 
@@ -511,6 +512,104 @@ async fn test_expired_handle_is_rejected() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn retrying_a_missing_slot_fetches_a_fresh_tip() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let empty = PeerSimulator::new().await?;
+    let peers = [WalletPeer::new(empty.connect().await?), setup.peer.clone()];
+    let index = MockIndex::new([setup.response()]);
+    let verified = resolve_handle(
+        &index,
+        &peers,
+        genesis_challenge(),
+        setup.registry.launcher_id,
+        &setup.handle,
+        |peer| async {
+            Ok(if peer.socket_addr() == setup.peer.socket_addr() {
+                tip(1001)
+            } else {
+                tip(1000)
+            })
+        },
+    )
+    .await?;
+    assert_eq!(verified.tip, tip(1001));
+    assert_eq!(verified.resolved_puzzle_hash, setup.owner.puzzle_hash);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_handle_and_api_failures_are_not_retried() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let peers = [setup.peer.clone(), unresponsive_peer().await?];
+    let index = MockIndex::new([setup.response()]);
+    let checked = Cell::new(false);
+    let lookup = || {
+        resolve_handle(
+            &index,
+            &peers,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            |peer| {
+                assert!(
+                    !checked.replace(true),
+                    "the API failure should skip verification"
+                );
+                assert_eq!(peer.socket_addr(), setup.peer.socket_addr());
+                std::future::ready(Ok(tip(FAR_FUTURE)))
+            },
+        )
+    };
+    assert!(matches!(
+        lookup().await,
+        Err(XchandlesError::Expired { .. })
+    ));
+    assert!(matches!(
+        lookup().await,
+        Err(XchandlesError::Api(XchandlesApiError::IndexStale))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let index = MockIndex::new([setup.response()]);
+    let peers = [
+        unresponsive_peer().await?,
+        unresponsive_peer().await?,
+        setup.peer,
+    ];
+    pause();
+    let start = Instant::now();
+    let result = timeout(
+        RESOLVE_TIMEOUT,
+        resolve_handle(
+            &index,
+            &peers,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            |peer| async {
+                if peer.socket_addr() == peers[0].socket_addr() {
+                    pending().await
+                } else {
+                    assert_eq!(peer.socket_addr(), peers[1].socket_addr());
+                    Err(WalletError::PeerMisbehaved)
+                }
+            },
+        ),
+    )
+    .await?;
+    assert!(matches!(
+        result,
+        Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
+    ));
+    assert!(start.elapsed() < RESOLVE_TIMEOUT);
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     let stale = setup.response();
@@ -537,11 +636,11 @@ async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
     let index = MockIndex::new([stale, fresh]);
     let verified = resolve_handle(
         &index,
-        &setup.peer,
+        std::slice::from_ref(&setup.peer),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        async { Ok(tip(1000)) },
+        |_| async { Ok(tip(1000)) },
     )
     .await?;
 
@@ -570,11 +669,11 @@ async fn test_resolve_gives_up_on_persistently_spent_slot() -> anyhow::Result<()
     let index = MockIndex::new(std::iter::repeat_n(stale, MAX_RESOLVE_ATTEMPTS + 1));
     let error = resolve_handle(
         &index,
-        &setup.peer,
+        std::slice::from_ref(&setup.peer),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        async { Ok(tip(1000)) },
+        |_| async { Ok(tip(1000)) },
     )
     .await
     .unwrap_err();
@@ -1034,6 +1133,42 @@ mod store {
     const A: Bytes32 = Bytes32::new([0x0a; 32]);
     const B: Bytes32 = Bytes32::new([0x0b; 32]);
     const C: Bytes32 = Bytes32::new([0x0c; 32]);
+
+    #[tokio::test]
+    async fn retry_another_peer_before_using_a_cached_handle() -> anyhow::Result<()> {
+        let setup = Setup::new().await?;
+        let db = test_db().await?;
+        let registry = setup.registry.launcher_id;
+        let handle = &setup.handle;
+        let response = setup.response();
+        resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
+        let moved = transfer_nft(&setup.sim, &setup.nft, &setup.owner, B).await?;
+
+        let index = MockIndex::new([response]);
+        let peers = [unresponsive_peer().await?, setup.peer.clone()];
+        let healthy = setup.peer.socket_addr();
+        let lookup = resolve_handle(
+            &index,
+            &peers,
+            genesis_challenge(),
+            registry,
+            handle,
+            |peer| async move {
+                if peer.socket_addr() == healthy {
+                    // The simulator answers coin requests but lacks block headers.
+                    Ok(tip(NOW))
+                } else {
+                    chain_tip(peer, 10).await
+                }
+            },
+        );
+        let result = resolve_and_store(&db, registry, handle, NOW, lookup).await?;
+        assert!(!result.cached);
+        assert_eq!(result.row.resolved_coin_id, moved.coin.coin_id());
+        assert_eq!(result.row.resolved_puzzle_hash, B);
+        assert_eq!(result.changed_from(), Some(setup.owner.puzzle_hash));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_stores_verified_mapping() -> anyhow::Result<()> {

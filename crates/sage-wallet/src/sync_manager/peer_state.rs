@@ -60,6 +60,20 @@ impl PeerState {
             .map(|info| (info.claimed_peak, info.header_hash))
     }
 
+    /// Peers reporting the same block as our preferred peer. Retrying a recipient lookup
+    /// against an older peak could miss a transfer and verify the previous owner.
+    pub fn peers_at_peak(&self, limit: usize) -> Option<(u32, Vec<WalletPeer>)> {
+        let mut peers = self.ranked_peers().peekable();
+        let best = peers.peek()?;
+        let (height, hash) = (best.claimed_peak, best.header_hash);
+        let peers = peers
+            .filter(|info| info.claimed_peak == height && info.header_hash == hash)
+            .take(limit)
+            .map(|info| info.peer.clone())
+            .collect();
+        Some((height, peers))
+    }
+
     /// A height that at least half of the connected peers claim to have reached: the lower
     /// median of their claimed peaks. A peer's claim isn't verified, so this keeps any single
     /// peer from deciding which peers are behind, or which one to sync from. It's `None` with
@@ -371,6 +385,38 @@ mod tests {
 
         assert_eq!(addrs, [addr(highest), addr(middle), addr(lowest)]);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn alternate_peers_must_report_the_same_peak_block() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let mut state = PeerState::default();
+        assert!(state.peers_at_peak(2).is_none());
+        add_peer(&mut state, 1, 99, now, false).await?;
+        let a = add_peer(&mut state, 2, 100, now, false).await?;
+        let b = add_peer(&mut state, 3, 100, now, false).await?;
+        add_peer(&mut state, 4, 200, now, false).await?;
+
+        let (height, peers) = state.peers_at_peak(2).unwrap();
+        assert_eq!(height, 100);
+        assert_eq!(peers.len(), 2);
+        assert_eq!(
+            peers[0].socket_addr(),
+            state.acquire_peer().unwrap().socket_addr()
+        );
+        for ip in [a, b] {
+            let addr = state.peer(ip).unwrap().peer.socket_addr();
+            assert!(peers.iter().any(|peer| peer.socket_addr() == addr));
+        }
+
+        state.update_peak(b, 100, Bytes32::new([1; 32]));
+        let (_, peers) = state.peers_at_peak(2).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            peers[0].socket_addr(),
+            state.acquire_peer().unwrap().socket_addr()
+        );
         Ok(())
     }
 

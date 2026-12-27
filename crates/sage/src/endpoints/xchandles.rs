@@ -19,7 +19,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
+    XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
     verify_pending_transfer,
 };
 use tokio::time::timeout;
@@ -270,15 +270,6 @@ impl Sage {
             .ok_or(XchandlesError::UnsupportedNetwork)?)
     }
 
-    async fn verification_peer(&self) -> LookupResult<(WalletPeer, u32)> {
-        let state = self.peer_state.lock().await;
-        let peer = state.acquire_peer().ok_or(XchandlesError::NoPeers)?;
-        let (peak_height, _) = state
-            .peak_of(peer.socket_addr().ip())
-            .ok_or(XchandlesError::NoPeers)?;
-        Ok((peer, peak_height))
-    }
-
     fn xchandles_client(&self, config: &XchandlesConfig) -> LookupResult<XchandlesClient> {
         Ok(XchandlesClient::new(
             self.http_client.clone(),
@@ -298,16 +289,21 @@ impl Sage {
         let wallet = self.wallet()?;
 
         let lookup = async {
-            let (peer, peak_height) = self.verification_peer().await?;
+            let (peak_height, peers) = self
+                .peer_state
+                .lock()
+                .await
+                .peers_at_peak(2)
+                .ok_or(XchandlesError::NoPeers)?;
             let client = self.xchandles_client(config)?;
 
             resolve_handle(
                 &client,
-                &peer,
+                &peers,
                 wallet.genesis_challenge,
                 config.registry_launcher_id,
                 handle,
-                async { Ok(chain_tip(&peer, peak_height).await?) },
+                |peer| chain_tip(peer, peak_height),
             )
             .await
         };
@@ -343,7 +339,12 @@ impl Sage {
                 return Ok(None);
             };
 
-            let (peer, _) = self.verification_peer().await?;
+            let peer = self
+                .peer_state
+                .lock()
+                .await
+                .acquire_peer()
+                .ok_or(XchandlesError::NoPeers)?;
 
             let update_slot_coin_id = verify_pending_transfer(
                 &peer,
