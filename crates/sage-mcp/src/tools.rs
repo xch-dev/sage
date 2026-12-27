@@ -7,14 +7,15 @@ use sage_api::{
     LookupAddressHandles, ResolveHandle,
 };
 use sage_auth::{
-    Access, ApprovalRule, CallerSource, Capability, Gate, GateError, Refusal, policy_for,
+    Access, ApprovalRule, Caller, CallerSource, Capability, Gate, GateError, Policy, Refusal,
+    policy_for,
 };
 use sage_wallet_methods::{
-    CallError, MethodParams, WalletCheckAddress, WalletFilterUnlockedCoins,
-    WalletFilterUnlockedCoinsParams, WalletGetAssetBalance, WalletGetAssetBalanceParams,
-    WalletGetAssetCoins, WalletGetAssetCoinsParams, WalletGetCoins, WalletGetCoinsByIds,
-    WalletGetContacts, WalletGetDerivations, WalletGetHandle, WalletGetHandles,
-    WalletGetPendingTransactions, WalletGetPublicKeys, WalletGetPublicKeysParams,
+    CallError, EnvironmentGetNetworkResult, MethodParams, WalletCheckAddress,
+    WalletFilterUnlockedCoins, WalletFilterUnlockedCoinsParams, WalletGetAssetBalance,
+    WalletGetAssetBalanceParams, WalletGetAssetCoins, WalletGetAssetCoinsParams, WalletGetCoins,
+    WalletGetCoinsByIds, WalletGetContacts, WalletGetDerivations, WalletGetHandle,
+    WalletGetHandles, WalletGetPendingTransactions, WalletGetPublicKeys, WalletGetPublicKeysParams,
     WalletGetSpendableCoinCount, WalletGetSyncStatus, WalletGetTransaction, WalletGetTransactions,
     WalletGetVersion, WalletGetWallet, WalletGetXchUsdPrice, WalletLookupAddressContacts,
     WalletLookupAddressHandles, WalletMethod, WalletResolveHandle, run_wallet_method,
@@ -41,19 +42,18 @@ impl ToolError {
 
     fn from_refusal(tool: &AgentTool, refusal: &Refusal) -> Self {
         let message = match refusal {
-            Refusal::PermissionDenied { .. } => {
-                let capability = tool.capability();
+            Refusal::PermissionDenied { .. } => tool.capability().map(|capability| {
                 format!(
                     "this agent doesn't have the `{}` permission ({})",
                     capability.key(),
                     capability.label()
                 )
-            }
-            refusal => refusal.to_string(),
+            }),
+            _ => None,
         };
         Self {
             code: refusal.code(),
-            message,
+            message: message.unwrap_or_else(|| refusal.to_string()),
         }
     }
 
@@ -82,6 +82,10 @@ pub(crate) enum ToolKind {
     Method(&'static dyn WalletMethod),
     /// Token details, which apps have no method for.
     Token,
+    /// What the agent may do. Needs no capability.
+    Permissions,
+    /// The network in use. Needs no capability.
+    Network,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,19 +97,21 @@ pub(crate) struct AgentTool {
 }
 
 impl AgentTool {
-    fn operation(&self) -> &'static str {
-        match self.kind {
+    fn policy(&self) -> Option<&'static Policy> {
+        let operation = match self.kind {
             ToolKind::Method(method) => method.operation(),
             ToolKind::Token => "get_token",
+            ToolKind::Permissions | ToolKind::Network => return None,
+        };
+        match policy_for(operation) {
+            Some(Access::Grant(policy)) => Some(policy),
+            _ => unreachable!("`{}` can't be granted to agents", self.name),
         }
     }
 
     /// What an agent must hold to use the tool, from the policy table.
-    pub(crate) fn capability(&self) -> Capability {
-        match policy_for(self.operation()) {
-            Some(Access::Grant(policy)) => policy.capability,
-            _ => unreachable!("`{}` can't be granted to agents", self.name),
-        }
+    pub(crate) fn capability(&self) -> Option<Capability> {
+        self.policy().map(|policy| policy.capability)
     }
 
     /// Hints for clients that ask the user themselves. Sage's own checks don't depend on them.
@@ -115,7 +121,10 @@ impl AgentTool {
             Some(true),
             Some(false),
             Some(true),
-            Some(self.capability().externally_observable()),
+            Some(
+                self.capability()
+                    .is_some_and(Capability::externally_observable),
+            ),
         )
     }
 
@@ -139,7 +148,7 @@ impl AgentTool {
             ToolKind::Token => {
                 let session = gate.session(source);
                 let refused = |err| ToolError::from_gate(self, err);
-                session.precheck(self.operation()).await.map_err(refused)?;
+                session.precheck("get_token").await.map_err(refused)?;
                 let request: GetToken =
                     serde_json::from_value(arguments).map_err(|err| ToolError {
                         code: "invalid_request",
@@ -148,6 +157,16 @@ impl AgentTool {
                 let token = session.get_token(request).await.map_err(refused)?;
                 self.encode(&token)
             }
+            ToolKind::Permissions => {
+                let caller = source.resolve().await;
+                let caller = caller.map_err(|err| ToolError::from_refusal(self, &err.into()))?;
+                self.encode(&AgentPermissions::of(&caller))
+            }
+            ToolKind::Network => {
+                let network = gate.session(source).current_network().await;
+                let network = network.map_err(|err| ToolError::from_gate(self, err))?;
+                self.encode(&EnvironmentGetNetworkResult::from(network))
+            }
         }
     }
 
@@ -155,6 +174,36 @@ impl AgentTool {
         serde_json::to_value(output).map_err(|err| {
             ToolError::internal(format!("failed to encode {} result: {err}", self.name))
         })
+    }
+}
+
+/// What `get_permissions` returns.
+#[derive(Debug, Serialize)]
+struct AgentPermissions {
+    permissions: Vec<AgentPermission>,
+}
+
+#[derive(Debug, Serialize)]
+struct AgentPermission {
+    key: &'static str,
+    label: &'static str,
+    granted: bool,
+    /// Whether the user approves each use.
+    asks: bool,
+}
+
+impl AgentPermissions {
+    fn of(caller: &Caller) -> Self {
+        let permissions = grantable_capabilities().into_iter();
+        let permissions = permissions.map(|capability| AgentPermission {
+            key: capability.key(),
+            label: capability.label(),
+            granted: caller.capabilities.contains(&capability),
+            asks: capability_group(capability) == AgentCapabilityGroup::ActAsking,
+        });
+        Self {
+            permissions: permissions.collect(),
+        }
     }
 }
 
@@ -176,8 +225,21 @@ const fn tool(
     }
 }
 
-/// Apps' methods under the names agents know them by, and `get_token`.
+/// Apps' methods under the names agents know them by, and the few tools only agents need.
 static TOOLS: &[AgentTool] = &[
+    AgentTool {
+        name: "get_permissions",
+        description: "List the permissions agents can have, whether this agent has them, and \
+             whether the user approves each use.",
+        input_schema: no_params,
+        kind: ToolKind::Permissions,
+    },
+    AgentTool {
+        name: "get_network",
+        description: "Get the network Sage is using, such as mainnet or testnet.",
+        input_schema: no_params,
+        kind: ToolKind::Network,
+    },
     tool(
         "get_wallet",
         &WalletGetWallet,
@@ -364,8 +426,9 @@ pub(crate) fn agent_tools() -> &'static [AgentTool] {
 pub fn grantable_capabilities() -> Vec<Capability> {
     let mut capabilities = Vec::new();
     for tool in TOOLS {
-        let capability = tool.capability();
-        if !capabilities.contains(&capability) {
+        if let Some(capability) = tool.capability()
+            && !capabilities.contains(&capability)
+        {
             capabilities.push(capability);
         }
     }
@@ -380,11 +443,9 @@ pub fn is_default_capability(capability: Capability) -> bool {
 pub fn capability_group(capability: Capability) -> AgentCapabilityGroup {
     let asks = TOOLS
         .iter()
-        .filter(|tool| tool.capability() == capability)
-        .any(|tool| match policy_for(tool.operation()) {
-            Some(Access::Grant(policy)) => !matches!(policy.approval, ApprovalRule::Never),
-            _ => false,
-        });
+        .filter_map(AgentTool::policy)
+        .filter(|policy| policy.capability == capability)
+        .any(|policy| !matches!(policy.approval, ApprovalRule::Never));
     if asks {
         AgentCapabilityGroup::ActAsking
     } else if capability == Capability::WalletSendTransaction {
@@ -401,9 +462,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use sage_api::IncreaseDerivationIndex;
-    use sage_auth::{
-        ApprovalRequest, Caller, CallerId, CallerLookupError, PermissionSet, WalletScope,
-    };
+    use sage_auth::{ApprovalRequest, CallerId, CallerLookupError, PermissionSet, WalletScope};
     use sage_wallet_methods::{MethodError, wallet_methods};
 
     use super::*;
@@ -477,7 +536,10 @@ mod tests {
             let tool = find_agent_tool(&snake_case(name));
             assert_eq!(tool.is_none(), left_out, "{name}");
             if let Some(tool) = tool {
-                assert_eq!(tool.operation(), method.operation(), "{name}");
+                let ToolKind::Method(served) = tool.kind else {
+                    panic!("{name}");
+                };
+                assert_eq!(served.name(), name);
             }
         }
         let own: Vec<_> = TOOLS
@@ -485,16 +547,18 @@ mod tests {
             .filter(|tool| !matches!(tool.kind, ToolKind::Method(_)))
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(own, ["get_token"]);
+        assert_eq!(own, ["get_permissions", "get_network", "get_token"]);
     }
 
     #[test]
     fn earlier_grants_reach_no_new_tool() {
-        let earlier: BTreeSet<_> = FIRST_TOOLS.map(|name| tool(name).capability()).into();
+        let earlier: BTreeSet<_> = FIRST_TOOLS
+            .map(|name| tool(name).capability().unwrap())
+            .into();
         assert_eq!(earlier.len(), 12);
         let reached: Vec<_> = TOOLS
             .iter()
-            .filter(|tool| earlier.contains(&tool.capability()))
+            .filter(|tool| tool.capability().is_some_and(|c| earlier.contains(&c)))
             .map(|tool| tool.name)
             .collect();
         assert_eq!(reached, FIRST_TOOLS);
@@ -536,8 +600,8 @@ mod tests {
     fn every_tool_is_a_read_that_needs_no_approval() {
         let reads = PermissionSet::ReadOnly.capabilities();
         for tool in TOOLS {
-            let Some(Access::Grant(policy)) = policy_for(tool.operation()) else {
-                panic!("{} can't be granted", tool.name);
+            let Some(policy) = tool.policy() else {
+                continue;
             };
             assert!(
                 matches!(policy.approval, ApprovalRule::Never),
@@ -545,7 +609,7 @@ mod tests {
                 tool.name
             );
             assert!(!policy.signs && !policy.preparable, "{}", tool.name);
-            let capability = tool.capability();
+            let capability = policy.capability;
             // Looking a handle up reads nothing from the wallet, but tells a third party about it.
             let looks_up = capability == Capability::WalletResolveHandle;
             assert!(reads.contains(&capability) || looks_up, "{}", tool.name);
@@ -695,6 +759,12 @@ mod tests {
                 &["confirmed", "spendable", "spendableCoinCount"][..],
             ),
             ("get_asset_coins", json!({}), &[][..]),
+            ("get_permissions", json!({}), &["permissions"][..]),
+            (
+                "get_network",
+                json!({}),
+                &["name", "networkId", "kind", "ticker", "prefix", "precision"][..],
+            ),
             (
                 "filter_unlocked_coins",
                 json!({ "coinNames": ["11".repeat(32)] }),
@@ -764,6 +834,52 @@ mod tests {
         let arguments = json!({ "fingerprint": b });
         let response = call(&Gate::new(sage), "get_wallet", arguments).await;
         assert_eq!(response.unwrap_err().code, "invalid_request");
+    }
+
+    /// Holds nothing, or has been revoked.
+    struct NoAccess(bool);
+
+    #[async_trait::async_trait]
+    impl CallerSource for NoAccess {
+        async fn resolve(&self) -> Result<Caller, CallerLookupError> {
+            if self.0 {
+                return Err(CallerLookupError::Revoked);
+            }
+            Ok(Caller {
+                id: CallerId::Agent("a".to_string()),
+                capabilities: BTreeSet::new(),
+                wallet_scope: WalletScope::SelectedWallets {
+                    fingerprints: Vec::new(),
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn permissions_and_network_need_only_a_valid_token() {
+        let (sage, _, _, _dir) = two_wallets().await;
+        let gate = Gate::new(sage);
+        let run = async |name, revoked| {
+            let source = Arc::new(NoAccess(revoked));
+            tool(name).run(&gate, source, json!({})).await
+        };
+
+        let network = run("get_network", false).await.unwrap();
+        assert!(network["name"].is_string());
+        let response = run("get_permissions", false).await.unwrap();
+        let permissions = response["permissions"].as_array().unwrap();
+        let keys: Vec<_> = permissions.iter().map(|p| p["key"].clone()).collect();
+        let expected: Vec<_> = grantable_capabilities().iter().map(|c| c.key()).collect();
+        assert_eq!(keys, expected);
+        assert!(permissions.iter().all(|p| p["granted"] == false));
+
+        for name in ["get_network", "get_permissions"] {
+            assert_eq!(run(name, true).await.unwrap_err().code, "unauthorized");
+        }
+        assert_eq!(
+            run("get_version", false).await.unwrap_err().code,
+            "permission_denied"
+        );
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@ use std::{
 
 use sage::{MakeOfferRoyalties, Sage};
 use sage_api::{
-    GetDerivations, MakeOffer, MakeOfferResponse,
+    GetDerivations, GetNetwork, GetNetworkResponse, MakeOffer, MakeOfferResponse,
     wallet_connect::{
         FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetBalance, GetAssetBalanceResponse,
         GetAssetCoins, GetAssetCoinsResponse, SendTransactionImmediately,
@@ -348,6 +348,14 @@ struct OfferWithRoyalties<'a, C> {
 }
 
 impl Session {
+    /// The network in use. Any known caller may ask, unlike the `get_network` operation, whose
+    /// capability also covers the user's peers and network list.
+    pub async fn current_network(self) -> Result<GetNetworkResponse, GateError> {
+        let sage = self.sage.read().await;
+        self.subject.resolve(&sage).await?;
+        Ok(sage.get_network(GetNetwork {})?)
+    }
+
     pub async fn get_public_keys(self, req: GetDerivations) -> Result<Vec<String>, GateError> {
         let sage = self.sage.read().await;
         let allowed = allow(&self.subject, self.approval, &sage, "get_public_keys", &req).await?;

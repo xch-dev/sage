@@ -6,6 +6,7 @@ mod call;
 mod error;
 mod method;
 mod methods;
+mod network;
 mod params;
 
 pub use approval::*;
@@ -13,4 +14,5 @@ pub use call::*;
 pub use error::*;
 pub use method::*;
 pub use methods::*;
+pub use network::*;
 pub use params::*;
