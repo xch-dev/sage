@@ -66,17 +66,32 @@ export function capabilitiesAtLevel(
   });
 }
 
+/** What the app has at a level, and what the level covers that it doesn't have yet. */
 export function levelSummary(
   asked: UserBridgeCapability[],
+  held: UserBridgeCapability[],
   definitions: SageAppCapabilityDefinitionView[],
   level: AccessLevel,
-): string {
-  const labels = capabilitiesAtLevel(asked, definitions, level).map(
-    (capability) => definitionOf(definitions, capability)?.label,
-  );
-  return labels.length > 0
-    ? `Of what this app asks for, it gets: ${[...new Set(labels)].join(', ')}.`
-    : 'This level includes nothing that this app asks for.';
+): { gets: string; missing: string | null } {
+  const allowed = capabilitiesAtLevel(asked, definitions, level);
+  const labels = (capabilities: UserBridgeCapability[]) =>
+    [
+      ...new Set(
+        capabilities.map(
+          (capability) => definitionOf(definitions, capability)?.label,
+        ),
+      ),
+    ].join(', ');
+  const has = allowed.filter((capability) => held.includes(capability));
+  const lacks = allowed.filter((capability) => !held.includes(capability));
+
+  let gets = 'This level includes nothing that this app asks for.';
+  if (has.length > 0) {
+    gets = `Of what this app asks for, it gets: ${labels(has)}.`;
+  } else if (lacks.length > 0) {
+    gets = 'This app has nothing from this level yet.';
+  }
+  return { gets, missing: lacks.length > 0 ? labels(lacks) : null };
 }
 
 /** The grant after picking a level. Individual choices start from what the level gave. */

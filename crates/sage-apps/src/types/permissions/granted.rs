@@ -321,8 +321,8 @@ impl SageGrantedPermissions {
     pub(crate) fn ensure_app_may_add(&self) -> anyhow::Result<()> {
         if self.level.is_some() {
             anyhow::bail!(
-                "the user has fixed what this app may do, so asking won't change it. They can \
-                 change its access in Sage"
+                "the user gave this app an access level, so asking won't change what it may \
+                 do. They can change its access in Sage"
             );
         }
         Ok(())
@@ -524,20 +524,33 @@ mod tests {
             SageRequestedPermissions::new(SageRequestedNetworkPermissions::default(), capabilities)
                 .unwrap()
         };
-        let at = |requested: &SageRequestedPermissions, level| {
-            let other = Some(StoragePersistentWebview);
-            let other = other.filter(|c| requested.capabilities().contains(*c));
-            SageGrantedPermissionsInput::at_level(level, other).resolve(requested)
+        let at = |requested: &SageRequestedPermissions, level, shown: &[UserBridgeCapability]| {
+            SageGrantedPermissionsInput::at_level(level, shown.iter().copied()).resolve(requested)
         };
         let optional = [WalletGetCoins, WalletSendXch, StoragePersistentWebview];
 
-        // Only what it asked for, never the rest of the level.
         let app = requested(&[WalletGetWallet], &optional);
-        let read_only = at(&app, AccessLevel::ReadOnly).unwrap();
         let reads = [WalletGetWallet, WalletGetCoins, StoragePersistentWebview];
+        let read_only = at(&app, AccessLevel::ReadOnly, &reads).unwrap();
         assert_eq!(read_only.capabilities, reads.into());
-        let transact = at(&app, AccessLevel::Transact).unwrap();
-        assert_eq!(transact.capabilities().count(), 4);
+        let sends = [WalletGetWallet, WalletSendXch];
+        assert!(at(&app, AccessLevel::Transact, &sends).is_ok());
+        assert!(at(&app, AccessLevel::ReadOnly, &sends).is_err());
+        assert!(
+            at(
+                &app,
+                AccessLevel::ReadOnly,
+                &[WalletGetWallet, WalletGetVersion]
+            )
+            .is_err()
+        );
+
+        // A manifest that changed after the user saw it adds nothing, or fails if it needs more.
+        let shown = [WalletGetWallet];
+        let same = at(&app, AccessLevel::Transact, &shown).unwrap();
+        assert_eq!(same.capabilities, shown.into());
+        let needs_more = requested(&[WalletGetWallet, WalletGetCoins], &[]);
+        assert!(at(&needs_more, AccessLevel::Transact, &shown).is_err());
 
         // Survives being stored, and rebuilt from the manifest.
         let stored = serde_json::to_string(&read_only).unwrap();
@@ -561,9 +574,9 @@ mod tests {
         assert!(SageGrantedPermissions::from_requested_and_granted(&app, forged).is_err());
 
         let needs_send = requested(&[WalletSendXch], &[]);
-        assert!(at(&needs_send, AccessLevel::ReadOnly).is_err());
-        assert!(at(&needs_send, AccessLevel::Transact).is_ok());
+        assert!(at(&needs_send, AccessLevel::ReadOnly, &[WalletSendXch]).is_err());
+        assert!(at(&needs_send, AccessLevel::Transact, &[WalletSendXch]).is_ok());
         let needs_secret = requested(&[WalletGetSecretKey], &[]);
-        assert!(at(&needs_secret, AccessLevel::Transact).is_err());
+        assert!(at(&needs_secret, AccessLevel::Transact, &[WalletGetSecretKey]).is_err());
     }
 }

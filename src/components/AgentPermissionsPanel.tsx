@@ -111,7 +111,7 @@ export function AgentPermissionsPanel({
               readOnly: accessLevelLabel('readOnly'),
               readOnlyDescription: t`See balances, coins, transactions, public keys and your address book.`,
               transact: accessLevelLabel('transact'),
-              transactDescription: t`Also send, sign and make offers. Sage asks you each time, except to broadcast a transaction that is already signed.`,
+              transactDescription: t`Also send, sign, make offers and look up handles online. Sage asks you each time, except to look up a handle or broadcast a transaction that is already signed.`,
               fixed: t`This agent can't ask for more. Only you can change its access.`,
               replaces: t`Saving replaces the permissions you chose individually.`,
             }}

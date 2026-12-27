@@ -34,8 +34,7 @@ pub struct SageAppCapabilityDefinitionView {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SageGrantedPermissionsInput {
-    /// Gives the app every wallet capability it asks for that the level has, instead of those in
-    /// `capabilities`.
+    /// Limits the wallet capabilities in `capabilities`, and stops the app from asking for more.
     level: Option<AccessLevel>,
     capabilities: BTreeSet<UserBridgeCapability>,
     network: SageGrantedNetworkPermissionsInput,
@@ -101,49 +100,8 @@ impl SageGrantedPermissionsInput {
         }
     }
 
-    /// What the user just chose. For an update, use `resolve_update`.
+    /// Exactly what the user was shown, never more. Fails if the level or the manifest doesn't allow it.
     pub fn resolve(
-        &self,
-        requested: &SageRequestedPermissions,
-    ) -> anyhow::Result<SageGrantedPermissions> {
-        let Some(level) = self.level else {
-            return self.resolve_exactly(requested);
-        };
-        let others = self.capabilities.iter().copied();
-        let others = others.filter(|capability| capability.shared_capability().is_none());
-        let wallet = requested.capabilities().user_grantable().into_iter();
-        let wallet = wallet.filter(|c| c.shared_capability().is_some() && c.is_in_level(level));
-        Self {
-            capabilities: others.chain(wallet).collect(),
-            ..self.clone()
-        }
-        .resolve_exactly(requested)
-    }
-
-    /// What the user agreed to for an update. Within the same level, that's only what they were
-    /// shown.
-    pub fn resolve_update(
-        active: &SageGrantedPermissions,
-        requested: &SageRequestedPermissions,
-        additional: Option<Self>,
-    ) -> anyhow::Result<SageGrantedPermissions> {
-        let retained = Self::from((active, requested));
-        let Some(additional) = additional else {
-            return retained.resolve_exactly(requested);
-        };
-        let level = additional.level;
-        let granted = Self {
-            level,
-            ..retained.with_additional(additional)
-        };
-        if level == active.level() {
-            granted.resolve_exactly(requested)
-        } else {
-            granted.resolve(requested)
-        }
-    }
-
-    fn resolve_exactly(
         &self,
         requested: &SageRequestedPermissions,
     ) -> anyhow::Result<SageGrantedPermissions> {
@@ -154,6 +112,23 @@ impl SageGrantedPermissionsInput {
             self.network.whitelist.iter().cloned(),
             self.network.whitelist_by_network.clone(),
         )
+    }
+
+    /// What the app keeps after an update, with what the user agreed to in its review.
+    pub fn resolve_update(
+        active: &SageGrantedPermissions,
+        requested: &SageRequestedPermissions,
+        additional: Option<Self>,
+    ) -> anyhow::Result<SageGrantedPermissions> {
+        let retained = Self::from((active, requested));
+        match additional {
+            Some(additional) => Self {
+                level: additional.level,
+                ..retained.with_additional(additional)
+            },
+            None => retained,
+        }
+        .resolve(requested)
     }
 
     pub(crate) fn has_capability(&self, capability: UserBridgeCapability) -> bool {
@@ -237,24 +212,14 @@ impl From<CapabilityDefinition<UserBridgeCapability>> for SageAppCapabilityDefin
     }
 }
 
-/// What the app keeps when its manifest changes. With a level, it also gets the reads that the
-/// manifest now asks for, but not a new way to act.
+/// What the app keeps when its manifest changes, before the user agrees to anything new.
 impl From<(&SageGrantedPermissions, &SageRequestedPermissions)> for SageGrantedPermissionsInput {
     fn from((granted, requested): (&SageGrantedPermissions, &SageRequestedPermissions)) -> Self {
-        let mut capabilities: BTreeSet<_> = granted
+        let capabilities: BTreeSet<_> = granted
             .capabilities()
             .copied()
             .filter(|capability| requested.capabilities().is_allowed(*capability))
             .collect();
-
-        if let Some(level) = granted.level() {
-            let saved = granted.capabilities();
-            let held = level.held(&saved.filter_map(|c| c.shared_capability()).collect());
-            let grantable = requested.capabilities().user_grantable().into_iter();
-            capabilities.extend(
-                grantable.filter(|c| c.shared_capability().is_some_and(|c| held.contains(&c))),
-            );
-        }
 
         let network_whitelist = granted
             .network()

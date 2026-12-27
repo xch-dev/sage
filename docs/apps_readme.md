@@ -106,10 +106,11 @@ Install into Sage using URL where your app is running and final `/sage-manifest.
 
 The user can give an app an access level, **Read only** or **Transact**, instead of choosing its wallet permissions one by one.
 
-- The app gets the wallet capabilities in its manifest that the level includes, and nothing it didn't ask for. If the manifest requires one the level leaves out, the user can't pick that level.
+- Picking a level gives the app the wallet capabilities in its manifest that the level includes, and nothing it didn't ask for. If the manifest requires one the level leaves out, the user can't pick that level.
 - Other capabilities and websites are still the user's individual choices.
 - While a level is set, requests for more capabilities or websites fail with `permission_denied`. Asking for something already granted still succeeds. Check what you have with `app.getCapabilities`, and don't ask again.
-- An update that requires more than the level allows waits until the user chooses the app's access again.
+- An update that requires a wallet capability the app doesn't have waits until the user has reviewed it, even if the level includes that capability. If the level leaves it out, the user has to choose the app's access again.
+- An optional capability that's new in an update isn't added, even if the level includes it. The user can allow it in the app's access settings.
 
 ## Capabilities & API
 

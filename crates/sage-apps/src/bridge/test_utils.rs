@@ -88,7 +88,9 @@ pub(crate) fn sage_app_at_level(
         SageRequestedCapabilities::new(required.iter().copied(), optional.iter().copied()),
     )
     .unwrap();
-    let granted = SageGrantedPermissionsInput::at_level(level, [])
+    let allowed = requested.capabilities().user_grantable().into_iter();
+    let allowed = allowed.filter(|capability| capability.is_in_level(level));
+    let granted = SageGrantedPermissionsInput::at_level(level, allowed)
         .resolve(&requested)
         .unwrap();
     installed_app(requested, granted)

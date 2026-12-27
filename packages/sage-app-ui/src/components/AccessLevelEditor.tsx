@@ -22,7 +22,7 @@ const defaultLabels: AccessLevelEditorLabels = {
     'See balances, coins, transactions, public keys and your address book.',
   transact: 'Transact',
   transactDescription:
-    'Also send, sign and make offers. Sage asks you each time, except to broadcast a transaction that is already signed.',
+    'Also send, sign, make offers and look up handles online. Sage asks you each time, except to look up a handle or broadcast a transaction that is already signed.',
   fixed: "This app can't ask for more. Only you can change its access.",
   replaces: 'Saving replaces the permissions you chose individually.',
 };
@@ -54,6 +54,11 @@ export function AccessLevelEditor({
   const usesLevel = level !== null;
   const firstAvailable = ACCESS_LEVELS.find((option) => !unavailable[option]);
 
+  const noLevelReason =
+    usesLevel || firstAvailable
+      ? undefined
+      : unavailable[ACCESS_LEVELS[ACCESS_LEVELS.length - 1]];
+
   const mode = (selected: boolean) =>
     [
       'rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:opacity-60',
@@ -71,12 +76,13 @@ export function AccessLevelEditor({
       <div className='flex flex-wrap gap-2'>
         <button
           type='button'
-          aria-pressed={usesLevel}
+          aria-pressed={Boolean(level)}
           disabled={disabled || !firstAvailable}
           onClick={() =>
-            !usesLevel && firstAvailable && onLevelChange(firstAvailable)
+            !level && firstAvailable && onLevelChange(firstAvailable)
           }
-          className={mode(usesLevel)}
+          aria-describedby={noLevelReason ? `${id}-no-level` : undefined}
+          className={mode(Boolean(level))}
         >
           {labels.useLevel}
         </button>
@@ -90,6 +96,12 @@ export function AccessLevelEditor({
           {labels.chooseIndividually}
         </button>
       </div>
+
+      {noLevelReason ? (
+        <p id={`${id}-no-level`} className='text-sm text-muted-foreground'>
+          No level is enough. {noLevelReason}
+        </p>
+      ) : null}
 
       {usesLevel ? (
         <>

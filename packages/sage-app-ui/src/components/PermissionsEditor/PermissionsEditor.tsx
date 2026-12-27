@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type {
+  AccessLevel,
   SageAppCapabilityDefinitionView,
   SageGrantedPermissionsInput,
   SageGrantedPermissionsView,
@@ -100,6 +101,15 @@ export function AppPermissionEditor({
     isLimitedByLevel(capabilityDefinitions, capability);
 
   const { level, network } = grantedPermissions;
+  const changeLevel = (next: AccessLevel | null) =>
+    onGrantedPermissionsChange?.(
+      withAccessLevel(
+        grantedPermissions,
+        next,
+        { required, optional },
+        capabilityDefinitions,
+      ),
+    );
 
   // What the level doesn't decide is still chosen one by one.
   const individual: RequestedPermissionsView =
@@ -123,30 +133,23 @@ export function AppPermissionEditor({
 
   return (
     <div className='space-y-5'>
-      {[...required, ...optional].some(limited) ? (
+      {level !== null || [...required, ...optional].some(limited) ? (
         <AccessLevelEditor
           level={level}
           unavailable={unavailableLevels(required, capabilityDefinitions)}
           replaces={replacesIndividual}
           disabled={!editable}
-          onLevelChange={(next) =>
-            onGrantedPermissionsChange?.(
-              withAccessLevel(
-                grantedPermissions,
-                next,
-                { required, optional },
-                capabilityDefinitions,
-              ),
-            )
-          }
+          onLevelChange={changeLevel}
         />
       ) : null}
       {level !== null ? (
         <AccessLevelSummary
           level={level}
           asked={[...required, ...optional]}
+          held={grantedPermissions.capabilities}
           capabilityDefinitions={capabilityDefinitions}
           contactsWebsites={reachesWebsites(network)}
+          onAllowMissing={editable ? () => changeLevel(level) : undefined}
         />
       ) : null}
       {level === null || hasIndividual ? (

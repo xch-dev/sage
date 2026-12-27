@@ -172,6 +172,76 @@ describe('access levels', () => {
     ).toBe(true);
   });
 
+  function renderApp(
+    capabilities: { required?: string[]; optional?: string[] },
+    grant: Partial<GrantInput>,
+  ) {
+    const onChange = vi.fn();
+    render(
+      <AppPermissionEditor
+        app={
+          {
+            common: {
+              activeSnapshot: { manifest: { permissions: { capabilities } } },
+            },
+          } as unknown as EditorProps['app']
+        }
+        grantedPermissions={
+          { ...granted, ...grant } as EditorProps['grantedPermissions']
+        }
+        capabilityDefinitions={all}
+        onGrantedPermissionsChange={onChange}
+      />,
+    );
+    return onChange;
+  }
+
+  it("shows what an app has, apart from what its level allows but it doesn't have", () => {
+    const onChange = renderApp(
+      { optional: ['wallet.get_coins', 'wallet.send_xch'] },
+      { level: 'transact', capabilities: ['wallet.get_coins'] },
+    );
+    expect(screen.queryByText(/it gets: Read coins\.$/)).not.toBeNull();
+    expect(screen.queryByText(/doesn't have: Send XCH\.$/)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow these too' }));
+    expect(onChange.mock.lastCall?.[0]).toMatchObject({
+      level: 'transact',
+      capabilities: ['wallet.get_coins', 'wallet.send_xch'],
+    });
+  });
+
+  it('can leave a level that nothing in the app uses any more', () => {
+    const onChange = renderApp(
+      { optional: ['storage.persistent_webview'] },
+      { level: 'readOnly', capabilities: [] },
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Choose individually' }),
+    );
+    expect(onChange.mock.lastCall?.[0].level).toBeNull();
+  });
+
+  it('says why no level can be used', () => {
+    render(
+      <AccessLevelEditor
+        level={null}
+        unavailable={{
+          readOnly: 'This app also needs: Send XCH, Read secret key.',
+          transact: 'This app also needs: Read secret key.',
+        }}
+        onLevelChange={vi.fn()}
+      />,
+    );
+    const button = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Use a level',
+    });
+    expect(button.disabled).toBe(true);
+    expect(
+      screen.queryByText(/No level is enough.*needs: Read secret key/),
+    ).not.toBeNull();
+  });
+
   it('turns off a level that leaves out something the app requires', () => {
     const unavailable = unavailableLevels(
       ['wallet.send_xch', 'storage.persistent_webview'],

@@ -6,6 +6,7 @@ import {
   AppModalShell,
   reachesWebsites,
   unavailableLevels,
+  withAccessLevel,
   UpdateDecisionPermissionEditor,
 } from 'sage-app-ui';
 import {
@@ -79,7 +80,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
         };
       }
 
-      return {
+      const required = {
         level: level ?? null,
         capabilities: decision.requiredUserGrantableCapabilities ?? [],
         network: {
@@ -87,7 +88,16 @@ export function UpdateReviewBody({ state, onReload }: any) {
           whitelistByNetwork: decision.requiredNetworkWhitelistByNetwork ?? {},
         },
       };
-    }, [pendingUpdate?.decision, level]);
+      // A new level gives the app all that it asks for there, as the summary below lists.
+      return needsNewLevel && level
+        ? withAccessLevel(
+            required,
+            level,
+            pendingUpdate?.manifest.permissions.capabilities ?? {},
+            state.definitions,
+          )
+        : required;
+    }, [pendingUpdate, level, needsNewLevel, state.definitions]);
 
   async function close() {
     const client = await getSageSystemClient();
@@ -273,6 +283,7 @@ export function UpdateReviewBody({ state, onReload }: any) {
                   ...(pendingUpdate.manifest.permissions.capabilities
                     .optional ?? []),
                 ]}
+                held={additionalGrantedPermissions.capabilities}
                 capabilityDefinitions={state.definitions}
                 contactsWebsites={
                   reachesWebsites(additionalGrantedPermissions.network) ||

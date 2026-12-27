@@ -701,48 +701,44 @@ mod tests {
                 .unwrap()
         };
         let installed = asks(&[WalletGetWallet], &[]);
-        let at = |level| SageGrantedPermissionsInput::at_level(level, []);
+        let at = |level| SageGrantedPermissionsInput::at_level(level, [WalletGetWallet]);
         let review = |active: &SageGrantedPermissions, requested: &SageRequestedPermissions| {
             UserSageAppPendingUpdateDecisionView::from_pending_update(active, requested).is_review()
         };
         let has =
             |granted: &SageGrantedPermissions| granted.capabilities().copied().collect::<Vec<_>>();
 
-        // Another read is within the level, but another way to act never comes unasked.
+        // Nothing new comes unasked, even a read within the level.
         let active = at(AccessLevel::Transact).resolve(&installed).unwrap();
         let more = asks(&[WalletGetWallet, WalletGetCoins], &[WalletSignMessage]);
-        assert!(!review(&active, &more));
-        // An update has to go through `resolve_updated_permissions`, since choosing the level
-        // again would add it.
-        assert_eq!(
-            at(AccessLevel::Transact)
-                .resolve(&more)
-                .unwrap()
-                .capabilities()
-                .count(),
-            3
-        );
-        let updated = resolve_updated_permissions(&active, &more, None).unwrap();
+        assert!(review(&active, &more));
+        assert!(resolve_updated_permissions(&active, &more, None).is_err());
+        let read = SageGrantedPermissionsInput::at_level(AccessLevel::Transact, [WalletGetCoins]);
+        let updated = resolve_updated_permissions(&active, &more, Some(read)).unwrap();
         assert_eq!(has(&updated), [WalletGetWallet, WalletGetCoins]);
+        let offers = asks(&[WalletGetWallet], &[WalletGetCoins, WalletSignMessage]);
+        assert!(!review(&active, &offers));
+        let updated = resolve_updated_permissions(&active, &offers, None).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet]);
         assert_eq!(updated.level(), Some(AccessLevel::Transact));
 
         let sends = asks(&[WalletGetWallet, WalletSendXch], &[WalletSignMessage]);
         assert!(review(&active, &sends));
         assert!(resolve_updated_permissions(&active, &sends, None).is_err());
-        let agreed = SageGrantedPermissionsInput::at_level(AccessLevel::Transact, [WalletSendXch]);
+        let agreed_at = |level| SageGrantedPermissionsInput::at_level(level, [WalletSendXch]);
+        let agreed = agreed_at(AccessLevel::Transact);
         let updated = resolve_updated_permissions(&active, &sends, Some(agreed)).unwrap();
         assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
 
         // A level that doesn't cover the update has to be changed first.
         let active = at(AccessLevel::ReadOnly).resolve(&installed).unwrap();
-        let agreed = SageGrantedPermissionsInput::at_level(AccessLevel::ReadOnly, [WalletSendXch]);
+        let agreed = agreed_at(AccessLevel::ReadOnly);
         assert!(resolve_updated_permissions(&active, &sends, Some(agreed)).is_err());
-        let higher = Some(at(AccessLevel::Transact));
+        // Only what the review showed is added, even at another level.
+        let higher = Some(agreed_at(AccessLevel::Transact));
         let updated = resolve_updated_permissions(&active, &sends, higher).unwrap();
-        assert_eq!(
-            has(&updated),
-            [WalletGetWallet, WalletSendXch, WalletSignMessage]
-        );
+        assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
+        assert_eq!(updated.level(), Some(AccessLevel::Transact));
         let custom = SageGrantedPermissionsInput::new([WalletSendXch], [], BTreeMap::new());
         let updated = resolve_updated_permissions(&active, &sends, Some(custom)).unwrap();
         assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
