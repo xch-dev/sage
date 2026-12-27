@@ -4,9 +4,11 @@ use sage_api::ErrorKind;
 use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
     Agent, AgentBroker, AgentCapabilityGroup, AgentServerHandle, AgentServerSettings, AgentStore,
-    AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, capability_group,
-    grantable_capabilities, is_default_capability, start_agent_server, unix_timestamp_ms,
+    AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, Decision,
+    PendingAgentApproval, ResolveError, capability_group, grantable_capabilities,
+    is_default_capability, start_agent_server, unix_timestamp_ms,
 };
+use sage_wallet_methods::WalletApprovalResponse;
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
 use tauri::{AppHandle, Emitter, Manager, State, command};
@@ -62,6 +64,15 @@ impl fmt::Debug for CreatedAgent {
             .field("token", &"<redacted>")
             .finish()
     }
+}
+
+/// An agent's request, as its dialog shows it.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentApprovalView {
+    #[serde(flatten)]
+    pub approval: PendingAgentApproval,
+    pub wallet_name: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -384,7 +395,7 @@ pub async fn agents_set_server_settings(
     enabled: bool,
     port: u16,
 ) -> Result<AgentServerStatus> {
-    let store = state.store()?;
+    let broker = state.broker()?;
 
     if port < MIN_AGENT_SERVER_PORT {
         return Err(bad_request(format!(
@@ -394,7 +405,6 @@ pub async fn agents_set_server_settings(
 
     let mut server = state.server.lock().await;
     let settings = AgentServerSettings { enabled, port };
-    let broker = state.broker()?;
     let start = server_starter(&app_handle, broker);
     apply_server_settings(broker, &mut server.handle, settings, start)
         .await
@@ -523,6 +533,61 @@ pub async fn agents_revoke_agent(state: State<'_, AgentsState>, id: String) -> R
     }
     state.broker()?.close_agent(&id, CloseReason::Revoked);
     Ok(())
+}
+
+/// Agents' requests that wait for the user, oldest first.
+#[command]
+#[specta]
+pub async fn agents_list_approvals(
+    app_state: State<'_, AppState>,
+    state: State<'_, AgentsState>,
+) -> Result<Vec<AgentApprovalView>> {
+    // Agents can't connect without their database, so nothing is waiting.
+    let Some(broker) = &state.broker else {
+        return Ok(Vec::new());
+    };
+
+    let approvals = broker.pending().await.map_err(internal)?;
+    let sage = app_state.read().await;
+    Ok(approvals
+        .into_iter()
+        .map(|approval| {
+            let mut wallets = sage.wallet_config.wallets.iter();
+            AgentApprovalView {
+                wallet_name: wallets
+                    .find(|wallet| wallet.fingerprint == approval.fingerprint)
+                    .map(|wallet| wallet.name.clone()),
+                approval,
+            }
+        })
+        .collect())
+}
+
+/// Tells an agent what the user decided. `response` is what they chose in the dialog.
+#[command]
+#[specta]
+pub async fn agents_resolve_approval(
+    state: State<'_, AgentsState>,
+    id: String,
+    approved: bool,
+    response: Option<WalletApprovalResponse>,
+    handle_change_acknowledged: bool,
+) -> Result<()> {
+    let decision = if approved {
+        Decision::Approve {
+            response,
+            handle_change_acknowledged,
+        }
+    } else {
+        Decision::Reject
+    };
+    state
+        .broker()?
+        .resolve(&id, decision)
+        .map_err(|err| match err {
+            ResolveError::NotWaiting => error(ErrorKind::NotFound, err.to_string()),
+            ResolveError::Invalid(_) => bad_request(err.to_string()),
+        })
 }
 
 #[cfg(test)]

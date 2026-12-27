@@ -482,6 +482,12 @@ async appsEnterWorkspace() : Promise<null> {
 async appsLeaveWorkspace() : Promise<null> {
     return await TAURI_INVOKE("apps_leave_workspace");
 },
+/**
+ * Hides apps while a dialog of the main window is open, since they're drawn above it.
+ */
+async appsSetCovered(covered: boolean) : Promise<null> {
+    return await TAURI_INVOKE("apps_set_covered", { covered });
+},
 async appsInvokeBridge(request: RustBridgeRequest) : Promise<BridgeInvokeReply> {
     return await TAURI_INVOKE("apps_invoke_bridge", { request });
 },
@@ -585,6 +591,18 @@ async agentsRotateAgentToken(id: string) : Promise<string> {
 },
 async agentsRevokeAgent(id: string) : Promise<null> {
     return await TAURI_INVOKE("agents_revoke_agent", { id });
+},
+/**
+ * Agents' requests that wait for the user, oldest first.
+ */
+async agentsListApprovals() : Promise<AgentApprovalView[]> {
+    return await TAURI_INVOKE("agents_list_approvals");
+},
+/**
+ * Tells an agent what the user decided. `response` is what they chose in the dialog.
+ */
+async agentsResolveApproval(id: string, approved: boolean, response: RustBridgeApprovalResponse | null, handleChangeAcknowledged: boolean) : Promise<null> {
+    return await TAURI_INVOKE("agents_resolve_approval", { id, approved, response, handleChangeAcknowledged });
 }
 }
 
@@ -723,6 +741,18 @@ export type AddressKind = "own" | "burn" | "launcher" | "offer" | "external" | "
  * A registered agent and its grant.
  */
 export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
+/**
+ * An agent's request, as its dialog shows it.
+ */
+export type AgentApprovalView = ({ id: string; agentId: string; agentName: string; agentCreatedAtMs: number; 
+/**
+ * Whether another agent has the same name.
+ */
+agentNameShared: boolean; fingerprint: number; network: string; body: WalletApprovalBody; createdAtMs: number; expiresAtMs: number; earlier: EarlierAgentRequest | null; 
+/**
+ * When the user last approved another request of this kind from the same agent.
+ */
+similarApprovedAtMs: number | null }) & { walletName: string | null }
 /**
  * How the permissions list groups what agents can be granted.
  */
@@ -1425,6 +1455,14 @@ num_verifications_required: number; created_height: number | null; created_times
  * The open offer the DID is locked in, if any
  */
 offer_id: string | null }
+/**
+ * The earlier request that a repeat asks to do again.
+ */
+export type EarlierAgentRequest = { finishedAtMs: number; 
+/**
+ * Why it failed. It may still have taken effect.
+ */
+error: string | null }
 export type EmptyResponse = Record<string, never>
 export type EnvironmentThemeView = { name: string; displayName: string; mostLike?: string | null; inherits?: string | null; cssVars: Partial<{ [key in string]: string }> }
 export type Error = { kind: ErrorKind; reason: string; 
@@ -3957,6 +3995,10 @@ export type RpcStatus = { running: boolean;
  */
 error: string | null }
 export type RuntimeTargetParams = { appId: string }
+/**
+ * What the user chose while approving, for calls that let them.
+ */
+export type RustBridgeApprovalResponse = { kind: "sendXch"; response: WalletSendXchApprovalResponse }
 export type RustBridgeErrorPayload = { code: string; message: string }
 export type RustBridgeErrorResponse = { bridgeVersion: string; id: string; ok: boolean; error: RustBridgeErrorPayload }
 export type RustBridgeInvokeResult = ({ kind: "success" } & RustBridgeSuccessResponse) | ({ kind: "error" } & RustBridgeErrorResponse) | { kind: "pending" }
@@ -4796,6 +4838,44 @@ export type Wallet =
  * The p2 puzzle hashes being watched. The first one is the wallet's receive address.
  */
 { type: "watch"; p2_puzzle_hashes: string[] }) & { name: string; fingerprint: number; network?: string | null; delta_sync: boolean | null; emoji?: string | null; change_address?: string | null }
+/**
+ * What the user is shown before approving a wallet call.
+ */
+export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; partialSign: boolean } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
+export type WalletCreateOfferApprovalAsset = { kind: WalletCreateOfferApprovalAssetKind; assetId: string | null; name: string | null; ticker: string | null; 
+/**
+ * Decimal places used to show `amount`.
+ */
+precision: number; 
+/**
+ * False when the wallet has no record of the CAT and `precision` is the
+ * 3-decimal CAT default.
+ */
+precisionKnown: boolean; 
+/**
+ * A non-XCH asset whose name or ticker is "XCH", which the approval must not
+ * let pass for real XCH.
+ */
+impersonatesXch: boolean; 
+/**
+ * The amount in mojos.
+ */
+amount: string; 
+/**
+ * NFT royalties paid on top of an offered XCH or CAT amount, in mojos, for the royalty NFTs
+ * the offer requests. Zero for requested assets.
+ */
+royalty: string; 
+/**
+ * `amount` plus `royalty`: what the offer spends of this asset, in mojos.
+ */
+total: string }
+export type WalletCreateOfferApprovalAssetKind = "xch" | "cat" | "nft" | "option"
+export type WalletCreateOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset[]; requested: WalletCreateOfferApprovalAsset[]; fee: string; 
+/**
+ * The fee for splitting the offered coins first, in mojos, if the offer splits them.
+ */
+preSplitFee: string | null; expiresAtSecond: number | null }
 export type WalletDefaults = { delta_sync: boolean; 
 /**
  * How many seconds after a transaction is created that it can no longer be confirmed, or 0
@@ -4824,6 +4904,46 @@ addresses: string[] } }
  * Which wallets a caller may use. Matches the format Sage Apps already store.
  */
 export type WalletScope = { kind: "allWallets" } | { kind: "selectedWallets"; fingerprints: number[] }
+export type WalletSendXchApprovalResponse = { selectedFee: string; 
+/**
+ * The address the user reviewed the handle recipient as resolving to, if the
+ * recipient is a handle. The send is rejected if the handle resolves elsewhere by the
+ * time it's submitted. Without it, a handle which changed since it was last sent to is
+ * rejected.
+ */
+confirmedAddress?: string | null }
+/**
+ * A handle recipient, resolved by Sage when the approval was requested so that the user
+ * can review the verified address before approving.
+ */
+export type WalletSendXchHandle = { record?: HandleRecord | null; 
+/**
+ * Why the handle couldn't be resolved, in which case the send can't be approved.
+ */
+error?: string | null }
+export type WalletSendXchParams = { 
+/**
+ * An address, or an XCHandles handle written as `@handle`. Sending to a handle always
+ * asks the user for approval, so that they can review the verified address it resolves
+ * to. It fails with `recipient_changed` if the handle changed since it was last sent to
+ * and the user didn't confirm the new address, or `recipient_unresolved` if it can't be
+ * verified.
+ */
+address: string; amount: string; fee: string; memos?: string[] | null; clawback?: number | null }
+export type WalletSignCoinSpendsAmount = string | number
+export type WalletSignCoinSpendsApprovalAsset = { assetId: string | null; name: string | null; ticker: string | null; precision: number; kind: WalletSignCoinSpendsApprovalAssetKind }
+export type WalletSignCoinSpendsApprovalAssetKind = "token" | "nft" | "did" | "option"
+export type WalletSignCoinSpendsApprovalInput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; asset: WalletSignCoinSpendsApprovalAsset | null; outputs: WalletSignCoinSpendsApprovalOutput[] }
+export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; receiving: boolean; burning: boolean }
+export type WalletSignCoinSpendsApprovalSummary = { 
+/**
+ * The fee the transaction actually pays, including any that isn't declared.
+ */
+fee: WalletSignCoinSpendsAmount; 
+/**
+ * The sum of the transaction's `RESERVE_FEE` conditions.
+ */
+declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[] }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.

@@ -7219,6 +7219,7 @@ dependencies = [
  "sage-mcp",
  "sage-rpc",
  "sage-wallet",
+ "sage-wallet-methods",
  "serde",
  "serde_json",
  "specta",

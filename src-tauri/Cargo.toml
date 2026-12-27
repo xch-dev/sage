@@ -59,6 +59,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 sage-apps = { workspace = true }
 sage-auth = { workspace = true, features = ["tauri"] }
 sage-mcp = { workspace = true, features = ["tauri"] }
+sage-wallet-methods = { workspace = true }
 tauri-plugin-window-state = { workspace = true }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"

@@ -7,6 +7,11 @@
  */
 
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
+import {
+  type SampleRequest,
+  sampleRequest,
+  type WaitingRequest,
+} from './agentRequests';
 
 declare const __SAGE_SANDBOX_VERSION__: string;
 
@@ -26,6 +31,13 @@ interface SandboxGlobals {
   openedUrls: string[];
   /** Commands that failed because the sandbox has no stand-in for them. */
   unsupported: string[];
+  /** Shows a sample request from an AI agent, as if one had asked. */
+  askAsAgent: (
+    kind: SampleRequest,
+    overrides?: Partial<WaitingRequest>,
+  ) => Promise<void>;
+  /** What the user decided about those requests, oldest first. */
+  agentDecisions: unknown[];
 }
 
 /** Picks the wallet from the host, so `bob.localhost` talks to bob and anything else to alice. */
@@ -48,7 +60,17 @@ const sandbox: SandboxGlobals = {
   clipboard: null,
   openedUrls: [],
   unsupported: [],
+  askAsAgent: async (kind, overrides) => {
+    const { wallet } = (await callBridge('get_wallet', { req: {} })) as {
+      wallet: { name: string; fingerprint: number };
+    };
+    agentRequests.push({ ...sampleRequest(kind, wallet), ...overrides });
+    emitEvent('agent-approvals-changed', null);
+  },
+  agentDecisions: [],
 };
+
+let agentRequests: WaitingRequest[] = [];
 
 window.__SAGE_SANDBOX__ = sandbox;
 
@@ -94,10 +116,11 @@ async function callBridge(cmd: string, args: unknown): Promise<unknown> {
  * Stand-ins for the parts of the mini-apps host the main window reads at startup. Apps themselves
  * run in native webviews, so they can't be opened from a browser.
  */
-function appsCommand(cmd: string): unknown {
+function appsCommand(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
     case 'apps_enter_workspace':
     case 'apps_leave_workspace':
+    case 'apps_set_covered':
     case 'apps_set_environment_theme':
     case 'apps_clear_active_taskbar_runtime':
       return null;
@@ -109,6 +132,15 @@ function appsCommand(cmd: string): unknown {
     // The agent server binds a real port, so Settings shows it as stopped with no agents.
     case 'agents_get_server_status':
       return { running: false, enabled: false, port: 9258, startError: null };
+    case 'agents_list_approvals':
+      agentRequests = agentRequests.filter(
+        (request) => request.expiresAtMs > Date.now(),
+      );
+      return agentRequests;
+    case 'agents_resolve_approval':
+      agentRequests = agentRequests.filter((request) => request.id !== args.id);
+      sandbox.agentDecisions.push(args);
+      return null;
     case 'agents_list_agents':
     case 'agents_list_capabilities':
       return [];
@@ -205,7 +237,7 @@ mockIPC((cmd, args) => {
   if (cmd.startsWith('plugin:event|')) return eventCommand(cmd, payload);
   if (cmd.startsWith('plugin:')) return pluginCommand(cmd, payload);
   if (cmd.startsWith('apps_') || cmd.startsWith('agents_')) {
-    return appsCommand(cmd);
+    return appsCommand(cmd, payload);
   }
 
   return callBridge(cmd, payload);

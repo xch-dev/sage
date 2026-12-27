@@ -160,6 +160,7 @@ commands.allow = [
     "get_fee_rate",
     "apps_enter_workspace",
     "apps_leave_workspace",
+    "apps_set_covered",
     "apps_start_user_app",
     "apps_start_system_app",
     "apps_clear_runtime_browsing_data",
@@ -188,4 +189,6 @@ commands.allow = [
     "agents_update_agent",
     "agents_rotate_agent_token",
     "agents_revoke_agent",
+    "agents_list_approvals",
+    "agents_resolve_approval",
 ]

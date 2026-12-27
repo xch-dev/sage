@@ -136,12 +136,22 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
 
 `window.__SAGE_SANDBOX__` has:
 
-| Field         | Contents                                                                    |
-| ------------- | --------------------------------------------------------------------------- |
-| `wallet`      | The wallet this tab talks to                                                |
-| `clipboard`   | The last text the app copied, since a browser clipboard may not be readable |
-| `openedUrls`  | URLs the app asked to open externally                                       |
-| `unsupported` | Commands that failed because the sandbox has no stand-in for them           |
+| Field            | Contents                                                                    |
+| ---------------- | --------------------------------------------------------------------------- |
+| `wallet`         | The wallet this tab talks to                                                |
+| `clipboard`      | The last text the app copied, since a browser clipboard may not be readable |
+| `openedUrls`     | URLs the app asked to open externally                                       |
+| `unsupported`    | Commands that failed because the sandbox has no stand-in for them           |
+| `askAsAgent`     | Shows a sample request from an AI agent. See below                          |
+| `agentDecisions` | What the user decided about those requests                                  |
+
+`askAsAgent(kind, overrides)` shows the dialog that an agent's request opens. The kind is `sendXch`,
+`signMessage`, `signCoinSpends` or `createOffer`. The overrides replace parts of the request, such as
+`{ agentNameShared: true }`. Nothing is sent or signed when it's approved.
+
+```js
+await __SAGE_SANDBOX__.askAsAgent('sendXch');
+```
 
 ## What doesn't work
 
@@ -153,7 +163,8 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
   certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
   the settings show a server that fails to start.
 - The agent (MCP) server settings, since starting it would bind a real port. Settings shows it
-  stopped with no agents, and changing anything there fails.
+  stopped with no agents, and changing anything there fails. Agents' requests can be shown with
+  `askAsAgent`.
 - CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
   The backends run in Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never

@@ -210,6 +210,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .commands(sage_commands![
             apps::apps_enter_workspace,
             apps::apps_leave_workspace,
+            apps::apps_set_covered,
             apps::apps_invoke_bridge,
             apps::apps_invoke_system_bridge,
             apps::apps_subscribe_bridge,
@@ -242,6 +243,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             agents::agents_update_agent,
             agents::agents_rotate_agent_token,
             agents::agents_revoke_agent,
+            agents::agents_list_approvals,
+            agents::agents_resolve_approval,
         ])
         .events(collect_events![SyncEvent])
 }
