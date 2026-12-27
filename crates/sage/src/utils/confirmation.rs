@@ -54,6 +54,7 @@ impl Sage {
             certain,
             unguaranteed,
             unaccounted,
+            exercised,
         } = wallet.requested_transaction(coin_spends, &signed).await?;
 
         let mut cache = ConfirmationInfo::default();
@@ -63,6 +64,14 @@ impl Sage {
         summary.unguaranteed_payments = self
             .summarize_inputs(unguaranteed, &mut cache, true)
             .await?;
+
+        let mut assets: HashMap<String, Option<sage_api::Asset>> = self
+            .summarize_inputs(exercised, &mut cache, true)
+            .await?
+            .into_iter()
+            .chain(summary.inputs.iter().cloned())
+            .map(|input| (input.coin_id, input.asset))
+            .collect();
 
         for unaccounted in unaccounted {
             let (asset, amount) = match unaccounted {
@@ -74,9 +83,8 @@ impl Sage {
                     )
                 }
                 Unaccounted::Asset { coin_id, amount } => {
-                    let coin_id = hex::encode(coin_id);
-                    let input = summary.inputs.iter().find(|input| input.coin_id == coin_id);
-                    (input.and_then(|input| input.asset.clone()), amount)
+                    let asset = assets.remove(&hex::encode(coin_id));
+                    (asset.flatten(), amount)
                 }
             };
             summary.unaccounted.push(UnaccountedAsset {
