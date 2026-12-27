@@ -13,10 +13,9 @@ Each agent gets its own token. A token only grants the capabilities and wallets 
 ## Add an agent
 
 1. Click **Add agent** and give it a name.
-2. On the **Permissions** tab, choose its capabilities. A new agent starts with only the ones for reading the wallet. The address book, known handles, handle lookups, and everything that sends, signs or makes offers start unticked.
+2. On the **Permissions** tab, choose its [access](#access). A new agent starts on **Read only**.
 3. On the **Wallets** tab, choose which wallets it can use: all wallets, or specific wallets (the current wallet is selected by default).
-4. Choose whether it **can ask for more permissions**. You approve each request, so this starts on.
-5. Click **Create**. The token is shown once. Copy it now, because Sage stores only a hash and cannot show it again.
+4. Click **Create**. The token is shown once. Copy it now, because Sage stores only a hash and cannot show it again.
 
 Sage also shows how to set up each client, filled in with the real port and token.
 
@@ -49,13 +48,28 @@ Other MCP clients (JSON config):
 }
 ```
 
+## Access
+
+Give an agent a level, or choose its permissions individually. You can't combine them.
+
+| Level     | What the agent can do                                                                                    |
+| --------- | -------------------------------------------------------------------------------------------------------- |
+| Read only | Read balances, coins, transactions, public keys, known handles and the address book                      |
+| Transact  | Everything in Read only, plus send, sign, make offers, broadcast signed transactions and look up handles |
+
+- **An agent with a level can't ask for more.** Only you can change its access. `request_permissions` is refused, and so is a request you approve after setting the level.
+- **Transact still asks you.** You approve each send, signature and offer, as with individual permissions. Broadcasting a transaction that is already signed doesn't ask.
+- **A level doesn't gain new ways to act by itself.** If a later version of Sage adds one to Transact, an existing agent gets it only when you save the agent again. New functions that only read are added right away.
+
+With **Choose individually**, you tick each capability and choose whether the agent **can ask for more permissions**. You approve each request, so this starts on. Switching from a level starts with what the level allowed. Agents from before levels existed keep their individual permissions.
+
 ## Tools
 
 An agent has the same wallet functions as Sage apps, except the secret key, which agents can never get.
 
 | Tool                                                              | What it does                                                     |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `get_permissions`                                                 | What this agent may do, and whether it can ask                   |
+| `get_permissions`                                                 | What this agent may do, its level, and whether it can ask        |
 | `request_permissions`                                             | Ask you for more permissions                                     |
 | `get_network`                                                     | The network Sage uses                                            |
 | `get_request_result`                                              | The result of a request that had to wait                         |
@@ -95,7 +109,7 @@ If the wallet can't cover a request you approved, the agent gets `insufficient_f
 
 ## Edit, pause, rotate and revoke
 
-- **Edit** changes an agent's name, wallet scope, capabilities and whether it can ask for more. Changes apply on the agent's very next request, and to calls that are still waiting to run.
+- **Edit** changes an agent's name, wallet scope and access. Changes apply on the agent's very next request, and to calls that are still waiting to run.
 - **Pause** stops an agent and ends its requests, but keeps its permissions and token. **Resume** lets it go on.
 - **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Sage shows the setup again with the new token. For Claude Code it also removes the old server first, because `claude mcp add` won't replace it.
 - **Revoke** deletes the agent after a confirmation. Its token stops working immediately, even for connected clients.
