@@ -35,10 +35,7 @@ fn singleton_spend(
             parent_amount,
         }),
         amount: 1,
-        inner_solution: if conditions
-            .iter()
-            .any(|condition| condition.is_melt_singleton())
-        {
+        inner_solution: if conditions.iter().any(Condition::is_melt_singleton) {
             conditions
         } else {
             conditions.create_coin(inner_hash, 1, Memos::None)
@@ -182,7 +179,7 @@ async fn test_fast_forwarded_singleton_settlement() -> anyhow::Result<()> {
     );
     assert_eq!(
         settlement
-            .status_on_peers(&[stale, peer.clone()], &states)
+            .status_on_peers(&[stale, peer.clone()], &states, 3)
             .await?,
         None
     );
@@ -385,18 +382,20 @@ async fn test_singleton_no_longer_forwardable() -> anyhow::Result<()> {
                 queue.genesis_challenge,
             )?;
             let id = spend.coin.coin_id();
-            let mut old = peer.fetch_coin(id, queue.genesis_challenge).await?;
+            let mut states = peer
+                .fetch_coins(check.coin_ids().collect(), queue.genesis_challenge)
+                .await?
+                .into_iter()
+                .map(|state| (state.coin.coin_id(), state))
+                .collect::<HashMap<_, _>>();
+            let old = states.get_mut(&id).unwrap();
             old.spent_height = old.spent_height.map(|height| height + 1);
-            assert!(
+            assert!(matches!(
                 check
-                    .status(
-                        &peer,
-                        &HashMap::from([(id, old)]),
-                        &mut OfferLookup::default()
-                    )
-                    .await
-                    .is_err()
-            );
+                    .status(&peer, &states, &mut OfferLookup::default())
+                    .await,
+                Err(WalletError::PeerMisbehaved)
+            ));
         }
         queue.process_batch().await?;
         assert_eq!(
@@ -405,6 +404,28 @@ async fn test_singleton_no_longer_forwardable() -> anyhow::Result<()> {
             "parent amount {amount}"
         );
     }
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn test_settlement_parent_is_bound() -> anyhow::Result<()> {
+    let sim = PeerSimulator::new().await?;
+    let peer = WalletPeer::new(sim.connect().await?);
+    // The taker's spend of the settlement coin commits to its parent id.
+    let maker = singleton_spend(
+        [2; 32].into(),
+        1,
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 2, Memos::None),
+    )?;
+    let funding = quoted_spend([3; 32].into(), 2, Conditions::new())?;
+    sim.lock().await.insert_coin(funding.coin);
+    sim.lock().await.insert_coin(maker.coin);
+    let offer = SpendBundle::new(vec![funding, maker], Signature::default());
+    let mut queue = active_offer_queue(&peer, &[&offer], None).await?;
+    let roll = singleton_spend([2; 32].into(), 1, Conditions::new())?;
+    sim.lock().await.spend_coins(vec![roll], &[])?;
+    queue.process_batch().await?;
+    assert_eq!(saved_status(&queue, &offer).await?, OfferStatus::Cancelled);
     Ok(())
 }
 

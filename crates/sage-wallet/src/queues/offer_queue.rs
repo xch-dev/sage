@@ -144,7 +144,7 @@ impl OfferQueue {
         // rather than being considered cancelled or expired when they may have been taken.
         let mut unchecked_offer_ids = HashSet::new();
 
-        let mut lookup = OfferLookup::default();
+        let mut lookup = OfferLookup::at_peak(peak_height);
         for (&offer_id, settlement) in &settlements {
             match settlement
                 .status(&peer, &chain_coin_states, &mut lookup)

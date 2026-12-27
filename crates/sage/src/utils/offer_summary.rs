@@ -266,7 +266,10 @@ impl Sage {
             .map(|coin_state| (coin_state.coin.coin_id(), coin_state))
             .collect::<HashMap<_, _>>();
 
-            if let Some(status) = settlement.status_on_peers(&peers, &coin_states).await? {
+            if let Some(status) = settlement
+                .status_on_peers(&peers, &coin_states, peak.map_or(0, |p| p.0))
+                .await?
+            {
                 offer_status = status;
             }
         }

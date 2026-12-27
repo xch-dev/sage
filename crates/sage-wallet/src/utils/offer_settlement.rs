@@ -18,7 +18,7 @@ use chia_wallet_sdk::{
     types::default_constants,
 };
 use sage_database::OfferStatus;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 use tracing::warn;
 
 use crate::{MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
@@ -26,11 +26,19 @@ use crate::{MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
 /// Shared only by the offers checked against one peer in one batch.
 #[derive(Default)]
 pub(crate) struct OfferLookup {
-    successors: HashMap<Bytes32, CoinState>,
+    peak_height: u32,
+    successors: HashMap<CoinState, Option<CoinState>>,
     solutions: HashMap<(Bytes32, u32), TreeHash>,
 }
 
 impl OfferLookup {
+    pub(crate) fn at_peak(peak_height: u32) -> Self {
+        Self {
+            peak_height,
+            ..Self::default()
+        }
+    }
+
     async fn solution_hash(
         &mut self,
         peer: &WalletPeer,
@@ -144,20 +152,16 @@ impl OfferSettlement {
                 }
                 continue;
             };
-            // Bound the entire walk as well as each individual request.
-            let found = timeout(
-                Duration::from_secs(30),
-                follow_singleton(
-                    peer,
-                    self.genesis_challenge,
-                    spend,
-                    *state,
-                    height,
-                    &mut matched,
-                    lookup,
-                ),
+            let found = follow_singleton(
+                peer,
+                self.genesis_challenge,
+                spend,
+                *state,
+                height,
+                &mut matched,
+                lookup,
             )
-            .await??;
+            .await?;
             if !found {
                 // The offer could have settled and the tip moved again after
                 // the initial lookup. Never cancel on a mix of two snapshots.
@@ -236,12 +240,13 @@ impl OfferSettlement {
         &self,
         peers: &[WalletPeer],
         coin_states: &HashMap<Bytes32, CoinState>,
+        peak_height: u32,
     ) -> Result<Option<OfferStatus>, WalletError> {
         let mut last_error = WalletError::NoPeers;
 
         for peer in peers.iter().take(MAX_PEER_ATTEMPTS) {
             match self
-                .status(peer, coin_states, &mut OfferLookup::default())
+                .status(peer, coin_states, &mut OfferLookup::at_peak(peak_height))
                 .await
             {
                 Ok(status) => return Ok(status),
@@ -347,6 +352,7 @@ fn forwardable_spends(
 }
 
 const SUCCESSORS_PER_REQUEST: usize = 64;
+const SINGLETON_PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn successor(coin: &Coin) -> Coin {
     Coin::new(coin.coin_id(), coin.puzzle_hash, coin.amount)
@@ -367,8 +373,18 @@ async fn follow_singleton(
     // and its immediate parent. Intermediate generations may differ.
     let matches =
         |coin: Coin| coin.puzzle_hash == spend.coin.puzzle_hash && coin.amount == spend.coin.amount;
+    // A long history can take many requests when every puzzle changes.
+    // Renew the budget only on progress through the known block range,
+    // never for an endless series of children in a single block.
+    let limit = settlement_height.unwrap_or(lookup.peak_height);
+    let mut last_height = 0;
+    let mut deadline = Instant::now() + SINGLETON_PROGRESS_TIMEOUT;
     let mut parent = None;
     while let Some(height) = state.spent_height {
+        if height > last_height && height <= limit {
+            last_height = height;
+            deadline = Instant::now() + SINGLETON_PROGRESS_TIMEOUT;
+        }
         if settlement_height.is_some_and(|target| height > target) {
             return Ok(false);
         }
@@ -396,21 +412,22 @@ async fn follow_singleton(
             } else {
                 tree_hash_from_bytes(&spend.solution)?
             };
-            if lookup.solution_hash(peer, id, height).await? == expected {
+            if timeout_at(deadline, lookup.solution_hash(peer, id, height)).await?? == expected {
                 matched.insert(id);
                 return Ok(true);
             }
         }
 
-        if !lookup.successors.contains_key(&id) {
-            fetch_successors(peer, genesis_challenge, state, &mut lookup.successors).await?;
+        if !lookup.successors.contains_key(&state) {
+            timeout_at(
+                deadline,
+                fetch_successors(peer, genesis_challenge, state, &mut lookup.successors),
+            )
+            .await??;
         }
-        let Some(child) = lookup.successors.get(&id) else {
+        let Some(Some(child)) = lookup.successors.get(&state) else {
             return Ok(false);
         };
-        if child.created_height != Some(height) {
-            return Err(WalletError::PeerMisbehaved);
-        }
         parent = Some(state.coin);
         state = *child;
     }
@@ -424,7 +441,7 @@ async fn fetch_successors(
     peer: &WalletPeer,
     genesis_challenge: Bytes32,
     state: CoinState,
-    successors: &mut HashMap<Bytes32, CoinState>,
+    successors: &mut HashMap<CoinState, Option<CoinState>>,
 ) -> Result<(), WalletError> {
     // The next ids are predictable. Include the starting coin to distinguish
     // a broken lineage from a peer behind the first lookup.
@@ -440,16 +457,8 @@ async fn fetch_successors(
     // A change of puzzle or amount breaks the prediction. Follow the
     // singleton's actual odd child, if any, and resume from there.
     if batch.len() == 0 {
-        if let Some(child) = peer.try_fetch_singleton_child(state.coin.coin_id()).await? {
-            if child.created_height != state.spent_height
-                || child
-                    .spent_height
-                    .is_some_and(|height| Some(height) < state.spent_height)
-            {
-                return Err(WalletError::PeerMisbehaved);
-            }
-            successors.insert(state.coin.coin_id(), child);
-        }
+        let child = actual_successor(peer, genesis_challenge, state).await?;
+        successors.insert(state, child);
         return Ok(());
     }
     // fetch_coins preserves request order and omits unknown coins.
@@ -464,8 +473,56 @@ async fn fetch_successors(
         {
             return Err(WalletError::PeerMisbehaved);
         }
-        successors.insert(previous.coin.coin_id(), child);
+        successors.insert(previous, Some(child));
         previous = child;
     }
     Ok(())
+}
+
+async fn actual_successor(
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    state: CoinState,
+) -> Result<Option<CoinState>, WalletError> {
+    let id = state.coin.coin_id();
+    let Some(child) = peer.try_fetch_singleton_child(id).await? else {
+        // A rollback of just the last spend doesn't affect the original
+        // offer inputs. Confirm this descendant is still spent before calling it a melt.
+        if peer.fetch_optional_coin(id, genesis_challenge).await? != Some(state) {
+            return Err(WalletError::Reorg);
+        }
+        return Ok(None);
+    };
+    if child.created_height != state.spent_height
+        || child
+            .spent_height
+            .is_some_and(|height| Some(height) < state.spent_height)
+    {
+        return Err(WalletError::PeerMisbehaved);
+    }
+    Ok(Some(child))
+}
+
+#[cfg(test)]
+mod tests {
+    use chia_wallet_sdk::test::PeerSimulator;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_child_after_rollback_is_not_a_melt() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let coin = sim.lock().await.new_coin([7; 32].into(), 1);
+        let genesis = TESTNET11_CONSTANTS.genesis_challenge;
+        let mut previous = peer.fetch_coin(coin.coin_id(), genesis).await?;
+        // The successor prediction saw a spent descendant. Its spend is
+        // rolled back by the time we request the actual child.
+        previous.spent_height = Some(10);
+        assert!(matches!(
+            actual_successor(&peer, genesis, previous).await,
+            Err(WalletError::Reorg)
+        ));
+        Ok(())
+    }
 }
