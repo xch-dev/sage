@@ -28,6 +28,12 @@ pub(crate) const CUSTODY_JOINS: &str = "
         AND option_creator.kind IN (0, 3, 4)";
 
 #[derive(Debug, Clone)]
+pub enum TransactionSearch {
+    Text(String),
+    Address(Bytes32),
+}
+
+#[derive(Debug, Clone)]
 pub struct Transaction {
     pub height: u32,
     pub timestamp: Option<u64>,
@@ -51,12 +57,12 @@ impl Database {
 
     pub async fn transactions(
         &self,
-        find_value: Option<String>,
+        search: Option<TransactionSearch>,
         sort_ascending: bool,
         limit: u32,
         offset: u32,
     ) -> Result<(Vec<Transaction>, u32)> {
-        transactions(&self.pool, find_value, sort_ascending, limit, offset).await
+        transactions(&self.pool, search, sort_ascending, limit, offset).await
     }
 }
 
@@ -152,7 +158,7 @@ async fn transaction(conn: impl SqliteExecutor<'_>, height: u32) -> Result<Optio
 
 async fn transactions(
     conn: impl SqliteExecutor<'_>,
-    find_value: Option<String>,
+    search: Option<TransactionSearch>,
     sort_ascending: bool,
     limit: u32,
     offset: u32,
@@ -163,7 +169,21 @@ async fn transactions(
     let mut query =
         QueryBuilder::new("WITH matching AS (SELECT * FROM transaction_coins WHERE 1=1");
 
-    if let Some(find_value) = find_value {
+    if let Some(TransactionSearch::Address(hash)) = search {
+        // Match the same address shown in history, including the wallet's
+        // custody address inside clawbacks and option underlyings. Keep
+        // unrelated heights out of both the count and the page.
+        query.push(format!(
+            " AND p2_puzzle_hash IN (
+                SELECT hash FROM (
+                    SELECT p2_puzzles.hash, {CUSTODY_COLUMNS}
+                    FROM p2_puzzles
+                    {CUSTODY_JOINS}
+                ) WHERE custody_p2_puzzle_hash = "
+        ));
+        query.push_bind(hash.to_vec());
+        query.push(")");
+    } else if let Some(TransactionSearch::Text(find_value)) = search {
         query.push(" AND (asset_name LIKE ");
         query.push_bind(format!("%{find_value}%"));
         query.push(" OR asset_ticker LIKE ");
@@ -486,6 +506,29 @@ mod tests {
             expected
         );
 
+        // Searching an address must return exactly the coins that display
+        // it, never an outer puzzle or another party's address.
+        for address in [
+            own,
+            arbor,
+            external,
+            cat_puzzle_hash,
+            incoming_v2.tree_hash().into(),
+            unknown,
+        ] {
+            let (found, total) = db
+                .transactions(Some(TransactionSearch::Address(address)), false, 10, 0)
+                .await?;
+            let matching = expected
+                .iter()
+                .filter(|(_, custody)| **custody == Some(address))
+                .map(|(&id, &custody)| (id, custody))
+                .collect::<HashMap<_, _>>();
+            assert_eq!(total, u32::from(!matching.is_empty()));
+            let coins = found.iter().flat_map(|tx| &tx.created).collect::<Vec<_>>();
+            assert_eq!(custody_by_coin(&coins), matching);
+        }
+
         let transaction = db.transaction(HEIGHT).await?.expect("missing transaction");
         assert_eq!(
             custody_by_coin(&transaction.created.iter().collect::<Vec<_>>()),
@@ -523,6 +566,8 @@ mod tests {
             ..token(cat_asset_id, AssetKind::Token)
         })
         .await?;
+
+        tx.insert_external_p2_puzzle(p2_puzzle_hash).await?;
 
         let mut seed = 0u8;
         let mut insert = async |asset_hash: Bytes32, created: u32, spent: Option<u32>| {
@@ -581,22 +626,44 @@ mod tests {
         assert_eq!(total, 3);
         assert_eq!(heights(&page), vec![1, 2]);
 
+        // The same watched address appears at all three heights. Count it
+        // once per height even when we created and spent multiple coins.
+        let (page, total) = db
+            .transactions(Some(TransactionSearch::Address(p2_puzzle_hash)), true, 1, 2)
+            .await?;
+        assert_eq!(total, 3);
+        assert_eq!(heights(&page), vec![3]);
+        assert_eq!(coin_ids(&page[0].spent), vec![spent_later]);
+        assert_eq!(page[0].created.len(), 3);
+
         // A search counts the transactions with a matching coin, and only returns matching coins.
         let (page, total) = db
-            .transactions(Some("TST".to_string()), false, 10, 0)
+            .transactions(
+                Some(TransactionSearch::Text("TST".to_string())),
+                false,
+                10,
+                0,
+            )
             .await?;
         assert_eq!(total, 1);
         assert_eq!(heights(&page), vec![2]);
         assert_eq!(coin_ids(&page[0].created), vec![cat_coin]);
         assert!(page[0].spent.is_empty());
 
-        let (page, total) = db.transactions(Some("2".to_string()), false, 10, 0).await?;
+        let (page, total) = db
+            .transactions(Some(TransactionSearch::Text("2".to_string())), false, 10, 0)
+            .await?;
         assert_eq!(total, 1);
         assert_eq!(heights(&page), vec![2]);
         assert_eq!(page[0].created.len(), 5);
 
         let (page, total) = db
-            .transactions(Some("nothing".to_string()), false, 10, 0)
+            .transactions(
+                Some(TransactionSearch::Text("nothing".to_string())),
+                false,
+                10,
+                0,
+            )
             .await?;
         assert_eq!(total, 0);
         assert!(page.is_empty());

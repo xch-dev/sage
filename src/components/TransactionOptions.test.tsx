@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+
+import { i18n } from '@lingui/core';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { TransactionOptions } from './TransactionOptions';
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it('submits a search once while the router is still applying the change', () => {
+  i18n.loadAndActivate({ locale: 'en', messages: {} });
+  vi.useFakeTimers();
+  const change = vi.fn();
+  const options = (search: string) => (
+    <TransactionOptions
+      params={{
+        page: 2,
+        pageSize: 10,
+        ascending: false,
+        summarized: true,
+        search,
+      }}
+      onParamsChange={(params) => change(params)}
+      renderPagination={() => null}
+    />
+  );
+
+  const { rerender } = render(options(''));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '42' } });
+  act(() => vi.advanceTimersByTime(400));
+
+  // The loading overlay re-renders the parent before the URL changes.
+  rerender(options(''));
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(change).toHaveBeenCalledWith({ search: '42', page: 1 });
+
+  rerender(options('42'));
+  fireEvent.click(screen.getByLabelText('Clear search'));
+  act(() => vi.advanceTimersByTime(400));
+  rerender(options('42'));
+  expect(change).toHaveBeenCalledTimes(2);
+  expect(change).toHaveBeenLastCalledWith({ search: '', page: 1 });
+});

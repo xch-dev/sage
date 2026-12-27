@@ -47,8 +47,10 @@ export function Transactions() {
     setIsOptionsVisible(entry.isIntersecting);
   });
 
+  const latestRequest = useRef(0);
   const updateTransactions = useCallback(
     async (showLoader: boolean) => {
+      const request = ++latestRequest.current;
       if (showLoader) setIsLoading(true);
 
       try {
@@ -59,17 +61,22 @@ export function Transactions() {
             page,
             pageSize,
           }),
-          commands.getPendingTransactions({}),
+          // Only confirmed transactions support filtering and export.
+          search ? null : commands.getPendingTransactions({}),
         ]);
 
+        // A slower previous search must not replace the current results.
+        if (request !== latestRequest.current) return;
         setTransactions(result.transactions);
         setTotalTransactions(result.total);
-        setPendingTransactions(pendingResult.transactions);
+        setPendingTransactions(pendingResult?.transactions ?? []);
       } catch (error: unknown) {
-        addError(error as CustomError);
+        if (request === latestRequest.current) addError(error as CustomError);
       } finally {
-        setIsLoading(false);
-        setIsPaginationLoading(false);
+        if (request === latestRequest.current) {
+          setIsLoading(false);
+          setIsPaginationLoading(false);
+        }
       }
     },
     [search, page, pageSize, ascending, addError],
@@ -91,6 +98,7 @@ export function Transactions() {
     });
 
     return () => {
+      latestRequest.current++;
       unlisten.then((u) => u());
     };
   }, [updateTransactions]);
@@ -169,7 +177,8 @@ export function Transactions() {
         <ReceiveAddress />
       </Header>
       <Container>
-        {transactions.length === 0 &&
+        {!search &&
+          transactions.length === 0 &&
           pendingTransactions.length === 0 &&
           !isLoading &&
           !isPaginationLoading && (

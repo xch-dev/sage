@@ -1,4 +1,4 @@
-import { useDebounce } from '@/hooks/useDebounce';
+import { DebouncedSearchInput } from '@/components/DebouncedSearchInput';
 import {
   SetTransactionParams,
   TransactionParams,
@@ -12,11 +12,8 @@ import {
   FileInput,
   List,
   ListFilter,
-  SearchIcon,
   Settings2,
-  XIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { Button } from './ui/button';
 import {
   DropdownMenu,
@@ -25,7 +22,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
-import { Input } from './ui/input';
 
 const optionsPaginationVariants = {
   enter: { opacity: 1, y: 0 },
@@ -50,18 +46,6 @@ export function TransactionOptions({
   onImportSpendBundle,
 }: TransactionOptionsProps) {
   const { search, ascending, summarized } = params;
-  const [searchValue, setSearchValue] = useState(search);
-  const debouncedSearch = useDebounce(searchValue, 400);
-
-  useEffect(() => {
-    setSearchValue(search);
-  }, [search]);
-
-  useEffect(() => {
-    if (debouncedSearch !== search) {
-      onParamsChange({ search: debouncedSearch, page: 1 });
-    }
-  }, [debouncedSearch, search, onParamsChange]);
 
   return (
     <div
@@ -69,34 +53,11 @@ export function TransactionOptions({
       role='toolbar'
       aria-label={t`Transaction filtering and sorting options`}
     >
-      <div className='relative flex-1' role='search'>
-        <div className='relative'>
-          <SearchIcon
-            className='absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground'
-            aria-hidden='true'
-          />
-          <Input
-            value={searchValue}
-            aria-label={t`Search transactions...`}
-            title={t`Search transactions...`}
-            placeholder={t`Search transactions...`}
-            onChange={(e) => setSearchValue(e.target.value)}
-            className='w-full pl-8 pr-8'
-          />
-        </div>
-        {searchValue && (
-          <Button
-            variant='ghost'
-            size='icon'
-            title={t`Clear search`}
-            aria-label={t`Clear search`}
-            className='absolute right-0 top-0 h-full px-2 hover:bg-transparent'
-            onClick={() => setSearchValue('')}
-          >
-            <XIcon className='h-4 w-4' aria-hidden='true' />
-          </Button>
-        )}
-      </div>
+      <DebouncedSearchInput
+        value={search || null}
+        onChange={(value) => onParamsChange({ search: value ?? '', page: 1 })}
+        placeholder={t`Search transactions...`}
+      />
 
       <div className='flex items-center justify-between'>
         <AnimatePresence mode='wait'>

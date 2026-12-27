@@ -46,11 +46,12 @@ use sage_api::{
     CoinSortMode, CoinSpendJson, CreateDid, CreateTransaction, GetAreCoinsSpendable, GetCats,
     GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft, GetNftMetadataUpdater,
     GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions, GetSyncStatus,
-    GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
-    Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
-    NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
-    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat,
-    UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
+    GetToken, GetTransactions, GetVersion, GetWallet, HandleFilterMode, HandleStatus,
+    HandleVerification, Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login,
+    LookupAddressHandles, MakeOffer, NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount,
+    OfferAsset, OfferRecordStatus, ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction,
+    TakeOffer, UpdateCat, UpdateNftAction, ViewCoinSpends, ViewOffer,
+    wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -341,6 +342,40 @@ async fn test_initial_state() -> Result<()> {
         "txch19hutewzq3z4l6y3fsw5laatre79tuz5p43jlvag0yz466xx9l7vs4vnpem"
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_transaction_search_by_wallet_address() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let fingerprint = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint }).await?;
+    app.wait_for_coins().await;
+
+    let search = |find_value| GetTransactions {
+        find_value,
+        offset: 0,
+        limit: 10,
+        ascending: false,
+    };
+    let history = app.get_transactions(search(None)).await?;
+    assert_eq!(history.total, 1);
+    let coin = &history.transactions[0].created[0];
+    let address = coin.address.clone().expect("wallet address");
+
+    let found = app.get_transactions(search(Some(address.clone()))).await?;
+    assert_eq!(found.total, 1);
+    assert_eq!(found.transactions[0].created[0].coin_id, coin.coin_id);
+
+    // The same bytes under another network's prefix or an NFT launcher
+    // prefix must not match the wallet address.
+    let hash = Address::decode(&address)?.puzzle_hash;
+    for prefix in ["xch", "nft"] {
+        let other = Address::new(hash, prefix.to_string()).encode()?;
+        let result = app.get_transactions(search(Some(other))).await?;
+        assert_eq!(result.total, 0);
+        assert!(result.transactions.is_empty());
+    }
     Ok(())
 }
 
