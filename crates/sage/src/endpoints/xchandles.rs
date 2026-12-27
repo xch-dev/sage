@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,10 +20,10 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
-    verify_pending_transfer,
+    Wallet, WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store,
+    resolve_handle, verify_pending_transfer,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
 
 use crate::{Error, Result, Sage, parse_hash, unconfirmed_change};
@@ -57,28 +58,75 @@ fn parse_handle(input: &str) -> Result<Handle> {
     Ok(Handle::parse(input).map_err(XchandlesError::from)?)
 }
 
-impl Sage {
-    pub async fn resolve_handle(&self, req: ResolveHandle) -> Result<ResolveHandleResponse> {
-        self.prepare_handle_lookup(req)?.await
+/// A peer selected for the original handle lookup. No network or database requests
+/// are made until the caller runs the lookup.
+#[derive(Debug)]
+pub struct HandleLookup {
+    wallet: Arc<Wallet>,
+    handle: Handle,
+    prefix: String,
+    registry: Bytes32,
+    peer: LookupResult<(WalletPeer, u32)>,
+    client: LookupResult<XchandlesClient>,
+    now: u64,
+    deadline: Instant,
+}
+
+impl HandleLookup {
+    pub async fn resolve(self) -> Result<ResolveHandleResponse> {
+        let prefix = self.prefix.clone();
+        let resolution = Box::pin(self.resolve_mapping()).await?;
+        Ok(ResolveHandleResponse {
+            handle: Sage::encode_handle_record(prefix, &resolution, unix_now())?,
+        })
     }
 
-    /// Captures the network and wallet used for this lookup, so a caller can release the
-    /// Sage read lock before waiting for a peer, the API or the database.
+    async fn resolve_mapping(self) -> Result<HandleResolution> {
+        let lookup = async {
+            let (peer, peak_height) = self.peer?;
+            let client = self.client?;
+            resolve_handle(
+                &client,
+                &peer,
+                self.wallet.genesis_challenge,
+                self.registry,
+                &self.handle,
+                async { Ok(chain_tip(&peer, peak_height).await?) },
+            )
+            .await
+        };
+        let lookup = async {
+            timeout_at(self.deadline, Box::pin(lookup))
+                .await
+                .unwrap_or(Err(XchandlesError::Timeout))
+        };
+        Ok(resolve_and_store(
+            &self.wallet.shared_db,
+            self.registry,
+            &self.handle,
+            self.now,
+            lookup,
+        )
+        .await?)
+    }
+}
+
+impl Sage {
+    pub async fn resolve_handle(&self, req: ResolveHandle) -> Result<ResolveHandleResponse> {
+        self.prepare_handle_lookup(req).await?.resolve().await
+    }
+
+    /// Callers that let go of the Sage lock during peer selection must recheck the
+    /// active wallet and network after selection, before running the lookup.
     pub fn prepare_handle_lookup(
         &self,
         req: ResolveHandle,
-    ) -> Result<impl Future<Output = Result<ResolveHandleResponse>> + use<>> {
-        let handle = parse_handle(&req.handle)?;
-        let config = self.xchandles_config()?;
-        let prefix = self.network().prefix();
-        let lookup = self.resolve_verified(&config, &handle, unix_now());
-
-        Ok(async move {
-            let resolution = lookup.await?;
-            Ok(ResolveHandleResponse {
-                handle: Self::encode_handle_record(prefix, &resolution, unix_now())?,
-            })
-        })
+    ) -> impl Future<Output = Result<HandleLookup>> + use<> {
+        let lookup = parse_handle(&req.handle).and_then(|handle| {
+            let config = self.xchandles_config()?;
+            Ok(self.prepare_verified(&config, &handle, unix_now()))
+        });
+        async move { lookup?.await }
     }
 
     /// Verifies a handle and records the outcome in the store, falling back to a recently
@@ -306,42 +354,46 @@ impl Sage {
 
     /// Verifies a handle against the chain and records the outcome in the store, falling
     /// back to a recently verified mapping only if the handle can't be verified right now.
-    fn resolve_verified(
+    async fn resolve_verified(
         &self,
         config: &XchandlesConfig,
         handle: &Handle,
         now: u64,
-    ) -> impl Future<Output = Result<HandleResolution>> + use<> {
+    ) -> Result<HandleResolution> {
+        let lookup = self.prepare_verified(config, handle, now).await?;
+        Box::pin(lookup.resolve_mapping()).await
+    }
+
+    fn prepare_verified(
+        &self,
+        config: &XchandlesConfig,
+        handle: &Handle,
+        now: u64,
+    ) -> impl Future<Output = Result<HandleLookup>> + use<> {
         let wallet = self.wallet();
         let peer = self.verification_peer();
         let client = self.xchandles_client(config);
         let registry = config.registry_launcher_id;
+        let prefix = self.network().prefix();
         let handle = handle.clone();
 
         async move {
             let wallet = wallet?;
-            let lookup = async {
-                let (peer, peak_height) = peer.await?;
-                let client = client?;
-
-                resolve_handle(
-                    &client,
-                    &peer,
-                    wallet.genesis_challenge,
-                    registry,
-                    &handle,
-                    async { Ok(chain_tip(&peer, peak_height).await?) },
-                )
+            // Selecting a peer and querying the network share one timeout.
+            let deadline = Instant::now() + RESOLVE_TIMEOUT;
+            let peer = timeout_at(deadline, peer)
                 .await
-            };
-
-            let lookup = async {
-                timeout(RESOLVE_TIMEOUT, Box::pin(lookup))
-                    .await
-                    .unwrap_or(Err(XchandlesError::Timeout))
-            };
-
-            Ok(resolve_and_store(&wallet.shared_db, registry, &handle, now, lookup).await?)
+                .unwrap_or(Err(XchandlesError::Timeout));
+            Ok(HandleLookup {
+                wallet,
+                handle,
+                prefix,
+                registry,
+                peer,
+                client,
+                now,
+                deadline,
+            })
         }
     }
 

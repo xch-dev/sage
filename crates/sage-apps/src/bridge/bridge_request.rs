@@ -10,12 +10,12 @@ use crate::{
     BridgeOrigin, BridgeRegistry, BridgeRegistryKind, BridgeTools, MAX_PENDING_APPROVALS_PER_APP,
     PendingBridgeApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
     RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp,
-    SystemBridgeCapability, UserBridgeCapability, active_wallet_fingerprint, assert_bridge_origin,
-    bridge_subscription, comms_debug, emit_bridge_response_to_app,
-    emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
-    ensure_approval_expiry_loop, get_system_capability_definition, get_user_capability_definition,
-    list_pending_approvals, resolve_app, start_bridge_approval_runtime, subscribe_bridge,
-    sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    SystemBridgeCapability, UserBridgeCapability, assert_bridge_origin, bridge_subscription,
+    comms_debug, emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
+    ensure_app_is_enabled_for_scope, ensure_approval_expiry_loop, get_system_capability_definition,
+    get_user_capability_definition, list_pending_approvals, resolve_app,
+    start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
+    take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -356,16 +356,15 @@ async fn request_approval(
     subscribed: bool,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
-    let approved_fingerprint = {
-        let sage = app_state.read().await;
-        if let Err(err) = approval.check_handle_wallet(&sage) {
+    let approved_fingerprint = match approval.approval_fingerprint(app_state).await {
+        Ok(fingerprint) => fingerprint,
+        Err(err) => {
             return Ok(RustBridgeInvokeResult::error(
                 &request.id,
                 err.code,
                 err.message,
             ));
         }
-        active_wallet_fingerprint(&sage)
     };
     let (waiting_request, answer) = if subscribed {
         (None, None)

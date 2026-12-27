@@ -99,11 +99,17 @@ pub struct WalletSendXchHandle {
     /// Why the handle couldn't be resolved, in which case the send can't be approved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Only the wallet instance used for the lookup can approve it. A network switch
-    /// also replaces the wallet, even if its fingerprint stays the same.
     #[serde(skip)]
     #[specta(skip)]
-    pub(crate) wallet: Weak<Wallet>,
+    pub(crate) wallet: HandleApprovalWallet,
+}
+
+/// Only this wallet session can approve the lookup. A failed network switch can
+/// leave the original wallet open with a different network selected.
+#[derive(Debug, Clone)]
+pub(crate) struct HandleApprovalWallet {
+    pub wallet: Weak<Wallet>,
+    pub network: String,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
