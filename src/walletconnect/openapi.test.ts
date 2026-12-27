@@ -110,6 +110,23 @@ describe('WalletConnect OpenAPI', () => {
     );
   });
 
+  it('distinguishes queued transactions from peer acceptance', () => {
+    for (const name of [
+      'chia_send',
+      'chia_createPartialOffer',
+      'chia_takeOffer',
+      'chia_cancelOffer',
+      'chia_bulkMintNfts',
+    ]) {
+      expect(spec.paths['/' + name].post.description).toMatch(
+        /queue.*broadcast/,
+      );
+    }
+    expect(spec.paths['/chia_cancelOffer'].post.description).toMatch(
+      /taken.*cancellation confirms/,
+    );
+  });
+
   it('explains the effect of asset filters and the limits of peer acknowledgements', () => {
     for (const name of ['chip0002_getAssetBalance', 'chip0002_getAssetCoins']) {
       expect(spec.paths['/' + name].post.description).toMatch(
@@ -139,7 +156,9 @@ describe('WalletConnect OpenAPI', () => {
     expect(spec.paths['/chia_takeOffer'].post.description).toContain(
       'transaction ID',
     );
-    expect(schemas.Handle.description).toMatch(/status.*previousAddress.*null/);
+    expect(schemas.Handle.description).toMatch(
+      /status.*changed.*resolved address.*verification.*previousAddress.*null/,
+    );
     expect(spec.info.description).toContain('error.data');
     expect(spec.info.description).toContain('recipients');
     expect(spec.info.description).toContain('too_many_pending_requests');
@@ -159,7 +178,7 @@ describe('WalletConnect OpenAPI', () => {
     expect(schemas.OfferAsset.description).toMatch(/requested.*"0"/);
     expect(
       spec.paths['/chip0002_filterUnlockedCoins'].post.description,
-    ).toMatch(/reserved.*chip0002_getAssetCoins/);
+    ).toMatch(/excludes.*mempool.*reserved.*chip0002_getAssetCoins/);
     expect(spec.paths['/chia_importOffer'].post.description).toMatch(
       /maker.*reserves/,
     );

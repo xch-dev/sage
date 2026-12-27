@@ -22,6 +22,8 @@ const assetFilter =
   'A null `type` always selects XCH and ignores `assetId`. For a CAT set `type` to `cat` and pass a 64-digit hex ID without `0x`. For `nft` or `did`, use a Bech32m ID (`nft1…` or `did:chia:1…`) or null for the entire category.';
 const balances =
   'Both amounts are decimal strings in mojos. `confirmed` is the owned total, including pending outputs and coins locked in offers. `spendable` is the amount available to select.';
+const queued =
+  'Sage queues a signed transaction locally. The result can precede broadcast, peer acceptance and on-chain confirmation.';
 const messageEncoding =
   'Sage decodes nonempty hex strings with or without a `0x` prefix and rejects an odd number of hex digits. For example, `"123456"` decodes to three bytes. Other messages use UTF-8. Sage signs the CLVM tree hash of the pair `("Chia Signed Message" . decoded_message)` and returns the signature in hex.';
 const partialTerms =
@@ -49,7 +51,7 @@ const methods = {
   chip0002_filterUnlockedCoins: [
     'Coins',
     'Filter coin IDs',
-    'Pass coin IDs in `coinNames`. The returned `coin_ids` can include pending outputs and coins reserved by normal offers. For selectable inputs use `chip0002_getAssetCoins` with `includedLocked` omitted or false.',
+    'Pass coin IDs in `coinNames`. Sage excludes coins linked to transactions in its local mempool. The returned `coin_ids` can include coins reserved by normal offers. For selectable inputs use `chip0002_getAssetCoins` with `includedLocked` omitted or false.',
   ],
   chip0002_getAssetCoins: [
     'Coins',
@@ -89,7 +91,8 @@ const methods = {
   chia_createPartialOffer: [
     'Offers',
     'Create a partially fillable offer',
-    'Trades two different fungible assets (XCH or CATs) in positive whole mojos. `fee` pays for creation and `requiredFee` applies per fill. `minRequestAmount` must be between one mojo (the default) and the requested amount inclusive. Sage locks the funds on chain. Wait for the funding transaction to confirm before sharing the returned offer. Optional `expiresAt` uses Unix seconds. Expiry stops fills, but the maker must cancel to recover remaining funds.',
+    'Trades two different fungible assets (XCH or CATs) in positive whole mojos. `fee` pays for creation and `requiredFee` applies per fill. `minRequestAmount` must be between one mojo (the default) and the requested amount inclusive. The funding transaction locks the offered funds on chain. Wait for it to confirm before sharing the returned offer. Optional `expiresAt` uses Unix seconds. Expiry stops fills, but the maker must cancel to recover remaining funds. ' +
+      queued,
   ],
   chia_importOffer: [
     'Offers',
@@ -99,12 +102,13 @@ const methods = {
   chia_takeOffer: [
     'Offers',
     'Take an offer',
-    'Submits the trade and returns the transaction ID in `id`. For a partial offer, `amount` is the payment in mojos of the requested asset. Omit it to take the remainder. Each fill adds `requiredFee` to the network `fee`, which the user can edit during approval. For a normal offer, omit `amount` and take the whole offer.',
+    'Returns the transaction ID in `id`. For a partial offer, `amount` is the payment in mojos of the requested asset. Omit it to take the remainder. Each fill adds `requiredFee` to the network `fee`, which the user can edit during approval. For a normal offer, omit `amount` and take the whole offer. ' +
+      queued,
   ],
   chia_cancelOffer: [
     'Offers',
     'Cancel an offer',
-    'By default Sage submits an on-chain cancellation. Setting `offChain` to true only removes the local record and leaves shared copies usable. A partial offer with unknown terms can be removed locally. Import its terms before cancelling on chain. A partial offer with known terms must be completed or cancelled before removal, even after expiry.',
+    'By default Sage requests an on-chain cancellation. Assume the offer can still be taken until the cancellation confirms. Setting `offChain` to true only removes the local record and leaves shared copies usable. A partial offer with unknown terms can be removed locally. Import its terms before cancelling on chain. A partial offer with known terms must be completed or cancelled before removal, even after expiry. For on-chain cancellation, Sage queues the signed transaction and can return before broadcast or peer acceptance.',
   ],
   chia_getAllOffers: [
     'Offers',
@@ -126,7 +130,8 @@ const methods = {
   chia_bulkMintNfts: [
     'NFTs',
     'Mint multiple NFTs',
-    'Mints NFTs with the supplied DID and submits the transaction. Returns the NFT IDs. Each nonempty URI list needs its corresponding hash.',
+    'Mints NFTs with the supplied DID and returns the NFT IDs. Each nonempty URI list needs its corresponding hash. ' +
+      queued,
   ],
   chia_getWalletBalances: [
     'Tokens',
@@ -138,7 +143,8 @@ const methods = {
   chia_send: [
     'Tokens',
     'Send XCH or a CAT',
-    'Omit `assetId` for XCH or supply a CAT asset ID. The wallet signs and submits the payment. Amount and fee are in mojos. Encode each entry in `memos` as even-length hex without a `0x` prefix.',
+    'Omit `assetId` for XCH or supply a CAT asset ID. Amount and fee are in mojos. Encode each entry in `memos` as even-length hex without a `0x` prefix. ' +
+      queued,
   ],
   chia_updateCat: [
     'Tokens',
@@ -321,7 +327,7 @@ export function walletConnectOpenApi(version: string) {
     .add(wire.handleRecord, {
       id: 'Handle',
       description:
-        'Use `status` to detect ownership changes. Handle lookups always return `previousAddress`, `lastSentAddress` and `changedFrom` as null. Approved contact results may include that history.',
+        'A `status` of `changed` flags an unacknowledged change to the resolved address. Check `verification` before relying on the mapping. `cached` means Sage read a stored mapping. Handle lookups always return `previousAddress`, `lastSentAddress` and `changedFrom` as null. Approved contact results may include that history.',
     })
     .add(wire.handleSlot, {
       id: 'HandleSlot',
