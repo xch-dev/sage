@@ -27,6 +27,21 @@ fn require_cat(asset: Asset) -> Result<Asset> {
     Ok(asset)
 }
 
+fn empty_cat(hash: Bytes32, hidden_puzzle_hash: Option<Bytes32>) -> Asset {
+    Asset {
+        hash,
+        hidden_puzzle_hash,
+        kind: AssetKind::Token,
+        precision: 3,
+        name: None,
+        ticker: None,
+        icon_url: None,
+        description: None,
+        is_sensitive_content: false,
+        is_visible: true,
+    }
+}
+
 impl CatLookup {
     async fn lookup(
         db: &Database,
@@ -146,30 +161,14 @@ impl Sage {
             timeout(Duration::from_secs(5), DexieCat::fetch(asset_id, testnet)).await
         {
             Asset {
-                hash: asset_id,
                 name: asset.name,
                 ticker: asset.ticker,
-                precision: 3,
                 icon_url: asset.icon_url,
                 description: asset.description,
-                is_sensitive_content: false,
-                is_visible: true,
-                hidden_puzzle_hash: asset.hidden_puzzle_hash.or(hidden_puzzle_hash),
-                kind: AssetKind::Token,
+                ..empty_cat(asset_id, asset.hidden_puzzle_hash.or(hidden_puzzle_hash))
             }
         } else {
-            Asset {
-                hash: asset_id,
-                name: None,
-                ticker: None,
-                precision: 3,
-                icon_url: None,
-                description: None,
-                is_sensitive_content: false,
-                is_visible: true,
-                hidden_puzzle_hash,
-                kind: AssetKind::Token,
-            }
+            empty_cat(asset_id, hidden_puzzle_hash)
         }
     }
 
@@ -278,21 +277,6 @@ mod tests {
 
     use super::*;
 
-    fn asset(hash: Bytes32, hidden_puzzle_hash: Option<Bytes32>) -> Asset {
-        Asset {
-            hash,
-            hidden_puzzle_hash,
-            kind: AssetKind::Token,
-            precision: 3,
-            name: None,
-            ticker: None,
-            icon_url: None,
-            description: None,
-            is_sensitive_content: false,
-            is_visible: true,
-        }
-    }
-
     async fn database() -> Result<Database> {
         let pool = SqlitePool::connect("sqlite::memory:").await?;
         sqlx::migrate!("../../migrations").run(&pool).await?;
@@ -331,7 +315,7 @@ mod tests {
             if id == Bytes32::new([order[0]; 32]) {
                 first.notified().await;
             }
-            Ok(CatLookup::Fetched(asset(id, hint)))
+            Ok(CatLookup::Fetched(empty_cat(id, hint)))
         }));
         assert!(poll!(cats.try_next()).is_pending());
         assert_eq!(started.get(), 4);
@@ -363,7 +347,7 @@ mod tests {
                     tokio::task::yield_now().await;
                     return Err(Error::NotLoggedIn);
                 }
-                Ok(CatLookup::Fetched(asset(id, hint)))
+                Ok(CatLookup::Fetched(empty_cat(id, hint)))
             },
         )
         .try_collect::<Vec<_>>()
@@ -386,7 +370,7 @@ mod tests {
         let mut amounts = IndexMap::new();
         for id in 1..=6 {
             let hash = Bytes32::new([id; 32]);
-            db.insert_asset(asset(hash, None)).await?;
+            db.insert_asset(empty_cat(hash, None)).await?;
             amounts.insert(hash, u128::from(id));
         }
 
@@ -405,7 +389,7 @@ mod tests {
         let db = database().await?;
         let id = Bytes32::new([1; 32]);
         let saved = Some(Bytes32::new([2; 32]));
-        db.insert_asset(asset(id, saved)).await?;
+        db.insert_asset(empty_cat(id, saved)).await?;
 
         let mut info = AssetInfo::new();
         info.insert_cat(id, CatAssetInfo::new(Some(Bytes32::new([3; 32]))))?;
@@ -424,10 +408,10 @@ mod tests {
         let db = database().await?;
         let id = Bytes32::new([1; 32]);
         let hint = Some(Bytes32::new([2; 32]));
-        let pending = CatLookup::lookup(&db, id, async { asset(id, hint) }).await?;
+        let pending = CatLookup::lookup(&db, id, async { empty_cat(id, hint) }).await?;
 
         // An offer can request a CAT with the same ID as an NFT that sync is discovering.
-        let mut nft = asset(id, None);
+        let mut nft = empty_cat(id, None);
         nft.kind = AssetKind::Nft;
         nft.name = Some("Existing NFT".to_string());
         db.insert_asset(nft.clone()).await?;
@@ -477,9 +461,9 @@ mod tests {
             IndexMap::from([(id, 100)]),
             |id, hint| async move {
                 // Both offers miss before the first lookup commits.
-                let earlier = CatLookup::lookup(db, id, async { asset(id, first) }).await?;
+                let earlier = CatLookup::lookup(db, id, async { empty_cat(id, first) }).await?;
                 let pending =
-                    CatLookup::lookup(db, id, async { asset(id, catalog.or(hint)) }).await?;
+                    CatLookup::lookup(db, id, async { empty_cat(id, catalog.or(hint)) }).await?;
                 assert_eq!(earlier.resolve(db, first).await?.hidden_puzzle_hash, first);
                 if has_coin {
                     add_wallet_coin(db, id).await?;
@@ -515,10 +499,10 @@ mod tests {
         let db = database().await?;
         let id = Bytes32::new([1; 32]);
         let revocation = Some(Bytes32::new([2; 32]));
-        let pending = CatLookup::lookup(&db, id, async { asset(id, revocation) }).await?;
+        let pending = CatLookup::lookup(&db, id, async { empty_cat(id, revocation) }).await?;
 
         // The offer missed the cache, but a catalog refresh or coin sync filled it first.
-        let mut current = asset(id, None);
+        let mut current = empty_cat(id, None);
         current.name = Some("Current".to_string());
         db.insert_asset(current.clone()).await?;
         if has_coin {
@@ -558,7 +542,7 @@ mod tests {
         let first = Bytes32::new([1; 32]);
         let later = Bytes32::new([2; 32]);
         let revocation = Some(Bytes32::new([3; 32]));
-        let mut stale = asset(later, None);
+        let mut stale = empty_cat(later, None);
         stale.name = Some("Stale".to_string());
         stale.ticker = Some("OLD".to_string());
         let pending = &Cell::new(Some(if already_cached {
@@ -577,7 +561,7 @@ mod tests {
             |id, hint| async move {
                 if id == first {
                     release.notified().await;
-                    return Ok(CatLookup::Fetched(asset(id, hint)));
+                    return Ok(CatLookup::Fetched(empty_cat(id, hint)));
                 }
                 Ok(pending.take().unwrap())
             }
@@ -586,7 +570,7 @@ mod tests {
         assert!(pending.take().is_none());
 
         // While the first CAT is still looking up, sync learns that the second is revocable.
-        let mut current = asset(later, revocation);
+        let mut current = empty_cat(later, revocation);
         current.name = Some("Current".to_string());
         current.ticker = Some("NEW".to_string());
         let mut tx = db.tx().await?;

@@ -2628,6 +2628,11 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
         .token;
     assert!(token.is_none(), "a DID isn't a token: {token:?}");
 
+    assert!(matches!(
+        app.sage.read().await.cache_cat(did_hash, None).await,
+        Err(sage::Error::MissingCat(hash)) if hash == did_hash
+    ));
+
     let offer = offer_requesting_cats([(did_hash, None, [1, 2])])?;
     assert!(
         app.view_offer(ViewOffer {
