@@ -18,13 +18,22 @@ Each agent gets its own token. A token only grants the capabilities and wallets 
 4. Choose whether it **can ask for more permissions**. You approve each request, so this starts on.
 5. Click **Create**. The token is shown once. Copy it now, because Sage stores only a hash and cannot show it again.
 
-Sage also shows two ready-to-use snippets, filled in with the real port and token.
+Sage also shows how to set up each client, filled in with the real port and token.
 
 Claude Code:
 
 ```sh
 claude mcp add --transport http sage http://127.0.0.1:9258/mcp --header "Authorization: Bearer <token>"
 ```
+
+Codex:
+
+```sh
+export SAGE_AGENT_TOKEN="<token>"
+codex mcp add sage --url http://127.0.0.1:9258/mcp --bearer-token-env-var SAGE_AGENT_TOKEN
+```
+
+Codex saves the variable's name, not the token, and reads the token each time it starts. To use it in other terminals, add the first line to your shell profile. In PowerShell the first line is `$env:SAGE_AGENT_TOKEN = "<token>"`.
 
 Other MCP clients (JSON config):
 
@@ -88,7 +97,7 @@ If the wallet can't cover a request you approved, the agent gets `insufficient_f
 
 - **Edit** changes an agent's name, wallet scope, capabilities and whether it can ask for more. Changes apply on the agent's very next request, and to calls that are still waiting to run.
 - **Pause** stops an agent and ends its requests, but keeps its permissions and token. **Resume** lets it go on.
-- **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Update your client with the new token.
+- **Rotate token** (in the edit dialog) issues a new token and immediately invalidates the old one. Sage shows the setup again with the new token. For Claude Code it also removes the old server first, because `claude mcp add` won't replace it.
 - **Revoke** deletes the agent after a confirmation. Its token stops working immediately, even for connected clients.
 
 If the current wallet is outside an agent's scope, calls that act on the wallet fail with `wallet_not_in_scope` until you switch back. Deleting a wallet drops it from every agent's selected wallets, so importing it again later doesn't give an agent access back. An agent allowed to use all wallets can use it again.

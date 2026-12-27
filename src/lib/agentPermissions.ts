@@ -168,29 +168,44 @@ export function isValidAgentPort(value: string): boolean {
   return port >= MIN_AGENT_PORT && port <= MAX_AGENT_PORT;
 }
 
+/** Where Codex looks for the token, since it can't be passed to its setup command. */
+export const AGENT_TOKEN_VARIABLE = 'SAGE_AGENT_TOKEN';
+
 export interface McpClientSnippets {
   claudeCode: string;
+  codex: string;
   json: string;
 }
 
-// The setup snippets shown with a new token, for Claude Code and for other MCP clients.
+// The setup snippets shown with a new token. Claude Code won't overwrite a server it already has, so
+// a replaced token needs that one removed first.
 export function mcpClientSnippets(
   token: string,
   port: number,
+  { replaced = false, windows = false } = {},
 ): McpClientSnippets {
   const url = `http://127.0.0.1:${port}/mcp`;
+  const add = `claude mcp add --transport http sage ${url} --header "Authorization: Bearer ${token}"`;
+  const setVariable = windows
+    ? `$env:${AGENT_TOKEN_VARIABLE} = "${token}"`
+    : `export ${AGENT_TOKEN_VARIABLE}="${token}"`;
 
   return {
-    claudeCode: `claude mcp add --transport http sage ${url} --header "Authorization: Bearer ${token}"`,
-    json: JSON.stringify({
-      mcpServers: {
-        sage: {
-          type: 'http',
-          url,
-          headers: { Authorization: `Bearer ${token}` },
+    claudeCode: replaced ? `claude mcp remove sage\n${add}` : add,
+    codex: `${setVariable}\ncodex mcp add sage --url ${url} --bearer-token-env-var ${AGENT_TOKEN_VARIABLE}`,
+    json: JSON.stringify(
+      {
+        mcpServers: {
+          sage: {
+            type: 'http',
+            url,
+            headers: { Authorization: `Bearer ${token}` },
+          },
         },
       },
-    }),
+      null,
+      2,
+    ),
   };
 }
 

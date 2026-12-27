@@ -250,6 +250,25 @@ describe('mcpClientSnippets', () => {
     );
   });
 
+  it('removes the old Claude Code server before adding a replaced token', () => {
+    const { claudeCode } = mcpClientSnippets(token, 9300, { replaced: true });
+    expect(claudeCode.split('\n')).toEqual([
+      'claude mcp remove sage',
+      mcpClientSnippets(token, 9300).claudeCode,
+    ]);
+  });
+
+  it('sets the variable Codex reads the token from, as the shell needs it', () => {
+    const add =
+      'codex mcp add sage --url http://127.0.0.1:9300/mcp --bearer-token-env-var SAGE_AGENT_TOKEN';
+    expect(mcpClientSnippets(token, 9300).codex).toBe(
+      `export SAGE_AGENT_TOKEN="${token}"\n${add}`,
+    );
+    expect(mcpClientSnippets(token, 9300, { windows: true }).codex).toBe(
+      `$env:SAGE_AGENT_TOKEN = "${token}"\n${add}`,
+    );
+  });
+
   it('builds a JSON client config for the port and token', () => {
     expect(JSON.parse(mcpClientSnippets(token, 9300).json)).toEqual({
       mcpServers: {

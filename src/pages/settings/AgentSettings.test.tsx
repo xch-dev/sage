@@ -17,6 +17,7 @@ const commands = vi.hoisted(() => ({
   agentsGetServerStatus: vi.fn(),
   agentsListAgents: vi.fn(),
   agentsListCapabilities: vi.fn(),
+  agentsRotateAgentToken: vi.fn(),
   agentsSetPaused: vi.fn(),
   agentsUpdateAgent: vi.fn(),
   getWallets: vi.fn(async () => ({ wallets: [] })),
@@ -24,6 +25,10 @@ const commands = vi.hoisted(() => ({
 }));
 
 const addError = vi.hoisted(() => vi.fn());
+const writeText = vi.hoisted(() => vi.fn());
+
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText }));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
 
 vi.mock('@/bindings', () => ({
   commands,
@@ -145,5 +150,32 @@ describe('AgentSettings', () => {
       name: 'Can ask for more permissions',
     });
     expect(ask.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('shows how to connect each client once an agent has a token', async () => {
+    commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    await screen.findByRole('heading', { name: 'Connect Trading bot' });
+    // Not Done or Close, where a stray Enter would lose the token.
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { name: 'Claude Code' }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy commands' }));
+    await screen.findByRole('button', { name: 'Copied' });
+    expect(writeText.mock.lastCall?.[0]).toContain('claude mcp remove sage');
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Codex' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Copy commands' }),
+    );
+    await screen.findByRole('button', { name: 'Copied' });
+    expect(writeText.mock.lastCall?.[0]).toMatch(
+      /SAGE_AGENT_TOKEN="sage_agent_new"\ncodex mcp add sage /,
+    );
   });
 });

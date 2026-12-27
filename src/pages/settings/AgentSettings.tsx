@@ -8,7 +8,7 @@ import {
   WalletInfo,
 } from '@/bindings';
 import { AgentPermissionsPanel } from '@/components/AgentPermissionsPanel';
-import { CopyBox } from '@/components/CopyBox';
+import { AgentTokenSetup } from '@/components/AgentTokenSetup';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -37,7 +37,6 @@ import {
   isValidAgentPort,
   MAX_AGENT_PORT,
   MIN_AGENT_PORT,
-  mcpClientSnippets,
   shouldReportAgentLoadError,
 } from '@/lib/agentPermissions';
 import { formatTimestamp } from '@/lib/utils';
@@ -484,32 +483,53 @@ function AgentDialog({
     }
   };
 
-  const valid = name.trim().length > 0 && walletSelected;
+  const agentName = name.trim();
+  const valid = agentName.length > 0 && walletSelected;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
         className='max-h-[90vh] overflow-y-auto'
-        {...(token ? { 'aria-describedby': undefined } : {})}
         // The token is shown once, so a stray Escape or outside click must not dismiss it.
         onEscapeKeyDown={(e) => token && e.preventDefault()}
         onInteractOutside={(e) => token && e.preventDefault()}
       >
         <DialogHeader>
           <DialogTitle>
-            {agent ? <Trans>Edit agent</Trans> : <Trans>Add agent</Trans>}
+            {token ? (
+              <Trans>Connect {agentName}</Trans>
+            ) : agent ? (
+              <Trans>Edit agent</Trans>
+            ) : (
+              <Trans>Add agent</Trans>
+            )}
           </DialogTitle>
-          {!token && (
-            <DialogDescription>
+          <DialogDescription>
+            {!token ? (
               <Trans>
                 Choose which wallets and capabilities this agent can use.
               </Trans>
-            </DialogDescription>
-          )}
+            ) : agent ? (
+              <Trans>
+                The old token no longer works. Copy the new one now, because
+                Sage can&apos;t show it again.
+              </Trans>
+            ) : (
+              <Trans>
+                Copy the setup for your client now. It contains the agent&apos;s
+                token, which Sage can&apos;t show again.
+              </Trans>
+            )}
+          </DialogDescription>
         </DialogHeader>
 
         {token ? (
-          <TokenDisplay token={token} port={port} />
+          <AgentTokenSetup
+            token={token}
+            port={port}
+            agentName={agentName}
+            replaced={agent !== null}
+          />
         ) : (
           <div className='space-y-4'>
             <div className='space-y-1'>
@@ -562,7 +582,7 @@ function AgentDialog({
 
         <DialogFooter className='gap-2'>
           {token ? (
-            <Button onClick={() => setOpen(false)}>
+            <Button variant='outline' onClick={() => setOpen(false)}>
               <Trans>Done</Trans>
             </Button>
           ) : (
@@ -597,35 +617,5 @@ function AgentDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function TokenDisplay({ token, port }: { token: string; port: number }) {
-  const snippets = mcpClientSnippets(token, port);
-
-  return (
-    <div className='space-y-4'>
-      <div className='text-sm font-medium text-amber-600 dark:text-amber-400'>
-        <Trans>This token is shown only once.</Trans>
-      </div>
-      <div className='space-y-1'>
-        <Label>
-          <Trans>Token</Trans>
-        </Label>
-        <CopyBox title={t`Copy token`} value={token} />
-      </div>
-      <div className='space-y-1'>
-        <Label>
-          <Trans>Claude Code</Trans>
-        </Label>
-        <CopyBox title={t`Copy command`} value={snippets.claudeCode} />
-      </div>
-      <div className='space-y-1'>
-        <Label>
-          <Trans>MCP client config (JSON)</Trans>
-        </Label>
-        <CopyBox title={t`Copy config`} value={snippets.json} />
-      </div>
-    </div>
   );
 }
