@@ -1,7 +1,7 @@
 import { FileSignature } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
-import { formatXch } from './fee';
+import { formatMojos, formatXch } from './fee';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
 
 interface Props {
@@ -22,6 +22,12 @@ function assetLabel(asset: Input['asset']) {
   // The name can be anything, such as that of another asset.
   const kind = asset.kind === 'token' ? 'CAT' : asset.kind.toUpperCase();
   return `${kind} ${asset.ticker ?? asset.name ?? asset.assetId ?? ''}`;
+}
+
+function assetAmount(asset: Input['asset'], amount: string | number) {
+  if (!asset || isXch(asset)) return formatXch(amount);
+  if (asset.kind !== 'token') return String(amount);
+  return formatMojos(BigInt(amount), asset.precision);
 }
 
 function Warning({ children }: { children: ReactNode }) {
@@ -106,7 +112,9 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
     summary.unidentified.map((coin) => coin.coinId),
   );
   const xchTicker = assetLabel(
-    summary.inputs.find((input) => isXch(input.asset))?.asset ?? null,
+    [...summary.inputs, ...summary.unaccounted].find(({ asset }) =>
+      isXch(asset),
+    )?.asset ?? null,
   );
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
@@ -193,7 +201,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
           <div key={asset?.assetId ?? 'xch'} className='space-y-1'>
             <ApprovalDetailRow
               label={assetLabel(asset)}
-              value={isXch(asset) ? formatXch(amount) : String(amount)}
+              value={assetAmount(asset, amount)}
               breakAll
             />
             {asset?.assetId ? (

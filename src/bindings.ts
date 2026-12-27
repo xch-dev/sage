@@ -4682,7 +4682,8 @@ unaccounted?: UnaccountedAsset[];
 /**
  * The coins that this wallet would sign away in a transaction that was made elsewhere, or get
  * from its options, although Sage can't identify what they are. The XCH in them might not be all
- * that they're worth
+ * that they're worth. A coin of a known asset is here as well if a signature for it isn't tied
+ * to its ID
  */
 unidentified?: UnidentifiedCoin[]; 
 /**
@@ -4807,11 +4808,11 @@ export type UnaccountedAsset = { asset: Asset | null;
  */
 amount: Amount }
 /**
- * A coin that isn't known to be XCH, a token, an NFT, a DID, or an option
+ * A coin that could be worth more than the XCH in it
  */
 export type UnidentifiedCoin = { coin_id: string; 
 /**
- * The XCH in it, which says nothing about what else it could be worth
+ * The amount of the coin itself, in mojos. It says nothing about what else it could be worth
  */
 amount: Amount }
 export type Unit = { ticker: string; precision: number }

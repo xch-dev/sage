@@ -81,20 +81,26 @@ it("lists what isn't certain to go anywhere", () => {
   expect(screen.queryByText(warning)).toBeNull();
   cleanup();
 
-  const asset = { assetId: 'a1', ticker: 'TKN', kind: 'token' };
+  const asset = { assetId: 'a1', ticker: 'TKN', kind: 'token', precision: 3 };
+  const nft = { assetId: 'n1', name: 'Art', kind: 'nft', precision: 3 };
   show(
     [],
     [],
     [
       { asset: xch, amount: 7 },
       { asset, amount: 600 },
+      { asset: nft, amount: 1 },
     ],
+    [{ coinId: 'odd', amount: 7 }],
   );
+  expect(screen.getByText(/worth more than the TXCH shown/)).toBeTruthy();
   expect(screen.getByText(warning)).toBeTruthy();
-  expect(screen.getByText('TXCH')).toBeTruthy();
-  expect(screen.getByText('0.000000000007')).toBeTruthy();
+  expect(screen.getAllByText('TXCH')).toHaveLength(2);
+  expect(screen.getAllByText('0.000000000007')).toHaveLength(2);
   expect(screen.getByText('CAT TKN')).toBeTruthy();
-  expect(screen.getByText('600')).toBeTruthy();
+  expect(screen.getByText('0.6')).toBeTruthy();
+  expect(screen.getByText('NFT Art')).toBeTruthy();
+  expect(screen.getByText('1')).toBeTruthy();
   expect(screen.getByText('a1')).toBeTruthy();
 });
 
