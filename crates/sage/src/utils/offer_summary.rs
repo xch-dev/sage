@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, pin::pin};
 
 use chia_wallet_sdk::prelude::*;
+use futures_util::TryStreamExt;
 use itertools::Itertools;
 use sage_api::OptionAssets;
 use sage_api::{Amount, NftRoyalty, OfferAsset, OfferSummary};
@@ -50,16 +51,17 @@ impl Sage {
             });
         }
 
-        for (asset_id, amount) in offered_amounts.cats {
-            let hidden_puzzle_hash = offer
-                .asset_info()
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
+        let mut cats = pin!(self.cache_offer_cats(
+            &wallet.db,
+            &offer,
+            offered_amounts.cats,
+            &offered_royalties
+        ));
+        while let Some((asset, amount, royalty)) = cats.try_next().await? {
             maker.push(OfferAsset {
                 amount: Amount::u128(amount),
-                royalty: Amount::u128(offered_royalties.cats.get(&asset_id).copied().unwrap_or(0)),
-                asset: self.encode_asset(self.cache_cat(asset_id, hidden_puzzle_hash).await?)?,
+                royalty: Amount::u128(royalty),
+                asset: self.encode_asset(asset)?,
                 nft_royalty: None,
                 option_assets: None,
                 nft_metadata_updater_kind: None,
@@ -136,16 +138,17 @@ impl Sage {
             });
         }
 
-        for (asset_id, amount) in requested_amounts.cats {
-            let hidden_puzzle_hash = offer
-                .asset_info()
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
+        let mut cats = pin!(self.cache_offer_cats(
+            &wallet.db,
+            &offer,
+            requested_amounts.cats,
+            &requested_royalties
+        ));
+        while let Some((asset, amount, royalty)) = cats.try_next().await? {
             taker.push(OfferAsset {
                 amount: Amount::u128(amount),
-                royalty: Amount::u128(*requested_royalties.cats.get(&asset_id).unwrap_or(&0)),
-                asset: self.encode_asset(self.cache_cat(asset_id, hidden_puzzle_hash).await?)?,
+                royalty: Amount::u128(royalty),
+                asset: self.encode_asset(asset)?,
                 nft_royalty: None,
                 option_assets: None,
                 nft_metadata_updater_kind: None,

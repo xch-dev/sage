@@ -1,7 +1,10 @@
+use std::pin::pin;
+
 use chia_wallet_sdk::{
     driver::{coin_amount, decode_offer, encode_offer},
     prelude::*,
 };
+use futures_util::TryStreamExt;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_api::{
@@ -608,26 +611,19 @@ impl Sage {
             });
         }
 
-        for (asset_id, amount) in requested_amounts.cats {
-            let hidden_puzzle_hash = offer
-                .asset_info()
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
-            self.cache_cat(asset_id, hidden_puzzle_hash).await?;
-
+        let mut cats = pin!(self.cache_offer_cats(
+            &wallet.db,
+            &offer,
+            requested_amounts.cats,
+            &requested_royalties
+        ));
+        while let Some((asset, amount, royalty)) = cats.try_next().await? {
             cat_rows.push(AssetToOffer {
                 offer_id,
                 is_requested: true,
-                asset_id,
+                asset_id: asset.hash,
                 amount: coin_amount(amount)?,
-                royalty: coin_amount(
-                    requested_royalties
-                        .cats
-                        .get(&asset_id)
-                        .copied()
-                        .unwrap_or(0),
-                )?,
+                royalty: coin_amount(royalty)?,
             });
         }
 
