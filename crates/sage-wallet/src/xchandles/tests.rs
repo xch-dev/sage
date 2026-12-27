@@ -13,13 +13,20 @@ use chia_wallet_sdk::{
         SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce, XchandlesUpdateSlotValue,
     },
 };
-use tokio::time::{Instant, pause, resume, sleep, timeout};
+use tokio::{
+    sync::Mutex as AsyncMutex,
+    time::{Instant, pause, resume, sleep, timeout},
+};
 
-use crate::{WalletError, WalletPeer, unresponsive_peer};
+use crate::{PeerState, WalletError, WalletPeer, unresponsive_peer};
 
 use super::*;
 
 const FAR_FUTURE: u64 = 4_000_000_000;
+
+fn peer_state(peers: &[WalletPeer]) -> AsyncMutex<PeerState> {
+    AsyncMutex::new(PeerState::with_peers_at_peak(peers))
+}
 
 fn genesis_challenge() -> Bytes32 {
     TESTNET11_CONSTANTS.genesis_challenge
@@ -518,45 +525,64 @@ async fn retry_cannot_verify_a_coin_already_seen_spent() -> anyhow::Result<()> {
     let parent = setup.nft.coin.parent_coin_info;
     let slot = setup.slot.coin.coin_id();
     let old = setup.sim.lock().await.coin_state(id).unwrap();
-    let _ = transfer_nft(&setup.sim, &setup.nft, &setup.owner, Bytes32::new([5; 32])).await?;
-    let sim = setup.sim.lock().await;
-    let spent = sim.coin_state(id).unwrap();
-    assert!(spent.spent_height.is_some());
-    let states = |owner| {
-        [
-            (slot, sim.coin_state(slot).unwrap()),
-            (parent, sim.coin_state(parent).unwrap()),
-            (id, owner),
-        ]
-        .into()
-    };
-    let spends = || [(parent, sim.coin_spend(parent).unwrap())].into();
+    let next = setup.sim.lock().await.bls(0);
+    let child = transfer_nft(&setup.sim, &setup.nft, &setup.owner, next.puzzle_hash).await?;
+    let child_id = child.coin.coin_id();
+    let old_child = setup.sim.lock().await.coin_state(child_id).unwrap();
+    let _ = transfer_nft(&setup.sim, &child, &next, Bytes32::new([5; 32])).await?;
 
-    // The first peer sees the transfer but never supplies its child. The other
-    // still sees the previous owner's coin as unspent.
-    let peers = [
-        unresponsive_peer()
-            .await?
-            .with_pending(states(spent), spends()),
-        unresponsive_peer()
-            .await?
-            .with_pending(states(old), spends()),
-    ];
+    let first = unresponsive_peer().await?;
+    let second = unresponsive_peer().await?;
+    let sim = setup.sim.lock().await;
+    let states = [slot, parent, id, child_id].map(|id| (id, sim.coin_state(id).unwrap()));
+    let spends = [parent, id].map(|id| (id, sim.coin_spend(id).unwrap()));
     drop(sim);
     pause();
-    let result = resolve_handle(
-        &MockIndex::new([setup.response()]),
-        &peers,
-        genesis_challenge(),
+
+    // The first peer may stop answering when asked for the child, or after
+    // returning the spent child but before providing the spend that created it.
+    let indexed_child = response(
         setup.registry.launcher_id,
         &setup.handle,
-        |_| async { Ok(tip(1000)) },
-    )
-    .await;
-    let error = result.unwrap_err();
-    assert!(matches!(error, XchandlesError::ConflictingSpend(coin) if coin == id));
-    assert!(error.is_rejection());
-    assert!(!error.is_unavailable());
+        &setup.slot,
+        &child,
+    );
+    for (stale, count, entry) in [
+        (old, 3, setup.response()),
+        (old_child, 4, setup.response()),
+        (old, 3, indexed_child),
+    ] {
+        let mut alternate = states;
+        alternate[count - 1].1 = stale;
+        let peers = [
+            first.with_pending(
+                states[..count].iter().copied().collect(),
+                [spends[0].clone()].into(),
+            ),
+            second.with_pending(
+                alternate[..count].iter().copied().collect(),
+                spends.clone().into(),
+            ),
+        ];
+        let result = resolve_handle(
+            &MockIndex::new([entry]),
+            &peer_state(&peers),
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            |_, _| async { Ok(tip(1000)) },
+        )
+        .await;
+        let Err(error) = result else {
+            anyhow::bail!("accepted a spent owner coin at step {count}")
+        };
+        assert!(
+            matches!(error, XchandlesError::ConflictingSpend(coin) if coin == stale.coin.coin_id()),
+            "{error:?}"
+        );
+        assert!(error.is_rejection());
+        assert!(!error.is_unavailable());
+    }
     Ok(())
 }
 
@@ -568,16 +594,16 @@ async fn retrying_a_missing_slot_fetches_a_fresh_tip() -> anyhow::Result<()> {
     let index = MockIndex::new([setup.response()]);
     let verified = resolve_handle(
         &index,
-        &peers,
+        &peer_state(&peers),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |peer| async {
-            Ok(if peer.socket_addr() == setup.peer.socket_addr() {
+        |peer, _| {
+            std::future::ready(Ok(if peer.socket_addr() == setup.peer.socket_addr() {
                 tip(1001)
             } else {
                 tip(1000)
-            })
+            }))
         },
     )
     .await?;
@@ -591,15 +617,16 @@ async fn rejected_handle_and_api_failures_are_not_retried() -> anyhow::Result<()
     let setup = Setup::new().await?;
     let peers = [setup.peer.clone(), unresponsive_peer().await?];
     let index = MockIndex::new([setup.response()]);
+    let state = peer_state(&peers);
     let checked = Cell::new(false);
     let lookup = || {
         resolve_handle(
             &index,
-            &peers,
+            &state,
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer| {
+            |peer, _| {
                 assert!(
                     !checked.replace(true),
                     "the API failure should skip verification"
@@ -631,19 +658,21 @@ async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()>
     ];
     pause();
     let start = Instant::now();
+    let first = peers[0].socket_addr();
+    let second = peers[1].socket_addr();
     let result = timeout(
         RESOLVE_TIMEOUT,
         resolve_handle(
             &index,
-            &peers,
+            &peer_state(&peers),
             genesis_challenge(),
             setup.registry.launcher_id,
             &setup.handle,
-            |peer| async {
-                if peer.socket_addr() == peers[0].socket_addr() {
+            |peer, _| async move {
+                if peer.socket_addr() == first {
                     pending().await
                 } else {
-                    assert_eq!(peer.socket_addr(), peers[1].socket_addr());
+                    assert_eq!(peer.socket_addr(), second);
                     Err(WalletError::PeerMisbehaved)
                 }
             },
@@ -664,11 +693,11 @@ async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
     pause();
     let result = resolve_handle(
         &MockIndex::new([setup.response()]),
-        &[setup.peer],
+        &peer_state(&[setup.peer]),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |_| async {
+        |_, _| async {
             sleep(Duration::from_secs(8)).await;
             Err(WalletError::PeerMisbehaved)
         },
@@ -708,11 +737,11 @@ async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
     let index = MockIndex::new([stale, fresh]);
     let verified = resolve_handle(
         &index,
-        std::slice::from_ref(&setup.peer),
+        &peer_state(std::slice::from_ref(&setup.peer)),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |_| async { Ok(tip(1000)) },
+        |_, _| async { Ok(tip(1000)) },
     )
     .await?;
 
@@ -741,11 +770,11 @@ async fn test_resolve_gives_up_on_persistently_spent_slot() -> anyhow::Result<()
     let index = MockIndex::new(std::iter::repeat_n(stale, MAX_RESOLVE_ATTEMPTS + 1));
     let error = resolve_handle(
         &index,
-        std::slice::from_ref(&setup.peer),
+        &peer_state(std::slice::from_ref(&setup.peer)),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        |_| async { Ok(tip(1000)) },
+        |_, _| async { Ok(tip(1000)) },
     )
     .await
     .unwrap_err();
@@ -1219,19 +1248,20 @@ mod store {
         let index = MockIndex::new([response]);
         let peers = [unresponsive_peer().await?, setup.peer.clone()];
         let healthy = setup.peer.socket_addr();
+        let state = peer_state(&peers);
         let lookup = resolve_handle(
             &index,
-            &peers,
+            &state,
             genesis_challenge(),
             registry,
             handle,
-            |peer| async move {
+            |peer, height| async move {
                 if peer.socket_addr() == healthy {
                     // The simulator answers coin requests but lacks block headers.
                     Ok(tip(NOW))
                 } else {
                     pause();
-                    let result = chain_tip(peer, 10).await;
+                    let result = chain_tip(&peer, height).await;
                     resume();
                     result
                 }
@@ -1401,6 +1431,21 @@ mod store {
         let row = db.xchandle(registry(), "alice").await?.unwrap();
         assert_eq!(row.status, XchandleStatus::Verified);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn conflicting_reports_prevent_using_the_cache() -> anyhow::Result<()> {
+        let db = test_db().await?;
+        let previous = store(&db, NOW, Ok(verified(A))).await?;
+        let conflict = XchandlesError::ConflictingSpend(previous.row.resolved_coin_id);
+        assert!(matches!(
+            store(&db, NOW, Err(conflict)).await,
+            Err(XchandlesError::ConflictingSpend(_))
+        ));
+        let row = db.xchandle(registry(), "alice").await?.unwrap();
+        assert_eq!(row.status, XchandleStatus::Unverified);
+        assert!(store(&db, NOW, Err(unavailable())).await.is_err());
         Ok(())
     }
 

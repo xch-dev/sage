@@ -19,7 +19,7 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    XchandlesClient, XchandlesError, current_chain_tip, resolve_and_store, resolve_handle,
+    XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
     verify_pending_transfer,
 };
 use tokio::time::timeout;
@@ -289,23 +289,14 @@ impl Sage {
         let wallet = self.wallet()?;
 
         let lookup = async {
-            let peers = self
-                .peer_state
-                .lock()
-                .await
-                .peers_at_peak()
-                .take(2)
-                .map(|(peer, _)| peer.clone())
-                .collect::<Vec<_>>();
             let client = self.xchandles_client(config)?;
-
             resolve_handle(
                 &client,
-                &peers,
+                &self.peer_state,
                 wallet.genesis_challenge,
                 config.registry_launcher_id,
                 handle,
-                |peer| current_chain_tip(peer, &self.peer_state),
+                |peer, height| async move { chain_tip(&peer, height).await },
             )
             .await
         };
@@ -597,16 +588,30 @@ impl Sage {
                 ),
             },
             Err(Error::Xchandles(XchandlesError::UnsupportedNetwork)) => return Ok(None),
-            Err(Error::Xchandles(error)) if error.is_not_registered() || error.is_rejection() => (
-                OfferHandleStatus::NotAssociated,
-                Some(format!("{handle} couldn't be verified: {error}")),
-            ),
-            Err(Error::Xchandles(error)) if error.is_unavailable() => (
-                OfferHandleStatus::Unavailable,
-                Some(format!("{handle} couldn't be verified right now: {error}")),
-            ),
+            Err(Error::Xchandles(error)) => offer_handle_failure(handle, error)?,
             Err(error) => return Err(error),
         }))
+    }
+}
+
+fn offer_handle_failure(
+    handle: &Handle,
+    error: XchandlesError,
+) -> Result<(OfferHandleStatus, Option<String>)> {
+    // Conflicting reports invalidate the cached address but can't rule out a
+    // pending transfer. Taking the offer must wait for successful verification.
+    if error.is_unavailable() || matches!(error, XchandlesError::ConflictingSpend(_)) {
+        Ok((
+            OfferHandleStatus::Unavailable,
+            Some(format!("{handle} couldn't be verified right now: {error}")),
+        ))
+    } else if error.is_not_registered() || error.is_rejection() {
+        Ok((
+            OfferHandleStatus::NotAssociated,
+            Some(format!("{handle} couldn't be verified: {error}")),
+        ))
+    } else {
+        Err(error.into())
     }
 }
 
@@ -626,5 +631,18 @@ fn verification(row: &XchandleRow, now: u64) -> HandleVerification {
         XchandleStatus::Verified => HandleVerification::Verified,
         XchandleStatus::Unverified => HandleVerification::Unverified,
         XchandleStatus::Stale => HandleVerification::Stale,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicting_reports_block_taking_a_handle_offer() {
+        let handle = Handle::parse("alice").unwrap();
+        let error = XchandlesError::ConflictingSpend(Bytes32::default());
+        let (status, _) = offer_handle_failure(&handle, error).unwrap();
+        assert_eq!(status, OfferHandleStatus::Unavailable);
     }
 }

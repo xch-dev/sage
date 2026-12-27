@@ -130,8 +130,18 @@ pub async fn verify_handle(
     .await
 }
 
-/// A retry can start after we've seen a spend but before its successor was
-/// available. A peer still reporting that coin as unspent can't verify its owner.
+/// Remember each spend before the next request can time out. Even a reply
+/// listing a coin's children can tell us a previous owner has moved on.
+fn observe(spent: &mut Vec<Bytes32>, state: CoinState) -> Result<(), XchandlesError> {
+    let id = state.coin.coin_id();
+    if state.spent_height.is_some() {
+        spent.push(id);
+    } else if spent.contains(&id) {
+        return Err(XchandlesError::ConflictingSpend(id));
+    }
+    Ok(())
+}
+
 pub(super) async fn verify_handle_with_spends(
     peer: &WalletPeer,
     genesis_challenge: Bytes32,
@@ -151,22 +161,21 @@ pub(super) async fn verify_handle_with_spends(
     let slot = handle_slot(registry_launcher_id, response)?;
     let slot_coin_id = slot.coin.coin_id();
 
-    let slot_state = peer
+    let Some(slot_state) = peer
         .fetch_optional_coin(slot_coin_id, genesis_challenge)
-        .await?;
-
-    let Some(slot_confirmation_height) = slot_state.and_then(|state| state.created_height) else {
+        .await?
+    else {
+        return Err(XchandlesError::SlotNotFound(slot_coin_id));
+    };
+    observe(spent, slot_state)?;
+    let Some(slot_confirmation_height) = slot_state.created_height else {
         return Err(XchandlesError::SlotNotFound(slot_coin_id));
     };
 
     // Slots are recreated whenever a neighboring handle changes, so a spent slot most
     // likely means the API is behind, not that the handle has changed.
-    if slot_state.is_some_and(|state| state.spent_height.is_some()) {
-        spent.push(slot_coin_id);
+    if slot_state.spent_height.is_some() {
         return Err(XchandlesError::SlotSpent(slot_coin_id));
-    }
-    if spent.contains(&slot_coin_id) {
-        return Err(XchandlesError::ConflictingSpend(slot_coin_id));
     }
 
     // The expire action can be performed once the timestamp reaches the expiration. This
@@ -252,6 +261,7 @@ async fn verify_resolved_singleton(
                 return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
             };
 
+            observe(spent, coin_state)?;
             if coin_state.spent_height.is_none() {
                 return Err(XchandlesError::ResolvedSingletonUnspentEve(launcher_id));
             }
@@ -260,6 +270,7 @@ async fn verify_resolved_singleton(
                 return Err(XchandlesError::ResolvedSingletonMelted(launcher_id));
             };
 
+            observe(spent, child)?;
             coin = child.coin;
             continue;
         }
@@ -271,6 +282,7 @@ async fn verify_resolved_singleton(
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
 
+        observe(spent, parent_state)?;
         let Some(parent_spent_height) = parent_state.spent_height else {
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
@@ -304,14 +316,12 @@ async fn verify_resolved_singleton(
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
 
+        observe(spent, coin_state)?;
         let Some(confirmation_height) = coin_state.created_height else {
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
 
         if coin_state.spent_height.is_none() {
-            if spent.contains(&coin_id) {
-                return Err(XchandlesError::ConflictingSpend(coin_id));
-            }
             return Ok(ResolvedSingleton {
                 kind,
                 coin,
@@ -320,13 +330,13 @@ async fn verify_resolved_singleton(
             });
         }
 
-        spent.push(coin_id);
         // The singleton has moved since the API indexed it. Its child is parsed from this
         // coin's spend on the next iteration, so nothing about it is taken on trust.
         let Some(child) = peer.try_fetch_singleton_child(coin_id).await? else {
             return Err(XchandlesError::ResolvedSingletonMelted(launcher_id));
         };
 
+        observe(spent, child)?;
         coin = child.coin;
     }
 

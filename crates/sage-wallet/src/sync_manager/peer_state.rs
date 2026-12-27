@@ -45,6 +45,14 @@ pub struct PeerState {
     banned_peers: HashMap<IpAddr, u64>,
 }
 
+#[derive(Debug)]
+pub(crate) struct VerificationPeer {
+    pub peer: WalletPeer,
+    pub height: u32,
+    header_hash: Bytes32,
+    pub has_alternate: bool,
+}
+
 impl PeerState {
     pub fn reset(&mut self) {
         self.sync_peer = None;
@@ -60,14 +68,32 @@ impl PeerState {
             .map(|info| (info.claimed_peak, info.header_hash))
     }
 
-    /// Peers reporting the same block as our preferred peer. Retrying a recipient lookup
-    /// against an older peak could miss a transfer and verify the previous owner.
-    pub fn peers_at_peak(&self) -> impl Iterator<Item = (&WalletPeer, u32)> {
-        let peak = self.peak();
-        self.peers
-            .values()
-            .filter(move |info| Some((info.claimed_peak, info.header_hash)) == peak)
-            .map(|info| (&info.peer, info.claimed_peak))
+    /// Choose at the time of each attempt. A peer that fell behind or switched
+    /// forks must not verify a previous owner, even if the first peer disconnected.
+    pub(crate) fn verification_peer(
+        &self,
+        previous: Option<&VerificationPeer>,
+    ) -> Option<VerificationPeer> {
+        let mut peers = self.ranked_peers().peekable();
+        let best = peers.peek()?;
+        let (height, header_hash) = (best.claimed_peak, best.header_hash);
+        if let Some(first) = previous
+            && (height < first.height
+                || (height == first.height && header_hash != first.header_hash))
+        {
+            return None;
+        }
+        let mut candidates = peers.filter(|info| {
+            info.claimed_peak == height
+                && info.header_hash == header_hash
+                && previous.is_none_or(|first| !first.peer.same_connection(&info.peer))
+        });
+        Some(VerificationPeer {
+            peer: candidates.next()?.peer.clone(),
+            height,
+            header_hash,
+            has_alternate: candidates.next().is_some(),
+        })
     }
 
     /// A height that at least half of the connected peers claim to have reached: the lower
@@ -276,6 +302,20 @@ impl PeerState {
         self.peers.insert(state.peer.socket_addr().ip(), state);
     }
 
+    /// Add local peers at the same peak in the requested order, regardless of the
+    /// hash map's tie-breaking order.
+    #[cfg(test)]
+    pub(crate) fn with_peers_at_peak(peers: &[WalletPeer]) -> Self {
+        let mut state = Self::default();
+        for (i, peer) in peers.iter().enumerate() {
+            state.add_peer_at(IpAddr::from([10, 0, 0, i as u8]), peer.clone());
+        }
+        for (info, peer) in state.peers.values_mut().zip(peers) {
+            info.peer = peer.clone();
+        }
+        state
+    }
+
     /// Adds a peer under an IP other than its connection's, since every local test peer
     /// connects on 127.0.0.1.
     #[cfg(test)]
@@ -331,9 +371,9 @@ fn lower_median_peak(claimed_peaks: impl Iterator<Item = u32>) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::{sync::Mutex, time::sleep};
+    use tokio::time::sleep;
 
-    use crate::{WalletError, current_chain_tip, unresponsive_peer};
+    use crate::unresponsive_peer;
 
     use super::*;
 
@@ -385,52 +425,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn alternate_peers_must_report_the_same_peak_block() -> anyhow::Result<()> {
+    async fn verification_rechecks_the_peak_and_current_connections() -> anyhow::Result<()> {
         let now = Instant::now();
         let mut state = PeerState::default();
-        assert!(state.peers_at_peak().next().is_none());
-        add_peer(&mut state, 1, 99, now, false).await?;
-        let a = add_peer(&mut state, 2, 100, now, false).await?;
-        let b = add_peer(&mut state, 3, 100, now, false).await?;
+        assert!(state.verification_peer(None).is_none());
+        let a = add_peer(&mut state, 1, 100, now, false).await?;
+        let b = add_peer(&mut state, 2, 100, now, false).await?;
+        let c = add_peer(&mut state, 3, 100, now, false).await?;
         add_peer(&mut state, 4, 200, now, false).await?;
+        let primary = state.verification_peer(None).unwrap();
+        assert_eq!(primary.height, 100);
+        assert!(primary.has_alternate);
+        assert!(primary.peer.same_connection(&state.acquire_peer().unwrap()));
+        let alternate = state.verification_peer(Some(&primary)).unwrap();
+        let ip = |candidate: &VerificationPeer| {
+            [a, b, c]
+                .into_iter()
+                .find(|ip| {
+                    candidate
+                        .peer
+                        .same_connection(&state.peer(*ip).unwrap().peer)
+                })
+                .unwrap()
+        };
+        let first_ip = ip(&primary);
+        let other_ip = ip(&alternate);
+        state.remove_peer(other_ip);
+        let replacement = state.verification_peer(Some(&primary)).unwrap();
+        assert!(!replacement.peer.same_connection(&primary.peer));
+        assert!(!replacement.peer.same_connection(&alternate.peer));
 
-        let peers = state.peers_at_peak().map(|(peer, _)| peer).collect_vec();
-        assert_eq!(peers.len(), 2);
-        assert_eq!(
-            peers[0].socket_addr(),
-            state.acquire_peer().unwrap().socket_addr()
-        );
-        for ip in [a, b] {
-            let addr = state.peer(ip).unwrap().peer.socket_addr();
-            assert!(peers.iter().any(|peer| peer.socket_addr() == addr));
-        }
-
-        state.update_peak(b, 100, Bytes32::new([1; 32]));
-        let peers = state.peers_at_peak().map(|(peer, _)| peer).collect_vec();
-        assert_eq!(peers.len(), 1);
-        assert_eq!(
-            peers[0].socket_addr(),
-            state.acquire_peer().unwrap().socket_addr()
-        );
+        state.update_peak(first_ip, 101, Bytes32::new([1; 32]));
+        let advanced = state.verification_peer(None).unwrap();
+        assert!(!advanced.has_alternate);
+        assert!(state.verification_peer(Some(&advanced)).is_none());
+        state.remove_peer(first_ip);
+        // The remaining peer is now preferred but still a block behind.
+        assert!(state.verification_peer(Some(&advanced)).is_none());
         Ok(())
     }
 
     #[tokio::test]
-    async fn alternate_must_still_be_at_the_peak_when_queried() -> anyhow::Result<()> {
+    async fn verification_never_retries_on_a_different_block_at_the_same_height()
+    -> anyhow::Result<()> {
+        let now = Instant::now();
         let mut state = PeerState::default();
-        let ip = add_peer(&mut state, 1, 100, Instant::now(), false).await?;
-        let other = add_peer(&mut state, 2, 100, Instant::now(), false).await?;
-        let alternate = state.peers_at_peak().nth(1).unwrap().0.clone();
-        let first = if state.peer(ip).unwrap().peer.same_connection(&alternate) {
-            other
-        } else {
-            ip
-        };
-        state.update_peak(first, 101, Bytes32::new([1; 32]));
-
-        tokio::time::pause();
-        let result = current_chain_tip(&alternate, &Mutex::new(state)).await;
-        assert!(matches!(result, Err(WalletError::NoPeers)));
+        let first = add_peer(&mut state, 1, 100, now, false).await?;
+        let primary = state.verification_peer(None).unwrap();
+        state.remove_peer(first);
+        let second = add_peer(&mut state, 2, 100, now, false).await?;
+        state.update_peak(second, 100, Bytes32::new([1; 32]));
+        assert!(state.verification_peer(Some(&primary)).is_none());
+        state.update_peak(second, 101, Bytes32::new([2; 32]));
+        assert_eq!(state.verification_peer(Some(&primary)).unwrap().height, 101);
         Ok(())
     }
 
