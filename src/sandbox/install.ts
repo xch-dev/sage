@@ -137,6 +137,12 @@ function appsCommand(cmd: string, args: Record<string, unknown>): unknown {
         (request) => request.expiresAtMs > Date.now(),
       );
       return agentRequests;
+    case 'agents_set_paused':
+      agentRequests = agentRequests.filter(
+        (request) => request.agentId !== args.id,
+      );
+      sandbox.agentDecisions.push(args);
+      return null;
     case 'agents_resolve_approval':
       agentRequests = agentRequests.filter((request) => request.id !== args.id);
       sandbox.agentDecisions.push(args);

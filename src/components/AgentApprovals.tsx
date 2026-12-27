@@ -59,11 +59,9 @@ export function AgentApprovals() {
   const hasTurn = usePromptTurn('agent', current?.id ?? null);
   if (!current || !hasTurn) return null;
 
-  const resolve = async (
-    ...args: Parameters<typeof commands.agentsResolveApproval>
-  ) => {
+  const send = async (command: Promise<unknown>) => {
     try {
-      await commands.agentsResolveApproval(...args);
+      await command;
     } finally {
       await refresh();
     }
@@ -75,9 +73,19 @@ export function AgentApprovals() {
       approval={current}
       queued={approvals.length - 1}
       approve={({ response, handleChangeAcknowledged }) =>
-        resolve(current.id, true, response ?? null, handleChangeAcknowledged)
+        send(
+          commands.agentsResolveApproval(
+            current.id,
+            true,
+            response ?? null,
+            handleChangeAcknowledged,
+          ),
+        )
       }
-      reject={() => resolve(current.id, false, null, false)}
+      reject={() =>
+        send(commands.agentsResolveApproval(current.id, false, null, false))
+      }
+      pause={() => send(commands.agentsSetPaused(current.agentId, true))}
     />
   );
 }

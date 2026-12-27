@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { toApprovalRequest } from '@/lib/agentPermissions';
 import type { ApprovalDecision } from 'sage-app-ui';
 import { ApprovalBody, approvalTitle, useApprovalDecision } from 'sage-app-ui';
 import { plural, t } from '@lingui/core/macro';
@@ -27,6 +28,8 @@ interface AgentApprovalDialogProps {
   queued: number;
   approve: (decision: AgentDecision) => Promise<void>;
   reject: () => Promise<void>;
+  /** Rejects everything this agent asks for, and stops it. */
+  pause: () => Promise<void>;
 }
 
 function errorText(error: unknown): string {
@@ -78,6 +81,7 @@ export function AgentApprovalDialog({
   queued,
   approve,
   reject,
+  pause,
 }: AgentApprovalDialogProps) {
   const [now, setNow] = useState(() => Date.now());
   const [ready, setReady] = useState(false);
@@ -85,7 +89,10 @@ export function AgentApprovalDialog({
   const [error, setError] = useState<string | null>(null);
   const answering = useRef(false);
   const rejectButton = useRef<HTMLButtonElement>(null);
-  const decision = useApprovalDecision(approval.id, approval.body);
+  const body = toApprovalRequest(approval.body);
+  const decision = useApprovalDecision(approval.id, body);
+  const asked =
+    approval.body.kind === 'permissionGrants' ? approval.body.capabilities : [];
 
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 250);
@@ -144,7 +151,7 @@ export function AgentApprovalDialog({
             <BotIcon className='h-3 w-3' aria-hidden />
             <Trans>AI agent</Trans>
           </Badge>
-          <DialogTitle>{approvalTitle(approval.body.kind)}</DialogTitle>
+          <DialogTitle>{approvalTitle(body.kind)}</DialogTitle>
           <DialogDescription>
             <Trans>
               An AI agent is asking to do this with your wallet. Approve it only
@@ -200,13 +207,31 @@ export function AgentApprovalDialog({
           )}
 
           <ApprovalBody
-            approval={approval.body}
+            approval={body}
             appName={approval.agentName}
             working={working}
             callerTextLabel='Text from the agent'
             {...decision.inputs}
           />
         </div>
+
+        {asked.some(({ group }) => group === 'actWithoutAsking') && (
+          <Note>
+            <Trans>
+              The agent could then broadcast signed transactions without asking
+              you.
+            </Trans>
+          </Note>
+        )}
+        {asked.some(
+          ({ group }) => group === 'read' || group === 'lookUpOnline',
+        ) && (
+          <div className='text-sm text-muted-foreground'>
+            <Trans>
+              What an agent reads may be sent to the company that runs its AI.
+            </Trans>
+          </div>
+        )}
 
         {error !== null && (
           <div
@@ -229,6 +254,15 @@ export function AgentApprovalDialog({
               </div>
             )}
           </div>
+          <Button
+            variant='ghost'
+            size='sm'
+            className='text-destructive'
+            disabled={working}
+            onClick={() => void answer(pause)}
+          >
+            <Trans>Reject and pause agent</Trans>
+          </Button>
           <Button
             ref={rejectButton}
             variant='outline'

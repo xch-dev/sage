@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use sage_auth::{Caller, CallerId, CallerLookupError, CallerSource};
 
-use crate::AgentStore;
+use crate::{Agent, AgentStore};
 
 /// The agent that holds a token, as the gate sees it. Nobody holds one while the user has the
-/// server turned off, so that a call which was already waiting is refused as well. Looked up by the token rather than the agent's
-/// ID, so that a call made with a replaced token is refused even if it was already waiting.
+/// server turned off, so that a call which was already waiting is refused as well. Looked up by the
+/// token rather than the agent's ID, so that a call made with a replaced token is refused even if it
+/// was already waiting.
 pub(crate) struct AgentCallerSource {
     store: AgentStore,
     token_hash: String,
@@ -17,9 +18,9 @@ impl AgentCallerSource {
     }
 }
 
-#[async_trait]
-impl CallerSource for AgentCallerSource {
-    async fn resolve(&self) -> Result<Caller, CallerLookupError> {
+impl AgentCallerSource {
+    /// The agent's own record, if it may do anything now.
+    pub(crate) async fn agent(&self) -> Result<Agent, CallerLookupError> {
         let unreadable = |err| {
             tracing::error!("agent lookup failed: {err:#}");
             CallerLookupError::Unavailable("the agents database can't be read".to_string())
@@ -34,6 +35,17 @@ impl CallerSource for AgentCallerSource {
             .await
             .map_err(unreadable)?
             .ok_or(CallerLookupError::Revoked)?;
+        if agent.paused {
+            return Err(CallerLookupError::Paused);
+        }
+        Ok(agent)
+    }
+}
+
+#[async_trait]
+impl CallerSource for AgentCallerSource {
+    async fn resolve(&self) -> Result<Caller, CallerLookupError> {
+        let agent = self.agent().await?;
         Ok(Caller {
             id: CallerId::Agent(agent.id),
             capabilities: agent.capabilities,
@@ -48,7 +60,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{AgentServerSettings, agent, open_store};
+    use crate::{AgentEdit, AgentServerSettings, agent, open_store};
 
     #[tokio::test]
     async fn the_caller_is_the_agent_as_it_is_now() {
@@ -69,15 +81,20 @@ mod tests {
         expected.wallet_scope = WalletScope::SelectedWallets {
             fingerprints: vec![7],
         };
+        let edit = AgentEdit {
+            capabilities: expected.capabilities.clone(),
+            wallet_scope: expected.wallet_scope.clone(),
+            ..agent.edit()
+        };
         store
-            .update_agent(
-                &agent.id,
-                "renamed",
-                &expected.capabilities,
-                &expected.wallet_scope,
-            )
+            .update_agent(&agent.id, &edit, agent.updated_at_ms)
             .await
             .unwrap();
+        assert_eq!(source.resolve().await, Ok(expected.clone()));
+
+        store.set_agent_paused(&agent.id, true).await.unwrap();
+        assert_eq!(source.resolve().await, Err(CallerLookupError::Paused));
+        store.set_agent_paused(&agent.id, false).await.unwrap();
         assert_eq!(source.resolve().await, Ok(expected.clone()));
 
         store.set_agent_token_hash(&agent.id, "new").await.unwrap();

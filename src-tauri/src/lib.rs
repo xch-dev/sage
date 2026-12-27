@@ -243,6 +243,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             agents::agents_update_agent,
             agents::agents_rotate_agent_token,
             agents::agents_revoke_agent,
+            agents::agents_set_paused,
             agents::agents_list_approvals,
             agents::agents_resolve_approval,
         ])

@@ -61,6 +61,8 @@ pub trait CallerSource: Send + Sync {
 pub enum CallerLookupError {
     #[error("caller has been revoked")]
     Revoked,
+    #[error("the user has paused this caller")]
+    Paused,
     #[error("caller is unavailable: {0}")]
     Unavailable(String),
 }

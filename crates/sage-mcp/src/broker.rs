@@ -1,10 +1,14 @@
 mod record;
 
-pub use record::{CloseReason, Decision, EarlierAgentRequest, PendingAgentApproval, ResolveError};
+pub use record::{
+    AgentApprovalBody, AgentGrantBody, CloseReason, Decision, EarlierAgentRequest,
+    PendingAgentApproval, ResolveError,
+};
 
 pub(crate) use record::{AgentRef, CallOutcome};
 
 use std::{
+    collections::BTreeSet,
     fmt,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -15,8 +19,8 @@ use std::{
 
 use sage_api::{GetNetwork, GetWallet};
 use sage_auth::{
-    APPROVAL_TIMEOUT_MS, ApprovalQueue, ApprovalRequest, CallerSource, Capability, Gate,
-    MAX_PENDING_PER_CALLER, Pendable, Refusal, TooManyPending,
+    APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerId, CallerSource, Capability, Gate,
+    MAX_PENDING_PER_CALLER, Pendable, Refusal, TooManyPending, validate_grant,
 };
 use sage_wallet_methods::{
     CallError, MethodError, MethodParams, Started, WalletApprovalBody, WalletCall,
@@ -29,8 +33,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{AgentCallerSource, AgentStore, AgentTool, ToolError, unix_timestamp_ms};
-use record::{ApprovedSource, Ask, Identity, Progress, Record};
+use crate::{
+    AddedCapabilities, Agent, AgentCallerSource, AgentPermissions, AgentStore, AgentTool,
+    ToolError, grantable_capabilities, unix_timestamp_ms,
+};
+use record::{ApprovedSource, Ask, Identity, Progress, Record, Work};
 
 /// How long a finished request's result can still be collected or repeated.
 const RESULT_LIFETIME_MS: u64 = 600_000;
@@ -107,7 +114,7 @@ impl Requests {
         &mut self,
         agent_id: &str,
         identity: Identity,
-        capability: Capability,
+        capability: Option<Capability>,
         repeat_of: Option<String>,
         now_ms: u64,
     ) -> Result<Placed, ToolError> {
@@ -258,16 +265,50 @@ fn comparable(tool: &str, call: &WalletCall) -> Result<Value, ToolError> {
     Ok(json)
 }
 
+/// The capabilities named in the arguments of `request_permissions`.
+fn requested_capabilities(arguments: &Value) -> Result<BTreeSet<Capability>, ToolError> {
+    let invalid = |message: String| ToolError::new("invalid_request", message);
+    let keys = arguments["capabilities"]
+        .as_array()
+        .filter(|keys| !keys.is_empty())
+        .ok_or_else(|| invalid("capabilities must be a list of permission keys".to_string()))?;
+    let grantable = grantable_capabilities();
+    keys.iter()
+        .map(|key| {
+            key.as_str()
+                .and_then(Capability::from_key)
+                .filter(|capability| grantable.contains(capability))
+                .ok_or_else(|| invalid(format!("agents can't be granted {key}")))
+        })
+        .collect()
+}
+
+fn may_not_ask() -> ToolError {
+    ToolError::new(
+        "permission_denied",
+        "the user hasn't let this agent ask for more permissions. They can change its permissions \
+         in Sage's settings, under Agents",
+    )
+}
+
 /// Checks what the dialog checks too, so that a mistake there can't approve too much.
 fn check_approval(
     ask: &Ask,
     response: Option<&sage_wallet_methods::WalletApprovalResponse>,
     handle_change_acknowledged: bool,
 ) -> Result<(), ResolveError> {
+    let Work::Call { tool, call, body } = &ask.work else {
+        return match response {
+            None => Ok(()),
+            Some(_) => Err(ResolveError::Invalid(
+                "Permissions are approved as they were asked for".to_string(),
+            )),
+        };
+    };
     if let WalletApprovalBody::SendXch {
         handle: Some(handle),
         ..
-    } = &ask.body
+    } = body
     {
         let Some(record) = &handle.record else {
             return Err(ResolveError::Invalid(
@@ -280,9 +321,8 @@ fn check_approval(
             ));
         }
     }
-    ask.call
-        .clone()
-        .approved(ask.tool.name, response)
+    call.clone()
+        .approved(tool.name, response)
         .map(|_| ())
         .map_err(|err| ResolveError::Invalid(err.message))
 }
@@ -378,7 +418,7 @@ impl AgentBroker {
         let placed = {
             let now_ms = self.now();
             let mut requests = self.requests();
-            requests.place(&agent.id, identity, capability, repeat_of, now_ms)?
+            requests.place(&agent.id, identity, Some(capability), repeat_of, now_ms)?
         };
         if placed.new {
             let broker = self.clone();
@@ -390,6 +430,103 @@ impl AgentBroker {
         }
         self.wait(agent, &placed.id, placed.repeated, deadline)
             .await
+    }
+
+    /// The agent's own record, if it may do anything now.
+    pub(crate) async fn agent(&self, agent: &AgentRef) -> Result<Agent, ToolError> {
+        let source = AgentCallerSource::new(self.0.store.clone(), agent.token_hash.clone());
+        source.agent().await.map_err(|err| refused(&err.into()))
+    }
+
+    /// Asks the user to add to what the agent may do. Nothing here goes through the gate, so
+    /// [`Self::grant`] checks again what the gate would.
+    pub(crate) async fn request_permissions(
+        &self,
+        agent: &AgentRef,
+        tool: &'static AgentTool,
+        arguments: Value,
+        deadline: Instant,
+    ) -> Result<CallOutcome, ToolError> {
+        let own = self.agent(agent).await?;
+        if !own.can_request_permissions {
+            return Err(may_not_ask());
+        }
+        tool.check_fields(&arguments)?;
+        let asked = requested_capabilities(&arguments)?;
+        let missing: BTreeSet<_> = asked.difference(&own.capabilities).copied().collect();
+        if missing.is_empty() {
+            return Ok(CallOutcome::Done(permissions_json(&own)?));
+        }
+        let id = CallerId::Agent(own.id.clone());
+        let all = own.capabilities.union(&missing).copied().collect();
+        validate_grant(&id, &all)
+            .map_err(|err| ToolError::new("invalid_request", err.to_string()))?;
+
+        let (fingerprint, network) = self.open_wallet().await?;
+        let fingerprint = fingerprint.ok_or_else(|| refused(&Refusal::NoWallet))?;
+        if !own.wallet_scope.allows(fingerprint) {
+            return Err(refused(&Refusal::WalletNotInScope));
+        }
+        let keys: Vec<_> = missing.iter().map(|capability| capability.key()).collect();
+        let identity = Identity {
+            tool: tool.name,
+            fingerprint,
+            network,
+            call: Value::from(keys),
+        };
+        let placed = {
+            let now_ms = self.now();
+            let mut requests = self.requests();
+            requests.place(&agent.id, identity, None, None, now_ms)?
+        };
+        if placed.new {
+            let ask = Ask {
+                record_id: placed.id.clone(),
+                token_hash: agent.token_hash.clone(),
+                work: Work::Grant(missing),
+            };
+            self.ask(Pendable::Other(id), ask);
+        }
+        self.wait(agent, &placed.id, placed.repeated, deadline)
+            .await
+    }
+
+    /// Adds permissions the user approved, if nothing that allowed asking for them has changed.
+    async fn grant(
+        &self,
+        source: &AgentCallerSource,
+        token_hash: &str,
+        add: &BTreeSet<Capability>,
+        wallet: (u32, String),
+        cancelled: &AtomicBool,
+    ) -> Result<Value, ToolError> {
+        let own = source.agent().await.map_err(|err| refused(&err.into()))?;
+        let (fingerprint, network) = self.open_wallet().await?;
+        if (fingerprint, &network) != (Some(wallet.0), &wallet.1) {
+            return Err(wallet_changed());
+        }
+        if !own.wallet_scope.allows(wallet.0) {
+            return Err(refused(&Refusal::WalletNotInScope));
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(refused(&Refusal::CallerRevoked));
+        }
+        let added = self.0.store.add_capabilities(token_hash, add).await;
+        let added = added.map_err(|err| {
+            ToolError::new(
+                "internal_error",
+                format!("permissions weren't added: {err}"),
+            )
+        })?;
+        match added {
+            AddedCapabilities::Added(agent) => permissions_json(&agent),
+            AddedCapabilities::Revoked => Err(refused(&Refusal::CallerRevoked)),
+            AddedCapabilities::Paused => Err(refused(&Refusal::CallerPaused)),
+            AddedCapabilities::MayNotAsk => Err(may_not_ask()),
+            AddedCapabilities::Invalid(err) => {
+                Err(ToolError::new("invalid_request", err.to_string()))
+            }
+        }
     }
 
     /// Waits for the result of an earlier call.
@@ -446,11 +583,13 @@ impl AgentBroker {
                 let ask = Ask {
                     record_id: id,
                     token_hash,
-                    tool,
-                    call,
-                    body,
+                    work: Work::Call {
+                        tool,
+                        call: Box::new(call),
+                        body,
+                    },
                 };
-                self.ask(needed, ask);
+                self.ask(Pendable::Operation(needed), ask);
                 return;
             }
             Ok(Started::Done(output)) => (tool.encode(&*output), true),
@@ -460,7 +599,8 @@ impl AgentBroker {
         self.requests().finish(&id, outcome, ran, now_ms);
     }
 
-    fn ask(&self, needed: ApprovalRequest, ask: Ask) {
+    /// Shows the request to the user, unless it was closed or the wallet changed meanwhile.
+    fn ask(&self, subject: Pendable, ask: Ask) {
         let now_ms = self.now();
         let start_watching = {
             let mut requests = self.requests();
@@ -472,13 +612,13 @@ impl AgentBroker {
             if !matches!(record.progress, Progress::Preparing) {
                 return;
             }
-            if needed.fingerprint != Some(record.identity.fingerprint)
-                || needed.network != record.identity.network
+            if let Pendable::Operation(needed) = &subject
+                && (needed.fingerprint != Some(record.identity.fingerprint)
+                    || needed.network != record.identity.network)
             {
                 record.finish(Err(wallet_changed()), false, now_ms);
                 return;
             }
-            let subject = Pendable::Operation(needed);
             let inserted = requests
                 .queue
                 .insert(subject, ask, now_ms, APPROVAL_TIMEOUT_MS);
@@ -585,7 +725,12 @@ impl AgentBroker {
 
         let withheld = match caller {
             Err(err) => Some(refused(&err.into())),
-            Ok(caller) if *ran && !caller.capabilities.contains(&record.capability) => {
+            Ok(caller)
+                if *ran
+                    && record
+                        .capability
+                        .is_some_and(|needed| !caller.capabilities.contains(&needed)) =>
+            {
                 Some(refused(&Refusal::PermissionDenied {
                     operation: record.identity.tool.to_string(),
                 }))
@@ -645,7 +790,7 @@ impl AgentBroker {
                 agent_name_shared: namesakes.count() > 1,
                 fingerprint: own.identity.fingerprint,
                 network: own.identity.network.clone(),
-                body: pending.data.body.clone(),
+                body: pending.data.work.body(),
                 created_at_ms: pending.created_at_ms(),
                 expires_at_ms: pending.expires_at_ms(),
                 earlier: earlier.and_then(|record| match &record.progress {
@@ -700,16 +845,31 @@ impl AgentBroker {
             cancelled: cancelled.clone(),
             closed: None,
         });
+        let wallet = (record.identity.fingerprint, record.identity.network.clone());
         drop(requests);
 
-        let tool = pending.data.tool;
-        let call = pending.data.call.clone();
-        let source = Arc::new(ApprovedSource {
-            agent: self.source(&pending.data.token_hash),
-            cancelled,
-        });
         let broker = self.clone();
         let id = id.to_string();
+        let token_hash = pending.data.token_hash.clone();
+        let (tool, call) = match &pending.data.work {
+            Work::Call { tool, call, .. } => (*tool, (**call).clone()),
+            Work::Grant(add) => {
+                let add = add.clone();
+                // It never counts as having run, so asking for the same again opens a new dialog.
+                self.supervise(id.clone(), false, async move {
+                    let source = AgentCallerSource::new(broker.0.store.clone(), token_hash.clone());
+                    let outcome = broker
+                        .grant(&source, &token_hash, &add, wallet, &cancelled)
+                        .await;
+                    broker.finish_approved(&id, outcome, false);
+                });
+                return Ok(());
+            }
+        };
+        let source = Arc::new(ApprovedSource {
+            agent: self.source(&token_hash),
+            cancelled,
+        });
         self.supervise(id.clone(), true, async move {
             let Some(method) = tool.call_method() else {
                 return;
@@ -787,6 +947,11 @@ impl AgentBroker {
             self.0.host.approvals_changed(false);
         }
     }
+}
+
+pub(crate) fn permissions_json(agent: &Agent) -> Result<Value, ToolError> {
+    serde_json::to_value(AgentPermissions::of(agent))
+        .map_err(|err| ToolError::new("internal_error", err.to_string()))
 }
 
 fn wallet_changed() -> ToolError {

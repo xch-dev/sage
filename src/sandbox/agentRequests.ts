@@ -1,7 +1,7 @@
-import type { AgentApprovalView, WalletApprovalBody } from '@/bindings';
+import type { AgentApprovalBody, AgentApprovalView } from '@/bindings';
 
 export type WaitingRequest = AgentApprovalView;
-export type SampleRequest = Exclude<WalletApprovalBody['kind'], 'getSecretKey'>;
+export type SampleRequest = Exclude<AgentApprovalBody['kind'], 'getSecretKey'>;
 
 const ADDRESS =
   'txch1sntd5k68tqrklyn2wzchwdguz8xtcj05c7clldc7fuh8xfemvqlqvfyqz5';
@@ -27,7 +27,7 @@ function hex(text: string): string {
   ).join('');
 }
 
-function sampleBody(kind: SampleRequest): WalletApprovalBody {
+function sampleBody(kind: SampleRequest): AgentApprovalBody {
   const xch = {
     assetId: null,
     name: 'Testnet Chia',
@@ -46,6 +46,31 @@ function sampleBody(kind: SampleRequest): WalletApprovalBody {
           fee: '10000000',
           memos: [hex('Invoice 1042, December hosting')],
         },
+      };
+    case 'permissionGrants':
+      return {
+        kind,
+        capabilities: [
+          {
+            key: 'wallet.get_contacts',
+            label: 'Read address book',
+            description:
+              'Read the contacts in the address book, which every wallet on this network shares.',
+            externallyObservable: false,
+            revealsSecrets: false,
+            group: 'read',
+            grantedByDefault: false,
+          },
+          {
+            key: 'wallet.send_xch',
+            label: 'Send XCH',
+            description: 'Ask you to approve sending XCH',
+            externallyObservable: true,
+            revealsSecrets: false,
+            group: 'actAsking',
+            grantedByDefault: false,
+          },
+        ],
       };
     case 'signMessage':
       return {

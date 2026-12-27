@@ -580,17 +580,23 @@ async agentsListAgents() : Promise<Agent[]> {
 async agentsListCapabilities() : Promise<AgentCapabilityView[]> {
     return await TAURI_INVOKE("agents_list_capabilities");
 },
-async agentsCreateAgent(name: string, capabilities: Capability[], walletScope: WalletScope) : Promise<CreatedAgent> {
-    return await TAURI_INVOKE("agents_create_agent", { name, capabilities, walletScope });
+async agentsCreateAgent(edit: AgentEdit) : Promise<CreatedAgent> {
+    return await TAURI_INVOKE("agents_create_agent", { edit });
 },
-async agentsUpdateAgent(id: string, name: string, capabilities: Capability[], walletScope: WalletScope) : Promise<Agent> {
-    return await TAURI_INVOKE("agents_update_agent", { id, name, capabilities, walletScope });
+async agentsUpdateAgent(id: string, edit: AgentEdit, expectedUpdatedAtMs: number) : Promise<Agent> {
+    return await TAURI_INVOKE("agents_update_agent", { id, edit, expectedUpdatedAtMs });
 },
 async agentsRotateAgentToken(id: string) : Promise<string> {
     return await TAURI_INVOKE("agents_rotate_agent_token", { id });
 },
 async agentsRevokeAgent(id: string) : Promise<null> {
     return await TAURI_INVOKE("agents_revoke_agent", { id });
+},
+/**
+ * Stops an agent and rejects what it's asking for, or lets it go on.
+ */
+async agentsSetPaused(id: string, paused: boolean) : Promise<Agent> {
+    return await TAURI_INVOKE("agents_set_paused", { id, paused });
 },
 /**
  * Agents' requests that wait for the user, oldest first.
@@ -740,7 +746,19 @@ export type AddressKind = "own" | "burn" | "launcher" | "offer" | "external" | "
 /**
  * A registered agent and its grant.
  */
-export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
+export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; 
+/**
+ * Whether it may ask the user for more permissions.
+ */
+canRequestPermissions: boolean; 
+/**
+ * Whether the user has stopped it for now.
+ */
+paused: boolean; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
+/**
+ * What the dialog shows: the card for a wallet call, as for apps, or for permissions.
+ */
+export type AgentApprovalBody = WalletApprovalBody | AgentGrantBody
 /**
  * An agent's request, as its dialog shows it.
  */
@@ -748,7 +766,7 @@ export type AgentApprovalView = ({ id: string; agentId: string; agentName: strin
 /**
  * Whether another agent has the same name.
  */
-agentNameShared: boolean; fingerprint: number; network: string; body: WalletApprovalBody; createdAtMs: number; expiresAtMs: number; earlier: EarlierAgentRequest | null; 
+agentNameShared: boolean; fingerprint: number; network: string; body: AgentApprovalBody; createdAtMs: number; expiresAtMs: number; earlier: EarlierAgentRequest | null; 
 /**
  * When the user last approved another request of this kind from the same agent.
  */
@@ -761,11 +779,19 @@ export type AgentCapabilityGroup = "read" | "lookUpOnline" |
  * Acts on the wallet, and asks the user each time.
  */
 "actAsking" | "actWithoutAsking"
+/**
+ * A capability as the user sees it when granting it.
+ */
 export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean; group: AgentCapabilityGroup; 
 /**
  * Whether it's ticked for a new agent.
  */
 grantedByDefault: boolean }
+/**
+ * What the user can set about an agent.
+ */
+export type AgentEdit = { name: string; capabilities: Capability[]; walletScope: WalletScope; canRequestPermissions: boolean }
+export type AgentGrantBody = { kind: "permissionGrants"; capabilities: AgentCapabilityView[] }
 export type AgentServerStatus = { running: boolean; enabled: boolean; port: number; 
 /**
  * Why the server failed to start with Sage, while it is still stopped.

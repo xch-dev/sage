@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -11,7 +14,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::watch;
 
-use crate::{AgentTool, ToolError};
+use crate::{AgentCapabilityView, AgentTool, ToolError};
 
 /// Which agent is calling, and the token it's calling with.
 #[derive(Debug, Clone)]
@@ -44,17 +47,19 @@ pub enum ResolveError {
 pub enum CloseReason {
     TokenRotated,
     Revoked,
+    Paused,
     ServerOff,
 }
 
 impl CloseReason {
     pub(super) fn error(self) -> ToolError {
-        let message = match self {
-            Self::TokenRotated => "this agent's token has been replaced",
-            Self::Revoked => "access has been revoked",
-            Self::ServerOff => "the user turned agent access off",
+        let (code, message) = match self {
+            Self::TokenRotated => ("unauthorized", "this agent's token has been replaced"),
+            Self::Revoked => ("unauthorized", "access has been revoked"),
+            Self::Paused => ("agent_paused", "the user has paused this agent"),
+            Self::ServerOff => ("unauthorized", "the user turned agent access off"),
         };
-        ToolError::new("unauthorized", message)
+        ToolError::new(code, message)
     }
 }
 
@@ -108,7 +113,8 @@ pub(super) struct Record {
     pub(super) id: String,
     pub(super) agent_id: String,
     pub(super) identity: Identity,
-    pub(super) capability: Capability,
+    /// What the agent must still hold to see the result.
+    pub(super) capability: Option<Capability>,
     /// The earlier request that the agent asked to do again.
     pub(super) repeat_of: Option<String>,
     pub(super) expires_at_ms: u64,
@@ -152,9 +158,49 @@ impl Record {
 pub(super) struct Ask {
     pub(super) record_id: String,
     pub(super) token_hash: String,
-    pub(super) tool: &'static AgentTool,
-    pub(super) call: WalletCall,
-    pub(super) body: WalletApprovalBody,
+    pub(super) work: Work,
+}
+
+/// What approving a request does.
+#[derive(Debug)]
+pub(super) enum Work {
+    Call {
+        tool: &'static AgentTool,
+        call: Box<WalletCall>,
+        body: WalletApprovalBody,
+    },
+    /// Adds these to the agent's grant.
+    Grant(BTreeSet<Capability>),
+}
+
+impl Work {
+    pub(super) fn body(&self) -> AgentApprovalBody {
+        match self {
+            Self::Call { body, .. } => AgentApprovalBody::Wallet(body.clone()),
+            Self::Grant(capabilities) => {
+                let capabilities = capabilities.iter().copied().map(Into::into).collect();
+                AgentApprovalBody::Grant(AgentGrantBody::PermissionGrants { capabilities })
+            }
+        }
+    }
+}
+
+/// What the dialog shows: the card for a wallet call, as for apps, or for permissions.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[serde(untagged)]
+pub enum AgentApprovalBody {
+    Wallet(WalletApprovalBody),
+    Grant(AgentGrantBody),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AgentGrantBody {
+    PermissionGrants {
+        capabilities: Vec<AgentCapabilityView>,
+    },
 }
 
 /// The earlier request that a repeat asks to do again.
@@ -180,7 +226,7 @@ pub struct PendingAgentApproval {
     pub agent_name_shared: bool,
     pub fingerprint: u32,
     pub network: String,
-    pub body: WalletApprovalBody,
+    pub body: AgentApprovalBody,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
     pub earlier: Option<EarlierAgentRequest>,

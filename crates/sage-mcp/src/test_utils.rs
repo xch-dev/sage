@@ -80,6 +80,8 @@ pub(crate) fn agent(capabilities: &[Capability], wallet_scope: WalletScope) -> A
         name: "agent".to_string(),
         capabilities: capabilities.iter().copied().collect(),
         wallet_scope,
+        can_request_permissions: false,
+        paused: false,
         created_at_ms: 1,
         updated_at_ms: 1,
         last_used_at_ms: None,

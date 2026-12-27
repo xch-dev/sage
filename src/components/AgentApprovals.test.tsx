@@ -23,6 +23,7 @@ const host = vi.hoisted(() => ({
   waiting: [] as unknown[],
   changed: (): void => undefined,
   resolve: vi.fn(async (..._args: unknown[]): Promise<null> => null),
+  pause: vi.fn(async (..._args: unknown[]): Promise<null> => null),
   setCovered: vi.fn(async (_covered: boolean) => null),
   attention: vi.fn(async () => undefined),
   runtimes: [] as unknown[],
@@ -32,6 +33,7 @@ vi.mock('@/bindings', () => ({
   commands: {
     agentsListApprovals: async () => [...host.waiting],
     agentsResolveApproval: host.resolve,
+    agentsSetPaused: host.pause,
     appsSetCovered: host.setCovered,
   },
 }));
@@ -251,6 +253,39 @@ describe("an agent's request", () => {
     ]);
     expect(dialog()?.textContent).toContain('may still have gone through');
     expect(dialog()?.textContent).toContain('No peers');
+  });
+
+  it('shows the permissions it asks for, and what granting them means', async () => {
+    const capability = {
+      key: 'wallet.get_contacts',
+      label: 'Read address book',
+      description: 'Read the contacts.',
+      externallyObservable: false,
+      revealsSecrets: false,
+      group: 'read',
+      grantedByDefault: false,
+    } as const;
+    await show([
+      request({
+        body: { kind: 'permissionGrants', capabilities: [capability] },
+      }),
+    ]);
+    expect(dialog()?.textContent).toContain('Read address book');
+    expect(dialog()?.textContent).toContain('the company that runs its AI');
+    expect(dialog()?.textContent).not.toContain('without asking');
+
+    await settle(1100);
+    fireEvent.click(button('Approve'));
+    await settle();
+    expect(host.resolve).toHaveBeenCalledWith('first', true, null, false);
+  });
+
+  it('can pause the agent', async () => {
+    await show([request()]);
+    fireEvent.click(button('Reject and pause agent'));
+    await settle();
+    expect(host.pause).toHaveBeenCalledExactlyOnceWith('a', true);
+    expect(host.resolve).not.toHaveBeenCalled();
   });
 
   it('asks for attention once while requests wait', async () => {

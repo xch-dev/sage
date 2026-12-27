@@ -10,6 +10,7 @@ import {
 import { AgentPermissionsPanel } from '@/components/AgentPermissionsPanel';
 import { CopyBox } from '@/components/CopyBox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -151,6 +152,17 @@ export function AgentSettings() {
     }
   };
 
+  const setPaused = async (agent: Agent, paused: boolean) => {
+    if (!paused && !(await promptIfEnabled())) return;
+
+    try {
+      await commands.agentsSetPaused(agent.id, paused);
+    } catch (error) {
+      addError(error as CustomError);
+    }
+    refreshAgents();
+  };
+
   const confirmRevoke = async () => {
     if (!revoking) return;
     const id = revoking.id;
@@ -242,8 +254,9 @@ export function AgentSettings() {
             <AlertDescription>
               <Trans>
                 The RPC server is also running. Its certificate on disk bypasses
-                agent permissions, and gives whatever access is chosen under RPC
-                Server.
+                agent permissions and approvals, and gives whatever access is
+                chosen under RPC Server. With full access, an agent that can
+                read your files can send without asking you.
               </Trans>
             </AlertDescription>
           </Alert>
@@ -275,7 +288,14 @@ export function AgentSettings() {
                 className='flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border p-2'
               >
                 <div className='min-w-0'>
-                  <div className='font-medium truncate'>{agent.name}</div>
+                  <div className='flex items-center gap-2'>
+                    <div className='font-medium truncate'>{agent.name}</div>
+                    {agent.paused && (
+                      <Badge variant='secondary'>
+                        <Trans>Paused</Trans>
+                      </Badge>
+                    )}
+                  </div>
                   <div className='text-sm text-muted-foreground'>
                     {scopeSummary(agent.walletScope, wallet?.fingerprint)}
                     {' · '}
@@ -285,6 +305,17 @@ export function AgentSettings() {
                   </div>
                 </div>
                 <div className='flex gap-2'>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => setPaused(agent, !agent.paused)}
+                  >
+                    {agent.paused ? (
+                      <Trans>Resume</Trans>
+                    ) : (
+                      <Trans>Pause</Trans>
+                    )}
+                  </Button>
                   <Button
                     variant='outline'
                     size='sm'
@@ -378,6 +409,7 @@ function AgentDialog({
   const [walletScope, setWalletScope] = useState<WalletScope>(
     defaultAgentWalletScope(),
   );
+  const [canRequest, setCanRequest] = useState(true);
   // Null until the wallets load, so that no wallet is reported missing before then.
   const [wallets, setWallets] = useState<WalletInfo[] | null>(null);
   const [pending, setPending] = useState(false);
@@ -393,6 +425,8 @@ function AgentDialog({
     setWalletScope(
       agent ? agent.walletScope : defaultAgentWalletScope(currentFingerprint),
     );
+    // The user approves each request, so new agents may ask.
+    setCanRequest(agent?.canRequestPermissions ?? true);
     setWallets(null);
     commands
       .getWallets({})
@@ -411,21 +445,18 @@ function AgentDialog({
 
     try {
       setPending(true);
+      const edit = {
+        name: name.trim(),
+        capabilities,
+        walletScope,
+        canRequestPermissions: canRequest,
+      };
       if (agent) {
-        await commands.agentsUpdateAgent(
-          agent.id,
-          name.trim(),
-          capabilities,
-          walletScope,
-        );
+        await commands.agentsUpdateAgent(agent.id, edit, agent.updatedAtMs);
         onChanged();
         setOpen(false);
       } else {
-        const created = await commands.agentsCreateAgent(
-          name.trim(),
-          capabilities,
-          walletScope,
-        );
+        const created = await commands.agentsCreateAgent(edit);
         setToken(created.token);
         onChanged();
       }
@@ -502,6 +533,23 @@ function AgentDialog({
               disabled={pending}
             />
 
+            <div className='flex items-center justify-between gap-4'>
+              <div className='space-y-1'>
+                <Label htmlFor='agent-can-request'>
+                  <Trans>Can ask for more permissions</Trans>
+                </Label>
+                <div className='text-sm text-muted-foreground'>
+                  <Trans>You approve each request in Sage.</Trans>
+                </div>
+              </div>
+              <Switch
+                id='agent-can-request'
+                checked={canRequest}
+                disabled={pending}
+                onCheckedChange={setCanRequest}
+              />
+            </div>
+
             {wallets !== null && !walletSelected && (
               <div className='text-sm text-destructive'>
                 <Trans>
@@ -529,6 +577,7 @@ function AgentDialog({
                       name,
                       editedCapabilities,
                       walletScope,
+                      canRequest,
                     )
                   }
                   title={t`Save or cancel your changes before rotating the token.`}

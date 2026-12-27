@@ -1,15 +1,21 @@
 import type {
   Agent,
+  AgentApprovalBody,
   AgentCapabilityGroup,
   AgentCapabilityView,
   Capability,
   WalletScope,
 } from '@/bindings';
 import type {
+  ApprovalBody,
   PermissionEditorProps,
   RequestedPermissionsView,
 } from 'sage-app-ui';
+import type { ComponentProps } from 'react';
 
+type RustBridgeApprovalRequest = ComponentProps<
+  typeof ApprovalBody
+>['approval'];
 type GrantedPermissions = PermissionEditorProps['grantedPermissions'];
 type EditorDefinitions = PermissionEditorProps['capabilityDefinitions'];
 // The shared editor is typed with the app bridge's capability keys; the casts between it and
@@ -40,6 +46,21 @@ export function editorCapabilitiesToAgent(
   capabilities: EditorCapability[],
 ): Capability[] {
   return capabilities as string[] as Capability[];
+}
+
+/** The dialog card for an agent's request, in the types the shared cards use. */
+export function toApprovalRequest(
+  body: AgentApprovalBody,
+): RustBridgeApprovalRequest {
+  if (body.kind !== 'permissionGrants') return body;
+  return {
+    kind: 'permissionGrants',
+    capabilities: toEditorDefinitions(body.capabilities).map((definition) => ({
+      capability: definition.key as EditorCapability,
+      definition,
+    })),
+    networkWhitelist: [],
+  };
 }
 
 export function agentRequestedPermissions(
@@ -126,11 +147,13 @@ export function hasUnsavedAgentChanges(
   name: string,
   editedCapabilities: Capability[] | null,
   walletScope: WalletScope,
+  canRequestPermissions: boolean,
 ): boolean {
   return (
     name.trim() !== agent.name ||
     editedCapabilities !== null ||
-    walletScope !== agent.walletScope
+    walletScope !== agent.walletScope ||
+    canRequestPermissions !== agent.canRequestPermissions
   );
 }
 

@@ -11,7 +11,10 @@ use tempfile::TempDir;
 use tokio::{sync::RwLock, time::timeout};
 
 use super::*;
-use crate::{Agent, AgentServerSettings, agent, find_agent_tool, login, open_store, two_wallets};
+use crate::{
+    Agent, AgentEdit, AgentServerSettings, UpdatedAgent, agent, find_agent_tool, login, open_store,
+    two_wallets,
+};
 
 const ADDRESS: &str = "txch19hutewzq3z4l6y3fsw5laatre79tuz5p43jlvag0yz466xx9l7vs4vnpem";
 
@@ -185,11 +188,24 @@ impl Fixture {
     }
 
     async fn set_agent(&self, capabilities: &[Capability], scope: WalletScope) {
-        let capabilities = capabilities.iter().copied().collect();
-        let updated = self
-            .store()
-            .update_agent(&self.me.id, "agent", &capabilities, &scope);
-        assert!(updated.await.unwrap());
+        let now = self.agent().await;
+        let edit = AgentEdit {
+            capabilities: capabilities.iter().copied().collect(),
+            wallet_scope: scope,
+            ..now.edit()
+        };
+        self.edit(&edit).await;
+    }
+
+    async fn edit(&self, edit: &AgentEdit) {
+        let now = self.agent().await.updated_at_ms;
+        let updated = self.store().update_agent(&self.me.id, edit, now).await;
+        assert!(matches!(updated, Ok(UpdatedAgent::Saved(_))));
+    }
+
+    async fn agent(&self) -> Agent {
+        let agent = self.store().get_agent(&self.me.id).await;
+        agent.unwrap().unwrap()
     }
 
     fn arrived(&self) -> usize {
@@ -557,7 +573,7 @@ async fn a_wallet_switched_while_the_dialog_is_built_files_nothing() {
         let mut requests = f.broker.requests();
         let now = f.broker.now();
         requests
-            .place(&f.me.id, identity, capability, None, now)
+            .place(&f.me.id, identity, Some(capability), None, now)
             .unwrap();
         requests.records[0].id = id.clone();
     }
@@ -619,7 +635,10 @@ async fn a_changed_handle_has_to_be_acknowledged() {
             let approval_id = requests.approval_id(&id).unwrap();
             requests.queue.take(&approval_id).unwrap()
         };
-        let WalletApprovalBody::SendXch { handle, .. } = &mut taken.data.body else {
+        let Work::Call { body, .. } = &mut taken.data.work else {
+            panic!("not a call");
+        };
+        let WalletApprovalBody::SendXch { handle, .. } = body else {
             panic!("not a send");
         };
         *handle = Some(Box::new(WalletSendXchHandle {
@@ -703,4 +722,247 @@ async fn the_dialog_says_who_asks() {
     };
     f.store().insert_agent(&namesake, "other").await.unwrap();
     assert!(f.broker.pending().await.unwrap()[0].agent_name_shared);
+}
+
+fn capabilities(keys: &[&str]) -> Value {
+    json!({ "capabilities": keys })
+}
+
+impl Fixture {
+    async fn let_it_ask(&self) {
+        let edit = self.agent().await.edit();
+        let edit = AgentEdit {
+            can_request_permissions: true,
+            ..edit
+        };
+        self.edit(&edit).await;
+    }
+
+    async fn request(&self, keys: &[&str], deadline: Instant) -> Result<CallOutcome, ToolError> {
+        let tool = find("request_permissions");
+        self.broker
+            .request_permissions(&self.me, tool, capabilities(keys), deadline)
+            .await
+    }
+
+    async fn ask_for(&self, keys: &[&str]) -> String {
+        match self.request(keys, soon()).await {
+            Ok(CallOutcome::Waiting { request_id, .. }) => request_id,
+            other => panic!("the request didn't wait: {other:?}"),
+        }
+    }
+
+    async fn holds(&self, capability: Capability) -> bool {
+        self.agent().await.capabilities.contains(&capability)
+    }
+
+    async fn pause(&self) {
+        let paused = self.store().set_agent_paused(&self.me.id, true).await;
+        assert!(paused.unwrap().unwrap().paused);
+        self.broker.close_agent(&self.me.id, CloseReason::Paused);
+    }
+
+    async fn resume(&self) {
+        let resumed = self.store().set_agent_paused(&self.me.id, false).await;
+        assert!(!resumed.unwrap().unwrap().paused);
+    }
+}
+
+const CONTACTS: &str = "wallet.get_contacts";
+const HANDLES: &str = "wallet.get_handles";
+
+#[tokio::test]
+async fn asking_for_permissions_needs_the_users_setting() {
+    let f = Fixture::new().await;
+    let refused = f.request(&[CONTACTS], soon()).await.unwrap_err();
+    assert_eq!(refused.code, "permission_denied");
+    assert_eq!(f.arrived(), 0);
+}
+
+#[tokio::test]
+async fn approved_permissions_are_all_added() {
+    let f = Fixture::new().await;
+    f.let_it_ask().await;
+    // It already holds the last one.
+    let id = f.ask_for(&[HANDLES, CONTACTS, "wallet.send_xch"]).await;
+    // The same ones in another order.
+    assert_eq!(id, f.ask_for(&[CONTACTS, HANDLES]).await);
+
+    let pending = f.broker.pending().await.unwrap().remove(0);
+    let body = serde_json::to_value(&pending.body).unwrap();
+    assert_eq!(body["kind"], "permissionGrants");
+    let shown = body["capabilities"].as_array().unwrap();
+    let shown: Vec<_> = shown.iter().map(|view| view["key"].clone()).collect();
+    assert_eq!(shown, [HANDLES, CONTACTS]);
+
+    f.broker.resolve(&id, approve()).unwrap();
+    let Ok(CallOutcome::Done(result)) = f.collect(&id).await else {
+        panic!("not granted");
+    };
+    assert_eq!(result["canRequest"], true);
+    assert!(f.holds(Capability::WalletGetContacts).await);
+    assert!(f.holds(Capability::WalletGetHandles).await);
+    assert!(f.holds(Capability::WalletSendXch).await);
+
+    // Now it holds them, so there's nothing to ask.
+    let held = f.request(&[CONTACTS], soon()).await;
+    assert!(matches!(held, Ok(CallOutcome::Done(_))));
+    assert_eq!(f.arrived(), 1);
+
+    // Once the user takes one away, it can be asked for again.
+    f.set_agent(&GRANT, WalletScope::AllWallets).await;
+    let again = f.ask_for(&[HANDLES, CONTACTS]).await;
+    assert_ne!(again, id);
+    f.broker.resolve(&again, Decision::Reject).unwrap();
+    assert_eq!(f.code(&again).await, "user_denied");
+    assert!(!f.holds(Capability::WalletGetContacts).await);
+}
+
+#[tokio::test]
+async fn permissions_agents_cannot_have_are_refused_without_asking() {
+    let f = Fixture::new().await;
+    f.let_it_ask().await;
+    for keys in [
+        &["wallet.get_secret_key"][..],
+        &["wallet.send_xch_auto_submit"],
+        &["wallet.unknown"],
+        &[CONTACTS, "wallet.get_secret_key"],
+        &[],
+    ] {
+        let refused = f.request(keys, soon()).await.unwrap_err();
+        assert_eq!(refused.code, "invalid_request", "{keys:?}");
+    }
+    let tool = find("request_permissions");
+    let more = json!({ "capabilities": [CONTACTS], "walletScope": "all" });
+    let refused = f
+        .broker
+        .request_permissions(&f.me, tool, more, soon())
+        .await;
+    assert_eq!(refused.unwrap_err().code, "invalid_request");
+    assert_eq!(f.arrived(), 0);
+}
+
+#[tokio::test]
+async fn asking_for_permissions_needs_a_wallet_in_scope() {
+    let f = Fixture::new().await;
+    f.let_it_ask().await;
+    let only_b = WalletScope::SelectedWallets {
+        fingerprints: vec![f.b],
+    };
+    f.set_agent(&GRANT, only_b).await;
+    let refused = f.request(&[CONTACTS], soon()).await.unwrap_err();
+    assert_eq!(refused.code, "wallet_not_in_scope");
+
+    f.sage.write().await.logout(Logout {}).await.unwrap();
+    let refused = f.request(&[CONTACTS], soon()).await.unwrap_err();
+    assert_eq!(refused.code, "no_wallet");
+    assert_eq!(f.arrived(), 0);
+}
+
+#[tokio::test]
+async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
+    let f = Fixture::new().await;
+    f.let_it_ask().await;
+
+    let id = f.ask_for(&[CONTACTS]).await;
+    let mut edit = f.agent().await.edit();
+    edit.can_request_permissions = false;
+    f.edit(&edit).await;
+    f.broker.resolve(&id, approve()).unwrap();
+    assert_eq!(f.code(&id).await, "permission_denied");
+
+    f.let_it_ask().await;
+    let id = f.ask_for(&[CONTACTS]).await;
+    let only_b = WalletScope::SelectedWallets {
+        fingerprints: vec![f.b],
+    };
+    f.set_agent(&GRANT, only_b).await;
+    f.broker.resolve(&id, approve()).unwrap();
+    assert_eq!(f.code(&id).await, "wallet_not_in_scope");
+
+    f.set_agent(&GRANT, WalletScope::AllWallets).await;
+    let id = f.ask_for(&[CONTACTS]).await;
+    f.pause().await;
+    assert_eq!(
+        f.broker.resolve(&id, approve()),
+        Err(ResolveError::NotWaiting)
+    );
+    f.resume().await;
+    assert_eq!(f.code(&id).await, "agent_paused");
+    assert!(!f.holds(Capability::WalletGetContacts).await);
+
+    let id = f.ask_for(&[CONTACTS]).await;
+    f.store()
+        .set_agent_token_hash("agent-1", "new")
+        .await
+        .unwrap();
+    f.broker.resolve(&id, approve()).unwrap();
+    assert_eq!(f.code(&id).await, "unauthorized");
+    assert!(!f.holds(Capability::WalletGetContacts).await);
+}
+
+#[tokio::test]
+async fn an_edit_made_while_permissions_are_asked_for_is_kept() {
+    let f = Fixture::new().await;
+    f.let_it_ask().await;
+    let id = f.ask_for(&[CONTACTS]).await;
+    f.set_agent(&[Capability::WalletGetVersion], WalletScope::AllWallets)
+        .await;
+    f.broker.resolve(&id, approve()).unwrap();
+    f.collect(&id).await.unwrap();
+    assert_eq!(
+        f.agent().await.capabilities,
+        [Capability::WalletGetVersion, Capability::WalletGetContacts].into()
+    );
+}
+
+#[tokio::test]
+async fn pausing_ends_all_of_one_agents_requests() {
+    let f = Fixture::new().await;
+    let other = Agent {
+        id: "agent-2".to_string(),
+        ..agent(&GRANT, WalletScope::AllWallets)
+    };
+    f.store().insert_agent(&other, "other").await.unwrap();
+    let other = AgentRef {
+        id: other.id,
+        token_hash: "other".to_string(),
+    };
+    let theirs = f.broker.call(&other, find("send_xch"), send("1"), soon());
+    let Ok(CallOutcome::Waiting { request_id, .. }) = theirs.await else {
+        panic!("the other agent's request didn't wait");
+    };
+    let mine = [
+        f.ask("send_xch", &send("1")).await,
+        f.ask("sign_message", &f.message("hi").await).await,
+    ];
+
+    f.pause().await;
+    assert_eq!(f.waiting().await, [request_id]);
+    for id in &mine {
+        assert_eq!(f.code(id).await, "agent_paused");
+    }
+    let refused = f.call("send_xch", &send("2"), soon()).await;
+    assert_eq!(refused.unwrap_err().code, "agent_paused");
+    assert_eq!(
+        f.broker.agent(&f.me).await.unwrap_err().code,
+        "agent_paused"
+    );
+
+    f.resume().await;
+    assert_eq!(f.code(&mine[0]).await, "agent_paused");
+    f.ask("send_xch", &send("1")).await;
+}
+
+#[tokio::test]
+async fn resuming_does_not_revive_an_approved_call() {
+    let f = Fixture::new().await;
+    let id = f.ask("sign_message", &f.message("hi").await).await;
+    // Keeps the approved call from getting past the gate.
+    let lock = f.sage.write().await;
+    f.broker.resolve(&id, approve()).unwrap();
+    f.pause().await;
+    f.resume().await;
+    drop(lock);
+    assert_eq!(f.code(&id).await, "agent_paused");
 }

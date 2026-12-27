@@ -7,8 +7,7 @@ use sage_api::{
     LookupAddressHandles, ResolveHandle,
 };
 use sage_auth::{
-    Access, ApprovalRule, Caller, CallerSource, Capability, Gate, GateError, Policy, Refusal,
-    policy_for,
+    Access, ApprovalRule, CallerSource, Capability, Gate, GateError, Policy, Refusal, policy_for,
 };
 use sage_wallet_methods::{
     CallError, EnvironmentGetNetworkResult, MethodParams, WalletCallMethod, WalletCheckAddress,
@@ -27,7 +26,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::schema_of;
+use crate::{Agent, schema_of};
 
 /// A failure reported to the agent as a tool error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +105,8 @@ pub(crate) enum ToolKind {
     Token,
     /// What the agent may do. Needs no capability.
     Permissions,
+    /// Asks the user for more permissions. Needs a setting instead of a capability.
+    RequestPermissions,
     /// The network in use. Needs no capability.
     Network,
     /// Collects the result of a call that had to wait. Needs no capability.
@@ -125,7 +126,10 @@ impl AgentTool {
         let operation = match self.kind {
             ToolKind::Method(method) => method.operation(),
             ToolKind::Token => "get_token",
-            ToolKind::Permissions | ToolKind::Network | ToolKind::Collect => return None,
+            ToolKind::Permissions
+            | ToolKind::RequestPermissions
+            | ToolKind::Network
+            | ToolKind::Collect => return None,
         };
         match policy_for(operation) {
             Some(Access::Grant(policy)) => Some(policy),
@@ -148,17 +152,19 @@ impl AgentTool {
 
     /// Hints for clients that ask the user themselves. Sage's own checks don't depend on them.
     pub(crate) fn annotations(&self) -> ToolAnnotations {
-        let reads = self.capability().is_none_or(|capability| {
-            matches!(
-                capability_group(capability),
-                AgentCapabilityGroup::Read | AgentCapabilityGroup::LookUpOnline
-            )
-        });
+        let grants = matches!(self.kind, ToolKind::RequestPermissions);
+        let reads = !grants
+            && self.capability().is_none_or(|capability| {
+                matches!(
+                    capability_group(capability),
+                    AgentCapabilityGroup::Read | AgentCapabilityGroup::LookUpOnline
+                )
+            });
         ToolAnnotations::from_raw(
             None,
             Some(reads),
-            Some(!reads),
-            Some(reads),
+            Some(!reads && !grants),
+            Some(reads || grants),
             Some(
                 self.capability()
                     .is_some_and(Capability::externally_observable),
@@ -195,16 +201,10 @@ impl AgentTool {
                 let token = session.get_token(request).await.map_err(refused)?;
                 self.encode(&token)
             }
-            ToolKind::Permissions => {
-                let caller = source.resolve().await;
-                let caller = caller.map_err(|err| ToolError::from_refusal(self, &err.into()))?;
-                self.encode(&AgentPermissions::of(&caller))
-            }
-            // The broker does this.
-            ToolKind::Collect => Err(ToolError::internal(format!(
-                "{} needs the request broker",
-                self.name
-            ))),
+            // The broker does these.
+            ToolKind::Permissions | ToolKind::RequestPermissions | ToolKind::Collect => Err(
+                ToolError::internal(format!("{} needs the request broker", self.name)),
+            ),
             ToolKind::Network => {
                 let network = gate.session(source).current_network().await;
                 let network = network.map_err(|err| ToolError::from_gate(self, err))?;
@@ -257,9 +257,28 @@ fn request_id_params() -> Value {
     })
 }
 
-/// What `get_permissions` returns.
+fn request_permissions_params() -> Value {
+    let keys: Vec<_> = grantable_capabilities().iter().map(|c| c.key()).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "capabilities": {
+                "type": "array",
+                "items": { "type": "string", "enum": keys },
+                "minItems": 1,
+            },
+        },
+        "required": ["capabilities"],
+        "additionalProperties": false,
+    })
+}
+
+/// What `get_permissions` and `request_permissions` return.
 #[derive(Debug, Serialize)]
-struct AgentPermissions {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentPermissions {
+    /// Whether it may use `request_permissions`.
+    can_request: bool,
     permissions: Vec<AgentPermission>,
 }
 
@@ -273,15 +292,16 @@ struct AgentPermission {
 }
 
 impl AgentPermissions {
-    fn of(caller: &Caller) -> Self {
+    pub(crate) fn of(agent: &Agent) -> Self {
         let permissions = grantable_capabilities().into_iter();
         let permissions = permissions.map(|capability| AgentPermission {
             key: capability.key(),
             label: capability.label(),
-            granted: caller.capabilities.contains(&capability),
+            granted: agent.capabilities.contains(&capability),
             asks: capability_group(capability) == AgentCapabilityGroup::ActAsking,
         });
         Self {
+            can_request: agent.can_request_permissions,
             permissions: permissions.collect(),
         }
     }
@@ -313,6 +333,13 @@ static TOOLS: &[AgentTool] = &[
              whether the user approves each use.",
         input_schema: no_params,
         kind: ToolKind::Permissions,
+    },
+    AgentTool {
+        name: "request_permissions",
+        description: "Ask the user for permissions this agent doesn't have, by their keys from \
+             get_permissions. The user approves all or none. Ask only for what the task needs.",
+        input_schema: request_permissions_params,
+        kind: ToolKind::RequestPermissions,
     },
     AgentTool {
         name: "get_network",
@@ -555,6 +582,35 @@ pub fn grantable_capabilities() -> Vec<Capability> {
     capabilities
 }
 
+/// A capability as the user sees it when granting it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "tauri", derive(serde::Deserialize, specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCapabilityView {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub externally_observable: bool,
+    pub reveals_secrets: bool,
+    pub group: AgentCapabilityGroup,
+    /// Whether it's ticked for a new agent.
+    pub granted_by_default: bool,
+}
+
+impl From<Capability> for AgentCapabilityView {
+    fn from(capability: Capability) -> Self {
+        Self {
+            key: capability.key().to_string(),
+            label: capability.label().to_string(),
+            description: capability.description().to_string(),
+            externally_observable: capability.externally_observable(),
+            reveals_secrets: capability.reveals_secrets(),
+            group: capability_group(capability),
+            granted_by_default: is_default_capability(capability),
+        }
+    }
+}
+
 /// Whether a new agent starts with it.
 pub fn is_default_capability(capability: Capability) -> bool {
     DEFAULT_CAPABILITIES.contains(&capability)
@@ -582,7 +638,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use sage_api::IncreaseDerivationIndex;
-    use sage_auth::{ApprovalRequest, CallerId, CallerLookupError, PermissionSet, WalletScope};
+    use sage_auth::{
+        ApprovalRequest, Caller, CallerId, CallerLookupError, PermissionSet, WalletScope,
+    };
     use sage_wallet_methods::{MethodError, wallet_methods};
 
     use super::*;
@@ -664,6 +722,7 @@ mod tests {
             own,
             [
                 "get_permissions",
+                "request_permissions",
                 "get_network",
                 "get_request_result",
                 "get_token"
@@ -912,7 +971,6 @@ mod tests {
                 &["confirmed", "spendable", "spendableCoinCount"][..],
             ),
             ("get_asset_coins", json!({}), &[][..]),
-            ("get_permissions", json!({}), &["permissions"][..]),
             (
                 "get_network",
                 json!({}),
@@ -955,6 +1013,8 @@ mod tests {
         let asks = TOOLS.iter().filter(|tool| tool.call_method().is_some());
         let mut expected_tools: BTreeSet<_> = cases.iter().map(|(name, ..)| *name).collect();
         expected_tools.extend([
+            "get_permissions",
+            "request_permissions",
             "get_request_result",
             "get_xch_usd_price",
             "resolve_handle",
@@ -1017,7 +1077,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn permissions_and_network_need_only_a_valid_token() {
+    async fn the_network_needs_only_a_valid_token() {
         let (sage, _, _, _dir) = two_wallets().await;
         let gate = Gate::new(sage);
         let run = async |name, revoked| {
@@ -1027,16 +1087,8 @@ mod tests {
 
         let network = run("get_network", false).await.unwrap();
         assert!(network["name"].is_string());
-        let response = run("get_permissions", false).await.unwrap();
-        let permissions = response["permissions"].as_array().unwrap();
-        let keys: Vec<_> = permissions.iter().map(|p| p["key"].clone()).collect();
-        let expected: Vec<_> = grantable_capabilities().iter().map(|c| c.key()).collect();
-        assert_eq!(keys, expected);
-        assert!(permissions.iter().all(|p| p["granted"] == false));
-
-        for name in ["get_network", "get_permissions"] {
-            assert_eq!(run(name, true).await.unwrap_err().code, "unauthorized");
-        }
+        let refused = run("get_network", true).await.unwrap_err();
+        assert_eq!(refused.code, "unauthorized");
         assert_eq!(
             run("get_version", false).await.unwrap_err().code,
             "permission_denied"

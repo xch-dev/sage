@@ -6,14 +6,14 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use sage_auth::{Capability, WalletScope};
+use sage_auth::{CallerId, Capability, GrantError, WalletScope, validate_grant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::{
     AssertSqlSafe, Row, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow},
 };
 
-use crate::{Agent, grantable_capabilities};
+use crate::{Agent, AgentEdit, grantable_capabilities};
 
 const DB_FILE: &str = "agents.sqlite";
 const AGENT_SERVER_ENABLED_KEY: &str = "agent_server_enabled";
@@ -23,7 +23,7 @@ const AGENT_SERVER_PORT_KEY: &str = "agent_server_port";
 pub const DEFAULT_AGENT_SERVER_PORT: u16 = 9258;
 
 const AGENT_COLUMNS: &str = "agent_id, name, capabilities_json, wallet_scope_json, \
-     created_at_ms, updated_at_ms, last_used_at_ms";
+     can_request_permissions, paused, created_at_ms, updated_at_ms, last_used_at_ms";
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("src/migrations");
 
@@ -43,6 +43,26 @@ impl Default for AgentServerSettings {
             port: DEFAULT_AGENT_SERVER_PORT,
         }
     }
+}
+
+/// What became of an edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdatedAgent {
+    Saved(Agent),
+    /// Something else changed the agent first.
+    Changed,
+    NotFound,
+}
+
+/// What became of permissions that the user approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AddedCapabilities {
+    Added(Agent),
+    Revoked,
+    Paused,
+    /// The user stopped it from asking for permissions.
+    MayNotAsk,
+    Invalid(GrantError),
 }
 
 /// The current time in milliseconds since the Unix epoch.
@@ -112,11 +132,13 @@ impl AgentStore {
                 token_hash,
                 capabilities_json,
                 wallet_scope_json,
+                can_request_permissions,
+                paused,
                 created_at_ms,
                 updated_at_ms,
                 last_used_at_ms
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ",
         )
         .bind(&agent.id)
@@ -124,6 +146,8 @@ impl AgentStore {
         .bind(token_hash)
         .bind(serde_json::to_string(&agent.capabilities)?)
         .bind(serde_json::to_string(&agent.wallet_scope)?)
+        .bind(agent.can_request_permissions)
+        .bind(agent.paused)
         .bind(agent.created_at_ms)
         .bind(agent.updated_at_ms)
         .bind(agent.last_used_at_ms)
@@ -169,33 +193,107 @@ impl AgentStore {
         row.as_ref().map(agent_from_row).transpose()
     }
 
+    /// Saves the user's edit, unless the agent changed since it was `expected_updated_at_ms`. An
+    /// edit replaces the whole grant, so it would undo a permission granted meanwhile.
     pub async fn update_agent(
         &self,
         id: &str,
-        name: &str,
-        capabilities: &BTreeSet<Capability>,
-        wallet_scope: &WalletScope,
-    ) -> Result<bool> {
-        let result = sqlx::query(
+        edit: &AgentEdit,
+        expected_updated_at_ms: i64,
+    ) -> Result<UpdatedAgent> {
+        let row = sqlx::query(AssertSqlSafe(format!(
             r"
             UPDATE sage_agents
             SET name = ?,
                 capabilities_json = ?,
                 wallet_scope_json = ?,
-                updated_at_ms = ?
-            WHERE agent_id = ?
-            ",
-        )
-        .bind(name)
-        .bind(serde_json::to_string(capabilities)?)
-        .bind(serde_json::to_string(wallet_scope)?)
+                can_request_permissions = ?,
+                updated_at_ms = MAX(?, updated_at_ms + 1)
+            WHERE agent_id = ? AND updated_at_ms = ?
+            RETURNING {AGENT_COLUMNS}
+            "
+        )))
+        .bind(&edit.name)
+        .bind(serde_json::to_string(&edit.capabilities)?)
+        .bind(serde_json::to_string(&edit.wallet_scope)?)
+        .bind(edit.can_request_permissions)
         .bind(unix_timestamp_ms())
         .bind(id)
-        .execute(&self.pool)
+        .bind(expected_updated_at_ms)
+        .fetch_optional(&self.pool)
         .await
         .context("failed to update agent")?;
 
-        Ok(result.rows_affected() > 0)
+        Ok(match row {
+            Some(row) => UpdatedAgent::Saved(agent_from_row(&row)?),
+            None if self.get_agent(id).await?.is_some() => UpdatedAgent::Changed,
+            None => UpdatedAgent::NotFound,
+        })
+    }
+
+    /// Stops an agent, or lets it go on, and returns it.
+    pub async fn set_agent_paused(&self, id: &str, paused: bool) -> Result<Option<Agent>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "UPDATE sage_agents SET paused = ? WHERE agent_id = ? RETURNING {AGENT_COLUMNS}"
+        )))
+        .bind(paused)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("failed to pause or resume agent")?;
+
+        row.as_ref().map(agent_from_row).transpose()
+    }
+
+    /// Adds what the user approved to the grant of the agent that holds the token, as it is now.
+    pub(crate) async fn add_capabilities(
+        &self,
+        token_hash: &str,
+        add: &BTreeSet<Capability>,
+    ) -> Result<AddedCapabilities> {
+        // Takes the write lock before reading, so that no edit comes in between.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .context("failed to start granting permissions")?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {AGENT_COLUMNS} FROM sage_agents WHERE token_hash = ?"
+        )))
+        .bind(token_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("failed to read agent")?;
+
+        let Some(row) = row else {
+            return Ok(AddedCapabilities::Revoked);
+        };
+        let mut agent = agent_from_row(&row)?;
+        if agent.paused {
+            return Ok(AddedCapabilities::Paused);
+        }
+        if !agent.can_request_permissions {
+            return Ok(AddedCapabilities::MayNotAsk);
+        }
+        agent.capabilities.extend(add);
+        let id = CallerId::Agent(agent.id.clone());
+        if let Err(err) = validate_grant(&id, &agent.capabilities) {
+            return Ok(AddedCapabilities::Invalid(err));
+        }
+        agent.updated_at_ms = unix_timestamp_ms().max(agent.updated_at_ms + 1);
+
+        sqlx::query(
+            "UPDATE sage_agents SET capabilities_json = ?, updated_at_ms = ? WHERE agent_id = ?",
+        )
+        .bind(serde_json::to_string(&agent.capabilities)?)
+        .bind(agent.updated_at_ms)
+        .bind(&agent.id)
+        .execute(&mut *tx)
+        .await
+        .context("failed to grant permissions")?;
+        tx.commit().await.context("failed to grant permissions")?;
+
+        Ok(AddedCapabilities::Added(agent))
     }
 
     /// Drops wallets that no longer exist from every agent's scope, and returns the agents.
@@ -259,7 +357,7 @@ impl AgentStore {
             r"
             UPDATE sage_agents
             SET wallet_scope_json = ?,
-                updated_at_ms = ?
+                updated_at_ms = MAX(?, updated_at_ms + 1)
             WHERE agent_id = ? AND wallet_scope_json = ?
             ",
         )
@@ -279,7 +377,7 @@ impl AgentStore {
             r"
             UPDATE sage_agents
             SET token_hash = ?,
-                updated_at_ms = ?
+                updated_at_ms = MAX(?, updated_at_ms + 1)
             WHERE agent_id = ?
             ",
         )
@@ -391,6 +489,8 @@ fn agent_from_row(row: &SqliteRow) -> Result<Agent> {
         capabilities,
         wallet_scope: serde_json::from_str(&row.try_get::<String, _>("wallet_scope_json")?)
             .context("failed to deserialize agent wallet scope")?,
+        can_request_permissions: row.try_get("can_request_permissions")?,
+        paused: row.try_get("paused")?,
         created_at_ms: row.try_get("created_at_ms")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
         last_used_at_ms: row.try_get("last_used_at_ms")?,
@@ -414,6 +514,8 @@ mod tests {
             name: id.to_string(),
             capabilities: caps.iter().copied().collect(),
             wallet_scope: WalletScope::AllWallets,
+            can_request_permissions: false,
+            paused: false,
             created_at_ms: 1,
             updated_at_ms: 1,
             last_used_at_ms: None,
@@ -510,8 +612,12 @@ mod tests {
 
         // The user removes every capability after the prune read the agent, but before it wrote.
         let caps = BTreeSet::new();
+        let edit = AgentEdit {
+            capabilities: caps.clone(),
+            ..agent.edit()
+        };
         store
-            .update_agent(&agent.id, "a", &caps, &stale)
+            .update_agent(&agent.id, &edit, agent.updated_at_ms)
             .await
             .unwrap();
         let pruned = WalletScope::SelectedWallets {
@@ -556,29 +662,82 @@ mod tests {
         let agent = sample("a");
         store.insert_agent(&agent, "h1").await.unwrap();
 
-        let caps = BTreeSet::new();
-        let scope = WalletScope::SelectedWallets {
-            fingerprints: vec![7],
+        let edit = AgentEdit {
+            name: "b".to_string(),
+            capabilities: BTreeSet::new(),
+            wallet_scope: WalletScope::SelectedWallets {
+                fingerprints: vec![7],
+            },
+            can_request_permissions: true,
         };
-        assert!(
-            store
-                .update_agent(&agent.id, "b", &caps, &scope)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !store
-                .update_agent("missing", "b", &caps, &scope)
-                .await
-                .unwrap()
-        );
+        let update = async |id: &str, expected| store.update_agent(id, &edit, expected).await;
+        let UpdatedAgent::Saved(saved) = update(&agent.id, 1).await.unwrap() else {
+            panic!("not saved");
+        };
+        assert_eq!(saved.edit(), edit);
+        assert!(saved.updated_at_ms > agent.updated_at_ms);
+        assert_eq!(store.get_agent(&agent.id).await.unwrap(), Some(saved));
 
-        let got = store.get_agent(&agent.id).await.unwrap().unwrap();
-        assert_eq!(got.name, "b");
-        assert_eq!(got.capabilities, caps);
-        assert_eq!(got.wallet_scope, scope);
-        assert!(got.wallet_scope.allows(7));
-        assert!(!got.wallet_scope.allows(8));
+        assert_eq!(update(&agent.id, 1).await.unwrap(), UpdatedAgent::Changed);
+        assert_eq!(update("missing", 1).await.unwrap(), UpdatedAgent::NotFound);
+    }
+
+    #[tokio::test]
+    async fn approved_capabilities_are_added_to_the_current_grant() {
+        let (store, _dir) = store().await;
+        let agent = Agent {
+            can_request_permissions: true,
+            ..sample("a")
+        };
+        store.insert_agent(&agent, "h1").await.unwrap();
+        let add = async |capability: Capability| {
+            let add = store.add_capabilities("h1", &[capability].into()).await;
+            add.unwrap()
+        };
+
+        // Removed by the user while the agent's request waited.
+        let mut edit = agent.edit();
+        edit.capabilities = [Capability::WalletGetVersion].into();
+        store.update_agent("a", &edit, 1).await.unwrap();
+        let AddedCapabilities::Added(added) = add(Capability::WalletGetContacts).await else {
+            panic!("not added");
+        };
+        assert_eq!(
+            added.capabilities,
+            [Capability::WalletGetVersion, Capability::WalletGetContacts].into()
+        );
+        assert_eq!(store.get_agent("a").await.unwrap(), Some(added.clone()));
+
+        // An edit from before the grant doesn't undo it.
+        let stale = store
+            .update_agent("a", &edit, added.updated_at_ms - 1)
+            .await;
+        assert_eq!(stale.unwrap(), UpdatedAgent::Changed);
+
+        assert!(matches!(
+            add(Capability::WalletGetSecretKey).await,
+            AddedCapabilities::Invalid(_)
+        ));
+        store.set_agent_paused("a", true).await.unwrap();
+        assert_eq!(
+            add(Capability::WalletGetCoins).await,
+            AddedCapabilities::Paused
+        );
+        store.set_agent_paused("a", false).await.unwrap();
+        edit.can_request_permissions = false;
+        store
+            .update_agent("a", &edit, added.updated_at_ms)
+            .await
+            .unwrap();
+        assert_eq!(
+            add(Capability::WalletGetCoins).await,
+            AddedCapabilities::MayNotAsk
+        );
+        store.set_agent_token_hash("a", "h2").await.unwrap();
+        assert_eq!(
+            add(Capability::WalletGetCoins).await,
+            AddedCapabilities::Revoked
+        );
     }
 
     #[tokio::test]
@@ -672,6 +831,8 @@ mod tests {
         // As a database from before the migration.
         for sql in [
             "DELETE FROM _sqlx_migrations WHERE version >= 2",
+            "ALTER TABLE sage_agents DROP COLUMN can_request_permissions",
+            "ALTER TABLE sage_agents DROP COLUMN paused",
             "UPDATE sage_agents SET capabilities_json = '[\"wallet.get_contacts\",\"wallet.get_coins\"]'",
         ] {
             sqlx::query(sql).execute(store.pool()).await.unwrap();

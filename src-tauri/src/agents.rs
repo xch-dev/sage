@@ -3,10 +3,10 @@ use std::{collections::BTreeSet, fmt, future::Future, path::Path, pin::Pin, sync
 use sage_api::ErrorKind;
 use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
-    Agent, AgentBroker, AgentCapabilityGroup, AgentServerHandle, AgentServerSettings, AgentStore,
-    AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, Decision,
-    PendingAgentApproval, ResolveError, capability_group, grantable_capabilities,
-    is_default_capability, start_agent_server, unix_timestamp_ms,
+    Agent, AgentBroker, AgentCapabilityView, AgentEdit, AgentServerHandle, AgentServerSettings,
+    AgentStore, AgentToken, ApprovalHost, CloseReason, DEFAULT_AGENT_SERVER_PORT, Decision,
+    PendingAgentApproval, ResolveError, UpdatedAgent, grantable_capabilities, start_agent_server,
+    unix_timestamp_ms,
 };
 use sage_wallet_methods::WalletApprovalResponse;
 use serde::{Deserialize, Serialize};
@@ -35,19 +35,6 @@ pub struct AgentServerStatus {
     pub port: u16,
     /// Why the server failed to start with Sage, while it is still stopped.
     pub start_error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentCapabilityView {
-    pub key: String,
-    pub label: String,
-    pub description: String,
-    pub externally_observable: bool,
-    pub reveals_secrets: bool,
-    pub group: AgentCapabilityGroup,
-    /// Whether it's ticked for a new agent.
-    pub granted_by_default: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -154,11 +141,11 @@ fn validate_agent_name(name: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Checks that agents may have these capabilities, and returns them without duplicates.
+/// Checks that agents may have these capabilities.
 fn validate_capabilities(
     agent_id: &str,
-    capabilities: Vec<Capability>,
-) -> std::result::Result<BTreeSet<Capability>, String> {
+    capabilities: &BTreeSet<Capability>,
+) -> std::result::Result<(), String> {
     let grantable = grantable_capabilities();
     if let Some(capability) = capabilities.iter().find(|c| !grantable.contains(c)) {
         return Err(format!(
@@ -167,10 +154,18 @@ fn validate_capabilities(
         ));
     }
 
-    let capabilities = capabilities.into_iter().collect();
-    validate_grant(&CallerId::Agent(agent_id.to_string()), &capabilities)
-        .map_err(|err| err.to_string())?;
-    Ok(capabilities)
+    validate_grant(&CallerId::Agent(agent_id.to_string()), capabilities)
+        .map_err(|err| err.to_string())
+}
+
+/// Checks what the user entered, and trims the name.
+async fn validate_edit(app_state: &AppState, id: &str, mut edit: AgentEdit) -> Result<AgentEdit> {
+    validate_agent_name(&edit.name).map_err(bad_request)?;
+    validate_capabilities(id, &edit.capabilities).map_err(bad_request)?;
+    validate_wallet_scope(&edit.wallet_scope, &wallet_fingerprints(app_state).await)
+        .map_err(bad_request)?;
+    edit.name = edit.name.trim().to_string();
+    Ok(edit)
 }
 
 fn validate_wallet_scope(
@@ -239,21 +234,6 @@ fn status_without_store(open_error: impl Into<String>) -> AgentServerStatus {
         port: DEFAULT_AGENT_SERVER_PORT,
         start_error: Some(open_error.into()),
     }
-}
-
-fn capability_views() -> Vec<AgentCapabilityView> {
-    grantable_capabilities()
-        .into_iter()
-        .map(|capability| AgentCapabilityView {
-            key: capability.key().to_string(),
-            label: capability.label().to_string(),
-            description: capability.description().to_string(),
-            externally_observable: capability.externally_observable(),
-            reveals_secrets: capability.reveals_secrets(),
-            group: capability_group(capability),
-            granted_by_default: is_default_capability(capability),
-        })
-        .collect()
 }
 
 /// Moves the server to `enabled`/`port`, leaving the old one running if the new bind fails.
@@ -430,7 +410,10 @@ pub async fn agents_list_capabilities(
     state: State<'_, AgentsState>,
 ) -> Result<Vec<AgentCapabilityView>> {
     state.store()?;
-    Ok(capability_views())
+    Ok(grantable_capabilities()
+        .into_iter()
+        .map(Into::into)
+        .collect())
 }
 
 #[command]
@@ -438,23 +421,20 @@ pub async fn agents_list_capabilities(
 pub async fn agents_create_agent(
     app_state: State<'_, AppState>,
     state: State<'_, AgentsState>,
-    name: String,
-    capabilities: Vec<Capability>,
-    wallet_scope: WalletScope,
+    edit: AgentEdit,
 ) -> Result<CreatedAgent> {
     let store = state.store()?;
     let id = Uuid::new_v4().to_string();
-    validate_agent_name(&name).map_err(bad_request)?;
-    let capabilities = validate_capabilities(&id, capabilities).map_err(bad_request)?;
-    validate_wallet_scope(&wallet_scope, &wallet_fingerprints(&app_state).await)
-        .map_err(bad_request)?;
+    let edit = validate_edit(&app_state, &id, edit).await?;
 
     let now = unix_timestamp_ms();
     let agent = Agent {
         id,
-        name: name.trim().to_string(),
-        capabilities,
-        wallet_scope,
+        name: edit.name,
+        capabilities: edit.capabilities,
+        wallet_scope: edit.wallet_scope,
+        can_request_permissions: edit.can_request_permissions,
+        paused: false,
         created_at_ms: now,
         updated_at_ms: now,
         last_used_at_ms: None,
@@ -478,29 +458,36 @@ pub async fn agents_update_agent(
     app_state: State<'_, AppState>,
     state: State<'_, AgentsState>,
     id: String,
-    name: String,
-    capabilities: Vec<Capability>,
-    wallet_scope: WalletScope,
+    edit: AgentEdit,
+    expected_updated_at_ms: i64,
 ) -> Result<Agent> {
     let store = state.store()?;
-    validate_agent_name(&name).map_err(bad_request)?;
-    let capabilities = validate_capabilities(&id, capabilities).map_err(bad_request)?;
-    validate_wallet_scope(&wallet_scope, &wallet_fingerprints(&app_state).await)
-        .map_err(bad_request)?;
+    let edit = validate_edit(&app_state, &id, edit).await?;
 
-    if !store
-        .update_agent(&id, name.trim(), &capabilities, &wallet_scope)
-        .await
-        .map_err(internal)?
-    {
-        return Err(not_found(&id));
+    let updated = store.update_agent(&id, &edit, expected_updated_at_ms).await;
+    match updated.map_err(internal)? {
+        UpdatedAgent::Saved(agent) => Ok(agent),
+        UpdatedAgent::NotFound => Err(not_found(&id)),
+        UpdatedAgent::Changed => Err(bad_request(
+            "This agent changed while you were editing it. Close it and open it again.",
+        )),
     }
+}
 
-    store
-        .get_agent(&id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found(&id))
+/// Stops an agent and rejects what it's asking for, or lets it go on.
+#[command]
+#[specta]
+pub async fn agents_set_paused(
+    state: State<'_, AgentsState>,
+    id: String,
+    paused: bool,
+) -> Result<Agent> {
+    let agent = state.store()?.set_agent_paused(&id, paused).await;
+    let agent = agent.map_err(internal)?.ok_or_else(|| not_found(&id))?;
+    if paused {
+        state.broker()?.close_agent(&id, CloseReason::Paused);
+    }
+    Ok(agent)
 }
 
 #[command]
@@ -633,6 +620,8 @@ mod tests {
             wallet_scope: WalletScope::SelectedWallets {
                 fingerprints: vec![fingerprint],
             },
+            can_request_permissions: false,
+            paused: false,
             created_at_ms: 1,
             updated_at_ms: 1,
             last_used_at_ms: None,
@@ -812,6 +801,8 @@ mod tests {
                 name: "agent".to_string(),
                 capabilities: BTreeSet::new(),
                 wallet_scope: WalletScope::AllWallets,
+                can_request_permissions: false,
+                paused: false,
                 created_at_ms: 1,
                 updated_at_ms: 1,
                 last_used_at_ms: None,
@@ -836,19 +827,19 @@ mod tests {
 
     #[test]
     fn agents_are_only_granted_capabilities_with_a_tool() {
-        let grantable = grantable_capabilities();
-        assert_eq!(
-            validate_capabilities("a", grantable.clone()),
-            Ok(grantable.into_iter().collect())
-        );
-        assert_eq!(validate_capabilities("a", Vec::new()), Ok(BTreeSet::new()));
+        let grantable = grantable_capabilities().into_iter().collect();
+        assert_eq!(validate_capabilities("a", &grantable), Ok(()));
+        assert_eq!(validate_capabilities("a", &BTreeSet::new()), Ok(()));
         for capability in [
             Capability::WalletSendXchAutoSubmit,
             Capability::WalletGetSecretKey,
             Capability::WalletGetNfts,
         ] {
-            let asked = vec![Capability::WalletGetVersion, capability];
-            assert!(validate_capabilities("a", asked).is_err(), "{capability:?}");
+            let asked = [Capability::WalletGetVersion, capability].into();
+            assert!(
+                validate_capabilities("a", &asked).is_err(),
+                "{capability:?}"
+            );
         }
     }
 }
