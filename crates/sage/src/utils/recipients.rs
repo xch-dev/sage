@@ -401,7 +401,7 @@ impl Sage {
         result.map(|()| sends)
     }
 
-    async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
+    pub(crate) async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
         let lookups = join_all(
             sends
                 .iter()

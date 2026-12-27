@@ -1,6 +1,6 @@
 //! Requests that select coins run at the same time here, by calling the endpoints on one
-//! `Sage` directly, so that nothing above them serializes the requests. Each pair needs the
-//! wallet's only coin, so exactly one must succeed, and the other must find no coin left.
+//! `Sage` directly, so that nothing above them serializes the requests. When both need the
+//! wallet's only spendable coin, exactly one must succeed and the other must find no coin left.
 //!
 //! `tokio::join!` polls the first request first, so it's the one that gets the spend lock,
 //! and the outcome doesn't depend on timing. Without the lock, both requests select the coin
@@ -10,8 +10,9 @@ use std::{future::Future, time::Duration};
 
 use anyhow::Result;
 use sage_api::{
-    Amount, GetOffers, GetPendingTransactions, GetSyncStatus, ImportOffer, Login, MakeOffer,
-    OfferAmount, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer,
+    Amount, BulkMintNfts, CreateDid, GetDids, GetOffers, GetPendingTransactions, GetSyncStatus,
+    ImportOffer, Login, MakeOffer, OfferAmount, SendXch, SignCoinSpends, SubmitTransaction,
+    TakeOffer,
 };
 use tokio::time::timeout;
 
@@ -106,6 +107,75 @@ async fn pending_transactions(app: &TestApp) -> Result<usize> {
 
 async fn saved_offers(app: &TestApp) -> Result<usize> {
     Ok(app.get_offers(GetOffers::default()).await?.offers.len())
+}
+
+async fn wallet_with_did(app: &mut TestApp) -> Result<(String, String)> {
+    let (_, address) = wallet_with_one_coin(app).await?;
+    app.create_did(CreateDid {
+        name: "Collection".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    Ok((address, did_id))
+}
+
+#[tokio::test]
+async fn send_can_finish_while_a_bulk_mint_waits_for_nft_data() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (address, did_id) = wallet_with_did(&mut app).await?;
+    let request = serde_json::from_value::<BulkMintNfts>(serde_json::json!({
+        "mints": [{"data_uris": ["https://nft.invalid/image"]}],
+        "did_id": did_id,
+        "fee": 0
+    }))?;
+
+    let sage = app.sage.read().await;
+    let mut mint = Box::pin(sage.bulk_mint_nfts(request));
+    // Poll once up to the download, then hold it there regardless of how
+    // quickly the name lookup fails. No response is needed.
+    tokio::select! {
+        biased;
+        result = &mut mint => panic!("expected a pending download, got {result:?}"),
+        () = std::future::ready(()) => {},
+    }
+
+    // A second mint, even through create_transaction, waits for the first
+    // without holding up a payment.
+    let action = serde_json::from_value(serde_json::json!({
+        "actions": [{"type": "mint_nft", "parent_id": {"type": "existing", "asset_id": did_id}}]
+    }))?;
+    tokio::select! {
+        biased;
+        result = Box::pin(sage.create_transaction(action)) => panic!("second mint finished: {result:?}"),
+        result = timeout(Duration::from_secs(5), Box::pin(sage.send_xch(send(&address, true)))) => {
+            result.expect("the send should not wait for an NFT download")?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_mint_doesnt_select_a_coin_a_concurrent_send_spends() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (address, did_id) = wallet_with_did(&mut app).await?;
+    let request = serde_json::from_value(serde_json::json!({
+        "mints": [{}],
+        "did_id": did_id,
+        "fee": 400,
+        "auto_submit": true
+    }))?;
+    let sage = app.sage.read().await;
+    let (sent, minted) = concurrently(
+        Box::pin(sage.send_xch(send(&address, true))),
+        Box::pin(sage.bulk_mint_nfts(request)),
+    )
+    .await;
+    assert_first_wins(&sent, &minted);
+    Ok(())
 }
 
 #[tokio::test]

@@ -362,7 +362,7 @@ impl Sage {
 
     pub async fn bulk_mint_nfts(&self, req: BulkMintNfts) -> Result<BulkMintNftsResponse> {
         let wallet = self.wallet()?;
-        let spends = wallet.lock_spends().await;
+        let _mint = self.mint_lock.lock().await;
         let fee = parse_amount(req.fee)?;
         let did_id = parse_did_id(req.did_id)?;
 
@@ -383,6 +383,10 @@ impl Sage {
             mints.push(self.convert_nft_mint(item, &recipients, &mut info).await?);
         }
 
+        // URI downloads don't select coins. Let other spends proceed until
+        // the first fee calculation, then check the recipients are still current.
+        let spends = wallet.lock_spends().await;
+        self.recheck_sends(&info.handle_sends).await?;
         let (coin_spends, nfts) = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .bulk_mint_nfts(fee, did_id, mints.clone())
             .await?);
