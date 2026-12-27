@@ -1,0 +1,28 @@
+[package]
+name = "sage-wallet-methods"
+version = "0.14.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The wallet methods Sage offers to apps and agents."
+authors = ["Rigidity <me@rigidnetwork.com>"]
+repository = "https://github.com/rigidity/sage"
+readme = { workspace = true }
+keywords = { workspace = true }
+categories = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+sage = { workspace = true }
+sage-api = { workspace = true, features = ["tauri"] }
+sage-auth = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+specta = { workspace = true, features = ["derive"] }
+unicode-normalization = { workspace = true }
+async-trait = "0.1.89"
+erased-serde = "0.4.9"
+
+[dev-dependencies]
+sage-wallet = { workspace = true }

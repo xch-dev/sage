@@ -7,10 +7,7 @@ use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, parse_required_params, wallet_method_error,
-};
+use crate::{CallResult, MethodError, MethodParams, WalletMethod, method_error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletGetAssetCoins;
@@ -152,9 +149,9 @@ impl From<GetAssetCoinsResponse> for WalletGetAssetCoinsResult {
     }
 }
 
-fn validate_params(params: &WalletGetAssetCoinsParams) -> Result<(), BridgeMethodHandleError> {
+fn validate_params(params: &WalletGetAssetCoinsParams) -> Result<(), MethodError> {
     if params.kind == Some(WalletAssetCoinType::Cat) && params.asset_id.is_none() {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "assetId is required when type is cat",
         ));
     }
@@ -163,27 +160,23 @@ fn validate_params(params: &WalletGetAssetCoinsParams) -> Result<(), BridgeMetho
 }
 
 #[async_trait]
-impl BridgeMethod for WalletGetAssetCoins {
+impl WalletMethod for WalletGetAssetCoins {
     fn name(&self) -> &'static str {
         "wallet.getAssetCoins"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("get_asset_coins")
+    fn operation(&self) -> &'static str {
+        "get_asset_coins"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletGetAssetCoinsParams = parse_required_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: WalletGetAssetCoinsParams = params.required(self.name())?;
         validate_params(&params)?;
 
         let response = session
             .get_asset_coins(params.into())
             .await
-            .map_err(|err| wallet_method_error(self, err))?;
+            .map_err(|err| method_error(self, err))?;
 
         Ok(Box::new(WalletGetAssetCoinsResult::from(response)))
     }

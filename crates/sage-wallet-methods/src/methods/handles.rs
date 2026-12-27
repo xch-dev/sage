@@ -17,14 +17,11 @@ use sage::Error;
 use sage_api::{GetHandle, GetHandles, HandleErrorCode, LookupAddressHandles, ResolveHandle};
 use sage_auth::Session;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, gate_error, parse_required_params,
-};
+use crate::{CallError, CallResult, MethodError, MethodParams, WalletMethod};
 
 /// Maps a failed request to a bridge error, giving each kind of `XCHandles` failure its own
 /// code so that apps can tell them apart.
-fn handle_error(method: &str, error: &Error) -> BridgeMethodHandleError {
+fn handle_error(method: &str, error: &Error) -> MethodError {
     let code = match error.handle_error_code() {
         Some(HandleErrorCode::InvalidHandle) => "invalid_handle",
         Some(HandleErrorCode::UnsupportedNetwork) => "unsupported_network",
@@ -35,32 +32,29 @@ fn handle_error(method: &str, error: &Error) -> BridgeMethodHandleError {
         None => "internal_error",
     };
 
-    BridgeMethodHandleError::new(code, format!("{method} failed: {error}"))
+    MethodError::new(code, format!("{method} failed: {error}"))
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletResolveHandle;
 
 #[async_trait]
-impl BridgeMethod for WalletResolveHandle {
+impl WalletMethod for WalletResolveHandle {
     fn name(&self) -> &'static str {
         "wallet.resolveHandle"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("resolve_handle")
+    fn operation(&self) -> &'static str {
+        "resolve_handle"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: ResolveHandle = parse_required_params(self, request)?;
-        let result = session
-            .resolve_handle(params)
-            .await
-            .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: ResolveHandle = params.required(self.name())?;
+        let result = session.resolve_handle(params).await.map_err(|err| {
+            CallError::from_gate(self.name(), err, false, |err| {
+                handle_error(self.name(), &err)
+            })
+        })?;
 
         Ok(Box::new(result))
     }
@@ -70,25 +64,22 @@ impl BridgeMethod for WalletResolveHandle {
 pub struct WalletGetHandle;
 
 #[async_trait]
-impl BridgeMethod for WalletGetHandle {
+impl WalletMethod for WalletGetHandle {
     fn name(&self) -> &'static str {
         "wallet.getHandle"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("get_handle")
+    fn operation(&self) -> &'static str {
+        "get_handle"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: GetHandle = parse_required_params(self, request)?;
-        let result = session
-            .get_handle(params)
-            .await
-            .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: GetHandle = params.required(self.name())?;
+        let result = session.get_handle(params).await.map_err(|err| {
+            CallError::from_gate(self.name(), err, false, |err| {
+                handle_error(self.name(), &err)
+            })
+        })?;
 
         Ok(Box::new(result))
     }
@@ -98,25 +89,22 @@ impl BridgeMethod for WalletGetHandle {
 pub struct WalletGetHandles;
 
 #[async_trait]
-impl BridgeMethod for WalletGetHandles {
+impl WalletMethod for WalletGetHandles {
     fn name(&self) -> &'static str {
         "wallet.getHandles"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("get_handles")
+    fn operation(&self) -> &'static str {
+        "get_handles"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: GetHandles = parse_required_params(self, request)?;
-        let result = session
-            .get_handles(params)
-            .await
-            .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: GetHandles = params.required(self.name())?;
+        let result = session.get_handles(params).await.map_err(|err| {
+            CallError::from_gate(self.name(), err, false, |err| {
+                handle_error(self.name(), &err)
+            })
+        })?;
 
         Ok(Box::new(result))
     }
@@ -126,25 +114,25 @@ impl BridgeMethod for WalletGetHandles {
 pub struct WalletLookupAddressHandles;
 
 #[async_trait]
-impl BridgeMethod for WalletLookupAddressHandles {
+impl WalletMethod for WalletLookupAddressHandles {
     fn name(&self) -> &'static str {
         "wallet.lookupAddressHandles"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("lookup_address_handles")
+    fn operation(&self) -> &'static str {
+        "lookup_address_handles"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: LookupAddressHandles = parse_required_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: LookupAddressHandles = params.required(self.name())?;
         let result = session
             .lookup_address_handles(params)
             .await
-            .map_err(|err| gate_error(self, err, false, |err| handle_error(self.name(), &err)))?;
+            .map_err(|err| {
+                CallError::from_gate(self.name(), err, false, |err| {
+                    handle_error(self.name(), &err)
+                })
+            })?;
 
         Ok(Box::new(result))
     }

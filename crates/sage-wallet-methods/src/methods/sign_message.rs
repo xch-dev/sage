@@ -3,10 +3,7 @@ use sage_api::wallet_connect::{SignMessageWithPublicKey, SignMessageWithPublicKe
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{
-    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeRequest, WalletCall,
-    WalletCallMethod, parse_required_params,
-};
+use crate::{CallError, MethodParams, WalletCall, WalletCallMethod, WalletMethod};
 use sage_auth::Gate;
 
 #[derive(Debug, Clone, Copy)]
@@ -40,28 +37,24 @@ impl From<SignMessageWithPublicKeyResponse> for WalletSignMessageResult {
 }
 
 #[async_trait]
-impl BridgeMethod for WalletSignMessage {
+impl WalletMethod for WalletSignMessage {
     fn name(&self) -> &'static str {
         "wallet.signMessage"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("sign_message_with_public_key")
+    fn operation(&self) -> &'static str {
+        "sign_message_with_public_key"
     }
 
-    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+    fn call_method(&self) -> Option<&dyn WalletCallMethod> {
         Some(self)
     }
 }
 
 #[async_trait]
 impl WalletCallMethod for WalletSignMessage {
-    async fn call(
-        &self,
-        _gate: &Gate,
-        request: &RustBridgeRequest,
-    ) -> Result<WalletCall, BridgeMethodHandleError> {
-        let params: WalletSignMessageParams = parse_required_params(self, request)?;
+    async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+        let params: WalletSignMessageParams = params.required(self.name())?;
         Ok(WalletCall::SignMessage(params.into()))
     }
 }

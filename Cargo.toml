@@ -59,6 +59,7 @@ sage-assets = { path = "./crates/sage-assets" }
 sage-apps = { path = "./crates/sage-apps" }
 sage-auth = { path = "./crates/sage-auth" }
 sage-mcp = { path = "./crates/sage-mcp" }
+sage-wallet-methods = { path = "./crates/sage-wallet-methods" }
 sage-rpc = { path = "./crates/sage-rpc" }
 
 # Serialization

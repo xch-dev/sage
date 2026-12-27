@@ -4,9 +4,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeApprovalBody,
-    RustBridgeApprovalResponse, RustBridgeRequest, WalletCall, WalletCallMethod,
-    WalletSendXchHandle, parse_required_params,
+    CallError, MethodError, MethodParams, WalletApprovalBody, WalletApprovalResponse, WalletCall,
+    WalletCallMethod, WalletMethod, WalletSendXchHandle,
 };
 use sage_auth::Gate;
 
@@ -38,10 +37,10 @@ fn is_handle_recipient(request: &SendXch) -> bool {
 /// The send with the fee the user chose, and the address they reviewed a handle as resolving to.
 pub(crate) fn approve_send_xch(
     mut request: SendXch,
-    response: Option<&RustBridgeApprovalResponse>,
-) -> Result<SendXch, BridgeMethodHandleError> {
-    let Some(RustBridgeApprovalResponse::SendXch(response)) = response else {
-        return Err(BridgeMethodHandleError::invalid_request(
+    response: Option<&WalletApprovalResponse>,
+) -> Result<SendXch, MethodError> {
+    let Some(WalletApprovalResponse::SendXch(response)) = response else {
+        return Err(MethodError::invalid_request(
             "An approved send XCH request requires a selected fee",
         ));
     };
@@ -50,9 +49,7 @@ pub(crate) fn approve_send_xch(
         .filter(|fee| fee.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|fee| fee.parse().ok())
         .ok_or_else(|| {
-            BridgeMethodHandleError::invalid_request(
-                "The selected fee must be an integer number of mojos",
-            )
+            MethodError::invalid_request("The selected fee must be an integer number of mojos")
         })?;
     request.fee = Amount::Number(fee);
 
@@ -69,7 +66,7 @@ pub(crate) fn approve_send_xch(
 }
 
 /// Shows the send, and what a handle recipient resolves to now.
-pub(crate) async fn send_xch_approval(gate: &Gate, request: &SendXch) -> RustBridgeApprovalBody {
+pub(crate) async fn send_xch_approval(gate: &Gate, request: &SendXch) -> WalletApprovalBody {
     let handle = if is_handle_recipient(request) {
         let resolved = gate
             .owner()
@@ -92,7 +89,7 @@ pub(crate) async fn send_xch_approval(gate: &Gate, request: &SendXch) -> RustBri
         None
     };
 
-    RustBridgeApprovalBody::SendXch {
+    WalletApprovalBody::SendXch {
         summary: request.into(),
         handle,
     }
@@ -142,34 +139,30 @@ impl From<WalletSendXchParams> for SendXch {
 }
 
 #[async_trait]
-impl BridgeMethod for WalletSendXch {
+impl WalletMethod for WalletSendXch {
     fn name(&self) -> &'static str {
         "wallet.sendXch"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("send_xch")
+    fn operation(&self) -> &'static str {
+        "send_xch"
     }
 
-    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+    fn call_method(&self) -> Option<&dyn WalletCallMethod> {
         Some(self)
     }
 }
 
 #[async_trait]
 impl WalletCallMethod for WalletSendXch {
-    async fn call(
-        &self,
-        _gate: &Gate,
-        request: &RustBridgeRequest,
-    ) -> Result<WalletCall, BridgeMethodHandleError> {
-        let params: WalletSendXchParams = parse_required_params(self, request)?;
+    async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+        let params: WalletSendXchParams = params.required(self.name())?;
         Ok(WalletCall::SendXch(params.into()))
     }
 
     /// Apps can tell a handle which changed hands, which the user has to confirm in Sage, from one
     /// which couldn't be resolved.
-    fn wallet_error(&self, error: sage::Error) -> BridgeMethodHandleError {
+    fn wallet_error(&self, error: sage::Error) -> MethodError {
         let message = format!("{} failed: {error}", self.name());
 
         match error.recipient_errors() {
@@ -178,10 +171,10 @@ impl WalletCallMethod for WalletSendXch {
                     .iter()
                     .any(|error| error.kind == RecipientErrorKind::Changed) =>
             {
-                BridgeMethodHandleError::new("recipient_changed", message)
+                MethodError::new("recipient_changed", message)
             }
-            Some(_) => BridgeMethodHandleError::new("recipient_unresolved", message),
-            None => BridgeMethodHandleError::internal_error(message),
+            Some(_) => MethodError::new("recipient_unresolved", message),
+            None => MethodError::internal_error(message),
         }
     }
 }
@@ -189,6 +182,7 @@ impl WalletCallMethod for WalletSendXch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WalletSendXchApprovalResponse;
 
     fn send(address: &str) -> SendXch {
         WalletSendXchParams {
@@ -201,8 +195,8 @@ mod tests {
         .into()
     }
 
-    fn approval_response(selected_fee: &str) -> RustBridgeApprovalResponse {
-        RustBridgeApprovalResponse::SendXch(crate::WalletSendXchApprovalResponse {
+    fn approval_response(selected_fee: &str) -> WalletApprovalResponse {
+        WalletApprovalResponse::SendXch(WalletSendXchApprovalResponse {
             selected_fee: selected_fee.to_string(),
             confirmed_address: None,
         })
@@ -233,7 +227,7 @@ mod tests {
 
     #[test]
     fn confirmed_address_only_applies_to_handle_recipients() {
-        let response = RustBridgeApprovalResponse::SendXch(crate::WalletSendXchApprovalResponse {
+        let response = WalletApprovalResponse::SendXch(WalletSendXchApprovalResponse {
             selected_fee: "0".to_string(),
             confirmed_address: Some("xch1reviewed".to_string()),
         });
@@ -270,7 +264,7 @@ mod tests {
 
     #[test]
     fn approval_response_rejects_non_fee_fields() {
-        let error = serde_json::from_value::<RustBridgeApprovalResponse>(serde_json::json!({
+        let error = serde_json::from_value::<WalletApprovalResponse>(serde_json::json!({
             "kind": "sendXch",
             "response": {
                 "selectedFee": "0",

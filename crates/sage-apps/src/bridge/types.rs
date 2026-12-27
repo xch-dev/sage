@@ -1,12 +1,16 @@
-use sage_api::HandleRecord;
+pub use sage_wallet_methods::WalletApprovalResponse as RustBridgeApprovalResponse;
+
+use sage_wallet_methods::{
+    WalletApprovalBody, WalletCall, WalletCreateOfferApprovalSummary, WalletSendXchHandle,
+    WalletSendXchParams, WalletSignCoinSpendsApprovalSummary,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
 use crate::{
     BridgeRegistryKind, SageAppCapabilityDefinitionView, SageNetworkWhitelistEntry, SharedSageApp,
-    UserBridgeCapability, WaitingRequest, WalletCall, WalletCreateOfferApprovalSummary,
-    WalletSendXchParams, WalletSignCoinSpendsApprovalSummary,
+    UserBridgeCapability, WaitingRequest,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -68,36 +72,6 @@ pub struct ResolveBridgeApprovalArgs {
     pub approval_response: Option<RustBridgeApprovalResponse>,
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
-#[serde(tag = "kind", content = "response", rename_all = "camelCase")]
-pub enum RustBridgeApprovalResponse {
-    SendXch(WalletSendXchApprovalResponse),
-}
-
-#[derive(Debug, Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WalletSendXchApprovalResponse {
-    pub selected_fee: String,
-    /// The address the user reviewed the handle recipient as resolving to, if the
-    /// recipient is a handle. The send is rejected if the handle resolves elsewhere by the
-    /// time it's submitted. Without it, a handle which changed since it was last sent to is
-    /// rejected.
-    #[serde(default)]
-    pub confirmed_address: Option<String>,
-}
-
-/// A handle recipient, resolved by Sage when the approval was requested so that the user
-/// can review the verified address before approving.
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct WalletSendXchHandle {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub record: Option<HandleRecord>,
-    /// Why the handle couldn't be resolved, in which case the send can't be approved.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RustBridgeApprovalRequest {
@@ -149,6 +123,30 @@ pub enum RustBridgeApprovalBody {
         #[serde(rename = "networkWhitelist")]
         network_whitelist: Vec<PermissionGrantNetworkTarget>,
     },
+}
+
+impl From<WalletApprovalBody> for RustBridgeApprovalBody {
+    fn from(body: WalletApprovalBody) -> Self {
+        match body {
+            WalletApprovalBody::GetSecretKey { fingerprint } => Self::GetSecretKey { fingerprint },
+            WalletApprovalBody::SendXch { summary, handle } => Self::SendXch { summary, handle },
+            WalletApprovalBody::SignCoinSpends {
+                summary,
+                partial_sign,
+            } => Self::SignCoinSpends {
+                summary,
+                partial_sign,
+            },
+            WalletApprovalBody::CreateOffer { summary } => Self::CreateOffer { summary },
+            WalletApprovalBody::SignMessage {
+                message,
+                public_key,
+            } => Self::SignMessage {
+                message,
+                public_key,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

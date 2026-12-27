@@ -1,33 +1,20 @@
-use sage_auth::{GateError, Refusal};
+use sage_auth::Refusal;
+use sage_wallet_methods::WalletMethod;
 
-use crate::{BridgeCapability, BridgeMethod, BridgeMethodHandleError};
+use crate::{BridgeCapability, BridgeMethodCapability, BridgeMethodHandleError};
 
-/// Reports what the gate returned with the codes apps know. Errors from the wallet itself are
-/// the method's to report. `approved` is whether the user had approved the call.
+/// Reports a refusal with the codes apps know. `approved` is whether the user had approved the call.
 pub(crate) fn gate_error(
-    method: &dyn BridgeMethod,
-    error: GateError,
+    method: &dyn WalletMethod,
+    refusal: Refusal,
     approved: bool,
-    wallet_error: impl FnOnce(sage::Error) -> BridgeMethodHandleError,
 ) -> BridgeMethodHandleError {
-    let refusal = match error {
-        GateError::Wallet(error) => return wallet_error(error),
-        GateError::NeedsApproval(_) => {
-            return BridgeMethodHandleError::internal_error(format!(
-                "{} requires approval",
-                method.name()
-            ));
-        }
-        GateError::Refused(refusal) => refusal,
-    };
-
     match refusal {
         Refusal::PermissionDenied { .. } | Refusal::CallerRevoked => BridgeMethodHandleError::new(
             "permission_denied",
             format!(
                 "Permission denied for {}",
-                method
-                    .capability()
+                BridgeMethodCapability::Wallet(method.operation())
                     .required()
                     .map_or(method.name(), BridgeCapability::key)
             ),
@@ -62,12 +49,10 @@ pub(crate) fn gate_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BridgeMethodCapability, BridgeRegistry, BridgeRegistryKind, WalletGetCoins};
+    use crate::{BridgeRegistry, BridgeRegistryKind, WalletGetCoins};
 
     fn error(refusal: Refusal, approved: bool) -> (&'static str, String) {
-        let error = gate_error(&WalletGetCoins, refusal.into(), approved, |_| {
-            panic!("not a wallet error")
-        });
+        let error = gate_error(&WalletGetCoins, refusal, approved);
         (error.code, error.message)
     }
 
@@ -117,17 +102,6 @@ mod tests {
             assert_eq!(error(Refusal::NoWallet, approved).0, code);
             assert_eq!(error(Refusal::WalletNotInScope, approved).0, code);
         }
-    }
-
-    #[test]
-    fn wallet_errors_are_the_methods_to_report() {
-        let error = gate_error(
-            &WalletGetCoins,
-            GateError::Wallet(sage::Error::NotLoggedIn),
-            false,
-            |err| BridgeMethodHandleError::new("internal_error", format!("mine: {err}")),
-        );
-        assert!(error.message.starts_with("mine: "));
     }
 
     /// What each method needed before the gate checked it.

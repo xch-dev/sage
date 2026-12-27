@@ -1,116 +1,39 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use sage::MakeOfferRoyalties;
-use sage_api::{
-    GetNetwork, GetSecretKey, GetWallet, MakeOffer, SendXch, SignCoinSpends,
-    wallet_connect::SignMessageWithPublicKey,
+use sage_auth::{ApprovalRequest, CallerSource, Gate, Pending};
+use sage_wallet_methods::{
+    CallError, MethodParams, Started, WalletCall, WalletCallMethod, WalletMethod,
+    finish_wallet_call, run_wallet_method, start_wallet_call,
 };
-use sage_auth::{ApprovalRequest, Gate, GateError, Pending, Session};
-use serde_json::Value;
 
 use crate::{
     AppCallerSource, BridgeHandleResult, BridgeMethod, BridgeMethodCapability,
     BridgeMethodHandleError, PendingAppApproval, RustBridgeApprovalBody,
-    RustBridgeApprovalResponse, RustBridgeRequest, SharedSageApp, WalletCreateOfferResult,
-    WalletSignCoinSpendsResult, WalletSignMessageResult, approve_send_xch, create_offer_approval,
-    gate_error, send_xch_approval, sign_coin_spends_approval,
+    RustBridgeApprovalResponse, RustBridgeRequest, SharedSageApp, gate_error,
 };
 
-/// A wallet call that may wait for approval. The value the user is asked about is the one that
-/// runs, so the app's request is never read again.
-#[derive(Debug, Clone)]
-pub(crate) enum WalletCall {
-    GetSecretKey(GetSecretKey),
-    SendXch(SendXch),
-    SignCoinSpends(SignCoinSpends),
-    SignMessage(SignMessageWithPublicKey),
-    CreateOffer {
-        offer: MakeOffer,
-        /// What the user is shown. The offer isn't made if it would pay anything else.
-        royalties: MakeOfferRoyalties,
-    },
-}
+/// A shared wallet method, as apps call it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalletBridgeMethod(pub(crate) &'static dyn WalletMethod);
 
-impl WalletCall {
-    /// What the user is shown.
-    async fn approval_body(
-        &self,
-        gate: &Gate,
-    ) -> Result<RustBridgeApprovalBody, BridgeMethodHandleError> {
-        match self {
-            Self::GetSecretKey(request) => Ok(RustBridgeApprovalBody::GetSecretKey {
-                fingerprint: request.fingerprint,
-            }),
-            Self::SendXch(request) => Ok(send_xch_approval(gate, request).await),
-            Self::SignCoinSpends(request) => sign_coin_spends_approval(gate, request).await,
-            Self::SignMessage(request) => Ok(RustBridgeApprovalBody::SignMessage {
-                message: request.message.clone(),
-                public_key: request.public_key.clone(),
-            }),
-            Self::CreateOffer { offer, royalties } => {
-                create_offer_approval(gate, offer, royalties).await
-            }
-        }
-    }
-
-    /// Applies what the user chose, and returns the JSON to approve if that changed the call.
-    fn approved(
-        self,
-        method: &str,
-        response: Option<&RustBridgeApprovalResponse>,
-    ) -> Result<(Self, Option<Value>), BridgeMethodHandleError> {
-        match (self, response) {
-            (Self::SendXch(request), response) => {
-                let request = approve_send_xch(request, response)?;
-                let json = serde_json::to_value(&request)
-                    .map_err(|err| BridgeMethodHandleError::internal_error(err.to_string()))?;
-                Ok((Self::SendXch(request), Some(json)))
-            }
-            (call, None) => Ok((call, None)),
-            (_, Some(_)) => Err(BridgeMethodHandleError::invalid_request(format!(
-                "{method} does not accept approval response data"
-            ))),
-        }
-    }
-
-    async fn run(
-        self,
-        session: Session,
-    ) -> Result<Box<dyn erased_serde::Serialize + Send>, GateError> {
-        Ok(match self {
-            Self::GetSecretKey(request) => Box::new(session.get_secret_key(request).await?),
-            Self::SendXch(request) => Box::new(session.send_xch(request).await?),
-            Self::SignCoinSpends(request) => Box::new(WalletSignCoinSpendsResult::from(
-                session.sign_coin_spends(request).await?,
-            )),
-            Self::SignMessage(request) => Box::new(WalletSignMessageResult::from(
-                session.sign_message_with_public_key(request).await?,
-            )),
-            Self::CreateOffer { offer, royalties } => Box::new(WalletCreateOfferResult::from(
-                session.make_offer_with_royalties(offer, &royalties).await?,
-            )),
-        })
-    }
-}
-
-/// A method that runs a [`WalletCall`].
 #[async_trait]
-pub(crate) trait WalletCallMethod: BridgeMethod {
-    /// Validates the app's request.
-    async fn call(
-        &self,
-        gate: &Gate,
-        request: &RustBridgeRequest,
-    ) -> Result<WalletCall, BridgeMethodHandleError>;
+impl BridgeMethod for WalletBridgeMethod {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
 
-    fn wallet_error(&self, error: sage::Error) -> BridgeMethodHandleError {
-        BridgeMethodHandleError::internal_error(format!("{} failed: {error}", self.name()))
+    fn capability(&self) -> BridgeMethodCapability {
+        BridgeMethodCapability::Wallet(self.0.operation())
+    }
+
+    fn wallet_method(&self) -> Option<&'static dyn WalletMethod> {
+        Some(self.0)
     }
 }
 
 #[expect(clippy::large_enum_variant)]
-pub(crate) enum Started {
+pub(crate) enum StartedAppCall {
     Done(BridgeHandleResult),
     NeedsApproval {
         needed: ApprovalRequest,
@@ -119,107 +42,61 @@ pub(crate) enum Started {
     },
 }
 
-/// Refuses what the app may not do, before its request is parsed.
-async fn precheck(
-    gate: &Gate,
-    app: &SharedSageApp,
-    method: &dyn BridgeMethod,
-) -> Result<(), BridgeMethodHandleError> {
-    let BridgeMethodCapability::Wallet(operation) = method.capability() else {
-        return Ok(());
-    };
-    app_session(gate, app)
-        .precheck(operation)
-        .await
-        .map_err(|err| {
-            gate_error(method, err, false, |err| {
-                BridgeMethodHandleError::internal_error(err.to_string())
-            })
-        })
+impl From<Started> for StartedAppCall {
+    fn from(started: Started) -> Self {
+        match started {
+            Started::Done(result) => Self::Done(Ok(result)),
+            Started::NeedsApproval { needed, body, call } => Self::NeedsApproval {
+                needed,
+                body: body.into(),
+                call,
+            },
+        }
+    }
 }
 
-fn app_session(gate: &Gate, app: &SharedSageApp) -> Session {
-    gate.session(Arc::new(AppCallerSource::new(app)))
+fn app_source(app: &SharedSageApp) -> Arc<dyn CallerSource> {
+    Arc::new(AppCallerSource::new(app))
+}
+
+fn params(request: &RustBridgeRequest) -> MethodParams<'_> {
+    MethodParams::new(request.params_json.as_deref())
+}
+
+fn app_error(method: &dyn WalletMethod, error: CallError) -> BridgeMethodHandleError {
+    match error {
+        CallError::Refused { refusal, approved } => gate_error(method, refusal, approved),
+        CallError::Method(error) => error,
+    }
 }
 
 /// Runs a wallet method that never needs approval.
-pub(crate) async fn run_wallet_method(
+pub(crate) async fn run_app_method(
     gate: &Gate,
     app: &SharedSageApp,
-    method: &dyn BridgeMethod,
+    method: &dyn WalletMethod,
     request: &RustBridgeRequest,
 ) -> BridgeHandleResult {
-    precheck(gate, app, method).await?;
-    handle_as_app(gate, app, method, request).await
-}
-
-/// The gate checks the app again under the lock that the operation runs under.
-async fn handle_as_app(
-    gate: &Gate,
-    app: &SharedSageApp,
-    method: &dyn BridgeMethod,
-    request: &RustBridgeRequest,
-) -> BridgeHandleResult {
-    method.handle_wallet(app_session(gate, app), request).await
+    run_wallet_method(gate, app_source(app), method, params(request))
+        .await
+        .map_err(|err| app_error(method, err))
 }
 
 /// Runs the call, unless the gate says that the user has to approve it first.
-pub(crate) async fn start_wallet_call(
+pub(crate) async fn start_app_call(
     gate: &Gate,
     app: &SharedSageApp,
     method: &dyn WalletCallMethod,
     request: &RustBridgeRequest,
-) -> Result<Started, BridgeMethodHandleError> {
-    precheck(gate, app, method).await?;
-    let call = method.call(gate, request).await?;
-    let session = app_session(gate, app);
-
-    Ok(match Box::pin(call.clone().run(session)).await {
-        Ok(result) => Started::Done(Ok(result)),
-        Err(GateError::NeedsApproval(needed)) => {
-            Box::pin(ask_for_approval(gate, *needed, call)).await?
-        }
-        Err(err) => Started::Done(Err(gate_error(method, err, false, |err| {
-            method.wallet_error(err)
-        }))),
-    })
-}
-
-/// Builds what the user is shown. That reads the wallet again, so it's refused if the wallet or
-/// network isn't the one the approval is for any more.
-async fn ask_for_approval(
-    gate: &Gate,
-    needed: ApprovalRequest,
-    call: WalletCall,
-) -> Result<Started, BridgeMethodHandleError> {
-    let body = call.approval_body(gate).await;
-
-    let unreadable = |err: GateError| BridgeMethodHandleError::internal_error(err.to_string());
-    let open = gate
-        .owner()
-        .get_wallet(GetWallet { fingerprint: None })
+) -> Result<StartedAppCall, BridgeMethodHandleError> {
+    start_wallet_call(gate, app_source(app), method, params(request))
         .await
-        .map_err(unreadable)?;
-    let network = gate
-        .owner()
-        .get_network(GetNetwork {})
-        .await
-        .map_err(unreadable)?;
-    if open.wallet.map(|wallet| wallet.fingerprint) != needed.fingerprint
-        || network.network.name != needed.network
-    {
-        return Err(BridgeMethodHandleError::wallet_changed());
-    }
-
-    Ok(Started::NeedsApproval {
-        needed,
-        body: body?,
-        call,
-    })
+        .map(Into::into)
+        .map_err(|err| app_error(method, err))
 }
 
 /// Runs a call that the user approved.
-pub(crate) async fn finish_wallet_call(
+pub(crate) async fn finish_app_call(
     gate: &Gate,
     app: &SharedSageApp,
     method: &dyn WalletCallMethod,
@@ -227,22 +104,23 @@ pub(crate) async fn finish_wallet_call(
     response: Option<&RustBridgeApprovalResponse>,
     now_ms: u64,
 ) -> BridgeHandleResult {
-    let refused = |err| gate_error(method, err, true, |err| method.wallet_error(err));
-    let missing = || {
+    let call = pending.data.call.take().ok_or_else(|| {
         BridgeMethodHandleError::internal_error(format!(
             "{} was approved without a wallet call",
             method.name()
         ))
-    };
-
-    let call = pending.data.call.take().ok_or_else(missing)?;
-    let (call, changed) = call.approved(method.name(), response)?;
-    let (approval, _) = pending
-        .approve(changed, now_ms)
-        .map_err(|(refusal, _)| refused(refusal.into()))?;
-    let session = app_session(gate, app).with_approval(approval.ok_or_else(missing)?);
-
-    Box::pin(call.run(session)).await.map_err(refused)
+    })?;
+    finish_wallet_call(
+        gate,
+        app_source(app),
+        method,
+        pending,
+        call,
+        response,
+        now_ms,
+    )
+    .await
+    .map_err(|err| app_error(method, err))
 }
 
 #[cfg(test)]
@@ -255,14 +133,49 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
+    use sage::MakeOfferRoyalties;
+    use sage_wallet_methods::{WalletSendXchApprovalResponse, ask_for_approval, wallet_methods};
+
     use super::*;
     use crate::{
         AppState, BridgeCapability, BridgeRegistry, BridgeRegistryKind, RustBridgeApprovalRequest,
         SYSTEM_APP_DONATION_ID, SageAppWalletScope, SageRequestedPermissions,
         UserBridgeCapability::{self, *},
-        WalletSendXchApprovalResponse, app, bridge_request, builtin_system_app_spec,
-        get_user_capability_definition, login, sage_app, two_wallets, unix_timestamp_ms,
+        app, bridge_request, builtin_system_app_spec, get_user_capability_definition, login,
+        sage_app, two_wallets, unix_timestamp_ms,
     };
+
+    /// Skips the check that comes before parsing.
+    async fn handle_as_app(
+        gate: &Gate,
+        app: &SharedSageApp,
+        method: &dyn WalletMethod,
+        request: &RustBridgeRequest,
+    ) -> BridgeHandleResult {
+        method
+            .run(gate.session(app_source(app)), params(request))
+            .await
+            .map_err(|err| app_error(method, err))
+    }
+
+    #[test]
+    fn every_wallet_method_is_on_the_bridge() {
+        let registry = BridgeRegistry::new(BridgeRegistryKind::User);
+        let names = |mut names: Vec<&'static str>| {
+            names.sort_unstable();
+            names
+        };
+        let on_the_bridge = registry
+            .iter()
+            .filter(|(_, method)| matches!(method.capability(), BridgeMethodCapability::Wallet(_)))
+            .map(|(name, _)| name)
+            .collect();
+        let shared = wallet_methods()
+            .iter()
+            .map(|method| method.name())
+            .collect();
+        assert_eq!(names(on_the_bridge), names(shared));
+    }
 
     struct Bridge {
         state: AppState,
@@ -302,13 +215,29 @@ mod tests {
             self.app.replace_committed(app);
         }
 
-        async fn start(&self, method: &str, params: &Value) -> Result<Started, &'static str> {
+        async fn start(
+            &self,
+            method: &str,
+            params: &Value,
+        ) -> Result<StartedAppCall, &'static str> {
+            self.try_start(method, params).await.map_err(|err| err.code)
+        }
+
+        async fn try_start(
+            &self,
+            method: &str,
+            params: &Value,
+        ) -> Result<StartedAppCall, BridgeMethodHandleError> {
             let registry = BridgeRegistry::new(BridgeRegistryKind::User);
             let request = bridge_request(method, params);
-            let method = registry.get(method).unwrap().wallet_call().unwrap();
-            start_wallet_call(&self.gate, &self.app, method, &request)
-                .await
-                .map_err(|err| err.code)
+            let method = registry.get(method).unwrap().wallet_method().unwrap();
+            start_app_call(
+                &self.gate,
+                &self.app,
+                method.call_method().unwrap(),
+                &request,
+            )
+            .await
         }
 
         /// Asks for approval, and returns what the user decides on.
@@ -323,9 +252,9 @@ mod tests {
             &self,
             method: &str,
             params: &Value,
-            started: Started,
+            started: StartedAppCall,
         ) -> Pending<PendingAppApproval> {
-            let Started::NeedsApproval { needed, body, call } = started else {
+            let StartedAppCall::NeedsApproval { needed, body, call } = started else {
                 panic!("{method} didn't ask for approval");
             };
             let data = PendingAppApproval {
@@ -349,15 +278,15 @@ mod tests {
         }
 
         /// Asks for approval of a call that a test changed.
-        async fn ask_again(&self, call: WalletCall) -> Started {
-            let session = app_session(&self.gate, &self.app);
+        async fn ask_again(&self, call: WalletCall) -> StartedAppCall {
+            let session = self.gate.session(app_source(&self.app));
             let Err(GateError::NeedsApproval(needed)) = Box::pin(call.clone().run(session)).await
             else {
                 panic!("the call didn't need approval");
             };
             Box::pin(ask_for_approval(&self.gate, *needed, call))
                 .await
-                .unwrap_or_else(|err| panic!("{}", err.message))
+                .map_or_else(|err| panic!("{}", err.message), Into::into)
         }
 
         async fn approve(
@@ -367,8 +296,8 @@ mod tests {
         ) -> Result<Value, BridgeMethodHandleError> {
             let registry = BridgeRegistry::new(BridgeRegistryKind::User);
             let method = registry.get(&pending.data.request.method).unwrap();
-            let method = method.wallet_call().unwrap();
-            finish_wallet_call(&self.gate, &self.app, method, pending, response, now())
+            let method = method.wallet_method().unwrap().call_method().unwrap();
+            finish_app_call(&self.gate, &self.app, method, pending, response, now())
                 .await
                 .map(|result| {
                     erased_serde::serialize(&*result, serde_json::value::Serializer).unwrap()
@@ -405,8 +334,8 @@ mod tests {
     }
 
     /// The wallet has no coins, so a send that got past the gate fails there.
-    fn assert_reached_wallet(started: Result<Started, &'static str>) {
-        let Ok(Started::Done(Err(error))) = started else {
+    fn assert_reached_wallet(started: Result<StartedAppCall, BridgeMethodHandleError>) {
+        let Err(error) = started else {
             panic!("the send didn't run");
         };
         assert_eq!(error.code, "internal_error");
@@ -516,7 +445,7 @@ mod tests {
             .iter()
             .filter(|(_, method)| {
                 matches!(method.capability(), BridgeMethodCapability::Wallet(_))
-                    && method.wallet_call().is_none()
+                    && method.wallet_method().unwrap().call_method().is_none()
             })
             .map(|(name, _)| name)
             .collect();
@@ -525,7 +454,7 @@ mod tests {
 
         // Skips the check that comes before parsing, which would refuse these first.
         for (name, params) in &requests {
-            let method = registry.get(name).unwrap();
+            let method = registry.get(name).unwrap().wallet_method().unwrap();
             let request = bridge_request(name, params);
             let result = handle_as_app(&bridge.gate, &bridge.app, method, &request).await;
             assert_eq!(result.err().unwrap().code, "permission_denied", "{name}");
@@ -533,11 +462,8 @@ mod tests {
 
         login(&bridge.state, bridge.second).await;
         for (name, params) in &requests {
-            let method = registry.get(name).unwrap();
-            let BridgeMethodCapability::Wallet(operation) = method.capability() else {
-                unreachable!();
-            };
-            let Some(Access::Grant(policy)) = policy_for(operation) else {
+            let method = registry.get(name).unwrap().wallet_method().unwrap();
+            let Some(Access::Grant(policy)) = policy_for(method.operation()) else {
                 panic!("{name} can't be granted");
             };
             if matches!(policy.wallet, WalletRule::None) {
@@ -562,9 +488,9 @@ mod tests {
         let bridge = Bridge::new(&[]).await;
         let registry = BridgeRegistry::new(BridgeRegistryKind::User);
         let run = async |name: &str, params: Value| {
-            let method = registry.get(name).unwrap();
+            let method = registry.get(name).unwrap().wallet_method().unwrap();
             let request = bridge_request(name, &params);
-            run_wallet_method(&bridge.gate, &bridge.app, method, &request)
+            run_app_method(&bridge.gate, &bridge.app, method, &request)
                 .await
                 .map(|result| {
                     erased_serde::serialize(&*result, serde_json::value::Serializer).unwrap()
@@ -769,11 +695,11 @@ mod tests {
         bridge.grant("wallet.getSecretKey");
         let registry = BridgeRegistry::new(BridgeRegistryKind::User);
         let method = registry.get("wallet.getSecretKey").unwrap();
-        let method = method.wallet_call().unwrap();
+        let method = method.wallet_method().unwrap().call_method().unwrap();
         let pending = bridge.ask("wallet.getSecretKey", &json!({})).await;
         let expiry = pending.expires_at_ms();
         let result =
-            finish_wallet_call(&bridge.gate, &bridge.app, method, pending, None, expiry).await;
+            finish_app_call(&bridge.gate, &bridge.app, method, pending, None, expiry).await;
         assert_eq!(result.err().unwrap().code, "approval_timeout");
     }
 
@@ -828,7 +754,7 @@ mod tests {
     #[tokio::test]
     async fn automatic_sends_skip_approval_except_to_handles() {
         let bridge = Bridge::new(&[WalletSendXch, WalletSendXchAutoSubmit]).await;
-        let started = bridge.start("wallet.sendXch", &send_to(ADDRESS)).await;
+        let started = bridge.try_start("wallet.sendXch", &send_to(ADDRESS)).await;
         assert_reached_wallet(started);
 
         for handle in ["@alice", " @alice"] {
@@ -860,7 +786,7 @@ mod tests {
 
         let bridge = Bridge::new(&[]).await;
         bridge.app.replace_committed(sage_app(&required, &granted));
-        let started = bridge.start("wallet.sendXch", &send_to(ADDRESS)).await;
+        let started = bridge.try_start("wallet.sendXch", &send_to(ADDRESS)).await;
         assert_reached_wallet(started);
     }
 

@@ -9,14 +9,14 @@ use crate::{
     AppState, AppsHostState, BridgeApprovalsChangedEvent, BridgeCapability, BridgeContext,
     BridgeMethod, BridgeMethodCapability, BridgeOrigin, BridgeRegistry, BridgeRegistryKind,
     BridgeTools, PendingAppApproval, ResolveBridgeApprovalArgs, RustBridgeApprovalRequest,
-    RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp, Started,
+    RustBridgeInvokeResult, RustBridgeRequest, RustBridgeResponse, SharedSageApp, StartedAppCall,
     SystemBridgeCapability, UserBridgeCapability, WalletCall, assert_bridge_origin,
     bridge_subscription, comms_debug, emit_bridge_response_to_app,
     emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
-    ensure_approval_expiry_loop, finish_wallet_call, get_system_capability_definition,
-    get_user_capability_definition, list_pending_approvals, resolve_app, run_wallet_method,
-    start_bridge_approval_runtime, start_wallet_call, subscribe_bridge,
-    sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    ensure_approval_expiry_loop, finish_app_call, get_system_capability_definition,
+    get_user_capability_definition, list_pending_approvals, resolve_app, run_app_method,
+    start_app_call, start_bridge_approval_runtime, subscribe_bridge, sync_bridge_approval_runtime,
+    take_pending_approval, unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -153,13 +153,14 @@ async fn process_shared(
         Err(response) => return Ok(response.into()),
     };
 
-    let started = if let Some(method) = method.wallet_call() {
-        start_wallet_call(&Gate::new(app_state.inner().clone()), app, method, request).await
-    } else if matches!(method.capability(), BridgeMethodCapability::Wallet(_)) {
+    let started = if let Some(method) = method.wallet_method() {
         let gate = Gate::new(app_state.inner().clone());
-        Ok(Started::Done(
-            run_wallet_method(&gate, app, method, request).await,
-        ))
+        match method.call_method() {
+            Some(method) => start_app_call(&gate, app, method, request).await,
+            None => Ok(StartedAppCall::Done(
+                run_app_method(&gate, app, method, request).await,
+            )),
+        }
     } else {
         if let Err(response) = verify_access(app, method, request) {
             return Ok(response.into());
@@ -192,13 +193,13 @@ async fn process_shared(
             app_state,
             host_state: &app_handle.state::<AppsHostState>(),
         };
-        Ok(Started::Done(
+        Ok(StartedAppCall::Done(
             method.handle(BridgeContext { app }, tools, request).await,
         ))
     };
 
     match started {
-        Ok(Started::NeedsApproval { needed, body, call }) => {
+        Ok(StartedAppCall::NeedsApproval { needed, body, call }) => {
             let approval = RustBridgeApprovalRequest { body };
             request_approval(
                 app_handle,
@@ -210,7 +211,7 @@ async fn process_shared(
             )
             .await
         }
-        Ok(Started::Done(result)) => {
+        Ok(StartedAppCall::Done(result)) => {
             Ok(bridge_handle_result_to_response(&request.id, method.name(), result).into())
         }
         Err(err) => Ok(RustBridgeInvokeResult::error(
@@ -245,10 +246,13 @@ async fn execute_approved_bridge_request(
         Err(response) => return response,
     };
 
-    if let Some(wallet_method) = method.wallet_call() {
+    if let Some(wallet_method) = method
+        .wallet_method()
+        .and_then(|method| method.call_method())
+    {
         let gate = Gate::new(app_state.inner().clone());
         let result =
-            finish_wallet_call(&gate, &origin.app, wallet_method, pending, response, now_ms).await;
+            finish_app_call(&gate, &origin.app, wallet_method, pending, response, now_ms).await;
         return bridge_handle_result_to_response(&request.id, method.name(), result);
     }
 

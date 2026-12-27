@@ -6964,6 +6964,7 @@ dependencies = [
  "sage-assets",
  "sage-auth",
  "sage-wallet",
+ "sage-wallet-methods",
  "semver",
  "serde",
  "serde_json",
@@ -7267,6 +7268,22 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+]
+
+[[package]]
+name = "sage-wallet-methods"
+version = "0.14.0"
+dependencies = [
+ "async-trait",
+ "erased-serde",
+ "sage",
+ "sage-api",
+ "sage-auth",
+ "sage-wallet",
+ "serde",
+ "serde_json",
+ "specta",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, WalletAssetCoinType, parse_required_params, wallet_method_error,
+    CallResult, MethodError, MethodParams, WalletAssetCoinType, WalletMethod, method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -37,9 +36,9 @@ pub struct WalletGetAssetBalanceResult {
     pub spendable_coin_count: u32,
 }
 
-fn validate_params(params: &WalletGetAssetBalanceParams) -> Result<(), BridgeMethodHandleError> {
+fn validate_params(params: &WalletGetAssetBalanceParams) -> Result<(), MethodError> {
     if params.kind == Some(WalletAssetCoinType::Cat) && params.asset_id.is_none() {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "assetId is required when type is cat",
         ));
     }
@@ -48,21 +47,17 @@ fn validate_params(params: &WalletGetAssetBalanceParams) -> Result<(), BridgeMet
 }
 
 #[async_trait]
-impl BridgeMethod for WalletGetAssetBalance {
+impl WalletMethod for WalletGetAssetBalance {
     fn name(&self) -> &'static str {
         "wallet.getAssetBalance"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("get_asset_balance")
+    fn operation(&self) -> &'static str {
+        "get_asset_balance"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletGetAssetBalanceParams = parse_required_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: WalletGetAssetBalanceParams = params.required(self.name())?;
         validate_params(&params)?;
 
         let balance = session
@@ -71,7 +66,7 @@ impl BridgeMethod for WalletGetAssetBalance {
                 asset_id: params.asset_id,
             })
             .await
-            .map_err(|err| wallet_method_error(self, err))?;
+            .map_err(|err| method_error(self, err))?;
 
         Ok(Box::new(WalletGetAssetBalanceResult {
             confirmed: balance.confirmed.to_string(),

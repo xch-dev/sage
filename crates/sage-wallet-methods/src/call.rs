@@ -1,0 +1,208 @@
+use std::sync::Arc;
+
+use sage::MakeOfferRoyalties;
+use sage_api::{
+    GetNetwork, GetSecretKey, GetWallet, MakeOffer, SendXch, SignCoinSpends,
+    wallet_connect::SignMessageWithPublicKey,
+};
+use sage_auth::{ApprovalRequest, CallerSource, Gate, GateError, Pending, Session};
+use serde_json::Value;
+
+use crate::{
+    CallError, CallResult, MethodError, MethodOutput, MethodParams, WalletApprovalBody,
+    WalletApprovalResponse, WalletCallMethod, WalletCreateOfferResult, WalletMethod,
+    WalletSignCoinSpendsResult, WalletSignMessageResult, approve_send_xch, create_offer_approval,
+    send_xch_approval, sign_coin_spends_approval,
+};
+
+/// A wallet call that may wait for approval. The value the user is asked about is the one that
+/// runs, so the caller's request is never read again.
+#[derive(Debug, Clone)]
+pub enum WalletCall {
+    GetSecretKey(GetSecretKey),
+    SendXch(SendXch),
+    SignCoinSpends(SignCoinSpends),
+    SignMessage(SignMessageWithPublicKey),
+    CreateOffer {
+        offer: MakeOffer,
+        /// What the user is shown. The offer isn't made if it would pay anything else.
+        royalties: MakeOfferRoyalties,
+    },
+}
+
+impl WalletCall {
+    /// What the user is shown.
+    async fn approval_body(&self, gate: &Gate) -> Result<WalletApprovalBody, MethodError> {
+        match self {
+            Self::GetSecretKey(request) => Ok(WalletApprovalBody::GetSecretKey {
+                fingerprint: request.fingerprint,
+            }),
+            Self::SendXch(request) => Ok(send_xch_approval(gate, request).await),
+            Self::SignCoinSpends(request) => sign_coin_spends_approval(gate, request).await,
+            Self::SignMessage(request) => Ok(WalletApprovalBody::SignMessage {
+                message: request.message.clone(),
+                public_key: request.public_key.clone(),
+            }),
+            Self::CreateOffer { offer, royalties } => {
+                create_offer_approval(gate, offer, royalties).await
+            }
+        }
+    }
+
+    /// Applies what the user chose, and returns the JSON to approve if that changed the call.
+    pub fn approved(
+        self,
+        method: &str,
+        response: Option<&WalletApprovalResponse>,
+    ) -> Result<(Self, Option<Value>), MethodError> {
+        match (self, response) {
+            (Self::SendXch(request), response) => {
+                let request = approve_send_xch(request, response)?;
+                let json = serde_json::to_value(&request)
+                    .map_err(|err| MethodError::internal_error(err.to_string()))?;
+                Ok((Self::SendXch(request), Some(json)))
+            }
+            (call, None) => Ok((call, None)),
+            (_, Some(_)) => Err(MethodError::invalid_request(format!(
+                "{method} does not accept approval response data"
+            ))),
+        }
+    }
+
+    pub async fn run(self, session: Session) -> Result<MethodOutput, GateError> {
+        Ok(match self {
+            Self::GetSecretKey(request) => Box::new(session.get_secret_key(request).await?),
+            Self::SendXch(request) => Box::new(session.send_xch(request).await?),
+            Self::SignCoinSpends(request) => Box::new(WalletSignCoinSpendsResult::from(
+                session.sign_coin_spends(request).await?,
+            )),
+            Self::SignMessage(request) => Box::new(WalletSignMessageResult::from(
+                session.sign_message_with_public_key(request).await?,
+            )),
+            Self::CreateOffer { offer, royalties } => Box::new(WalletCreateOfferResult::from(
+                session.make_offer_with_royalties(offer, &royalties).await?,
+            )),
+        })
+    }
+}
+
+/// A call that ran, or one the user has to approve first.
+#[expect(clippy::large_enum_variant, missing_debug_implementations)]
+pub enum Started {
+    Done(MethodOutput),
+    NeedsApproval {
+        needed: ApprovalRequest,
+        body: WalletApprovalBody,
+        call: WalletCall,
+    },
+}
+
+/// Refuses what the caller may not do, before its request is parsed.
+async fn precheck(
+    gate: &Gate,
+    source: &Arc<dyn CallerSource>,
+    method: &dyn WalletMethod,
+) -> Result<(), CallError> {
+    gate.session(source.clone())
+        .precheck(method.operation())
+        .await
+        .map_err(|err| {
+            CallError::from_gate(method.name(), err, false, |err| {
+                MethodError::internal_error(err.to_string())
+            })
+        })
+}
+
+/// Runs a method that never needs approval. The gate checks the caller again under the lock that
+/// the operation runs under.
+pub async fn run_wallet_method(
+    gate: &Gate,
+    source: Arc<dyn CallerSource>,
+    method: &dyn WalletMethod,
+    params: MethodParams<'_>,
+) -> CallResult {
+    precheck(gate, &source, method).await?;
+    method.run(gate.session(source), params).await
+}
+
+/// Runs the call, unless the gate says that the user has to approve it first.
+pub async fn start_wallet_call(
+    gate: &Gate,
+    source: Arc<dyn CallerSource>,
+    method: &dyn WalletCallMethod,
+    params: MethodParams<'_>,
+) -> Result<Started, CallError> {
+    precheck(gate, &source, method).await?;
+    let call = method.call(gate, params).await?;
+
+    match Box::pin(call.clone().run(gate.session(source))).await {
+        Ok(result) => Ok(Started::Done(result)),
+        Err(GateError::NeedsApproval(needed)) => {
+            Ok(Box::pin(ask_for_approval(gate, *needed, call)).await?)
+        }
+        Err(err) => Err(CallError::from_gate(method.name(), err, false, |err| {
+            method.wallet_error(err)
+        })),
+    }
+}
+
+/// Builds what the user is shown. That reads the wallet again, so it's refused if the wallet or
+/// network isn't the one the approval is for any more.
+pub async fn ask_for_approval(
+    gate: &Gate,
+    needed: ApprovalRequest,
+    call: WalletCall,
+) -> Result<Started, MethodError> {
+    let body = call.approval_body(gate).await;
+
+    let unreadable = |err: GateError| MethodError::internal_error(err.to_string());
+    let open = gate
+        .owner()
+        .get_wallet(GetWallet { fingerprint: None })
+        .await
+        .map_err(unreadable)?;
+    let network = gate
+        .owner()
+        .get_network(GetNetwork {})
+        .await
+        .map_err(unreadable)?;
+    if open.wallet.map(|wallet| wallet.fingerprint) != needed.fingerprint
+        || network.network.name != needed.network
+    {
+        return Err(MethodError::wallet_changed());
+    }
+
+    Ok(Started::NeedsApproval {
+        needed,
+        body: body?,
+        call,
+    })
+}
+
+/// Runs a call that the user approved.
+pub async fn finish_wallet_call<T>(
+    gate: &Gate,
+    source: Arc<dyn CallerSource>,
+    method: &dyn WalletCallMethod,
+    pending: Pending<T>,
+    call: WalletCall,
+    response: Option<&WalletApprovalResponse>,
+    now_ms: u64,
+) -> CallResult {
+    let refused =
+        |err| CallError::from_gate(method.name(), err, true, |err| method.wallet_error(err));
+
+    let (call, changed) = call.approved(method.name(), response)?;
+    let (approval, _) = pending
+        .approve(changed, now_ms)
+        .map_err(|(refusal, _)| refused(refusal.into()))?;
+    let approval = approval.ok_or_else(|| {
+        MethodError::internal_error(format!(
+            "{} was approved without a wallet call",
+            method.name()
+        ))
+    })?;
+    let session = gate.session(source).with_approval(approval);
+
+    Box::pin(call.run(session)).await.map_err(refused)
+}

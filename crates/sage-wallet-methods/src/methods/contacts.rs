@@ -15,10 +15,7 @@ use sage_auth::Session;
 use serde::Serialize;
 use specta::Type;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, gate_error, parse_required_params,
-};
+use crate::{CallError, CallResult, MethodError, MethodParams, WalletMethod};
 
 /// A contact as apps see it. Its row ID is left out: apps can't change contacts, so they've
 /// no use for it, and it would hint at how many contacts were ever made. The recipient
@@ -133,12 +130,12 @@ impl From<LookupAddressContactsResponse> for WalletLookupAddressContactsResult {
 }
 
 /// Maps a failed request to a bridge error, telling a bad request apart from a failure.
-fn contact_error(method: &str, error: &Error) -> BridgeMethodHandleError {
+fn contact_error(method: &str, error: &Error) -> MethodError {
     let message = format!("{method} failed: {error}");
 
     match error.kind() {
-        ErrorKind::Api => BridgeMethodHandleError::invalid_request(message),
-        _ => BridgeMethodHandleError::internal_error(message),
+        ErrorKind::Api => MethodError::invalid_request(message),
+        _ => MethodError::internal_error(message),
     }
 }
 
@@ -146,25 +143,22 @@ fn contact_error(method: &str, error: &Error) -> BridgeMethodHandleError {
 pub struct WalletGetContacts;
 
 #[async_trait]
-impl BridgeMethod for WalletGetContacts {
+impl WalletMethod for WalletGetContacts {
     fn name(&self) -> &'static str {
         "wallet.getContacts"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("get_contacts")
+    fn operation(&self) -> &'static str {
+        "get_contacts"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: GetContacts = parse_required_params(self, request)?;
-        let result = session
-            .get_contacts(params)
-            .await
-            .map_err(|err| gate_error(self, err, false, |err| contact_error(self.name(), &err)))?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: GetContacts = params.required(self.name())?;
+        let result = session.get_contacts(params).await.map_err(|err| {
+            CallError::from_gate(self.name(), err, false, |err| {
+                contact_error(self.name(), &err)
+            })
+        })?;
 
         Ok(Box::new(WalletGetContactsResult::from(result)))
     }
@@ -174,25 +168,25 @@ impl BridgeMethod for WalletGetContacts {
 pub struct WalletLookupAddressContacts;
 
 #[async_trait]
-impl BridgeMethod for WalletLookupAddressContacts {
+impl WalletMethod for WalletLookupAddressContacts {
     fn name(&self) -> &'static str {
         "wallet.lookupAddressContacts"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("lookup_address_contacts")
+    fn operation(&self) -> &'static str {
+        "lookup_address_contacts"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: LookupAddressContacts = parse_required_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: LookupAddressContacts = params.required(self.name())?;
         let result = session
             .lookup_address_contacts(params)
             .await
-            .map_err(|err| gate_error(self, err, false, |err| contact_error(self.name(), &err)))?;
+            .map_err(|err| {
+                CallError::from_gate(self.name(), err, false, |err| {
+                    contact_error(self.name(), &err)
+                })
+            })?;
 
         Ok(Box::new(WalletLookupAddressContactsResult::from(result)))
     }

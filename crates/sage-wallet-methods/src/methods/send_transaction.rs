@@ -7,10 +7,7 @@ use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, parse_required_params, wallet_method_error,
-};
+use crate::{CallResult, MethodError, MethodParams, WalletMethod, method_error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSendTransaction;
@@ -107,9 +104,9 @@ pub struct WalletSendTransactionResult {
 
 fn map_response(
     response: SendTransactionImmediatelyResponse,
-) -> Result<WalletSendTransactionResult, BridgeMethodHandleError> {
+) -> Result<WalletSendTransactionResult, MethodError> {
     if !matches!(response.status, 1..=3) {
-        return Err(BridgeMethodHandleError::internal_error(format!(
+        return Err(MethodError::internal_error(format!(
             "wallet returned unsupported mempool status: {}",
             response.status
         )));
@@ -121,9 +118,9 @@ fn map_response(
     })
 }
 
-fn validate_params(params: &WalletSendTransactionParams) -> Result<(), BridgeMethodHandleError> {
+fn validate_params(params: &WalletSendTransactionParams) -> Result<(), MethodError> {
     if params.spend_bundle.coin_spends.is_empty() {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "spendBundle.coin_spends must contain at least one coin spend",
         ));
     }
@@ -132,27 +129,23 @@ fn validate_params(params: &WalletSendTransactionParams) -> Result<(), BridgeMet
 }
 
 #[async_trait]
-impl BridgeMethod for WalletSendTransaction {
+impl WalletMethod for WalletSendTransaction {
     fn name(&self) -> &'static str {
         "wallet.sendTransaction"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("send_transaction_immediately")
+    fn operation(&self) -> &'static str {
+        "send_transaction_immediately"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletSendTransactionParams = parse_required_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: WalletSendTransactionParams = params.required(self.name())?;
         validate_params(&params)?;
 
         let response = session
             .send_transaction_immediately(params.into())
             .await
-            .map_err(|err| wallet_method_error(self, err))?;
+            .map_err(|err| method_error(self, err))?;
 
         Ok(Box::new(map_response(response)?))
     }

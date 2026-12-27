@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use async_trait::async_trait;
 use sage::{Error as SageError, MakeOfferRoyalties};
@@ -10,9 +13,8 @@ use specta::Type;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeApprovalBody,
-    RustBridgeRequest, WalletCall, WalletCallMethod, gate_error, parse_required_params,
-    unix_timestamp_ms,
+    CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
+    WalletMethod,
 };
 use sage_auth::Gate;
 
@@ -29,20 +31,18 @@ pub enum WalletCreateOfferAmount {
 impl WalletCreateOfferAmount {
     /// The amount as an integer number of mojos, so the approval shows exactly
     /// what the wallet will be asked to offer or request.
-    fn mojos(&self) -> Result<u64, BridgeMethodHandleError> {
+    fn mojos(&self) -> Result<u64, MethodError> {
         match self {
             Self::Number(value) => Ok(*value),
             Self::String(value) => {
                 if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(BridgeMethodHandleError::invalid_request(format!(
+                    return Err(MethodError::invalid_request(format!(
                         "amount must be an integer number of mojos: {value:?}"
                     )));
                 }
 
                 value.parse::<u64>().map_err(|_| {
-                    BridgeMethodHandleError::invalid_request(format!(
-                        "amount is out of range: {value}"
-                    ))
+                    MethodError::invalid_request(format!("amount is out of range: {value}"))
                 })
             }
         }
@@ -195,7 +195,7 @@ struct ValidatedOffer {
 fn asset_kind(
     asset_id: Option<&str>,
     field: &str,
-) -> Result<WalletCreateOfferApprovalAssetKind, BridgeMethodHandleError> {
+) -> Result<WalletCreateOfferApprovalAssetKind, MethodError> {
     let Some(asset_id) = asset_id else {
         return Ok(WalletCreateOfferApprovalAssetKind::Xch);
     };
@@ -204,7 +204,7 @@ fn asset_kind(
         // The all-zero asset id is how the wallet stores XCH itself, so the
         // approval would label it as XCH while the offer treats it as a CAT.
         if asset_id.bytes().all(|byte| byte == b'0') {
-            return Err(BridgeMethodHandleError::invalid_request(format!(
+            return Err(MethodError::invalid_request(format!(
                 "{field} assetId must not be the zero asset id; omit assetId for XCH"
             )));
         }
@@ -219,7 +219,7 @@ fn asset_kind(
         return Ok(WalletCreateOfferApprovalAssetKind::Option);
     }
 
-    Err(BridgeMethodHandleError::invalid_request(format!(
+    Err(MethodError::invalid_request(format!(
         "{field} assetId must be empty for XCH, a CAT asset id, an NFT id or an option id: {asset_id:?}"
     )))
 }
@@ -227,7 +227,7 @@ fn asset_kind(
 fn validate_legs(
     legs: &[WalletCreateOfferAsset],
     field: &str,
-) -> Result<Vec<ValidatedLeg>, BridgeMethodHandleError> {
+) -> Result<Vec<ValidatedLeg>, MethodError> {
     // make_offer adds up repeated XCH and CAT entries and keeps one of each repeated NFT or
     // option, so a list with repeats would sign something other than the approval shows.
     let mut seen = HashSet::new();
@@ -235,7 +235,7 @@ fn validate_legs(
     legs.iter()
         .map(|leg| {
             if leg.hidden_puzzle_hash.is_some() {
-                return Err(BridgeMethodHandleError::invalid_request(format!(
+                return Err(MethodError::invalid_request(format!(
                     "{field} hiddenPuzzleHash is not supported: Sage uses the hidden puzzle \
                      hash it already knows for a CAT, so remove hiddenPuzzleHash"
                 )));
@@ -247,14 +247,14 @@ fn validate_legs(
             let amount = leg.amount.mojos()?;
 
             if !seen.insert(asset_id.clone()) {
-                return Err(BridgeMethodHandleError::invalid_request(format!(
+                return Err(MethodError::invalid_request(format!(
                     "{field} lists {} more than once; give each asset one entry",
                     asset_id.as_deref().unwrap_or("XCH")
                 )));
             }
 
             if amount == 0 {
-                return Err(BridgeMethodHandleError::invalid_request(format!(
+                return Err(MethodError::invalid_request(format!(
                     "{field} amounts must be greater than zero"
                 )));
             }
@@ -265,7 +265,7 @@ fn validate_legs(
                     | WalletCreateOfferApprovalAssetKind::Option
             ) && amount != 1
             {
-                return Err(BridgeMethodHandleError::invalid_request(format!(
+                return Err(MethodError::invalid_request(format!(
                     "{field} amounts for NFTs and options must be 1"
                 )));
             }
@@ -282,9 +282,9 @@ fn validate_legs(
 fn validate_params(
     params: &WalletCreateOfferParams,
     now_seconds: u64,
-) -> Result<ValidatedOffer, BridgeMethodHandleError> {
+) -> Result<ValidatedOffer, MethodError> {
     if params.offer_assets.is_empty() && params.request_assets.is_empty() {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "an offer must offer or request at least one asset",
         ));
     }
@@ -292,7 +292,7 @@ fn validate_params(
     if let Some(expires_at_second) = params.expires_at_second
         && expires_at_second <= now_seconds
     {
-        return Err(BridgeMethodHandleError::invalid_request(format!(
+        return Err(MethodError::invalid_request(format!(
             "expiresAtSecond is in the past: {expires_at_second}"
         )));
     }
@@ -300,7 +300,7 @@ fn validate_params(
     if let Some(expires_at_second) = params.expires_at_second
         && expires_at_second > MAX_EXPIRES_AT_SECOND
     {
-        return Err(BridgeMethodHandleError::invalid_request(format!(
+        return Err(MethodError::invalid_request(format!(
             "expiresAtSecond is after the year 9999: {expires_at_second}; omit it for an offer \
              that never expires"
         )));
@@ -325,7 +325,7 @@ fn validate_params(
 
     // As make_offer requires, so the app hears about it before the user is asked to approve.
     if offer.offered.is_empty() && offer.fee == 0 {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "an offer that only requests assets needs a fee",
         ));
     }
@@ -341,7 +341,7 @@ fn validate_params(
         });
 
     if offer.pre_split_fee.is_some() && !spends_fungible_coins {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "preSplitFee needs an offered XCH or CAT, or a fee, since there are no coins to split",
         ));
     }
@@ -350,7 +350,9 @@ fn validate_params(
 }
 
 fn now_seconds() -> u64 {
-    u64::try_from(unix_timestamp_ms() / 1000).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn offer_amounts(legs: &[ValidatedLeg]) -> Vec<OfferAmount> {
@@ -401,15 +403,15 @@ fn leg_royalty(leg: &ValidatedLeg, royalties: &MakeOfferRoyalties) -> u64 {
 
 /// Reports a failure to make or price the offer. Errors caused by the request itself, such as an
 /// NFT id that can't be found, are the app's to fix and are reported as invalid requests.
-fn make_offer_error(method: &str, err: SageError) -> BridgeMethodHandleError {
+fn make_offer_error(method: &str, err: SageError) -> MethodError {
     match err {
-        SageError::OfferRoyaltiesChanged => BridgeMethodHandleError::invalid_request(
+        SageError::OfferRoyaltiesChanged => MethodError::invalid_request(
             "the offer's royalties changed after it was approved; request it again",
         ),
         err if matches!(err.kind(), ErrorKind::Api | ErrorKind::NotFound) => {
-            BridgeMethodHandleError::invalid_request(format!("{method}: {err}"))
+            MethodError::invalid_request(format!("{method}: {err}"))
         }
-        err => BridgeMethodHandleError::internal_error(format!("{method} failed: {err}")),
+        err => MethodError::internal_error(format!("{method} failed: {err}")),
     }
 }
 
@@ -429,7 +431,7 @@ pub(crate) async fn create_offer_approval(
     gate: &Gate,
     offer: &MakeOffer,
     royalties: &MakeOfferRoyalties,
-) -> Result<RustBridgeApprovalBody, BridgeMethodHandleError> {
+) -> Result<WalletApprovalBody, MethodError> {
     let mut offered = Vec::with_capacity(offer.offered_assets.len());
     for leg in approval_legs(&offer.offered_assets, "offerAssets")? {
         let royalty = leg_royalty(&leg, royalties);
@@ -441,15 +443,12 @@ pub(crate) async fn create_offer_approval(
         requested.push(approval_asset(gate, leg, 0).await?);
     }
 
-    Ok(RustBridgeApprovalBody::CreateOffer {
+    Ok(WalletApprovalBody::CreateOffer {
         summary: approval_summary(offer, offered, requested)?,
     })
 }
 
-fn approval_legs(
-    amounts: &[OfferAmount],
-    field: &str,
-) -> Result<Vec<ValidatedLeg>, BridgeMethodHandleError> {
+fn approval_legs(amounts: &[OfferAmount], field: &str) -> Result<Vec<ValidatedLeg>, MethodError> {
     amounts
         .iter()
         .map(|leg| {
@@ -463,10 +462,10 @@ fn approval_legs(
 }
 
 /// An amount in an offer made by [`ValidatedOffer::to_request`], where they're all whole mojos.
-fn offer_mojos(amount: &Amount) -> Result<u64, BridgeMethodHandleError> {
+fn offer_mojos(amount: &Amount) -> Result<u64, MethodError> {
     amount
         .to_u64()
-        .ok_or_else(|| BridgeMethodHandleError::internal_error("the offer has an invalid amount"))
+        .ok_or_else(|| MethodError::internal_error("the offer has an invalid amount"))
 }
 
 /// The approval for an offer, with its offered and requested assets already labelled. Every
@@ -475,7 +474,7 @@ fn approval_summary(
     offer: &MakeOffer,
     offered: Vec<WalletCreateOfferApprovalAsset>,
     requested: Vec<WalletCreateOfferApprovalAsset>,
-) -> Result<WalletCreateOfferApprovalSummary, BridgeMethodHandleError> {
+) -> Result<WalletCreateOfferApprovalSummary, MethodError> {
     let pre_split_fee = offer.pre_split_fee.as_ref().map(offer_mojos).transpose()?;
 
     Ok(WalletCreateOfferApprovalSummary {
@@ -506,7 +505,7 @@ fn approval_asset_from_labels(
     name: Option<String>,
     ticker: Option<String>,
     precision: Option<u8>,
-) -> Result<WalletCreateOfferApprovalAsset, BridgeMethodHandleError> {
+) -> Result<WalletCreateOfferApprovalAsset, MethodError> {
     let (precision, precision_known) = match (leg.kind, precision) {
         (_, Some(precision)) => (precision, true),
         (WalletCreateOfferApprovalAssetKind::Xch, None) => (XCH_PRECISION, true),
@@ -522,7 +521,7 @@ fn approval_asset_from_labels(
         && (is_xch_label(name.as_deref()) || is_xch_label(ticker.as_deref()));
 
     let total = leg.amount.checked_add(royalty).ok_or_else(|| {
-        BridgeMethodHandleError::invalid_request(format!(
+        MethodError::invalid_request(format!(
             "the amount plus royalties for {} is more than a u64",
             leg.asset_id.as_deref().unwrap_or("XCH")
         ))
@@ -546,7 +545,7 @@ async fn approval_asset(
     gate: &Gate,
     leg: ValidatedLeg,
     royalty: u64,
-) -> Result<WalletCreateOfferApprovalAsset, BridgeMethodHandleError> {
+) -> Result<WalletCreateOfferApprovalAsset, MethodError> {
     // Labels are best effort: a CAT, NFT or option the wallet has never seen has
     // no record, and the approval then shows its kind and id.
     let (name, ticker, precision) = match leg.kind {
@@ -597,18 +596,18 @@ async fn approval_asset(
 }
 
 #[async_trait]
-impl BridgeMethod for WalletCreateOffer {
+impl WalletMethod for WalletCreateOffer {
     fn name(&self) -> &'static str {
         "wallet.createOffer"
     }
 
     // Its own capability, so an app that only makes offers isn't granted signing
     // of arbitrary coin spends. Every offer still needs per-request approval.
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("make_offer_with_royalties")
+    fn operation(&self) -> &'static str {
+        "make_offer_with_royalties"
     }
 
-    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+    fn call_method(&self) -> Option<&dyn WalletCallMethod> {
         Some(self)
     }
 }
@@ -617,23 +616,21 @@ impl BridgeMethod for WalletCreateOffer {
 impl WalletCallMethod for WalletCreateOffer {
     /// Prices the royalties as well. Requesting a royalty NFT makes the offer pay its royalty, so
     /// the user has to see and approve them.
-    async fn call(
-        &self,
-        gate: &Gate,
-        request: &RustBridgeRequest,
-    ) -> Result<WalletCall, BridgeMethodHandleError> {
-        let params: WalletCreateOfferParams = parse_required_params(self, request)?;
+    async fn call(&self, gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+        let params: WalletCreateOfferParams = params.required(self.name())?;
         let offer = validate_params(&params, now_seconds())?.to_request();
         let royalties = gate
             .owner()
             .make_offer_royalties(offer.clone())
             .await
-            .map_err(|err| gate_error(self, err, false, |err| self.wallet_error(err)))?;
+            .map_err(|err| {
+                CallError::from_gate(self.name(), err, false, |err| self.wallet_error(err))
+            })?;
 
         Ok(WalletCall::CreateOffer { offer, royalties })
     }
 
-    fn wallet_error(&self, error: SageError) -> BridgeMethodHandleError {
+    fn wallet_error(&self, error: SageError) -> MethodError {
         make_offer_error(self.name(), error)
     }
 }
@@ -651,11 +648,11 @@ mod tests {
         serde_json::from_value(value).expect("params should decode")
     }
 
-    fn validate(value: serde_json::Value) -> Result<ValidatedOffer, BridgeMethodHandleError> {
+    fn validate(value: serde_json::Value) -> Result<ValidatedOffer, MethodError> {
         validate_params(&params(value), NOW)
     }
 
-    fn error_message(result: Result<ValidatedOffer, BridgeMethodHandleError>) -> String {
+    fn error_message(result: Result<ValidatedOffer, MethodError>) -> String {
         match result {
             Ok(_) => panic!("params should be rejected"),
             Err(error) => format!("{error:?}"),

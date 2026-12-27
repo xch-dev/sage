@@ -4,10 +4,7 @@ use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, parse_required_params, wallet_method_error,
-};
+use crate::{CallResult, MethodError, MethodParams, WalletMethod, method_error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletFilterUnlockedCoins;
@@ -38,31 +35,28 @@ impl From<FilterUnlockedCoinsResponse> for WalletFilterUnlockedCoinsResult {
 }
 
 #[async_trait]
-impl BridgeMethod for WalletFilterUnlockedCoins {
+impl WalletMethod for WalletFilterUnlockedCoins {
     fn name(&self) -> &'static str {
         "wallet.filterUnlockedCoins"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("filter_unlocked_coins")
+    fn operation(&self) -> &'static str {
+        "filter_unlocked_coins"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletFilterUnlockedCoinsParams = parse_required_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: WalletFilterUnlockedCoinsParams = params.required(self.name())?;
         if params.coin_names.is_empty() {
-            return Err(BridgeMethodHandleError::invalid_request(
+            return Err(MethodError::invalid_request(
                 "coinNames must contain at least one coin ID",
-            ));
+            )
+            .into());
         }
 
         let response = session
             .filter_unlocked_coins(params.into())
             .await
-            .map_err(|err| wallet_method_error(self, err))?;
+            .map_err(|err| method_error(self, err))?;
 
         Ok(Box::new(WalletFilterUnlockedCoinsResult::from(response)))
     }

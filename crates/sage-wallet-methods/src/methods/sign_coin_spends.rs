@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeApprovalBody,
-    RustBridgeRequest, WalletCall, WalletCallMethod, parse_required_params,
+    CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
+    WalletMethod,
 };
 use sage_auth::Gate;
 
@@ -212,9 +212,9 @@ impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
     }
 }
 
-fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), BridgeMethodHandleError> {
+fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), MethodError> {
     if params.coin_spends.is_empty() {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "coinSpends must contain at least one coin spend",
         ));
     }
@@ -223,28 +223,24 @@ fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), BridgeMeth
 }
 
 #[async_trait]
-impl BridgeMethod for WalletSignCoinSpends {
+impl WalletMethod for WalletSignCoinSpends {
     fn name(&self) -> &'static str {
         "wallet.signCoinSpends"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("sign_coin_spends")
+    fn operation(&self) -> &'static str {
+        "sign_coin_spends"
     }
 
-    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+    fn call_method(&self) -> Option<&dyn WalletCallMethod> {
         Some(self)
     }
 }
 
 #[async_trait]
 impl WalletCallMethod for WalletSignCoinSpends {
-    async fn call(
-        &self,
-        _gate: &Gate,
-        request: &RustBridgeRequest,
-    ) -> Result<WalletCall, BridgeMethodHandleError> {
-        let params: WalletSignCoinSpendsParams = parse_required_params(self, request)?;
+    async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+        let params: WalletSignCoinSpendsParams = params.required(self.name())?;
         validate_params(&params)?;
         Ok(WalletCall::SignCoinSpends(params.into_request()))
     }
@@ -254,7 +250,7 @@ impl WalletCallMethod for WalletSignCoinSpends {
 pub(crate) async fn sign_coin_spends_approval(
     gate: &Gate,
     request: &SignCoinSpends,
-) -> Result<RustBridgeApprovalBody, BridgeMethodHandleError> {
+) -> Result<WalletApprovalBody, MethodError> {
     let summary = gate
         .owner()
         .view_coin_spends(ViewCoinSpends {
@@ -262,14 +258,12 @@ pub(crate) async fn sign_coin_spends_approval(
         })
         .await
         .map_err(|err| {
-            BridgeMethodHandleError::invalid_request(format!(
-                "failed to preview coin spends: {err}"
-            ))
+            MethodError::invalid_request(format!("failed to preview coin spends: {err}"))
         })?
         .summary
         .into();
 
-    Ok(RustBridgeApprovalBody::SignCoinSpends {
+    Ok(WalletApprovalBody::SignCoinSpends {
         summary,
         partial_sign: request.partial,
     })

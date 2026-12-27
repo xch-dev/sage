@@ -4,10 +4,7 @@ use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, RustBridgeRequest,
-    parse_optional_params, wallet_method_error,
-};
+use crate::{CallResult, MethodParams, WalletMethod, method_error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletGetPublicKeys;
@@ -39,25 +36,21 @@ impl From<WalletGetPublicKeysParams> for GetDerivations {
 pub struct WalletGetPublicKeysResult(pub Vec<String>);
 
 #[async_trait]
-impl BridgeMethod for WalletGetPublicKeys {
+impl WalletMethod for WalletGetPublicKeys {
     fn name(&self) -> &'static str {
         "wallet.getPublicKeys"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::Wallet("get_public_keys")
+    fn operation(&self) -> &'static str {
+        "get_public_keys"
     }
 
-    async fn handle_wallet(
-        &self,
-        session: Session,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletGetPublicKeysParams = parse_optional_params(self, request)?;
+    async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+        let params: WalletGetPublicKeysParams = params.optional(self.name())?;
         let response = session
             .get_public_keys(params.into())
             .await
-            .map_err(|err| wallet_method_error(self, err))?;
+            .map_err(|err| method_error(self, err))?;
 
         Ok(Box::new(WalletGetPublicKeysResult(response)))
     }

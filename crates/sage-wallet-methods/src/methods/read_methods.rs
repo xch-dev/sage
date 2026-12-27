@@ -6,10 +6,7 @@ use sage_api::{
 };
 use sage_auth::Session;
 
-use crate::{
-    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
-    RustBridgeRequest, gate_error, parse_required_params,
-};
+use crate::{CallError, CallResult, MethodError, MethodParams, WalletMethod};
 
 macro_rules! define_wallet_read_no_params_method {
     ($struct_name:ident, $method_name:expr, $request_ident:ident, $handler:ident) => {
@@ -17,23 +14,19 @@ macro_rules! define_wallet_read_no_params_method {
         pub struct $struct_name;
 
         #[async_trait]
-        impl BridgeMethod for $struct_name {
+        impl WalletMethod for $struct_name {
             fn name(&self) -> &'static str {
                 $method_name
             }
 
-            fn capability(&self) -> BridgeMethodCapability {
-                BridgeMethodCapability::Wallet(stringify!($handler))
+            fn operation(&self) -> &'static str {
+                stringify!($handler)
             }
 
-            async fn handle_wallet(
-                &self,
-                session: Session,
-                _request: &RustBridgeRequest,
-            ) -> BridgeHandleResult {
+            async fn run(&self, session: Session, _params: MethodParams<'_>) -> CallResult {
                 let result = session.$handler($request_ident {}).await.map_err(|err| {
-                    gate_error(self, err, false, |err| {
-                        BridgeMethodHandleError::internal_error(format!(
+                    CallError::from_gate(self.name(), err, false, |err| {
+                        MethodError::internal_error(format!(
                             "failed to execute {}: {err}",
                             self.name()
                         ))
@@ -52,25 +45,21 @@ macro_rules! define_wallet_read_params_method {
         pub struct $struct_name;
 
         #[async_trait]
-        impl BridgeMethod for $struct_name {
+        impl WalletMethod for $struct_name {
             fn name(&self) -> &'static str {
                 $method_name
             }
 
-            fn capability(&self) -> BridgeMethodCapability {
-                BridgeMethodCapability::Wallet(stringify!($handler))
+            fn operation(&self) -> &'static str {
+                stringify!($handler)
             }
 
-            async fn handle_wallet(
-                &self,
-                session: Session,
-                request: &RustBridgeRequest,
-            ) -> BridgeHandleResult {
-                let params: $request_ty = parse_required_params(self, request)?;
+            async fn run(&self, session: Session, params: MethodParams<'_>) -> CallResult {
+                let params: $request_ty = params.required(self.name())?;
 
                 let result = session.$handler(params).await.map_err(|err| {
-                    gate_error(self, err, false, |err| {
-                        BridgeMethodHandleError::internal_error(format!(
+                    CallError::from_gate(self.name(), err, false, |err| {
+                        MethodError::internal_error(format!(
                             "failed to execute {}: {err}",
                             self.name()
                         ))
