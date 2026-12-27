@@ -33,7 +33,8 @@ pub struct TransactionSummary {
     pub unaccounted: Vec<UnaccountedAsset>,
     /// The coins that this wallet would sign away in a transaction that was made elsewhere, or get
     /// from its options, although Sage can't identify what they are. The XCH in them might not be all
-    /// that they're worth
+    /// that they're worth. A coin of a known asset is here as well if a signature for it isn't tied
+    /// to its ID
     #[serde(default)]
     pub unidentified: Vec<UnidentifiedCoin>,
     /// The handle recipients of the transaction, and the verified addresses they were
@@ -118,13 +119,13 @@ pub struct UnaccountedAsset {
     pub amount: Amount,
 }
 
-/// A coin that isn't known to be XCH, a token, an NFT, a DID, or an option
+/// A coin that could be worth more than the XCH in it
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UnidentifiedCoin {
     pub coin_id: String,
-    /// The XCH in it, which says nothing about what else it could be worth
+    /// The amount of the coin itself, in mojos. It says nothing about what else it could be worth
     pub amount: Amount,
 }
 

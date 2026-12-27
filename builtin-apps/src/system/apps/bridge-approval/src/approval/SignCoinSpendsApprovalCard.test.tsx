@@ -112,6 +112,18 @@ it("warns that a coin it can't identify could be worth more", () => {
   expect(screen.queryByText('Unidentified coins')).toBeNull();
   cleanup();
 
+  // What's known about it is still shown.
+  const asset = { assetId: 'a1', ticker: 'TKN', kind: 'token' };
+  show(
+    [{ ...input('odd', 'gone'), asset }],
+    [],
+    [],
+    [{ coinId: 'odd', amount: 3 }],
+  );
+  expect(screen.getByText(warning)).toBeTruthy();
+  expect(screen.getByText(/Input 1 · CAT TKN/)).toBeTruthy();
+  cleanup();
+
   // Some of them have to be scrolled to.
   const many = [1, 2, 3, 4].map((amount) => ({ coinId: `${amount}`, amount }));
   show(inputs, [], [], many);
