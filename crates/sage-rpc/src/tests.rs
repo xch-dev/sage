@@ -844,6 +844,47 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
 }
 
 #[tokio::test]
+async fn overflowing_requested_cat_rejects_import_before_caching_any_cats() -> Result<()> {
+    use chia_wallet_sdk::{
+        chia::puzzle_types::offer::{NotarizedPayment, Payment},
+        driver::encode_offer,
+    };
+
+    let mut app = TestApp::new().await?;
+    app.setup_bls(0).await?;
+    let mut ctx = SpendContext::new();
+    let mut info = AssetInfo::new();
+    let mut requested = RequestedPayments::new();
+    let first = Bytes32::new([1; 32]);
+    let second = Bytes32::new([2; 32]);
+    for (id, amounts) in [(first, [1, 2]), (second, [u64::MAX, 1])] {
+        info.insert_cat(id, CatAssetInfo::new(None))?;
+        let hint = ctx.hint(id)?;
+        let payments = amounts.map(|amount| Payment::new(id, amount, hint));
+        requested
+            .cats
+            .insert(id, vec![NotarizedPayment::new(id, payments.into())]);
+    }
+    let offer = Offer::new(
+        SpendBundle::new(Vec::new(), Signature::default()),
+        OfferCoins::new(),
+        requested,
+        info,
+    );
+    let offer = encode_offer(&offer.to_spend_bundle(&mut ctx)?)?;
+
+    let sage = app.sage.read().await;
+    assert!(matches!(
+        sage.import_offer(ImportOffer { offer }).await,
+        Err(sage::Error::Driver(DriverError::AmountOverflow))
+    ));
+    let wallet = sage.wallet()?;
+    assert!(wallet.db.asset(first).await?.is_none());
+    assert!(wallet.db.asset(second).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_cat_offer_not_completed_by_another_offer_of_the_same_coins() -> Result<()> {
     let mut app = TestApp::new().await?;
 

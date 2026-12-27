@@ -1,7 +1,7 @@
 use std::{collections::hash_map::Entry, time::Duration};
 
 use chia_wallet_sdk::prelude::*;
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, future::join_all, stream};
 use indexmap::IndexMap;
 use sage_assets::{DexieCat, fetch_uris_with_hash};
 use sage_database::{Asset, AssetKind, Database, NftUpdaterKind, ParsedNftMetadata};
@@ -20,6 +20,17 @@ enum CatLookup {
 }
 
 impl CatLookup {
+    async fn lookup(
+        db: &Database,
+        id: Bytes32,
+        fetch: impl Future<Output = Asset>,
+    ) -> Result<Self> {
+        if db.asset_kind(id).await?.is_some() {
+            return Ok(Self::Cached(id));
+        }
+        Ok(Self::Fetched(fetch.await))
+    }
+
     async fn resolve(self, db: &Database) -> Result<Asset> {
         // Sync may have learned the revocation address while this result waited behind a
         // slower lookup. Read a cached CAT only when its turn comes.
@@ -62,7 +73,11 @@ fn offer_cats<F: Future<Output = Result<CatLookup>>>(
             let asset = lookup(asset_id, hidden_puzzle_hash);
             async move { Ok((asset.await?, amount, royalty)) }
         })
-        .buffered(OFFER_CAT_CONCURRENCY)
+        // Finish the whole group before resolving any result. A suspended cache read can
+        // otherwise hold the last database connection while resolution waits to acquire it.
+        .chunks(OFFER_CAT_CONCURRENCY)
+        .then(join_all)
+        .flat_map(stream::iter)
         // Only overlap the lookups. Write one result at a time, so an error processing a CAT
         // stops the rest of the offer from changing the wallet's cache.
         .and_then(move |(cat, amount, royalty)| async move {
@@ -74,22 +89,13 @@ impl Sage {
     pub(crate) fn cache_offer_cats(
         &self,
         db: &Database,
-        offer: &Offer,
+        info: &AssetInfo,
         cats: IndexMap<Bytes32, u128>,
         royalties: &OfferAmounts,
     ) -> impl Stream<Item = Result<(Asset, u128, u128)>> {
-        offer_cats(
-            db,
-            offer.asset_info(),
-            cats,
-            royalties,
-            move |id, hash| async move {
-                if db.asset_kind(id).await?.is_some() {
-                    return Ok(CatLookup::Cached(id));
-                }
-                Ok(CatLookup::Fetched(self.fetch_cat(id, hash).await))
-            },
-        )
+        offer_cats(db, info, cats, royalties, move |id, hash| {
+            CatLookup::lookup(db, id, self.fetch_cat(id, hash))
+        })
     }
 
     pub async fn cache_cat(
@@ -241,7 +247,7 @@ mod tests {
     use std::{cell::Cell, pin::pin};
 
     use futures_util::{TryStreamExt, poll};
-    use sqlx::SqlitePool;
+    use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
     use tempfile::TempDir;
     use tokio::sync::Notify;
 
@@ -344,9 +350,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cached_offer_cat_keeps_its_revocation_address_over_a_conflicting_hint() -> Result<()> {
+    async fn cached_offer_cats_share_one_database_connection() -> Result<()> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(500))
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::migrate!("../../migrations").run(&pool).await?;
+        let db = Database::new(pool);
+        let mut amounts = IndexMap::new();
+        for id in 1..=6 {
+            let hash = Bytes32::new([id; 32]);
+            db.insert_asset(asset(hash, None)).await?;
+            amounts.insert(hash, u128::from(id));
+        }
+
         let dir = TempDir::new()?;
         let sage = Sage::new(dir.path(), true);
+        let items = sage
+            .cache_offer_cats(&db, &AssetInfo::new(), amounts, &OfferAmounts::new())
+            .try_collect::<Vec<_>>()
+            .await?;
+        assert_eq!(items.len(), 6);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cached_offer_cat_keeps_its_revocation_address_over_a_conflicting_hint() -> Result<()> {
         let db = database().await?;
         let id = Bytes32::new([1; 32]);
         let saved = Some(Bytes32::new([2; 32]));
@@ -354,21 +384,15 @@ mod tests {
 
         let mut info = AssetInfo::new();
         info.insert_cat(id, CatAssetInfo::new(Some(Bytes32::new([3; 32]))))?;
-        let offer = Offer::new(
-            SpendBundle::new(Vec::new(), Signature::default()),
-            OfferCoins::new(),
-            RequestedPayments::new(),
-            info,
-        );
-        let items = sage
-            .cache_offer_cats(
-                &db,
-                &offer,
-                IndexMap::from([(id, 100)]),
-                &OfferAmounts::new(),
-            )
-            .try_collect::<Vec<_>>()
-            .await?;
+        let items = offer_cats(
+            &db,
+            &info,
+            IndexMap::from([(id, 100)]),
+            &OfferAmounts::new(),
+            |id, _| CatLookup::lookup(&db, id, async { panic!("cached CAT reached Dexie") }),
+        )
+        .try_collect::<Vec<_>>()
+        .await?;
         assert_eq!(items[0].0.hidden_puzzle_hash, saved);
         assert_eq!(db.asset(id).await?.unwrap().hidden_puzzle_hash, saved);
         Ok(())
@@ -389,13 +413,14 @@ mod tests {
         let first = Bytes32::new([1; 32]);
         let later = Bytes32::new([2; 32]);
         let revocation = Some(Bytes32::new([3; 32]));
-        if already_cached {
-            db.insert_asset(asset(later, None)).await?;
-        }
-
-        let pending = &Cell::new(Some(match db.asset(later).await? {
-            Some(cached) => CatLookup::Cached(cached.hash),
-            None => CatLookup::Fetched(asset(later, None)),
+        let mut stale = asset(later, None);
+        stale.name = Some("Stale".to_string());
+        stale.ticker = Some("OLD".to_string());
+        let pending = &Cell::new(Some(if already_cached {
+            db.insert_asset(stale).await?;
+            CatLookup::Cached(later)
+        } else {
+            CatLookup::Fetched(stale)
         }));
         let release = &Notify::new();
         let info = AssetInfo::new();
@@ -417,21 +442,24 @@ mod tests {
         assert!(pending.take().is_none());
 
         // While the first CAT is still looking up, sync learns that the second is revocable.
+        let mut current = asset(later, revocation);
+        current.name = Some("Current".to_string());
+        current.ticker = Some("NEW".to_string());
         let mut tx = db.tx().await?;
+        tx.insert_asset(current.clone()).await?;
         if already_cached {
             tx.update_hidden_puzzle_hash(later, revocation).await?;
-        } else {
-            tx.insert_asset(asset(later, revocation)).await?;
         }
         tx.commit().await?;
         release.notify_one();
 
         let items = cats.try_collect::<Vec<_>>().await?;
-        assert_eq!(
-            db.asset(later).await?.unwrap().hidden_puzzle_hash,
-            revocation
-        );
-        assert_eq!(items[1].0.hidden_puzzle_hash, revocation);
+        let saved = db.asset(later).await?.unwrap();
+        for item in [&saved, &items[1].0] {
+            assert_eq!(item.hidden_puzzle_hash, revocation);
+            assert_eq!(item.name, current.name);
+            assert_eq!(item.ticker, current.ticker);
+        }
         Ok(())
     }
 }

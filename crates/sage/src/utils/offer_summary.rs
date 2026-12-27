@@ -20,7 +20,7 @@ impl Sage {
     async fn summarize_offer_amounts(
         &self,
         db: &Database,
-        offer: &Offer,
+        info: &AssetInfo,
         amounts: OfferAmounts,
         royalties: &OfferAmounts,
     ) -> Result<Vec<OfferAsset>> {
@@ -44,7 +44,7 @@ impl Sage {
             push(asset, amounts.xch, royalties.xch)?;
         }
 
-        let mut cats = pin!(self.cache_offer_cats(db, offer, amounts.cats, royalties));
+        let mut cats = pin!(self.cache_offer_cats(db, info, amounts.cats, royalties));
         while let Some((asset, amount, royalty)) = cats.try_next().await? {
             push(asset, amount, royalty)?;
         }
@@ -71,7 +71,12 @@ impl Sage {
         let requested_royalties = offer.requested_royalty_amounts()?;
 
         let mut maker = self
-            .summarize_offer_amounts(&wallet.db, &offer, offered_amounts, &offered_royalties)
+            .summarize_offer_amounts(
+                &wallet.db,
+                offer.asset_info(),
+                offered_amounts,
+                &offered_royalties,
+            )
             .await?;
 
         for (&launcher_id, nft) in &offer.offered_coins().nfts {
@@ -128,7 +133,12 @@ impl Sage {
         }
 
         let mut taker = self
-            .summarize_offer_amounts(&wallet.db, &offer, requested_amounts, &requested_royalties)
+            .summarize_offer_amounts(
+                &wallet.db,
+                offer.asset_info(),
+                requested_amounts,
+                &requested_royalties,
+            )
             .await?;
 
         for (&launcher_id, payments) in &offer.requested_payments().nfts {
