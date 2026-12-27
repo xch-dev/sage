@@ -4867,7 +4867,7 @@ export type Wallet =
 /**
  * What the user is shown before approving a wallet call.
  */
-export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; partialSign: boolean } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
+export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; ticker: string; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; partialSign: boolean } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
 export type WalletCreateOfferApprovalAsset = { kind: WalletCreateOfferApprovalAssetKind; assetId: string | null; name: string | null; ticker: string | null; 
 /**
  * Decimal places used to show `amount`.
@@ -4898,6 +4898,10 @@ royalty: string;
 total: string }
 export type WalletCreateOfferApprovalAssetKind = "xch" | "cat" | "nft" | "option"
 export type WalletCreateOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset[]; requested: WalletCreateOfferApprovalAsset[]; fee: string; 
+/**
+ * What the fees are paid in: XCH, or its name on a testnet.
+ */
+feeTicker: string; 
 /**
  * The fee for splitting the offered coins first, in mojos, if the offer splits them.
  */

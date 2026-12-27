@@ -46,6 +46,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
           fee: '10000000',
           memos: [hex('Invoice 1042, December hosting')],
         },
+        ticker: 'TXCH',
       };
     case 'permissionGrants':
       return {
@@ -122,6 +123,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
             },
           ],
           fee: '0',
+          feeTicker: 'TXCH',
           preSplitFee: null,
           expiresAtSecond: null,
         },

@@ -61,7 +61,7 @@ export function SendXchApprovalCard({
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
         <ApprovalDetailRow
           label='Amount'
-          value={amount ? `${amount.xch} XCH` : 'Invalid amount'}
+          value={amount ? `${amount.xch} ${approval.ticker}` : 'Invalid amount'}
         />
         <ApprovalDetailRow label='To' value={summary.address} mono breakAll />
         {handle?.address ? (
@@ -168,7 +168,9 @@ export function SendXchApprovalCard({
               }
               className='min-w-0 flex-1 bg-transparent py-2 text-sm font-mono outline-hidden disabled:cursor-not-allowed disabled:opacity-60'
             />
-            <span className='ml-2 text-xs text-muted-foreground'>XCH</span>
+            <span className='ml-2 text-xs text-muted-foreground'>
+              {approval.ticker}
+            </span>
           </div>
 
           {selectedFee === null ? (
@@ -189,7 +191,7 @@ export function SendXchApprovalCard({
               onClick={() => onFeeInputChange(suggestedFee.xch)}
               className='inline-flex items-center justify-center rounded-md border border-border bg-transparent px-3 py-1.5 text-xs font-medium transition-colors hover:border-primary/50 hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60'
             >
-              Use suggested fee {suggestedFee.xch} XCH
+              Use suggested fee {suggestedFee.xch} {approval.ticker}
             </button>
           </div>
         ) : null}

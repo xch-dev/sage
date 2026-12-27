@@ -87,6 +87,8 @@ pub enum RustBridgeApprovalBody {
     },
     SendXch {
         summary: WalletSendXchParams,
+        /// What XCH is called on this network.
+        ticker: String,
         /// What the handle recipient resolves to, if the recipient is a handle.
         #[serde(skip_serializing_if = "Option::is_none")]
         handle: Option<Box<WalletSendXchHandle>>,
@@ -129,7 +131,15 @@ impl From<WalletApprovalBody> for RustBridgeApprovalBody {
     fn from(body: WalletApprovalBody) -> Self {
         match body {
             WalletApprovalBody::GetSecretKey { fingerprint } => Self::GetSecretKey { fingerprint },
-            WalletApprovalBody::SendXch { summary, handle } => Self::SendXch { summary, handle },
+            WalletApprovalBody::SendXch {
+                summary,
+                ticker,
+                handle,
+            } => Self::SendXch {
+                summary,
+                ticker,
+                handle,
+            },
             WalletApprovalBody::SignCoinSpends {
                 summary,
                 partial_sign,

@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use crate::{
     CallError, MAX_EXPIRES_AT_SECOND, MethodError, MethodParams, WalletApprovalBody,
     WalletApprovalResponse, WalletCall, WalletCallMethod, WalletMethod, WalletSendXchHandle,
-    now_seconds,
+    network::xch_ticker, now_seconds,
 };
 use sage_auth::Gate;
 
@@ -99,6 +99,7 @@ pub(crate) async fn send_xch_approval(gate: &Gate, request: &SendXch) -> WalletA
 
     WalletApprovalBody::SendXch {
         summary: request.into(),
+        ticker: xch_ticker(gate).await,
         handle,
     }
 }
@@ -214,7 +215,7 @@ impl WalletCallMethod for WalletSendXch {
     /// Apps can tell a handle which changed hands, which the user has to confirm in Sage, from one
     /// which couldn't be resolved.
     fn wallet_error(&self, error: sage::Error) -> MethodError {
-        let message = format!("{} failed: {error}", self.name());
+        let message = || format!("{} failed: {error}", self.name());
 
         match error.recipient_errors() {
             Some(errors)
@@ -222,10 +223,10 @@ impl WalletCallMethod for WalletSendXch {
                     .iter()
                     .any(|error| error.kind == RecipientErrorKind::Changed) =>
             {
-                MethodError::new("recipient_changed", message)
+                MethodError::new("recipient_changed", message())
             }
-            Some(_) => MethodError::new("recipient_unresolved", message),
-            None => MethodError::internal_error(message),
+            Some(_) => MethodError::new("recipient_unresolved", message()),
+            None => MethodError::from_wallet(self.name(), &error),
         }
     }
 }

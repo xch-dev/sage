@@ -1,4 +1,5 @@
-use sage_api::{GetNetworkResponse, NetworkKind};
+use sage_api::{GetNetwork, GetNetworkResponse, NetworkKind};
+use sage_auth::Gate;
 use serde::Serialize;
 use specta::Type;
 
@@ -25,5 +26,13 @@ impl From<GetNetworkResponse> for EnvironmentGetNetworkResult {
             ticker: network.ticker,
             precision: network.precision,
         }
+    }
+}
+
+/// What XCH is called on the network in use, for the amounts the user is shown.
+pub(crate) async fn xch_ticker(gate: &Gate) -> String {
+    match gate.owner().get_network(GetNetwork {}).await {
+        Ok(current) => current.network.ticker,
+        Err(_) => "XCH".to_string(),
     }
 }

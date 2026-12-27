@@ -15,6 +15,8 @@ pub enum WalletApprovalBody {
     },
     SendXch {
         summary: WalletSendXchParams,
+        /// What XCH is called on this network.
+        ticker: String,
         /// What the handle recipient resolves to, if the recipient is a handle.
         #[serde(skip_serializing_if = "Option::is_none")]
         handle: Option<Box<WalletSendXchHandle>>,

@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 
 use crate::{
     CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
-    WalletMethod,
+    WalletMethod, network::xch_ticker,
 };
 use sage_auth::Gate;
 
@@ -170,6 +170,8 @@ pub struct WalletCreateOfferApprovalSummary {
     pub offered: Vec<WalletCreateOfferApprovalAsset>,
     pub requested: Vec<WalletCreateOfferApprovalAsset>,
     pub fee: String,
+    /// What the fees are paid in: XCH, or its name on a testnet.
+    pub fee_ticker: String,
     /// The fee for splitting the offered coins first, in mojos, if the offer splits them.
     pub pre_split_fee: Option<String>,
     pub expires_at_second: Option<u64>,
@@ -413,7 +415,7 @@ fn make_offer_error(method: &str, err: SageError) -> MethodError {
         err if matches!(err.kind(), ErrorKind::Api | ErrorKind::NotFound) => {
             MethodError::invalid_request(format!("{method}: {err}"))
         }
-        err => MethodError::internal_error(format!("{method} failed: {err}")),
+        err => MethodError::from_wallet(method, &err),
     }
 }
 
@@ -446,7 +448,7 @@ pub(crate) async fn create_offer_approval(
     }
 
     Ok(WalletApprovalBody::CreateOffer {
-        summary: approval_summary(offer, offered, requested)?,
+        summary: approval_summary(offer, offered, requested, xch_ticker(gate).await)?,
     })
 }
 
@@ -476,6 +478,7 @@ fn approval_summary(
     offer: &MakeOffer,
     offered: Vec<WalletCreateOfferApprovalAsset>,
     requested: Vec<WalletCreateOfferApprovalAsset>,
+    fee_ticker: String,
 ) -> Result<WalletCreateOfferApprovalSummary, MethodError> {
     let pre_split_fee = offer.pre_split_fee.as_ref().map(offer_mojos).transpose()?;
 
@@ -483,6 +486,7 @@ fn approval_summary(
         offered,
         requested,
         fee: offer_mojos(&offer.fee)?.to_string(),
+        fee_ticker,
         pre_split_fee: pre_split_fee.map(|fee| fee.to_string()),
         expires_at_second: offer.expires_at_second,
     })
@@ -766,6 +770,7 @@ mod tests {
                 &validate(params).expect("valid params").to_request(),
                 Vec::new(),
                 Vec::new(),
+                "TXCH".to_string(),
             )
             .expect("the amounts are valid")
         };

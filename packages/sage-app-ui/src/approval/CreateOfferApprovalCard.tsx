@@ -150,13 +150,13 @@ export function CreateOfferApprovalCard({ approval, appName }: Props) {
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
         <ApprovalDetailRow
           label='Fee'
-          value={`${parseMojos(summary.fee)?.xch ?? summary.fee} XCH`}
+          value={`${parseMojos(summary.fee)?.xch ?? summary.fee} ${summary.feeTicker}`}
         />
         {summary.preSplitFee !== null ? (
           <>
             <ApprovalDetailRow
               label='Split fee'
-              value={`${parseMojos(summary.preSplitFee)?.xch ?? summary.preSplitFee} XCH, if needed`}
+              value={`${parseMojos(summary.preSplitFee)?.xch ?? summary.preSplitFee} ${summary.feeTicker}, if needed`}
             />
             <div className='text-xs text-muted-foreground'>
               The XCH and CAT coins this offer spends are first split into the

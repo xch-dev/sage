@@ -19,6 +19,7 @@ afterEach(cleanup);
 const send: SendXch = {
   kind: 'sendXch',
   summary: { address: 'xch1to', amount: '1000000000000', fee: '5' },
+  ticker: 'TXCH',
 };
 
 function show(approval: Approval, callerTextLabel?: string) {
@@ -52,6 +53,14 @@ function withHandle(changedFrom: string | null, error?: string): SendXch {
 }
 
 describe('the send card', () => {
+  it('names the coin as the network does', () => {
+    const { container } = show(send);
+    expect(screen.getByText('1 TXCH')).toBeTruthy();
+    expect(screen.getByText('TXCH')).toBeTruthy();
+    expect(container.textContent).toContain('Use suggested fee');
+    expect(container.textContent).not.toMatch(/\d XCH/);
+  });
+
   it('shows every memo in full, with its text', () => {
     const long = 'ab'.repeat(300);
     show({

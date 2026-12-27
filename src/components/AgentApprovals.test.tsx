@@ -208,6 +208,7 @@ describe("an agent's request", () => {
         body: {
           kind: 'sendXch',
           summary: { address: 'txch1to', amount: '1', fee: '5' },
+          ticker: 'TXCH',
         },
       }),
     ]);
@@ -251,7 +252,7 @@ describe("an agent's request", () => {
     expect(dialog()?.textContent).toContain('No peers');
 
     const summary = { address: 'txch1to', amount: '1', fee: '0' };
-    const body = { kind: 'sendXch', summary } as const;
+    const body = { kind: 'sendXch', summary, ticker: 'TXCH' } as const;
     await change([request({ id: 'send', earlier, body })]);
     expect(dialog()?.textContent).toContain('may still have gone through');
     expect(dialog()?.textContent).toContain('No peers');
