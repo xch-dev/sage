@@ -1,4 +1,7 @@
+use std::sync::Weak;
+
 use sage_api::HandleRecord;
+use sage_wallet::Wallet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
@@ -96,6 +99,11 @@ pub struct WalletSendXchHandle {
     /// Why the handle couldn't be resolved, in which case the send can't be approved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Only the wallet instance used for the lookup can approve it. A network switch
+    /// also replaces the wallet, even if its fingerprint stays the same.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(crate) wallet: Weak<Wallet>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

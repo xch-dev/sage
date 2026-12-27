@@ -356,7 +356,17 @@ async fn request_approval(
     subscribed: bool,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
-    let approved_fingerprint = active_wallet_fingerprint(&*app_state.read().await);
+    let approved_fingerprint = {
+        let sage = app_state.read().await;
+        if let Err(err) = approval.check_handle_wallet(&sage) {
+            return Ok(RustBridgeInvokeResult::error(
+                &request.id,
+                err.code,
+                err.message,
+            ));
+        }
+        active_wallet_fingerprint(&sage)
+    };
     let (waiting_request, answer) = if subscribed {
         (None, None)
     } else {

@@ -59,11 +59,25 @@ fn parse_handle(input: &str) -> Result<Handle> {
 
 impl Sage {
     pub async fn resolve_handle(&self, req: ResolveHandle) -> Result<ResolveHandleResponse> {
-        let handle = parse_handle(&req.handle)?;
-        let resolution = self.resolve_handle_mapping(&handle).await?;
+        self.prepare_handle_lookup(req)?.await
+    }
 
-        Ok(ResolveHandleResponse {
-            handle: self.handle_record(&resolution)?,
+    /// Captures the network and wallet used for this lookup, so a caller can release the
+    /// Sage read lock before waiting for a peer, the API or the database.
+    pub fn prepare_handle_lookup(
+        &self,
+        req: ResolveHandle,
+    ) -> Result<impl Future<Output = Result<ResolveHandleResponse>> + use<>> {
+        let handle = parse_handle(&req.handle)?;
+        let config = self.xchandles_config()?;
+        let prefix = self.network().prefix();
+        let lookup = self.resolve_verified(&config, &handle, unix_now());
+
+        Ok(async move {
+            let resolution = lookup.await?;
+            Ok(ResolveHandleResponse {
+                handle: Self::encode_handle_record(prefix, &resolution, unix_now())?,
+            })
         })
     }
 
@@ -270,13 +284,16 @@ impl Sage {
             .ok_or(XchandlesError::UnsupportedNetwork)?)
     }
 
-    async fn verification_peer(&self) -> LookupResult<(WalletPeer, u32)> {
-        let state = self.peer_state.lock().await;
-        let peer = state.acquire_peer().ok_or(XchandlesError::NoPeers)?;
-        let (peak_height, _) = state
-            .peak_of(peer.socket_addr().ip())
-            .ok_or(XchandlesError::NoPeers)?;
-        Ok((peer, peak_height))
+    fn verification_peer(&self) -> impl Future<Output = LookupResult<(WalletPeer, u32)>> + use<> {
+        let peers = self.peer_state.clone();
+        async move {
+            let state = peers.lock().await;
+            let peer = state.acquire_peer().ok_or(XchandlesError::NoPeers)?;
+            let (peak_height, _) = state
+                .peak_of(peer.socket_addr().ip())
+                .ok_or(XchandlesError::NoPeers)?;
+            Ok((peer, peak_height))
+        }
     }
 
     fn xchandles_client(&self, config: &XchandlesConfig) -> LookupResult<XchandlesClient> {
@@ -289,43 +306,43 @@ impl Sage {
 
     /// Verifies a handle against the chain and records the outcome in the store, falling
     /// back to a recently verified mapping only if the handle can't be verified right now.
-    async fn resolve_verified(
+    fn resolve_verified(
         &self,
         config: &XchandlesConfig,
         handle: &Handle,
         now: u64,
-    ) -> Result<HandleResolution> {
-        let wallet = self.wallet()?;
+    ) -> impl Future<Output = Result<HandleResolution>> + use<> {
+        let wallet = self.wallet();
+        let peer = self.verification_peer();
+        let client = self.xchandles_client(config);
+        let registry = config.registry_launcher_id;
+        let handle = handle.clone();
 
-        let lookup = async {
-            let (peer, peak_height) = self.verification_peer().await?;
-            let client = self.xchandles_client(config)?;
+        async move {
+            let wallet = wallet?;
+            let lookup = async {
+                let (peer, peak_height) = peer.await?;
+                let client = client?;
 
-            resolve_handle(
-                &client,
-                &peer,
-                wallet.genesis_challenge,
-                config.registry_launcher_id,
-                handle,
-                async { Ok(chain_tip(&peer, peak_height).await?) },
-            )
-            .await
-        };
-
-        let lookup = async {
-            timeout(RESOLVE_TIMEOUT, Box::pin(lookup))
+                resolve_handle(
+                    &client,
+                    &peer,
+                    wallet.genesis_challenge,
+                    registry,
+                    &handle,
+                    async { Ok(chain_tip(&peer, peak_height).await?) },
+                )
                 .await
-                .unwrap_or(Err(XchandlesError::Timeout))
-        };
+            };
 
-        Ok(resolve_and_store(
-            &wallet.shared_db,
-            config.registry_launcher_id,
-            handle,
-            now,
-            lookup,
-        )
-        .await?)
+            let lookup = async {
+                timeout(RESOLVE_TIMEOUT, Box::pin(lookup))
+                    .await
+                    .unwrap_or(Err(XchandlesError::Timeout))
+            };
+
+            Ok(resolve_and_store(&wallet.shared_db, registry, &handle, now, lookup).await?)
+        }
     }
 
     /// Fetches the pending transfer the API reports for a handle, if any, along with the
@@ -429,8 +446,15 @@ impl Sage {
         resolution: &HandleResolution,
         now: u64,
     ) -> Result<HandleRecord> {
+        Self::encode_handle_record(self.network().prefix(), resolution, now)
+    }
+
+    fn encode_handle_record(
+        prefix: String,
+        resolution: &HandleResolution,
+        now: u64,
+    ) -> Result<HandleRecord> {
         let row = &resolution.row;
-        let prefix = self.network().prefix();
         let encode = |puzzle_hash| Address::new(puzzle_hash, prefix.clone()).encode();
 
         Ok(HandleRecord {

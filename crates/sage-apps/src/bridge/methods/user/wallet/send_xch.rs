@@ -1,10 +1,13 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use sage::Sage;
 use sage_api::{HandleConfirmation, RecipientErrorKind, ResolveHandle, SendXch};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    AppState, BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeApprovalBody,
     RustBridgeApprovalRequest, RustBridgeApprovalResponse, RustBridgeRequest, UserBridgeCapability,
     WalletSendXchHandle, parse_required_params,
@@ -33,6 +36,58 @@ pub struct WalletSendXchParams {
 /// Whether the recipient is an XCHandles handle, which is resolved by Sage.
 fn is_handle_recipient(params: &WalletSendXchParams) -> bool {
     params.address.trim().starts_with('@')
+}
+
+async fn prepare_handle(
+    state: &AppState,
+    address: &str,
+) -> Result<WalletSendXchHandle, BridgeMethodHandleError> {
+    let (wallet, lookup) = {
+        let sage = state.read().await;
+        let wallet = sage
+            .wallet()
+            .map_err(|_| BridgeMethodHandleError::wallet_changed())?;
+        let lookup = sage.prepare_handle_lookup(ResolveHandle {
+            handle: address.trim().to_string(),
+        });
+        (Arc::downgrade(&wallet), lookup)
+    };
+
+    let result = match lookup {
+        Ok(lookup) => lookup.await,
+        Err(error) => Err(error),
+    };
+
+    Ok(match result {
+        Ok(response) => WalletSendXchHandle {
+            wallet,
+            record: Some(response.handle),
+            error: None,
+        },
+        Err(error) => WalletSendXchHandle {
+            wallet,
+            record: None,
+            error: Some(error.to_string()),
+        },
+    })
+}
+
+impl RustBridgeApprovalRequest {
+    /// Check the wallet under the same guard that records the approval's fingerprint
+    /// or executes the send. In particular, never bind a slow lookup to a new wallet.
+    pub(crate) fn check_handle_wallet(&self, sage: &Sage) -> Result<(), BridgeMethodHandleError> {
+        if let RustBridgeApprovalBody::SendXch {
+            handle: Some(handle),
+            ..
+        } = &self.body
+            && !sage
+                .wallet()
+                .is_ok_and(|wallet| handle.wallet.ptr_eq(&Arc::downgrade(&wallet)))
+        {
+            return Err(BridgeMethodHandleError::wallet_changed());
+        }
+        Ok(())
+    }
 }
 
 /// The send XCH parameters the user approved, and the address they reviewed a handle
@@ -107,7 +162,7 @@ impl From<WalletSendXchParams> for SendXch {
 }
 
 async fn execute_send_xch(
-    tools: BridgeTools<'_>,
+    sage: &Sage,
     params: WalletSendXchParams,
     confirmed_address: Option<String>,
 ) -> BridgeHandleResult {
@@ -120,28 +175,23 @@ async fn execute_send_xch(
         });
     }
 
-    let result = tools
-        .lock_wallet()
-        .await?
-        .send_xch(request)
-        .await
-        .map_err(|err| {
-            let message = format!("wallet.sendXch failed: {err}");
+    let result = sage.send_xch(request).await.map_err(|err| {
+        let message = format!("wallet.sendXch failed: {err}");
 
-            // Apps can tell a handle which changed hands, which the user has to confirm in
-            // Sage, from one which couldn't be resolved.
-            match err.recipient_errors() {
-                Some(errors)
-                    if errors
-                        .iter()
-                        .any(|error| error.kind == RecipientErrorKind::Changed) =>
-                {
-                    BridgeMethodHandleError::new("recipient_changed", message)
-                }
-                Some(_) => BridgeMethodHandleError::new("recipient_unresolved", message),
-                None => BridgeMethodHandleError::internal_error(message),
+        // Apps can tell a handle which changed hands, which the user has to confirm in
+        // Sage, from one which couldn't be resolved.
+        match err.recipient_errors() {
+            Some(errors)
+                if errors
+                    .iter()
+                    .any(|error| error.kind == RecipientErrorKind::Changed) =>
+            {
+                BridgeMethodHandleError::new("recipient_changed", message)
             }
-        })?;
+            Some(_) => BridgeMethodHandleError::new("recipient_unresolved", message),
+            None => BridgeMethodHandleError::internal_error(message),
+        }
+    })?;
 
     Ok(Box::new(result))
 }
@@ -194,25 +244,9 @@ impl BridgeMethod for WalletSendXch {
         if let RustBridgeApprovalBody::SendXch { summary, handle } = &mut approval.body
             && is_handle_recipient(summary)
         {
-            let result = tools
-                .app_state
-                .read()
-                .await
-                .resolve_handle(ResolveHandle {
-                    handle: summary.address.trim().to_string(),
-                })
-                .await;
-
-            *handle = Some(Box::new(match result {
-                Ok(response) => WalletSendXchHandle {
-                    record: Some(response.handle),
-                    error: None,
-                },
-                Err(error) => WalletSendXchHandle {
-                    record: None,
-                    error: Some(error.to_string()),
-                },
-            }));
+            *handle = Some(Box::new(
+                prepare_handle(tools.app_state, &summary.address).await?,
+            ));
         }
 
         Ok(Some(approval))
@@ -235,7 +269,9 @@ impl BridgeMethod for WalletSendXch {
         response: Option<&RustBridgeApprovalResponse>,
     ) -> BridgeHandleResult {
         let (params, confirmed_address) = approved_send_xch_params(approval, response)?;
-        execute_send_xch(tools, params, confirmed_address).await
+        let sage = tools.lock_wallet().await?;
+        approval.check_handle_wallet(&sage)?;
+        execute_send_xch(&sage, params, confirmed_address).await
     }
 
     async fn handle(
@@ -254,12 +290,21 @@ impl BridgeMethod for WalletSendXch {
             ));
         }
 
-        execute_send_xch(tools, params, None).await
+        let sage = tools.lock_wallet().await?;
+        execute_send_xch(&sage, params, None).await
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
+    use futures::poll;
+    use rustls::crypto::aws_lc_rs::default_provider;
+    use sage_api::{ImportWallet, Logout, SetNetwork};
+    use tempfile::TempDir;
+    use tokio::sync::RwLock;
+
     use super::*;
 
     fn send_xch_approval() -> RustBridgeApprovalRequest {
@@ -282,6 +327,111 @@ mod tests {
             selected_fee: selected_fee.to_string(),
             confirmed_address: None,
         })
+    }
+
+    async fn test_wallet() -> (TempDir, AppState) {
+        let _ = default_provider().install_default();
+        let dir = TempDir::new().unwrap();
+        let mut sage = Sage::new(dir.path(), true);
+        sage.config.network.discover_peers = false;
+        sage.config.network.target_peers = 0;
+        let _events = sage.initialize().await.unwrap();
+        sage.import_wallet(ImportWallet {
+            name: "Test".to_string(),
+            key: format!("{}about", "abandon ".repeat(11)),
+            derivation_index: 0,
+            hardened: None,
+            unhardened: None,
+            save_secrets: false,
+            login: true,
+            emoji: None,
+        })
+        .await
+        .unwrap();
+        (dir, Arc::new(RwLock::new(sage)))
+    }
+
+    async fn handle_approval(state: &AppState) -> RustBridgeApprovalRequest {
+        let mut approval = send_xch_approval();
+        let RustBridgeApprovalBody::SendXch { summary, handle } = &mut approval.body else {
+            unreachable!();
+        };
+        summary.address = "@alice".to_string();
+        *handle = Some(Box::new(
+            prepare_handle(state, &summary.address).await.unwrap(),
+        ));
+        approval
+    }
+
+    #[tokio::test]
+    async fn handle_lookup_allows_a_wallet_writer() {
+        let (_dir, state) = test_wallet().await;
+        // Pause the real lookup at peer selection, before it can report that there are no peers.
+        let peers = state.read().await.peer_state.clone();
+        let paused = peers.lock().await;
+        let mut lookup = pin!(handle_approval(&state));
+        assert!(poll!(&mut lookup).is_pending());
+        assert!(
+            state.try_write().is_ok(),
+            "wallet writer blocked during lookup"
+        );
+        drop(paused);
+
+        let approval = lookup.await;
+        approval.check_handle_wallet(&*state.read().await).unwrap();
+        let RustBridgeApprovalBody::SendXch {
+            handle: Some(handle),
+            ..
+        } = approval.body
+        else {
+            panic!("missing handle");
+        };
+        assert!(handle.record.is_none());
+        assert!(handle.error.as_ref().unwrap().contains("No peers"));
+        assert_eq!(
+            serde_json::to_value(&handle).unwrap(),
+            serde_json::json!({"error": handle.error})
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_approval_rejects_a_network_switch_with_the_same_fingerprint() {
+        let (_dir, state) = test_wallet().await;
+        let approval = handle_approval(&state).await;
+        let mut sage = state.write().await;
+        let fingerprint = sage.wallet().unwrap().fingerprint;
+        sage.set_network(SetNetwork {
+            name: "testnet11".to_string(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(sage.wallet().unwrap().fingerprint, fingerprint);
+        assert_eq!(
+            approval.check_handle_wallet(&sage).unwrap_err().code,
+            "wallet_changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_during_handle_lookup_does_not_rebind_the_approval() {
+        let (_dir, state) = test_wallet().await;
+        let peers = state.read().await.peer_state.clone();
+        let paused = peers.lock().await;
+        let mut lookup = pin!(handle_approval(&state));
+        assert!(poll!(&mut lookup).is_pending());
+        let mut sage = state.try_write().unwrap();
+        sage.logout(Logout {}).await.unwrap();
+        drop(sage);
+        drop(paused);
+
+        let approval = lookup.await;
+        assert_eq!(
+            approval
+                .check_handle_wallet(&*state.read().await)
+                .unwrap_err()
+                .code,
+            "wallet_changed"
+        );
     }
 
     #[test]
