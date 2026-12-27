@@ -650,18 +650,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn both_subscriptions_are_cleared_without_waiting_for_a_reply() -> anyhow::Result<()> {
-        let (peer, mut node) = connect_to_test().await?;
-        let task = tokio::spawn(async move { peer.unsubscribe().await });
-        let requests = timeout(ATTEMPT_TIMEOUT, async {
-            let first = next_request(&mut node).await?;
-            let second = next_request(&mut node).await?;
-            anyhow::Ok([first.msg_type, second.msg_type])
-        })
-        .await??;
-        assert!(requests.contains(&ProtocolMessageTypes::RequestRemovePuzzleSubscriptions));
-        assert!(requests.contains(&ProtocolMessageTypes::RequestRemoveCoinSubscriptions));
-        task.abort();
+    async fn unsubscribe_requires_both_replies() -> anyhow::Result<()> {
+        for reply_to_coins in [true, false] {
+            let (peer, mut node) = connect_to_test().await?;
+            let task = tokio::spawn(async move { peer.unsubscribe().await });
+            // Both removals must be sent even if the first one isn't answered.
+            let (mut puzzles, mut coins) = timeout(ATTEMPT_TIMEOUT, async {
+                anyhow::Ok((
+                    next_request(&mut node).await?,
+                    next_request(&mut node).await?,
+                ))
+            })
+            .await??;
+            if puzzles.msg_type == ProtocolMessageTypes::RequestRemoveCoinSubscriptions {
+                std::mem::swap(&mut puzzles, &mut coins);
+            }
+            assert_eq!(
+                puzzles.msg_type,
+                ProtocolMessageTypes::RequestRemovePuzzleSubscriptions
+            );
+            assert_eq!(
+                coins.msg_type,
+                ProtocolMessageTypes::RequestRemoveCoinSubscriptions
+            );
+            if reply_to_coins {
+                reply(
+                    &mut node,
+                    &coins,
+                    &RespondRemoveCoinSubscriptions::new(vec![]),
+                )
+                .await?;
+            } else {
+                reply(
+                    &mut node,
+                    &puzzles,
+                    &RespondRemovePuzzleSubscriptions::new(vec![]),
+                )
+                .await?;
+            }
+            tokio::time::pause();
+            assert!(matches!(task.await?, Err(WalletError::Elapsed(..))));
+            tokio::time::resume();
+        }
         Ok(())
     }
 

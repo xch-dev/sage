@@ -1821,11 +1821,11 @@ mod tests {
         let ip = peer.socket_addr().ip();
         assert!(manager.try_add_peer(peer, receiver, false, false).await);
         manager.state.lock().await.set_sends_mempool_updates(ip);
-        manager.update().await;
         timeout(Duration::from_secs(4), async {
             loop {
                 manager.process_commands().await;
-                manager.poll_tasks().await;
+                manager.update().await;
+                manager.subscribe().await;
                 manager.start_mempool_discovery();
                 if !test.wallet.db.mempool_items().await?.is_empty() {
                     return anyhow::Ok(());
@@ -1897,13 +1897,15 @@ mod tests {
         assert_eq!(events.try_recv()?, SyncEvent::Subscribed);
         assert!(events.try_recv().is_err());
 
-        // The old peer can be used again once both removals have finished.
-        manager.state.lock().await.remove_peer(new_ip);
+        // Drive the normal cleanup poll before the former peer can be used again.
         timeout(Duration::from_secs(5), async {
             loop {
-                let mut state = manager.state.lock().await;
-                state.poll_subscription_cleanups();
-                if state.acquire_sync_peer().is_some() {
+                manager.update_tasks().await;
+                let state = manager.state.lock().await;
+                if matches!(
+                    state.peer(old_ip).unwrap().subscription_cleanup,
+                    SubscriptionCleanup::Ready
+                ) {
                     break;
                 }
                 drop(state);
@@ -1911,6 +1913,8 @@ mod tests {
             }
         })
         .await?;
+        manager.state.lock().await.remove_peer(new_ip);
+        assert!(manager.state.lock().await.acquire_sync_peer().is_some());
         assert!(
             old.remove_coin_subscriptions(None)
                 .await?

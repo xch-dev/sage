@@ -19,6 +19,13 @@ use crate::{WalletError, WalletPeer};
 pub(super) const MAX_PEER_LAG: u32 = 3;
 
 #[derive(Debug)]
+pub(super) enum SubscriptionCleanup {
+    Ready,
+    Clearing(JoinHandle<Result<(), WalletError>>),
+    Failed,
+}
+
+#[derive(Debug)]
 pub struct PeerInfo {
     pub peer: WalletPeer,
     pub claimed_peak: u32,
@@ -31,13 +38,13 @@ pub struct PeerInfo {
     /// that don't, so the wallet would only see its transactions once they're confirmed.
     pub sends_mempool_updates: bool,
     /// Don't subscribe again on this connection until its old subscriptions are cleared.
-    pub(super) clearing_subscriptions: Option<JoinHandle<Result<(), WalletError>>>,
+    pub(super) subscription_cleanup: SubscriptionCleanup,
 }
 
 impl Drop for PeerInfo {
     fn drop(&mut self) {
         self.receive_message_task.abort();
-        if let Some(task) = &self.clearing_subscriptions {
+        if let SubscriptionCleanup::Clearing(task) = &self.subscription_cleanup {
             task.abort();
         }
     }
@@ -201,7 +208,7 @@ impl PeerState {
         self.peers
             .values()
             .filter(|info| info.claimed_peak >= height)
-            .filter(|info| info.clearing_subscriptions.is_none())
+            .filter(|info| matches!(info.subscription_cleanup, SubscriptionCleanup::Ready))
             .max_by_key(|info| {
                 (
                     is_near(info.claimed_peak, agreed_peak),
@@ -219,27 +226,32 @@ impl PeerState {
     pub(super) fn clear_peer_subscriptions(&mut self, ip: IpAddr) {
         if let Some(info) = self.peers.get_mut(&ip) {
             let peer = info.peer.clone();
-            info.clearing_subscriptions =
-                Some(tokio::spawn(async move { peer.unsubscribe().await }));
+            info.subscription_cleanup =
+                SubscriptionCleanup::Clearing(tokio::spawn(
+                    async move { peer.unsubscribe().await },
+                ));
         }
     }
 
     /// A timed-out request can still reach the peer and clear fresh subscriptions.
-    /// Drop that connection without banning the peer, so a reconnect is safe.
+    /// Only reuse this connection once both removal requests have succeeded.
     pub(super) fn poll_subscription_cleanups(&mut self) {
         self.peers.retain(|ip, info| {
-            let Some(task) = &mut info.clearing_subscriptions else {
+            let SubscriptionCleanup::Clearing(task) = &mut info.subscription_cleanup else {
                 return true;
             };
             let Some(result) = task.now_or_never() else {
                 return true;
             };
-            info.clearing_subscriptions = None;
             if matches!(result, Ok(Ok(()))) {
+                info.subscription_cleanup = SubscriptionCleanup::Ready;
                 return true;
             }
-            debug!("Disconnecting peer {ip} after subscription cleanup failed: {result:?}");
-            false
+            debug!("Failed to clear subscriptions from {ip}: {result:?}");
+            // Drop automatic connections without banning the peer. Manual connections
+            // are saved by address, so keep them listed until the user reconnects.
+            info.subscription_cleanup = SubscriptionCleanup::Failed;
+            info.user_managed
         });
     }
 
@@ -330,7 +342,7 @@ impl PeerState {
                 receive_message_task: tokio::spawn(async {}),
                 user_managed: false,
                 sends_mempool_updates: false,
-                clearing_subscriptions: None,
+                subscription_cleanup: SubscriptionCleanup::Ready,
             },
         );
     }
@@ -400,7 +412,7 @@ mod tests {
                 receive_message_task: tokio::spawn(async {}),
                 user_managed,
                 sends_mempool_updates: false,
-                clearing_subscriptions: None,
+                subscription_cleanup: SubscriptionCleanup::Ready,
             },
         );
         Ok(ip)
@@ -575,7 +587,9 @@ mod tests {
     async fn timed_out_cleanup_does_not_make_a_connection_reusable() -> anyhow::Result<()> {
         let mut state = PeerState::default();
         let old = add_peer(&mut state, 2, 100, Instant::now(), false).await?;
+        let manual = add_peer(&mut state, 3, 100, Instant::now(), true).await?;
         state.clear_peer_subscriptions(old);
+        state.clear_peer_subscriptions(manual);
         assert!(state.acquire_sync_peer().is_none());
 
         // The node never answers. Losing interest in a reply after 10s doesn't
@@ -586,6 +600,10 @@ mod tests {
         assert!(state.acquire_sync_peer().is_none());
         assert!(!state.is_connected(old));
         assert!(!state.is_banned(old));
+        // Sage saves the configured addresses from the connected manual peers.
+        assert_eq!(state.user_managed_peers().len(), 1);
+        state.poll_subscription_cleanups();
+        assert!(state.acquire_sync_peer().is_none());
         Ok(())
     }
 
