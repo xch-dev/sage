@@ -79,7 +79,14 @@ fn prepare_handle<'a>(
         // released, so recheck the wallet before sending anything to the API or peer.
         wallet.check(&*state.read().await)?;
         let result = match selected {
-            Ok(lookup) => lookup.resolve().await,
+            Ok(lookup) => {
+                let outcome = lookup.verify().await;
+                // Even a rejected lookup can invalidate a shared mapping. Keep the wallet
+                // stable while applying the outcome, after all network I/O has finished.
+                let sage = state.read().await;
+                wallet.check(&sage)?;
+                outcome.resolve().await
+            }
             Err(error) => Err(error),
         };
         let (record, error) = match result {
@@ -499,20 +506,39 @@ mod tests {
         let mut sage = state
             .try_write()
             .expect("writer blocked during HTTP lookup");
-        let wallet = sage.wallet().unwrap();
-        sage.switch_wallet().await.unwrap();
-        let reopened = sage.wallet().unwrap();
-        assert!(!Arc::ptr_eq(&wallet, &reopened));
-        assert_eq!(wallet.fingerprint, reopened.fingerprint);
-        assert_eq!(wallet.genesis_challenge, reopened.genesis_challenge);
+        reopen_wallet(&mut sage).await;
+        let db = sage.wallet().unwrap().shared_db.clone();
+        let mapping = cache_verified_mapping(&sage).await;
         drop(sage);
 
-        connection
-            .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+        // A late rejection from the old session must not invalidate a newer mapping.
+        let body = r#"{"code":"handle_not_found","message":"Handle not found"}"#;
+        let response = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        connection.write_all(response.as_bytes()).await.unwrap();
+        let result = lookup.await;
+        let stored = db
+            .xchandle(mapping.registry_launcher_id, &mapping.handle)
             .await
+            .unwrap()
             .unwrap();
-        let approval = lookup.await.unwrap();
-        assert_stale_approval(&state, &approval).await;
+        assert_eq!(stored.status, XchandleStatus::Verified);
+        assert_eq!(result.unwrap_err().code, "wallet_changed");
+    }
+
+    async fn reopen_wallet(sage: &mut Sage) {
+        let wallet = sage.wallet().unwrap();
+        let original = Arc::downgrade(&wallet);
+        let fingerprint = wallet.fingerprint;
+        let genesis = wallet.genesis_challenge;
+        drop(wallet);
+        sage.switch_wallet().await.unwrap();
+        let reopened = sage.wallet().unwrap();
+        assert!(!original.ptr_eq(&Arc::downgrade(&reopened)));
+        assert_eq!(fingerprint, reopened.fingerprint);
+        assert_eq!(genesis, reopened.genesis_challenge);
     }
 
     #[tokio::test]
@@ -556,6 +582,37 @@ mod tests {
         })
         .await
         .unwrap();
+        let fingerprint = sage.wallet().unwrap().fingerprint;
+        let mapping = cache_verified_mapping(&sage).await;
+        drop(sage);
+        let approval = handle_approval(&state).await.unwrap();
+        assert_eq!(
+            approval.approval_fingerprint(&state).await.unwrap(),
+            Some(fingerprint)
+        );
+        let RustBridgeApprovalBody::SendXch {
+            handle: Some(handle),
+            ..
+        } = &approval.body
+        else {
+            panic!("missing handle")
+        };
+        assert!(handle.error.is_none());
+        let record = handle.record.as_ref().unwrap();
+        assert_eq!(record.handle, "alice");
+        assert!(record.cached);
+        assert_eq!(
+            record.address,
+            Address::new(mapping.resolved_puzzle_hash, "txch".to_owned())
+                .encode()
+                .unwrap()
+        );
+
+        reopen_wallet(&mut *state.write().await).await;
+        assert_stale_approval(&state, &approval).await;
+    }
+
+    async fn cache_verified_mapping(sage: &Sage) -> XchandleRow {
         let wallet = sage.wallet().unwrap();
         let registry = sage.network().xchandles().unwrap().registry_launcher_id;
         let now = SystemTime::now()
@@ -563,59 +620,36 @@ mod tests {
             .unwrap()
             .as_secs();
         let hash = wallet.genesis_challenge;
-        wallet
-            .shared_db
-            .upsert_xchandle(&XchandleRow {
-                registry_launcher_id: registry,
-                handle: "alice".into(),
-                handle_hash: Handle::parse("alice").unwrap().hash(),
-                owner_launcher_id: hash,
-                resolved_launcher_id: hash,
-                resolved_puzzle_hash: hash,
-                expiration: now + 3600,
-                slot_coin_id: hash,
-                slot_counter: 0,
-                slot_left_handle_hash: hash,
-                slot_right_handle_hash: hash,
-                slot_parent_id: hash,
-                slot_parent_parent_id: hash,
-                slot_parent_inner_puzzle_hash: hash,
-                slot_confirmation_height: 1,
-                resolved_coin_id: hash,
-                resolved_confirmation_height: 1,
-                indexed_height: 1,
-                verified_height: 1,
-                verified_timestamp: now,
-                last_verified_at: now,
-                status: XchandleStatus::Verified,
-                status_reason: None,
-                previous_resolved_launcher_id: None,
-                previous_resolved_puzzle_hash: None,
-                last_sent_puzzle_hash: None,
-            })
-            .await
-            .unwrap();
-        drop(sage);
-        let approval = handle_approval(&state).await.unwrap();
-        assert_eq!(
-            approval.approval_fingerprint(&state).await.unwrap(),
-            Some(wallet.fingerprint)
-        );
-        let RustBridgeApprovalBody::SendXch {
-            handle: Some(handle),
-            ..
-        } = approval.body
-        else {
-            panic!("missing handle")
+        let mapping = XchandleRow {
+            registry_launcher_id: registry,
+            handle: "alice".into(),
+            handle_hash: Handle::parse("alice").unwrap().hash(),
+            owner_launcher_id: hash,
+            resolved_launcher_id: hash,
+            resolved_puzzle_hash: hash,
+            expiration: now + 3600,
+            slot_coin_id: hash,
+            slot_counter: 0,
+            slot_left_handle_hash: hash,
+            slot_right_handle_hash: hash,
+            slot_parent_id: hash,
+            slot_parent_parent_id: hash,
+            slot_parent_inner_puzzle_hash: hash,
+            slot_confirmation_height: 1,
+            resolved_coin_id: hash,
+            resolved_confirmation_height: 1,
+            indexed_height: 1,
+            verified_height: 1,
+            verified_timestamp: now,
+            last_verified_at: now,
+            status: XchandleStatus::Verified,
+            status_reason: None,
+            previous_resolved_launcher_id: None,
+            previous_resolved_puzzle_hash: None,
+            last_sent_puzzle_hash: None,
         };
-        assert!(handle.error.is_none());
-        let record = handle.record.unwrap();
-        assert_eq!(record.handle, "alice");
-        assert!(record.cached);
-        assert_eq!(
-            record.address,
-            Address::new(hash, "txch".to_owned()).encode().unwrap()
-        );
+        wallet.shared_db.upsert_xchandle(&mapping).await.unwrap();
+        mapping
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    future::ready,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,8 +20,8 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
-    verify_pending_transfer,
+    VerifiedHandle, WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store,
+    resolve_handle, verify_pending_transfer,
 };
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
@@ -72,16 +73,19 @@ pub struct HandleLookup {
     deadline: Instant,
 }
 
-impl HandleLookup {
-    pub async fn resolve(self) -> Result<ResolveHandleResponse> {
-        let prefix = self.prefix.clone();
-        let resolution = Box::pin(self.resolve_mapping()).await?;
-        Ok(ResolveHandleResponse {
-            handle: Sage::encode_handle_record(prefix, &resolution, unix_now())?,
-        })
-    }
+/// The completed network check, before it has read or changed the shared mapping.
+#[derive(Debug)]
+pub struct HandleLookupOutcome {
+    shared_db: SharedDatabase,
+    handle: Handle,
+    prefix: String,
+    registry: Bytes32,
+    now: u64,
+    result: LookupResult<VerifiedHandle>,
+}
 
-    async fn resolve_mapping(self) -> Result<HandleResolution> {
+impl HandleLookup {
+    pub async fn verify(self) -> HandleLookupOutcome {
         let lookup = async {
             let (peer, peak_height) = self.peer?;
             let client = self.client?;
@@ -95,17 +99,36 @@ impl HandleLookup {
             )
             .await
         };
-        let lookup = async {
-            timeout_at(self.deadline, Box::pin(lookup))
-                .await
-                .unwrap_or(Err(XchandlesError::Timeout))
-        };
+        let result = timeout_at(self.deadline, Box::pin(lookup))
+            .await
+            .unwrap_or(Err(XchandlesError::Timeout));
+        HandleLookupOutcome {
+            shared_db: self.shared_db,
+            handle: self.handle,
+            prefix: self.prefix,
+            registry: self.registry,
+            now: self.now,
+            result,
+        }
+    }
+}
+
+impl HandleLookupOutcome {
+    pub async fn resolve(self) -> Result<ResolveHandleResponse> {
+        let prefix = self.prefix.clone();
+        let resolution = Box::pin(self.resolve_mapping()).await?;
+        Ok(ResolveHandleResponse {
+            handle: Sage::encode_handle_record(prefix, &resolution, unix_now())?,
+        })
+    }
+
+    async fn resolve_mapping(self) -> Result<HandleResolution> {
         Ok(resolve_and_store(
             &self.shared_db,
             self.registry,
             &self.handle,
             self.now,
-            lookup,
+            ready(self.result),
         )
         .await?)
     }
@@ -113,11 +136,12 @@ impl HandleLookup {
 
 impl Sage {
     pub async fn resolve_handle(&self, req: ResolveHandle) -> Result<ResolveHandleResponse> {
-        self.prepare_handle_lookup(req).await?.resolve().await
+        let lookup = self.prepare_handle_lookup(req).await?;
+        lookup.verify().await.resolve().await
     }
 
-    /// Callers that let go of the Sage lock during peer selection must recheck the
-    /// active wallet and network after selection, before running the lookup.
+    /// Callers releasing the Sage lock must recheck the active wallet and network
+    /// before verification and again when applying the outcome to the shared cache.
     pub fn prepare_handle_lookup(
         &self,
         req: ResolveHandle,
@@ -361,7 +385,7 @@ impl Sage {
         now: u64,
     ) -> Result<HandleResolution> {
         let lookup = self.prepare_verified(config, handle, now).await?;
-        Box::pin(lookup.resolve_mapping()).await
+        Box::pin(lookup.verify().await.resolve_mapping()).await
     }
 
     fn prepare_verified(
