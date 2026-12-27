@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { TransactionSummary, Unit } from '@/bindings';
+import { TransactionOutput, TransactionSummary, Unit } from '@/bindings';
 import { i18n } from '@lingui/core';
 import BigNumber from 'bignumber.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -216,7 +216,7 @@ function cat(asset_id: string, name = 'Token', ticker = 'TKN') {
 }
 
 describe('what others can do with an output', () => {
-  const outputs = (kind: string, sent: unknown) => {
+  const outputs = (kind: string, sent: TransactionOutput) => {
     const { created } = calculateTransaction(xch, {
       fee: 0,
       handles: [],
