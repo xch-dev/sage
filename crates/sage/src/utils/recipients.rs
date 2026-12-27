@@ -401,7 +401,41 @@ impl Sage {
         result.map(|()| sends)
     }
 
-    pub(crate) async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
+    /// The addresses in the prepared mints are fixed, but another payment
+    /// may have changed the last address sent to while the files downloaded.
+    /// Check both the original destinations and the current confirmation rules.
+    pub(crate) async fn recheck_mint_recipients(
+        &self,
+        info: &mut ConfirmationInfo,
+        confirmations: &[HandleConfirmation],
+    ) -> Result<()> {
+        if info.handle_sends.is_empty() {
+            return Ok(());
+        }
+        let previous = std::mem::take(&mut info.handle_sends);
+        info.handles.clear();
+        let names = previous
+            .iter()
+            .map(|send| send.handle.to_string())
+            .collect::<Vec<_>>();
+        let inputs = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let current = self
+            .resolve_recipients(&inputs, confirmations, info)
+            .await?;
+        for (send, address) in previous.iter().zip(current) {
+            if send.puzzle_hash != address {
+                return Err(Error::Recipients(vec![self.changed_recipient_error(
+                    &send.handle.to_string(),
+                    &send.handle,
+                    send.puzzle_hash,
+                    address,
+                )?]));
+            }
+        }
+        Ok(())
+    }
+
+    async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
         let lookups = join_all(
             sends
                 .iter()

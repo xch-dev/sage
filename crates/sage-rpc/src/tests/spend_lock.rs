@@ -179,6 +179,65 @@ async fn bulk_mint_doesnt_select_a_coin_a_concurrent_send_spends() -> Result<()>
 }
 
 #[tokio::test]
+async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Result<()> {
+    use super::recipients::{address, confirm, puzzle_hash, store_handle, stored_handle};
+    let mut app = TestApp::new().await?;
+    let (_, did_id) = wallet_with_did(&mut app).await?;
+    let before = pending_transactions(&app).await?;
+    let mut lookups = app.xchandles.pause_replies();
+
+    for (current, last_sent) in [(2, None), (1, Some(puzzle_hash(2)))] {
+        store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+        let request = serde_json::from_value(serde_json::json!({
+            "mints": [{"address": "@alice"}],
+            "did_id": did_id,
+            "fee": 0,
+            "auto_submit": true
+        }))?;
+        // The handle either moved or a payment to a different address
+        // completed while the mint was being prepared.
+        let change = async {
+            lookups.recv().await.unwrap().send(()).unwrap();
+            let resume = lookups.recv().await.unwrap();
+            store_handle(&app, "alice", puzzle_hash(current), |row| {
+                row.last_sent_puzzle_hash = last_sent;
+            })
+            .await?;
+            resume.send(()).unwrap();
+            anyhow::Ok(())
+        };
+        let sage = app.sage.read().await;
+        let mut mint = Box::pin(sage.bulk_mint_nfts(request));
+        tokio::select! {
+            result = &mut mint => panic!("mint finished before the second lookup: {result:?}"),
+            result = timeout(Duration::from_secs(5), change) => result??,
+        }
+        let sage::Error::Recipients(errors) = mint.await.unwrap_err() else {
+            panic!("expected a changed recipient");
+        };
+        assert_eq!(errors[0].kind, sage_api::RecipientErrorKind::Changed);
+        assert_eq!(
+            stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+            last_sent
+        );
+        assert_eq!(pending_transactions(&app).await?, before);
+    }
+
+    // Explicitly confirming the current address allows the mint again.
+    drop(lookups);
+    let response = app
+        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
+            "mints": [{"address": "@alice"}],
+            "did_id": did_id,
+            "fee": 0,
+            "confirmed_handles": [confirm("alice", address(1))]
+        }))?)
+        .await?;
+    assert_eq!(response.nft_ids.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_sends_dont_select_the_same_coin() -> Result<()> {
     let mut app = TestApp::new().await?;
     let (_, address) = wallet_with_one_coin(&mut app).await?;

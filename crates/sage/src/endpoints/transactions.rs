@@ -386,7 +386,8 @@ impl Sage {
         // URI downloads don't select coins. Let other spends proceed until
         // the first fee calculation, then check the recipients are still current.
         let spends = wallet.lock_spends().await;
-        self.recheck_sends(&info.handle_sends).await?;
+        self.recheck_mint_recipients(&mut info, &req.confirmed_handles)
+            .await?;
         let (coin_spends, nfts) = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .bulk_mint_nfts(fee, did_id, mints.clone())
             .await?);
