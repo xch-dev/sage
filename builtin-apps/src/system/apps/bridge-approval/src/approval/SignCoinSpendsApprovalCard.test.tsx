@@ -10,6 +10,8 @@ type Approval = ComponentProps<typeof SignCoinSpendsApprovalCard>['approval'];
 const notGuaranteed =
   "This payment isn't guaranteed. You might not receive it, even after you sign.";
 
+const xch = { assetId: null, ticker: 'TXCH', kind: 'token' };
+
 function input(coinId: string, outputCoinId: string) {
   const output = {
     coinId: outputCoinId,
@@ -25,7 +27,7 @@ function input(coinId: string, outputCoinId: string) {
     coinId,
     amount: 1000,
     address: 'xch1other',
-    asset: null,
+    asset: xch,
     outputs: [output],
   };
 }
@@ -84,12 +86,12 @@ it("lists what isn't certain to go anywhere", () => {
     [],
     [],
     [
-      { asset: null, amount: 7 },
+      { asset: xch, amount: 7 },
       { asset, amount: 600 },
     ],
   );
   expect(screen.getByText(warning)).toBeTruthy();
-  expect(screen.getByText('XCH')).toBeTruthy();
+  expect(screen.getByText('TXCH')).toBeTruthy();
   expect(screen.getByText('0.000000000007')).toBeTruthy();
   expect(screen.getByText('CAT TKN')).toBeTruthy();
   expect(screen.getByText('600')).toBeTruthy();
@@ -106,8 +108,11 @@ it("warns that a coin it can't identify could be worth more", () => {
   const inputs = [input('own', 'change'), input('odd', 'gone')];
   show(inputs, [], [], [{ coinId: 'odd', amount: 3 }]);
   expect(screen.getByText(warning)).toBeTruthy();
+  expect(screen.getByText(warning).textContent).toMatch(
+    /worth more than the TXCH shown/,
+  );
   expect(screen.getByText('0.000000000003')).toBeTruthy();
-  expect(screen.getByText(/Input 1 · XCH/)).toBeTruthy();
+  expect(screen.getByText(/Input 1 · TXCH/)).toBeTruthy();
   expect(screen.getByText(/Input 2 · Unidentified/)).toBeTruthy();
   expect(screen.queryByText('Unidentified coins')).toBeNull();
   cleanup();

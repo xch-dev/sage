@@ -598,6 +598,22 @@ describe('TransactionReview', () => {
     expect(screen.getAllByText('Unidentified')).toHaveLength(1);
     cleanup();
 
+    // An NFT is still one, and so is the XCH that it holds.
+    const nft = { asset_id: 'nft1abc', kind: 'nft', name: 'Art' };
+    show(
+      <TransactionReview
+        summary={summary({
+          inputs: [spend('nft', nft, [], 2001)],
+          unidentified: [{ coin_id: 'nft', amount: 2001 }],
+        })}
+        source='external'
+      />,
+    );
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText('Chia')).toBeTruthy();
+    expect(screen.queryByText('Unidentified')).toBeNull();
+    cleanup();
+
     // Some of them have to be scrolled to.
     const many = [1, 2, 3, 4].map((amount) => ({
       coin_id: `unknown ${amount}`,

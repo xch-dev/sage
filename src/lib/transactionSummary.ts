@@ -87,9 +87,13 @@ export function calculateTransaction(
   const unidentified = summary.unidentified ?? [];
   const unidentifiedCoinIds = new Set(unidentified.map((coin) => coin.coin_id));
 
-  const spendXch = (coinId: string, mojos: Amount | BigNumber) => {
+  const spendXch = (
+    coinId: string,
+    mojos: Amount | BigNumber,
+    badge = 'Chia',
+  ) => {
     spent.push({
-      badge: unidentifiedCoinIds.has(coinId) ? t`Unidentified` : 'Chia',
+      badge,
       label: formatFungibleAmount({ ...xch, mojos: BigNumber(mojos) }),
       coinId,
       sort: 1,
@@ -138,7 +142,14 @@ export function calculateTransaction(
     const isEphemeral = outputCoinIds.has(input.coin_id);
 
     if (input.asset && !input.asset.asset_id) {
-      if (!isEphemeral) spendXch(input.coin_id, input.amount);
+      if (!isEphemeral) {
+        const isUnidentified = unidentifiedCoinIds.has(input.coin_id);
+        spendXch(
+          input.coin_id,
+          input.amount,
+          isUnidentified ? t`Unidentified` : undefined,
+        );
+      }
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {

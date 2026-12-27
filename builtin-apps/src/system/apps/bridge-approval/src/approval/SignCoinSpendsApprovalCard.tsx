@@ -105,6 +105,9 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const unidentifiedCoinIds = new Set(
     summary.unidentified.map((coin) => coin.coinId),
   );
+  const xchTicker = assetLabel(
+    summary.inputs.find((input) => isXch(input.asset))?.asset ?? null,
+  );
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
   return (
@@ -148,9 +151,9 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
         {summary.unidentified.length > 0 ? (
           <Warning>
             Sage can&apos;t identify the following, so it could be worth more
-            than the XCH shown. Coins that Sage doesn&apos;t recognize can be
-            tokens, NFTs, or anything else. Only approve this if you know what
-            they are.
+            than the {xchTicker} shown. Coins that Sage doesn&apos;t recognize
+            can be tokens, NFTs, or anything else. Only approve this if you know
+            what they are.
           </Warning>
         ) : null}
         {summary.unidentified.length > 3 ? (
@@ -166,7 +169,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
           >
             {summary.unidentified.map(({ coinId, amount }) => (
               <li key={coinId} className='space-y-1'>
-                <ApprovalDetailRow label='XCH' value={formatXch(amount)} />
+                <ApprovalDetailRow
+                  label={xchTicker}
+                  value={formatXch(amount)}
+                />
                 <ApprovalDetailRow
                   label='Coin ID'
                   value={coinId}
@@ -187,7 +193,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
           <div key={asset?.assetId ?? 'xch'} className='space-y-1'>
             <ApprovalDetailRow
               label={assetLabel(asset)}
-              value={asset ? String(amount) : formatXch(amount)}
+              value={isXch(asset) ? formatXch(amount) : String(amount)}
               breakAll
             />
             {asset?.assetId ? (
