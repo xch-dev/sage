@@ -60,7 +60,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{AgentEdit, AgentServerSettings, agent, open_store};
+    use crate::{AgentEdit, AgentServerSettings, agent, custom, open_store};
 
     #[tokio::test]
     async fn the_caller_is_the_agent_as_it_is_now() {
@@ -82,7 +82,7 @@ mod tests {
             fingerprints: vec![7],
         };
         let edit = AgentEdit {
-            capabilities: expected.capabilities.clone(),
+            access: custom(&[WalletGetVersion], false),
             wallet_scope: expected.wallet_scope.clone(),
             ..agent.edit()
         };

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use sage::Sage;
 use sage_api::{GetDerivations, HandleRecord, HandleStatus, HandleVerification, Logout};
-use sage_auth::WalletScope;
+use sage_auth::{AccessLevel, WalletScope};
 use sage_wallet_methods::{
     WalletApprovalResponse, WalletSendXch, WalletSendXchApprovalResponse, WalletSendXchHandle,
 };
@@ -12,8 +12,8 @@ use tokio::{sync::RwLock, time::timeout};
 
 use super::*;
 use crate::{
-    Agent, AgentEdit, AgentServerSettings, UpdatedAgent, agent, find_agent_tool, login, open_store,
-    two_wallets,
+    Agent, AgentAccess, AgentEdit, AgentServerSettings, UpdatedAgent, agent, custom,
+    find_agent_tool, login, open_store, two_wallets,
 };
 
 const ADDRESS: &str = "txch19hutewzq3z4l6y3fsw5laatre79tuz5p43jlvag0yz466xx9l7vs4vnpem";
@@ -195,7 +195,7 @@ impl Fixture {
     async fn set_agent(&self, capabilities: &[Capability], scope: WalletScope) {
         let now = self.agent().await;
         let edit = AgentEdit {
-            capabilities: capabilities.iter().copied().collect(),
+            access: custom(capabilities, now.can_request_permissions),
             wallet_scope: scope,
             ..now.edit()
         };
@@ -842,10 +842,11 @@ fn capabilities(keys: &[&str]) -> Value {
 
 impl Fixture {
     async fn let_it_ask(&self) {
-        let edit = self.agent().await.edit();
+        let now = self.agent().await;
+        let held: Vec<_> = now.capabilities.iter().copied().collect();
         let edit = AgentEdit {
-            can_request_permissions: true,
-            ..edit
+            access: custom(&held, true),
+            ..now.edit()
         };
         self.edit(&edit).await;
     }
@@ -977,11 +978,19 @@ async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
     f.let_it_ask().await;
 
     let id = f.ask_for(&[CONTACTS]).await;
-    let mut edit = f.agent().await.edit();
-    edit.can_request_permissions = false;
+    // A level never lets it ask, even for something that was already waiting.
+    let edit = AgentEdit {
+        access: AgentAccess::Level {
+            level: AccessLevel::ReadOnly,
+        },
+        ..f.agent().await.edit()
+    };
     f.edit(&edit).await;
     f.broker.resolve(&id, approve()).unwrap();
     assert_eq!(f.code(&id).await, "permission_denied");
+    let refused = f.request(&["wallet.send_xch"], soon()).await.unwrap_err();
+    assert_eq!(refused.code, "permission_denied");
+    f.set_agent(&GRANT, WalletScope::AllWallets).await;
 
     f.let_it_ask().await;
     let id = f.ask_for(&[CONTACTS]).await;

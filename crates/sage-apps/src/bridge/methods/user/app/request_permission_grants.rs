@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::request_capability_grant::ensure_user_has_not_fixed_access;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -188,8 +189,12 @@ impl BridgeMethod for AppRequestPermissionGrants {
         request: &RustBridgeRequest,
     ) -> BridgeApprovalRequestResult {
         let params = normalized_params(parse_required_params(self, request)?)?;
-        validate_grants_allowed_by_manifest(&ctx, &params)?;
         let (capabilities, network_whitelist) = missing_grants(&ctx, &params);
+
+        if !capabilities.is_empty() || !network_whitelist.is_empty() {
+            ensure_user_has_not_fixed_access(&ctx)?;
+        }
+        validate_grants_allowed_by_manifest(&ctx, &params)?;
 
         if capabilities.is_empty() && network_whitelist.is_empty() {
             return Ok(None);

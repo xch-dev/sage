@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use sage_auth::{CallerId, Capability, GrantError, WalletScope, validate_grant};
+use sage_auth::{AccessLevel, CallerId, Capability, GrantError, WalletScope, validate_grant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sqlx::{
     AssertSqlSafe, Row, SqlitePool,
@@ -22,7 +22,7 @@ const AGENT_SERVER_PORT_KEY: &str = "agent_server_port";
 /// The port the agent server listens on unless the user changes it.
 pub const DEFAULT_AGENT_SERVER_PORT: u16 = 9258;
 
-const AGENT_COLUMNS: &str = "agent_id, name, capabilities_json, wallet_scope_json, \
+const AGENT_COLUMNS: &str = "agent_id, name, level_json, capabilities_json, wallet_scope_json, \
      can_request_permissions, paused, created_at_ms, updated_at_ms, last_used_at_ms";
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("src/migrations");
@@ -130,6 +130,7 @@ impl AgentStore {
                 agent_id,
                 name,
                 token_hash,
+                level_json,
                 capabilities_json,
                 wallet_scope_json,
                 can_request_permissions,
@@ -138,12 +139,13 @@ impl AgentStore {
                 updated_at_ms,
                 last_used_at_ms
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ",
         )
         .bind(&agent.id)
         .bind(&agent.name)
         .bind(token_hash)
+        .bind(level_json(agent.level)?)
         .bind(serde_json::to_string(&agent.capabilities)?)
         .bind(serde_json::to_string(&agent.wallet_scope)?)
         .bind(agent.can_request_permissions)
@@ -205,6 +207,7 @@ impl AgentStore {
             r"
             UPDATE sage_agents
             SET name = ?,
+                level_json = ?,
                 capabilities_json = ?,
                 wallet_scope_json = ?,
                 can_request_permissions = ?,
@@ -214,9 +217,10 @@ impl AgentStore {
             "
         )))
         .bind(&edit.name)
-        .bind(serde_json::to_string(&edit.capabilities)?)
+        .bind(level_json(edit.access.level())?)
+        .bind(serde_json::to_string(&edit.access.capabilities())?)
         .bind(serde_json::to_string(&edit.wallet_scope)?)
-        .bind(edit.can_request_permissions)
+        .bind(edit.access.can_request_permissions())
         .bind(unix_timestamp_ms())
         .bind(id)
         .bind(expected_updated_at_ms)
@@ -471,25 +475,42 @@ impl AgentStore {
     }
 }
 
+fn level_json(level: Option<AccessLevel>) -> Result<Option<String>> {
+    Ok(level
+        .map(|level| serde_json::to_string(&level))
+        .transpose()?)
+}
+
 fn agent_from_row(row: &SqliteRow) -> Result<Agent> {
     // Keys agents can't be granted (e.g. from a newer version) are dropped, not fatal. Keeping one
     // would also stop the agent from being edited, since saving it is refused.
     let grantable = grantable_capabilities();
     let keys: Vec<String> = serde_json::from_str(&row.try_get::<String, _>("capabilities_json")?)
         .context("failed to deserialize agent capabilities")?;
-    let capabilities: BTreeSet<Capability> = keys
+    let mut capabilities: BTreeSet<Capability> = keys
         .iter()
         .filter_map(|key| Capability::from_key(key))
         .filter(|capability| grantable.contains(capability))
         .collect();
 
+    let mut level = None;
+    let mut can_request_permissions = row.try_get("can_request_permissions")?;
+    if let Some(stored) = row.try_get::<Option<String>, _>("level_json")? {
+        // An unknown level, from a newer version, gives nothing until the user picks again.
+        level = serde_json::from_str::<AccessLevel>(&stored).ok();
+        can_request_permissions = false;
+        capabilities = level.map_or_else(BTreeSet::new, |level| level.held(&capabilities));
+        capabilities.retain(|capability| grantable.contains(capability));
+    }
+
     Ok(Agent {
         id: row.try_get("agent_id")?,
         name: row.try_get("name")?,
+        level,
         capabilities,
         wallet_scope: serde_json::from_str(&row.try_get::<String, _>("wallet_scope_json")?)
             .context("failed to deserialize agent wallet scope")?,
-        can_request_permissions: row.try_get("can_request_permissions")?,
+        can_request_permissions,
         paused: row.try_get("paused")?,
         created_at_ms: row.try_get("created_at_ms")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
@@ -502,6 +523,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::{AgentAccess, agent_level_capabilities, custom};
 
     async fn store() -> (AgentStore, TempDir) {
         let dir = TempDir::new().unwrap();
@@ -512,6 +534,7 @@ mod tests {
         Agent {
             id: id.to_string(),
             name: id.to_string(),
+            level: None,
             capabilities: caps.iter().copied().collect(),
             wallet_scope: WalletScope::AllWallets,
             can_request_permissions: false,
@@ -613,7 +636,7 @@ mod tests {
         // The user removes every capability after the prune read the agent, but before it wrote.
         let caps = BTreeSet::new();
         let edit = AgentEdit {
-            capabilities: caps.clone(),
+            access: custom(&[], false),
             ..agent.edit()
         };
         store
@@ -664,11 +687,10 @@ mod tests {
 
         let edit = AgentEdit {
             name: "b".to_string(),
-            capabilities: BTreeSet::new(),
+            access: custom(&[], true),
             wallet_scope: WalletScope::SelectedWallets {
                 fingerprints: vec![7],
             },
-            can_request_permissions: true,
         };
         let update = async |id: &str, expected| store.update_agent(id, &edit, expected).await;
         let UpdatedAgent::Saved(saved) = update(&agent.id, 1).await.unwrap() else {
@@ -697,7 +719,7 @@ mod tests {
 
         // Removed by the user while the agent's request waited.
         let mut edit = agent.edit();
-        edit.capabilities = [Capability::WalletGetVersion].into();
+        edit.access = custom(&[Capability::WalletGetVersion], true);
         store.update_agent("a", &edit, 1).await.unwrap();
         let AddedCapabilities::Added(added) = add(Capability::WalletGetContacts).await else {
             panic!("not added");
@@ -724,7 +746,7 @@ mod tests {
             AddedCapabilities::Paused
         );
         store.set_agent_paused("a", false).await.unwrap();
-        edit.can_request_permissions = false;
+        edit.access = custom(&[Capability::WalletGetVersion], false);
         store
             .update_agent("a", &edit, added.updated_at_ms)
             .await
@@ -823,6 +845,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_level_decides_what_an_agent_holds() {
+        let (store, _dir) = store().await;
+        let agent = Agent {
+            can_request_permissions: true,
+            ..sample("a")
+        };
+        store.insert_agent(&agent, "h").await.unwrap();
+        let edit = AgentEdit {
+            access: AgentAccess::Level {
+                level: AccessLevel::Transact,
+            },
+            ..agent.edit()
+        };
+        store.update_agent("a", &edit, 1).await.unwrap();
+
+        let saved = store.get_agent("a").await.unwrap().unwrap();
+        assert_eq!(saved.edit(), edit);
+        assert!(!saved.can_request_permissions);
+        // Agents have a tool for everything Transact adds, but not for every read.
+        let grantable = grantable_capabilities().into_iter().collect();
+        assert_eq!(saved.capabilities, grantable);
+
+        // A request that was waiting when the user picked the level.
+        let add = [Capability::WalletGetContacts].into();
+        let added = store.add_capabilities("h", &add).await.unwrap();
+        assert_eq!(added, AddedCapabilities::MayNotAsk);
+
+        // As if the level had less when it was saved: reads are added, ways to act aren't.
+        let set = async |level: &str| {
+            sqlx::query(
+                "UPDATE sage_agents SET level_json = ?, can_request_permissions = 1, \
+                 capabilities_json = '[\"wallet.sign_message\",\"wallet.get_secret_key\"]'",
+            )
+            .bind(level)
+            .execute(store.pool())
+            .await
+            .unwrap();
+            store.get_agent("a").await.unwrap().unwrap()
+        };
+        let older = set("\"transact\"").await;
+        let mut expected = agent_level_capabilities(AccessLevel::ReadOnly);
+        expected.insert(Capability::WalletSignMessage);
+        assert_eq!(older.capabilities, expected);
+
+        let unknown = set("\"everything\"").await;
+        assert_eq!(unknown.capabilities, BTreeSet::new());
+        assert!(unknown.level.is_none() && !unknown.can_request_permissions);
+    }
+
+    #[tokio::test]
     async fn keys_that_were_ignored_before_are_not_revived() {
         let dir = TempDir::new().unwrap();
         let store = AgentStore::open(dir.path()).await.unwrap();
@@ -833,6 +905,7 @@ mod tests {
             "DELETE FROM _sqlx_migrations WHERE version >= 2",
             "ALTER TABLE sage_agents DROP COLUMN can_request_permissions",
             "ALTER TABLE sage_agents DROP COLUMN paused",
+            "ALTER TABLE sage_agents DROP COLUMN level_json",
             "UPDATE sage_agents SET capabilities_json = '[\"wallet.get_contacts\",\"wallet.get_coins\"]'",
         ] {
             sqlx::query(sql).execute(store.pool()).await.unwrap();

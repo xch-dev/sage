@@ -1,12 +1,17 @@
 import { useMemo, useState } from 'react';
 import {
+  AccessLevelEditor,
+  AccessLevelSummary,
   appIconFromCommonView,
   AppModalShell,
+  reachesWebsites,
+  unavailableLevels,
   UpdateDecisionPermissionEditor,
 } from 'sage-app-ui';
 import {
   formatSageError,
   getSageSystemClient,
+  type AccessLevel,
   type SageGrantedPermissionsInput,
 } from 'sage-system-app-sdk';
 import { NoUpdateBody } from './NoUpdateBody';
@@ -45,12 +50,27 @@ export function UpdateReviewBody({ state, onReload }: any) {
         }
       : null;
 
+  // An update that needs more than the app's level waits until the user picks its access again.
+  const currentLevel: AccessLevel | null = pendingUpdate?.level ?? null;
+  const unavailable = useMemo(
+    () =>
+      unavailableLevels(
+        pendingUpdate?.manifest.permissions.capabilities.required ?? [],
+        state.definitions,
+      ),
+    [pendingUpdate?.manifest, state.definitions],
+  );
+  const needsNewLevel = currentLevel !== null && !!unavailable[currentLevel];
+  const [pickedLevel, setPickedLevel] = useState<AccessLevel | null>();
+  const level = needsNewLevel ? pickedLevel : currentLevel;
+
   const additionalGrantedPermissions =
     useMemo<SageGrantedPermissionsInput>(() => {
       const decision = pendingUpdate?.decision;
 
       if (decision?.kind !== 'review') {
         return {
+          level: level ?? null,
           capabilities: [],
           network: {
             whitelist: [],
@@ -60,13 +80,14 @@ export function UpdateReviewBody({ state, onReload }: any) {
       }
 
       return {
+        level: level ?? null,
         capabilities: decision.requiredUserGrantableCapabilities ?? [],
         network: {
           whitelist: decision.requiredNetworkWhitelist ?? [],
           whitelistByNetwork: decision.requiredNetworkWhitelistByNetwork ?? {},
         },
       };
-    }, [pendingUpdate?.decision]);
+    }, [pendingUpdate?.decision, level]);
 
   async function close() {
     const client = await getSageSystemClient();
@@ -203,8 +224,13 @@ export function UpdateReviewBody({ state, onReload }: any) {
           </button>
 
           <button
-            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground'
-            disabled={submitting || needsReload || !permissionsViewed}
+            className='rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-60'
+            disabled={
+              submitting ||
+              needsReload ||
+              !permissionsViewed ||
+              level === undefined
+            }
             onClick={submit}
           >
             {submitting ? 'Updating…' : 'Confirm update'}
@@ -225,6 +251,39 @@ export function UpdateReviewBody({ state, onReload }: any) {
           pendingUpdate={pendingUpdate}
           capabilityDefinitions={state.definitions}
         />
+
+        {needsNewLevel ? (
+          <div className='space-y-3 border-t border-border pt-4'>
+            <p className='text-sm'>
+              This update needs more than the access level you chose for this
+              app. Choose its access again to update.
+            </p>
+            <AccessLevelEditor
+              level={pickedLevel}
+              unavailable={unavailable}
+              disabled={submitting}
+              onLevelChange={setPickedLevel}
+            />
+            {pickedLevel ? (
+              <AccessLevelSummary
+                level={pickedLevel}
+                asked={[
+                  ...(pendingUpdate.manifest.permissions.capabilities
+                    .required ?? []),
+                  ...(pendingUpdate.manifest.permissions.capabilities
+                    .optional ?? []),
+                ]}
+                capabilityDefinitions={state.definitions}
+                contactsWebsites={
+                  reachesWebsites(additionalGrantedPermissions.network) ||
+                  reachesWebsites(
+                    installedApp?.common.grantedPermissions.network,
+                  )
+                }
+              />
+            ) : null}
+          </div>
+        ) : null}
 
         {error && (
           <div className='space-y-3 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive'>

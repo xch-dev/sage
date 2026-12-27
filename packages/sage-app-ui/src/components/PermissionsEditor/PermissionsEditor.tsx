@@ -20,12 +20,21 @@ import {
 import { buildGroupedPermissionTree } from './permissionTree';
 import { networkKey, sortNetworkEntries } from './utils';
 import { PermissionSection } from './PermissionSection';
+import {
+  isLimitedByLevel,
+  unavailableLevels,
+  withAccessLevel,
+} from './accessLevel';
+import { AccessLevelEditor } from '../AccessLevelEditor';
+import { AccessLevelSummary, reachesWebsites } from './AccessLevelSummary';
 
 interface AppPermissionEditorProps {
   app: UserSageAppView | SystemSageAppView;
   grantedPermissions: SageGrantedPermissionsView;
   capabilityDefinitions: SageAppCapabilityDefinitionView[];
   onGrantedPermissionsChange?: (next: SageGrantedPermissionsInput) => void;
+  /** Whether saving a level replaces permissions the user chose before. */
+  replacesIndividual?: boolean;
   editable?: boolean;
   emptyText?: string;
 }
@@ -79,20 +88,78 @@ export function AppPermissionEditor({
   grantedPermissions,
   capabilityDefinitions,
   onGrantedPermissionsChange,
+  replacesIndividual = false,
   editable = true,
   emptyText,
 }: AppPermissionEditorProps) {
+  const requested: RequestedPermissionsView =
+    app.common.activeSnapshot.manifest.permissions ?? {};
+  const required = requested.capabilities?.required ?? [];
+  const optional = requested.capabilities?.optional ?? [];
+  const limited = (capability: UserBridgeCapability) =>
+    isLimitedByLevel(capabilityDefinitions, capability);
+
+  const { level, network } = grantedPermissions;
+
+  // What the level doesn't decide is still chosen one by one.
+  const individual: RequestedPermissionsView =
+    level === null
+      ? requested
+      : {
+          ...requested,
+          capabilities: {
+            required: required.filter((capability) => !limited(capability)),
+            optional: optional.filter((capability) => !limited(capability)),
+          },
+        };
+  const hasIndividual =
+    [
+      ...(individual.capabilities?.required ?? []),
+      ...(individual.capabilities?.optional ?? []),
+      ...(requested.network?.whitelist?.required ?? []),
+      ...(requested.network?.whitelist?.optional ?? []),
+    ].length > 0 ||
+    Object.keys(requested.network?.whitelistByNetwork ?? {}).length > 0;
+
   return (
-    <PermissionEditor
-      requestedPermissions={
-        app.common.activeSnapshot.manifest.permissions ?? {}
-      }
-      grantedPermissions={grantedPermissions}
-      capabilityDefinitions={capabilityDefinitions}
-      onGrantedPermissionsChange={onGrantedPermissionsChange}
-      editable={editable}
-      emptyText={emptyText}
-    />
+    <div className='space-y-5'>
+      {[...required, ...optional].some(limited) ? (
+        <AccessLevelEditor
+          level={level}
+          unavailable={unavailableLevels(required, capabilityDefinitions)}
+          replaces={replacesIndividual}
+          disabled={!editable}
+          onLevelChange={(next) =>
+            onGrantedPermissionsChange?.(
+              withAccessLevel(
+                grantedPermissions,
+                next,
+                { required, optional },
+                capabilityDefinitions,
+              ),
+            )
+          }
+        />
+      ) : null}
+      {level !== null ? (
+        <AccessLevelSummary
+          level={level}
+          asked={[...required, ...optional]}
+          capabilityDefinitions={capabilityDefinitions}
+          contactsWebsites={reachesWebsites(network)}
+        />
+      ) : null}
+      {level === null || hasIndividual ? (
+        <PermissionEditor
+          requestedPermissions={individual}
+          grantedPermissions={grantedPermissions}
+          capabilityDefinitions={capabilityDefinitions}
+          onGrantedPermissionsChange={onGrantedPermissionsChange}
+          editable={editable}
+          emptyText={emptyText}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -109,6 +176,7 @@ export function UpdateDecisionPermissionEditor({
     }
 
     return {
+      level: null,
       capabilities: decision.requiredUserGrantableCapabilities ?? [],
       network: {
         whitelist: decision.requiredNetworkWhitelist ?? [],
@@ -300,8 +368,10 @@ export function PermissionEditor({
     definitionsByKey,
   ]);
 
-  function emitGrantedPermissions(next: SageGrantedPermissionsInput) {
-    onGrantedPermissionsChange?.(next);
+  function emitGrantedPermissions(
+    next: Omit<SageGrantedPermissionsInput, 'level'>,
+  ) {
+    onGrantedPermissionsChange?.({ level: grantedPermissions.level, ...next });
   }
 
   function keyToNetworkEntry(key: string): SageNetworkWhitelistEntry | null {
@@ -563,6 +633,7 @@ function PermissionSections({
 
 function emptyGrantedPermissions(): SageGrantedPermissionsView {
   return {
+    level: null,
     capabilities: [],
     network: {
       whitelist: [],

@@ -1,4 +1,5 @@
 import {
+  AccessLevel,
   Agent,
   AgentCapabilityView,
   AgentServerStatus,
@@ -7,7 +8,10 @@ import {
   WalletScope,
   WalletInfo,
 } from '@/bindings';
-import { AgentPermissionsPanel } from '@/components/AgentPermissionsPanel';
+import {
+  accessLevelLabel,
+  AgentPermissionsPanel,
+} from '@/components/AgentPermissionsPanel';
 import { AgentTokenSetup } from '@/components/AgentTokenSetup';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -28,6 +32,7 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import {
+  agentLevelCapabilities,
   DEFAULT_AGENT_PORT,
   defaultAgentWalletScope,
   hasSelectableWallet,
@@ -47,8 +52,8 @@ import { ServerStatusIndicator, SettingsSection } from './SettingsSection';
 
 const REFRESH_INTERVAL_MS = 5000;
 
-function capabilitySummary(count: number) {
-  return plural(count, { one: '# capability', other: '# capabilities' });
+function accessSummary(agent: Agent) {
+  return agent.level ? accessLevelLabel(agent.level) : t`Custom`;
 }
 
 function lastUsedSummary(lastUsedAtMs: number | null) {
@@ -298,7 +303,7 @@ export function AgentSettings() {
                   <div className='text-sm text-muted-foreground'>
                     {scopeSummary(agent.walletScope, wallet?.fingerprint)}
                     {' · '}
-                    {capabilitySummary(agent.capabilities.length)}
+                    {accessSummary(agent)}
                     {' · '}
                     {lastUsedSummary(agent.lastUsedAtMs)}
                   </div>
@@ -401,6 +406,7 @@ function AgentDialog({
   const { promptIfEnabled } = useBiometric();
 
   const [name, setName] = useState('');
+  const [level, setLevel] = useState<AccessLevel | null>('readOnly');
   // Null until edited, so a new agent follows the definitions even if they load late.
   const [editedCapabilities, setEditedCapabilities] = useState<
     Capability[] | null
@@ -420,12 +426,15 @@ function AgentDialog({
     if (!open) return;
     setPending(false);
     setName(agent?.name ?? '');
+    setLevel(agent ? agent.level : 'readOnly');
     setEditedCapabilities(null);
     setWalletScope(
       agent ? agent.walletScope : defaultAgentWalletScope(currentFingerprint),
     );
-    // The user approves each request, so new agents may ask.
-    setCanRequest(agent?.canRequestPermissions ?? true);
+    // Only used without a level. The user approves each request, so new agents may ask.
+    setCanRequest(
+      !agent || agent.level !== null || agent.canRequestPermissions,
+    );
     setWallets(null);
     commands
       .getWallets({})
@@ -439,6 +448,13 @@ function AgentDialog({
   const loadedWallets = wallets ?? [];
   const walletSelected = hasSelectableWallet(walletScope, loadedWallets);
 
+  const changeLevel = (next: AccessLevel | null) => {
+    if (next === null && level) {
+      setEditedCapabilities(agentLevelCapabilities(level, definitions));
+    }
+    setLevel(next);
+  };
+
   const submit = async () => {
     if (!(await promptIfEnabled())) return;
 
@@ -446,9 +462,14 @@ function AgentDialog({
       setPending(true);
       const edit = {
         name: name.trim(),
-        capabilities,
+        access: level
+          ? { kind: 'level' as const, level }
+          : {
+              kind: 'custom' as const,
+              capabilities,
+              canRequestPermissions: canRequest,
+            },
         walletScope,
-        canRequestPermissions: canRequest,
       };
       if (agent) {
         await commands.agentsUpdateAgent(agent.id, edit, agent.updatedAtMs);
@@ -545,6 +566,9 @@ function AgentDialog({
 
             <AgentPermissionsPanel
               definitions={definitions}
+              level={level}
+              onLevelChange={changeLevel}
+              replacesIndividual={agent?.level === null}
               capabilities={capabilities}
               onCapabilitiesChange={setEditedCapabilities}
               walletScope={walletScope}
@@ -553,22 +577,24 @@ function AgentDialog({
               disabled={pending}
             />
 
-            <div className='flex items-center justify-between gap-4'>
-              <div className='space-y-1'>
-                <Label htmlFor='agent-can-request'>
-                  <Trans>Can ask for more permissions</Trans>
-                </Label>
-                <div className='text-sm text-muted-foreground'>
-                  <Trans>You approve each request in Sage.</Trans>
+            {level === null && (
+              <div className='flex items-center justify-between gap-4'>
+                <div className='space-y-1'>
+                  <Label htmlFor='agent-can-request'>
+                    <Trans>Can ask for more permissions</Trans>
+                  </Label>
+                  <div className='text-sm text-muted-foreground'>
+                    <Trans>You approve each request in Sage.</Trans>
+                  </div>
                 </div>
+                <Switch
+                  id='agent-can-request'
+                  checked={canRequest}
+                  disabled={pending}
+                  onCheckedChange={setCanRequest}
+                />
               </div>
-              <Switch
-                id='agent-can-request'
-                checked={canRequest}
-                disabled={pending}
-                onCheckedChange={setCanRequest}
-              />
-            </div>
+            )}
 
             {wallets !== null && !walletSelected && (
               <div className='text-sm text-destructive'>
@@ -595,6 +621,7 @@ function AgentDialog({
                     hasUnsavedAgentChanges(
                       agent,
                       name,
+                      level,
                       editedCapabilities,
                       walletScope,
                       canRequest,

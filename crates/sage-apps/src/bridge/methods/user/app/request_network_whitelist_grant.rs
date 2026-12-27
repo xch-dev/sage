@@ -1,3 +1,4 @@
+use super::request_capability_grant::ensure_user_has_not_fixed_access;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -74,6 +75,8 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
         if already_granted {
             return Ok(None);
         }
+
+        ensure_user_has_not_fixed_access(&ctx)?;
 
         Ok(Some(RustBridgeApprovalRequest {
             body: RustBridgeApprovalBody::NetworkWhitelistGrant {

@@ -316,8 +316,8 @@ fn requested_capabilities(arguments: &Value) -> Result<BTreeSet<Capability>, Too
 fn may_not_ask() -> ToolError {
     ToolError::new(
         "permission_denied",
-        "the user hasn't let this agent ask for more permissions. They can change its permissions \
-         in Sage's settings, under Agents",
+        "the user has fixed what this agent may do, so asking won't change it. They can change its \
+         access in Sage's settings, under Agents",
     )
 }
 

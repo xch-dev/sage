@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use sage_auth::AccessLevel;
 use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
@@ -32,6 +33,9 @@ pub struct SageGrantedNetworkPermissions {
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct SageGrantedPermissions {
+    /// What the user fixed the app's wallet access to, unless they chose its permissions one by one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<AccessLevel>,
     capabilities: BTreeSet<UserBridgeCapability>,
     network: SageGrantedNetworkPermissions,
 }
@@ -155,13 +159,40 @@ impl SageGrantedPermissions {
         network_whitelist: impl IntoIterator<Item = SageNetworkWhitelistEntry>,
         network_whitelist_by_network: NetworkWhitelistByNetwork,
     ) -> anyhow::Result<Self> {
-        Self::new_with_extra_granted_capabilities(
+        Self::with_level(
+            requested,
+            None,
+            capabilities,
+            network_whitelist,
+            network_whitelist_by_network,
+        )
+    }
+
+    /// Fails if a wallet capability isn't in the level, or if the app requires one that isn't.
+    pub(crate) fn with_level(
+        requested: &SageRequestedPermissions,
+        level: Option<AccessLevel>,
+        capabilities: impl IntoIterator<Item = UserBridgeCapability>,
+        network_whitelist: impl IntoIterator<Item = SageNetworkWhitelistEntry>,
+        network_whitelist_by_network: NetworkWhitelistByNetwork,
+    ) -> anyhow::Result<Self> {
+        let mut granted = Self::new_with_extra_granted_capabilities(
             requested,
             capabilities,
             std::iter::empty(),
             network_whitelist,
             network_whitelist_by_network,
-        )
+        )?;
+        if let Some(level) = level {
+            let held = granted.capabilities.iter().copied();
+            for capability in requested.capabilities().resolve_effective_grants(held) {
+                if !capability.is_in_level(level) {
+                    anyhow::bail!("{} isn't part of the access level", capability.key());
+                }
+            }
+        }
+        granted.level = level;
+        Ok(granted)
     }
 
     pub(crate) fn new_with_extra_granted_capabilities(
@@ -211,6 +242,7 @@ impl SageGrantedPermissions {
         )?;
 
         Ok(Self {
+            level: None,
             capabilities,
             network,
         })
@@ -220,8 +252,9 @@ impl SageGrantedPermissions {
         requested: &SageRequestedPermissions,
         granted: SageGrantedPermissions,
     ) -> anyhow::Result<Self> {
-        Self::new(
+        Self::with_level(
             requested,
+            granted.level,
             granted.capabilities,
             granted.network.whitelist,
             granted.network.whitelist_by_network,
@@ -233,6 +266,10 @@ impl SageGrantedPermissions {
         requested: &SageRequestedPermissions,
         capability: UserBridgeCapability,
     ) -> anyhow::Result<Self> {
+        if self.has_capability(capability) {
+            return Ok(self.clone());
+        }
+        self.ensure_app_may_add()?;
         Self::new(
             requested,
             self.capabilities.iter().copied().chain([capability]),
@@ -246,6 +283,10 @@ impl SageGrantedPermissions {
         requested: &SageRequestedPermissions,
         entry: SageNetworkWhitelistEntry,
     ) -> anyhow::Result<Self> {
+        if self.network.whitelist().contains(&entry) {
+            return Ok(self.clone());
+        }
+        self.ensure_app_may_add()?;
         Self::new(
             requested,
             self.capabilities.iter().copied(),
@@ -263,7 +304,10 @@ impl SageGrantedPermissions {
         let network_id = network_id.into();
         let mut by_network = self.network.whitelist_by_network().clone();
 
-        by_network.entry(network_id).or_default().insert(entry);
+        if !by_network.entry(network_id).or_default().insert(entry) {
+            return Ok(self.clone());
+        }
+        self.ensure_app_may_add()?;
 
         Self::new(
             requested,
@@ -271,6 +315,21 @@ impl SageGrantedPermissions {
             self.network.whitelist_iter().cloned(),
             by_network,
         )
+    }
+
+    /// Only the user can change an app's access while it has a level.
+    pub(crate) fn ensure_app_may_add(&self) -> anyhow::Result<()> {
+        if self.level.is_some() {
+            anyhow::bail!(
+                "the user has fixed what this app may do, so asking won't change it. They can \
+                 change its access in Sage"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn level(&self) -> Option<AccessLevel> {
+        self.level
     }
 
     pub fn capabilities(&self) -> impl Iterator<Item = &UserBridgeCapability> {
@@ -330,6 +389,7 @@ impl SageGrantedPermissions {
         network_whitelist_by_network: NetworkWhitelistByNetwork,
     ) -> Self {
         Self {
+            level: None,
             capabilities: capabilities.into_iter().collect(),
             network: SageGrantedNetworkPermissions {
                 whitelist: network_whitelist.into_iter().collect(),
@@ -348,6 +408,9 @@ impl<'de> Deserialize<'de> for SageGrantedPermissions {
         #[serde(deny_unknown_fields)]
         struct RawSageGrantedPermissions {
             #[serde(default)]
+            level: Option<AccessLevel>,
+
+            #[serde(default)]
             capabilities: BTreeSet<UserBridgeCapability>,
 
             #[serde(default)]
@@ -364,6 +427,7 @@ impl<'de> Deserialize<'de> for SageGrantedPermissions {
         .map_err(serde::de::Error::custom)?;
 
         Ok(Self {
+            level: raw.level,
             capabilities: raw.capabilities,
             network: raw.network,
         })
@@ -399,8 +463,8 @@ impl<'de> Deserialize<'de> for SageGrantedNetworkPermissions {
 mod tests {
     use super::*;
     use crate::{
-        SageNetworkWhitelistEntry, SageRequestedCapabilities, SageRequestedNetworkPermissions,
-        SageRequestedPermissions,
+        SageGrantedPermissionsInput, SageNetworkWhitelistEntry, SageRequestedCapabilities,
+        SageRequestedNetworkPermissions, SageRequestedPermissions,
     };
 
     #[test]
@@ -446,7 +510,60 @@ mod tests {
             serde_json::from_str(r#"{"capabilities":["wallet.get_key"]}"#)?;
 
         assert!(granted.has_capability(UserBridgeCapability::WalletGetWallet));
+        assert_eq!(granted.level(), None);
 
         Ok(())
+    }
+
+    #[test]
+    fn a_level_limits_what_an_app_holds() {
+        use UserBridgeCapability::*;
+        let requested = |required: &[UserBridgeCapability], optional: &[UserBridgeCapability]| {
+            let capabilities =
+                SageRequestedCapabilities::new(required.iter().copied(), optional.iter().copied());
+            SageRequestedPermissions::new(SageRequestedNetworkPermissions::default(), capabilities)
+                .unwrap()
+        };
+        let at = |requested: &SageRequestedPermissions, level| {
+            let other = Some(StoragePersistentWebview);
+            let other = other.filter(|c| requested.capabilities().contains(*c));
+            SageGrantedPermissionsInput::at_level(level, other).resolve(requested)
+        };
+        let optional = [WalletGetCoins, WalletSendXch, StoragePersistentWebview];
+
+        // Only what it asked for, never the rest of the level.
+        let app = requested(&[WalletGetWallet], &optional);
+        let read_only = at(&app, AccessLevel::ReadOnly).unwrap();
+        let reads = [WalletGetWallet, WalletGetCoins, StoragePersistentWebview];
+        assert_eq!(read_only.capabilities, reads.into());
+        let transact = at(&app, AccessLevel::Transact).unwrap();
+        assert_eq!(transact.capabilities().count(), 4);
+
+        // Survives being stored, and rebuilt from the manifest.
+        let stored = serde_json::to_string(&read_only).unwrap();
+        let loaded: SageGrantedPermissions = serde_json::from_str(&stored).unwrap();
+        let rebuilt = SageGrantedPermissions::from_requested_and_granted(&app, loaded).unwrap();
+        assert_eq!(rebuilt, read_only);
+
+        // The app can't add to it, except for what it already has.
+        assert!(
+            read_only
+                .with_capability_added(&app, WalletSendXch)
+                .is_err()
+        );
+        let same = read_only.with_capability_added(&app, WalletGetCoins);
+        assert_eq!(same.unwrap(), read_only);
+
+        // Neither can a stored grant that the level doesn't allow.
+        let forged =
+            r#"{"level":"readOnly","capabilities":["wallet.get_wallet","wallet.send_xch"]}"#;
+        let forged = serde_json::from_str(forged).unwrap();
+        assert!(SageGrantedPermissions::from_requested_and_granted(&app, forged).is_err());
+
+        let needs_send = requested(&[WalletSendXch], &[]);
+        assert!(at(&needs_send, AccessLevel::ReadOnly).is_err());
+        assert!(at(&needs_send, AccessLevel::Transact).is_ok());
+        let needs_secret = requested(&[WalletGetSecretKey], &[]);
+        assert!(at(&needs_secret, AccessLevel::Transact).is_err());
     }
 }

@@ -352,22 +352,18 @@ async fn execute_app_update(
     let app = resolved.clone_app_for_operation();
     drop(resolved);
 
-    let (granted_permissions_input, expected_granted_permissions) = app
+    let (granted_permissions, expected_granted_permissions) = app
         .try_with(|sage_app| {
-            let current_granted_permissions = sage_app.common().granted_permissions();
-            let base = SageGrantedPermissionsInput::from((
-                current_granted_permissions,
+            let current = sage_app.common().granted_permissions();
+            let granted = resolve_updated_permissions(
+                current,
                 pending.manifest().permissions(),
-            ));
+                additional_granted_permissions_input,
+            )?;
 
-            let input = match additional_granted_permissions_input {
-                Some(additional) => base.with_additional(additional),
-                None => base,
-            };
-
-            Ok::<_, anyhow::Error>((input, current_granted_permissions.clone()))
+            Ok::<_, anyhow::Error>((granted, current.clone()))
         })
-        .map_err(io::Error::other)?;
+        .map_err(|err| io::Error::other(format!("invalid update permissions: {err}")))?;
 
     let app_dir = app.with(SageApp::app_path);
 
@@ -414,10 +410,6 @@ async fn execute_app_update(
         })?;
 
     let (app, operation_guard) = resolved.into_app_and_guard();
-
-    let granted_permissions = granted_permissions_input
-        .resolve(pending.manifest().permissions())
-        .map_err(|err| io::Error::other(format!("invalid update permissions: {err}")))?;
 
     let pending_manifest_hash = pending.manifest_hash().to_string();
     let manager = AppMutationManager::new(app_handle, &apps_state);
@@ -488,13 +480,7 @@ fn resolve_updated_permissions(
     requested: &crate::SageRequestedPermissions,
     additional: Option<SageGrantedPermissionsInput>,
 ) -> anyhow::Result<crate::SageGrantedPermissions> {
-    let retained = SageGrantedPermissionsInput::from((active_grants, requested));
-    let granted = match additional {
-        Some(additional) => retained.with_additional(additional),
-        None => retained,
-    };
-
-    granted.resolve(requested)
+    SageGrantedPermissionsInput::resolve_update(active_grants, requested, additional)
 }
 
 fn recovery_update_needs_review(
@@ -631,6 +617,8 @@ mod tests {
         SnapshotDirCleanup, ensure_pending_update_matches_review, recovery_update_needs_review,
         resolve_updated_permissions,
     };
+    use sage_auth::AccessLevel;
+
     use crate::{
         SageAppCompatibility, SageAppManifestSageVersion, SageGrantedPermissions,
         SageGrantedPermissionsInput, SageRequestedCapabilities, SageRequestedNetworkPermissions,
@@ -701,6 +689,64 @@ mod tests {
 
         assert!(resolved.has_capability(UserBridgeCapability::WalletSendXch));
         assert!(!resolved.has_capability(UserBridgeCapability::StoragePersistentWebview));
+    }
+
+    #[test]
+    fn an_update_stays_within_the_access_level() {
+        use UserBridgeCapability::*;
+        let asks = |required: &[UserBridgeCapability], optional: &[UserBridgeCapability]| {
+            let required = required.iter().copied();
+            let capabilities = SageRequestedCapabilities::new(required, optional.iter().copied());
+            SageRequestedPermissions::new(SageRequestedNetworkPermissions::empty(), capabilities)
+                .unwrap()
+        };
+        let installed = asks(&[WalletGetWallet], &[]);
+        let at = |level| SageGrantedPermissionsInput::at_level(level, []);
+        let review = |active: &SageGrantedPermissions, requested: &SageRequestedPermissions| {
+            UserSageAppPendingUpdateDecisionView::from_pending_update(active, requested).is_review()
+        };
+        let has =
+            |granted: &SageGrantedPermissions| granted.capabilities().copied().collect::<Vec<_>>();
+
+        // Another read is within the level, but another way to act never comes unasked.
+        let active = at(AccessLevel::Transact).resolve(&installed).unwrap();
+        let more = asks(&[WalletGetWallet, WalletGetCoins], &[WalletSignMessage]);
+        assert!(!review(&active, &more));
+        // An update has to go through `resolve_updated_permissions`, since choosing the level
+        // again would add it.
+        assert_eq!(
+            at(AccessLevel::Transact)
+                .resolve(&more)
+                .unwrap()
+                .capabilities()
+                .count(),
+            3
+        );
+        let updated = resolve_updated_permissions(&active, &more, None).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletGetCoins]);
+        assert_eq!(updated.level(), Some(AccessLevel::Transact));
+
+        let sends = asks(&[WalletGetWallet, WalletSendXch], &[WalletSignMessage]);
+        assert!(review(&active, &sends));
+        assert!(resolve_updated_permissions(&active, &sends, None).is_err());
+        let agreed = SageGrantedPermissionsInput::at_level(AccessLevel::Transact, [WalletSendXch]);
+        let updated = resolve_updated_permissions(&active, &sends, Some(agreed)).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
+
+        // A level that doesn't cover the update has to be changed first.
+        let active = at(AccessLevel::ReadOnly).resolve(&installed).unwrap();
+        let agreed = SageGrantedPermissionsInput::at_level(AccessLevel::ReadOnly, [WalletSendXch]);
+        assert!(resolve_updated_permissions(&active, &sends, Some(agreed)).is_err());
+        let higher = Some(at(AccessLevel::Transact));
+        let updated = resolve_updated_permissions(&active, &sends, higher).unwrap();
+        assert_eq!(
+            has(&updated),
+            [WalletGetWallet, WalletSendXch, WalletSignMessage]
+        );
+        let custom = SageGrantedPermissionsInput::new([WalletSendXch], [], BTreeMap::new());
+        let updated = resolve_updated_permissions(&active, &sends, Some(custom)).unwrap();
+        assert_eq!(has(&updated), [WalletGetWallet, WalletSendXch]);
+        assert_eq!(updated.level(), None);
     }
 
     #[test]

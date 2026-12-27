@@ -161,7 +161,7 @@ fn validate_capabilities(
 /// Checks what the user entered, and trims the name.
 async fn validate_edit(app_state: &AppState, id: &str, mut edit: AgentEdit) -> Result<AgentEdit> {
     validate_agent_name(&edit.name).map_err(bad_request)?;
-    validate_capabilities(id, &edit.capabilities).map_err(bad_request)?;
+    validate_capabilities(id, &edit.access.capabilities()).map_err(bad_request)?;
     validate_wallet_scope(&edit.wallet_scope, &wallet_fingerprints(app_state).await)
         .map_err(bad_request)?;
     edit.name = edit.name.trim().to_string();
@@ -431,9 +431,10 @@ pub async fn agents_create_agent(
     let agent = Agent {
         id,
         name: edit.name,
-        capabilities: edit.capabilities,
+        level: edit.access.level(),
+        capabilities: edit.access.capabilities(),
         wallet_scope: edit.wallet_scope,
-        can_request_permissions: edit.can_request_permissions,
+        can_request_permissions: edit.access.can_request_permissions(),
         paused: false,
         created_at_ms: now,
         updated_at_ms: now,
@@ -616,6 +617,7 @@ mod tests {
         let agent = Agent {
             id: "a".to_string(),
             name: "agent".to_string(),
+            level: None,
             capabilities: BTreeSet::new(),
             wallet_scope: WalletScope::SelectedWallets {
                 fingerprints: vec![fingerprint],
@@ -799,6 +801,7 @@ mod tests {
             agent: Agent {
                 id: "a".to_string(),
                 name: "agent".to_string(),
+                level: None,
                 capabilities: BTreeSet::new(),
                 wallet_scope: WalletScope::AllWallets,
                 can_request_permissions: false,

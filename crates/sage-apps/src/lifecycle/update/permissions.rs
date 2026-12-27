@@ -41,7 +41,7 @@ pub async fn grant_permissions(
         Ok::<_, anyhow::Error>(granted)
     })?;
 
-    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions).await
+    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions, true).await
 }
 
 pub async fn update_app_permissions_for_app(
@@ -50,7 +50,7 @@ pub async fn update_app_permissions_for_app(
     app: &SharedSageApp,
     granted_permissions: &SageGrantedPermissions,
 ) -> anyhow::Result<()> {
-    apply_granted_permissions(app_handle, apps_state, app, granted_permissions).await?;
+    apply_granted_permissions(app_handle, apps_state, app, granted_permissions, false).await?;
     Ok(())
 }
 
@@ -96,7 +96,7 @@ async fn grant_capability_internal(
             .with_capability_added(sage_app.common().requested_permissions(), capability)
     })?;
 
-    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions).await
+    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions, true).await
 }
 
 async fn grant_network_whitelist_entry_internal(
@@ -126,7 +126,7 @@ async fn grant_network_whitelist_entry_internal(
             ),
     })?;
 
-    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions).await
+    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions, true).await
 }
 
 async fn resolve_app_for_permission_update(
@@ -145,6 +145,7 @@ async fn apply_granted_permissions(
     apps_state: &State<'_, AppsHostState>,
     app: &SharedSageApp,
     granted_permissions: &SageGrantedPermissions,
+    asked_by_app: bool,
 ) -> anyhow::Result<AppUpdateResult> {
     let app_id = app.id();
 
@@ -166,9 +167,14 @@ async fn apply_granted_permissions(
         |(_, persistent)| persistent,
     );
 
-    let update_result =
-        mutate_granted_permissions(app_handle, apps_state, app, granted_permissions.clone())
-            .await?;
+    let update_result = mutate_granted_permissions(
+        app_handle,
+        apps_state,
+        app,
+        granted_permissions.clone(),
+        asked_by_app,
+    )
+    .await?;
 
     emit_granted_permissions_change(app_handle, &app_id, update_result.change()).await;
 
@@ -229,6 +235,7 @@ async fn mutate_granted_permissions(
     apps_state: &State<'_, AppsHostState>,
     app: &SharedSageApp,
     granted_permissions: SageGrantedPermissions,
+    asked_by_app: bool,
 ) -> anyhow::Result<AppUpdateResult> {
     let manager = AppMutationManager::new(app_handle, apps_state);
 
@@ -236,6 +243,10 @@ async fn mutate_granted_permissions(
         .mutate_shared_app(app, move |ctx| {
             Box::pin(async move {
                 let previous = ctx.draft().app().common().granted_permissions().clone();
+
+                if asked_by_app {
+                    ensure_app_may_change(&previous, &granted_permissions)?;
+                }
 
                 ctx.draft_mut()
                     .update_permissions(&granted_permissions)
@@ -250,6 +261,17 @@ async fn mutate_granted_permissions(
         })
         .await
         .map_err(anyhow::Error::msg)
+}
+
+/// The user may have picked a level while the app's request waited.
+fn ensure_app_may_change(
+    current: &SageGrantedPermissions,
+    new: &SageGrantedPermissions,
+) -> anyhow::Result<()> {
+    if new == current {
+        return Ok(());
+    }
+    current.ensure_app_may_add()
 }
 
 async fn emit_granted_permissions_change(
@@ -510,6 +532,26 @@ mod tests {
             .into_iter()
             .collect()
         );
+    }
+
+    #[test]
+    fn a_level_picked_while_an_app_waits_wins() {
+        let requested = SageRequestedPermissions::new(
+            SageRequestedNetworkPermissions::empty(),
+            SageRequestedCapabilities::new([], [UserBridgeCapability::WalletSendXch]),
+        )
+        .unwrap();
+        let custom = SageGrantedPermissionsInput::new([], [], BTreeMap::new());
+        let custom = custom.resolve(&requested).unwrap();
+        let asked = custom
+            .with_capability_added(&requested, UserBridgeCapability::WalletSendXch)
+            .unwrap();
+        assert!(ensure_app_may_change(&custom, &asked).is_ok());
+
+        let picked = SageGrantedPermissionsInput::at_level(sage_auth::AccessLevel::ReadOnly, []);
+        let picked = picked.resolve(&requested).unwrap();
+        assert!(ensure_app_may_change(&picked, &asked).is_err());
+        assert!(ensure_app_may_change(&picked, &picked).is_ok());
     }
 
     #[tokio::test]

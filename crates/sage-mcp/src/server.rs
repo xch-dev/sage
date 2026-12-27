@@ -411,7 +411,7 @@ impl ServerHandler for AgentMcpHandler {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, time::Duration};
+    use std::time::Duration;
 
     use axum::{
         Router,
@@ -431,7 +431,9 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::{AgentEdit, NoHost, agent, grantable_capabilities, login, open_store, two_wallets};
+    use crate::{
+        AgentEdit, NoHost, agent, custom, grantable_capabilities, login, open_store, two_wallets,
+    };
 
     const PROTOCOL_VERSION: &str = "2025-06-18";
     const VERSION: &str = "9.9.9-test";
@@ -775,7 +777,7 @@ mod tests {
         assert_eq!(ask().await, (json!(false), false));
 
         let edit = AgentEdit {
-            can_request_permissions: true,
+            access: custom(&[], true),
             ..f.agent.edit()
         };
         f.db.update_agent(&f.agent.id, &edit, f.agent.updated_at_ms)
@@ -941,7 +943,7 @@ mod tests {
     async fn a_capability_removed_while_a_call_waits_is_refused() {
         let text = call_while(async |f| {
             let none = AgentEdit {
-                capabilities: BTreeSet::new(),
+                access: custom(&[], false),
                 ..f.agent.edit()
             };
             f.db.update_agent(&f.agent.id, &none, f.agent.updated_at_ms)
@@ -1107,7 +1109,7 @@ mod tests {
         let session = initialize(&f.router, &auth).await;
 
         let none = AgentEdit {
-            capabilities: BTreeSet::new(),
+            access: custom(&[], false),
             ..f.agent.edit()
         };
         f.db.update_agent(&f.agent.id, &none, f.agent.updated_at_ms)

@@ -28,6 +28,14 @@ pub struct RequestCapabilityGrantResult {
     pub full_granted_capabilities: Vec<UserBridgeCapability>,
 }
 
+pub(super) fn ensure_user_has_not_fixed_access(
+    ctx: &BridgeContext<'_>,
+) -> Result<(), BridgeMethodHandleError> {
+    ctx.app
+        .with(|app| app.granted_permissions().ensure_app_may_add())
+        .map_err(|err| BridgeMethodHandleError::new("permission_denied", err.to_string()))
+}
+
 fn ensure_capability_requestable_by_app(
     capability: UserBridgeCapability,
 ) -> Result<(), BridgeMethodHandleError> {
@@ -69,6 +77,8 @@ impl BridgeMethod for AppRequestCapabilityGrant {
         if ctx.app.is_capability_granted(params.capability.into()) {
             return Ok(None);
         }
+
+        ensure_user_has_not_fixed_access(&ctx)?;
 
         let definition = get_user_capability_definition(params.capability);
 

@@ -1,4 +1,5 @@
 import type {
+  AccessLevel,
   Agent,
   AgentApprovalBody,
   AgentCapabilityGroup,
@@ -39,6 +40,7 @@ export function toEditorDefinitions(
       requestableByApp: true,
       userGrantable: true,
     },
+    levels: view.levels,
   }));
 }
 
@@ -78,9 +80,20 @@ export function agentGrantedPermissions(
   capabilities: Capability[],
 ): GrantedPermissions {
   return {
+    level: null,
     capabilities: capabilities as string[] as EditorCapability[],
     network: { whitelist: [], whitelistByNetwork: {} },
   };
+}
+
+/** What a level lets agents do, to start from when choosing individually. */
+export function agentLevelCapabilities(
+  level: AccessLevel,
+  definitions: AgentCapabilityView[],
+): Capability[] {
+  return definitionKeys(
+    definitions.filter((definition) => definition.levels.includes(level)),
+  );
 }
 
 export function initialAgentCapabilities(
@@ -145,12 +158,14 @@ export function hasSelectableWallet(
 export function hasUnsavedAgentChanges(
   agent: Agent,
   name: string,
+  level: AccessLevel | null,
   editedCapabilities: Capability[] | null,
   walletScope: WalletScope,
   canRequestPermissions: boolean,
 ): boolean {
   return (
     name.trim() !== agent.name ||
+    level !== agent.level ||
     editedCapabilities !== null ||
     walletScope !== agent.walletScope ||
     canRequestPermissions !== agent.canRequestPermissions

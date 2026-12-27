@@ -7,7 +7,7 @@ use sage_auth::{Capability, WalletScope};
 use tempfile::{TempDir, tempdir};
 use tokio::sync::RwLock;
 
-use crate::{Agent, AgentServerSettings, AgentStore, ApprovalHost};
+use crate::{Agent, AgentAccess, AgentServerSettings, AgentStore, ApprovalHost};
 
 /// A `Sage` in a temp dir with two imported wallets, logged out. It never looks for peers.
 pub(crate) async fn two_wallets() -> (Arc<RwLock<Sage>>, u32, u32, TempDir) {
@@ -78,6 +78,7 @@ pub(crate) fn agent(capabilities: &[Capability], wallet_scope: WalletScope) -> A
     Agent {
         id: "agent-1".to_string(),
         name: "agent".to_string(),
+        level: None,
         capabilities: capabilities.iter().copied().collect(),
         wallet_scope,
         can_request_permissions: false,
@@ -85,6 +86,13 @@ pub(crate) fn agent(capabilities: &[Capability], wallet_scope: WalletScope) -> A
         created_at_ms: 1,
         updated_at_ms: 1,
         last_used_at_ms: None,
+    }
+}
+
+pub(crate) fn custom(capabilities: &[Capability], can_request_permissions: bool) -> AgentAccess {
+    AgentAccess::Custom {
+        capabilities: capabilities.iter().copied().collect(),
+        can_request_permissions,
     }
 }
 

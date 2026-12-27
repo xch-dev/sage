@@ -7,7 +7,8 @@ use sage_api::{
     LookupAddressHandles, ResolveHandle,
 };
 use sage_auth::{
-    Access, ApprovalRule, CallerSource, Capability, Gate, GateError, Policy, Refusal, policy_for,
+    Access, AccessLevel, ApprovalRule, CallerSource, Capability, Gate, GateError, Policy, Refusal,
+    policy_for,
 };
 use sage_wallet_methods::{
     CallError, EnvironmentGetNetworkResult, MethodParams, WalletCallMethod, WalletCheckAddress,
@@ -277,6 +278,8 @@ fn request_permissions_params() -> Value {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentPermissions {
+    /// What the user fixed its access to, if they did.
+    level: Option<AccessLevel>,
     /// Whether it may use `request_permissions`.
     can_request: bool,
     permissions: Vec<AgentPermission>,
@@ -301,6 +304,7 @@ impl AgentPermissions {
             asks: capability_group(capability) == AgentCapabilityGroup::ActAsking,
         });
         Self {
+            level: agent.level,
             can_request: agent.can_request_permissions,
             permissions: permissions.collect(),
         }
@@ -595,6 +599,8 @@ pub struct AgentCapabilityView {
     pub group: AgentCapabilityGroup,
     /// Whether it's ticked for a new agent.
     pub granted_by_default: bool,
+    /// The access levels that include it.
+    pub levels: Vec<AccessLevel>,
 }
 
 impl From<Capability> for AgentCapabilityView {
@@ -607,6 +613,9 @@ impl From<Capability> for AgentCapabilityView {
             reveals_secrets: capability.reveals_secrets(),
             group: capability_group(capability),
             granted_by_default: is_default_capability(capability),
+            levels: (AccessLevel::ALL.iter().copied())
+                .filter(|level| level.capabilities().contains(&capability))
+                .collect(),
         }
     }
 }

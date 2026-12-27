@@ -1,4 +1,4 @@
-use sage_auth::Capability;
+use sage_auth::{AccessLevel, Capability};
 
 use crate::UserBridgeCapability;
 
@@ -6,6 +6,12 @@ impl UserBridgeCapability {
     /// The wallet capability that the gate checks, or `None` if only Apps have it.
     pub(crate) fn shared_capability(self) -> Option<Capability> {
         Capability::from_key(self.key())
+    }
+
+    /// Whether an app with the level may hold it. A level only limits wallet capabilities.
+    pub(crate) fn is_in_level(self, level: AccessLevel) -> bool {
+        self.shared_capability()
+            .is_none_or(|shared| level.capabilities().contains(&shared))
     }
 }
 

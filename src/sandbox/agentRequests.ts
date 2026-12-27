@@ -61,6 +61,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
             revealsSecrets: false,
             group: 'read',
             grantedByDefault: false,
+            levels: ['readOnly', 'transact'],
           },
           {
             key: 'wallet.send_xch',
@@ -70,6 +71,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
             revealsSecrets: false,
             group: 'actAsking',
             grantedByDefault: false,
+            levels: ['transact'],
           },
         ],
       };
