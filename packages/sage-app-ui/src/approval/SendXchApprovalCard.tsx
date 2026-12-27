@@ -78,7 +78,7 @@ export function SendXchApprovalCard({
             value={`Height ${handle.updatedHeight.toLocaleString()}`}
           />
         ) : null}
-        {summary.clawback ? (
+        {summary.clawback != null ? (
           <ApprovalDetailRow
             label='Clawback'
             value={`You can take it back until ${formatTimestamp(summary.clawback)}. The recipient can only claim it after that.`}

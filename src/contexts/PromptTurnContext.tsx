@@ -58,6 +58,7 @@ export function PromptTurnProvider({ children }: { children: ReactNode }) {
   // Apps are drawn above the page, so they're hidden before a dialog opens.
   const covers = next !== null && next.kind !== 'app';
   const [covered, setCovered] = useState(false);
+  if (covered && !covers) setCovered(false);
   const change = useRef(Promise.resolve());
 
   useEffect(() => {

@@ -134,6 +134,7 @@ export function AgentApprovalDialog({
   const { earlier, similarApprovedAtMs } = approval;
   const earlierAgo = earlier && minutesAgo(earlier.finishedAtMs, now);
   const earlierError = earlier?.error;
+  const sends = ['sendXch', 'createOffer'].includes(approval.body.kind);
 
   return (
     <Dialog open onOpenChange={(open) => !open && void answer(reject)}>
@@ -188,6 +189,11 @@ export function AgentApprovalDialog({
                   You approved the same request {earlierAgo}, and it was done.
                   The agent asks to do it again.
                 </Trans>
+              ) : !sends ? (
+                <Trans>
+                  You approved the same request {earlierAgo}, and it failed. The
+                  error: {earlierError}
+                </Trans>
               ) : (
                 <Trans>
                   You approved the same request {earlierAgo}, and it reported an
@@ -210,7 +216,7 @@ export function AgentApprovalDialog({
             approval={body}
             appName={approval.agentName}
             working={working}
-            callerTextLabel='Text from the agent'
+            callerTextLabel={t`Text from the agent`}
             {...decision.inputs}
           />
         </div>
@@ -242,7 +248,7 @@ export function AgentApprovalDialog({
           </div>
         )}
 
-        <DialogFooter className='items-center'>
+        <DialogFooter className='flex-wrap items-center gap-y-2'>
           <div className='mr-auto text-xs text-muted-foreground'>
             <Trans>Expires in {seconds}s</Trans>
             {queued > 0 && (

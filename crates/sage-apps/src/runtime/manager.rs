@@ -434,33 +434,43 @@ pub(crate) async fn set_covered_by_dialog(
             )
         });
         if is_visible {
-            visible.push((is_modal, label));
+            visible.push((is_modal, label, runtime));
         }
     }
     // Modals last, so that they're focused.
-    visible.sort();
+    visible.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
 
-    for (_, label) in &visible {
+    // One that fails doesn't keep the others from being hidden or shown.
+    let mut result = Ok(());
+    for (_, label, runtime) in &visible {
         // It may have been closed since.
         let Some(webview) = find_webview_in_sage_window(app_handle, label) else {
             continue;
         };
-        if covered {
+        let changed = if covered {
             webview
                 .hide()
-                .map_err(|err| format!("failed to hide webview: {err}"))?;
+                .map_err(|err| format!("failed to hide webview: {err}"))
+        } else if runtime.with_runtime(SageAppRuntimeRecord::visibility)
+            == SageAppRuntimeVisibility::Visible
+        {
+            show_webview(&webview)
         } else {
-            show_webview(&webview)?;
-        }
+            Ok(())
+        };
+        result = result.and(changed);
     }
 
     if covered && !visible.is_empty() {
-        get_sage_webview(app_handle)?
-            .set_focus()
-            .map_err(|err| format!("failed to focus webview: {err}"))?;
+        let focused = get_sage_webview(app_handle).and_then(|webview| {
+            webview
+                .set_focus()
+                .map_err(|err| format!("failed to focus webview: {err}"))
+        });
+        result = result.and(focused);
     }
 
-    Ok(())
+    result
 }
 
 fn show_webview(webview: &Webview) -> Result<(), String> {

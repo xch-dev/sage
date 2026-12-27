@@ -245,12 +245,14 @@ describe("an agent's request", () => {
     await show([request({ similarApprovedAtMs: ago })]);
     expect(dialog()?.textContent).toContain('for this agent 2 minutes ago');
 
-    await change([
-      request({
-        id: 'again',
-        earlier: { finishedAtMs: ago, error: 'No peers' },
-      }),
-    ]);
+    const earlier = { finishedAtMs: ago, error: 'No peers' };
+    await change([request({ id: 'again', earlier })]);
+    expect(dialog()?.textContent).not.toContain('may still have gone through');
+    expect(dialog()?.textContent).toContain('No peers');
+
+    const summary = { address: 'txch1to', amount: '1', fee: '0' };
+    const body = { kind: 'sendXch', summary } as const;
+    await change([request({ id: 'send', earlier, body })]);
     expect(dialog()?.textContent).toContain('may still have gone through');
     expect(dialog()?.textContent).toContain('No peers');
   });
@@ -317,6 +319,22 @@ describe('turns', () => {
     fireEvent.click(button('Reject'));
     await settle();
     expect(host.setCovered).toHaveBeenLastCalledWith(false);
+  });
+
+  it('waits until apps are hidden again, even while they are being shown', async () => {
+    await show([request()]);
+    let shown = (): void => undefined;
+    host.setCovered.mockImplementationOnce(
+      () => new Promise<null>((resolve) => (shown = () => resolve(null))),
+    );
+    await change([]);
+    await change([request({ id: 'second' })]);
+    expect(dialog()).toBeNull();
+
+    shown();
+    await settle();
+    expect(host.setCovered).toHaveBeenLastCalledWith(true);
+    expect(dialog()).not.toBeNull();
   });
 
   it('waits for an app request that can be shown', async () => {

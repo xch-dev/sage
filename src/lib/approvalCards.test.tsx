@@ -73,6 +73,11 @@ describe('the send card', () => {
     ).not.toBeNull();
   });
 
+  it('shows a clawback that has already passed', () => {
+    show({ ...send, summary: { ...send.summary, clawback: 0 } });
+    expect(screen.queryByText('Clawback')).not.toBeNull();
+  });
+
   it('leaves both out when there are none', () => {
     show(send);
     expect(screen.queryByText(/Memo/)).toBeNull();
@@ -96,6 +101,8 @@ describe('text from the caller', () => {
     cleanup();
     show(message);
     expect(screen.queryByText(/Text from the agent/)).toBeNull();
+    // Apps show it whole, as they always have.
+    expect(screen.queryByRole('region')).toBeNull();
   });
 });
 
