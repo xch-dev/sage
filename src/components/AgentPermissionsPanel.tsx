@@ -1,9 +1,16 @@
-import type { AgentCapabilityView, Capability, WalletScope } from '@/bindings';
+import type {
+  AgentCapabilityGroup,
+  AgentCapabilityView,
+  Capability,
+  WalletScope,
+} from '@/bindings';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   agentGrantedPermissions,
   agentRequestedPermissions,
   editorCapabilitiesToAgent,
+  groupAgentDefinitions,
+  replaceGroupCapabilities,
   toEditorDefinitions,
 } from '@/lib/agentPermissions';
 import { t } from '@lingui/core/macro';
@@ -25,6 +32,19 @@ interface AgentPermissionsPanelProps {
   disabled?: boolean;
 }
 
+function groupTitle(group: AgentCapabilityGroup): string {
+  switch (group) {
+    case 'read':
+      return t`Read`;
+    case 'lookUpOnline':
+      return t`Look up online`;
+    case 'actAsking':
+      return t`Act, asks you each time`;
+    case 'actWithoutAsking':
+      return t`Act without asking`;
+  }
+}
+
 export function AgentPermissionsPanel({
   definitions,
   capabilities,
@@ -34,12 +54,13 @@ export function AgentPermissionsPanel({
   wallets,
   disabled = false,
 }: AgentPermissionsPanelProps) {
-  const requested = useMemo(
-    () => agentRequestedPermissions(definitions),
-    [definitions],
-  );
-  const editorDefinitions = useMemo(
-    () => toEditorDefinitions(definitions),
+  const groups = useMemo(
+    () =>
+      groupAgentDefinitions(definitions).map((entry) => ({
+        ...entry,
+        requested: agentRequestedPermissions(entry.definitions),
+        editorDefinitions: toEditorDefinitions(entry.definitions),
+      })),
     [definitions],
   );
   const granted = useMemo(
@@ -59,18 +80,39 @@ export function AgentPermissionsPanel({
       </TabsList>
 
       <TabsContent value='permissions' className='pt-2'>
-        <PermissionEditor
-          requestedPermissions={requested}
-          grantedPermissions={granted}
-          capabilityDefinitions={editorDefinitions}
-          onGrantedPermissionsChange={(next) =>
-            onCapabilitiesChange(editorCapabilitiesToAgent(next.capabilities))
-          }
-          editable={!disabled}
-          collapseUngrantedOptional={false}
-          optionalSectionTitle={t`Capabilities`}
-          emptyText={t`No capabilities are available.`}
-        />
+        <div className='space-y-4'>
+          <p className='text-sm text-muted-foreground'>
+            <Trans>
+              Whatever an agent reads may be sent to the company that runs its
+              AI model.
+            </Trans>
+          </p>
+          {groups.length === 0 && (
+            <p className='text-sm text-muted-foreground'>
+              <Trans>No permissions are available.</Trans>
+            </p>
+          )}
+          {groups.map((entry) => (
+            <PermissionEditor
+              key={entry.group}
+              requestedPermissions={entry.requested}
+              grantedPermissions={granted}
+              capabilityDefinitions={entry.editorDefinitions}
+              onGrantedPermissionsChange={(next) =>
+                onCapabilitiesChange(
+                  replaceGroupCapabilities(
+                    capabilities,
+                    entry.definitions,
+                    editorCapabilitiesToAgent(next.capabilities),
+                  ),
+                )
+              }
+              editable={!disabled}
+              collapseUngrantedOptional={false}
+              optionalSectionTitle={groupTitle(entry.group)}
+            />
+          ))}
+        </div>
       </TabsContent>
 
       <TabsContent value='wallets' className='pt-2'>

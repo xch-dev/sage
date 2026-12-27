@@ -3,13 +3,14 @@ use sage_api::GetDerivations;
 use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{CallResult, MethodParams, WalletMethod, method_error};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletGetPublicKeys;
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletGetPublicKeysParams {

@@ -15,11 +15,12 @@ workspace = true
 
 [dependencies]
 sage = { workspace = true }
-sage-api = { workspace = true, features = ["tauri"] }
+sage-api = { workspace = true, features = ["tauri", "openapi"] }
 sage-auth = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 specta = { workspace = true, features = ["derive"] }
+utoipa = { workspace = true }
 unicode-normalization = { workspace = true }
 async-trait = "0.1.89"
 erased-serde = "0.4.9"

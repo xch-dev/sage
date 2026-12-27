@@ -723,7 +723,19 @@ export type AddressKind = "own" | "burn" | "launcher" | "offer" | "external" | "
  * A registered agent and its grant.
  */
 export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
-export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean }
+/**
+ * How the permissions list groups what agents can be granted.
+ */
+export type AgentCapabilityGroup = "read" | "lookUpOnline" | 
+/**
+ * Acts on the wallet, and asks the user each time.
+ */
+"actAsking" | "actWithoutAsking"
+export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean; group: AgentCapabilityGroup; 
+/**
+ * Whether it's ticked for a new agent.
+ */
+grantedByDefault: boolean }
 export type AgentServerStatus = { running: boolean; enabled: boolean; port: number; 
 /**
  * Why the server failed to start with Sage, while it is still stopped.

@@ -7116,6 +7116,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "erased-serde",
  "futures",
  "hex",
  "rand 0.10.5",
@@ -7125,6 +7126,7 @@ dependencies = [
  "sage",
  "sage-api",
  "sage-auth",
+ "sage-wallet-methods",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7284,6 +7286,7 @@ dependencies = [
  "serde_json",
  "specta",
  "unicode-normalization",
+ "utoipa",
 ]
 
 [[package]]

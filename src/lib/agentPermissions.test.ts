@@ -4,12 +4,14 @@ import {
   agentGrantedPermissions,
   agentRequestedPermissions,
   defaultAgentWalletScope,
+  groupAgentDefinitions,
   hasSelectableWallet,
   hasUnsavedAgentChanges,
   initialAgentCapabilities,
   isAgentStoreUnavailable,
   isValidAgentPort,
   mcpClientSnippets,
+  replaceGroupCapabilities,
   shouldReportAgentLoadError,
   toEditorDefinitions,
 } from './agentPermissions';
@@ -20,6 +22,8 @@ const defA: AgentCapabilityView = {
   description: 'Lists coins.',
   externallyObservable: false,
   revealsSecrets: false,
+  group: 'read',
+  grantedByDefault: true,
 };
 
 const defB: AgentCapabilityView = {
@@ -28,6 +32,8 @@ const defB: AgentCapabilityView = {
   description: 'Lists transactions.',
   externallyObservable: false,
   revealsSecrets: false,
+  group: 'read',
+  grantedByDefault: true,
 };
 
 function agentWith(capabilities: Capability[]): Agent {
@@ -51,6 +57,8 @@ describe('toEditorDefinitions', () => {
         description: 'D',
         externallyObservable: true,
         revealsSecrets: false,
+        group: 'lookUpOnline',
+        grantedByDefault: false,
       },
     ]);
     expect(d).toEqual({
@@ -91,10 +99,10 @@ describe('agentGrantedPermissions', () => {
 });
 
 describe('initialAgentCapabilities', () => {
-  it('grants every definition to a new agent', () => {
-    expect(initialAgentCapabilities(null, [defA, defB])).toEqual([
+  it('grants only the defaults to a new agent', () => {
+    const unticked = { ...defB, grantedByDefault: false };
+    expect(initialAgentCapabilities(null, [defA, unticked])).toEqual([
       defA.key,
-      defB.key,
     ]);
   });
 
@@ -102,6 +110,28 @@ describe('initialAgentCapabilities', () => {
     expect(
       initialAgentCapabilities(agentWith(['wallet.get_coins']), [defA, defB]),
     ).toEqual(['wallet.get_coins']);
+  });
+});
+
+describe('groupAgentDefinitions', () => {
+  it('orders the groups and leaves out empty ones', () => {
+    const online: AgentCapabilityView = { ...defB, group: 'lookUpOnline' };
+    expect(groupAgentDefinitions([online, defA])).toEqual([
+      { group: 'read', definitions: [defA] },
+      { group: 'lookUpOnline', definitions: [online] },
+    ]);
+  });
+});
+
+describe('replaceGroupCapabilities', () => {
+  it('changes only the capabilities in the group', () => {
+    const held: Capability[] = ['wallet.get_coins', 'wallet.get_transactions'];
+    expect(replaceGroupCapabilities(held, [defA], [])).toEqual([
+      'wallet.get_transactions',
+    ]);
+    expect(replaceGroupCapabilities([], [defA], ['wallet.get_coins'])).toEqual([
+      'wallet.get_coins',
+    ]);
   });
 });
 

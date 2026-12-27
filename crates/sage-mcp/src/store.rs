@@ -651,7 +651,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "UPDATE sage_agents SET capabilities_json = '[\"wallet.get_coins\",\"wallet.not_a_capability\",\"wallet.send_xch\",\"wallet.get_secret_key\"]'",
+            "UPDATE sage_agents SET capabilities_json = '[\"wallet.get_coins\",\"wallet.not_a_capability\",\"wallet.send_xch_auto_submit\",\"wallet.get_secret_key\"]'",
         )
         .execute(store.pool())
         .await
@@ -661,6 +661,25 @@ mod tests {
             agents[0].capabilities,
             BTreeSet::from([Capability::WalletGetCoins])
         );
+    }
+
+    #[tokio::test]
+    async fn keys_that_were_ignored_before_are_not_revived() {
+        let dir = TempDir::new().unwrap();
+        let store = AgentStore::open(dir.path()).await.unwrap();
+        let kept = agent("a", &[Capability::WalletGetCoins]);
+        store.insert_agent(&kept, "h").await.unwrap();
+        // As a database from before the migration.
+        for sql in [
+            "DELETE FROM _sqlx_migrations WHERE version >= 2",
+            "UPDATE sage_agents SET capabilities_json = '[\"wallet.get_contacts\",\"wallet.get_coins\"]'",
+        ] {
+            sqlx::query(sql).execute(store.pool()).await.unwrap();
+        }
+        store.close().await;
+
+        let store = AgentStore::open(dir.path()).await.unwrap();
+        assert_eq!(store.list_agents().await.unwrap(), [kept]);
     }
 
     #[tokio::test]

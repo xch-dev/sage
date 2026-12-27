@@ -3,6 +3,7 @@ use sage_api::wallet_connect::GetAssetBalance;
 use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{
     CallResult, MethodError, MethodParams, WalletAssetCoinType, WalletMethod, method_error,
@@ -11,7 +12,7 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub struct WalletGetAssetBalance;
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletGetAssetBalanceParams {

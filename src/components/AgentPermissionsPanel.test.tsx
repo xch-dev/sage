@@ -20,6 +20,8 @@ const definitions: AgentCapabilityView[] = [
     description: 'Lists coins.',
     externallyObservable: false,
     revealsSecrets: false,
+    group: 'read',
+    grantedByDefault: true,
   },
   {
     key: 'wallet.get_transactions',
@@ -27,6 +29,17 @@ const definitions: AgentCapabilityView[] = [
     description: 'Lists transactions.',
     externallyObservable: false,
     revealsSecrets: false,
+    group: 'read',
+    grantedByDefault: true,
+  },
+  {
+    key: 'wallet.resolve_handle',
+    label: 'Look up handles',
+    description: 'Looks up handles.',
+    externallyObservable: true,
+    revealsSecrets: false,
+    group: 'lookUpOnline',
+    grantedByDefault: false,
   },
 ];
 
@@ -61,6 +74,20 @@ describe('AgentPermissionsPanel', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Read coins/ }));
 
     expect(onCapabilitiesChange).toHaveBeenCalledWith([]);
+  });
+
+  it('groups capabilities and keeps the other groups when one changes', () => {
+    const onCapabilitiesChange = renderPanel();
+
+    expect(screen.queryByText('Read')).not.toBeNull();
+    expect(screen.queryByText('Look up online')).not.toBeNull();
+    expect(screen.queryByText('Act without asking')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Look up handles/ }));
+
+    expect(onCapabilitiesChange).toHaveBeenCalledWith([
+      'wallet.get_coins',
+      'wallet.resolve_handle',
+    ]);
   });
 
   it('shows the wallet editor on the Wallets tab', () => {

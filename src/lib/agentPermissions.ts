@@ -1,5 +1,6 @@
 import type {
   Agent,
+  AgentCapabilityGroup,
   AgentCapabilityView,
   Capability,
   WalletScope,
@@ -65,7 +66,41 @@ export function initialAgentCapabilities(
   agent: Agent | null,
   definitions: AgentCapabilityView[],
 ): Capability[] {
-  return agent ? agent.capabilities : definitionKeys(definitions);
+  return agent
+    ? agent.capabilities
+    : definitionKeys(
+        definitions.filter((definition) => definition.grantedByDefault),
+      );
+}
+
+const GROUP_ORDER: AgentCapabilityGroup[] = [
+  'read',
+  'lookUpOnline',
+  'actAsking',
+  'actWithoutAsking',
+];
+
+// The groups that have something to grant, in the order they're shown.
+export function groupAgentDefinitions(
+  definitions: AgentCapabilityView[],
+): { group: AgentCapabilityGroup; definitions: AgentCapabilityView[] }[] {
+  return GROUP_ORDER.map((group) => ({
+    group,
+    definitions: definitions.filter((definition) => definition.group === group),
+  })).filter((entry) => entry.definitions.length > 0);
+}
+
+// Each group has its own editor, so a change in one keeps what the others grant.
+export function replaceGroupCapabilities(
+  capabilities: Capability[],
+  group: AgentCapabilityView[],
+  next: Capability[],
+): Capability[] {
+  const keys = new Set(definitionKeys(group));
+  return [
+    ...capabilities.filter((capability) => !keys.has(capability)),
+    ...next.filter((capability) => keys.has(capability)),
+  ];
 }
 
 export function defaultAgentWalletScope(

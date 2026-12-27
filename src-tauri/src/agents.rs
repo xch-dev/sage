@@ -3,8 +3,9 @@ use std::{collections::BTreeSet, fmt, future::Future, path::Path, pin::Pin};
 use sage_api::ErrorKind;
 use sage_auth::{CallerId, Capability, Gate, WalletScope, validate_grant};
 use sage_mcp::{
-    Agent, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
-    DEFAULT_AGENT_SERVER_PORT, grantable_capabilities, start_agent_server, unix_timestamp_ms,
+    Agent, AgentCapabilityGroup, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
+    DEFAULT_AGENT_SERVER_PORT, capability_group, grantable_capabilities, is_default_capability,
+    start_agent_server, unix_timestamp_ms,
 };
 use serde::{Deserialize, Serialize};
 use specta::{Type, specta};
@@ -41,6 +42,9 @@ pub struct AgentCapabilityView {
     pub description: String,
     pub externally_observable: bool,
     pub reveals_secrets: bool,
+    pub group: AgentCapabilityGroup,
+    /// Whether it's ticked for a new agent.
+    pub granted_by_default: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -131,7 +135,6 @@ fn validate_capabilities(
     }
 
     let capabilities = capabilities.into_iter().collect();
-    // Refuses nothing while every tool is a harmless read, but applies the shared rules to later ones.
     validate_grant(&CallerId::Agent(agent_id.to_string()), &capabilities)
         .map_err(|err| err.to_string())?;
     Ok(capabilities)
@@ -214,6 +217,8 @@ fn capability_views() -> Vec<AgentCapabilityView> {
             description: capability.description().to_string(),
             externally_observable: capability.externally_observable(),
             reveals_secrets: capability.reveals_secrets(),
+            group: capability_group(capability),
+            granted_by_default: is_default_capability(capability),
         })
         .collect()
 }
