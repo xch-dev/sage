@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use chia_wallet_sdk::{
     chia::consensus::{
@@ -12,8 +15,10 @@ use chia_wallet_sdk::{
     },
     clvm_utils::{TreeHash, tree_hash, tree_hash_from_bytes},
     prelude::*,
+    types::default_constants,
 };
 use sage_database::OfferStatus;
+use tokio::time::timeout;
 use tracing::warn;
 
 use crate::{MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
@@ -39,13 +44,14 @@ pub struct OfferSettlement {
 }
 
 impl OfferSettlement {
+    /// Pass the non-ephemeral inputs returned by `offer.cancellable_coin_spends()`.
     pub fn new(
         offer: &Offer,
         inputs: &[CoinSpend],
         genesis_challenge: Bytes32,
     ) -> Result<Self, WalletError> {
         let settlement_coins = offer.offered_coins().flatten();
-        let singletons = forwardable_spends(offer, inputs, &settlement_coins)?;
+        let singletons = forwardable_spends(offer, inputs, &settlement_coins, genesis_challenge)?;
 
         Ok(Self {
             genesis_challenge,
@@ -71,8 +77,7 @@ impl OfferSettlement {
         })
     }
 
-    /// The coins whose states [`Self::status`] needs: the settlement coins, and the coins of
-    /// the maker's spends.
+    /// The settlement coins and all the maker inputs to look up together.
     pub fn coin_ids(&self) -> impl Iterator<Item = Bytes32> + '_ {
         self.settlement_coin_ids
             .iter()
@@ -82,10 +87,11 @@ impl OfferSettlement {
     }
 
     /// Only return a terminal status when this peer has enough information to decide it.
-    pub async fn status(
+    pub(crate) async fn status(
         &self,
         peer: &WalletPeer,
         coin_states: &HashMap<Bytes32, CoinState>,
+        successors: &mut HashMap<Bytes32, CoinState>,
     ) -> Result<Option<OfferStatus>, WalletError> {
         let height = self.settlement_height(peer, coin_states).await?;
         if height.is_none()
@@ -114,16 +120,34 @@ impl OfferSettlement {
                 }
                 continue;
             };
-            if !follow_singleton(
-                peer,
-                self.genesis_challenge,
-                spend,
-                *state,
-                height,
-                &mut matched,
+            // Bound the entire walk as well as each individual request.
+            let found = timeout(
+                Duration::from_secs(30),
+                follow_singleton(
+                    peer,
+                    self.genesis_challenge,
+                    spend,
+                    *state,
+                    height,
+                    &mut matched,
+                    successors,
+                ),
             )
-            .await?
-            {
+            .await??;
+            if !found {
+                // The offer could have settled and the tip moved again after
+                // the initial lookup. Never cancel on a mix of two snapshots.
+                if height.is_none() {
+                    let before = self
+                        .coin_ids()
+                        .filter_map(|id| coin_states.get(&id).copied());
+                    let now = peer
+                        .fetch_coins(self.coin_ids().collect(), self.genesis_challenge)
+                        .await?;
+                    if before.ne(now) {
+                        return Err(WalletError::Reorg);
+                    }
+                }
                 return Ok(Some(OfferStatus::Cancelled));
             }
         }
@@ -184,7 +208,7 @@ impl OfferSettlement {
         Ok(Some(height))
     }
 
-    /// Like [`Self::status`], but tries each peer in turn until one answers. The coin states
+    /// Tries each peer in turn until one answers. The coin states
     /// are still the ones the caller fetched, so a peer that's behind them reports an error for a
     /// missing spend rather than that the offer wasn't taken.
     pub async fn status_on_peers(
@@ -195,7 +219,7 @@ impl OfferSettlement {
         let mut last_error = WalletError::NoPeers;
 
         for peer in peers.iter().take(MAX_PEER_ATTEMPTS) {
-            match self.status(peer, coin_states).await {
+            match self.status(peer, coin_states, &mut HashMap::new()).await {
                 Ok(status) => return Ok(status),
                 Err(error) => {
                     warn!(
@@ -218,6 +242,7 @@ fn forwardable_spends(
     offer: &Offer,
     inputs: &[CoinSpend],
     settlement_coins: &[Coin],
+    genesis_challenge: Bytes32,
 ) -> Result<HashMap<Bytes32, CoinSpend>, WalletError> {
     let settlement_parents = settlement_coins
         .iter()
@@ -255,7 +280,10 @@ fn forwardable_spends(
 
     let mut state = ParseState::default();
     let mut bundle = SpendBundleConditions::default();
-    let mut cost = MAINNET_CONSTANTS.max_block_cost_clvm;
+    // Only classify the spends here. The node enforces the block's cost rules
+    // and the signatures when the complete offer is submitted.
+    let constants = default_constants(genesis_challenge, genesis_challenge);
+    let mut cost = u64::MAX;
     for spend in &offer.spend_bundle().coin_spends {
         let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
         let solution = spend.solution.to_clvm(&mut allocator)?;
@@ -271,12 +299,12 @@ fn forwardable_spends(
             puzzle_hash,
             amount,
             conditions,
-            ConsensusFlags::empty(),
+            ConsensusFlags::COST_CONDITIONS | ConsensusFlags::DONT_VALIDATE_SIGNATURE,
             &mut cost,
             0,
             0,
             0,
-            &MAINNET_CONSTANTS,
+            &constants,
         )
         .is_err()
         {
@@ -309,9 +337,9 @@ async fn follow_singleton(
     mut state: CoinState,
     settlement_height: Option<u32>,
     matched: &mut HashSet<Bytes32>,
+    successors: &mut HashMap<Bytes32, CoinState>,
 ) -> Result<bool, WalletError> {
     let mut parent = None;
-    let mut children = Vec::new().into_iter();
     while let Some(height) = state.spent_height {
         if settlement_height.is_some_and(|target| height > target) {
             return Ok(false);
@@ -343,31 +371,53 @@ async fn follow_singleton(
             }
         }
 
-        if children.len() == 0 {
-            // Each possible successor has a predictable id. Fetch a batch at
-            // once, including the parent so a stale peer or reorg can't turn
-            // a missing successor into cancellation. fetch_coins preserves order.
-            let ids = std::iter::successors(Some(state.coin), |coin| Some(successor(coin)))
-                .take(1 + SUCCESSORS_PER_REQUEST)
-                .map(|coin| coin.coin_id())
-                .collect();
-            children = peer.fetch_coins(ids, genesis_challenge).await?.into_iter();
-            if children.next() != Some(state) {
-                return Err(WalletError::PeerMisbehaved);
-            }
+        if !successors.contains_key(&id) {
+            fetch_successors(peer, genesis_challenge, state, successors).await?;
         }
-
-        let Some(child) = children.next() else {
+        let Some(child) = successors.get(&id) else {
             return Ok(false);
         };
-        if child.coin != successor(&state.coin)
-            || child.created_height != Some(height)
-            || child.spent_height.is_some_and(|spent| spent < height)
-        {
+        if child.created_height != Some(height) {
             return Err(WalletError::PeerMisbehaved);
         }
         parent = Some(state.coin);
-        state = child;
+        state = *child;
     }
     Ok(settlement_height.is_none())
+}
+
+/// Cache contiguous links for offers sharing a singleton on this peer.
+async fn fetch_successors(
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    state: CoinState,
+    successors: &mut HashMap<Bytes32, CoinState>,
+) -> Result<(), WalletError> {
+    // The next ids are predictable. Include the starting coin to distinguish
+    // a broken lineage from a peer behind the first lookup.
+    let ids = std::iter::successors(Some(state.coin), |coin| Some(successor(coin)))
+        .take(1 + SUCCESSORS_PER_REQUEST)
+        .map(|coin| coin.coin_id())
+        .collect();
+    let mut batch = peer.fetch_coins(ids, genesis_challenge).await?.into_iter();
+    if batch.next() != Some(state) {
+        return Err(WalletError::PeerMisbehaved);
+    }
+
+    // fetch_coins preserves request order and omits unknown coins.
+    let mut previous = state;
+    for child in batch {
+        let Some(created) = child.created_height else {
+            return Err(WalletError::PeerMisbehaved);
+        };
+        if child.coin != successor(&previous.coin)
+            || Some(created) != previous.spent_height
+            || child.spent_height.is_some_and(|spent| spent < created)
+        {
+            return Err(WalletError::PeerMisbehaved);
+        }
+        successors.insert(previous.coin.coin_id(), child);
+        previous = child;
+    }
+    Ok(())
 }

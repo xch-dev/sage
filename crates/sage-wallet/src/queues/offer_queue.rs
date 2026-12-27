@@ -132,8 +132,12 @@ impl OfferQueue {
         // rather than being considered cancelled or expired when they may have been taken.
         let mut unchecked_offer_ids = HashSet::new();
 
+        let mut successors = HashMap::new();
         for (&offer_id, settlement) in &settlements {
-            match settlement.status(&peer, &chain_coin_states).await {
+            match settlement
+                .status(&peer, &chain_coin_states, &mut successors)
+                .await
+            {
                 Ok(Some(status)) => {
                     new_offer_statuses.insert(offer_id, status);
                 }
@@ -459,7 +463,7 @@ mod tests {
         let mut ctx = SpendContext::new();
         let payment = quoted_spend(
             Bytes32::new([3; 32]),
-            1000,
+            900,
             Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 900, Memos::None),
         )?;
         let bundle = |conditions| -> anyhow::Result<_> {
@@ -519,7 +523,12 @@ mod tests {
         // The offer summary may ask a peer behind the coin states for the singleton's child.
         let behind = PeerSimulator::new().await?;
         let stale = WalletPeer::new(behind.connect().await?);
-        assert!(settlement.status(&stale, &states).await.is_err());
+        assert!(
+            settlement
+                .status(&stale, &states, &mut HashMap::new())
+                .await
+                .is_err()
+        );
         assert_eq!(
             settlement
                 .status_on_peers(&[stale, peer.clone()], &states)
@@ -527,6 +536,19 @@ mod tests {
             None
         );
 
+        // A different rollover in the settlement block must not mask the take.
+        let parent = peer
+            .fetch_coin(tip.parent_coin_info, queue.genesis_challenge)
+            .await?
+            .coin;
+        let concurrent = singleton_spend(parent.parent_coin_info, 1, Conditions::new(), None)?;
+        let ack = peer
+            .send_transaction(SpendBundle::new(vec![concurrent], Signature::default()))
+            .await?;
+        assert_eq!(ack.status, 1, "{ack:?}");
+        let first_in_block = tip;
+        tip = Coin::new(tip.coin_id(), tip.puzzle_hash, tip.amount);
+        let check = settlement;
         // Submit the unchanged offer. The node rewrites the singleton's lineage.
         let settlement = offer.offered_coins().xch[0];
         let take = CoinSpend::new(
@@ -549,8 +571,35 @@ mod tests {
         let current = peer.fetch_coin(tip.coin_id(), genesis).await?;
         let settled = peer.fetch_coin(settlement.coin_id(), genesis).await?;
         assert_eq!(current.spent_height, settled.created_height);
+        assert_eq!(
+            peer.fetch_coin(first_in_block.coin_id(), genesis)
+                .await?
+                .spent_height,
+            settled.created_height
+        );
         let confirmed = peer.fetch_coin_spend(tip.coin_id(), genesis).await?;
         assert_ne!(taken.coin_spends[1].solution, confirmed.solution);
+
+        // Settlement and a change of puzzle can happen between the initial
+        // batch and looking up the descendants. Retry an outdated snapshot.
+        let change = singleton_spend(
+            tip.parent_coin_info,
+            1,
+            Conditions::new(),
+            Some([7; 32].into()),
+        )?;
+        let ack = peer
+            .send_transaction(SpendBundle::new(vec![change], Signature::default()))
+            .await?;
+        assert_eq!(ack.status, 1, "{ack:?}");
+        sim.farm_block(1).await;
+        assert!(
+            check
+                .status(&peer, &states, &mut HashMap::new())
+                .await
+                .is_err(),
+            "outdated snapshot"
+        );
 
         // An offer requiring both the ancestor and the tip spends cannot use
         // the single confirmed solution as evidence for both of them.
@@ -608,7 +657,7 @@ mod tests {
                 old.spent_height = old.spent_height.map(|height| height + 1);
                 assert!(
                     check
-                        .status(&peer, &HashMap::from([(id, old)]))
+                        .status(&peer, &HashMap::from([(id, old)]), &mut HashMap::new())
                         .await
                         .is_err()
                 );
@@ -620,6 +669,35 @@ mod tests {
                 "parent amount {amount}"
             );
         }
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_singleton_uses_offer_network() -> anyhow::Result<()> {
+        let sim = PeerSimulator::new().await?;
+        let peer = WalletPeer::new(sim.connect().await?);
+        let roll = singleton_spend([2; 32].into(), 1, Conditions::new(), None)?;
+        // The mainnet signature suffix is ordinary message data on Testnet11.
+        let pk = SecretKey::from_seed(&[42; 32]).public_key();
+        let payment = quoted_spend(
+            [3; 32].into(),
+            1000,
+            Conditions::new()
+                .with(AggSigUnsafe::new(
+                    pk,
+                    MAINNET_CONSTANTS.genesis_challenge.to_vec().into(),
+                ))
+                .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 900, Memos::None),
+        )?;
+        let bundle = SpendBundle::new(vec![payment, roll.clone()], Signature::default());
+        let mut queue = active_offer_queue(&peer, &[&bundle]).await?;
+        sim.lock().await.insert_coin(roll.coin);
+        sim.lock().await.spend_coins(vec![roll], &[])?;
+        queue.process_batch().await?;
+        assert_eq!(
+            queue.db.offer(bundle.name()).await?.unwrap().status,
+            OfferStatus::Active
+        );
         Ok(())
     }
 
@@ -656,7 +734,27 @@ mod tests {
             .into_iter()
             .map(|s| (s.coin.coin_id(), s))
             .collect();
-        assert_eq!(settlement.status(&peer, &states).await?, None);
+        assert_eq!(
+            settlement
+                .status(&peer, &states, &mut HashMap::new())
+                .await?,
+            None
+        );
+        let tip = singleton_spend(
+            roll.coin.parent_coin_info,
+            1,
+            Conditions::new(),
+            Some([7; 32].into()),
+        )?;
+        // Spend the live tip into a different puzzle after the first batch.
+        sim.lock().await.spend_coins(vec![roll], &[])?;
+        sim.lock().await.spend_coins(vec![tip], &[])?;
+        assert_eq!(
+            settlement
+                .status(&peer, &states, &mut HashMap::new())
+                .await?,
+            Some(OfferStatus::Cancelled)
+        );
         Ok(())
     }
 
