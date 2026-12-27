@@ -23,6 +23,30 @@ use tracing::warn;
 
 use crate::{MAX_PEER_ATTEMPTS, WalletError, WalletPeer};
 
+/// Shared only by the offers checked against one peer in one batch.
+#[derive(Default)]
+pub(crate) struct OfferLookup {
+    successors: HashMap<Bytes32, CoinState>,
+    solutions: HashMap<(Bytes32, u32), TreeHash>,
+}
+
+impl OfferLookup {
+    async fn solution_hash(
+        &mut self,
+        peer: &WalletPeer,
+        id: Bytes32,
+        height: u32,
+    ) -> Result<TreeHash, WalletError> {
+        if let Some(hash) = self.solutions.get(&(id, height)) {
+            return Ok(*hash);
+        }
+        let (_, solution) = peer.fetch_puzzle_solution(id, height).await?;
+        let hash = tree_hash_from_bytes(&solution)?;
+        self.solutions.insert((id, height), hash);
+        Ok(hash)
+    }
+}
+
 /// What taking an offer leaves on-chain: its settlement coins, created by the maker's spends.
 ///
 /// A settlement coin's id only depends on its parent, the settlement puzzle hash, and the amount,
@@ -91,9 +115,9 @@ impl OfferSettlement {
         &self,
         peer: &WalletPeer,
         coin_states: &HashMap<Bytes32, CoinState>,
-        successors: &mut HashMap<Bytes32, CoinState>,
+        lookup: &mut OfferLookup,
     ) -> Result<Option<OfferStatus>, WalletError> {
-        let height = self.settlement_height(peer, coin_states).await?;
+        let height = self.settlement_height(peer, coin_states, lookup).await?;
         if height.is_none()
             && self.inputs.iter().any(|id| {
                 coin_states
@@ -130,23 +154,21 @@ impl OfferSettlement {
                     *state,
                     height,
                     &mut matched,
-                    successors,
+                    lookup,
                 ),
             )
             .await??;
             if !found {
                 // The offer could have settled and the tip moved again after
                 // the initial lookup. Never cancel on a mix of two snapshots.
-                if height.is_none() {
-                    let before = self
-                        .coin_ids()
-                        .filter_map(|id| coin_states.get(&id).copied());
-                    let now = peer
-                        .fetch_coins(self.coin_ids().collect(), self.genesis_challenge)
-                        .await?;
-                    if before.ne(now) {
-                        return Err(WalletError::Reorg);
-                    }
+                let before = self
+                    .coin_ids()
+                    .filter_map(|id| coin_states.get(&id).copied());
+                let now = peer
+                    .fetch_coins(self.coin_ids().collect(), self.genesis_challenge)
+                    .await?;
+                if before.ne(now) {
+                    return Err(WalletError::Reorg);
                 }
                 return Ok(Some(OfferStatus::Cancelled));
             }
@@ -161,6 +183,7 @@ impl OfferSettlement {
         &self,
         peer: &WalletPeer,
         coin_states: &HashMap<Bytes32, CoinState>,
+        lookup: &mut OfferLookup,
     ) -> Result<Option<u32>, WalletError> {
         // Taking the offer spends all of the maker's coins in one block, creating every
         // settlement coin in it.
@@ -198,9 +221,7 @@ impl OfferSettlement {
                 return Ok(None);
             };
 
-            let (_puzzle, solution) = peer.fetch_puzzle_solution(coin_id, height).await?;
-
-            if tree_hash_from_bytes(&solution).ok() != Some(solution_hash) {
+            if lookup.solution_hash(peer, coin_id, height).await? != solution_hash {
                 return Ok(None);
             }
         }
@@ -219,7 +240,10 @@ impl OfferSettlement {
         let mut last_error = WalletError::NoPeers;
 
         for peer in peers.iter().take(MAX_PEER_ATTEMPTS) {
-            match self.status(peer, coin_states, &mut HashMap::new()).await {
+            match self
+                .status(peer, coin_states, &mut OfferLookup::default())
+                .await
+            {
                 Ok(status) => return Ok(status),
                 Err(error) => {
                     warn!(
@@ -337,15 +361,23 @@ async fn follow_singleton(
     mut state: CoinState,
     settlement_height: Option<u32>,
     matched: &mut HashSet<Bytes32>,
-    successors: &mut HashMap<Bytes32, CoinState>,
+    lookup: &mut OfferLookup,
 ) -> Result<bool, WalletError> {
+    // A fast-forward needs the original puzzle and amount on the target
+    // and its immediate parent. Intermediate generations may differ.
+    let matches =
+        |coin: Coin| coin.puzzle_hash == spend.coin.puzzle_hash && coin.amount == spend.coin.amount;
     let mut parent = None;
     while let Some(height) = state.spent_height {
         if settlement_height.is_some_and(|target| height > target) {
             return Ok(false);
         }
         let id = state.coin.coin_id();
-        if settlement_height == Some(height) && !matched.contains(&id) {
+        if settlement_height == Some(height)
+            && !matched.contains(&id)
+            && matches(state.coin)
+            && parent.is_none_or(matches)
+        {
             let expected = if let Some(parent) = parent {
                 let mut allocator = Allocator::new();
                 let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
@@ -364,17 +396,16 @@ async fn follow_singleton(
             } else {
                 tree_hash_from_bytes(&spend.solution)?
             };
-            let (_, solution) = peer.fetch_puzzle_solution(id, height).await?;
-            if tree_hash_from_bytes(&solution).ok() == Some(expected) {
+            if lookup.solution_hash(peer, id, height).await? == expected {
                 matched.insert(id);
                 return Ok(true);
             }
         }
 
-        if !successors.contains_key(&id) {
-            fetch_successors(peer, genesis_challenge, state, successors).await?;
+        if !lookup.successors.contains_key(&id) {
+            fetch_successors(peer, genesis_challenge, state, &mut lookup.successors).await?;
         }
-        let Some(child) = successors.get(&id) else {
+        let Some(child) = lookup.successors.get(&id) else {
             return Ok(false);
         };
         if child.created_height != Some(height) {
@@ -383,7 +414,7 @@ async fn follow_singleton(
         parent = Some(state.coin);
         state = *child;
     }
-    Ok(settlement_height.is_none())
+    Ok(settlement_height.is_none() && matches(state.coin) && parent.is_none_or(matches))
 }
 
 /// Cache contiguous links for offers sharing a singleton on this peer.
@@ -404,6 +435,21 @@ async fn fetch_successors(
         return Err(WalletError::PeerMisbehaved);
     }
 
+    // A change of puzzle or amount breaks the prediction. Follow the
+    // singleton's actual odd child, if any, and resume from there.
+    if batch.len() == 0 {
+        if let Some(child) = peer.try_fetch_singleton_child(state.coin.coin_id()).await? {
+            if child.created_height != state.spent_height
+                || child
+                    .spent_height
+                    .is_some_and(|height| Some(height) < state.spent_height)
+            {
+                return Err(WalletError::PeerMisbehaved);
+            }
+            successors.insert(state.coin.coin_id(), child);
+        }
+        return Ok(());
+    }
     // fetch_coins preserves request order and omits unknown coins.
     let mut previous = state;
     for child in batch {
