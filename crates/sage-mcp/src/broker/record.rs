@@ -117,6 +117,10 @@ pub(super) struct Record {
     pub(super) capability: Option<Capability>,
     /// The earlier request that the agent asked to do again.
     pub(super) repeat_of: Option<String>,
+    /// How that one ended, which is still shown once it has been forgotten.
+    pub(super) earlier: Option<EarlierAgentRequest>,
+    /// When the user had last approved another request of this kind.
+    pub(super) similar_approved_at_ms: Option<u64>,
     pub(super) expires_at_ms: u64,
     pub(super) approved_at_ms: Option<u64>,
     pub(super) progress: Progress,

@@ -25,7 +25,8 @@ pub enum WalletCall {
     SignMessage(SignMessageWithPublicKey),
     CreateOffer {
         offer: MakeOffer,
-        /// What the user is shown. The offer isn't made if it would pay anything else.
+        /// What the user is shown, once `WalletCallMethod::complete` has priced them. The offer isn't
+        /// made if it would pay anything else.
         royalties: MakeOfferRoyalties,
     },
 }
@@ -169,6 +170,7 @@ pub async fn start_prepared_call(
     method: &dyn WalletCallMethod,
     call: WalletCall,
 ) -> Result<Started, CallError> {
+    let call = method.complete(gate, call).await?;
     match Box::pin(call.clone().run(gate.session(source))).await {
         Ok(result) => Ok(Started::Done(result)),
         Err(GateError::NeedsApproval(needed)) => {

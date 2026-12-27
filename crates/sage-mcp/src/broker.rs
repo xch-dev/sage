@@ -161,6 +161,17 @@ impl Requests {
         }
         self.forget_failed(agent_id);
 
+        let earlier = repeat_of.as_deref().and_then(|earlier| {
+            let record = self.records.iter().find(|record| record.id == earlier)?;
+            match &record.progress {
+                Progress::Finished { at_ms, outcome, .. } => Some(EarlierAgentRequest {
+                    finished_at_ms: *at_ms,
+                    error: outcome.as_ref().err().map(|err| err.message.clone()),
+                }),
+                _ => None,
+            }
+        });
+        let similar_approved_at_ms = self.approved_at_ms(agent_id, identity.tool);
         let id = Uuid::new_v4().to_string();
         self.records.push(Record {
             id: id.clone(),
@@ -168,6 +179,8 @@ impl Requests {
             identity,
             capability,
             repeat_of,
+            earlier,
+            similar_approved_at_ms,
             expires_at_ms: now_ms.saturating_add(APPROVAL_TIMEOUT_MS),
             approved_at_ms: None,
             progress: Progress::Preparing,
@@ -178,6 +191,14 @@ impl Requests {
             new: true,
             repeated: false,
         })
+    }
+
+    /// When the user last approved a request of this kind from the agent.
+    fn approved_at_ms(&self, agent_id: &str, tool: &str) -> Option<u64> {
+        let similar =
+            |record: &&Record| record.agent_id == agent_id && record.identity.tool == tool;
+        let similar = self.records.iter().filter(similar);
+        similar.filter_map(|record| record.approved_at_ms).max()
     }
 
     /// Makes room for one more. Agents can make requests that fail without the user's help, so
@@ -485,7 +506,19 @@ impl AgentBroker {
                 token_hash: agent.token_hash.clone(),
                 work: Work::Grant(missing),
             };
-            self.ask(Pendable::Other(id), ask);
+            let broker = self.clone();
+            let agent = agent.clone();
+            self.supervise(placed.id.clone(), false, async move {
+                // Checked again now that there's a request to close, in case it was stopped before.
+                match broker.agent(&agent).await {
+                    Ok(_) => broker.ask(Pendable::Other(id), ask),
+                    Err(err) => {
+                        let now_ms = broker.now();
+                        let mut requests = broker.requests();
+                        requests.finish(&ask.record_id, Err(err), false, now_ms);
+                    }
+                }
+            });
         }
         self.wait(agent, &placed.id, placed.repeated, deadline)
             .await
@@ -757,6 +790,9 @@ impl AgentBroker {
             }),
             Ok(value) => Ok(CallOutcome::Done(value)),
             Err(mut error) => {
+                if *ran && sends(record.identity.tool) && error.code == "internal_error" {
+                    error.add(MAY_HAVE_BEEN_SENT);
+                }
                 if repeated {
                     error.add(&format!(
                         "This is the result of an identical request that already ran. To ask the \
@@ -778,10 +814,7 @@ impl AgentBroker {
             let own = record(&pending.data.record_id)?;
             let agent = agents.iter().find(|agent| agent.id == own.agent_id)?;
             let namesakes = agents.iter().filter(|other| other.name == agent.name);
-            let earlier = own.repeat_of.as_deref().and_then(record);
-            let similar = requests.records.iter().filter(|other| {
-                other.agent_id == own.agent_id && other.identity.tool == own.identity.tool
-            });
+            let similar = requests.approved_at_ms(&own.agent_id, own.identity.tool);
             Some(PendingAgentApproval {
                 id: own.id.clone(),
                 agent_id: agent.id.clone(),
@@ -793,14 +826,8 @@ impl AgentBroker {
                 body: pending.data.work.body(),
                 created_at_ms: pending.created_at_ms(),
                 expires_at_ms: pending.expires_at_ms(),
-                earlier: earlier.and_then(|record| match &record.progress {
-                    Progress::Finished { at_ms, outcome, .. } => Some(EarlierAgentRequest {
-                        finished_at_ms: *at_ms,
-                        error: outcome.as_ref().err().map(|err| err.message.clone()),
-                    }),
-                    _ => None,
-                }),
-                similar_approved_at_ms: similar.filter_map(|other| other.approved_at_ms).max(),
+                earlier: own.earlier.clone(),
+                similar_approved_at_ms: similar.max(own.similar_approved_at_ms),
             })
         });
         Ok(pending.collect())
@@ -882,11 +909,7 @@ impl AgentBroker {
                 Ok(output) => (tool.encode(&*output), true),
                 Err(err) => {
                     let ran = matches!(err, CallError::Method(_));
-                    let mut error = ToolError::from_call(tool, method, err);
-                    if ran && sends(tool.name) && error.code == "internal_error" {
-                        error.add(MAY_HAVE_BEEN_SENT);
-                    }
-                    (Err(error), ran)
+                    (Err(ToolError::from_call(tool, method, err)), ran)
                 }
             };
             broker.finish_approved(&id, outcome, ran);

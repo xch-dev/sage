@@ -138,7 +138,7 @@ const DEFAULT_CAT_PRECISION: u8 = 3;
 const XCH_PRECISION: u8 = 12;
 
 /// 9999-12-31T23:59:59Z. A later expiry can't be shown as a date on the approval.
-const MAX_EXPIRES_AT_SECOND: u64 = 253_402_300_799;
+pub(crate) const MAX_EXPIRES_AT_SECOND: u64 = 253_402_300_799;
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -351,7 +351,7 @@ fn validate_params(
     Ok(offer)
 }
 
-fn now_seconds() -> u64 {
+pub(crate) fn now_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
@@ -616,11 +616,19 @@ impl WalletMethod for WalletCreateOffer {
 
 #[async_trait]
 impl WalletCallMethod for WalletCreateOffer {
-    /// Prices the royalties as well. Requesting a royalty NFT makes the offer pay its royalty, so
-    /// the user has to see and approve them.
-    async fn call(&self, gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+    async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
         let params: WalletCreateOfferParams = params.required(self.name())?;
         let offer = validate_params(&params, now_seconds())?.to_request();
+        let royalties = MakeOfferRoyalties::default();
+        Ok(WalletCall::CreateOffer { offer, royalties })
+    }
+
+    /// Prices the royalties. Requesting a royalty NFT makes the offer pay its royalty, so the user
+    /// has to see and approve them.
+    async fn complete(&self, gate: &Gate, call: WalletCall) -> Result<WalletCall, CallError> {
+        let WalletCall::CreateOffer { offer, .. } = call else {
+            return Ok(call);
+        };
         let royalties = gate
             .owner()
             .make_offer_royalties(offer.clone())

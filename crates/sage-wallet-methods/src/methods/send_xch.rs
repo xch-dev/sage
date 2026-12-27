@@ -9,8 +9,9 @@ use specta::Type;
 use utoipa::ToSchema;
 
 use crate::{
-    CallError, MethodError, MethodParams, WalletApprovalBody, WalletApprovalResponse, WalletCall,
-    WalletCallMethod, WalletMethod, WalletSendXchHandle,
+    CallError, MAX_EXPIRES_AT_SECOND, MethodError, MethodParams, WalletApprovalBody,
+    WalletApprovalResponse, WalletCall, WalletCallMethod, WalletMethod, WalletSendXchHandle,
+    now_seconds,
 };
 use sage_auth::Gate;
 
@@ -44,6 +45,8 @@ pub(crate) fn approve_send_xch(
     mut request: SendXch,
     response: Option<&WalletApprovalResponse>,
 ) -> Result<SendXch, MethodError> {
+    // It can pass while the user decides.
+    validate_clawback(request.clawback, now_seconds())?;
     let Some(WalletApprovalResponse::SendXch(response)) = response else {
         return Err(MethodError::invalid_request(
             "An approved send XCH request requires a selected fee",
@@ -119,6 +122,20 @@ impl From<&SendXch> for WalletSendXchParams {
     }
 }
 
+/// The coins go to a clawback puzzle even if its time has passed, so it couldn't be taken back and a
+/// recipient that doesn't know about clawbacks wouldn't see the payment.
+fn validate_clawback(clawback: Option<u64>, now: u64) -> Result<(), MethodError> {
+    match clawback {
+        Some(until) if until <= now => Err(MethodError::invalid_request(format!(
+            "The clawback time has passed: {until}; omit it to send without a clawback"
+        ))),
+        Some(until) if until > MAX_EXPIRES_AT_SECOND => Err(MethodError::invalid_request(format!(
+            "The clawback time is after the year 9999: {until}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Refuses what couldn't be sent, so that the user is never asked about it. An invalid fee is only
 /// a suggestion, and a handle is resolved for the user to review.
 async fn validate(gate: &Gate, request: &SendXch) -> Result<(), MethodError> {
@@ -140,6 +157,7 @@ async fn validate(gate: &Gate, request: &SendXch) -> Result<(), MethodError> {
             "The amount must be an integer number of mojos",
         ));
     }
+    validate_clawback(request.clawback, now_seconds())?;
     parse_memos(request.memos.clone())
         .map_err(|err| MethodError::invalid_request(format!("Memos must be hex: {err}")))?;
     Ok(())
@@ -223,7 +241,7 @@ mod tests {
             amount: "123".to_string(),
             fee: "9000".to_string(),
             memos: Some(vec!["reviewed-memo".to_string()]),
-            clawback: Some(42),
+            clawback: Some(4_000_000_000),
         }
         .into()
     }
@@ -245,8 +263,26 @@ mod tests {
         assert_eq!(summary.amount, "123");
         assert_eq!(summary.fee, "0");
         assert_eq!(summary.memos, Some(vec!["reviewed-memo".to_string()]));
-        assert_eq!(summary.clawback, Some(42));
+        assert_eq!(summary.clawback, Some(4_000_000_000));
         assert!(request.auto_submit && request.confirmed_handles.is_empty());
+    }
+
+    #[test]
+    fn a_clawback_has_to_be_in_the_future() {
+        let now = 1_800_000_000;
+        for refused in [0, 1, now, MAX_EXPIRES_AT_SECOND + 1, u64::MAX] {
+            assert!(validate_clawback(Some(refused), now).is_err(), "{refused}");
+        }
+        for allowed in [None, Some(now + 1), Some(MAX_EXPIRES_AT_SECOND)] {
+            assert!(validate_clawback(allowed, now).is_ok(), "{allowed:?}");
+        }
+    }
+
+    #[test]
+    fn a_clawback_that_passes_while_waiting_cannot_be_approved() {
+        let mut request = send("reviewed-address");
+        request.clawback = Some(now_seconds());
+        assert!(approve_send_xch(request, Some(&approval_response("0"))).is_err());
     }
 
     #[test]

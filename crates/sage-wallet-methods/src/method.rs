@@ -34,6 +34,11 @@ pub trait WalletCallMethod: WalletMethod {
     /// Validates the caller's request.
     async fn call(&self, gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError>;
 
+    /// Adds what the user has to see that takes longer to look up.
+    async fn complete(&self, _gate: &Gate, call: WalletCall) -> Result<WalletCall, CallError> {
+        Ok(call)
+    }
+
     fn wallet_error(&self, error: sage::Error) -> MethodError {
         MethodError::internal_error(format!("{} failed: {error}", self.name()))
     }

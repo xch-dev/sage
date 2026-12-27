@@ -66,11 +66,11 @@ An agent sees every tool, but one it has no permission for fails with `permissio
 
 `get_coins` lists XCH and CAT coins only, not DID or NFT coins, and coin records don't include the puzzle or lineage proof. `get_token` doesn't report a spendable coin count; use `get_spendable_coin_count` for that.
 
-`get_version`, `get_xch_usd_price`, `get_permissions` and `get_network` work without a wallet. The others act on the wallet currently logged in to Sage, and fail with `no_wallet` if there isn't one.
+`get_version`, `get_xch_usd_price`, `get_permissions` and `get_network` work without a wallet, and so does `get_request_result`. The others act on the wallet currently logged in to Sage, and fail with `no_wallet` if there isn't one.
 
 ## Approving requests
 
-When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and exactly what will happen. Sage writes all of it, except a message or memo, which is marked as the agent's own text. For a send, you choose the fee.
+When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and exactly what will happen. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee.
 
 - **Approve** runs exactly what is shown, once. The button stays off for the first second.
 - **Reject**, or Escape, refuses it.
@@ -78,7 +78,7 @@ When an agent wants to send, sign, make an offer or get more permissions, Sage s
 
 A request waits for 3 minutes. An agent can have 3 waiting at once, and Sage shows them one at a time. Switching wallet or network, rotating the token, or turning the server off ends them.
 
-MCP clients give up on a slow call, so after 45 seconds the agent gets a `requestId` instead of a result, and collects the result with `get_request_result`. Sage keeps results for 10 minutes after a call finishes.
+MCP clients give up on a slow call, so after 45 seconds the agent gets a `requestId` instead of a result, and collects the result with `get_request_result`. Sage keeps the result of a call that ran for 10 minutes.
 
 If an agent repeats a request that already ran in the last 10 minutes, it gets the earlier result and nothing is done again. To really do it again it has to say so with `repeatOf`, and the dialog tells you that it's a repeat. Asking with a different fee still counts as the same send.
 

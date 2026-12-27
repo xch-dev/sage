@@ -153,6 +153,11 @@ impl Fixture {
         let CallOutcome::Waiting { request_id, .. } = outcome else {
             panic!("the call didn't wait: {outcome:?}");
         };
+        self.shown(request_id).await
+    }
+
+    /// Waits until the user is shown the request, and returns its ID.
+    async fn shown(&self, request_id: String) -> String {
         timeout(Duration::from_secs(10), async {
             while !self.waiting().await.contains(&request_id) {
                 sleep(Duration::from_millis(5)).await;
@@ -330,6 +335,12 @@ async fn a_failed_send_counts_as_sent() {
     assert!(repeated.message.starts_with(&error.message));
     assert!(repeated.message.contains(&format!("repeatOf: \"{id}\"")));
     assert_eq!(f.arrived(), 1);
+
+    // The user is told the error, without the advice for the agent.
+    f.ask("send_xch", &with_repeat(&send("1"), &id)).await;
+    let pending = f.broker.pending().await.unwrap().remove(0);
+    let earlier = pending.earlier.unwrap().error.unwrap();
+    assert!(!earlier.contains("get_transactions"), "{earlier}");
 }
 
 #[tokio::test]
@@ -489,6 +500,74 @@ async fn an_approved_call_that_has_not_started_can_be_cancelled() {
     assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
     // It never ran, so asking again opens a new dialog.
     assert_ne!(f.ask("sign_message", &f.message("hi").await).await, id);
+}
+
+#[tokio::test]
+async fn revoking_or_rotating_stops_an_approved_call_that_has_not_started() {
+    for reason in [CloseReason::Revoked, CloseReason::TokenRotated] {
+        let f = Fixture::new().await;
+        let id = f.ask("sign_message", &f.message("hi").await).await;
+        let wallet = f.sage.write().await;
+        f.broker.resolve(&id, approve()).unwrap();
+        sleep(Duration::from_millis(50)).await;
+        f.broker.close_agent(&f.me.id, reason);
+        drop(wallet);
+        assert_eq!(f.collect(&id).await, Err(reason.error()));
+    }
+}
+
+#[tokio::test]
+async fn a_lost_send_may_have_been_sent() {
+    let f = Fixture::new().await;
+    for (tool, arguments, warns) in [
+        ("send_xch", send("1"), true),
+        ("sign_message", f.message("hi").await, false),
+    ] {
+        let id = f.ask(tool, &arguments).await;
+        f.broker
+            .supervise(id.clone(), true, async { panic!("lost") });
+        let error = f.collect(&id).await.unwrap_err();
+        assert!(error.message.contains("lost the result"), "{error:?}");
+        assert_eq!(error.message.contains("get_transactions"), warns);
+    }
+}
+
+#[tokio::test]
+async fn a_clawback_that_has_passed_is_refused_without_asking() {
+    let f = Fixture::new().await;
+    for clawback in [0, 1_700_000_000] {
+        let mut arguments = send("1");
+        arguments["clawback"] = json!(clawback);
+        let refused = f.call("send_xch", &arguments, later()).await;
+        assert_eq!(refused.unwrap_err().code, "invalid_request");
+    }
+    assert_eq!(f.arrived(), 0);
+}
+
+#[tokio::test]
+async fn a_repeat_is_still_marked_once_the_earlier_request_is_forgotten() {
+    let f = Fixture::new().await;
+    let message = f.message("hi").await;
+    let first = f.sign(&message).await;
+    f.skip(RESULT_LIFETIME_MS - 60_000);
+    f.ask("sign_message", &with_repeat(&message, &first)).await;
+    f.skip(120_000);
+    assert_eq!(f.code(&first).await, "unknown_request");
+    let pending = f.broker.pending().await.unwrap().remove(0);
+    assert!(pending.earlier.is_some());
+    assert!(pending.similar_approved_at_ms.is_some());
+}
+
+#[tokio::test]
+async fn a_repeat_that_expired_can_be_asked_for_again() {
+    let f = Fixture::new().await;
+    let message = f.message("hi").await;
+    let first = f.sign(&message).await;
+    let again = with_repeat(&message, &first);
+    let second = f.ask("sign_message", &again).await;
+    f.skip(APPROVAL_TIMEOUT_MS);
+    assert_eq!(f.code(&second).await, "approval_expired");
+    assert_ne!(f.ask("sign_message", &again).await, second);
 }
 
 #[tokio::test]
@@ -747,7 +826,7 @@ impl Fixture {
 
     async fn ask_for(&self, keys: &[&str]) -> String {
         match self.request(keys, soon()).await {
-            Ok(CallOutcome::Waiting { request_id, .. }) => request_id,
+            Ok(CallOutcome::Waiting { request_id, .. }) => self.shown(request_id).await,
             other => panic!("the request didn't wait: {other:?}"),
         }
     }
@@ -952,6 +1031,23 @@ async fn pausing_ends_all_of_one_agents_requests() {
     f.resume().await;
     assert_eq!(f.code(&mine[0]).await, "agent_paused");
     f.ask("send_xch", &send("1")).await;
+}
+
+#[tokio::test]
+async fn an_agent_paused_while_it_asks_opens_no_dialog() {
+    let f = Fixture::new().await;
+    f.let_it_ask().await;
+    let wallet = f.sage.write().await;
+    let request = f.request(&[CONTACTS], later());
+    let pause = async {
+        // Long enough for the request to wait for the wallet.
+        sleep(Duration::from_millis(100)).await;
+        f.pause().await;
+        drop(wallet);
+    };
+    let (outcome, ()) = tokio::join!(request, pause);
+    assert_eq!(outcome.unwrap_err().code, "agent_paused");
+    assert_eq!(f.arrived(), 0);
 }
 
 #[tokio::test]
