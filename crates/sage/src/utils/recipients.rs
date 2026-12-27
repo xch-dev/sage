@@ -33,6 +33,13 @@ pub struct HandleSend {
     pub puzzle_hash: Bytes32,
 }
 
+/// A successful recheck. Even if no handle can be acknowledged, the draft's
+/// checks can be removed once this transaction has been queued.
+pub(crate) struct CheckedHandleSends {
+    pub key: Bytes32,
+    pub to_record: Vec<HandleSend>,
+}
+
 /// Recipients which were resolved ahead of time, keyed by the recipient as it was given.
 #[derive(Debug, Default)]
 pub struct ResolvedRecipients(HashMap<String, Bytes32>);
@@ -333,26 +340,45 @@ impl Sage {
         key: Bytes32,
         sends: &[HandleSend],
     ) -> Result<()> {
-        let wallet = self.wallet()?;
-        let mut tx = wallet.db.tx().await?;
-        for send in sends {
-            tx.insert_pending_handle_send(key, send.handle.as_str(), send.puzzle_hash)
-                .await?;
-        }
-        tx.commit().await?;
+        let recipients: Vec<_> = sends
+            .iter()
+            .map(|send| (send.handle.as_str(), send.puzzle_hash))
+            .collect();
+        self.wallet()?
+            .db
+            .save_pending_handle_sends(key, &recipients)
+            .await?;
         Ok(())
     }
 
     /// Keep these rows until submission succeeds, including on a failed lookup or retry.
-    pub(crate) async fn recheck_handle_sends(&self, key: Bytes32) -> Result<Vec<HandleSend>> {
-        let mut sends = Vec::new();
-        for (handle, puzzle_hash) in self.wallet()?.db.pending_handle_sends(key).await? {
-            sends.push(HandleSend {
-                handle: Handle::parse(&handle).map_err(XchandlesError::from)?,
-                puzzle_hash,
-            });
+    pub(crate) async fn recheck_handle_sends(
+        &self,
+        coin_spends: &[CoinSpend],
+    ) -> Result<Option<CheckedHandleSends>> {
+        let key = pending_key(coin_spends);
+        let rows = self.wallet()?.db.pending_handle_sends(key).await?;
+        if rows.is_empty() {
+            return Ok(None);
         }
 
+        let mut sends = Vec::with_capacity(rows.len());
+        for row in &rows {
+            sends.push(HandleSend {
+                handle: Handle::parse(&row.handle).map_err(XchandlesError::from)?,
+                puzzle_hash: row.puzzle_hash,
+            });
+        }
+        self.recheck_sends(&sends).await?;
+        let to_record = sends
+            .into_iter()
+            .zip(rows)
+            .filter_map(|(send, row)| row.record_sent.then_some(send))
+            .collect();
+        Ok(Some(CheckedHandleSends { key, to_record }))
+    }
+
+    async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
         let lookups = join_all(
             sends
                 .iter()
@@ -407,7 +433,7 @@ impl Sage {
         }
 
         if errors.is_empty() {
-            Ok(sends)
+            Ok(())
         } else {
             Err(Error::Recipients(errors))
         }

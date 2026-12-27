@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
 };
 use sqlx::{SqlitePool, migrate, raw_sql};
 
-use crate::{Database, NftUpdaterKind};
+use crate::{Database, NftUpdaterKind, PendingHandleSend};
 
 fn encode<T: ToClvm<Allocator>>(value: &T) -> Vec<u8> {
     let mut allocator = Allocator::new();
@@ -114,23 +114,33 @@ async fn pending_handle_sends_are_scoped_to_the_draft_after_migration() -> anyho
     let other = Bytes32::new([2; 32]);
     let address = Bytes32::new([3; 32]);
     assert!(db.pending_handle_sends(key).await?.is_empty());
-    let mut tx = db.tx().await?;
-    tx.insert_pending_handle_send(key, "alice", address).await?;
-    tx.insert_pending_handle_send(key, "alice", address).await?;
-    tx.insert_pending_handle_send(key, "bob", address).await?;
-    tx.insert_pending_handle_send(other, "alice", address)
+    db.save_pending_handle_sends(key, &[("alice", address), ("bob", address)])
         .await?;
-    tx.commit().await?;
-
+    db.save_pending_handle_sends(key, &[("bob", address), ("carol", address)])
+        .await?;
+    // Rebuilding an earlier draft cannot make its unique aliases unambiguous again.
+    db.save_pending_handle_sends(key, &[("alice", address), ("bob", address)])
+        .await?;
+    db.save_pending_handle_sends(other, &[("alice", address)])
+        .await?;
+    let send = |handle: &str, record_sent| PendingHandleSend {
+        handle: handle.to_string(),
+        puzzle_hash: address,
+        record_sent,
+    };
     assert_eq!(
         db.pending_handle_sends(key).await?,
-        vec![("alice".to_string(), address), ("bob".to_string(), address)]
+        vec![
+            send("alice", false),
+            send("bob", true),
+            send("carol", false)
+        ]
     );
     db.remove_pending_handle_sends(key).await?;
     assert!(db.pending_handle_sends(key).await?.is_empty());
     assert_eq!(
         db.pending_handle_sends(other).await?,
-        vec![("alice".to_string(), address)]
+        vec![send("alice", true)]
     );
     Ok(())
 }

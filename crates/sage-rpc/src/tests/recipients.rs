@@ -5,7 +5,8 @@ use axum::http::StatusCode;
 use chia_wallet_sdk::{prelude::*, utils::Address};
 use sage_api::{
     Amount, BulkSendXch, HandleConfirmation, Login, MakeOffer, OfferAmount, OfferHandleStatus,
-    SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, TransactionResponse, ViewOffer,
+    SendXch, SetTransactionExpiration, SignCoinSpends, SubmitTransaction, TakeOffer,
+    TransactionResponse, ViewOffer, wallet_connect::SendTransactionImmediately,
 };
 use sage_database::{XchandleRow, XchandleStatus};
 use sage_wallet::SyncEvent;
@@ -309,18 +310,9 @@ async fn test_handle_changed_before_submission_is_not_submitted() -> Result<()> 
         aggregated_signature: None,
     };
 
-    let error = app.sign_coin_spends(sign()).await.unwrap_err();
-    let (status, body) = error_body(&error);
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(recipient_kinds(&body), ["changed"]);
-    assert_eq!(body["recipients"][0]["previous_address"], address(1));
-    assert_eq!(body["recipients"][0]["address"], address(2));
-    let reason = body["recipients"][0]["reason"].as_str().unwrap_or_default();
-    assert!(reason.contains("Create the transaction again"), "{reason}");
-
-    // Retrying is checked again, rather than submitting it the second time.
-    let error = app.sign_coin_spends(sign()).await.unwrap_err();
-    assert_eq!(error_body(&error).0, StatusCode::CONFLICT);
+    assert_changed_handle_rejected(app.sign_coin_spends(sign()).await);
+    // Retrying must check the very same transaction again.
+    assert_changed_handle_rejected(app.sign_coin_spends(sign()).await);
 
     assert_eq!(
         stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
@@ -400,6 +392,165 @@ fn assert_changed_handle_rejected<T>(submitted: Result<T>) {
     assert_eq!(recipient_kinds(&body), ["changed"]);
     assert_eq!(body["recipients"][0]["previous_address"], address(1));
     assert_eq!(body["recipients"][0]["address"], address(2));
+    let reason = body["recipients"][0]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("Create the transaction again"), "{reason}");
+}
+
+#[tokio::test]
+async fn test_identical_drafts_do_not_acknowledge_an_abandoned_handle() -> Result<()> {
+    let app = funded_app().await?;
+    app.set_transaction_expiration(SetTransactionExpiration { seconds: 0 })
+        .await?;
+    store_handle(&app, "alice", puzzle_hash(2), |row| {
+        row.previous_resolved_launcher_id = Some(Bytes32::default());
+        row.previous_resolved_puzzle_hash = Some(puzzle_hash(1));
+    })
+    .await?;
+    store_handle(&app, "bob", puzzle_hash(2), |_| {}).await?;
+    let first = app
+        .send_xch(send("@alice", vec![confirm("alice", address(2))], false))
+        .await?;
+    let second = app.send_xch(send("@bob", vec![], false)).await?;
+    assert_eq!(
+        serde_json::to_value(&first.coin_spends)?,
+        serde_json::to_value(&second.coin_spends)?
+    );
+    app.sign_coin_spends(SignCoinSpends {
+        coin_spends: second.coin_spends,
+        auto_submit: true,
+        partial: false,
+        aggregated_signature: None,
+    })
+    .await?;
+    let alice = stored_handle(&app, "alice").await?;
+    assert_eq!(alice.last_sent_puzzle_hash, None);
+    assert_eq!(alice.previous_resolved_puzzle_hash, Some(puzzle_hash(1)));
+    assert_eq!(
+        stored_handle(&app, "bob").await?.last_sent_puzzle_hash,
+        None
+    );
+    let fingerprint = app.sage.read().await.wallet()?.fingerprint;
+    assert_eq!(pending_handle_count(&app, fingerprint).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_immediate_submission_rechecks_a_signed_handle_payment() -> Result<()> {
+    let app = funded_app().await?;
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    let draft = app.send_xch(send("@alice", vec![], false)).await?;
+    let signed = app
+        .sign_coin_spends(SignCoinSpends {
+            coin_spends: draft.coin_spends,
+            auto_submit: false,
+            partial: false,
+            aggregated_signature: None,
+        })
+        .await?;
+    let request = SendTransactionImmediately {
+        spend_bundle: serde_json::from_value(serde_json::to_value(signed.spend_bundle)?)?,
+    };
+    store_handle(&app, "alice", puzzle_hash(2), |_| {}).await?;
+    let height = app.sim.lock().await.height();
+    let response = app
+        .sage
+        .read()
+        .await
+        .send_transaction_immediately(request.clone())
+        .await?;
+    assert_eq!(
+        app.sim.lock().await.height(),
+        height,
+        "sent to a peer before checking the recipient"
+    );
+    assert_eq!(response.status, 3);
+    assert_eq!(
+        response.error.as_deref(),
+        Some("Could not verify transaction recipients")
+    );
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    let retry = app
+        .sage
+        .read()
+        .await
+        .send_transaction_immediately(request)
+        .await?;
+    assert_eq!(retry.status, 1);
+    assert_eq!(
+        stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+        Some(puzzle_hash(1))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_submission_failure_keeps_the_recipient_check() -> Result<()> {
+    let app = funded_app().await?;
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    let draft = app.send_xch(send("@alice", vec![], false)).await?;
+    let fingerprint = app.sage.read().await.wallet()?.fingerprint;
+    let pool = app
+        .sage
+        .read()
+        .await
+        .connect_to_database(fingerprint)
+        .await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_submission BEFORE INSERT ON mempool_items
+                 BEGIN SELECT RAISE(ABORT, 'test queue failure'); END",
+    )
+    .execute(&pool)
+    .await?;
+    let sign = || SignCoinSpends {
+        coin_spends: draft.coin_spends.clone(),
+        auto_submit: true,
+        partial: false,
+        aggregated_signature: None,
+    };
+    let error = app.sign_coin_spends(sign()).await.unwrap_err();
+    assert!(error.to_string().contains("test queue failure"), "{error}");
+    sqlx::query("DROP TRIGGER reject_submission")
+        .execute(&pool)
+        .await?;
+    store_handle(&app, "alice", puzzle_hash(2), |_| {}).await?;
+    assert_changed_handle_rejected(app.sign_coin_spends(sign()).await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_save_handle_recipients_is_atomic() -> Result<()> {
+    let app = funded_app().await?;
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    store_handle(&app, "bob", puzzle_hash(2), |_| {}).await?;
+    let fingerprint = app.sage.read().await.wallet()?.fingerprint;
+    let pool = app
+        .sage
+        .read()
+        .await
+        .connect_to_database(fingerprint)
+        .await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_second BEFORE INSERT ON pending_handle_sends
+                 WHEN EXISTS (SELECT 1 FROM pending_handle_sends)
+                 BEGIN SELECT RAISE(ABORT, 'test draft failure'); END",
+    )
+    .execute(&pool)
+    .await?;
+    let error = app
+        .bulk_send_xch(BulkSendXch {
+            addresses: vec!["@alice".to_string(), "@bob".to_string()],
+            amount: Amount::u64(100),
+            fee: Amount::u64(0),
+            memos: vec![],
+            auto_submit: false,
+            confirmed_handles: vec![],
+            fee_per_cost: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("test draft failure"), "{error}");
+    assert_eq!(pending_handle_count(&app, fingerprint).await?, 0);
+    Ok(())
 }
 
 #[tokio::test]

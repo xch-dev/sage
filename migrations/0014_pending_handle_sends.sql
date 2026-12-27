@@ -8,5 +8,7 @@ CREATE TABLE pending_handle_sends (
     spend_key BLOB NOT NULL,
     handle TEXT NOT NULL,
     puzzle_hash BLOB NOT NULL,
+    -- Only record recipients common to every draft with these exact spends.
+    record_sent BOOLEAN NOT NULL,
     PRIMARY KEY (spend_key, handle, puzzle_hash)
 );

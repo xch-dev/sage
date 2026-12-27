@@ -2,7 +2,7 @@ use chia_wallet_sdk::prelude::*;
 use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
 use tracing::warn;
 
-use crate::{Deadline, Error, Result, Sage, pending_key};
+use crate::{CheckedHandleSends, Deadline, Error, Result, Sage};
 
 impl Sage {
     pub(crate) async fn sign(
@@ -55,15 +55,23 @@ impl Sage {
             return Err(Error::TransactionExpired);
         }
 
+        let checked = self.recheck_handle_sends(&spend_bundle.coin_spends).await?;
+        self.submit_rechecked(spend_bundle, spends, checked).await
+    }
+
+    pub(crate) async fn submit_rechecked(
+        &self,
+        spend_bundle: SpendBundle,
+        spends: &SpendGuard<'_>,
+        checked: Option<CheckedHandleSends>,
+    ) -> Result<()> {
         let wallet = self.wallet()?;
-        let key = pending_key(&spend_bundle.coin_spends);
-        let handle_sends = self.recheck_handle_sends(key).await?;
         self.submit_unchecked(spend_bundle, spends).await?;
 
-        if !handle_sends.is_empty() {
-            self.record_handle_sends(&handle_sends).await;
+        if let Some(checked) = checked {
+            self.record_handle_sends(&checked.to_record).await;
             // The transaction is already queued. A cleanup error must not report it as failed.
-            if let Err(error) = wallet.db.remove_pending_handle_sends(key).await {
+            if let Err(error) = wallet.db.remove_pending_handle_sends(checked.key).await {
                 warn!("Failed to remove submitted handle recipients: {error}");
             }
         }

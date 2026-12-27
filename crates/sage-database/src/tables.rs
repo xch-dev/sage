@@ -21,5 +21,6 @@ pub use mempool_items::*;
 pub use offers::*;
 pub use p2_puzzles::*;
 pub use partial_offers::*;
+pub use pending_handle_sends::*;
 pub use transactions::*;
 pub use xchandles::*;
