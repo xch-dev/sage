@@ -101,29 +101,43 @@ pub async fn resolve_handle(
             sleep(deadline.saturating_duration_since(Instant::now()) / 2).await;
             state.lock().await.verification_peer(Some(&selected))
         };
+        // A rollback can also arrive while a peer is silent. Stop before the
+        // lookup deadline can turn it into an ordinary cacheable timeout.
+        let mut reorg = selected.reorg.clone();
         let next = tokio::select! {
             biased;
-            result = check => match result {
-                // A conflict must block a cached payment even if the peer has
-                // moved on. Other answers, including expiry, require a live peer.
-                Err(XchandlesError::ConflictingSpend(_)) => return result,
-                _ if retried && !state.lock().await.still_at_peak(&selected) => {
-                    return Err(XchandlesError::NoPeers);
+            result = check => {
+                let live = !retried || state.lock().await.still_at_peak(&selected);
+                match result {
+                    // A conflict must block a cached payment even if the peer has
+                    // moved on. Other answers, including expiry, require a live peer.
+                    Err(XchandlesError::ConflictingSpend(_)) => return result,
+                    _ if selected.reorg.has_changed().unwrap_or(true) => {
+                        return Err(WalletError::Reorg.into());
+                    }
+                    _ if !live => {
+                        return Err(XchandlesError::NoPeers);
+                    }
+                    Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
+                        debug!("Slot {coin_id} for {handle} was spent, fetching it again");
+                        attempt += 1;
+                        response = tokio::select! {
+                            biased;
+                            _ = reorg.changed() => return Err(WalletError::Reorg.into()),
+                            response = index.handle(handle) => response?,
+                        };
+                        continue;
+                    }
+                    Err(error) if !retried && retry_on_another_peer(&error) => {
+                        let Some(next) = state.lock().await.verification_peer(Some(&selected)) else {
+                            return Err(error);
+                        };
+                        next
+                    }
+                    result => return result,
                 }
-                Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
-                    debug!("Slot {coin_id} for {handle} was spent, fetching it again");
-                    attempt += 1;
-                    response = index.handle(handle).await?;
-                    continue;
-                }
-                Err(error) if !retried && retry_on_another_peer(&error) => {
-                    let Some(next) = state.lock().await.verification_peer(Some(&selected)) else {
-                        return Err(error);
-                    };
-                    next
-                }
-                result => return result,
             },
+            _ = reorg.changed() => return Err(WalletError::Reorg.into()),
             Some(next) = alternate, if !retried => next,
         };
         selected = next;

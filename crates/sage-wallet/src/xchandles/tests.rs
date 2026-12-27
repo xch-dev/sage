@@ -689,6 +689,7 @@ async fn retry_cannot_verify_after_a_fork() -> anyhow::Result<()> {
         (11, 9, 1000),
         (11, 9, FAR_FUTURE),
         (11, 10, 1000),
+        (11, 10, FAR_FUTURE),
     ] {
         let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
         let alternate = setup.peer.socket_addr();
@@ -712,7 +713,12 @@ async fn retry_cannot_verify_after_a_fork() -> anyhow::Result<()> {
         )
         .await;
         if fork < 10 {
-            assert!(matches!(result, Err(XchandlesError::NoPeers)), "{result:?}");
+            assert!(
+                matches!(result, Err(XchandlesError::Wallet(WalletError::Reorg))),
+                "{result:?}"
+            );
+        } else if timestamp == FAR_FUTURE {
+            assert!(matches!(result, Err(XchandlesError::Expired { .. })));
         } else {
             assert_eq!(result?.resolved_coin_id, setup.nft.coin.coin_id());
         }
@@ -1478,6 +1484,62 @@ mod store {
         assert_eq!(result.row.resolved_coin_id, moved.coin.coin_id());
         assert_eq!(result.row.resolved_puzzle_hash, B);
         assert_eq!(result.changed_from(), Some(setup.owner.puzzle_hash));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rollback_during_retry_cannot_return_the_discarded_mapping() -> anyhow::Result<()> {
+        let setup = Setup::new().await?;
+        let db = test_db().await?;
+        let registry = setup.registry.launcher_id;
+        let handle = &setup.handle;
+        let response = setup.response();
+        let stored =
+            resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
+        assert_eq!(stored.row.verified_height, 10);
+        let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
+        let index = MockIndex::new([response]);
+        let lookup = resolve_handle(
+            &index,
+            &state,
+            genesis_challenge(),
+            registry,
+            handle,
+            async |peer, _| {
+                if !peer.same_connection(&setup.peer) {
+                    return Err(WalletError::PeerMisbehaved);
+                }
+                // The sync manager records the rollback before it can await the
+                // database update. Finish this lookup while that write is pending.
+                let mut state = state.lock().await;
+                let ip = state.ip_for_peer(peer);
+                let peak = NewPeakWallet::new(Bytes32::new([9; 32]), 11, 1, 9);
+                assert_eq!(state.record_peak(ip, &peak), Some(10));
+                drop(state);
+                pending().await
+            },
+        );
+        let lookup = async {
+            timeout(RESOLVE_TIMEOUT, lookup)
+                .await
+                .unwrap_or(Err(XchandlesError::Timeout))
+        };
+        pause();
+        let result = lookup.await;
+        resume();
+        let result = resolve_and_store(&db, registry, handle, NOW, async { result }).await;
+        assert!(
+            matches!(result, Err(XchandlesError::Wallet(WalletError::Reorg))),
+            "used a cached address from the discarded block"
+        );
+        db.invalidate_xchandles_between(9, 10).await?;
+        assert_eq!(
+            db.xchandle(registry, handle.as_str())
+                .await?
+                .unwrap()
+                .status,
+            XchandleStatus::Stale
+        );
         Ok(())
     }
 

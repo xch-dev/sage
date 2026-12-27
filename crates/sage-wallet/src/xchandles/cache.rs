@@ -26,7 +26,7 @@ use chia_wallet_sdk::prelude::*;
 use sage_database::{SharedDatabase, XchandleRow, XchandleStatus};
 use tracing::warn;
 
-use crate::{Handle, VerifiedHandle, XchandlesError};
+use crate::{Handle, VerifiedHandle, WalletError, XchandlesError};
 
 /// How long a verified mapping may be used while the API or peers are unavailable.
 pub const OFFLINE_MAX_AGE_SECONDS: u64 = 24 * 60 * 60;
@@ -149,6 +149,9 @@ pub async fn resolve_and_store(
             tx.commit().await?;
             return Ok(HandleResolution { row, cached: false });
         }
+        // The peer has already rolled back, but sync may still be marking
+        // affected rows stale. Do not read from the cache in that window.
+        Err(error @ XchandlesError::Wallet(WalletError::Reorg)) => return Err(error),
         Err(error) => error,
     };
 
