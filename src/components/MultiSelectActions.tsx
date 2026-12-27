@@ -1,7 +1,6 @@
 import { commands, NftRecord, TransactionResponse } from '@/bindings';
 import { CustomError } from '@/contexts/ErrorContext';
 import { useWallet } from '@/contexts/WalletContext';
-import { toCustomError } from '@/lib/errors';
 import { feeParams } from '@/lib/fees';
 import { withHandleConfirmation } from '@/lib/handles';
 import { useErrors } from '@/hooks/useErrors';
@@ -20,7 +19,6 @@ import {
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import { useIsMounted } from 'usehooks-ts';
 import { AssignNftDialog } from './AssignNftDialog';
 import ConfirmationDialog from './ConfirmationDialog';
 import { NftConfirmation } from './confirmations/NftConfirmation';
@@ -34,7 +32,8 @@ export interface MultiSelectActionsProps {
   nfts?: NftRecord[];
   thumbnails?: Record<string, string | null>;
   onConfirm: () => void;
-  onRedownloadRequested: (requested: ReadonlySet<string>) => void;
+  onRedownload: () => void;
+  isRedownloading: boolean;
   onSelectAll?: () => void;
   onClearSelection?: () => void;
 }
@@ -44,7 +43,8 @@ export function MultiSelectActions({
   nfts: propNfts,
   thumbnails: propThumbnails,
   onConfirm,
-  onRedownloadRequested,
+  onRedownload,
+  isRedownloading,
   onSelectAll,
   onClearSelection,
 }: MultiSelectActionsProps) {
@@ -54,9 +54,7 @@ export function MultiSelectActions({
 
   const { addError } = useErrors();
   const navigate = useNavigate();
-  const isMounted = useIsMounted();
 
-  const [isRedownloading, setIsRedownloading] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [burnOpen, setBurnOpen] = useState(false);
@@ -82,67 +80,39 @@ export function MultiSelectActions({
     : fetchedThumbnails;
 
   const selectedCount = selected.length;
-  const disableTransactions = isTransactionDisabled || isRedownloading;
-
-  const redownload = async () => {
-    setIsRedownloading(true);
-    const requested = new Set<string>();
-    let firstError: CustomError | undefined;
-
-    // Each request writes to the wallet database. Selections can span many pages.
-    for (const id of selected) {
-      try {
-        await commands.redownloadNft({ nft_id: id });
-        requested.add(id);
-      } catch (error) {
-        firstError ??= toCustomError(error);
-      }
-      if (!isMounted()) return;
-    }
-
-    setIsRedownloading(false);
-    if (requested.size) onRedownloadRequested(requested);
-    if (firstError) {
-      const failed = selectedCount - requested.size;
-      const reason = firstError.reason;
-      addError({
-        ...firstError,
-        reason:
-          selectedCount === 1
-            ? t`Couldn't request an NFT redownload. ${reason}`
-            : t`Couldn't queue ${failed} of ${selectedCount} NFTs for redownload. ${reason}`,
-      });
-    } else {
-      toast.success(
-        plural(selectedCount, {
-          one: 'Redownload requested for # NFT',
-          other: 'Redownload requested for # NFTs',
-        }),
-      );
-    }
-  };
+  // Requests use the selected IDs, but transaction previews also need matching records.
+  const disableTransactions =
+    isTransactionDisabled ||
+    isRedownloading ||
+    nfts.length !== selectedCount ||
+    nfts.some((nft, i) => nft.launcher_id !== selected[i]);
 
   // Fetch NFT records if not provided as props
   useEffect(() => {
     // Skip if we already have NFT records from props or if there are no selected NFTs
     if ((propNfts && propNfts.length > 0) || selected.length === 0) return;
 
+    let cancelled = false;
     const fetchNftRecords = async () => {
       try {
         const records: NftRecord[] = [];
         for (const nftId of selected) {
           const response = await commands.getNft({ nft_id: nftId });
+          if (cancelled) return;
           if (response.nft) {
             records.push(response.nft);
           }
         }
         setFetchedNfts(records);
       } catch (error: unknown) {
-        addError(error as CustomError);
+        if (!cancelled) addError(error as CustomError);
       }
     };
 
     fetchNftRecords();
+    return () => {
+      cancelled = true;
+    };
   }, [selected, propNfts, addError]);
 
   // Fetch NFT data if not provided as props
@@ -156,6 +126,7 @@ export function MultiSelectActions({
 
     const nftsToFetch = propNfts?.length ? propNfts : fetchedNfts;
 
+    let cancelled = false;
     const fetchNftData = async () => {
       try {
         const data: Record<string, string | null> = {};
@@ -163,15 +134,19 @@ export function MultiSelectActions({
           const response = await commands.getNftThumbnail({
             nft_id: nft.launcher_id,
           });
+          if (cancelled) return;
           data[nft.launcher_id] = response.thumbnail;
         }
         setFetchedThumbnails(data);
       } catch (error: unknown) {
-        addError(error as CustomError);
+        if (!cancelled) addError(error as CustomError);
       }
     };
 
     fetchNftData();
+    return () => {
+      cancelled = true;
+    };
   }, [fetchedNfts, propNfts, propThumbnails, addError]);
 
   const onTransferSubmit = (address: string, fee: string) => {
@@ -341,7 +316,7 @@ export function MultiSelectActions({
           disabled={isRedownloading || selectedCount === 0}
           onSelect={(event) => {
             event.preventDefault();
-            redownload();
+            onRedownload();
           }}
           aria-label={
             isRedownloading
