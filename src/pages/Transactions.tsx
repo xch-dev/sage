@@ -47,44 +47,49 @@ export function Transactions() {
     setIsOptionsVisible(entry.isIntersecting);
   });
 
-  const latestRequest = useRef(0);
-  const updateTransactions = useCallback(
-    async (showLoader: boolean) => {
-      latestRequest.current += 1;
-      const request = latestRequest.current;
-      if (showLoader) setIsLoading(true);
+  const refreshTransactions = useRef<() => void>(undefined);
+  useEffect(() => {
+    let active = true;
+    let loading = false;
+    let refreshQueued = false;
 
+    // Each search owns its results. Sync events during a slow lookup
+    // request one follow-up refresh without discarding the first result.
+    const refresh = async () => {
+      if (!active) return;
+      if (loading) {
+        refreshQueued = true;
+        return;
+      }
+      loading = true;
       try {
         const [result, pendingResult] = await Promise.all([
-          queryTransactions({
-            search,
-            ascending,
-            page,
-            pageSize,
-          }),
+          queryTransactions({ search, ascending, page, pageSize }),
           // Only confirmed transactions support filtering and export.
           search ? null : commands.getPendingTransactions({}),
         ]);
-
-        // A slower previous search must not replace the current results.
-        if (request !== latestRequest.current) return;
+        if (!active) return;
         setTransactions(result.transactions);
         setTotalTransactions(result.total);
         setPendingTransactions(pendingResult?.transactions ?? []);
       } catch (error: unknown) {
-        if (request === latestRequest.current) addError(error as CustomError);
+        if (active) addError(error as CustomError);
       } finally {
-        if (request === latestRequest.current) {
+        loading = false;
+        if (active) {
           setIsLoading(false);
           setIsPaginationLoading(false);
+          if (refreshQueued) {
+            refreshQueued = false;
+            void refresh();
+          }
         }
       }
-    },
-    [search, page, pageSize, ascending, addError],
-  );
+    };
 
-  useEffect(() => {
-    updateTransactions(true);
+    refreshTransactions.current = refresh;
+    setIsLoading(true);
+    void refresh();
 
     const unlisten = events.syncEvent.listen((data) => {
       switch (data.payload.type) {
@@ -94,15 +99,15 @@ export function Transactions() {
         case 'nft_data':
         case 'puzzle_batch_synced':
         case 'transaction_failed':
-          updateTransactions(false);
+          void refresh();
       }
     });
 
     return () => {
-      latestRequest.current += 1;
+      active = false;
       unlisten.then((u) => u());
     };
-  }, [updateTransactions]);
+  }, [search, page, pageSize, ascending, addError]);
 
   // Add a new useEffect to handle summarized view toggle
   useEffect(() => {
@@ -219,6 +224,15 @@ export function Transactions() {
           />
         </div>
 
+        {search && (
+          <p className='mb-3 text-sm text-muted-foreground' role='status'>
+            <Trans>
+              Amounts reflect matching confirmed coins, including change. Clear
+              the search to see pending transactions.
+            </Trans>
+          </p>
+        )}
+
         <div ref={listRef} className='relative'>
           <AnimatePresence>
             {isPaginationLoading && (
@@ -250,7 +264,7 @@ export function Transactions() {
       <ImportSpendBundleDialog
         open={isImportOpen}
         setOpen={setIsImportOpen}
-        onSubmitted={() => updateTransactions(false)}
+        onSubmitted={() => refreshTransactions.current?.()}
       />
     </>
   );

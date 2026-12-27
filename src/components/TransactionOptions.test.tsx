@@ -43,10 +43,24 @@ it('submits a search once while the router is still applying the change', () => 
   expect(change).toHaveBeenCalledTimes(1);
   expect(change).toHaveBeenCalledWith({ search: '42', page: 1 });
 
+  // Clear even before the first navigation is reflected in the URL.
+  fireEvent.click(screen.getByLabelText('Clear search'));
+  act(() => vi.advanceTimersByTime(400));
+  expect(change).toHaveBeenCalledTimes(2);
+  expect(change).toHaveBeenLastCalledWith({ search: '', page: 1 });
+  rerender(options('42'));
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '');
+  rerender(options(''));
+  expect(change).toHaveBeenCalledTimes(2);
+
+  // The reverse also matters: re-entering a filter while its clear is pending.
   rerender(options('42'));
   fireEvent.click(screen.getByLabelText('Clear search'));
   act(() => vi.advanceTimersByTime(400));
-  rerender(options('42'));
-  expect(change).toHaveBeenCalledTimes(2);
-  expect(change).toHaveBeenLastCalledWith({ search: '', page: 1 });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '42' } });
+  act(() => vi.advanceTimersByTime(400));
+  rerender(options(''));
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '42');
+  expect(change).toHaveBeenCalledTimes(4);
+  expect(change).toHaveBeenLastCalledWith({ search: '42', page: 1 });
 });

@@ -14,6 +14,7 @@ import {
   ListFilter,
   Settings2,
 } from 'lucide-react';
+import { useState } from 'react';
 import { Button } from './ui/button';
 import {
   DropdownMenu,
@@ -46,6 +47,7 @@ export function TransactionOptions({
   onImportSpendBundle,
 }: TransactionOptionsProps) {
   const { search, ascending, summarized } = params;
+  const [searchPending, setSearchPending] = useState(false);
 
   return (
     <div
@@ -55,6 +57,7 @@ export function TransactionOptions({
     >
       <DebouncedSearchInput
         value={search || null}
+        onPendingChange={setSearchPending}
         onChange={(value) => onParamsChange({ search: value ?? '', page: 1 })}
         placeholder={t`Search transactions...`}
       />
@@ -76,6 +79,7 @@ export function TransactionOptions({
             size='icon'
             aria-label={t`Export transactions`}
             title={t`Export transactions`}
+            disabled={searchPending}
             onClick={onExport}
           >
             <Download className='h-4 w-4' aria-hidden='true' />

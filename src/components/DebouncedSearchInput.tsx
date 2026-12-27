@@ -10,6 +10,7 @@ export interface DebouncedSearchInputProps {
   onChange: (value: string | null) => void;
   placeholder: string;
   disabled?: boolean;
+  onPendingChange?: (pending: boolean) => void;
   delay?: number;
   className?: string;
 }
@@ -19,15 +20,16 @@ export function DebouncedSearchInput({
   onChange,
   placeholder,
   disabled,
+  onPendingChange,
   delay = 400,
   className,
 }: DebouncedSearchInputProps) {
   const [text, setText] = useState(value ?? '');
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const valueRef = useRef(value);
   const onChangeRef = useRef(onChange);
-  // The last value this input reported, so its echo back through `value`
-  // is not mistaken for an external change.
+  // Navigation can lag behind another edit, including clearing the field.
+  // Acknowledging an older edit should leave the current text alone.
+  const pending = useRef<(string | null)[]>([]);
   const lastSentRef = useRef(value);
 
   useEffect(() => {
@@ -35,13 +37,21 @@ export function DebouncedSearchInput({
   }, [onChange]);
 
   useEffect(() => {
-    valueRef.current = value;
-    if (value === lastSentRef.current) return;
+    const index = pending.current.lastIndexOf(value);
+    if (index !== -1) {
+      pending.current.splice(0, index + 1);
+      return;
+    }
     // External change (e.g. "Clear filters"): drop any pending keystrokes.
+    pending.current = [];
     clearTimeout(timerRef.current);
     lastSentRef.current = value;
     setText(value ?? '');
   }, [value]);
+
+  useEffect(() => {
+    onPendingChange?.((text.trim() === '' ? null : text) !== value);
+  }, [onPendingChange, text, value]);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
@@ -50,8 +60,9 @@ export function DebouncedSearchInput({
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       const normalized = next.trim() === '' ? null : next;
-      if (normalized !== (valueRef.current || null)) {
+      if (normalized !== (lastSentRef.current || null)) {
         lastSentRef.current = normalized;
+        pending.current.push(normalized);
         onChangeRef.current(normalized);
       }
     }, delay);

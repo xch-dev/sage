@@ -169,45 +169,49 @@ async fn transactions(
     let mut query =
         QueryBuilder::new("WITH matching AS (SELECT * FROM transaction_coins WHERE 1=1");
 
-    if let Some(TransactionSearch::Address(hash)) = search {
-        // Match the same address shown in history, including the wallet's
-        // custody address inside clawbacks and option underlyings. Keep
-        // unrelated heights out of both the count and the page.
-        query.push(format!(
-            " AND p2_puzzle_hash IN (
+    match search {
+        None => {}
+        Some(TransactionSearch::Address(hash)) => {
+            // Match the same address shown in history, including the wallet's
+            // custody address inside clawbacks and option underlyings. Keep
+            // unrelated heights out of both the count and the page.
+            query.push(format!(
+                " AND p2_puzzle_hash IN (
                 SELECT hash FROM (
                     SELECT p2_puzzles.hash, {CUSTODY_COLUMNS}
                     FROM p2_puzzles
                     {CUSTODY_JOINS}
                 ) WHERE custody_p2_puzzle_hash = "
-        ));
-        query.push_bind(hash.to_vec());
-        query.push(")");
-    } else if let Some(TransactionSearch::Text(find_value)) = search {
-        query.push(" AND (asset_name LIKE ");
-        query.push_bind(format!("%{find_value}%"));
-        query.push(" OR asset_ticker LIKE ");
-        query.push_bind(format!("%{find_value}%"));
-
-        if is_valid_asset_id(&find_value) {
-            query.push(" OR asset_hash = X'");
-            query.push(find_value.clone());
-            query.push("'");
+            ));
+            query.push_bind(hash.to_vec());
+            query.push(")");
         }
+        Some(TransactionSearch::Text(find_value)) => {
+            query.push(" AND (asset_name LIKE ");
+            query.push_bind(format!("%{find_value}%"));
+            query.push(" OR asset_ticker LIKE ");
+            query.push_bind(format!("%{find_value}%"));
 
-        // match on nft or did launcher id
-        if let Some(puzzle_hash) = puzzle_hash_from_address(&find_value) {
-            query.push(" OR asset_hash = X'");
-            query.push(puzzle_hash);
-            query.push("'");
-        }
+            if is_valid_asset_id(&find_value) {
+                query.push(" OR asset_hash = X'");
+                query.push(find_value.clone());
+                query.push("'");
+            }
 
-        // match on height if the find value is parsable as a u32
-        if let Ok(height) = find_value.parse::<u32>() {
-            query.push(" OR height = ");
-            query.push_bind(height);
+            // match on nft or did launcher id
+            if let Some(puzzle_hash) = puzzle_hash_from_address(&find_value) {
+                query.push(" OR asset_hash = X'");
+                query.push(puzzle_hash);
+                query.push("'");
+            }
+
+            // match on height if the find value is parsable as a u32
+            if let Ok(height) = find_value.parse::<u32>() {
+                query.push(" OR height = ");
+                query.push_bind(height);
+            }
+            query.push(")");
         }
-        query.push(")");
     }
 
     let order = if sort_ascending { "ASC" } else { "DESC" };

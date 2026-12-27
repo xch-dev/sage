@@ -376,6 +376,14 @@ async fn test_transaction_search_by_wallet_address() -> Result<()> {
         assert_eq!(result.total, 0);
         assert!(result.transactions.is_empty());
     }
+
+    // Launcher IDs still find their asset, even though they too are encoded addresses.
+    let nft_id = mint_mutable_nft(&mut app).await?;
+    let found = app.get_transactions(search(Some(nft_id.clone()))).await?;
+    assert_eq!(found.total, 1);
+    let coins = &found.transactions[0].created;
+    assert_eq!(coins.len(), 1);
+    assert_eq!(coins[0].asset.asset_id.as_ref(), Some(&nft_id));
     Ok(())
 }
 
