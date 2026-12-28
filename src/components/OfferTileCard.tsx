@@ -213,7 +213,11 @@ function TileExpiry({ timestamp, height, now }: TileExpiryProps) {
   return null;
 }
 
-function describeAssets(assets: OfferAsset[], unknownAmounts = false): string {
+/** Lists assets with their amounts, such as "1.5 XCH, My NFT". */
+export function describeAssets(
+  assets: OfferAsset[],
+  unknownAmounts = false,
+): string {
   return assets
     .map((item) => {
       const name = assetName(item);

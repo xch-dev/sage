@@ -226,7 +226,7 @@ describe('OffersMultiSelectActions bulk cancel', () => {
 });
 
 describe('OffersMultiSelectActions submit to Splash', () => {
-  const summary = { maker: [{}], taker: [{}] };
+  const summary = { taker: [{ asset: { kind: 'token' }, amount: '1' }] };
 
   async function clickSubmit() {
     await act(async () => {

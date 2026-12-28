@@ -383,7 +383,7 @@ impl Error {
                 error if error.is_unavailable() => ErrorKind::Internal,
                 _ => ErrorKind::Api,
             },
-            Self::Splash(error) if error.is_unavailable() => ErrorKind::Internal,
+            Self::Splash(error) if error.is_node_failure() => ErrorKind::Internal,
             Self::NotLoggedIn => ErrorKind::Unauthorized,
             Self::Keychain(error) => match error {
                 KeychainError::Decrypt => ErrorKind::Unauthorized,
@@ -538,6 +538,29 @@ mod tests {
             }),
             ErrorKind::NotFound
         ));
+    }
+
+    #[test]
+    fn test_splash_error_kinds() {
+        let kind = |error: SplashError| Error::from(error).kind();
+
+        // The UI stops submitting a batch of offers at an internal error.
+        for error in [
+            SplashError::Unreachable("http://localhost:4000".to_string()),
+            SplashError::NoAnswer,
+            SplashError::Redirected,
+            SplashError::UnexpectedResponse(404),
+        ] {
+            assert!(matches!(kind(error), ErrorKind::Internal));
+        }
+
+        for error in [
+            SplashError::OfferNotActive,
+            SplashError::NothingRequested,
+            SplashError::Refused("too large".to_string()),
+        ] {
+            assert!(matches!(kind(error), ErrorKind::Api));
+        }
     }
 
     #[test]

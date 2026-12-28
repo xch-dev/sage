@@ -356,14 +356,18 @@ export function OfferCard({
               <Button variant='outline' onClick={() => setIsSplashOpen(true)}>
                 <Trans>Submit to Splash</Trans>
               </Button>
-              <SubmitToSplashDialog
-                open={isSplashOpen}
-                onOpenChange={setIsSplashOpen}
-                offerIds={[offerId]}
-              />
             </CardContent>
           </Card>
         )}
+
+      {/* It stays open if the offer is taken meanwhile, which hides the card. */}
+      {offerId && (
+        <SubmitToSplashDialog
+          open={isSplashOpen}
+          onOpenChange={setIsSplashOpen}
+          offerIds={[offerId]}
+        />
+      )}
     </div>
   );
 }

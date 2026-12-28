@@ -22,6 +22,7 @@ const commands = vi.hoisted(() => ({
 vi.mock('../../bindings', () => ({ commands }));
 vi.mock('@/state', () => ({ clearState: vi.fn(), fetchState: vi.fn() }));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: vi.fn() }));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'linux' }));
 vi.mock('@/hooks/useErrors', () => {
   const errors = { addError: vi.fn() };

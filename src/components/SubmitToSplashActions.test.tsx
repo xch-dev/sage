@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+
+import type { OfferRecord } from '@/bindings';
+import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/bindings', () => ({
+  commands: { getCats: () => Promise.resolve({ cats: [] }) },
+}));
+vi.mock('@/state', () => ({
+  useWalletState: () => ({ sync: { unit: { precision: 12, ticker: 'XCH' } } }),
+}));
+vi.mock('@/contexts/WalletContext', () => ({
+  useWallet: () => ({ isTransactionDisabled: false }),
+}));
+vi.mock('@/hooks/useErrors', () => ({
+  useErrors: () => ({ addError: vi.fn() }),
+}));
+vi.mock('@/hooks/useNetwork', () => ({
+  useNetwork: () => ({ isTestnet: false }),
+}));
+vi.mock('@/lib/marketplaces', () => ({ marketplaces: [] }));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'linux' }));
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: vi.fn() }));
+vi.mock('@buildyourwebapp/tauri-plugin-sharesheet', () => ({
+  shareText: vi.fn(),
+}));
+vi.mock('@/components/Assets', () => ({ Assets: () => null }));
+vi.mock('@/components/MarketplaceCard', () => ({
+  MarketplaceCard: () => null,
+}));
+vi.mock('@/components/OfferSummaryCard', () => ({
+  OfferSummaryCard: ({ content }: { content: ReactNode }) => content,
+}));
+vi.mock('@/components/dialogs/CancelOffersFlow', () => ({
+  CancelOffersFlow: () => null,
+}));
+vi.mock('@/components/dialogs/DeleteOfferDialog', () => ({
+  DeleteOfferDialog: () => null,
+}));
+
+// Radix's menu needs pointer APIs that jsdom doesn't have, so it's always open.
+vi.mock('@/components/ui/dropdown-menu', () => {
+  const Pass = ({ children }: { children?: ReactNode }) => <>{children}</>;
+  return {
+    DropdownMenu: Pass,
+    DropdownMenuContent: Pass,
+    DropdownMenuGroup: Pass,
+    DropdownMenuSeparator: Pass,
+    DropdownMenuTrigger: Pass,
+    DropdownMenuItem: (props: React.ComponentProps<'button'>) => (
+      <button type='button' {...props} />
+    ),
+  };
+});
+
+vi.mock('@/components/dialogs/SubmitToSplashDialog', () => ({
+  SubmitToSplashDialog: (props: { open: boolean; offerIds: string[] }) =>
+    props.open ? <div role='dialog'>{props.offerIds.join()}</div> : null,
+}));
+
+import { OfferCard } from './OfferCard';
+import { OfferRowCard } from './OfferRowCard';
+
+function record(status: OfferRecord['status']): OfferRecord {
+  return {
+    offer_id: 'abc',
+    offer: 'offer1abc',
+    status,
+    kind: 'normal',
+    creation_timestamp: 0,
+    summary: {
+      fee: 0,
+      maker: [],
+      taker: [{ asset: { kind: 'token' }, amount: 1 }],
+      expiration_height: null,
+      expiration_timestamp: null,
+    },
+  } as unknown as OfferRecord;
+}
+
+function wrap(children: ReactNode) {
+  return (
+    <I18nProvider i18n={i18n}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </I18nProvider>
+  );
+}
+
+const row = (status: OfferRecord['status']) =>
+  wrap(<OfferRowCard record={record(status)} refresh={vi.fn()} />);
+
+function card(status: OfferRecord['status'], offerId?: string) {
+  const { offer, summary } = record(status);
+  return wrap(
+    <OfferCard
+      offerId={offerId}
+      offer={offer}
+      status={status}
+      summary={summary}
+    />,
+  );
+}
+
+const action = () =>
+  screen.queryByRole<HTMLButtonElement>('button', { name: 'Submit to Splash' });
+
+beforeAll(() => {
+  i18n.loadAndActivate({ locale: 'en', messages: {} });
+});
+
+afterEach(cleanup);
+
+describe('the Submit to Splash actions', () => {
+  it.each([
+    ['list', row('active')],
+    ['details', card('active', 'abc')],
+  ])('asks about that offer from the %s', (_, ui) => {
+    render(ui);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit to Splash' }));
+
+    expect(screen.getByRole('dialog').textContent).toBe('abc');
+  });
+
+  it('is disabled in the list for an offer that is over', () => {
+    render(row('completed'));
+
+    expect(action()?.disabled).toBe(true);
+  });
+
+  it('is left out of the details of an offer that is over or not saved', () => {
+    render(card('completed', 'abc'));
+    expect(action()).toBeNull();
+
+    cleanup();
+    render(card('active'));
+    expect(action()).toBeNull();
+  });
+
+  it('keeps the dialog open if the offer is taken meanwhile', () => {
+    const { rerender } = render(card('active', 'abc'));
+    fireEvent.click(screen.getByRole('button', { name: 'Submit to Splash' }));
+    rerender(card('completed', 'abc'));
+
+    expect(action()).toBeNull();
+    expect(screen.getByRole('dialog').textContent).toBe('abc');
+  });
+});

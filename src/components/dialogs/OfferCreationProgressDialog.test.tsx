@@ -50,7 +50,11 @@ const created = (id: string, isPending = false): CreatedOffer => ({
   isPending,
 });
 
-function renderDialog(createdOffers: CreatedOffer[], requested = '1') {
+function renderDialog(
+  createdOffers: CreatedOffer[],
+  requested = '1',
+  requestedOptions: string[] = [],
+) {
   processor.createdOffers = createdOffers;
   const assets = (amount: string) => ({
     tokens: [{ asset_id: null, amount }],
@@ -66,7 +70,7 @@ function renderDialog(createdOffers: CreatedOffer[], requested = '1') {
         offerState={
           {
             offered: assets('1'),
-            requested: assets(requested),
+            requested: { ...assets(requested), options: requestedOptions },
           } as unknown as OfferState
         }
         splitNftOffers={createdOffers.length > 1}
@@ -110,8 +114,17 @@ describe('OfferCreationProgressDialog and Splash', () => {
 
   it('leaves out offers whose coins are still being split', () => {
     renderDialog([created('a', true)]);
-
     expect(submitButton()).toBeNull();
+
+    cleanup();
+    renderDialog([created('a'), created('b', true)]);
+    expect(splash.props?.offerIds).toEqual(['a']);
+  });
+
+  it('includes offers that only request an option', () => {
+    renderDialog([created('a')], '', ['option1abc']);
+
+    expect(submitButton()).not.toBeNull();
   });
 
   it('leaves out offers that request nothing', () => {

@@ -20,6 +20,7 @@ import {
 } from 'vitest';
 
 const commands = vi.hoisted(() => ({
+  getOffer: vi.fn(),
   networkConfig: vi.fn(),
   submitOfferToSplash: vi.fn(),
 }));
@@ -44,7 +45,23 @@ async function open(offerIds: string[]) {
       />
     </I18nProvider>,
   );
-  await screen.findByText(NODE_URL);
+  await act(async () => undefined);
+}
+
+/** A saved offer of 2 of a token named after its id, for 3 XCH. */
+function record(offerId: string) {
+  const token = (name: string, precision: number, amount: number) => ({
+    asset: { kind: 'token', ticker: name, name, precision },
+    amount,
+    royalty: 0,
+  });
+  return {
+    offer_id: offerId,
+    summary: {
+      maker: [token(offerId.toUpperCase(), 3, 2000)],
+      taker: [token('XCH', 12, 3e12)],
+    },
+  };
 }
 
 function button(name: string) {
@@ -69,6 +86,9 @@ beforeEach(() => {
   network.isTestnet = false;
   commands.networkConfig.mockResolvedValue({ splash_node_url: NODE_URL });
   commands.submitOfferToSplash.mockResolvedValue({});
+  commands.getOffer.mockImplementation(async ({ offer_id }) => ({
+    offer: record(offer_id),
+  }));
 });
 
 afterEach(() => {
@@ -80,6 +100,8 @@ describe('SubmitToSplashDialog', () => {
   it('says where the offer goes, and sends nothing until it is confirmed', async () => {
     await open(['a']);
 
+    expect(screen.getByText(NODE_URL)).toBeDefined();
+    expect(screen.getByText('2 A for 3 XCH')).toBeDefined();
     expect(screen.getByText(/makes the offer public/)).toBeDefined();
     expect(screen.queryByText(/--testnet/)).toBeNull();
     expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
@@ -165,7 +187,7 @@ describe('SubmitToSplashDialog', () => {
     expect(screen.getByText('Submitted to Splash')).toBeDefined();
   });
 
-  it('carries on past an offer that is refused, without claiming it was sent', async () => {
+  it('carries on past an offer that is refused, and says which one', async () => {
     commands.submitOfferToSplash.mockImplementation(async ({ offer_id }) => {
       if (offer_id === 'b') throw { kind: 'api', reason: 'Refused' };
     });
@@ -174,8 +196,66 @@ describe('SubmitToSplashDialog', () => {
 
     expect(submittedIds()).toEqual(['a', 'b', 'c']);
     expect(screen.getByText('2 of 3 offers submitted')).toBeDefined();
+    expect(screen.getByRole('alert').textContent).toBe('2 B for 3 XCHRefused');
+    expect(screen.getByText("Some offers weren't submitted")).toBeDefined();
+    // It would only be refused again.
+    expect(screen.queryByRole('button', { name: /Submit|Again/ })).toBeNull();
+  });
+
+  it('does not claim that a refused offer was submitted', async () => {
+    commands.submitOfferToSplash.mockRejectedValue({
+      kind: 'api',
+      reason: 'Refused',
+    });
+    await open(['a']);
+    await click('Submit to Splash');
+
     expect(screen.getByRole('alert').textContent).toBe('Refused');
-    expect(screen.queryByText('Submitted to Splash')).toBeNull();
+    expect(screen.getByText('Not submitted to Splash')).toBeDefined();
+    expect(screen.queryByText(/accepted/)).toBeNull();
+  });
+
+  it('reports an error that is only a string', async () => {
+    commands.submitOfferToSplash.mockRejectedValue('Command not allowed');
+    await open(['a', 'b']);
+    await click('Submit to Splash');
+
+    expect(submittedIds()).toEqual(['a']);
+    expect(screen.getByRole('alert').textContent).toBe('Command not allowed');
+  });
+
+  it('cannot submit without knowing the node', async () => {
+    commands.networkConfig.mockRejectedValue({
+      kind: 'internal',
+      reason: 'No config',
+    });
+    await open(['a']);
+
+    expect(screen.getByRole('alert').textContent).toBe('No config');
+    expect(button('Submit to Splash').disabled).toBe(true);
+  });
+
+  it('stays open while submitting', async () => {
+    commands.submitOfferToSplash.mockReturnValue(new Promise(() => undefined));
+    await open(['a']);
+    await click('Submit to Splash');
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(button('Close').disabled).toBe(true);
+  });
+
+  it('sends no more offers once it is gone', async () => {
+    let finish: () => void = () => undefined;
+    commands.submitOfferToSplash.mockReturnValueOnce(
+      new Promise<void>((resolve) => (finish = resolve)),
+    );
+    await open(['a', 'b']);
+    await click('Submit to Splash');
+    cleanup();
+    await act(async () => finish());
+
+    expect(submittedIds()).toEqual(['a']);
   });
 
   it('can be stopped between offers', async () => {
@@ -186,9 +266,13 @@ describe('SubmitToSplashDialog', () => {
     await open(['a', 'b']);
     await click('Submit to Splash');
     await click('Stop');
+    expect(button('Stopping...').disabled).toBe(true);
     await act(async () => finish());
 
     expect(submittedIds()).toEqual(['a']);
     expect(screen.getByText('1 of 2 offers submitted')).toBeDefined();
+    expect(
+      screen.getByText('Submit the remaining offers to Splash?'),
+    ).toBeDefined();
   });
 });

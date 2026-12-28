@@ -9,12 +9,14 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useWallet } from '@/contexts/WalletContext';
-import { CustomError } from '@/contexts/ErrorContext';
 import { useErrors } from '@/hooks/useErrors';
+import { toCustomError } from '@/lib/errors';
 import { offersEnabled } from '@/lib/features';
+import { splashProjectUrl } from '@/lib/urls';
 import { clearState, fetchState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -252,8 +254,8 @@ export function SplashSettings() {
         setUrl(saved.url);
         setError(null);
       })
-      .catch((error: CustomError) => {
-        if (id === latestSave.current) setError(error.reason);
+      .catch((error) => {
+        if (id === latestSave.current) setError(toCustomError(error).reason);
       });
   };
 
@@ -305,6 +307,20 @@ export function SplashSettings() {
           </p>
         )}
       </SettingItem>
+
+      <SettingItem
+        label={t`Get Splash`}
+        description={t`You need a Splash node to submit offers. It's free software that you run yourself.`}
+        control={
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => openUrl(splashProjectUrl).catch(addError)}
+          >
+            <Trans>View on GitHub</Trans>
+          </Button>
+        }
+      />
     </SettingsSection>
   );
 }

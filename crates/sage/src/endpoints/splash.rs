@@ -7,8 +7,8 @@ use std::{net::IpAddr, time::Duration};
 
 use reqwest::{Client, Response, StatusCode, Url, redirect::Policy};
 use sage_api::{
-    GetNetwork, GetOffer, NetworkKind, OfferKind, OfferRecordStatus, SetSplashNodeUrl,
-    SetSplashNodeUrlResponse, SubmitOfferToSplash, SubmitOfferToSplashResponse,
+    Amount, AssetKind, GetNetwork, GetOffer, NetworkKind, OfferAsset, OfferKind, OfferRecordStatus,
+    SetSplashNodeUrl, SetSplashNodeUrlResponse, SubmitOfferToSplash, SubmitOfferToSplashResponse,
 };
 use sage_config::DEFAULT_SPLASH_NODE_URL;
 use serde::Deserialize;
@@ -66,9 +66,21 @@ pub enum SplashError {
 }
 
 impl SplashError {
-    /// Whether the node failed to answer, rather than there being a problem with the request.
-    pub fn is_unavailable(&self) -> bool {
-        matches!(self, Self::Unreachable(..) | Self::NoAnswer)
+    /// Whether the problem is with the node, so that it would fail for any offer, rather than with
+    /// the request or the offer. A batch of offers stops at one of these.
+    pub fn is_node_failure(&self) -> bool {
+        match self {
+            Self::Unreachable(..)
+            | Self::NoAnswer
+            | Self::Redirected
+            | Self::UnexpectedResponse(..) => true,
+            Self::InvalidUrl(..)
+            | Self::UnsupportedNetwork
+            | Self::PartialOffer
+            | Self::NothingRequested
+            | Self::OfferNotActive
+            | Self::Refused(..) => false,
+        }
     }
 }
 
@@ -122,7 +134,7 @@ impl Sage {
             return Err(SplashError::PartialOffer.into());
         }
 
-        if record.summary.taker.is_empty() {
+        if !record.summary.taker.iter().any(has_value) {
             return Err(SplashError::NothingRequested.into());
         }
 
@@ -138,9 +150,18 @@ impl Sage {
             return Err(SplashError::OfferNotActive.into());
         }
 
-        post_offer(node_url, &record.offer).await?;
+        post_offer(node_url, &record.offer, REQUEST_TIMEOUT).await?;
 
         Ok(SubmitOfferToSplashResponse {})
+    }
+}
+
+/// Whether a requested asset is worth anything. An offer can request zero of a CAT, but the amount
+/// of a requested NFT or option isn't saved.
+fn has_value(requested: &OfferAsset) -> bool {
+    match requested.asset.kind {
+        AssetKind::Token => requested.amount != Amount::u64(0),
+        AssetKind::Nft | AssetKind::Did | AssetKind::Option => true,
     }
 }
 
@@ -195,13 +216,13 @@ fn is_this_device(url: &Url) -> bool {
 
 /// Posts the offer to the node and nowhere else: a redirect isn't followed, and a node on this
 /// device is never reached through a proxy. Errors never include the offer.
-async fn post_offer(url: Url, offer: &str) -> SplashResult<()> {
+async fn post_offer(url: Url, offer: &str, timeout: Duration) -> SplashResult<()> {
     let unreachable = || SplashError::Unreachable(display_url(&url));
 
     let mut client = Client::builder()
         .redirect(Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT);
+        .timeout(timeout);
 
     if is_this_device(&url) {
         client = client.no_proxy();
@@ -277,6 +298,8 @@ fn refusal_reason(reason: &str, offer: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpListener;
+
     use super::*;
 
     fn normalized(url: &str) -> SplashResult<String> {
@@ -346,5 +369,21 @@ mod tests {
         );
         assert_eq!(refusal_reason(&"é".repeat(500), "offer1abc").len(), 400);
         assert_eq!(refusal_reason(" ", "offer1abc"), "it didn't say why");
+    }
+
+    #[tokio::test]
+    async fn gives_up_on_a_node_that_never_answers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+
+        // The connection is accepted by the OS and stays open for as long as the listener does.
+        let result = post_offer(
+            parse_node_url(&url).unwrap(),
+            "offer1abc",
+            Duration::from_millis(200),
+        )
+        .await;
+
+        assert_eq!(result, Err(SplashError::NoAnswer));
     }
 }

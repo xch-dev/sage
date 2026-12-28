@@ -14,8 +14,8 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useOfferProcessor } from '@/hooks/useOfferProcessor';
 import { marketplaces } from '@/lib/marketplaces';
-import { isOneSideOffer } from '@/lib/offerUpload';
 import { queuePendingOfferUpload } from '@/lib/pendingOfferUploads';
+import { requestsValue } from '@/lib/splash';
 import { OfferState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -301,11 +301,11 @@ export function OfferCreationProgressDialog({
 
   // An offer whose coins don't exist yet shouldn't be shared, and anyone could
   // take one that requests nothing for free.
-  const splashOfferIds = isOneSideOffer(offerState)
-    ? []
-    : createdOffers
+  const splashOfferIds = requestsValue(offerState)
+    ? createdOffers
         .filter((createdOffer) => !createdOffer.isPending)
-        .map((createdOffer) => createdOffer.offerId);
+        .map((createdOffer) => createdOffer.offerId)
+    : [];
 
   const getPendingMessage = () => {
     if (offerState.partial) {

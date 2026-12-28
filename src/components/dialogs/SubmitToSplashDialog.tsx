@@ -1,4 +1,5 @@
 import { commands } from '@/bindings';
+import { describeAssets } from '@/components/OfferTileCard';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,11 +11,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { LoadingButton } from '@/components/ui/loading-button';
-import { CustomError } from '@/contexts/ErrorContext';
 import { useNetwork } from '@/hooks/useNetwork';
+import { toCustomError } from '@/lib/errors';
+import { fetchOfferRecords } from '@/lib/offers';
+import { formatAddress } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { CircleCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 interface SubmitToSplashDialogProps {
@@ -40,33 +42,63 @@ interface OpenDialogProps {
   offerIds: string[];
 }
 
+interface RefusedOffer {
+  offerId: string;
+  reason: string;
+}
+
 function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
   const { isTestnet } = useNetwork();
 
   const [nodeUrl, setNodeUrl] = useState<string | null>(null);
+  /** What each offer trades, by its id. */
+  const [labels, setLabels] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState<string[]>([]);
+  // Submitting these again wouldn't help, unlike after a problem with the node.
+  const [refused, setRefused] = useState<RefusedOffer[]>([]);
+  const [nodeError, setNodeError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
+  const [isStopping, setIsStopping] = useState(false);
 
-  // Unlike state, this is already set for a second click in the same render.
+  // Unlike state, these are already set for a second click in the same render.
   const isBusy = useRef(false);
   const isStopped = useRef(false);
 
-  const remaining = offerIds.filter((id) => !submitted.includes(id));
+  const remaining = offerIds.filter(
+    (id) =>
+      !submitted.includes(id) && !refused.some(({ offerId }) => offerId === id),
+  );
   const total = offerIds.length;
-  const submittedCount = submitted.length;
-  const isDone = remaining.length === 0;
   const isMultiple = total > 1;
+  const submittedCount = submitted.length;
+  const remainingCount = remaining.length;
+  const isFinished = remainingCount === 0;
 
   useEffect(() => {
     commands
       .networkConfig()
       .then((config) => setNodeUrl(config.splash_node_url))
-      .catch((error: CustomError) => setErrors([error.reason]));
+      .catch((error) => setNodeError(toCustomError(error).reason));
 
     return () => {
       isStopped.current = true;
     };
+  }, []);
+
+  useEffect(() => {
+    fetchOfferRecords(offerIds).then((records) =>
+      setLabels(
+        Object.fromEntries(
+          records.map(({ offer_id, summary }) => {
+            const offered = describeAssets(summary.maker);
+            const requested = describeAssets(summary.taker);
+            return [offer_id, t`${offered} for ${requested}`];
+          }),
+        ),
+      ),
+    );
+    // The offers don't change while the dialog is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const submit = async () => {
@@ -75,9 +107,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
     isBusy.current = true;
     isStopped.current = false;
     setIsSubmitting(true);
-    setErrors([]);
-
-    const reasons = new Set<string>();
+    setNodeError(null);
 
     for (const offerId of remaining) {
       if (isStopped.current) break;
@@ -89,71 +119,100 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
         });
         setSubmitted((ids) => [...ids, offerId]);
       } catch (error) {
-        const { kind, reason } = error as CustomError;
-        reasons.add(reason);
-        // The node isn't answering, so it won't take the rest either.
-        if (kind === 'internal') break;
+        const { kind, reason } = toCustomError(error);
+
+        // The node isn't working, so it won't take the rest either.
+        if (kind === 'internal') {
+          setNodeError(reason);
+          break;
+        }
+
+        setRefused((refused) => [...refused, { offerId, reason }]);
       }
     }
 
-    setErrors([...reasons]);
     setIsSubmitting(false);
+    setIsStopping(false);
     isBusy.current = false;
+  };
+
+  const offerLabel = (offerId: string) =>
+    labels[offerId] ?? formatAddress(offerId);
+
+  const title = () => {
+    if (isFinished) {
+      if (submittedCount === total) return <Trans>Submitted to Splash</Trans>;
+      if (submittedCount === 0) return <Trans>Not submitted to Splash</Trans>;
+      return <Trans>Some offers weren&apos;t submitted</Trans>;
+    }
+    if (!isMultiple) return <Trans>Submit offer to Splash?</Trans>;
+    if (remainingCount < total) {
+      return <Trans>Submit the remaining offers to Splash?</Trans>;
+    }
+    return <Trans>Submit {total} offers to Splash?</Trans>;
+  };
+
+  const description = () => {
+    if (isFinished && submittedCount === 0) {
+      return <Trans>Nothing was made public.</Trans>;
+    }
+    if (isFinished) {
+      return submittedCount > 1 ? (
+        <Trans>
+          Your Splash node accepted {submittedCount} offers, and will broadcast
+          them to the peers it&apos;s connected to.
+        </Trans>
+      ) : (
+        <Trans>
+          Your Splash node accepted the offer, and will broadcast it to the
+          peers it&apos;s connected to.
+        </Trans>
+      );
+    }
+    return isMultiple ? (
+      <Trans>
+        This makes the offers public. The Splash node below will broadcast them
+        to everyone on the Splash network, where anyone can take them. This
+        can&apos;t be undone, but you can cancel the offers on-chain.
+      </Trans>
+    ) : (
+      <Trans>
+        This makes the offer public. The Splash node below will broadcast it to
+        everyone on the Splash network, where anyone can take it. This
+        can&apos;t be undone, but you can cancel the offer on-chain.
+      </Trans>
+    );
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !isSubmitting && onClose()}>
       <DialogContent closeDisabled={isSubmitting}>
         <DialogHeader>
-          <DialogTitle>
-            {isDone ? (
-              <Trans>Submitted to Splash</Trans>
-            ) : isMultiple ? (
-              <Trans>Submit {total} offers to Splash?</Trans>
-            ) : (
-              <Trans>Submit offer to Splash?</Trans>
-            )}
-          </DialogTitle>
-          <DialogDescription>
-            {isDone ? (
-              isMultiple ? (
-                <Trans>
-                  Your Splash node accepted the offers, and will broadcast them
-                  to the peers it&apos;s connected to.
-                </Trans>
-              ) : (
-                <Trans>
-                  Your Splash node accepted the offer, and will broadcast it to
-                  the peers it&apos;s connected to.
-                </Trans>
-              )
-            ) : isMultiple ? (
-              <Trans>
-                This makes the offers public. The Splash node below will
-                broadcast them to everyone on the Splash network, where anyone
-                can take them. This can&apos;t be undone, but you can cancel the
-                offers on-chain.
-              </Trans>
-            ) : (
-              <Trans>
-                This makes the offer public. The Splash node below will
-                broadcast it to everyone on the Splash network, where anyone can
-                take it. This can&apos;t be undone, but you can cancel the offer
-                on-chain.
-              </Trans>
-            )}
-          </DialogDescription>
+          <DialogTitle>{title()}</DialogTitle>
+          <DialogDescription>{description()}</DialogDescription>
         </DialogHeader>
 
         <div className='min-w-0 space-y-3 text-sm'>
-          <div className='rounded-md border p-3'>
-            <div className='text-muted-foreground'>
-              <Trans>Splash node</Trans>
+          <div className='space-y-2 rounded-md border p-3'>
+            <div>
+              <div className='text-muted-foreground'>
+                {isMultiple ? <Trans>Offers</Trans> : <Trans>Offer</Trans>}
+              </div>
+              <ul className='max-h-32 space-y-1 overflow-y-auto wrap-anywhere'>
+                {offerIds.map((offerId) => (
+                  <li key={offerId}>{offerLabel(offerId)}</li>
+                ))}
+              </ul>
             </div>
-            <div className='break-all font-mono'>{nodeUrl ?? '…'}</div>
+            <div>
+              <div className='text-muted-foreground'>
+                <Trans>Splash node</Trans>
+              </div>
+              <div className='break-all font-mono'>{nodeUrl ?? '…'}</div>
+            </div>
           </div>
 
-          {!isDone && (
+          {!isFinished && (
             <p className='text-muted-foreground'>
               <Trans>
                 You can change the node in Settings, under Network &amp; Sync.
@@ -171,26 +230,26 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
           )}
 
           <div role='status'>
-            {isMultiple && (isSubmitting || submittedCount > 0) && (
+            {isMultiple && (isSubmitting || remainingCount < total) && (
               <p>
                 <Trans>
                   {submittedCount} of {total} offers submitted
                 </Trans>
               </p>
             )}
-            {isDone && !isMultiple && (
-              <p className='flex items-center gap-2'>
-                <CircleCheck className='h-4 w-4' aria-hidden='true' />
-                <Trans>Offer submitted</Trans>
-              </p>
-            )}
           </div>
 
-          {errors.length > 0 && (
+          {(nodeError !== null || refused.length > 0) && (
             <Alert variant='destructive'>
-              <AlertDescription className='wrap-anywhere space-y-1'>
-                {errors.map((error) => (
-                  <p key={error}>{error}</p>
+              <AlertDescription className='max-h-40 space-y-2 overflow-y-auto wrap-anywhere'>
+                {nodeError !== null && <p>{nodeError}</p>}
+                {refused.map(({ offerId, reason }) => (
+                  <div key={offerId}>
+                    {isMultiple && (
+                      <p className='font-medium'>{offerLabel(offerId)}</p>
+                    )}
+                    <p>{reason}</p>
+                  </div>
                 ))}
               </AlertDescription>
             </Alert>
@@ -198,20 +257,26 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
         </div>
 
         <DialogFooter>
-          {isDone ? (
+          {isFinished ? (
             <Button onClick={onClose}>
-              <Trans>Done</Trans>
+              {submittedCount > 0 ? <Trans>Done</Trans> : <Trans>Close</Trans>}
             </Button>
           ) : (
             <>
               {isSubmitting && isMultiple ? (
                 <Button
                   variant='outline'
+                  disabled={isStopping}
                   onClick={() => {
                     isStopped.current = true;
+                    setIsStopping(true);
                   }}
                 >
-                  <Trans>Stop</Trans>
+                  {isStopping ? (
+                    <Trans>Stopping...</Trans>
+                  ) : (
+                    <Trans>Stop</Trans>
+                  )}
                 </Button>
               ) : (
                 <Button
@@ -219,7 +284,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
                   onClick={onClose}
                   disabled={isSubmitting}
                 >
-                  {errors.length > 0 || submittedCount > 0 ? (
+                  {nodeError !== null || remainingCount < total ? (
                     <Trans>Close</Trans>
                   ) : (
                     <Trans>Cancel</Trans>
@@ -232,7 +297,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
                 loadingText={t`Submitting...`}
                 disabled={nodeUrl === null}
               >
-                {errors.length > 0 ? (
+                {nodeError !== null && nodeUrl !== null ? (
                   <Trans>Try Again</Trans>
                 ) : (
                   <Trans>Submit to Splash</Trans>

@@ -26,11 +26,13 @@ use super::{TestApp, wait_until};
 
 const DEFAULT_URL: &str = "http://localhost:4000";
 
+/// The method, path, content type and body of a request.
+type SplashRequest = (Method, String, String, Value);
+
 #[derive(Debug, Clone)]
 struct MockSplash {
     url: String,
-    /// The method, path, content type and body of each request.
-    requests: Arc<Mutex<Vec<(Method, String, String, Value)>>>,
+    requests: Arc<Mutex<Vec<SplashRequest>>>,
     response: Arc<Mutex<(StatusCode, HeaderMap, String)>>,
 }
 
@@ -64,7 +66,7 @@ impl MockSplash {
         *self.response.lock().unwrap() = (StatusCode::TEMPORARY_REDIRECT, headers, String::new());
     }
 
-    fn requests(&self) -> Vec<(Method, String, String, Value)> {
+    fn requests(&self) -> Vec<SplashRequest> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -167,11 +169,18 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
     let app = setup().await?;
     let splash = MockSplash::start().await?;
 
-    let giveaway = app.make_offer(make_offer(Vec::new())).await?.offer_id;
-    assert_eq!(
-        submit(&app, &giveaway, &splash.url).await,
-        Err(SplashError::NothingRequested)
-    );
+    let zero_cat = OfferAmount {
+        asset_id: Some(hex::encode([1; 32])),
+        ..xch(0)
+    };
+
+    for requested in [Vec::new(), vec![zero_cat]] {
+        let giveaway = app.make_offer(make_offer(requested)).await?.offer_id;
+        assert_eq!(
+            submit(&app, &giveaway, &splash.url).await,
+            Err(SplashError::NothingRequested)
+        );
+    }
 
     let offer = app.make_offer(make_offer(vec![xch(100)])).await?.offer_id;
     let id = hex::decode(&offer)?.try_into()?;
@@ -207,6 +216,25 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
         .await;
     assert!(matches!(missing, Err(Error::MissingOffer(..))));
 
+    assert!(splash.requests().is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn refuses_offers_of_networks_without_splash() -> Result<()> {
+    let app = setup().await?;
+    let splash = MockSplash::start().await?;
+    let offer = app.make_offer(make_offer(vec![xch(100)])).await?;
+
+    for network in &mut app.sage.write().await.network_list.networks {
+        network.genesis_challenge = [7; 32].into();
+    }
+
+    assert_eq!(
+        submit(&app, &offer.offer_id, &splash.url).await,
+        Err(SplashError::UnsupportedNetwork)
+    );
     assert!(splash.requests().is_empty());
 
     Ok(())
@@ -256,7 +284,11 @@ async fn reports_what_the_node_answered() -> Result<()> {
     for (status, body) in [
         (StatusCode::OK, "<html></html>".to_string()),
         (StatusCode::OK, "{}".to_string()),
-        (StatusCode::OK, " ".repeat(100_000)),
+        // It would be an answer if all of it was read, but only the start is.
+        (
+            StatusCode::OK,
+            format!("{}{{\"success\":true}}", " ".repeat(5_000_000)),
+        ),
         (StatusCode::NOT_FOUND, String::new()),
         (
             StatusCode::INTERNAL_SERVER_ERROR,
