@@ -76,6 +76,7 @@ fn bridge_router(wallets: Vec<SandboxWallet>) -> Router {
         .route("/{wallet}/invoke/{command}", post(invoke))
         .route("/{wallet}/events", get(events))
         .route("/xchandles/{*path}", any(xchandles))
+        .route("/splash", post(splash))
         .route("/coinset/get_fee_estimate", post(get_fee_estimate))
         .route("/fee-estimates", get(fee_estimates).post(set_fee_estimates))
         .with_state(BridgeState {
@@ -283,6 +284,12 @@ async fn xchandles() -> Response {
         })),
     )
         .into_response()
+}
+
+/// Stands in for a Splash node, so that a sandbox offer isn't sent to a real one running on this
+/// computer. It accepts every offer, and does nothing with it.
+async fn splash() -> Json<Value> {
+    Json(json!({ "success": true }))
 }
 
 pub(crate) fn bad_request(error: BridgeError) -> Response {

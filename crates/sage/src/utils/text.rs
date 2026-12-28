@@ -5,9 +5,10 @@ pub(crate) fn is_bidi_control(c: char) -> bool {
 }
 
 /// Whether a character is invisible, or reorders the text around it, and has no
-/// use in a contact's name or another short text from elsewhere. Joiners and variation selectors are needed by emoji and some
-/// scripts, so they're allowed, and are instead ignored when names are compared
-/// (see `contact_name_key` in the contacts endpoints).
+/// use in a contact's name or another short text from elsewhere. Joiners and
+/// variation selectors are needed by emoji and some scripts, so they're allowed,
+/// and are instead ignored when names are compared (see
+/// `sage_database::contact_name_key`).
 pub(crate) fn is_hidden(c: char) -> bool {
     is_bidi_control(c)
         || matches!(
