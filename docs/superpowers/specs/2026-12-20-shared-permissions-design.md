@@ -95,7 +95,7 @@ can leave the previous network's wallet loaded.
 **What the gate reads from a request.** `request.rs` lists every field of every request type, and either
 gives it a role (the wallet it names, who it pays, whether it submits, and so on) or marks it as ignored.
 Adding, renaming or removing a field doesn't compile until the list is updated, and an endpoint without an
-entry doesn't compile either. The gate never looks fields up by name in JSON. It serializes a request only
+entry doesn't compile either. Types nested in an ignored field aren't covered. The gate never looks fields up by name in JSON. It serializes a request only
 to compare it with an approval.
 
 **Extra checks and filters** today:
@@ -121,7 +121,8 @@ such as leaving row IDs out of an app's contacts, stay in that transport.
   an existing key if it returns data that key already gives access to.
 - A new capability covers one kind of action on one kind of asset (`wallet.send_cats`,
   `wallet.transfer_dids`), so a caller that pays in CATs can be kept from transferring DIDs. An
-  operation that can touch several kinds, such as `multi_send`, has its own. Capabilities can be
+  operation that can touch several kinds, such as `multi_send`, has its own. The endpoints check the
+  asset's kind, so `send_cat` refuses a DID's ID. Capabilities can be
   grouped for the user later with permission sets, but a stored one can't be split without
   changing what its grants mean.
 - Each has a label, a description, and the two flags Apps have now: reveals secrets, and visible
@@ -213,7 +214,8 @@ operation, request, wallet, network and expiry.
   transport can ask for a shorter expiry, which Apps need for older SDKs.
 - **Granting:** approving produces a single-use approval for the _final_ request. The host can only pass a
   typed change, today the fee of a `send_xch` and the confirmed address for its handle. `sage-auth`
-  applies it to the request it stored, and refuses a change meant for another operation. The host then
+  applies it to the request it stored, and refuses a change meant for another operation. Only the user can
+  confirm a handle's address, so confirmations that came with the request are dropped. The host then
   runs the request the approval holds. The caller can't change anything.
 - **Using:** the gate checks caller, operation, exact request, wallet, network and expiry. A mismatch
   is refused, and the approval is used up either way.

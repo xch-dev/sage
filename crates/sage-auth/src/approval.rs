@@ -47,6 +47,8 @@ impl ApprovalChange {
                     SendXch::deserialize(&request.request).map_err(|_| Refusal::ApprovalInvalid)?;
                 send.fee = Amount::Number(fee);
                 send.fee_per_cost = None;
+                // The caller's own confirmations aren't the user's.
+                send.confirmed_handles.clear();
                 if let Some(address) = confirmed_address {
                     if !is_handle(&send.address) {
                         return Err(Refusal::ApprovalInvalid);
@@ -444,8 +446,8 @@ mod tests {
             auto_submit: true,
             coin_ids: Some(vec!["cd".to_string()]),
             confirmed_handles: vec![HandleConfirmation {
-                handle: "@bob".to_string(),
-                address: "txch1bob".to_string(),
+                handle: "@alice".to_string(),
+                address: "txch1caller".to_string(),
             }],
         }
     }
@@ -457,6 +459,7 @@ mod tests {
         let expected = SendXch {
             fee: Amount::Number(5),
             fee_per_cost: None,
+            confirmed_handles: Vec::new(),
             ..send
         };
         assert_eq!(json!(approved), json!(expected));
@@ -470,15 +473,15 @@ mod tests {
         };
         let send = full_send(" @alice ");
         let approved = approve_send(&send, change()).unwrap();
-        let mut expected = SendXch {
+        let expected = SendXch {
             fee: Amount::Number(5),
             fee_per_cost: None,
+            confirmed_handles: vec![HandleConfirmation {
+                handle: "@alice".to_string(),
+                address: "txch1alice".to_string(),
+            }],
             ..send
         };
-        expected.confirmed_handles.push(HandleConfirmation {
-            handle: "@alice".to_string(),
-            address: "txch1alice".to_string(),
-        });
         assert_eq!(json!(approved), json!(expected));
 
         assert_eq!(
