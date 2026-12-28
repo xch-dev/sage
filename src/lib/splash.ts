@@ -23,8 +23,9 @@ export function isUnencryptedRemote(nodeUrl: string): boolean {
   try {
     url = new URL(nodeUrl);
   } catch {
-    // Nothing is sent to an invalid address, since the backend refuses it.
-    return false;
+    // The backend reads some addresses that can't be read here, such as one in
+    // the config file with a no-break space after it, so assume the worst.
+    return true;
   }
 
   // Parsing also rewrites other forms of these addresses, such as 127.1.

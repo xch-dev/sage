@@ -57,6 +57,9 @@ describe('isUnencryptedRemote', () => {
     'http://localhost.example.com:4000',
     'http://127.0.0.1.example.com:4000',
     'http://example.com/localhost',
+    // The backend trims these, but they can't be parsed here.
+    '\u00a0http://192.168.1.20:4000',
+    'http://192.168.1.20:4000\u00a0',
   ])('is true for %s', (url) => {
     expect(isUnencryptedRemote(url)).toBe(true);
   });

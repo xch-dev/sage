@@ -162,6 +162,44 @@ describe('SubmitToSplashDialog', () => {
     expect(screen.getByText('Submitted to Splash')).toBeDefined();
   });
 
+  it.each(['fails', 'is stopped'])(
+    'keeps the address and its warning for the rest of a batch that %s',
+    async (how) => {
+      commands.networkConfig.mockResolvedValue({ splash_node_url: REMOTE_URL });
+      let resolve: () => void = () => undefined;
+      let reject: (error: object) => void = () => undefined;
+      commands.submitOfferToSplash
+        .mockResolvedValueOnce({})
+        .mockReturnValueOnce(
+          new Promise<void>((...settle) => ([resolve, reject] = settle)),
+        );
+      await open(['a', 'b', 'c']);
+      // The address is changed in Settings meanwhile.
+      commands.networkConfig.mockResolvedValue({ splash_node_url: NODE_URL });
+      await click('Submit Unencrypted');
+      expect(screen.getByRole('note')).toBeDefined();
+
+      if (how === 'fails') {
+        await act(async () => reject({ kind: 'internal', reason: 'Error' }));
+      } else {
+        await click('Stop');
+        await act(async () => resolve());
+      }
+
+      expect(screen.getByText(REMOTE_URL)).toBeDefined();
+      expect(
+        button('Submit Unencrypted').getAttribute('aria-describedby'),
+      ).toBe(screen.getByRole('note').id);
+      await click('Submit Unencrypted');
+
+      expect(screen.getByText('Submitted to Splash')).toBeDefined();
+      expect(new Set(submittedIds())).toEqual(new Set(['a', 'b', 'c']));
+      for (const [req] of commands.submitOfferToSplash.mock.calls) {
+        expect(req.node_url).toBe(REMOTE_URL);
+      }
+    },
+  );
+
   it.each([NODE_URL, 'http://[::1]:4000', 'https://splash.example.com'])(
     'does not warn about encryption for %s',
     async (url) => {
