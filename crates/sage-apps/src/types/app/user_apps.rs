@@ -1,3 +1,6 @@
+#[cfg(test)]
+pub(crate) use tests::test_user_app;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -630,9 +633,6 @@ impl UserSageAppSource {
         Ok(Self::Url { app_url })
     }
 }
-
-#[cfg(test)]
-pub(crate) use tests::test_user_app;
 
 #[cfg(test)]
 mod tests {

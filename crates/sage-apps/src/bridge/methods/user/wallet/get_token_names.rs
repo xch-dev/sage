@@ -221,10 +221,19 @@ mod tests {
         let sage = Sage::new(dir.path(), true);
         let (app, _app_dir) = test_user_app(SageAppWalletScope::AllWallets, &[], &[]);
         let ctx = BridgeContext { app: &app };
+        let mixed_batch = |address: &str| {
+            (
+                vec![Some("ab".repeat(32)), Some(address.into())],
+                "64-digit hex",
+            )
+        };
         for (asset_ids, expected) in [
             (vec![Some("ab".into())], "64-digit hex"),
             (vec![Some("zz".repeat(32))], "64-digit hex"),
-            (vec![None, Some("nft1example".into())], "64-digit hex"),
+            // Valid non-token addresses for the same 32-byte hash.
+            mixed_batch("nft1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxscu9kvc"),
+            mixed_batch("did:chia:1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxsf82d2t"),
+            mixed_batch("option1ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxs83xdfc"),
             (vec![Some("00".repeat(32))], "use null for XCH"),
             (vec![None; 1_001], "at most 1000"),
         ] {
