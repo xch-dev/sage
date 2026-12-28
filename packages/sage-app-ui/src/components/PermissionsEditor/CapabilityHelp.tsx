@@ -1,5 +1,6 @@
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { CircleHelp } from 'lucide-react';
+import { useState } from 'react';
 import { resolveBackgroundTintWithAlpha } from '../../presentation';
 
 export function CapabilityHelp({
@@ -7,15 +8,19 @@ export function CapabilityHelp({
 }: {
   description: string | null;
 }) {
+  const [open, setOpen] = useState(false);
   if (!description) return null;
 
   return (
     <Tooltip.Provider delayDuration={150}>
-      <Tooltip.Root>
+      <Tooltip.Root open={open} onOpenChange={setOpen}>
         <Tooltip.Trigger
           type='button'
           className='shrink-0 rounded-xs p-0.5 text-muted-foreground transition-colors hover:text-foreground'
-          onClick={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.preventDefault();
+            setOpen(true);
+          }}
           aria-label='Permission details'
         >
           <CircleHelp className='h-3.5 w-3.5' />

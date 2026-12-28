@@ -39,7 +39,13 @@ it('keeps permission help outside the checkbox labels without toggling either gr
     expect(tooltip.textContent).toBe(`Read ${label}`);
     expect(buttons[index].getAttribute('aria-describedby')).toBe(tooltip.id);
     expect(tooltip.closest('label')).toBeNull();
-    fireEvent.click(tooltip);
+    for (let click = 0; click < 2; click++) {
+      fireEvent.pointerDown(buttons[index]);
+      fireEvent.pointerUp(buttons[index]);
+      fireEvent.click(buttons[index]);
+      expect(getByRole('tooltip').textContent).toBe(`Read ${label}`);
+    }
+    fireEvent.click(getByRole('tooltip'));
     fireEvent.blur(buttons[index]);
   }
   expect(onToggle).not.toHaveBeenCalled();
