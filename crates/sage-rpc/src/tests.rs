@@ -2560,6 +2560,10 @@ async fn test_token_actions_refuse_other_assets() -> Result<()> {
             "payments": [{"asset_id": hash, "address": address, "amount": 1}],
             "underlying": {"asset_id": hash, "amount": 1}, "strike": {"amount": 1},
             "expiration_seconds": 4_000_000_000_u64,
+            "offered_assets": [{"asset_id": hash, "amount": 1}],
+            "requested_assets": [{"amount": 1}],
+            "offered_asset": {"asset_id": hash, "amount": 1},
+            "requested_asset": {"amount": 1},
         });
         let errors = [
             app.send_cat(serde_json::from_value(common.clone())?)
@@ -2572,6 +2576,12 @@ async fn test_token_actions_refuse_other_assets() -> Result<()> {
                 .await
                 .unwrap_err(),
             app.mint_option(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.make_offer(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.make_partial_offer(serde_json::from_value(common.clone())?)
                 .await
                 .unwrap_err(),
             app.resync_cat(serde_json::from_value(common)?)

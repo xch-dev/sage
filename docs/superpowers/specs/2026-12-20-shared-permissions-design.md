@@ -215,7 +215,7 @@ operation, request, wallet, network and expiry.
 - **Granting:** approving produces a single-use approval for the _final_ request. The host can only pass a
   typed change, today the fee of a `send_xch` and the confirmed address for its handle. `sage-auth`
   applies it to the request it stored, and refuses a change meant for another operation. Only the user can
-  confirm a handle's address, so confirmations that came with the request are dropped. The host then
+  confirm a handle's address, so the gate refuses a request that comes with its own confirmations. The host then
   runs the request the approval holds. The caller can't change anything.
 - **Using:** the gate checks caller, operation, exact request, wallet, network and expiry. A mismatch
   is refused, and the approval is used up either way.
