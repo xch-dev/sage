@@ -8,8 +8,9 @@ interface Props {
   appName: string;
 }
 
-type Total = Props['approval']['summary']['sending'][number];
-type Asset = Total['asset'];
+type Asset = NonNullable<
+  Props['approval']['summary']['inputs'][number]['asset']
+>;
 
 function assetLabel(asset: Asset | null) {
   if (!asset) return 'Unknown coin';
@@ -27,88 +28,6 @@ function assetAmount(asset: Asset | null, amount: string | number) {
   // An asset posing as XCH gets no unit, so its amount cannot read as "1 XCH".
   const unit = asset.impersonatesXch ? null : asset.ticker;
   return unit ? `${formatted} ${unit}` : formatted;
-}
-
-function TotalRow({ label, total }: { label: string; total: Total }) {
-  const { asset, amount } = total;
-
-  return (
-    <div className='space-y-1 rounded-md border px-2 py-2'>
-      <ApprovalDetailRow
-        label={label}
-        value={
-          <span className='font-medium'>
-            {asset.kind === 'token'
-              ? assetAmount(asset, amount)
-              : `${asset.kind.toUpperCase()} ${asset.name ?? ''}`}
-          </span>
-        }
-        breakAll
-      />
-      {asset.assetId ? (
-        <ApprovalDetailRow
-          label={asset.kind === 'token' ? 'Asset ID' : 'ID'}
-          value={asset.assetId}
-          mono
-          breakAll
-        />
-      ) : null}
-      {asset.impersonatesXch ? (
-        <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
-          This is not XCH. Its name or ticker looks like XCH. Check the asset ID
-          before approving.
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function Totals({ summary }: { summary: Props['approval']['summary'] }) {
-  const { sending, receiving, hasOtherCoins } = summary;
-
-  return (
-    <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
-      <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
-        In total
-      </div>
-      {sending.length === 0 ? (
-        <div className='text-sm text-muted-foreground'>
-          Sage found nothing leaving your wallet.
-        </div>
-      ) : (
-        sending.map((total) => (
-          <TotalRow
-            key={total.asset.assetId ?? 'xch'}
-            label='You send'
-            total={total}
-          />
-        ))
-      )}
-      {receiving.map((total) => (
-        <TotalRow
-          key={total.asset.assetId ?? 'xch'}
-          label='You may receive'
-          total={total}
-        />
-      ))}
-      {receiving.length > 0 ? (
-        <div className='text-xs text-muted-foreground'>
-          What you may receive comes from coins your wallet doesn&apos;t
-          control, so Sage can&apos;t be sure it will arrive.
-        </div>
-      ) : null}
-      {hasOtherCoins ? (
-        <div className='rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300'>
-          Sage doesn&apos;t recognize some of these coins as yours. If any are,
-          this total leaves them out.
-        </div>
-      ) : null}
-      <div className='text-xs text-muted-foreground'>
-        This includes any fee your wallet pays. The transaction can also set
-        conditions that aren&apos;t shown here.
-      </div>
-    </div>
-  );
 }
 
 export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
@@ -140,7 +59,12 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
         </div>
       </div>
 
-      <Totals summary={summary} />
+      <div className='rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300'>
+        Sage can&apos;t total what leaves your wallet, or guarantee that coins
+        end up where it says here. The transaction can also set conditions that
+        aren&apos;t shown. Approve it only if you trust {appName} and know what
+        this transaction is for.
+      </div>
 
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
         <ApprovalDetailRow label='Inputs' value={summary.inputs.length} />
@@ -172,6 +96,20 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               label='Amount'
               value={assetAmount(input.asset, input.amount)}
             />
+            {input.asset?.assetId ? (
+              <ApprovalDetailRow
+                label={input.asset.kind === 'token' ? 'Asset ID' : 'ID'}
+                value={input.asset.assetId}
+                mono
+                breakAll
+              />
+            ) : null}
+            {input.asset?.impersonatesXch ? (
+              <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
+                This is not XCH. Its name or ticker looks like XCH. Check the
+                asset ID before approving.
+              </div>
+            ) : null}
             <ApprovalDetailRow
               label='From'
               value={input.address}
@@ -196,10 +134,8 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                     {output.burning
                       ? ' · Burn'
                       : output.receiving
-                        ? ' · Receiving'
-                        : output.reversible
-                          ? ' · Not only yours'
-                          : ''}
+                        ? ' · Your address'
+                        : ''}
                   </div>
                   <ApprovalDetailRow
                     label='Amount'
@@ -211,12 +147,6 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                     mono
                     breakAll
                   />
-                  {output.reversible ? (
-                    <div className='text-xs text-amber-700 dark:text-amber-300'>
-                      Someone else may be able to take this back, so it counts
-                      as sent.
-                    </div>
-                  ) : null}
                 </div>
               ))}
             </div>

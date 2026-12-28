@@ -88,9 +88,6 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
         partialSign: false,
         ticker: 'TXCH',
         summary: {
-          sending: [{ asset: xch, amount: '10000000' }],
-          receiving: [],
-          hasOtherCoins: false,
           fee: '10000000',
           declaredFee: '10000000',
           inputs: [
@@ -105,7 +102,6 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
                   amount: '999990000000',
                   address: ADDRESS,
                   receiving: true,
-                  reversible: false,
                   burning: false,
                 },
               ],

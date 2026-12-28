@@ -1,10 +1,7 @@
-use std::collections::HashSet;
-
 use async_trait::async_trait;
-use sage::SpendPreview;
 use sage_api::{
     Amount, Asset, AssetKind, CoinJson, CoinSpendJson, SignCoinSpends, SignCoinSpendsResponse,
-    TransactionInput, TransactionOutput, ViewCoinSpends,
+    TransactionInput, TransactionOutput, TransactionSummary, ViewCoinSpends,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -163,22 +160,18 @@ pub struct WalletSignCoinSpendsApprovalOutput {
     pub coin_id: String,
     pub amount: WalletSignCoinSpendsAmount,
     pub address: String,
-    /// Whether only the wallet can spend it.
+    /// Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
     pub receiving: bool,
-    /// Whether it's meant for the wallet, but someone else may be able to take it back.
-    pub reversible: bool,
     pub burning: bool,
 }
 
-impl WalletSignCoinSpendsApprovalOutput {
-    fn new(output: TransactionOutput, kept: &HashSet<String>) -> Self {
-        let receiving = kept.contains(&output.coin_id);
+impl From<TransactionOutput> for WalletSignCoinSpendsApprovalOutput {
+    fn from(output: TransactionOutput) -> Self {
         Self {
             coin_id: output.coin_id,
             amount: output.amount.into(),
             address: output.address,
-            receiving,
-            reversible: output.receiving && !receiving,
+            receiving: output.receiving,
             burning: output.burning,
         }
     }
@@ -194,47 +187,21 @@ pub struct WalletSignCoinSpendsApprovalInput {
     pub outputs: Vec<WalletSignCoinSpendsApprovalOutput>,
 }
 
-impl WalletSignCoinSpendsApprovalInput {
-    fn new(input: TransactionInput, kept: &HashSet<String>) -> Self {
-        let outputs = input.outputs.into_iter();
+impl From<TransactionInput> for WalletSignCoinSpendsApprovalInput {
+    fn from(input: TransactionInput) -> Self {
         Self {
             coin_id: input.coin_id,
             amount: input.amount.into(),
             address: input.address,
             asset: input.asset.map(Into::into),
-            outputs: outputs
-                .map(|output| WalletSignCoinSpendsApprovalOutput::new(output, kept))
-                .collect(),
+            outputs: input.outputs.into_iter().map(Into::into).collect(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct WalletSignCoinSpendsApprovalAmount {
-    pub asset: WalletSignCoinSpendsApprovalAsset,
-    pub amount: String,
-}
-
-fn amounts(amounts: Vec<(Asset, u128)>) -> Vec<WalletSignCoinSpendsApprovalAmount> {
-    let amounts = amounts.into_iter();
-    amounts
-        .map(|(asset, amount)| WalletSignCoinSpendsApprovalAmount {
-            asset: asset.into(),
-            amount: amount.to_string(),
-        })
-        .collect()
-}
-
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsApprovalSummary {
-    /// What the wallet gives up, including any fee it pays.
-    pub sending: Vec<WalletSignCoinSpendsApprovalAmount>,
-    /// What coins that aren't the wallet's pay it, which may not happen.
-    pub receiving: Vec<WalletSignCoinSpendsApprovalAmount>,
-    /// Whether it spends coins that don't look like the wallet's, which `sending` leaves out.
-    pub has_other_coins: bool,
     /// The fee the transaction actually pays, including any that isn't declared.
     pub fee: WalletSignCoinSpendsAmount,
     /// The sum of the transaction's `RESERVE_FEE` conditions.
@@ -242,18 +209,12 @@ pub struct WalletSignCoinSpendsApprovalSummary {
     pub inputs: Vec<WalletSignCoinSpendsApprovalInput>,
 }
 
-impl From<SpendPreview> for WalletSignCoinSpendsApprovalSummary {
-    fn from(SpendPreview { summary, effect }: SpendPreview) -> Self {
-        let inputs = summary.inputs.into_iter();
+impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
+    fn from(summary: TransactionSummary) -> Self {
         Self {
-            sending: amounts(effect.sending),
-            receiving: amounts(effect.receiving),
-            has_other_coins: effect.has_other_coins,
             fee: summary.fee.into(),
             declared_fee: summary.declared_fee.into(),
-            inputs: inputs
-                .map(|input| WalletSignCoinSpendsApprovalInput::new(input, &effect.kept))
-                .collect(),
+            inputs: summary.inputs.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -297,18 +258,19 @@ pub(crate) async fn sign_coin_spends_approval(
     gate: &Gate,
     request: &SignCoinSpends,
 ) -> Result<WalletApprovalBody, MethodError> {
-    let preview = gate
+    let summary = gate
         .lookups()
-        .preview_coin_spends(ViewCoinSpends {
+        .view_coin_spends(ViewCoinSpends {
             coin_spends: request.coin_spends.clone(),
         })
         .await
         .map_err(|err| {
             MethodError::invalid_request(format!("failed to preview coin spends: {err}"))
-        })?;
+        })?
+        .summary;
 
     Ok(WalletApprovalBody::SignCoinSpends {
-        summary: preview.into(),
+        summary: summary.into(),
         ticker: xch_ticker(gate).await,
         partial_sign: request.partial,
     })
