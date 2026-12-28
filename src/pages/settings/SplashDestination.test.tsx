@@ -117,11 +117,16 @@ const openDialog = () =>
   show(<SubmitToSplashDialog open onOpenChange={vi.fn()} offerIds={['a']} />);
 
 const submit = () =>
-  screen.getByRole<HTMLButtonElement>('button', { name: 'Submit to Splash' });
+  screen.getByRole<HTMLButtonElement>('button', { name: /^Submit / });
 
-/** Confirms the offer, checking that it's sent to the address that's shown. */
+/**
+ * Confirms the offer, checking that it's sent to the address that's shown, and
+ * that the warning about its connection is for that address too.
+ */
 async function expectSentTo(url: string) {
   expect(screen.getByText(url)).toBeDefined();
+  // Only NEW is on another device.
+  expect(screen.queryByRole('note') !== null).toBe(url === NEW);
   fireEvent.click(submit());
   await settle();
   expect(backend.state.sentTo).toEqual([url]);

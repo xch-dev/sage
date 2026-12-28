@@ -1,6 +1,6 @@
 import { OfferRecord } from '@/bindings';
 import { describe, expect, it } from 'vitest';
-import { canSubmitToSplash } from './splash';
+import { canSubmitToSplash, isUnencryptedRemote } from './splash';
 
 const asset = (kind: string, amount: string) => ({ asset: { kind }, amount });
 
@@ -44,5 +44,33 @@ describe('canSubmitToSplash', () => {
     expect(canSubmit(asset('nft', '0'))).toBe(true);
     expect(canSubmit(asset('option', '0'))).toBe(true);
     expect(canSubmit(asset('token', '0'), asset('token', '1'))).toBe(true);
+  });
+});
+
+describe('isUnencryptedRemote', () => {
+  it.each([
+    'http://192.168.1.20:4000',
+    'HTTP://splash.example.com',
+    'http://0.0.0.0:4000',
+    'http://[fe80::1]:4000',
+    // These only look like this device.
+    'http://localhost.example.com:4000',
+    'http://127.0.0.1.example.com:4000',
+    'http://example.com/localhost',
+  ])('is true for %s', (url) => {
+    expect(isUnencryptedRemote(url)).toBe(true);
+  });
+
+  it.each([
+    'http://localhost:4000',
+    'http://127.0.0.1:4000',
+    'http://127.0.0.2:4000',
+    'http://127.1:4000',
+    'http://[::1]:4000',
+    'https://localhost:4000',
+    'https://192.168.1.20:4000',
+    'https://splash.example.com/submit',
+  ])('is false for %s', (url) => {
+    expect(isUnencryptedRemote(url)).toBe(false);
   });
 });

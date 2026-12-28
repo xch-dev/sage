@@ -34,7 +34,8 @@ vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
 
 import { SubmitToSplashDialog } from './SubmitToSplashDialog';
 
-const NODE_URL = 'http://192.168.1.20:4000';
+const NODE_URL = 'http://localhost:4000';
+const REMOTE_URL = 'http://192.168.1.20:4000';
 const onOpenChange = vi.fn();
 
 async function open(offerIds: string[], skippedCount?: number) {
@@ -123,6 +124,54 @@ describe('SubmitToSplashDialog', () => {
     expect(screen.getByText('Submitted to Splash')).toBeDefined();
     expect(screen.queryByRole('button', { name: /Submit/ })).toBeNull();
   });
+
+  it.each([[['a']], [['a', 'b']]])(
+    'warns that a remote node is not encrypted before submitting %j',
+    async (offerIds) => {
+      commands.networkConfig.mockResolvedValue({ splash_node_url: REMOTE_URL });
+      await open(offerIds);
+
+      expect(screen.getByRole('note').textContent).toMatch(/isn't encrypted/);
+      expect(screen.getByText(/public/)).toBeDefined();
+      expect(screen.queryByRole('button', { name: 'Submit to Splash' })).toBe(
+        null,
+      );
+      expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
+
+      await click('Submit Unencrypted');
+
+      expect(commands.submitOfferToSplash.mock.calls).toEqual(
+        offerIds.map((offer_id) => [{ offer_id, node_url: REMOTE_URL }]),
+      );
+      expect(screen.queryByRole('note')).toBeNull();
+    },
+  );
+
+  it('still warns when submitting to a remote node again', async () => {
+    commands.networkConfig.mockResolvedValue({ splash_node_url: REMOTE_URL });
+    commands.submitOfferToSplash.mockRejectedValueOnce({
+      kind: 'internal',
+      reason: 'No answer',
+    });
+    await open(['a']);
+    await click('Submit Unencrypted');
+
+    expect(screen.getByRole('alert').textContent).toBe('No answer');
+    expect(screen.getByRole('note')).toBeDefined();
+    await click('Submit Unencrypted');
+    expect(screen.getByText('Submitted to Splash')).toBeDefined();
+  });
+
+  it.each([NODE_URL, 'http://[::1]:4000', 'https://splash.example.com'])(
+    'does not warn about encryption for %s',
+    async (url) => {
+      commands.networkConfig.mockResolvedValue({ splash_node_url: url });
+      await open(['a']);
+
+      expect(screen.queryByRole('note')).toBeNull();
+      expect(button('Submit to Splash').disabled).toBe(false);
+    },
+  );
 
   it('sends nothing when it is cancelled', async () => {
     await open(['a']);
@@ -303,16 +352,16 @@ describe('SubmitToSplashDialog', () => {
     await click('Submit to Splash');
     expect(screen.getByText('Not submitted to Splash')).toBeDefined();
 
-    commands.networkConfig.mockResolvedValue({ splash_node_url: 'http://b' });
+    commands.networkConfig.mockResolvedValue({ splash_node_url: 'https://b' });
     rerender(dialog(false, ['a']));
     await act(async () => rerender(dialog(true, ['b'])));
 
-    expect(screen.getByText('http://b')).toBeDefined();
+    expect(screen.getByText('https://b')).toBeDefined();
     expect(screen.getByText('2 B for 3 XCH')).toBeDefined();
     await click('Submit to Splash');
     expect(commands.submitOfferToSplash).toHaveBeenLastCalledWith({
       offer_id: 'b',
-      node_url: 'http://b',
+      node_url: 'https://b',
     });
   });
 

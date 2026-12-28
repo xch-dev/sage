@@ -12,3 +12,26 @@ export function canSubmitToSplash({
 }: Pick<OfferRecord, 'status' | 'summary'>): boolean {
   return status === 'active' && !summary.partial && requestsValue(summary);
 }
+
+/**
+ * Whether what's sent to a Splash node can be read on its way there: the
+ * address is plain HTTP, and isn't this device's own.
+ */
+export function isUnencryptedRemote(nodeUrl: string): boolean {
+  let url: URL;
+
+  try {
+    url = new URL(nodeUrl);
+  } catch {
+    // Nothing is sent to an invalid address, since the backend refuses it.
+    return false;
+  }
+
+  // Parsing also rewrites other forms of these addresses, such as 127.1.
+  const isThisDevice =
+    url.hostname === 'localhost' ||
+    url.hostname === '[::1]' ||
+    /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
+
+  return url.protocol === 'http:' && !isThisDevice;
+}

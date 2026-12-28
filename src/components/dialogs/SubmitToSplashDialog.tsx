@@ -15,10 +15,11 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useNetwork } from '@/hooks/useNetwork';
 import { toCustomError } from '@/lib/errors';
 import { fetchOfferRecords } from '@/lib/offers';
+import { isUnencryptedRemote } from '@/lib/splash';
 import { formatAddress } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 interface SubmitToSplashDialogProps {
   open: boolean;
@@ -60,6 +61,7 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
   const { isTransactionDisabled } = useWallet();
   const { network, isTestnet } = useNetwork();
   const isUnsupported = network === 'unknown';
+  const warningId = useId();
 
   const [nodeUrl, setNodeUrl] = useState<string | null>(null);
   /** What each offer trades, by its id. It's null until they're loaded. */
@@ -86,6 +88,8 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
   const submittedCount = submitted.length;
   const remainingCount = remaining.length;
   const isFinished = remainingCount === 0;
+  // It's worked out from the address that the offers are sent to.
+  const isUnencrypted = nodeUrl !== null && isUnencryptedRemote(nodeUrl);
 
   useEffect(() => {
     commands
@@ -266,6 +270,17 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
             </div>
           </div>
 
+          {!isFinished && isUnencrypted && (
+            <Alert id={warningId} role='note' variant='warning'>
+              <AlertDescription>
+                <Trans>
+                  The connection to this node isn&apos;t encrypted. Others on
+                  the network could read or change what&apos;s sent.
+                </Trans>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {skippedCount > 0 && (
             <p>
               <Plural
@@ -378,9 +393,12 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
                 onClick={submit}
                 loading={isSubmitting}
                 loadingText={t`Submitting...`}
+                aria-describedby={isUnencrypted ? warningId : undefined}
                 disabled={isUnsupported || nodeUrl === null || labels === null}
               >
-                {nodeError !== null && nodeUrl !== null ? (
+                {isUnencrypted ? (
+                  <Trans>Submit Unencrypted</Trans>
+                ) : nodeError !== null && nodeUrl !== null ? (
                   <Trans>Try Again</Trans>
                 ) : (
                   <Trans>Submit to Splash</Trans>
