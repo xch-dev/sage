@@ -632,6 +632,9 @@ impl UserSageAppSource {
 }
 
 #[cfg(test)]
+pub(crate) use tests::test_user_app;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
@@ -673,29 +676,24 @@ mod tests {
         .unwrap()
     }
 
-    fn test_app() -> (SharedSageApp, TempDir) {
+    pub(crate) fn test_user_app(
+        wallet_scope: SageAppWalletScope,
+        capabilities: &[UserBridgeCapability],
+    ) -> (SharedSageApp, TempDir) {
         let dir = tempdir().unwrap();
-        fs::write(dir.path().join("index.html"), "x").unwrap();
-
-        let requested_permissions = SageRequestedPermissions::default();
-        let manifest = SageAppPackageManifest::try_from(SageAppPackageManifestParts {
-            manifest_version: SageAppManifestVersion(0),
-            name: "test app".to_string(),
-            icon: None,
-            sage_version: SageAppManifestSageVersion {
-                min: "0.0.0".to_string(),
-                tested_max: None,
-            },
-            version: "1.0.0".to_string(),
-            permissions: requested_permissions.clone(),
-            files: vec![SageAppManifestFile::new("index.html", "a".repeat(64), 1).unwrap()],
-            entry: Some("index.html".to_string()),
-            author: None,
-            donation: None,
-        })
+        let requested_permissions = SageRequestedPermissions::new(
+            SageRequestedNetworkPermissions::empty(),
+            SageRequestedCapabilities::new([], capabilities.iter().copied()),
+        )
         .unwrap();
-        let granted_permissions =
-            SageGrantedPermissions::new(&requested_permissions, [], [], BTreeMap::new()).unwrap();
+        let manifest = test_manifest(dir.path(), requested_permissions);
+        let granted_permissions = SageGrantedPermissions::new(
+            manifest.permissions(),
+            capabilities.iter().copied(),
+            [],
+            BTreeMap::new(),
+        )
+        .unwrap();
         let snapshot =
             SageAppSnapshot::new("hash", dir.path().to_string_lossy(), manifest).unwrap();
         let common = SageAppCommon::new(
@@ -703,7 +701,7 @@ mod tests {
             granted_permissions,
             SageAppStorage::Unmanaged,
             snapshot,
-            SageAppWalletScope::AllWallets,
+            wallet_scope,
         )
         .unwrap();
         let app = UserSageApp::new_installed(common, UserSageAppSource::Zip);
@@ -715,7 +713,7 @@ mod tests {
     async fn stopped_app_guard_can_be_held_after_extracting_app() {
         let lock = Arc::new(Mutex::new(()));
         let guard = lock.clone().lock_owned().await;
-        let (app, _dir) = test_app();
+        let (app, _dir) = test_user_app(SageAppWalletScope::AllWallets, &[]);
         let resolved = ResolvedStoppedApp::new(app, guard);
 
         let (_app, guard) = resolved.into_app_and_guard();

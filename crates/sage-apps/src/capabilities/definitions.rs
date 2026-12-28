@@ -154,6 +154,12 @@ pub(crate) fn get_user_capability_definition(
             "Allows the app to read confirmed and spendable balances for XCH, CAT, DID, or NFT assets.",
             CapabilityFlags::new(false, false, true, true, true),
         ),
+        UserBridgeCapability::WalletGetTokenNames => CapabilityDefinition::new(
+            capability,
+            "Read token names",
+            "Allows the app to look up token names and tickers in the selected wallet, including your custom names and tickers.",
+            CapabilityFlags::new(false, false, true, true, true),
+        ),
         UserBridgeCapability::WalletSignCoinSpends => CapabilityDefinition::new(
             capability,
             "Sign wallet coin spends",

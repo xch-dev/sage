@@ -577,6 +577,39 @@ fn assert_bridge_version(request: &RustBridgeRequest) -> Result<(), RustBridgeIn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{SageAppWalletScope, test_user_app};
+
+    #[test]
+    fn token_names_require_a_separate_grant() {
+        let request = RustBridgeRequest {
+            bridge_version: Some("v1".into()),
+            id: "test".into(),
+            method: "wallet.getTokenNames".into(),
+            params_json: Some(r#"{"assetIds":[null]}"#.into()),
+        };
+        let registry = BridgeRegistry::new(BridgeRegistryKind::User);
+        let method = assert_method(&registry, &request).unwrap();
+        let BridgeMethodCapability::Required(capability) = method.capability() else {
+            panic!("token names require permission");
+        };
+
+        let (balances, _dir) = test_user_app(
+            SageAppWalletScope::AllWallets,
+            &[UserBridgeCapability::WalletGetAssetBalance],
+        );
+        let Err(RustBridgeResponse::Error(denied)) =
+            verify_capability(&balances, &request, capability)
+        else {
+            panic!("balance permission should not grant token names");
+        };
+        assert_eq!(denied.error.code, "permission_denied");
+
+        let (names, _names_dir) = test_user_app(
+            SageAppWalletScope::AllWallets,
+            &[UserBridgeCapability::WalletGetTokenNames],
+        );
+        verify_capability(&names, &request, capability).unwrap();
+    }
 
     #[tokio::test]
     async fn a_waiting_request_gets_the_answer_or_fails() {

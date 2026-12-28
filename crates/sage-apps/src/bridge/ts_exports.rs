@@ -37,10 +37,10 @@ use crate::{
     WalletFilterUnlockedCoinsParams, WalletFilterUnlockedCoinsResult, WalletGetAssetBalanceParams,
     WalletGetAssetBalanceResult, WalletGetAssetCoinsParams, WalletGetAssetCoinsResult,
     WalletGetContactsResult, WalletGetPublicKeysParams, WalletGetPublicKeysResult,
-    WalletListWalletsResult, WalletLookupAddressContactsResult, WalletSendTransactionParams,
-    WalletSendTransactionResult, WalletSendXchApprovalResponse, WalletSendXchParams,
-    WalletSignCoinSpendsParams, WalletSignCoinSpendsResult, WalletSignMessageParams,
-    WalletSignMessageResult,
+    WalletGetTokenNamesParams, WalletGetTokenNamesResult, WalletListWalletsResult,
+    WalletLookupAddressContactsResult, WalletSendTransactionParams, WalletSendTransactionResult,
+    WalletSendXchApprovalResponse, WalletSendXchParams, WalletSignCoinSpendsParams,
+    WalletSignCoinSpendsResult, WalletSignMessageParams, WalletSignMessageResult,
 };
 
 pub fn export_user_bridge_typescript() -> Result<String, String> {
@@ -78,6 +78,8 @@ pub fn export_user_bridge_typescript() -> Result<String, String> {
     types.register::<WalletGetAssetCoinsResult>();
     types.register::<WalletGetAssetBalanceParams>();
     types.register::<WalletGetAssetBalanceResult>();
+    types.register::<WalletGetTokenNamesParams>();
+    types.register::<WalletGetTokenNamesResult>();
     types.register::<WalletSignCoinSpendsParams>();
     types.register::<WalletSignCoinSpendsResult>();
     types.register::<WalletSignMessageParams>();

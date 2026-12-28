@@ -45,6 +45,10 @@ export type SageWalletClient = {
   getAssetBalance(
     input: Generated.WalletGetAssetBalanceParams,
   ): Promise<Generated.WalletGetAssetBalanceResult>;
+  /** Requires `wallet.get_token_names`. Reads the selected wallet's saved names and tickers. */
+  getTokenNames(
+    input: Generated.WalletGetTokenNamesParams,
+  ): Promise<Generated.WalletGetTokenNamesResult>;
   getAssetCoins(
     input: Generated.WalletGetAssetCoinsParams,
   ): Promise<Generated.WalletGetAssetCoinsResult>;

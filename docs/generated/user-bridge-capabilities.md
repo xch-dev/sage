@@ -308,6 +308,20 @@ Allows the app to read confirmed and spendable balances for XCH, CAT, DID, or NF
 | Externally observable     | `false` |
 | Accesses sensitive secret | `false` |
 
+## `wallet.get_token_names`
+
+**Read token names**
+
+Allows the app to look up token names and tickers in the selected wallet, including your custom names and tickers.
+
+| Flag                      | Value   |
+| ------------------------- | ------- |
+| Requestable by app        | `true`  |
+| User grantable            | `true`  |
+| Shared with app           | `true`  |
+| Externally observable     | `false` |
+| Accesses sensitive secret | `false` |
+
 ## `wallet.sign_coin_spends`
 
 **Sign wallet coin spends**

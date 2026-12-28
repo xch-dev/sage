@@ -90,6 +90,7 @@ define_bridge_capabilities! {
         WalletFilterUnlockedCoins => "wallet.filter_unlocked_coins",
         WalletGetAssetCoins => "wallet.get_asset_coins",
         WalletGetAssetBalance => "wallet.get_asset_balance",
+        WalletGetTokenNames => "wallet.get_token_names",
         WalletSignCoinSpends => "wallet.sign_coin_spends",
         WalletCreateOffer => "wallet.create_offer",
         WalletSignMessage => "wallet.sign_message",
