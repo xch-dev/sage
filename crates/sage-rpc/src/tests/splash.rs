@@ -113,7 +113,7 @@ fn make_offer(requested_assets: Vec<OfferAmount>) -> MakeOffer {
 
 async fn setup() -> Result<TestApp> {
     let mut app = TestApp::new().await?;
-    let fingerprint = app.setup_bls_coins(&[1000, 1000]).await?;
+    let fingerprint = app.setup_bls_coins(&[1000; 3]).await?;
     app.login(Login { fingerprint }).await?;
     app.wait_for_coins().await;
     Ok(app)
