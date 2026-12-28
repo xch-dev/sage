@@ -65,9 +65,6 @@ pub enum Error {
     #[error("BIP39 error: {0}")]
     Bip39(#[from] bip39::Error),
 
-    #[error("Bech32m error: {0}")]
-    Bech32m(#[from] bech32::Error),
-
     #[error("Send error: {0}")]
     Send(#[from] SendError<SyncCommand>),
 
@@ -81,7 +78,7 @@ pub enum Error {
     TomlSer(#[from] toml::ser::Error),
 
     #[error("Bincode error: {0}")]
-    Bincode(#[from] bincode::Error),
+    Bincode(#[from] bincode::error::EncodeError),
 
     #[error("Logging initialization error: {0}")]
     LogSubscriber(#[from] TryInitError),
@@ -125,6 +122,17 @@ pub enum Error {
     #[error("Key {0} is used by a wallet, so it can only be removed by deleting the wallet")]
     KeyInUse(u32),
 
+    #[error(
+        "{0} partial offers of this wallet still hold funds, and deleting its data would delete          the terms that are needed to get them back. Cancel those offers first."
+    )]
+    PartialOffersHoldFunds(i64),
+
+    #[error(
+        "The wallet's database couldn't be checked for partial offers that hold funds, so it \
+         wasn't deleted: {0}"
+    )]
+    PartialOfferCheck(sqlx::Error),
+
     #[error("A different key with fingerprint {0} is already in the keychain")]
     KeyConflict(u32),
 
@@ -160,6 +168,18 @@ pub enum Error {
 
     #[error("Invalid coin amount: {0}")]
     InvalidCoinAmount(String),
+
+    #[error("The offer's NFT royalties are not the ones that were approved")]
+    OfferRoyaltiesChanged,
+
+    #[error("The offer's expiration is in the past")]
+    OfferExpirationInPast,
+
+    #[error("The offer has expired, so it can no longer be taken")]
+    OfferExpired,
+
+    #[error("The transaction has expired, so it can no longer be submitted")]
+    TransactionExpired,
 
     #[error("Invalid hash: {0}")]
     InvalidHash(String),
@@ -227,6 +247,14 @@ pub enum Error {
     #[error("Missing offer: {0}")]
     MissingOffer(Bytes32),
 
+    /// A saved offer whose option details aren't stored. The offer itself exists, so this
+    /// isn't reported as not found.
+    #[error("Missing option {option_id} of saved offer {offer_id}")]
+    MissingOfferOption {
+        offer_id: Bytes32,
+        option_id: Bytes32,
+    },
+
     #[error(
         "Offer {0} can't be cancelled on-chain until the transaction splitting its coins is confirmed"
     )]
@@ -267,6 +295,9 @@ pub enum Error {
     #[error("Database version too old")]
     DatabaseVersionTooOld,
 
+    #[error("The database shared by this network's wallets can't be migrated")]
+    SharedDatabaseVersionTooOld,
+
     #[error("Sage did not initialize successfully, so changes cannot be saved")]
     NotInitialized,
 
@@ -286,6 +317,12 @@ pub enum Error {
 
     #[error("At most {0} addresses can be looked up at once")]
     TooManyAddresses(usize),
+
+    #[error("The transaction expiration must be at least {0} seconds, or 0 for none")]
+    TransactionExpirationTooShort(u64),
+
+    #[error("The RPC server port can't be 0")]
+    InvalidRpcPort,
 
     #[error("Contact {0} not found")]
     MissingContact(u32),
@@ -345,13 +382,15 @@ impl Error {
             Self::Keychain(error) => match error {
                 KeychainError::Decrypt => ErrorKind::Unauthorized,
                 KeychainError::KeyExists
-                | KeychainError::Bincode(..)
+                | KeychainError::Encode(..)
+                | KeychainError::Decode(..)
                 | KeychainError::Encrypt
                 | KeychainError::Bls(..)
                 | KeychainError::Bip39(..)
                 | KeychainError::Argon2(..) => ErrorKind::Internal,
             },
             Self::SqlxMigration(..) | Self::DatabaseVersionTooOld => ErrorKind::DatabaseMigration,
+            Self::SharedDatabaseVersionTooOld => ErrorKind::SharedDatabaseMigration,
             Self::Send(..)
             | Self::Io(..)
             | Self::Client(..)
@@ -364,7 +403,6 @@ impl Error {
             | Self::SetGlobalDefault(..)
             | Self::ParseLogLevel(..)
             | Self::Database(..)
-            | Self::Bech32m(..)
             | Self::ToClvm(..)
             | Self::FromClvm(..)
             | Self::Bincode(..)
@@ -374,6 +412,7 @@ impl Error {
             | Self::NotInitialized
             | Self::InvalidConfig { .. }
             | Self::FingerprintCollision(..)
+            | Self::MissingOfferOption { .. }
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
             Self::UnknownFingerprint
@@ -393,6 +432,8 @@ impl Error {
             | Self::InvalidKey
             | Self::WalletExists(..)
             | Self::KeyInUse(..)
+            | Self::PartialOffersHoldFunds(..)
+            | Self::PartialOfferCheck(..)
             | Self::KeyConflict(..)
             | Self::KeyExists(..)
             | Self::NoWatchAddresses
@@ -404,6 +445,10 @@ impl Error {
             | Self::AddressPrefix(..)
             | Self::InvalidAmount(..)
             | Self::InvalidCoinAmount(..)
+            | Self::OfferRoyaltiesChanged
+            | Self::OfferExpirationInPast
+            | Self::OfferExpired
+            | Self::TransactionExpired
             | Self::Address(..)
             | Self::InvalidDidId(..)
             | Self::InvalidNftId(..)
@@ -428,6 +473,8 @@ impl Error {
             | Self::InvalidThemeJson
             | Self::MissingThemeData
             | Self::TooManyAddresses(..)
+            | Self::TransactionExpirationTooShort(..)
+            | Self::InvalidRpcPort
             | Self::InvalidContact(..)
             | Self::DuplicateContactRecipient { .. }
             | Self::DuplicateContactName { .. }

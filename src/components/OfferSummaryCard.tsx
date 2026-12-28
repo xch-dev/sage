@@ -2,10 +2,16 @@ import { OfferAsset, OfferRecord } from '@/bindings';
 import { NumberFormat } from '@/components/NumberFormat';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
+import { hasUnknownTerms } from '@/lib/partialOffers';
 import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { AssetIcon } from './AssetIcon';
 import { MutableNftBadge } from './MutableNftBadge';
+import {
+  PartialOfferBadge,
+  PartialOfferProgress,
+} from './PartialOfferProgress';
 import { SelectionState } from './SelectableCard';
 import { Checkbox } from './ui/checkbox';
 
@@ -25,7 +31,7 @@ export function OfferSummaryCard({
       {selectionState !== null && (
         <Checkbox
           checked={selectionState[0]}
-          className='mt-1 flex-shrink-0'
+          className='mt-1 shrink-0'
           aria-label={selectionState[0] ? t`Deselect offer` : t`Select offer`}
         />
       )}
@@ -33,7 +39,12 @@ export function OfferSummaryCard({
       <div className='flex justify-between flex-1 min-w-0'>
         <div className='grid grid-cols-1 md:grid-cols-3 gap-4'>
           <div className='flex flex-col gap-1'>
-            <div>{offerStatusLabel(record.status)}</div>
+            <div className='flex flex-wrap items-center gap-2'>
+              {offerStatusLabel(record.status)}
+              {record.summary.partial && (
+                <PartialOfferBadge partial={record.summary.partial} />
+              )}
+            </div>
             <div className='text-muted-foreground text-sm'>
               {new Date(record.creation_timestamp * 1000).toLocaleString()}
             </div>
@@ -54,10 +65,21 @@ export function OfferSummaryCard({
                 <span>Block: {record.summary.expiration_height}</span>
               </div>
             )}
+            {record.summary.partial && (
+              <PartialOfferProgress
+                partial={record.summary.partial}
+                asset={record.summary.maker[0]?.asset}
+                className='mt-1 max-w-[200px]'
+              />
+            )}
           </div>
 
           <AssetPreview label='Offered' assets={record.summary.maker} />
-          <AssetPreview label='Requested' assets={record.summary.taker} />
+          <AssetPreview
+            label='Requested'
+            assets={record.summary.taker}
+            unknownAmounts={hasUnknownTerms(record.summary)}
+          />
         </div>
 
         {content}
@@ -69,9 +91,14 @@ export function OfferSummaryCard({
 interface AssetPreviewProps {
   label: string;
   assets: OfferAsset[];
+  unknownAmounts?: boolean;
 }
 
-function AssetPreview({ label, assets }: AssetPreviewProps) {
+function AssetPreview({
+  label,
+  assets,
+  unknownAmounts = false,
+}: AssetPreviewProps) {
   return (
     <div className='flex flex-col gap-1 w-[125px] lg:w-[200px] xl:w-[300px]'>
       <div>{label}</div>
@@ -79,21 +106,29 @@ function AssetPreview({ label, assets }: AssetPreviewProps) {
         <div className='flex items-center gap-2' key={asset.asset_id ?? 'xch'}>
           <AssetIcon asset={asset} size='md' />
           <div className='text-sm text-muted-foreground truncate'>
-            {asset.kind !== 'nft' && asset.kind !== 'option' && (
-              <NumberFormat
-                value={fromMojos(
-                  BigNumber(amount).plus(royalty),
-                  asset.precision,
-                )}
-                minimumFractionDigits={0}
-                maximumFractionDigits={asset.precision}
-              />
-            )}{' '}
+            {!unknownAmounts &&
+              asset.kind !== 'nft' &&
+              asset.kind !== 'option' && (
+                <NumberFormat
+                  value={fromMojos(
+                    BigNumber(amount).plus(royalty),
+                    asset.precision,
+                  )}
+                  minimumFractionDigits={0}
+                  maximumFractionDigits={asset.precision}
+                />
+              )}{' '}
             {asset.name ?? asset.ticker ?? t`Unknown`}
+            {unknownAmounts && (
+              <>
+                {' · '}
+                <Trans>Unknown amount</Trans>
+              </>
+            )}
           </div>
           <MutableNftBadge
             kind={nft_metadata_updater_kind}
-            className='flex-shrink-0'
+            className='shrink-0'
           />
         </div>
       ))}

@@ -1,10 +1,12 @@
 import { i18n } from '@lingui/core';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  durationParts,
   durationUntil,
   expirationDurationSeconds,
   expirationTimestamp,
   futureExpirationTimestamp,
+  hasOfferExpired,
   MAX_EXPIRATION_SECONDS,
 } from './expiration';
 
@@ -72,6 +74,24 @@ describe('durationUntil', () => {
   });
 });
 
+describe('durationParts', () => {
+  it('round-trips a whole number of minutes', () => {
+    const duration = durationParts(90_060 + 60);
+    expect(duration).toEqual({ days: '1', hours: '1', minutes: '2' });
+    expect(expirationDurationSeconds(duration)).toBe(90_060 + 60);
+  });
+
+  it('rounds partial minutes up', () => {
+    expect(durationParts(90)).toEqual({ days: '0', hours: '0', minutes: '2' });
+  });
+
+  it('treats zero and negative durations as zero', () => {
+    const zero = { days: '0', hours: '0', minutes: '0' };
+    expect(durationParts(0)).toEqual(zero);
+    expect(durationParts(-60)).toEqual(zero);
+  });
+});
+
 describe('futureExpirationTimestamp', () => {
   it('returns the timestamp when it is in the future', () => {
     expect(
@@ -124,5 +144,19 @@ describe('futureExpirationTimestamp', () => {
         now,
       ),
     ).toThrow('too far');
+  });
+});
+
+describe('hasOfferExpired', () => {
+  it('expires from the second of its deadline on', () => {
+    expect(hasOfferExpired(1000, 998_000)).toBe(false);
+    expect(hasOfferExpired(1000, 999_999)).toBe(false);
+    expect(hasOfferExpired(1000, 1_000_000)).toBe(true);
+    expect(hasOfferExpired(1000, 1_500_000)).toBe(true);
+  });
+
+  it('never expires without a deadline', () => {
+    expect(hasOfferExpired(null, Number.MAX_SAFE_INTEGER)).toBe(false);
+    expect(hasOfferExpired(undefined, Number.MAX_SAFE_INTEGER)).toBe(false);
   });
 });

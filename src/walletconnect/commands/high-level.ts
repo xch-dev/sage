@@ -1,5 +1,6 @@
-import { commands } from '@/bindings';
+import { Amount, commands } from '@/bindings';
 import { withHandleConfirmation } from '@/lib/handles';
+import { isValidAssetId, normalizeAssetId } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { Params, Return } from '../commands';
 import { HandlerContext } from '../handler';
@@ -7,7 +8,7 @@ import { HandlerContext } from '../handler';
 export async function handleUpdateCat(
   params: Params<'chia_updateCat'>,
 ): Promise<Return<'chia_updateCat'>> {
-  const assetId = params.assetId.toLowerCase().replace(/^0x/, '');
+  const assetId = normalizeAssetId(params.assetId);
   const { token } = await commands.getToken({ asset_id: assetId });
 
   // Only a CAT the wallet already knows can be labelled: this edits Sage's own
@@ -69,6 +70,66 @@ export async function handleGetNfts(
         editionTotal: nft.edition_total,
       };
     }),
+  };
+}
+
+export async function handleGetWalletBalances(
+  params: Params<'chia_getWalletBalances'>,
+): Promise<Return<'chia_getWalletBalances'>> {
+  const requested = params.assetIds?.map((assetId) => {
+    if (assetId === null) return null;
+
+    const normalized = normalizeAssetId(assetId);
+
+    if (!isValidAssetId(normalized)) {
+      throw new Error(`Invalid asset ID: ${assetId}`);
+    }
+
+    // Sage stores XCH under the all-zero asset ID.
+    return /^0+$/.test(normalized) ? null : normalized;
+  });
+
+  // `confirmed` is everything the wallet owns, including coins locked in
+  // offers, matching chip0002_getAssetBalance. `spendable` is what it can
+  // select for a new transaction or offer.
+  const balance = (
+    assetId: string | null,
+    token: { balance: Amount; selectable_balance: Amount } | null,
+  ) => ({
+    assetId,
+    confirmed: (token?.balance ?? 0).toString(),
+    spendable: (token?.selectable_balance ?? 0).toString(),
+  });
+
+  // Read only the assets the dapp named, so the cost doesn't grow with every
+  // CAT the wallet has seen.
+  if (requested) {
+    return {
+      balances: await Promise.all(
+        [...new Set(requested)].map(async (assetId) => {
+          const { token } = await commands.getToken({ asset_id: assetId });
+          return balance(assetId, token);
+        }),
+      ),
+    };
+  }
+
+  const [{ token: xch }, { cats }] = await Promise.all([
+    commands.getToken({ asset_id: null }),
+    commands.getCats({}),
+  ]);
+
+  // XCH is always reported, even when the wallet is empty. The wallet also
+  // remembers CATs it has spent all of, which it no longer holds, and CATs the
+  // user hid, which a dapp only learns about by naming them.
+  return {
+    balances: [
+      balance(null, xch),
+      ...cats
+        .filter((cat) => cat.visible)
+        .map((cat) => balance(cat.asset_id, cat))
+        .filter((entry) => entry.confirmed !== '0'),
+    ],
   };
 }
 

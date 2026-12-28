@@ -1,11 +1,10 @@
 [package]
 name = "sage-wallet"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "The driver code and sync logic for Sage wallet."
 authors = ["Rigidity <me@rigidnetwork.com>"]
-homepage = "https://github.com/rigidity/sage"
 repository = "https://github.com/rigidity/sage"
 readme = { workspace = true }
 keywords = { workspace = true }
@@ -39,6 +38,6 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 sqlx = { workspace = true, features = ["runtime-tokio"] }
 test-log = { workspace = true, features = ["trace"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 hex-literal = { workspace = true }
 tokio-tungstenite = { workspace = true }

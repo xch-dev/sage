@@ -63,6 +63,9 @@ export function emptyNftRecord(nftId: string): NftRecord {
     edition_total: null,
     created_timestamp: null,
     special_use_type: null,
+    display_name: null,
+    transaction_id: null,
+    offer_id: null,
   };
 }
 export function getAssetDisplayName(
@@ -89,6 +92,10 @@ export function formatTimestamp(
 ): string {
   if (!timestamp) return '';
   const date = new Date(timestamp * 1000); // Convert from Unix timestamp to JavaScript timestamp
+
+  // A timestamp can be further away than a date can represent, such as the
+  // expiration of an offer that someone else made.
+  if (Number.isNaN(date.getTime())) return t`Date out of range`;
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: dateStyle as 'full' | 'long' | 'medium' | 'short',
     timeStyle: timeStyle as 'full' | 'long' | 'medium' | 'short',
@@ -109,13 +116,26 @@ export function formatAddress(
   return `${cleanAddress.slice(0, chars)}...${cleanAddress.slice(-trailingChars)}`;
 }
 
-export function formatUsdPrice(price: number): string {
-  if (price < 0.01) {
-    return '< 0.01¢';
-  } else if (price < 1) {
-    return `${(price * 100).toFixed(2)}¢`;
+/** A unit price in a fiat currency, with more precision for prices below 1. */
+export function formatFiatPrice(price: number, currency: string): string {
+  const format = (value: number, options: Intl.NumberFormatOptions) =>
+    value.toLocaleString(navigator.language, {
+      style: 'currency',
+      currency,
+      ...options,
+    });
+
+  if (price > 0 && price < 0.0001) {
+    return `< ${format(0.0001, { maximumFractionDigits: 4 })}`;
+  } else if (price > 0 && Number(price.toPrecision(3)) < 1) {
+    // At least two digits, so half a dollar reads $0.50 rather than $0.5.
+    return format(price, {
+      minimumSignificantDigits: 2,
+      maximumSignificantDigits: 3,
+    });
   } else {
-    return `$${price.toFixed(2)}`;
+    // The currency's usual decimal places, such as 2 for USD and none for JPY.
+    return format(price, {});
   }
 }
 
@@ -194,6 +214,11 @@ export function isValidAssetId(assetId: string): boolean {
 
 function normalizeHex(hex: string): string {
   return hex.replace(/\s+/g, '').replace(/^0x/i, '');
+}
+
+/** An asset ID as the wallet stores it: lower case, without 0x. */
+export function normalizeAssetId(assetId: string): string {
+  return normalizeHex(assetId).toLowerCase();
 }
 
 export function withHexPrefix(hex: string): string {

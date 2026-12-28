@@ -1,5 +1,9 @@
 # Validation
 
+On macOS and Linux, prefix finite Cargo builds, checks, tests, generators and full builds
+with `python3 scripts/agent-run.py` from the repo root. Follow the concurrent build
+instructions in `AGENTS.md`. Never wrap a server or watcher.
+
 Before completing substantive code changes, run the applicable checks for every language changed:
 
 1. TypeScript formatting: `pnpm prettier:check`

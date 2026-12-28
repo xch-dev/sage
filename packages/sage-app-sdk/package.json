@@ -1,6 +1,6 @@
 {
   "name": "sage-app-sdk",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "SDK for building apps that run inside Sage Wallet",
   "license": "Apache-2.0",
   "homepage": "https://github.com/xch-dev/sage#readme",
@@ -60,10 +60,10 @@
   },
   "dependencies": {
     "bech32": "^2.0.0",
-    "picomatch": "^4.0.4"
+    "picomatch": "^4.0.7"
   },
   "devDependencies": {
-    "tsup": "^8.5.1",
-    "typescript": "^5.6.3"
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3"
   }
 }

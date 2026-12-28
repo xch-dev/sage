@@ -37,7 +37,10 @@ function createDefaultDidRecord(name: string, launcherId: string): DidRecord {
     address: 'No address',
     amount: 0,
     created_height: 0,
+    created_timestamp: null,
     recovery_hash: '',
+    num_verifications_required: 0,
+    offer_id: null,
   };
 }
 
@@ -54,6 +57,7 @@ export function useNftData(params: NftDataParams) {
     null,
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [nftTotal, setNftTotal] = useState(0);
   const [collectionTotal, setCollectionTotal] = useState(0);
   const [ownerDidsTotal, setOwnerDidsTotal] = useState(0);
@@ -155,6 +159,7 @@ export function useNftData(params: NftDataParams) {
         addError(error as CustomError);
       } finally {
         setIsLoading(false);
+        setLoaded(true);
       }
     },
     [
@@ -273,6 +278,7 @@ export function useNftData(params: NftDataParams) {
     owner,
     collection,
     isLoading,
+    loaded,
     total: getTotal(),
     updateNfts,
   };

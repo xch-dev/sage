@@ -1,34 +1,45 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use chia_wallet_sdk::{chia::puzzle_types::LineageProof, prelude::*};
+use chia_wallet_sdk::{
+    chia::puzzle_types::LineageProof,
+    driver::{PartialOffer, PartialOfferAsset, PartialOfferInfo},
+    prelude::*,
+};
 use sage_assets::base64_data_uri;
 use sage_database::{
-    Asset, AssetKind, Database, DatabaseTx, DidCoinInfo, NftCoinInfo, OptionCoinInfo,
-    ParsedNftMetadata, SerializedNftInfo,
+    Asset, AssetKind, Database, DatabaseTx, DidCoinInfo, NftCoinInfo, OfferStatus, OptionCoinInfo,
+    ParsedNftMetadata, PartialOfferFillRow, PartialOfferRow, SerializedNftInfo,
 };
 use tracing::{error, warn};
 
 use crate::{
-    ChildKind, OptionContext, PuzzleContext, Transaction, WalletError, WalletPeer, compute_nft_info,
+    ChildKind, OptionContext, PartialOfferSpend, PuzzleContext, Transaction, WalletError,
+    WalletPeer, compute_nft_info, encode_partial_offer_coin,
 };
+
+/// Whether any of the custody p2 puzzle hashes of a coin of this kind belong to the wallet.
+async fn has_custody_p2_puzzle_hash(
+    tx: &mut DatabaseTx<'_>,
+    kind: &ChildKind,
+) -> Result<bool, WalletError> {
+    for custody_p2_puzzle_hash in kind.custody_p2_puzzle_hashes() {
+        if tx.is_custody_p2_puzzle_hash(custody_p2_puzzle_hash).await? {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
 
 pub async fn validate_wallet_coin(
     tx: &mut DatabaseTx<'_>,
     coin_id: Bytes32,
     info: &ChildKind,
 ) -> Result<bool, WalletError> {
-    let custody_p2_puzzle_hashes = info.custody_p2_puzzle_hashes();
-
-    let mut is_relevant = false;
-
-    for custody_p2_puzzle_hash in custody_p2_puzzle_hashes {
-        if tx.is_custody_p2_puzzle_hash(custody_p2_puzzle_hash).await? {
-            is_relevant = true;
-            break;
-        }
-    }
-
-    if !is_relevant {
+    if !has_custody_p2_puzzle_hash(tx, info).await? {
         warn!(
             "Deleting coin {} because it isn't relevant to this wallet",
             coin_id
@@ -36,6 +47,68 @@ pub async fn validate_wallet_coin(
         tx.delete_coin(coin_id).await?;
         return Ok(false);
     }
+
+    Ok(true)
+}
+
+/// Saves the asset of a CAT coin, unless the coin's hidden puzzle hash conflicts with what the
+/// wallet already has for the asset, in which case the coin is deleted and this returns false.
+async fn insert_cat_asset(
+    tx: &mut DatabaseTx<'_>,
+    coin_id: Bytes32,
+    info: &CatInfo,
+) -> Result<bool, WalletError> {
+    if let Some(hidden_puzzle_hash) = tx.existing_hidden_puzzle_hash(info.asset_id).await? {
+        match (hidden_puzzle_hash, info.hidden_puzzle_hash) {
+            (None, Some(hidden_puzzle_hash)) => {
+                warn!(
+                    "Received a CAT coin with hidden puzzle hash {hidden_puzzle_hash}, \
+                    but we already have an asset with no hidden puzzle hash. This is a \
+                    security risk, so the coin has been deleted."
+                );
+                tx.delete_coin(coin_id).await?;
+                return Ok(false);
+            }
+            (Some(hidden_puzzle_hash), None) => {
+                error!(
+                    "Received a CAT coin without a hidden puzzle hash, but we already \
+                    synced one or more coins with hidden puzzle hash {hidden_puzzle_hash}. \
+                    The existing coins have been immediately deleted as they will pollute \
+                    legitimate CAT coins with the same asset id."
+                );
+                tx.delete_asset_coins(info.asset_id).await?;
+            }
+            (None, None) => {}
+            (Some(old), Some(new)) => {
+                if old != new {
+                    warn!(
+                        "Received a CAT coin with a different hidden puzzle hash than \
+                        the one we already have. The new coin has been deleted as it \
+                        will pollute legitimate CAT coins with the same asset id."
+                    );
+                    tx.delete_coin(coin_id).await?;
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
+    tx.insert_asset(Asset {
+        hash: info.asset_id,
+        name: None,
+        ticker: None,
+        precision: 3,
+        icon_url: None,
+        description: None,
+        is_sensitive_content: false,
+        is_visible: true,
+        hidden_puzzle_hash: info.hidden_puzzle_hash,
+        kind: AssetKind::Token,
+    })
+    .await?;
+
+    tx.update_hidden_puzzle_hash(info.asset_id, info.hidden_puzzle_hash)
+        .await?;
 
     Ok(true)
 }
@@ -101,57 +174,9 @@ pub async fn insert_puzzle(
 
             tx.insert_lineage_proof(coin_id, lineage_proof).await?;
 
-            if let Some(hidden_puzzle_hash) = tx.existing_hidden_puzzle_hash(info.asset_id).await? {
-                match (hidden_puzzle_hash, info.hidden_puzzle_hash) {
-                    (None, Some(hidden_puzzle_hash)) => {
-                        warn!(
-                            "Received a CAT coin with hidden puzzle hash {hidden_puzzle_hash}, \
-                            but we already have an asset with no hidden puzzle hash. This is a \
-                            security risk, so the coin has been deleted."
-                        );
-                        tx.delete_coin(coin_id).await?;
-                        return Ok(false);
-                    }
-                    (Some(hidden_puzzle_hash), None) => {
-                        error!(
-                            "Received a CAT coin without a hidden puzzle hash, but we already \
-                            synced one or more coins with hidden puzzle hash {hidden_puzzle_hash}. \
-                            The existing coins have been immediately deleted as they will pollute \
-                            legitimate CAT coins with the same asset id."
-                        );
-                        tx.delete_asset_coins(info.asset_id).await?;
-                    }
-                    (None, None) => {}
-                    (Some(old), Some(new)) => {
-                        if old != new {
-                            warn!(
-                                "Received a CAT coin with a different hidden puzzle hash than \
-                                the one we already have. The new coin has been deleted as it \
-                                will pollute legitimate CAT coins with the same asset id."
-                            );
-                            tx.delete_coin(coin_id).await?;
-                            return Ok(false);
-                        }
-                    }
-                }
+            if !insert_cat_asset(tx, coin_id, &info).await? {
+                return Ok(false);
             }
-
-            tx.insert_asset(Asset {
-                hash: info.asset_id,
-                name: None,
-                ticker: None,
-                precision: 3,
-                icon_url: None,
-                description: None,
-                is_sensitive_content: false,
-                is_visible: true,
-                hidden_puzzle_hash: info.hidden_puzzle_hash,
-                kind: AssetKind::Token,
-            })
-            .await?;
-
-            tx.update_hidden_puzzle_hash(info.asset_id, info.hidden_puzzle_hash)
-                .await?;
 
             if let Some(clawback) = clawback {
                 tx.insert_clawback_p2_puzzle(clawback).await?;
@@ -253,9 +278,294 @@ pub async fn insert_puzzle(
                 return Ok(false);
             }
         }
+        ChildKind::PartialOffer {
+            cat,
+            p2_puzzle_hash,
+            maker_puzzle_hash,
+            requested_asset,
+            info,
+        } => {
+            if underlying_p2_puzzle_hash.is_some() {
+                warn!("Deleting underlying coin {coin_id} because partial offers are unsupported");
+                tx.delete_coin(coin_id).await?;
+                return Ok(false);
+            }
+
+            return insert_partial_offer_coin(
+                tx,
+                coin_state,
+                cat,
+                p2_puzzle_hash,
+                maker_puzzle_hash,
+                requested_asset,
+                info,
+            )
+            .await;
+        }
     }
 
     Ok(true)
+}
+
+fn unix_time() -> Result<u64, WalletError> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+/// The status of a partial offer whose funds are still in an unspent coin.
+fn open_partial_offer_status(info: Option<&PartialOfferInfo>, timestamp: u64) -> OfferStatus {
+    if info
+        .and_then(|info| info.expiration)
+        .is_some_and(|expiration| expiration <= timestamp)
+    {
+        OfferStatus::Expired
+    } else {
+        OfferStatus::Active
+    }
+}
+
+/// Saves a coin of a partial offer whose maker is this wallet.
+///
+/// The first coin of an offer is found by its creation memos, and starts a new offer unless
+/// the wallet already has it. A coin that a fill recreated is only accepted for the offer
+/// which that fill belongs to.
+///
+/// Either way, the coin only gets its p2 puzzle, which is what counts it in the wallet's
+/// balance and lets it be clawed back, once the offer's terms are known and produce its
+/// puzzle hash. Until then the memos are all there is, and anyone can write those.
+async fn insert_partial_offer_coin(
+    tx: &mut DatabaseTx<'_>,
+    coin_state: CoinState,
+    cat: Option<(CatInfo, LineageProof)>,
+    p2_puzzle_hash: Bytes32,
+    maker_puzzle_hash: Bytes32,
+    requested_asset: PartialOfferAsset,
+    info: Option<PartialOfferInfo>,
+) -> Result<bool, WalletError> {
+    let coin = coin_state.coin;
+    let coin_id = coin.coin_id();
+
+    let offered_asset = if let Some((cat, lineage_proof)) = cat {
+        tx.insert_lineage_proof(coin_id, lineage_proof).await?;
+
+        if !insert_cat_asset(tx, coin_id, &cat).await? {
+            return Ok(false);
+        }
+
+        PartialOfferAsset::Cat {
+            asset_id: cat.asset_id,
+            hidden_puzzle_hash: cat.hidden_puzzle_hash,
+        }
+    } else {
+        PartialOfferAsset::Xch
+    };
+
+    let asset_hash = cat.map_or(Bytes32::default(), |(cat, _)| cat.asset_id);
+
+    let row = tx.partial_offer_for_coin(coin_id).await?;
+
+    let Some(row) = row else {
+        if info.is_some() {
+            warn!("Deleting partial offer coin {coin_id} because its offer isn't tracked");
+            tx.delete_coin(coin_id).await?;
+            return Ok(false);
+        }
+
+        // A coin that the wallet can already spend is its own, whatever its memos say. Starting
+        // an offer for it would only lock it up.
+        if tx.is_custody_p2_puzzle_hash(p2_puzzle_hash).await? {
+            tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
+            return Ok(true);
+        }
+
+        // The requested asset comes from memos that anyone can write, so it stays with the
+        // offer. Saving it as an asset would let the memos decide whether this wallet treats
+        // the CAT as revocable in the offers it makes later.
+        tx.insert_partial_offer(&PartialOfferRow {
+            offer_id: coin_id,
+            coin_id: Some(coin_id),
+            offered_asset,
+            requested_asset,
+            maker_puzzle_hash,
+            initial_amount: coin.amount,
+            info: None,
+            status: if coin_state.created_height.is_some() {
+                OfferStatus::Active
+            } else {
+                OfferStatus::Pending
+            },
+            encoded_offer: None,
+            inserted_timestamp: unix_time()?,
+        })
+        .await?;
+
+        // The p2 puzzle isn't known yet, so this only sets the asset.
+        tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
+
+        return Ok(true);
+    };
+
+    if row.maker_puzzle_hash != maker_puzzle_hash
+        || row.offered_asset != offered_asset
+        || row.requested_asset != requested_asset
+        || (row.info.is_some() && info.is_some() && row.info != info)
+    {
+        warn!("Deleting partial offer coin {coin_id} because it doesn't match its offer");
+        tx.delete_coin(coin_id).await?;
+        return Ok(false);
+    }
+
+    let verified_info = row
+        .info
+        .or(info)
+        .filter(|info| info.puzzle_hash() == coin.puzzle_hash);
+
+    if let Some(info) = &verified_info {
+        tx.insert_partial_offer_p2_puzzle(info).await?;
+    }
+
+    tx.update_coin(coin_id, asset_hash, p2_puzzle_hash).await?;
+
+    // The first coin of an offer the wallet saved is seen for the first time, or after the
+    // transaction which creates it was thought to have failed.
+    if row.offer_id == coin_id
+        && coin_state.spent_height.is_none()
+        && matches!(row.status, OfferStatus::Pending | OfferStatus::Cancelled)
+    {
+        let status = if coin_state.created_height.is_some() {
+            open_partial_offer_status(row.info.as_ref(), unix_time()?)
+        } else {
+            OfferStatus::Pending
+        };
+
+        tx.set_partial_offer_coin(row.offer_id, Some(coin_id), None, status)
+            .await?;
+    }
+
+    Ok(true)
+}
+
+/// Takes a partial offer back to one of its coins, when a coin state shows that the fill
+/// which spent the coin is no longer on chain (after a reorg). The fills from that one on are
+/// forgotten, and recorded again from the chain if the coin is still spent. The maker's terms
+/// are kept.
+///
+/// Returns the offer and its new status, if the coin state undid a fill.
+pub async fn rewind_partial_offer(
+    tx: &mut DatabaseTx<'_>,
+    coin_state: CoinState,
+) -> Result<Option<(Bytes32, OfferStatus)>, WalletError> {
+    let coin_id = coin_state.coin.coin_id();
+
+    let Some(offer_id) = tx
+        .rewind_partial_offer(coin_id, coin_state.spent_height)
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    let Some(row) = tx.partial_offer(offer_id).await? else {
+        return Ok(None);
+    };
+
+    let encoded_offer = match (row.info, tx.partial_offer_coin(coin_id).await?) {
+        (Some(info), Some((coin, lineage_proof))) if info.puzzle_hash() == coin.puzzle_hash => {
+            Some(encode_partial_offer_coin(PartialOffer::new(
+                coin,
+                lineage_proof,
+                info,
+            ))?)
+        }
+        _ => None,
+    };
+
+    let status = if coin_state.created_height.is_some() {
+        open_partial_offer_status(row.info.as_ref(), unix_time()?)
+    } else {
+        OfferStatus::Pending
+    };
+
+    tx.set_partial_offer_coin(offer_id, Some(coin_id), encoded_offer, status)
+        .await?;
+
+    Ok(Some((offer_id, status)))
+}
+
+/// Records what the spend of a partial offer's coin did to the offer, and returns its new
+/// status.
+pub async fn apply_partial_offer_spend(
+    tx: &mut DatabaseTx<'_>,
+    row: &PartialOfferRow,
+    coin_state: CoinState,
+    spend: PartialOfferSpend,
+) -> Result<OfferStatus, WalletError> {
+    let coin_id = coin_state.coin.coin_id();
+
+    let PartialOfferSpend::Fill {
+        info,
+        requested_amount,
+        offered_amount,
+        child,
+        encoded_child,
+    } = spend
+    else {
+        // The coin and height are kept, so that the offer holds its funds again if a reorg
+        // undoes the claw back.
+        tx.set_partial_offer_claw_back(
+            row.offer_id,
+            coin_id,
+            coin_state.spent_height.unwrap_or_default(),
+        )
+        .await?;
+
+        return Ok(OfferStatus::Cancelled);
+    };
+
+    // The first fill reveals the terms of an offer that was found on chain, which also proves
+    // that the coin it spent was a partial offer.
+    if row.info.is_none() {
+        tx.set_partial_offer_info(row.offer_id, &info, None).await?;
+        tx.insert_partial_offer_p2_puzzle(&info).await?;
+
+        let asset_hash = match info.offered_asset {
+            PartialOfferAsset::Xch => Bytes32::default(),
+            PartialOfferAsset::Cat { asset_id, .. } => asset_id,
+        };
+
+        tx.update_coin(coin_id, asset_hash, info.p2_puzzle_hash())
+            .await?;
+    }
+
+    tx.insert_partial_offer_fill(
+        row.offer_id,
+        PartialOfferFillRow {
+            coin_id,
+            requested_amount,
+            offered_amount,
+            height: coin_state.spent_height.unwrap_or_default(),
+            timestamp: None,
+        },
+    )
+    .await?;
+
+    let status = if let Some(child) = child {
+        // If the recreated coin is already known as spent, its spend is read again, so that
+        // the fills after this one are recorded in order once this one was (again).
+        tx.set_children_unsynced(child.coin.coin_id()).await?;
+
+        open_partial_offer_status(Some(&info), unix_time()?)
+    } else {
+        OfferStatus::Completed
+    };
+
+    tx.set_partial_offer_coin(
+        row.offer_id,
+        child.map(|child| child.coin.coin_id()),
+        encoded_child,
+        status,
+    )
+    .await?;
+
+    Ok(status)
 }
 
 pub async fn insert_nft(
@@ -386,15 +696,13 @@ pub async fn insert_nft(
         .await?;
     }
 
-    let (data_uris, metadata_uris, license_uris) = metadata
-        .map(|metadata| {
-            (
-                metadata.data_uris,
-                metadata.metadata_uris,
-                metadata.license_uris,
-            )
-        })
-        .unwrap_or_default();
+    let (data_uris, metadata_uris, license_uris) = metadata.map_or_default(|metadata| {
+        (
+            metadata.data_uris,
+            metadata.metadata_uris,
+            metadata.license_uris,
+        )
+    });
 
     if let Some(hash) = coin_info.data_hash {
         tx.insert_file(hash).await?;
@@ -561,6 +869,91 @@ pub async fn insert_option(
     Ok(true)
 }
 
+/// The ids of the coins the transaction creates.
+fn output_coin_ids(transaction: &Transaction) -> HashSet<Bytes32> {
+    transaction
+        .inputs
+        .iter()
+        .flat_map(|input| &input.outputs)
+        .map(|output| output.coin.coin_id())
+        .collect()
+}
+
+/// Whether [`insert_transaction`] would attach any of the wallet's coins to the transaction,
+/// either a coin it spends or one it creates.
+pub async fn is_wallet_transaction(
+    db: &Database,
+    transaction: &Transaction,
+) -> Result<bool, WalletError> {
+    let mut tx = db.tx().await?;
+    let output_coin_ids = output_coin_ids(transaction);
+
+    for input in &transaction.inputs {
+        let coin_id = input.coin_spend.coin.coin_id();
+
+        if !output_coin_ids.contains(&coin_id) && tx.is_known_coin(coin_id).await? {
+            return Ok(true);
+        }
+
+        for output in &input.outputs {
+            if tx
+                .is_custody_p2_puzzle_hash(output.coin.puzzle_hash)
+                .await?
+                || has_custody_p2_puzzle_hash(&mut tx, &output.kind).await?
+            {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Whether the wallet already knows the transaction left the mempool by being confirmed,
+/// because a coin it spends is spent or a coin it creates exists.
+async fn is_confirmed(
+    tx: &mut DatabaseTx<'_>,
+    transaction: &Transaction,
+) -> Result<bool, WalletError> {
+    for input in &transaction.inputs {
+        let spent = tx
+            .coin_heights(input.coin_spend.coin.coin_id())
+            .await?
+            .is_some_and(|heights| heights.spent_height.is_some());
+
+        if spent {
+            return Ok(true);
+        }
+
+        for output in &input.outputs {
+            let created = tx
+                .coin_heights(output.coin.coin_id())
+                .await?
+                .is_some_and(|heights| heights.created_height.is_some());
+
+            if created {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Removes a pending transaction that can no longer be included, so the coins it spends can be
+/// spent again and the coins it would have created are forgotten.
+pub async fn remove_failed_transaction(
+    db: &Database,
+    transaction_id: Bytes32,
+) -> Result<(), WalletError> {
+    let mut tx = db.tx().await?;
+    tx.set_transaction_children_unsynced(transaction_id).await?;
+    tx.remove_mempool_item(transaction_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Inserts a transaction the wallet submits, and returns the coin ids to subscribe to.
 pub async fn insert_transaction(
     db: &Database,
     peer: &WalletPeer,
@@ -569,16 +962,72 @@ pub async fn insert_transaction(
     transaction: Transaction,
     aggregated_signature: Signature,
 ) -> Result<Vec<Bytes32>, WalletError> {
+    let prepared = prepare_transaction(peer, genesis_challenge, transaction).await?;
+
+    let mut tx = db.tx().await?;
+    let subscriptions =
+        write_transaction(&mut tx, transaction_id, aggregated_signature, prepared).await?;
+    tx.commit().await?;
+
+    Ok(subscriptions)
+}
+
+/// Inserts a transaction found in a peer's mempool as already submitted, and returns the coin
+/// ids to subscribe to, or [`None`] if it was already confirmed.
+///
+/// Unlike a transaction the wallet submits, it may be confirmed while it's being fetched, and
+/// inserting it then would reset the heights of its confirmed coins. That's checked in the same
+/// database transaction as the insert, so a coin state update that confirms it either comes
+/// first and is seen here, or comes after and confirms the inserted item.
+pub async fn insert_discovered_transaction(
+    db: &Database,
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    transaction_id: Bytes32,
+    transaction: Transaction,
+    aggregated_signature: Signature,
+) -> Result<Option<Vec<Bytes32>>, WalletError> {
+    let prepared = prepare_transaction(peer, genesis_challenge, transaction).await?;
+
+    let mut tx = db.tx().await?;
+
+    if is_confirmed(&mut tx, &prepared.transaction).await? {
+        return Ok(None);
+    }
+
+    let subscriptions =
+        write_transaction(&mut tx, transaction_id, aggregated_signature, prepared).await?;
+
+    // It's already in the peer's mempool, so it isn't submitted again right away.
+    tx.update_mempool_item_time(transaction_id).await?;
+
+    tx.commit().await?;
+
+    Ok(Some(subscriptions))
+}
+
+/// A transaction with what inserting it needs from the peer, fetched before the database
+/// transaction is opened.
+struct PreparedTransaction {
+    transaction: Transaction,
+    coin_spends: HashMap<Bytes32, CoinSpend>,
+    output_coin_ids: HashSet<Bytes32>,
+    puzzle_contexts: HashMap<Bytes32, PuzzleContext>,
+}
+
+async fn prepare_transaction(
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    transaction: Transaction,
+) -> Result<PreparedTransaction, WalletError> {
     // Make lookups faster for inputs and outputs, and prepare pending coin spends.
     let mut coin_spends = HashMap::new();
-    let mut output_coin_ids = HashSet::new();
     let mut cached_coin_states = HashMap::new();
 
     for input in &transaction.inputs {
         coin_spends.insert(input.coin_spend.coin.coin_id(), input.coin_spend.clone());
 
         for output in &input.outputs {
-            output_coin_ids.insert(output.coin.coin_id());
             cached_coin_states.insert(
                 output.coin.coin_id(),
                 CoinState::new(output.coin, None, None),
@@ -597,8 +1046,28 @@ pub async fn insert_transaction(
         }
     }
 
-    // Insert the transaction into the database.
-    let mut tx = db.tx().await?;
+    Ok(PreparedTransaction {
+        output_coin_ids: output_coin_ids(&transaction),
+        transaction,
+        coin_spends,
+        puzzle_contexts,
+    })
+}
+
+/// Writes the transaction and its coins into the database, and returns the coin ids to
+/// subscribe to.
+async fn write_transaction(
+    tx: &mut DatabaseTx<'_>,
+    transaction_id: Bytes32,
+    aggregated_signature: Signature,
+    prepared: PreparedTransaction,
+) -> Result<Vec<Bytes32>, WalletError> {
+    let PreparedTransaction {
+        transaction,
+        coin_spends,
+        output_coin_ids,
+        puzzle_contexts,
+    } = prepared;
 
     tx.insert_mempool_item(transaction_id, aggregated_signature, transaction.fee)
         .await?;
@@ -647,18 +1116,7 @@ pub async fn insert_transaction(
             }
 
             // We don't want to insert output coins that we won't own in the future.
-            let custody_p2_puzzle_hashes = output.kind.custody_p2_puzzle_hashes();
-
-            let mut is_relevant = false;
-
-            for custody_p2_puzzle_hash in custody_p2_puzzle_hashes {
-                if tx.is_custody_p2_puzzle_hash(custody_p2_puzzle_hash).await? {
-                    is_relevant = true;
-                    break;
-                }
-            }
-
-            if !is_relevant {
+            if !has_custody_p2_puzzle_hash(tx, &output.kind).await? {
                 continue;
             }
 
@@ -675,9 +1133,9 @@ pub async fn insert_transaction(
 
             // Do the busy work of inserting the asset information into the database now that the coin exists.
 
-            let is_inserted = validate_wallet_coin(&mut tx, coin_id, &output.kind).await?
+            let is_inserted = validate_wallet_coin(tx, coin_id, &output.kind).await?
                 && insert_puzzle(
-                    &mut tx,
+                    tx,
                     coin_state,
                     output.kind.clone(),
                     puzzle_contexts
@@ -702,12 +1160,20 @@ pub async fn insert_transaction(
     }
 
     for input in transaction.inputs {
+        // The spend of a partial offer coin is how the wallet learns that the offer was filled
+        // or clawed back, so it's left to be synced once the transaction is confirmed.
+        if tx
+            .partial_offer_for_coin(input.coin_spend.coin.coin_id())
+            .await?
+            .is_some()
+        {
+            continue;
+        }
+
         // We are inserting the children as part of inserting the transaction, so we don't need to do it again
         tx.set_children_synced(input.coin_spend.coin.coin_id())
             .await?;
     }
-
-    tx.commit().await?;
 
     Ok(subscriptions)
 }

@@ -1,11 +1,10 @@
 [package]
 name = "sage"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "A high level abstraction for running Sage wallet."
 authors = ["Rigidity <me@rigidnetwork.com>"]
-homepage = "https://github.com/rigidity/sage"
 repository = "https://github.com/rigidity/sage"
 readme = { workspace = true }
 keywords = { workspace = true }
@@ -38,9 +37,12 @@ bip39 = { workspace = true }
 itertools = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
-bech32 = { workspace = true }
 base64 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 bincode = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+
+[dev-dependencies]
+hex-literal = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

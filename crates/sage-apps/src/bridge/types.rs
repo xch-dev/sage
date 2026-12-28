@@ -5,7 +5,8 @@ use specta::Type;
 
 use crate::{
     BridgeRegistryKind, SageAppCapabilityDefinitionView, SageNetworkWhitelistEntry, SharedSageApp,
-    UserBridgeCapability, WalletSendXchParams, WalletSignCoinSpendsApprovalSummary,
+    UserBridgeCapability, WalletCreateOfferApprovalSummary, WalletSendXchParams,
+    WalletSignCoinSpendsApprovalSummary,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -121,6 +122,9 @@ pub enum RustBridgeApprovalBody {
         #[serde(rename = "partialSign")]
         partial_sign: bool,
     },
+    CreateOffer {
+        summary: WalletCreateOfferApprovalSummary,
+    },
     SignMessage {
         message: String,
         #[serde(rename = "publicKey")]
@@ -180,16 +184,8 @@ pub(crate) struct PendingBridgeApproval {
 }
 
 impl RustBridgeInvokeResult {
-    pub fn success(id: &str, result: &Value) -> Self {
-        RustBridgeInvokeResult::Success(RustBridgeSuccessResponse::new(id, result))
-    }
-
     pub fn error(id: &str, code: &str, message: impl Into<String>) -> Self {
         RustBridgeInvokeResult::Error(RustBridgeErrorResponse::new(id, code, message))
-    }
-
-    pub fn pending() -> Self {
-        RustBridgeInvokeResult::Pending
     }
 }
 

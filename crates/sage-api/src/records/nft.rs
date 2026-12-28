@@ -56,6 +56,14 @@ pub struct NftRecord {
     pub icon_url: Option<String>,
     pub created_timestamp: Option<u64>,
     pub special_use_type: Option<NftSpecialUseType>,
+    /// The owner-editable display name of an `XCHandles` NFT. It's a display value and lookup
+    /// hint only, and doesn't prove ownership of a handle
+    pub display_name: Option<String>,
+    /// The pending transaction spending the NFT, if any. NFTs with a pending spend aren't
+    /// listed by `get_nfts`, so this is only set by `get_nft`
+    pub transaction_id: Option<String>,
+    /// The open offer the NFT is locked in, if any
+    pub offer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -10,4 +10,6 @@ pub struct NftCollectionRecord {
     pub visible: bool,
     pub name: Option<String>,
     pub icon: Option<String>,
+    pub banner: Option<String>,
+    pub description: Option<String>,
 }

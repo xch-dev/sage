@@ -7,7 +7,7 @@ use crate::{
 
 pub(crate) async fn assert_bridge_origin(
     app_handle: &AppHandle,
-    webview_label: &String,
+    webview_label: &str,
 ) -> Result<BridgeOrigin, String> {
     let app_id = app_id_from_webview_label(webview_label)
         .ok_or_else(|| format!("invalid app runtime label: {webview_label}"))?;
