@@ -8,21 +8,35 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { LoadingButton } from '@/components/ui/loading-button';
 import { useApps } from '@/contexts/AppsContext';
 import { formatAppError } from '@/lib/apps/formatAppError';
+import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useState } from 'react';
 
-interface Props {
+export interface UninstallTarget {
   appId: string;
   name: string;
+  trigger: HTMLElement;
+}
+
+interface Props {
+  target: UninstallTarget;
   onClose: () => void;
 }
 
-export function UninstallAppDialog({ appId, name, onClose }: Props) {
-  const { uninstallApp, busyAppIds } = useApps();
+export function UninstallAppDialog({ target, onClose }: Props) {
+  const { appId, name, trigger } = target;
+  const { apps, uninstallApp, busyAppIds } = useApps();
   const [error, setError] = useState<string | null>(null);
   const busy = busyAppIds[appId];
+  const hasDuplicateName = apps.some((app) =>
+    app.kind === 'corrupted'
+      ? app.id !== appId && app.manifestHeader?.name.trim() === name
+      : app.common.identity.id !== appId &&
+        app.common.activeSnapshot.manifest.name === name,
+  );
 
   async function handleUninstall() {
     setError(null);
@@ -36,12 +50,23 @@ export function UninstallAppDialog({ appId, name, onClose }: Props) {
 
   return (
     <Dialog open onOpenChange={busy ? undefined : onClose}>
-      <DialogContent closeDisabled={busy}>
+      <DialogContent
+        closeDisabled={busy}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          trigger.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className='wrap-anywhere'>
-            <Trans>Uninstall {name}?</Trans>
+            {t`Uninstall ${name}?`}
           </DialogTitle>
           <DialogDescription>
+            {hasDuplicateName && (
+              <span className='mb-2 block wrap-anywhere'>
+                <Trans>App ID</Trans> <code>{appId}</code>
+              </span>
+            )}
             <Trans>
               Sage will delete the app’s installed files. If the app is running,
               it will close and you may lose unsaved changes.
@@ -60,13 +85,14 @@ export function UninstallAppDialog({ appId, name, onClose }: Props) {
           <Button variant='outline' disabled={busy} onClick={onClose}>
             <Trans>Cancel</Trans>
           </Button>
-          <Button
+          <LoadingButton
             variant='destructive'
-            disabled={busy}
+            loading={busy}
+            loadingText={t`Uninstalling…`}
             onClick={handleUninstall}
           >
-            {busy ? <Trans>Uninstalling…</Trans> : <Trans>Uninstall</Trans>}
-          </Button>
+            <Trans>Uninstall</Trans>
+          </LoadingButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>

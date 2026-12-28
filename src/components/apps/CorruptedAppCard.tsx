@@ -1,4 +1,5 @@
 import { AppIcon } from '@/components/apps/AppIcon';
+import type { UninstallTarget } from '@/components/apps/UninstallAppDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,11 +10,11 @@ import { useState } from 'react';
 
 interface Props {
   app: CorruptedInstalledSageApp;
-  onRemove: (name: string) => void;
+  onRemove: (target: UninstallTarget) => void;
 }
 
 function appDisplayName(app: CorruptedInstalledSageApp): string {
-  return app.manifestHeader?.name ?? app.id;
+  return app.manifestHeader?.name.trim() || app.id;
 }
 
 function compatibilityCopy(app: CorruptedInstalledSageApp): {
@@ -126,7 +127,9 @@ export function CorruptedAppCard({ app, onRemove }: Props) {
           <Button
             variant='outline'
             disabled={busy}
-            onClick={() => onRemove(name)}
+            onClick={(event) =>
+              onRemove({ appId: app.id, name, trigger: event.currentTarget })
+            }
           >
             <Trash2 className='h-4 w-4 mr-2' />
             Remove
