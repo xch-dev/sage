@@ -59,6 +59,14 @@ impl Sage {
 
             let mut p2_puzzle_hash = coin.puzzle_hash;
 
+            let expected_kind = match &input.kind {
+                CoinKind::Launcher | CoinKind::Unknown => None,
+                CoinKind::Cat { .. } => Some(AssetKind::Token),
+                CoinKind::Nft { .. } => Some(AssetKind::Nft),
+                CoinKind::Did { .. } => Some(AssetKind::Did),
+                CoinKind::Option { .. } => Some(AssetKind::Option),
+            };
+
             let asset = match input.kind {
                 CoinKind::Launcher => None,
                 CoinKind::Unknown => {
@@ -122,6 +130,12 @@ impl Sage {
                     }))
                 }
             };
+
+            // The spend chooses its asset ID, so it could name XCH or another kind of asset.
+            let asset = asset.filter(|asset| {
+                expected_kind
+                    .is_none_or(|kind| asset.kind == kind && asset.hash != Bytes32::default())
+            });
 
             let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
 

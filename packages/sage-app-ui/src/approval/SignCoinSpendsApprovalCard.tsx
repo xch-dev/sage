@@ -14,9 +14,11 @@ type Asset = NonNullable<
 
 function assetLabel(asset: Asset | null) {
   if (!asset) return 'Unknown coin';
-  return (
-    asset.ticker ?? asset.name ?? asset.assetId ?? asset.kind.toUpperCase()
-  );
+  if (asset.impersonatesXch) return 'Not XCH';
+  const label = asset.ticker ?? asset.name;
+  if (asset.kind === 'token') return label ?? 'Unnamed token';
+  const kind = asset.kind === 'option' ? 'Option' : asset.kind.toUpperCase();
+  return label ? `${kind} “${label}”` : kind;
 }
 
 /** An amount with its unit, or in mojos if what the coin holds isn't known. */
@@ -60,10 +62,11 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
       </div>
 
       <div className='rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300'>
-        Sage can&apos;t total what leaves your wallet, or guarantee that coins
-        end up where it says here. The transaction can also set conditions that
-        aren&apos;t shown. Approve it only if you trust {appName} and know what
-        this transaction is for.
+        This list can be misleading. Coins shown coming to you may not exist, or
+        may be left out when the transaction is sent. Sage can&apos;t total what
+        leaves your wallet, or guarantee that coins end up where it says here.
+        The transaction can also set conditions that aren&apos;t shown. Approve
+        it only if you trust {appName} and know what this transaction is for.
       </div>
 
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
