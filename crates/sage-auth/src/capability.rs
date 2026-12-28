@@ -87,10 +87,22 @@ capabilities! {
     WalletGetDatabaseStats, "wallet.get_database_stats", "Read database statistics", "Read statistics about the wallet database.", false, false;
     WalletGetNodeInfo, "wallet.get_node_info", "Read node and network info", "Read connected peers, networks, the fee rate and user themes.", false, false;
     WalletSendXch, "wallet.send_xch", "Send XCH", "Send XCH from the wallet.", false, true;
-    WalletSendAssets, "wallet.send_assets", "Send assets", "Send XCH, CATs, NFTs, DIDs and options, and handle clawbacks.", false, true;
-    WalletManageCoins, "wallet.manage_coins", "Combine and split coins", "Combine or split the wallet's coins and normalize DIDs.", false, true;
-    WalletMintAssets, "wallet.mint_assets", "Issue and mint assets", "Issue CATs and mint DIDs, NFTs and options.", false, true;
-    WalletManageAssets, "wallet.manage_assets", "Manage assets", "Add NFT URIs, assign NFTs to DIDs, and exercise or cancel options.", false, true;
+    WalletBulkSendXch, "wallet.bulk_send_xch", "Send XCH in bulk", "Send XCH to several addresses at once.", false, true;
+    WalletSendCats, "wallet.send_cats", "Send tokens", "Send CAT tokens to one or more addresses.", false, true;
+    WalletMultiSend, "wallet.multi_send", "Send XCH and tokens together", "Send any mix of XCH and CAT tokens in one transaction.", false, true;
+    WalletTransferNfts, "wallet.transfer_nfts", "Transfer NFTs", "Transfer NFTs to another address.", false, true;
+    WalletTransferDids, "wallet.transfer_dids", "Transfer DIDs", "Transfer DIDs to another address.", false, true;
+    WalletTransferOptions, "wallet.transfer_options", "Transfer options", "Transfer option contracts to another address.", false, true;
+    WalletManageClawbacks, "wallet.manage_clawbacks", "Manage clawbacks", "Claim XCH sent to the wallet with a clawback, and finalize XCH and CAT sends that have one.", false, true;
+    WalletManageCoins, "wallet.manage_coins", "Combine and split coins", "Combine or split the wallet's coins, which can also take back sends that have a clawback.", false, true;
+    WalletNormalizeDids, "wallet.normalize_dids", "Normalize DIDs", "Normalize the wallet's DIDs.", false, true;
+    WalletIssueCats, "wallet.issue_cats", "Issue tokens", "Issue new CAT tokens.", false, true;
+    WalletCreateDids, "wallet.create_dids", "Create DIDs", "Create new DIDs.", false, true;
+    WalletMintNfts, "wallet.mint_nfts", "Mint NFTs", "Mint new NFTs.", false, true;
+    WalletMintOptions, "wallet.mint_options", "Mint options", "Mint option contracts, which lock up the wallet's assets.", false, true;
+    WalletEditNfts, "wallet.edit_nfts", "Edit NFTs", "Add URIs to NFTs and assign them to DIDs.", false, true;
+    WalletExerciseOptions, "wallet.exercise_options", "Exercise options", "Exercise option contracts, which pays their strike price.", false, true;
+    WalletCancelOptions, "wallet.cancel_options", "Cancel options", "Cancel option contracts the wallet minted and take back their assets.", false, true;
     WalletCreateTransaction, "wallet.create_transaction", "Create transactions", "Build transactions with any mix of sends, mints and other actions, and optionally sign and submit them.", false, true;
     WalletSignCoinSpends, "wallet.sign_coin_spends", "Sign coin spends", "Sign custom coin spends.", false, true;
     WalletSubmitTransaction, "wallet.submit_transaction", "Submit transactions", "Submit signed transactions to the Chia network.", false, true;
@@ -99,7 +111,10 @@ capabilities! {
     WalletCancelOffers, "wallet.cancel_offers", "Cancel offers", "Cancel the wallet's offers.", false, true;
     WalletEditOffers, "wallet.edit_offers", "Import and delete offers", "Import offers into the wallet and delete stored offers. Importing can contact outside servers for NFT data.", false, true;
     WalletEditContacts, "wallet.edit_contacts", "Edit address book", "Add, update, delete and import contacts.", false, false;
-    WalletEditRecords, "wallet.edit_records", "Edit asset records", "Update stored token, DID, option and NFT records and refresh their data, which can contact outside servers.", false, true;
+    WalletEditCatRecords, "wallet.edit_cat_records", "Edit token records", "Update how tokens are shown and refresh their details, which can contact outside servers.", false, true;
+    WalletEditDidRecords, "wallet.edit_did_records", "Edit DID records", "Rename, show and hide DIDs in Sage.", false, false;
+    WalletEditOptionRecords, "wallet.edit_option_records", "Edit option records", "Show and hide option contracts in Sage.", false, false;
+    WalletEditNftRecords, "wallet.edit_nft_records", "Edit NFT records", "Show and hide NFTs and collections in Sage, and download NFT data again, which contacts outside servers.", false, true;
     WalletGetPublicKeys, "wallet.get_public_keys", "Read wallet public keys", "Read public keys derived by the active wallet.", false, false;
     WalletGetAssetBalance, "wallet.get_asset_balance", "Read wallet asset balance", "Read confirmed and spendable balances for XCH, CAT, DID or NFT assets.", false, false;
     WalletGetAssetCoins, "wallet.get_asset_coins", "Read wallet asset coins", "List spendable XCH, CAT, DID or NFT coins.", false, false;
@@ -234,10 +249,22 @@ mod tests {
                 "wallet.resolve_handle",
                 "wallet.inspect",
                 "wallet.send_xch",
-                "wallet.send_assets",
+                "wallet.bulk_send_xch",
+                "wallet.send_cats",
+                "wallet.multi_send",
+                "wallet.transfer_nfts",
+                "wallet.transfer_dids",
+                "wallet.transfer_options",
+                "wallet.manage_clawbacks",
                 "wallet.manage_coins",
-                "wallet.mint_assets",
-                "wallet.manage_assets",
+                "wallet.normalize_dids",
+                "wallet.issue_cats",
+                "wallet.create_dids",
+                "wallet.mint_nfts",
+                "wallet.mint_options",
+                "wallet.edit_nfts",
+                "wallet.exercise_options",
+                "wallet.cancel_options",
                 "wallet.create_transaction",
                 "wallet.sign_coin_spends",
                 "wallet.submit_transaction",
@@ -245,7 +272,8 @@ mod tests {
                 "wallet.take_offers",
                 "wallet.cancel_offers",
                 "wallet.edit_offers",
-                "wallet.edit_records",
+                "wallet.edit_cat_records",
+                "wallet.edit_nft_records",
                 "wallet.create_offer",
                 "wallet.sign_message",
                 "wallet.send_transaction",
@@ -270,7 +298,7 @@ mod tests {
     fn every_capability_is_complete_and_unique() {
         let keys: BTreeSet<_> = Capability::ALL.iter().map(|c| c.key()).collect();
         assert_eq!(keys.len(), Capability::ALL.len());
-        assert_eq!(keys.len(), 50);
+        assert_eq!(keys.len(), 65);
         for c in Capability::ALL {
             assert_eq!(Capability::from_key(c.key()), Some(*c));
             assert_eq!(serde_json::to_value(c).unwrap(), json!(c.key()));

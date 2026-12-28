@@ -21,12 +21,11 @@ use sage_api::{
 use sage_api_macro::impl_endpoints;
 use sage_config::RpcAccess;
 use serde::Serialize;
-use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::{
     Access, Approval, ApprovalRequest, Caller, CallerId, CallerSource, Capability, GateError,
-    PermissionSet, Policy, Refusal, WalletRule, WalletScope, policy_for,
+    GateRequest, PermissionSet, Policy, Refusal, RequestFacts, WalletRule, WalletScope, policy_for,
 };
 
 /// The only way for a grantee to reach the wallet.
@@ -134,7 +133,7 @@ impl Session {
         };
         let policy = grant_for(&caller, operation)?;
         if policy.wallet != WalletRule::Target {
-            check_wallet(&caller, policy, &sage, &Value::Null)?;
+            check_wallet(&caller, policy, &sage, None)?;
         }
         check_can_sign(policy, &sage)?;
         Ok(())
@@ -150,7 +149,7 @@ async fn allow(
     approval: Option<Approval>,
     sage: &Sage,
     operation: &'static str,
-    request: &impl Serialize,
+    request: &impl GateRequest,
 ) -> Result<Allowed, GateError> {
     let Some(caller) = subject.resolve(sage).await? else {
         // The owner needs none, so one here was meant for a grantee's session.
@@ -159,35 +158,20 @@ async fn allow(
             None => Ok(None),
         };
     };
-    let request =
-        serde_json::to_value(request).map_err(|e| Refusal::InvalidRequest(e.to_string()))?;
-    authorize(caller, approval, sage, operation, &request).map(Some)
-}
-
-/// The whole check for grantees.
-fn authorize(
-    caller: Caller,
-    approval: Option<Approval>,
-    sage: &Sage,
-    operation: &'static str,
-    request: &Value,
-) -> Result<(Caller, &'static Policy), GateError> {
-    let policy = grant_for(&caller, operation)?;
-    let prepares = policy.prepares(&caller, request);
-    if !prepares && !caller.holds(policy.capability) {
-        return Err(permission_denied(operation).into());
+    let facts = request.facts();
+    let (policy, needs_approval) = authorize(&caller, sage, operation, &facts)?;
+    // Only the user can confirm a handle, so a confirmation is only good in an approved request.
+    if approval.is_none() && facts.confirms_handles {
+        let reason = "only the user can confirm a handle's address";
+        return Err(Refusal::InvalidRequest(reason.to_string()).into());
     }
-    if let Some(check) = policy.check {
-        check(request).map_err(|reason| Refusal::InvalidRequest(reason.to_string()))?;
-    }
-    check_wallet(&caller, policy, sage, request)?;
-    check_can_sign(policy, sage)?;
     // An approval names the wallet the user saw, so it's checked even if none is needed any more.
-    if approval.is_some() || (!prepares && policy.approval.is_required(&caller, request)) {
+    if needs_approval || approval.is_some() {
         let current = ApprovalRequest {
             caller: caller.id.clone(),
             operation,
-            request: request.clone(),
+            request: serde_json::to_value(request)
+                .map_err(|error| Refusal::InvalidRequest(error.to_string()))?,
             fingerprint: open_wallet(sage).ok(),
             network: sage.network().name.clone(),
         };
@@ -196,7 +180,30 @@ fn authorize(
             None => return Err(GateError::NeedsApproval(Box::new(current))),
         }
     }
-    Ok((caller, policy))
+    Ok(Some((caller, policy)))
+}
+
+/// Everything but the approval, and whether one is needed.
+fn authorize(
+    caller: &Caller,
+    sage: &Sage,
+    operation: &str,
+    request: &RequestFacts<'_>,
+) -> Result<(&'static Policy, bool), Refusal> {
+    let policy = grant_for(caller, operation)?;
+    let prepares = policy.prepares(caller, request);
+    if !prepares && !caller.holds(policy.capability) {
+        return Err(permission_denied(operation));
+    }
+    if let Some(reason) = request.refused {
+        return Err(Refusal::InvalidRequest(reason.to_string()));
+    }
+    check_wallet(caller, policy, sage, request.fingerprint)?;
+    check_can_sign(policy, sage)?;
+    Ok((
+        policy,
+        !prepares && policy.approval.is_required(caller, request),
+    ))
 }
 
 /// A clock before 1970 counts as the far future, so approvals expire.
@@ -248,40 +255,31 @@ fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusa
     }
 }
 
+/// A failed network switch can leave a wallet loaded for the previous network, which doesn't count.
 fn open_wallet(sage: &Sage) -> Result<u32, Refusal> {
     sage.wallet()
+        .ok()
+        .filter(|wallet| wallet.genesis_challenge == sage.network().genesis_challenge)
         .map(|wallet| wallet.fingerprint)
-        .map_err(|_| Refusal::NoWallet)
-}
-
-fn named_wallet(request: &Value) -> Result<Option<u32>, Refusal> {
-    match request.get("fingerprint") {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .and_then(|fingerprint| u32::try_from(fingerprint).ok())
-            .map(Some)
-            .ok_or_else(|| Refusal::InvalidRequest("invalid wallet fingerprint".to_string())),
-    }
+        .ok_or(Refusal::NoWallet)
 }
 
 fn check_wallet(
     caller: &Caller,
     policy: &Policy,
     sage: &Sage,
-    request: &Value,
+    named: Option<u32>,
 ) -> Result<(), Refusal> {
     let fingerprint = match policy.wallet {
         WalletRule::None | WalletRule::List => return Ok(()),
         WalletRule::Active => {
-            let named = named_wallet(request)?;
             let open = open_wallet(sage)?;
             if named.is_some_and(|named| named != open) {
                 return Err(Refusal::WalletNotInScope);
             }
             open
         }
-        WalletRule::Target => match named_wallet(request)? {
+        WalletRule::Target => match named {
             Some(named) => named,
             None => open_wallet(sage)?,
         },
@@ -384,6 +382,17 @@ struct OfferWithRoyalties<'a, C> {
     cats: &'a C,
 }
 
+impl<C: Serialize> GateRequest for OfferWithRoyalties<'_, C> {
+    fn facts(&self) -> RequestFacts<'_> {
+        let Self {
+            offer,
+            xch: _,
+            cats: _,
+        } = self;
+        offer.facts()
+    }
+}
+
 impl Session {
     /// The network in use. Any known caller may ask, unlike the `get_network` operation, whose
     /// capability also covers the user's peers and network list.
@@ -424,16 +433,17 @@ mod tests {
     use std::time::Duration;
 
     use sage_api::{
-        CheckAddress, GetCoins, GetHandles, GetSecretKey, GetVersion, GetWallet, GetWalletAddress,
-        GetWallets, Login, Logout, SendXch, SetNetworkOverride, TransactionResponse,
+        Amount, CheckAddress, GetCoins, GetHandles, GetSecretKey, GetVersion, GetWallet,
+        GetWalletAddress, GetWallets, HandleConfirmation, Login, Logout, SendXch, SetNetwork,
+        SetNetworkOverride, TransactionResponse, TransferNfts,
     };
     use serde::{Serializer, de::DeserializeOwned, ser::Error as _};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::{
-        APPROVAL_TIMEOUT_MS, ApprovalQueue, CallerLookupError, Pendable, TestSource, caller, login,
-        login_watch_wallet, operations, two_wallets,
+        APPROVAL_TIMEOUT_MS, ApprovalChange, ApprovalQueue, CallerLookupError, Pendable,
+        TestSource, caller, login, login_watch_wallet, operations, send_xch, two_wallets,
     };
 
     type MakeId = fn(String) -> CallerId;
@@ -486,10 +496,6 @@ mod tests {
         parse(json!({"offset": 0, "limit": 10}))
     }
 
-    fn send_xch() -> SendXch {
-        parse(json!({"address": "txch1abc", "amount": 1, "fee": 0}))
-    }
-
     fn check_address() -> CheckAddress {
         CheckAddress {
             address: "txch1abc".to_string(),
@@ -530,7 +536,7 @@ mod tests {
     }
 
     /// Queues and approves a request, as a transport would.
-    fn approve(request: ApprovalRequest, final_request: Option<Value>) -> Approval {
+    fn approve(request: ApprovalRequest, change: Option<ApprovalChange>) -> Approval {
         let now_ms = unix_time_ms();
         let mut queue = ApprovalQueue::default();
         let id = queue
@@ -542,7 +548,7 @@ mod tests {
             )
             .unwrap();
         let pending = queue.take(&id).unwrap();
-        pending.approve(final_request, now_ms).unwrap().0.unwrap()
+        pending.approve(change, now_ms).unwrap().0.unwrap()
     }
 
     async fn request_signing(sage: &Arc<RwLock<Sage>>, caller: Caller) -> ApprovalRequest {
@@ -696,6 +702,48 @@ mod tests {
         .await;
     }
 
+    /// Fails to switch from testnet11 to mainnet, which leaves the testnet11 wallet loaded.
+    async fn fail_to_switch_network(sage: &RwLock<Sage>, fingerprint: u32) {
+        let mut sage = sage.write().await;
+        sage.config.network.default_network = "mainnet".to_string();
+        let path = sage.wallet_db_path(fingerprint).unwrap();
+        sage.config.network.default_network = "testnet11".to_string();
+        std::fs::create_dir_all(path).unwrap();
+        let name = "mainnet".to_string();
+        sage.set_network(SetNetwork { name }).await.unwrap_err();
+        assert_eq!(sage.wallet().unwrap().fingerprint, fingerprint);
+        assert_eq!(sage.network().name, "mainnet");
+    }
+
+    #[tokio::test]
+    async fn a_wallet_left_on_another_network_cannot_be_used() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let approval = approved_signing(&sage, caller(&[Capability::WalletSignMessage])).await;
+        fail_to_switch_network(&sage, a).await;
+
+        for_each_kind(async |make_id| {
+            let caller = grantee(make_id, Capability::ALL);
+            let read = session(&sage, caller.clone())
+                .check_address(check_address())
+                .await;
+            assert_eq!(refusal(read).code(), "no_wallet");
+            let signing = session(&sage, caller.clone())
+                .sign_message_with_public_key(sign_message("a"))
+                .await;
+            assert_eq!(refusal(signing).code(), "no_wallet");
+            let precheck = session(&sage, caller).precheck("send_xch").await;
+            assert_eq!(refusal(precheck).code(), "no_wallet");
+        })
+        .await;
+
+        let signing = session(&sage, caller(&[Capability::WalletSignMessage]))
+            .with_approval(approval)
+            .sign_message_with_public_key(sign_message("a"))
+            .await;
+        assert_eq!(refusal(signing).code(), "no_wallet");
+    }
+
     #[tokio::test]
     async fn global_operations_need_no_wallet() {
         let (sage, _, _, _dir) = two_wallets().await;
@@ -776,37 +824,15 @@ mod tests {
         let policy = grant_for(&caller(Capability::ALL), "get_wallet_address").unwrap();
         let mut caller = caller(&[Capability::WalletGetAddress]);
         caller.wallet_scope = only(a);
-        let unnamed = [json!({}), json!({"fingerprint": null})];
 
-        for request in &unnamed {
-            let result = check_wallet(&caller, policy, &*sage.read().await, request);
-            assert_eq!(result, Err(Refusal::NoWallet));
-        }
+        let result = check_wallet(&caller, policy, &*sage.read().await, None);
+        assert_eq!(result, Err(Refusal::NoWallet));
         login(&sage, a).await;
-        for request in &unnamed {
-            let result = check_wallet(&caller, policy, &*sage.read().await, request);
-            assert_eq!(result, Ok(()));
-        }
+        let result = check_wallet(&caller, policy, &*sage.read().await, None);
+        assert_eq!(result, Ok(()));
         login(&sage, b).await;
-        for request in &unnamed {
-            let result = check_wallet(&caller, policy, &*sage.read().await, request);
-            assert_eq!(result, Err(Refusal::WalletNotInScope));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_fingerprint_must_be_a_u32() {
-        let (sage, a, _, _dir) = two_wallets().await;
-        login(&sage, a).await;
-        let caller = caller(Capability::ALL);
-        for operation in ["get_wallet", "get_wallet_address"] {
-            let policy = grant_for(&caller, operation).unwrap();
-            for bad in [json!("1"), json!(-1), json!(1.5), json!(1_u64 << 32)] {
-                let request = json!({"fingerprint": bad});
-                let result = check_wallet(&caller, policy, &*sage.read().await, &request);
-                assert_eq!(result.unwrap_err().code(), "invalid_request", "{request}");
-            }
-        }
+        let result = check_wallet(&caller, policy, &*sage.read().await, None);
+        assert_eq!(result, Err(Refusal::WalletNotInScope));
     }
 
     #[tokio::test]
@@ -1209,11 +1235,15 @@ mod tests {
                 make_id,
                 &[Capability::WalletSignMessage, Capability::WalletSendXch],
             );
-            // The second approval is for the same request, so only the operation differs.
-            for final_request in [None, Some(serde_json::to_value(send_xch()).unwrap())] {
-                let request = request_signing(&sage, caller.clone()).await;
+            let signing = request_signing(&sage, caller.clone()).await;
+            // The same request, so only the operation differs.
+            let same_request = ApprovalRequest {
+                request: json!(send_xch()),
+                ..signing.clone()
+            };
+            for request in [signing, same_request] {
                 let result = session(&sage, caller.clone())
-                    .with_approval(approve(request, final_request))
+                    .with_approval(approve(request, None))
                     .send_xch(send_xch())
                     .await;
                 assert_eq!(refusal(result).code(), "approval_invalid");
@@ -1370,21 +1400,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_host_can_change_the_request() {
+    async fn the_user_can_change_only_the_fee() {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
         for_each_kind(async |make_id| {
-            let caller = grantee(make_id, &[Capability::WalletSignMessage]);
-            let use_for = async |message| {
-                let request = request_signing(&sage, caller.clone()).await;
-                let changed = serde_json::to_value(sign_message("b")).unwrap();
+            let caller = grantee(make_id, &[Capability::WalletSendXch]);
+            let send_after_new_fee = async |edit: fn(&mut SendXch)| {
+                let result = session(&sage, caller.clone()).send_xch(send_xch()).await;
+                let change = ApprovalChange::SendXch {
+                    fee: 5,
+                    confirmed_address: None,
+                };
+                let approval = approve(approval_request(result), Some(change));
+                let mut send: SendXch = parse(approval.request().request.clone());
+                edit(&mut send);
                 session(&sage, caller.clone())
-                    .with_approval(approve(request, Some(changed)))
-                    .sign_message_with_public_key(sign_message(message))
+                    .with_approval(approval)
+                    .send_xch(send)
                     .await
             };
-            assert_signing_ran(use_for("b").await);
-            assert_eq!(refusal(use_for("a").await).code(), "approval_invalid");
+            // It ran, and the wallet refused the made-up address.
+            let result = send_after_new_fee(|_| {}).await;
+            assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
+
+            let edits: [fn(&mut SendXch); 3] = [
+                |send| send.fee = Amount::Number(0),
+                |send| send.amount = Amount::Number(2),
+                |send| send.address.push('d'),
+            ];
+            for edit in edits {
+                let result = send_after_new_fee(edit).await;
+                assert_eq!(refusal(result).code(), "approval_invalid");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn only_the_user_can_confirm_a_handle() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let confirmed = HandleConfirmation {
+            handle: "@alice".to_string(),
+            address: "txch1alice".to_string(),
+        };
+        for_each_kind(async |make_id| {
+            let caller = grantee(make_id, Capability::ALL);
+            let mut send = send_xch();
+            send.address = "@alice".to_string();
+            let asked = session(&sage, caller.clone()).send_xch(send.clone()).await;
+            let change = ApprovalChange::SendXch {
+                fee: 0,
+                confirmed_address: Some(confirmed.address.clone()),
+            };
+            let approval = approve(approval_request(asked), Some(change));
+
+            send.confirmed_handles.push(confirmed.clone());
+            let result = session(&sage, caller.clone()).send_xch(send.clone()).await;
+            assert_eq!(refusal(result).code(), "invalid_request");
+            let transfer: TransferNfts = parse(json!({
+                "nft_ids": [], "address": "@alice", "fee": 0, "confirmed_handles": [confirmed]
+            }));
+            let result = session(&sage, caller.clone()).transfer_nfts(transfer).await;
+            assert_eq!(refusal(result).code(), "invalid_request");
+
+            let result = session(&sage, caller)
+                .with_approval(approval)
+                .send_xch(send)
+                .await;
+            assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
         })
         .await;
     }
@@ -1477,6 +1561,12 @@ mod tests {
 
     struct Bad;
 
+    impl GateRequest for Bad {
+        fn facts(&self) -> RequestFacts<'_> {
+            RequestFacts::default()
+        }
+    }
+
     impl Serialize for Bad {
         fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
             Err(S::Error::custom("bad"))
@@ -1488,7 +1578,17 @@ mod tests {
         let (sage, _, _, _dir) = two_wallets().await;
         let sage = sage.read().await;
         let grantee = Subject::Grantee(TestSource::new(caller(Capability::ALL)));
-        let result = allow(&grantee, None, &sage, "get_version", &Bad).await;
+        let approval = Pendable::Operation(ApprovalRequest {
+            caller: CallerId::App("a".to_string()),
+            operation: "get_version",
+            request: Value::Null,
+            fingerprint: None,
+            network: "testnet11".to_string(),
+        });
+        let mut queue = ApprovalQueue::default();
+        let id = queue.insert(approval, (), 0, APPROVAL_TIMEOUT_MS).unwrap();
+        let (approval, ()) = queue.take(&id).unwrap().approve(None, 0).unwrap();
+        let result = allow(&grantee, approval, &sage, "get_version", &Bad).await;
         assert_eq!(refusal(result).code(), "invalid_request");
         assert!(
             allow(&Subject::Owner, None, &sage, "get_version", &Bad)

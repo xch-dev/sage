@@ -5,7 +5,10 @@ use sage_api::{
     GetNetwork, GetSecretKey, GetWallet, MakeOffer, SendXch, SignCoinSpends,
     wallet_connect::SignMessageWithPublicKey,
 };
-use sage_auth::{ApprovalRequest, CallerSource, Gate, GateError, Pending, Session};
+use sage_auth::{
+    Approval, ApprovalChange, ApprovalRequest, CallerSource, Gate, GateError, Pending, Session,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -65,24 +68,31 @@ impl WalletCall {
         }
     }
 
-    /// Applies what the user chose, and returns the JSON to approve if that changed the call.
-    pub fn approved(
-        self,
+    /// What the user chose to change about the call.
+    pub fn change(
+        &self,
         method: &str,
         response: Option<&WalletApprovalResponse>,
-    ) -> Result<(Self, Option<Value>), MethodError> {
+    ) -> Result<Option<ApprovalChange>, MethodError> {
         match (self, response) {
-            (Self::SendXch(request), response) => {
-                let request = approve_send_xch(request, response)?;
-                let json = serde_json::to_value(&request)
-                    .map_err(|err| MethodError::internal_error(err.to_string()))?;
-                Ok((Self::SendXch(request), Some(json)))
-            }
-            (call, None) => Ok((call, None)),
+            (Self::SendXch(request), response) => approve_send_xch(request, response).map(Some),
+            (_, None) => Ok(None),
             (_, Some(_)) => Err(MethodError::invalid_request(format!(
                 "{method} does not accept approval response data"
             ))),
         }
+    }
+
+    /// The call as it was approved, with what the user changed.
+    pub fn approved(self, approval: &Approval) -> Result<Self, serde_json::Error> {
+        Ok(match self {
+            Self::SendXch(_) => Self::SendXch(SendXch::deserialize(&approval.request().request)?),
+            // The user can't change these.
+            call @ (Self::GetSecretKey(_)
+            | Self::SignCoinSpends(_)
+            | Self::SignMessage(_)
+            | Self::CreateOffer { .. }) => call,
+        })
     }
 
     pub async fn run(self, session: Session) -> Result<MethodOutput, GateError> {
@@ -228,9 +238,9 @@ pub async fn finish_wallet_call<T>(
     let refused =
         |err| CallError::from_gate(method.name(), err, true, |err| method.wallet_error(err));
 
-    let (call, changed) = call.approved(method.name(), response)?;
+    let change = call.change(method.name(), response)?;
     let (approval, _) = pending
-        .approve(changed, now_ms)
+        .approve(change, now_ms)
         .map_err(|(refusal, _)| refused(refusal.into()))?;
     let approval = approval.ok_or_else(|| {
         MethodError::internal_error(format!(
@@ -238,6 +248,9 @@ pub async fn finish_wallet_call<T>(
             method.name()
         ))
     })?;
+    let call = call
+        .approved(&approval)
+        .map_err(|err| MethodError::internal_error(err.to_string()))?;
     let session = gate.session(source).with_approval(approval);
 
     Box::pin(call.run(session)).await.map_err(refused)
