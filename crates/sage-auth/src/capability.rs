@@ -89,8 +89,8 @@ capabilities! {
     WalletTransferNfts, "wallet.transfer_nfts", "Transfer NFTs", "Transfer NFTs to another address.", false, true;
     WalletTransferDids, "wallet.transfer_dids", "Transfer DIDs", "Transfer DIDs to another address.", false, true;
     WalletTransferOptions, "wallet.transfer_options", "Transfer options", "Transfer option contracts to another address.", false, true;
-    WalletManageClawbacks, "wallet.manage_clawbacks", "Manage clawbacks", "Claim or finalize sends that have a clawback, whatever asset they hold.", false, true;
-    WalletManageCoins, "wallet.manage_coins", "Combine and split coins", "Combine or split the wallet's coins.", false, true;
+    WalletManageClawbacks, "wallet.manage_clawbacks", "Manage clawbacks", "Claim XCH sent to the wallet with a clawback, and finalize XCH and CAT sends that have one.", false, true;
+    WalletManageCoins, "wallet.manage_coins", "Combine and split coins", "Combine or split the wallet's coins, which can also take back sends that have a clawback.", false, true;
     WalletNormalizeDids, "wallet.normalize_dids", "Normalize DIDs", "Normalize the wallet's DIDs.", false, true;
     WalletIssueCats, "wallet.issue_cats", "Issue tokens", "Issue new CAT tokens.", false, true;
     WalletCreateDids, "wallet.create_dids", "Create DIDs", "Create new DIDs.", false, true;
