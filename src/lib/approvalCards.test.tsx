@@ -113,7 +113,9 @@ describe('text from the caller', () => {
 
 describe('the coin spends card', () => {
   type SignCoinSpends = Extract<Approval, { kind: 'signCoinSpends' }>;
-  type Asset = SignCoinSpends['summary']['sending'][number]['asset'];
+  type Asset = NonNullable<
+    SignCoinSpends['summary']['inputs'][number]['asset']
+  >;
   const xch: Asset = {
     assetId: null,
     name: 'Chia',
@@ -126,7 +128,6 @@ describe('the coin spends card', () => {
     coinId: 'cc',
     address: 'txch1them',
     receiving: false,
-    reversible: false,
     burning: false,
   };
   const spends = (summary: Partial<SignCoinSpends['summary']>) =>
@@ -135,9 +136,6 @@ describe('the coin spends card', () => {
       ticker: 'TXCH',
       partialSign: false,
       summary: {
-        sending: [],
-        receiving: [],
-        hasOtherCoins: false,
         fee: '10000000',
         declaredFee: '10000000',
         inputs: [],
@@ -145,23 +143,27 @@ describe('the coin spends card', () => {
       },
     }).container.textContent;
 
-  it('totals what leaves the wallet, with units', () => {
-    const text = spends({
-      sending: [{ asset: xch, amount: '1500000000000' }],
-      inputs: [
-        {
-          coinId: 'aa',
-          amount: '2000000000000',
-          address: 'txch1me',
-          asset: xch,
-          outputs: [{ ...output, amount: '1499990000000' }],
-        },
-      ],
-    });
-    expect(text).toContain('You send1.5 TXCH');
+  const input = {
+    coinId: 'aa',
+    amount: '2000000000000',
+    address: 'txch1me',
+    asset: xch,
+    outputs: [{ ...output, amount: '1499990000000' }],
+  };
+
+  it('shows amounts with units, and says that it cannot total them', () => {
+    const text = spends({ inputs: [input] });
     expect(text).toContain('Fee0.00001 TXCH');
     expect(text).toContain('Amount2 TXCH');
     expect(text).toContain('Amount1.49999 TXCH');
+    expect(text).toContain("can't total what leaves your wallet");
+  });
+
+  it("does not promise that an output to the wallet's address is kept", () => {
+    const outputs = [{ ...output, amount: '5', receiving: true }];
+    const text = spends({ inputs: [{ ...input, outputs }] });
+    expect(text).toContain('Your address');
+    expect(text).not.toContain('Receiving');
   });
 
   it('gives an asset posing as XCH no unit, and a warning', () => {
@@ -171,52 +173,17 @@ describe('the coin spends card', () => {
       precision: 3,
       impersonatesXch: true,
     };
-    const text = spends({
-      sending: [{ asset, amount: '1000' }],
-    });
-    expect(text).toContain('You send1Asset IDab');
+    const text = spends({ inputs: [{ ...input, asset, amount: '1000' }] });
+    expect(text).toContain('Amount1Asset IDab');
     expect(text).toContain('This is not XCH');
   });
 
-  it("does not guess what a coin that isn't the wallet's holds", () => {
+  it('does not guess what a coin that it does not know holds', () => {
     const text = spends({
-      hasOtherCoins: true,
-      inputs: [
-        {
-          coinId: 'aa',
-          amount: '5',
-          address: 'txch1them',
-          asset: null,
-          outputs: [],
-        },
-      ],
+      inputs: [{ ...input, amount: '5', asset: null, outputs: [] }],
     });
     expect(text).toContain('Unknown coin');
     expect(text).toContain('5 mojos');
-    expect(text).toContain("doesn't recognize some of these coins");
-  });
-
-  it('does not promise what other coins pay the wallet', () => {
-    const text = spends({ receiving: [{ asset: xch, amount: '1' }] });
-    expect(text).toContain('nothing leaving your wallet');
-    expect(text).toContain('You may receive');
-    expect(text).toContain("can't be sure it will arrive");
-  });
-
-  it('says when someone else can take an output back', () => {
-    const text = spends({
-      inputs: [
-        {
-          coinId: 'aa',
-          amount: '5',
-          address: 'txch1me',
-          asset: xch,
-          outputs: [{ ...output, amount: '5', reversible: true }],
-        },
-      ],
-    });
-    expect(text).toContain('Not only yours');
-    expect(text).not.toContain('Receiving');
   });
 });
 
