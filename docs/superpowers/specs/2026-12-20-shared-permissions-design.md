@@ -78,7 +78,6 @@ appendix.
 | Approval        | `Never`, `Always`, or `Unless(capability, condition)`   |
 | Signs           | Whether it needs the wallet's keys                      |
 | Preparable      | Whether it can be used to build an unsigned transaction |
-| Extra check     | Optional: refuses certain request contents              |
 | Response filter | Optional: removes data the capability doesn't cover     |
 
 **Wallet rules:**
@@ -89,6 +88,15 @@ appendix.
 - `Target`: the request may name a wallet by fingerprint. That wallet, or the logged-in one if none
   is named, must be in scope.
 - `List`: returns several wallets, filtered to those in scope.
+
+A wallet counts as logged in only if it was loaded for the configured network. A failed network switch
+can leave the previous network's wallet loaded.
+
+**What the gate reads from a request.** `request.rs` lists every field of every request type, and either
+gives it a role (the wallet it names, who it pays, whether it submits, and so on) or marks it as ignored.
+Adding, renaming or removing a field doesn't compile until the list is updated, and an endpoint without an
+entry doesn't compile either. The gate never looks fields up by name in JSON. It serializes a request only
+to compare it with an approval.
 
 **Extra checks and filters** today:
 
@@ -101,7 +109,7 @@ appendix.
   do now.
 - `get_wallets` is filtered by scope.
 
-These sit in the table so every caller gets them. Changes of shape that only suit one transport,
+The checks are roles in `request.rs` and the filters sit in the table, so every caller gets them. Changes of shape that only suit one transport,
 such as leaving row IDs out of an app's contacts, stay in that transport.
 
 ### Capabilities
@@ -111,9 +119,11 @@ such as leaving row IDs out of an app's contacts, stay in that transport.
 - Every wallet capability Apps have today keeps its key and aliases.
 - An existing key never covers more data or actions than it does today. An operation may only join
   an existing key if it returns data that key already gives access to.
-- New capabilities group operations by area (`wallet.get_nfts`, `wallet.send_assets`) instead of
-  having one per endpoint. This is a proposal: #1019 used one per endpoint, giving about 40 write
-  permissions to choose from.
+- A new capability covers one kind of action on one kind of asset (`wallet.send_cats`,
+  `wallet.transfer_dids`), so a caller that pays in CATs can be kept from transferring DIDs. An
+  operation that can touch several kinds, such as `multi_send`, has its own. Capabilities can be
+  grouped for the user later with permission sets, but a stored one can't be split without
+  changing what its grants mean.
 - Each has a label, a description, and the two flags Apps have now: reveals secrets, and visible
   outside Sage. A grant can't combine the two.
 - Only an app can hold `wallet.get_secret_key` or `wallet.send_xch_auto_submit`. The code that saves
@@ -144,9 +154,8 @@ Preparing only accepts plain addresses, not handles. Sending to a handle returns
 takes up one of the 64 places Sage has for handles to check again before submitting, and may need the user
 to confirm that the handle changed.
 
-Preparable operations are `send_xch` and the ones under `wallet.send_assets`, `wallet.manage_coins`,
-`wallet.manage_assets` and `wallet.cancel_offers`. Offers aren't, because they come back signed. Neither
-is minting, including through `create_transaction`: it can save asset records or fetch web addresses the
+The appendix marks the preparable operations. Offers aren't, because they come back signed. Neither is
+minting, including through `create_transaction`: it can save asset records or fetch web addresses the
 caller supplies before anything is signed.
 
 RPC offers the sets and full access as one setting for its certificate, which `sage-cli` shares. Agents use
@@ -202,9 +211,10 @@ operation, request, wallet, network and expiry.
 
 - **Limits:** at most 3 waiting per caller, and they expire after 3 minutes, as Apps do now. A
   transport can ask for a shorter expiry, which Apps need for older SDKs.
-- **Granting:** approving produces a single-use approval for the _final_ request. The host may change
-  the request to match what the user picked in the dialog (the fee, or the confirmed address for a
-  handle). The caller can't.
+- **Granting:** approving produces a single-use approval for the _final_ request. The host can only pass a
+  typed change, today the fee of a `send_xch` and the confirmed address for its handle. `sage-auth`
+  applies it to the request it stored, and refuses a change meant for another operation. The host then
+  runs the request the approval holds. The caller can't change anything.
 - **Using:** the gate checks caller, operation, exact request, wallet, network and expiry. A mismatch
   is refused, and the approval is used up either way.
 - **An approval isn't a grant.** The capability and wallet scope are checked again.
@@ -347,24 +357,41 @@ can be revised in phase 5.
 
 ### Writes
 
-All use the `Active` rule and `Always` need approval, except as noted.
+All use the `Active` rule and `Always` need approval, except as noted. Every operation from
+`wallet.send_xch` to `wallet.normalize_dids` is preparable, and so are the ones under `wallet.edit_nfts`,
+`wallet.exercise_options`, `wallet.cancel_options` and `wallet.cancel_offers`.
 
-| Capability                        | Operations                                                                                                                                              | Signs |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| `wallet.send_xch`                 | `send_xch` (approval `Unless`, see Approvals)                                                                                                           | Yes   |
-| `wallet.send_assets` (new)        | `bulk_send_xch`, `send_cat`, `bulk_send_cat`, `multi_send`, `transfer_nfts`, `transfer_dids`, `transfer_options`, `finalize_clawback`, `claim_clawback` | Yes   |
-| `wallet.manage_coins` (new)       | `combine`, `split`, `auto_combine_xch`, `auto_combine_cat`, `normalize_dids`                                                                            | Yes   |
-| `wallet.mint_assets` (new)        | `issue_cat`, `create_did`, `bulk_mint_nfts`, `mint_option`                                                                                              | Yes   |
-| `wallet.manage_assets` (new)      | `add_nft_uri`, `assign_nfts_to_did`, `exercise_options`, `cancel_options`                                                                               | Yes   |
-| `wallet.create_transaction` (new) | `create_transaction`                                                                                                                                    | Yes   |
-| `wallet.sign_coin_spends`         | `sign_coin_spends`                                                                                                                                      | Yes   |
-| `wallet.submit_transaction` (new) | `submit_transaction`                                                                                                                                    | No    |
-| `wallet.make_offers` (new)        | `make_offer`, `make_partial_offer`                                                                                                                      | Yes   |
-| `wallet.take_offers` (new)        | `take_offer`                                                                                                                                            | Yes   |
-| `wallet.cancel_offers` (new)      | `cancel_offer`, `cancel_offers`                                                                                                                         | Yes   |
-| `wallet.edit_offers` (new)        | `import_offer`, `delete_offer`                                                                                                                          | No    |
-| `wallet.edit_contacts` (new)      | `add_contact`, `update_contact`, `delete_contact`, `import_contacts`                                                                                    | No    |
-| `wallet.edit_records` (new)       | `resync_cat`, `update_cat`, `update_did`, `update_option`, `update_nft`, `update_nft_collection`, `redownload_nft`                                      | No    |
+| Capability                         | Operations                                                           | Signs |
+| ---------------------------------- | -------------------------------------------------------------------- | ----- |
+| `wallet.send_xch`                  | `send_xch` (approval `Unless`, see Approvals)                        | Yes   |
+| `wallet.bulk_send_xch` (new)       | `bulk_send_xch`                                                      | Yes   |
+| `wallet.send_cats` (new)           | `send_cat`, `bulk_send_cat`                                          | Yes   |
+| `wallet.multi_send` (new)          | `multi_send`                                                         | Yes   |
+| `wallet.transfer_nfts` (new)       | `transfer_nfts`                                                      | Yes   |
+| `wallet.transfer_dids` (new)       | `transfer_dids`                                                      | Yes   |
+| `wallet.transfer_options` (new)    | `transfer_options`                                                   | Yes   |
+| `wallet.manage_clawbacks` (new)    | `finalize_clawback`, `claim_clawback`                                | Yes   |
+| `wallet.manage_coins` (new)        | `combine`, `split`, `auto_combine_xch`, `auto_combine_cat`           | Yes   |
+| `wallet.normalize_dids` (new)      | `normalize_dids`                                                     | Yes   |
+| `wallet.issue_cats` (new)          | `issue_cat`                                                          | Yes   |
+| `wallet.create_dids` (new)         | `create_did`                                                         | Yes   |
+| `wallet.mint_nfts` (new)           | `bulk_mint_nfts`                                                     | Yes   |
+| `wallet.mint_options` (new)        | `mint_option`                                                        | Yes   |
+| `wallet.edit_nfts` (new)           | `add_nft_uri`, `assign_nfts_to_did`                                  | Yes   |
+| `wallet.exercise_options` (new)    | `exercise_options`                                                   | Yes   |
+| `wallet.cancel_options` (new)      | `cancel_options`                                                     | Yes   |
+| `wallet.create_transaction` (new)  | `create_transaction`                                                 | Yes   |
+| `wallet.sign_coin_spends`          | `sign_coin_spends`                                                   | Yes   |
+| `wallet.submit_transaction` (new)  | `submit_transaction`                                                 | No    |
+| `wallet.make_offers` (new)         | `make_offer`, `make_partial_offer`                                   | Yes   |
+| `wallet.take_offers` (new)         | `take_offer`                                                         | Yes   |
+| `wallet.cancel_offers` (new)       | `cancel_offer`, `cancel_offers`                                      | Yes   |
+| `wallet.edit_offers` (new)         | `import_offer`, `delete_offer`                                       | No    |
+| `wallet.edit_contacts` (new)       | `add_contact`, `update_contact`, `delete_contact`, `import_contacts` | No    |
+| `wallet.edit_cat_records` (new)    | `resync_cat`, `update_cat`                                           | No    |
+| `wallet.edit_did_records` (new)    | `update_did`                                                         | No    |
+| `wallet.edit_option_records` (new) | `update_option`                                                      | No    |
+| `wallet.edit_nft_records` (new)    | `update_nft`, `update_nft_collection`, `redownload_nft`              | No    |
 
 ### Host operations
 

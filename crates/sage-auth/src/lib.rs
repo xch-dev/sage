@@ -3,8 +3,9 @@
 //! the owner unless the user limits it. The UI's own Tauri
 //! commands stay outside it.
 //!
-//! To add an endpoint, give it a row in `policy.rs`. Use owner-only if unsure. Never add an
-//! operation to an existing capability unless it returns data that capability already gives.
+//! To add an endpoint, give it a row in `policy.rs` and list its request's fields in `request.rs`.
+//! Use owner-only if unsure. Never add an operation to an existing capability unless it returns
+//! data that capability already gives.
 
 mod approval;
 mod caller;
@@ -13,6 +14,7 @@ mod error;
 mod gate;
 mod permission_set;
 mod policy;
+mod request;
 mod rules;
 #[cfg(test)]
 mod test_utils;
@@ -24,6 +26,7 @@ pub use error::*;
 pub use gate::*;
 pub use permission_set::*;
 pub use policy::*;
+pub use request::*;
 
 use rules::*;
 #[cfg(test)]

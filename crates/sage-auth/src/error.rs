@@ -20,7 +20,7 @@ pub enum Refusal {
     CallerRevoked,
     #[error("permissions could not be checked: {0}")]
     CallerUnavailable(String),
-    #[error("no wallet is open")]
+    #[error("no wallet is open on this network")]
     NoWallet,
     #[error("the wallet is not one this caller may use")]
     WalletNotInScope,
