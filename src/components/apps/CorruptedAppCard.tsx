@@ -9,7 +9,7 @@ import { useState } from 'react';
 
 interface Props {
   app: CorruptedInstalledSageApp;
-  onRemove: () => Promise<void>;
+  onRemove: (name: string) => void;
 }
 
 function appDisplayName(app: CorruptedInstalledSageApp): string {
@@ -126,7 +126,7 @@ export function CorruptedAppCard({ app, onRemove }: Props) {
           <Button
             variant='outline'
             disabled={busy}
-            onClick={() => void onRemove()}
+            onClick={() => onRemove(name)}
           >
             <Trash2 className='h-4 w-4 mr-2' />
             Remove
