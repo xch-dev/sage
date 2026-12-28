@@ -16,13 +16,15 @@ import { toCustomError } from '@/lib/errors';
 import { fetchOfferRecords } from '@/lib/offers';
 import { formatAddress } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
+import { Plural, Trans } from '@lingui/react/macro';
 import { useEffect, useRef, useState } from 'react';
 
 interface SubmitToSplashDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   offerIds: string[];
+  /** How many more offers were selected, but can't be submitted. */
+  skippedCount?: number;
 }
 
 /** Asks before sending offers to the user's Splash node, and shows how it went. */
@@ -30,16 +32,22 @@ export function SubmitToSplashDialog({
   open,
   onOpenChange,
   offerIds,
+  skippedCount = 0,
 }: SubmitToSplashDialogProps) {
   // Mounted only while it's open, so that it starts over each time.
   return open ? (
-    <OpenDialog onClose={() => onOpenChange(false)} offerIds={offerIds} />
+    <OpenDialog
+      onClose={() => onOpenChange(false)}
+      offerIds={offerIds}
+      skippedCount={skippedCount}
+    />
   ) : null;
 }
 
 interface OpenDialogProps {
   onClose: () => void;
   offerIds: string[];
+  skippedCount: number;
 }
 
 interface RefusedOffer {
@@ -47,8 +55,9 @@ interface RefusedOffer {
   reason: string;
 }
 
-function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
-  const { isTestnet } = useNetwork();
+function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
+  const { network, isTestnet } = useNetwork();
+  const isUnsupported = network === 'unknown';
 
   const [nodeUrl, setNodeUrl] = useState<string | null>(null);
   /** What each offer trades, by its id. It's null until they're loaded. */
@@ -57,6 +66,8 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
   // Submitting these again wouldn't help, unlike after a problem with the node.
   const [refused, setRefused] = useState<RefusedOffer[]>([]);
   const [nodeError, setNodeError] = useState<string | null>(null);
+  /** The offer that was being submitted when the node had a problem. */
+  const [failedOfferId, setFailedOfferId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
 
@@ -108,6 +119,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
     isStopped.current = false;
     setIsSubmitting(true);
     setNodeError(null);
+    setFailedOfferId(null);
 
     for (const offerId of remaining) {
       if (isStopped.current) break;
@@ -124,6 +136,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
         // The node isn't working, so it won't take the rest either.
         if (kind === 'internal') {
           setNodeError(reason);
+          setFailedOfferId(offerId);
           break;
         }
 
@@ -136,8 +149,16 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
     isBusy.current = false;
   };
 
-  const offerLabel = (offerId: string) =>
-    labels?.[offerId] ?? formatAddress(offerId);
+  const offerLabel = (offerId: string) => {
+    const label = labels?.[offerId];
+    const id = formatAddress(offerId);
+    if (!label) return id;
+
+    // Offers can trade the same things, but each has its own result.
+    const isUnique =
+      Object.values(labels).filter((other) => other === label).length === 1;
+    return isUnique ? label : `${label} (${id})`;
+  };
 
   const offerResult = (offerId: string) => {
     if (submitted.includes(offerId)) return <Trans>Submitted</Trans>;
@@ -225,6 +246,16 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
             </div>
           </div>
 
+          {skippedCount > 0 && (
+            <p>
+              <Plural
+                value={skippedCount}
+                one="# selected offer was left out. Only active offers that request something can be submitted, and partial offers can't."
+                other="# selected offers were left out. Only active offers that request something can be submitted, and partial offers can't."
+              />
+            </p>
+          )}
+
           {!isFinished && (
             <p className='text-muted-foreground'>
               <Trans>
@@ -253,10 +284,28 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
             )}
           </div>
 
+          {isUnsupported && (
+            <Alert variant='destructive'>
+              <AlertDescription>
+                <Trans>
+                  Splash only has a mainnet and a testnet network, so offers on
+                  this network can&apos;t be submitted.
+                </Trans>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {(nodeError !== null || refused.length > 0) && (
             <Alert variant='destructive'>
               <AlertDescription className='max-h-40 space-y-2 overflow-y-auto wrap-anywhere'>
-                {nodeError !== null && <p>{nodeError}</p>}
+                {nodeError !== null && (
+                  <div>
+                    {isMultiple && failedOfferId !== null && (
+                      <p className='font-medium'>{offerLabel(failedOfferId)}</p>
+                    )}
+                    <p>{nodeError}</p>
+                  </div>
+                )}
                 {refused.map(({ offerId, reason }) => (
                   <div key={offerId}>
                     {isMultiple && (
@@ -309,7 +358,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
                 onClick={submit}
                 loading={isSubmitting}
                 loadingText={t`Submitting...`}
-                disabled={nodeUrl === null || labels === null}
+                disabled={isUnsupported || nodeUrl === null || labels === null}
               >
                 {nodeError !== null && nodeUrl !== null ? (
                   <Trans>Try Again</Trans>

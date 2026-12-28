@@ -268,7 +268,7 @@ async fn refuses_offers_of_networks_without_splash() -> Result<()> {
 async fn refuses_offers_past_their_expiration() -> Result<()> {
     let app = setup().await?;
     let splash = MockSplash::start().await?;
-    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 2;
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 10;
 
     let offer = app
         .make_offer(MakeOffer {
@@ -330,6 +330,10 @@ async fn reports_what_the_node_answered() -> Result<()> {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             r#"{"success":true}"#.to_string(),
+        ),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            r#"{"success":false,"error":"Too many requests"}"#.to_string(),
         ),
     ] {
         splash.respond(status, &body);

@@ -24,7 +24,7 @@ const commands = vi.hoisted(() => ({
   networkConfig: vi.fn(),
   submitOfferToSplash: vi.fn(),
 }));
-const network = vi.hoisted(() => ({ isTestnet: false }));
+const network = vi.hoisted(() => ({ network: 'mainnet', isTestnet: false }));
 
 vi.mock('@/bindings', () => ({ commands }));
 vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => network }));
@@ -35,13 +35,14 @@ import { SubmitToSplashDialog } from './SubmitToSplashDialog';
 const NODE_URL = 'http://192.168.1.20:4000';
 const onOpenChange = vi.fn();
 
-async function open(offerIds: string[]) {
+async function open(offerIds: string[], skippedCount?: number) {
   render(
     <I18nProvider i18n={i18n}>
       <SubmitToSplashDialog
         open
         onOpenChange={onOpenChange}
         offerIds={offerIds}
+        skippedCount={skippedCount}
       />
     </I18nProvider>,
   );
@@ -87,6 +88,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  network.network = 'mainnet';
   network.isTestnet = false;
   commands.networkConfig.mockResolvedValue({ splash_node_url: NODE_URL });
   commands.submitOfferToSplash.mockResolvedValue({});
@@ -132,6 +134,14 @@ describe('SubmitToSplashDialog', () => {
     await open(['a']);
 
     expect(screen.getByText(/--testnet/)).toBeDefined();
+  });
+
+  it('cannot submit the offers of a network that Splash does not have', async () => {
+    network.network = 'unknown';
+    await open(['a', 'b']);
+
+    expect(screen.getByRole('alert').textContent).toMatch(/Splash only has/);
+    expect(button('Submit to Splash').disabled).toBe(true);
   });
 
   it('submits once when it is clicked twice', async () => {
@@ -182,6 +192,10 @@ describe('SubmitToSplashDialog', () => {
 
     expect(submittedIds()).toEqual(['a', 'b']);
     expect(screen.getByText('1 of 3 offers submitted')).toBeDefined();
+    // Only this one may have been received.
+    expect(screen.getByRole('alert').textContent).toBe(
+      '2 B for 3 XCHNo answer',
+    );
 
     commands.submitOfferToSplash.mockClear();
     await click('Try Again');
@@ -230,7 +244,9 @@ describe('SubmitToSplashDialog', () => {
     await click('Submit to Splash');
 
     expect(submittedIds()).toEqual(['a']);
-    expect(screen.getByRole('alert').textContent).toBe('Command not allowed');
+    expect(screen.getByRole('alert').textContent).toBe(
+      '2 A for 3 XCHCommand not allowed',
+    );
   });
 
   it('cannot submit without knowing the node', async () => {
@@ -242,6 +258,24 @@ describe('SubmitToSplashDialog', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('No config');
     expect(button('Submit to Splash').disabled).toBe(true);
+  });
+
+  it('says how many selected offers were left out', async () => {
+    await open(['a'], 2);
+
+    expect(screen.getByText(/^2 selected offers were left out/)).toBeDefined();
+  });
+
+  it('tells offers that trade the same things apart', async () => {
+    const [first, second] = ['1', '2'].map((digit) => digit.repeat(64));
+    commands.getOffer.mockImplementation(async ({ offer_id }) => ({
+      offer: { ...record('nft'), offer_id },
+    }));
+    await open([first, second]);
+
+    const [firstRow, secondRow] = rows();
+    expect(firstRow).toMatch(/^2 NFT for 3 XCH \(1+\.\.\.1+\)$/);
+    expect(secondRow).toMatch(/^2 NFT for 3 XCH \(2+\.\.\.2+\)$/);
   });
 
   it('cannot submit before it says what the offers trade', async () => {

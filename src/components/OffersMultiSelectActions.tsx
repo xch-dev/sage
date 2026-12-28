@@ -6,7 +6,7 @@ import { useErrors } from '@/hooks/useErrors';
 import { deleteOffers, fetchOfferRecords } from '@/lib/offers';
 import { canCancelOffer, canDeleteOffer } from '@/lib/partialOffers';
 import { canSubmitToSplash } from '@/lib/splash';
-import { plural, t } from '@lingui/core/macro';
+import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { CircleOff, RadioTower, TrashIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -46,6 +46,7 @@ export function OffersMultiSelectActions({
   const [isSplashOpen, setIsSplashOpen] = useState(false);
   const [isLoadingSplash, setIsLoadingSplash] = useState(false);
   const [splashOfferIds, setSplashOfferIds] = useState<string[]>([]);
+  const [splashSkippedCount, setSplashSkippedCount] = useState(0);
 
   const selectedCount = selected.length;
   const cancelOffersCount = cancelOffers.length;
@@ -89,18 +90,7 @@ export function OffersMultiSelectActions({
         return;
       }
 
-      const skipped = records.length - offerIds.length;
-
-      if (skipped > 0) {
-        toast.info(
-          plural(skipped, {
-            one: "# offer was left out. Only active offers that request something can be submitted to Splash, and partial offers can't.",
-            other:
-              "# offers were left out. Only active offers that request something can be submitted to Splash, and partial offers can't.",
-          }),
-        );
-      }
-
+      setSplashSkippedCount(records.length - offerIds.length);
       setSplashOfferIds(offerIds);
       setIsSplashOpen(true);
     } finally {
@@ -171,6 +161,7 @@ export function OffersMultiSelectActions({
         open={isSplashOpen}
         onOpenChange={setIsSplashOpen}
         offerIds={splashOfferIds}
+        skippedCount={splashSkippedCount}
       />
 
       <CancelOffersFlow

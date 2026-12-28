@@ -108,7 +108,7 @@ impl Sage {
 
         let previous = mem::replace(&mut self.config.network.splash_node_url, url.clone());
 
-        if let Err(error) = self.save_config() {
+        if let Err(error) = self.save_app_config() {
             self.config.network.splash_node_url = previous;
             return Err(error);
         }
@@ -261,10 +261,15 @@ async fn post_offer(url: Url, offer: &str, timeout: Duration) -> SplashResult<()
         return Err(SplashError::Redirected);
     }
 
+    // Splash refuses an offer with this status too, so any other is from something in front of it.
+    if status != StatusCode::OK {
+        return Err(SplashError::UnexpectedResponse(status.as_u16()));
+    }
+
     let body = read_body(response).await?;
 
     match serde_json::from_slice(&body) {
-        Ok(SplashResponse { success: true, .. }) if status == StatusCode::OK => Ok(()),
+        Ok(SplashResponse { success: true, .. }) => Ok(()),
         Ok(SplashResponse {
             success: false,
             error,
