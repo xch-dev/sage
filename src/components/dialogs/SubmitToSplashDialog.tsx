@@ -184,10 +184,11 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
       return <Trans>The reason is shown below.</Trans>;
     }
     if (isFinished) {
-      return submittedCount > 1 ? (
+      return isMultiple ? (
         <Trans>
-          Your Splash node accepted {submittedCount} offers, and will broadcast
-          them to the peers it&apos;s connected to.
+          Your Splash node accepted{' '}
+          <Plural value={submittedCount} one='# offer' other='# offers' />, to
+          broadcast to the peers it&apos;s connected to.
         </Trans>
       ) : (
         <Trans>

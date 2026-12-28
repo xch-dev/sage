@@ -144,6 +144,40 @@ describe('SplashSettings', () => {
     expect(field().value).toBe(DEFAULT_URL);
   });
 
+  it('saves the old URL again if it is typed back during a slow save', async () => {
+    let finish: (saved: object) => void = () => undefined;
+    commands.setSplashNodeUrl
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce({ url: DEFAULT_URL });
+    await renderSettings();
+    await enter('http://node:4000');
+    await enter(DEFAULT_URL);
+    await act(async () => finish({ url: 'http://node:4000' }));
+
+    expect(commands.setSplashNodeUrl.mock.calls).toEqual([
+      [{ url: 'http://node:4000' }],
+      [{ url: DEFAULT_URL }],
+    ]);
+    expect(field().value).toBe(DEFAULT_URL);
+  });
+
+  it('knows what a slow save saved after a later one failed', async () => {
+    let finish: (saved: object) => void = () => undefined;
+    commands.setSplashNodeUrl
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockRejectedValueOnce({ kind: 'api', reason: INVALID })
+      .mockResolvedValueOnce({ url: DEFAULT_URL });
+    await renderSettings();
+    await enter('http://node:4000');
+    await enter('node');
+    await act(async () => finish({ url: 'http://node:4000' }));
+    await enter(DEFAULT_URL);
+
+    expect(commands.setSplashNodeUrl).toHaveBeenLastCalledWith({
+      url: DEFAULT_URL,
+    });
+  });
+
   it('ignores a slow save that was followed by a reset', async () => {
     let fail: (error: object) => void = () => undefined;
     commands.setSplashNodeUrl

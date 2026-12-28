@@ -17,6 +17,8 @@ use thiserror::Error;
 
 use crate::{Deadline, Result, Sage};
 
+use super::contacts::is_hidden;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -296,13 +298,14 @@ async fn read_body(mut response: Response) -> SplashResult<Vec<u8>> {
     Ok(body)
 }
 
-/// The node's reason for refusing the offer, made safe to show: it's kept short, and doesn't
-/// repeat the offer.
+/// The node's reason for refusing the offer, made safe to show: it's kept short, doesn't repeat the
+/// offer, and has no characters that are invisible or reorder the text around them.
 fn refusal_reason(reason: &str, offer: &str) -> String {
     let reason: String = reason
         .replace(offer, "…")
         .chars()
-        .filter(|char| !char.is_control())
+        .map(|char| if char.is_control() { ' ' } else { char })
+        .filter(|&char| !is_hidden(char))
         .take(MAX_REASON_LENGTH)
         .collect();
 
@@ -413,10 +416,14 @@ mod tests {
     fn refusal_reasons_are_short_and_omit_the_offer() {
         assert_eq!(
             refusal_reason("Bad\noffer offer1abc", "offer1abc"),
-            "Badoffer …"
+            "Bad offer …"
         );
         assert_eq!(refusal_reason(&"é".repeat(500), "offer1abc").len(), 400);
-        assert_eq!(refusal_reason(" ", "offer1abc"), "it didn't say why");
+        assert_eq!(refusal_reason("\u{202E}Bad", "offer1abc"), "Bad");
+
+        for blank in ["", " \n", "\u{200B}\u{202E}"] {
+            assert_eq!(refusal_reason(blank, "offer1abc"), "it didn't say why");
+        }
     }
 
     #[tokio::test]

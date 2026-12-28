@@ -50,7 +50,7 @@ fn is_bidi_control(c: char) -> bool {
 /// use in a name. Joiners and variation selectors are needed by emoji and some
 /// scripts, so they're allowed, and are instead ignored when names are compared
 /// (see `contact_name_key`).
-fn is_hidden(c: char) -> bool {
+pub(super) fn is_hidden(c: char) -> bool {
     is_bidi_control(c)
         || matches!(
             c,

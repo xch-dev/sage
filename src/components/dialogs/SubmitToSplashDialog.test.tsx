@@ -225,6 +225,16 @@ describe('SubmitToSplashDialog', () => {
     expect(screen.queryByRole('button', { name: /Submit|Again/ })).toBeNull();
   });
 
+  it('says that only one offer of a batch was accepted', async () => {
+    commands.submitOfferToSplash.mockImplementation(async ({ offer_id }) => {
+      if (offer_id === 'b') throw { kind: 'api', reason: 'Refused' };
+    });
+    await open(['a', 'b']);
+    await click('Submit to Splash');
+
+    expect(screen.getByText(/accepted 1 offer, to broadcast/)).toBeDefined();
+  });
+
   it('does not claim that a refused offer was submitted', async () => {
     commands.submitOfferToSplash.mockRejectedValue({
       kind: 'api',

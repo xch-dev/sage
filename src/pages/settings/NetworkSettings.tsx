@@ -231,6 +231,7 @@ export function SplashSettings() {
   // Only the latest change is shown, such as a reset clicked while the field
   // it was clicked from is still being saved.
   const latestSave = useRef(0);
+  const pendingSaves = useRef(0);
 
   useEffect(() => {
     commands
@@ -245,17 +246,21 @@ export function SplashSettings() {
   /** Saves the URL, or goes back to the default if it's null. */
   const save = (url: string | null) => {
     const id = ++latestSave.current;
+    pendingSaves.current += 1;
 
     commands
       .setSplashNodeUrl({ url })
       .then((saved) => {
-        if (id !== latestSave.current) return;
         setSavedUrl(saved.url);
+        if (id !== latestSave.current) return;
         setUrl(saved.url);
         setError(null);
       })
       .catch((error) => {
         if (id === latestSave.current) setError(toCustomError(error).reason);
+      })
+      .finally(() => {
+        pendingSaves.current -= 1;
       });
   };
 
@@ -284,8 +289,12 @@ export function SplashSettings() {
               disabled={savedUrl === null}
               onChange={(event) => setUrl(event.target.value)}
               onBlur={() => {
-                if (url === savedUrl) setError(null);
-                else save(url);
+                // What's saved can still change while a save is pending.
+                if (url === savedUrl && pendingSaves.current === 0) {
+                  setError(null);
+                } else {
+                  save(url);
+                }
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') event.currentTarget.blur();
