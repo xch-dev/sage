@@ -267,6 +267,7 @@ export function App() {
           approval={activeApproval.approval}
           appName={activeAppName}
           working={working}
+          callerTextLabel='Text from the app'
           {...decision.inputs}
         />
 

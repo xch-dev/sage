@@ -77,7 +77,7 @@ pub(crate) fn approve_send_xch(
 pub(crate) async fn send_xch_approval(gate: &Gate, request: &SendXch) -> WalletApprovalBody {
     let handle = if is_handle_recipient(request) {
         let resolved = gate
-            .owner()
+            .lookups()
             .resolve_handle(ResolveHandle {
                 handle: request.address.trim().to_string(),
             })
@@ -143,7 +143,7 @@ async fn validate(gate: &Gate, request: &SendXch) -> Result<(), MethodError> {
     if !is_handle_recipient(request) {
         let address = Address::decode(&request.address)
             .map_err(|err| MethodError::invalid_request(format!("Invalid address: {err}")))?;
-        let network = gate.owner().get_network(GetNetwork {}).await;
+        let network = gate.lookups().get_network(GetNetwork {}).await;
         let network = network.map_err(|err| MethodError::internal_error(err.to_string()))?;
         let prefix = network.network.prefix();
         if address.prefix != prefix {

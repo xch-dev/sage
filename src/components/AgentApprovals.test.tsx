@@ -181,6 +181,33 @@ describe("an agent's request", () => {
     expect(button('Approve').disabled).toBe(false);
   });
 
+  it("can't be approved until the end of a long request is in view", async () => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+    try {
+      await show([request()]);
+      await settle(1100);
+      expect(button('Approve').disabled).toBe(true);
+      expect(dialog()?.textContent).toContain('There is more to read');
+
+      const region = screen.getByRole('region', { name: 'What it asks for' });
+      region.scrollTop = 100;
+      fireEvent.scroll(region);
+      expect(button('Approve').disabled).toBe(true);
+      region.scrollTop = 300;
+      fireEvent.scroll(region);
+      expect(button('Approve').disabled).toBe(false);
+      expect(dialog()?.textContent).not.toContain('There is more to read');
+      // Who asks doesn't scroll away.
+      expect(region.contains(screen.getByText('Network'))).toBe(false);
+    } finally {
+      height.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('is rejected by Escape, but not by a click outside', async () => {
     await show([request()]);
 
@@ -329,6 +356,20 @@ describe('turns', () => {
     fireEvent.click(button('Reject'));
     await settle();
     expect(host.setCovered).toHaveBeenLastCalledWith(false);
+  });
+
+  it("isn't shown while apps can't be hidden, and tries again", async () => {
+    await show([]);
+    const logged = vi.spyOn(console, 'error').mockReturnValue(undefined);
+    host.setCovered.mockRejectedValueOnce(new Error('no window'));
+    await change([request()]);
+    expect(dialog()).toBeNull();
+    expect(logged).toHaveBeenCalledOnce();
+
+    await settle(1000);
+    expect(host.setCovered).toHaveBeenLastCalledWith(true);
+    expect(dialog()).not.toBeNull();
+    logged.mockRestore();
   });
 
   it('waits until apps are hidden again, even while they are being shown', async () => {

@@ -75,6 +75,29 @@ function Note({ children }: { children: ReactNode }) {
   );
 }
 
+/** Whether the user has had all of `element` in view, by scrolling if it's long. */
+function useReadToEnd(element: HTMLElement | null): boolean {
+  const [read, setRead] = useState(false);
+
+  useEffect(() => {
+    if (!element || read) return;
+
+    const check = () => {
+      const { scrollTop, clientHeight, scrollHeight } = element;
+      if (scrollTop + clientHeight >= scrollHeight - 2) setRead(true);
+    };
+    check();
+    element.addEventListener('scroll', check);
+    window.addEventListener('resize', check);
+    return () => {
+      element.removeEventListener('scroll', check);
+      window.removeEventListener('resize', check);
+    };
+  }, [element, read]);
+
+  return read;
+}
+
 /** Asks the user about one request. Give it the request's ID as its key. */
 export function AgentApprovalDialog({
   approval,
@@ -85,6 +108,8 @@ export function AgentApprovalDialog({
 }: AgentApprovalDialogProps) {
   const [now, setNow] = useState(() => Date.now());
   const [ready, setReady] = useState(false);
+  const [request, setRequest] = useState<HTMLElement | null>(null);
+  const read = useReadToEnd(request);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const answering = useRef(false);
@@ -121,7 +146,7 @@ export function AgentApprovalDialog({
 
   const onApprove = () => {
     const decided = decision.decide();
-    if (!ready) return;
+    if (!ready || !read) return;
     if (decided.error !== null) {
       setError(decided.error);
       return;
@@ -160,27 +185,33 @@ export function AgentApprovalDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {/* Only this scrolls, so who asks and the buttons stay in view. */}
-        <div className='-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6'>
-          <dl className='grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-sm'>
-            <Row label={<Trans>Agent</Trans>}>
-              <span className='font-medium'>{approval.agentName}</span>
-              {approval.agentNameShared && (
-                <span className='text-muted-foreground'>
-                  {' '}
-                  <Trans>(added {addedAt})</Trans>
-                </span>
-              )}
-            </Row>
-            <Row label={<Trans>Wallet</Trans>}>
-              {approval.walletName}{' '}
+        <dl className='grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-sm'>
+          <Row label={<Trans>Agent</Trans>}>
+            <span className='font-medium'>{approval.agentName}</span>
+            {approval.agentNameShared && (
               <span className='text-muted-foreground'>
-                ({approval.fingerprint})
+                {' '}
+                <Trans>(added {addedAt})</Trans>
               </span>
-            </Row>
-            <Row label={<Trans>Network</Trans>}>{approval.network}</Row>
-          </dl>
+            )}
+          </Row>
+          <Row label={<Trans>Wallet</Trans>}>
+            {approval.walletName}{' '}
+            <span className='text-muted-foreground'>
+              ({approval.fingerprint})
+            </span>
+          </Row>
+          <Row label={<Trans>Network</Trans>}>{approval.network}</Row>
+        </dl>
 
+        {/* Only this scrolls, so who asks and the buttons stay in view. */}
+        <div
+          ref={setRequest}
+          role='region'
+          aria-label={t`What it asks for`}
+          tabIndex={0}
+          className='-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6'
+        >
           {earlier && (
             <Note>
               {earlier.error === null ? (
@@ -247,6 +278,12 @@ export function AgentApprovalDialog({
           </div>
         )}
 
+        {!read && (
+          <div className='text-center text-sm font-medium'>
+            <Trans>There is more to read. Scroll to the end to approve.</Trans>
+          </div>
+        )}
+
         <DialogFooter className='flex-wrap items-center gap-y-2'>
           <div className='mr-auto text-xs text-muted-foreground'>
             <Trans>Expires in {seconds}s</Trans>
@@ -277,7 +314,7 @@ export function AgentApprovalDialog({
             <Trans>Reject</Trans>
           </Button>
           <Button
-            disabled={working || !ready || !decision.canApprove}
+            disabled={working || !ready || !read || !decision.canApprove}
             onClick={onApprove}
           >
             <Trans>Approve</Trans>

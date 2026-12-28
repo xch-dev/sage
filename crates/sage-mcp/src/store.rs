@@ -331,7 +331,7 @@ impl AgentStore {
                 let scope = WalletScope::SelectedWallets { fingerprints: kept };
                 let now = unix_timestamp_ms();
                 if self
-                    .replace_agent_wallet_scope(&agent.id, &agent.wallet_scope, &scope, now)
+                    .replace_agent_wallet_scope(&agent.id, agent.updated_at_ms, &scope, now)
                     .await?
                 {
                     agent.wallet_scope = scope;
@@ -348,12 +348,12 @@ impl AgentStore {
         }
     }
 
-    /// Changes only the wallet scope, and only if it is still `expected`, so that an edit saved
-    /// since the agent was read isn't overwritten.
+    /// Changes only the wallet scope, and only if the agent was last updated at
+    /// `expected_updated_at_ms`, so that an edit saved since it was read isn't overwritten.
     async fn replace_agent_wallet_scope(
         &self,
         id: &str,
-        expected: &WalletScope,
+        expected_updated_at_ms: i64,
         wallet_scope: &WalletScope,
         updated_at_ms: i64,
     ) -> Result<bool> {
@@ -362,13 +362,13 @@ impl AgentStore {
             UPDATE sage_agents
             SET wallet_scope_json = ?,
                 updated_at_ms = MAX(?, updated_at_ms + 1)
-            WHERE agent_id = ? AND wallet_scope_json = ?
+            WHERE agent_id = ? AND updated_at_ms = ?
             ",
         )
         .bind(serde_json::to_string(wallet_scope)?)
         .bind(updated_at_ms)
         .bind(id)
-        .bind(serde_json::to_string(expected)?)
+        .bind(expected_updated_at_ms)
         .execute(&self.pool)
         .await
         .context("failed to update agent wallet scope")?;
@@ -604,6 +604,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_scope_written_differently_does_not_block_startup() {
+        let (store, _dir) = store().await;
+        let agent = scoped("a", &[7, 8]);
+        store.insert_agent(&agent, "h").await.unwrap();
+        sqlx::query("UPDATE sage_agents SET wallet_scope_json = ?")
+            .bind(r#"{ "kind": "selectedWallets", "fingerprints": [7, 8] }"#)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+
+        let forget = store.forget_wallet(7);
+        tokio::time::timeout(std::time::Duration::from_secs(5), forget)
+            .await
+            .expect("it ends")
+            .unwrap();
+        let expected = WalletScope::SelectedWallets {
+            fingerprints: vec![8],
+        };
+        let stored = store.get_agent(&agent.id).await.unwrap().unwrap();
+        assert_eq!(stored.wallet_scope, expected);
+    }
+
+    #[tokio::test]
     async fn a_forgotten_wallet_is_dropped_from_every_scope() {
         let (store, _dir) = store().await;
         for (id, fingerprints) in [("both", &[7, 8][..]), ("only", &[7]), ("other", &[8])] {
@@ -627,9 +650,6 @@ mod tests {
     #[tokio::test]
     async fn scope_replacement_keeps_a_newer_edit() {
         let (store, _dir) = store().await;
-        let stale = WalletScope::SelectedWallets {
-            fingerprints: vec![7, 8],
-        };
         let agent = scoped("a", &[7, 8]);
         store.insert_agent(&agent, "h1").await.unwrap();
 
@@ -646,24 +666,20 @@ mod tests {
         let pruned = WalletScope::SelectedWallets {
             fingerprints: vec![8],
         };
-        assert!(
+        let replace = async |read_at_ms: i64| {
             store
-                .replace_agent_wallet_scope(&agent.id, &stale, &pruned, 2)
+                .replace_agent_wallet_scope(&agent.id, read_at_ms, &pruned, 2)
                 .await
                 .unwrap()
-        );
+        };
+        assert!(!replace(agent.updated_at_ms).await);
+        let edited = store.get_agent(&agent.id).await.unwrap().unwrap();
+        assert_eq!(edited.wallet_scope, agent.wallet_scope);
+
+        // Reading it again keeps the edit.
+        assert!(replace(edited.updated_at_ms).await);
         let got = store.get_agent(&agent.id).await.unwrap().unwrap();
         assert_eq!(got.capabilities, caps);
-        assert_eq!(got.wallet_scope, pruned);
-
-        // A scope the user changed since it was read is left alone.
-        assert!(
-            !store
-                .replace_agent_wallet_scope(&agent.id, &stale, &WalletScope::AllWallets, 3)
-                .await
-                .unwrap()
-        );
-        let got = store.get_agent(&agent.id).await.unwrap().unwrap();
         assert_eq!(got.wallet_scope, pruned);
     }
 

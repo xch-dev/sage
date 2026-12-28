@@ -592,9 +592,9 @@ impl AgentBroker {
         let unreadable = |err: sage_auth::GateError| {
             ToolError::new("internal_error", format!("the wallet can't be read: {err}"))
         };
-        let owner = || self.0.gate.owner();
-        let open = owner().get_wallet(GetWallet { fingerprint: None }).await;
-        let network = owner().get_network(GetNetwork {}).await;
+        let lookups = || self.0.gate.lookups();
+        let open = lookups().get_wallet(GetWallet { fingerprint: None }).await;
+        let network = lookups().get_network(GetNetwork {}).await;
         Ok((
             open.map_err(unreadable)?.wallet.map(|w| w.fingerprint),
             network.map_err(unreadable)?.network.name,

@@ -33,7 +33,7 @@ impl WalletCallMethod for WalletGetSecretKey {
     async fn call(&self, gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
         let _params: WalletGetSecretKeyParams = params.optional(self.name())?;
         let fingerprint = gate
-            .owner()
+            .lookups()
             .get_wallet(GetWallet { fingerprint: None })
             .await
             .map_err(|err| method_error(self, err))?

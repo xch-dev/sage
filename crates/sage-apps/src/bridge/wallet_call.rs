@@ -330,7 +330,7 @@ mod tests {
                 offset: 0,
                 limit: 1,
             };
-            let response = self.gate.owner().get_derivations(derivations).await;
+            let response = self.state.read().await.get_derivations(derivations).await;
             response.unwrap().derivations.remove(0).public_key
         }
     }
@@ -596,6 +596,7 @@ mod tests {
             let RustBridgeApprovalBody::SignCoinSpends {
                 summary,
                 partial_sign,
+                ticker: _,
             } = &pending.data.approval.body
             else {
                 panic!("wrong dialog");
@@ -701,8 +702,8 @@ mod tests {
                     fingerprint: bridge.first,
                     name: name.map(ToString::to_string),
                 };
-                let owner = bridge.gate.owner();
-                owner.set_network_override(request).await.unwrap();
+                let mut sage = bridge.state.write().await;
+                sage.set_network_override(request).await.unwrap();
             };
             bridge.grant(method);
             network(None).await;

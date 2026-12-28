@@ -52,7 +52,11 @@ where
     match value {
         Ok(data) => handle(Ok(data)),
         Err(GateError::Wallet(error)) => handle::<T>(Err(error)),
-        Err(GateError::Refused(error @ Refusal::PermissionDenied { .. })) => (
+        Err(GateError::Refused(
+            error @ (Refusal::PermissionDenied { .. }
+            | Refusal::InvalidRequest(_)
+            | Refusal::WalletNotInScope),
+        )) => (
             StatusCode::FORBIDDEN,
             format!("{error}: the RPC access setting in Sage doesn't allow it"),
         )

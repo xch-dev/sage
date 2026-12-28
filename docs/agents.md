@@ -93,9 +93,9 @@ An agent sees every tool, but one it has no permission for fails with `permissio
 
 ## Approving requests
 
-When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and exactly what will happen. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee.
+When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and what it asks for. For coin spends, it shows the coins that move and what your wallet gains or loses, but not every condition in the transaction. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee.
 
-- **Approve** runs exactly what is shown, once. The button stays off for the first second.
+- **Approve** runs exactly what is shown, once. The button stays off for the first second, and until you've scrolled to the end of a long request.
 - **Reject**, or Escape, refuses it.
 - **Reject and pause agent** also refuses everything else the agent is asking for, and stops it until you click **Resume** in the Agents section.
 
@@ -131,6 +131,7 @@ Agents and the agent server settings live in their own database, `agents.sqlite`
 **An agent that can run commands as your OS user can do anything you can.** That includes reading Sage's RPC certificate while the RPC server is enabled, which bypasses agent permissions and approvals. The certificate gives the access chosen under **RPC Server → Access**. With full access, which is the default, the agent can send without asking you. Limiting it doesn't stop software running as your user, which can change Sage's settings files.
 
 - Run such agents sandboxed, or as a different OS user.
+- Keep Sage and its agent server running while your agents are. An agent's client doesn't check who answers on Sage's port, so while the server is off, another program on your computer could listen there and receive the token. If that may have happened, or Sage says another program is using the port, rotate your tokens.
 - Keep the RPC server off while using agents. The Agents settings show a warning whenever the RPC server is running.
 - Add one agent for each client. Clients that share a token share its requests, results and limits.
 - Treat tokens like passwords. Rotate one that may have leaked, and revoke any agent you no longer use.

@@ -7,7 +7,10 @@ use std::{
 
 use sage::{MakeOfferRoyalties, Sage};
 use sage_api::{
-    GetDerivations, GetNetwork, GetNetworkResponse, MakeOffer, MakeOfferResponse,
+    GetDerivations, GetNetwork, GetNetworkResponse, GetNft, GetNftResponse, GetOption,
+    GetOptionResponse, GetToken, GetTokenResponse, GetWallet, GetWalletResponse, MakeOffer,
+    MakeOfferResponse, ResolveHandle, ResolveHandleResponse, ViewCoinSpends,
+    ViewCoinSpendsResponse,
     wallet_connect::{
         FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetBalance, GetAssetBalanceResponse,
         GetAssetCoins, GetAssetCoinsResponse, SendTransactionImmediately,
@@ -37,8 +40,8 @@ impl Gate {
         Self { sage }
     }
 
-    /// A session that may do anything.
-    pub fn owner(&self) -> Session {
+    /// A session that may do anything. Code that serves grantees gets [`Gate::lookups`] instead.
+    pub(crate) fn owner(&self) -> Session {
         self.start(Subject::Owner)
     }
 
@@ -46,6 +49,11 @@ impl Gate {
     /// that the operation runs under, so a change applies to requests that are already waiting.
     pub fn rpc(&self) -> Session {
         self.start(Subject::Rpc)
+    }
+
+    /// What Sage reads for itself while serving a grantee, such as for an approval dialog.
+    pub fn lookups(&self) -> Lookups {
+        Lookups(self.owner())
     }
 
     /// A session that may do what `source`'s caller has been granted.
@@ -115,7 +123,7 @@ impl Session {
     }
 
     /// Checks everything that doesn't depend on the request, so a transport can refuse
-    /// before parsing it.
+    /// before parsing it. Passing it allows nothing: the operation checks again, and more.
     pub async fn precheck(&self, operation: &str) -> Result<(), GateError> {
         if matches!(self.subject, Subject::Owner) {
             return Ok(());
@@ -145,7 +153,11 @@ async fn allow(
     request: &impl Serialize,
 ) -> Result<Allowed, GateError> {
     let Some(caller) = subject.resolve(sage).await? else {
-        return Ok(None);
+        // The owner needs none, so one here was meant for a grantee's session.
+        return match approval {
+            Some(_) => Err(Refusal::ApprovalInvalid.into()),
+            None => Ok(None),
+        };
     };
     let request =
         serde_json::to_value(request).map_err(|e| Refusal::InvalidRequest(e.to_string()))?;
@@ -162,7 +174,7 @@ fn authorize(
 ) -> Result<(Caller, &'static Policy), GateError> {
     let policy = grant_for(&caller, operation)?;
     let prepares = policy.prepares(&caller, request);
-    if !prepares && !caller.capabilities.contains(&policy.capability) {
+    if !prepares && !caller.holds(policy.capability) {
         return Err(permission_denied(operation).into());
     }
     if let Some(check) = policy.check {
@@ -225,11 +237,10 @@ fn permission_denied(operation: &str) -> Refusal {
 /// The operation's policy, if the caller holds a capability that can allow it. Preparing a
 /// transaction also depends on the request, which [`authorize`] checks.
 fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusal> {
-    let holds = |capability| caller.capabilities.contains(&capability);
     match policy_for(operation) {
         Some(Access::Grant(policy))
-            if holds(policy.capability)
-                || (policy.preparable && holds(Capability::WalletPrepareTransactions)) =>
+            if caller.holds(policy.capability)
+                || (policy.preparable && caller.holds(Capability::WalletPrepareTransactions)) =>
         {
             Ok(policy)
         }
@@ -337,6 +348,40 @@ host_operations! {
     filter_unlocked_coins(FilterUnlockedCoins) -> FilterUnlockedCoinsResponse;
     sign_message_with_public_key(SignMessageWithPublicKey) -> SignMessageWithPublicKeyResponse;
     send_transaction_immediately(SendTransactionImmediately) -> SendTransactionImmediatelyResponse;
+}
+
+/// The only operations that code serving a grantee may run without the grantee's permissions. None
+/// of them signs, sends or returns secrets, and the answers are for the user, not the grantee.
+#[derive(Debug)]
+pub struct Lookups(Session);
+
+macro_rules! lookups {
+    ($($name:ident($req:ty) -> $res:ty;)*) => {
+        impl Lookups {
+            $(pub async fn $name(self, req: $req) -> Result<$res, GateError> {
+                self.0.$name(req).await
+            })*
+        }
+    };
+}
+
+lookups! {
+    get_wallet(GetWallet) -> GetWalletResponse;
+    get_network(GetNetwork) -> GetNetworkResponse;
+    get_token(GetToken) -> GetTokenResponse;
+    get_nft(GetNft) -> GetNftResponse;
+    get_option(GetOption) -> GetOptionResponse;
+    resolve_handle(ResolveHandle) -> ResolveHandleResponse;
+    view_coin_spends(ViewCoinSpends) -> ViewCoinSpendsResponse;
+    make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
+}
+
+impl Lookups {
+    /// Which of the addresses belong to the open wallet, in order.
+    pub async fn own_addresses(self, addresses: &[String]) -> Result<Vec<bool>, GateError> {
+        let sage = self.0.sage.read().await;
+        Ok(sage.own_addresses(addresses).await?)
+    }
 }
 
 /// What `make_offer_with_royalties` is checked and approved as.
@@ -692,10 +737,7 @@ mod tests {
         let (sage, a, b, _dir) = two_wallets().await;
         login(&sage, a).await;
         for_each_kind(async |make_id| {
-            let caller = grantee(
-                make_id,
-                &[Capability::WalletGetWallet, Capability::WalletGetSecretKey],
-            );
+            let caller = grantee(make_id, &[Capability::WalletGetWallet]);
             for fingerprint in [None, Some(a)] {
                 let response = session(&sage, caller.clone())
                     .get_wallet(GetWallet { fingerprint })
@@ -703,18 +745,18 @@ mod tests {
                     .unwrap();
                 assert_eq!(response.wallet.unwrap().fingerprint, a);
             }
-            let named = session(&sage, caller.clone())
+            let named = session(&sage, caller)
                 .get_wallet(GetWallet {
                     fingerprint: Some(b),
                 })
                 .await;
             assert_eq!(refusal(named).code(), "wallet_not_in_scope");
-            let secret = session(&sage, caller)
-                .get_secret_key(GetSecretKey { fingerprint: b })
-                .await;
-            assert_eq!(refusal(secret).code(), "wallet_not_in_scope");
         })
         .await;
+        let secret = session(&sage, caller(&[Capability::WalletGetSecretKey]))
+            .get_secret_key(GetSecretKey { fingerprint: b })
+            .await;
+        assert_eq!(refusal(secret).code(), "wallet_not_in_scope");
     }
 
     #[tokio::test]
@@ -1015,23 +1057,75 @@ mod tests {
     async fn automatic_sends_run_without_approval_except_to_handles() {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
-        for_each_kind(async |make_id| {
-            let caller = grantee(
-                make_id,
-                &[
-                    Capability::WalletSendXch,
-                    Capability::WalletSendXchAutoSubmit,
-                ],
-            );
-            let result = session(&sage, caller.clone()).send_xch(send_xch()).await;
-            assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
+        let caller = caller(&[
+            Capability::WalletSendXch,
+            Capability::WalletSendXchAutoSubmit,
+        ]);
+        let result = session(&sage, caller.clone()).send_xch(send_xch()).await;
+        assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
 
-            let mut to_handle = send_xch();
-            to_handle.address = "@alice".to_string();
-            let request = approval_request(session(&sage, caller).send_xch(to_handle).await);
-            assert_eq!(request.request["address"], "@alice");
-        })
-        .await;
+        let mut to_handle = send_xch();
+        to_handle.address = "@alice".to_string();
+        let request = approval_request(session(&sage, caller).send_xch(to_handle).await);
+        assert_eq!(request.request["address"], "@alice");
+    }
+
+    /// Whatever its source reports, even with an approval.
+    #[tokio::test]
+    async fn an_agent_never_gets_the_secret_key_or_automatic_sends() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let agent = grantee(CallerId::Agent, Capability::ALL);
+
+        let submit = SendXch {
+            auto_submit: true,
+            ..send_xch()
+        };
+        approval_request(session(&sage, agent.clone()).send_xch(submit).await);
+
+        let secret_key = || GetSecretKey { fingerprint: a };
+        assert_eq!(
+            refusal(
+                session(&sage, agent.clone())
+                    .precheck("get_secret_key")
+                    .await
+            )
+            .code(),
+            "permission_denied"
+        );
+        let result = session(&sage, agent.clone())
+            .get_secret_key(secret_key())
+            .await;
+        assert_eq!(refusal(result).code(), "permission_denied");
+
+        let approval = approve(
+            ApprovalRequest {
+                caller: agent.id.clone(),
+                operation: "get_secret_key",
+                request: serde_json::to_value(secret_key()).unwrap(),
+                fingerprint: Some(a),
+                network: sage.read().await.network().name.clone(),
+            },
+            None,
+        );
+        let result = session(&sage, agent)
+            .with_approval(approval)
+            .get_secret_key(secret_key())
+            .await;
+        assert_eq!(refusal(result).code(), "permission_denied");
+    }
+
+    #[tokio::test]
+    async fn the_owner_cannot_use_an_approval() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let approval = approved_signing(&sage, caller(&[Capability::WalletSignMessage])).await;
+        let result = Gate::new(sage)
+            .owner()
+            .with_approval(approval)
+            .sign_message_with_public_key(sign_message("a"))
+            .await;
+        assert_eq!(refusal(result).code(), "approval_invalid");
     }
 
     #[tokio::test]

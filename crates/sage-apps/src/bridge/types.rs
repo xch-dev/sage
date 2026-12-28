@@ -97,6 +97,8 @@ pub enum RustBridgeApprovalBody {
         summary: WalletSignCoinSpendsApprovalSummary,
         #[serde(rename = "partialSign")]
         partial_sign: bool,
+        /// What XCH is called on this network.
+        ticker: String,
     },
     CreateOffer {
         summary: WalletCreateOfferApprovalSummary,
@@ -143,9 +145,11 @@ impl From<WalletApprovalBody> for RustBridgeApprovalBody {
             WalletApprovalBody::SignCoinSpends {
                 summary,
                 partial_sign,
+                ticker,
             } => Self::SignCoinSpends {
                 summary,
                 partial_sign,
+                ticker,
             },
             WalletApprovalBody::CreateOffer { summary } => Self::CreateOffer { summary },
             WalletApprovalBody::SignMessage {

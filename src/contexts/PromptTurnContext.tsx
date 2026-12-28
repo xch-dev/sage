@@ -14,6 +14,7 @@ import {
 } from 'react';
 
 const APP_APPROVAL_ID = 'bridge-approval';
+const RETRY_MS = 1000;
 
 type DialogKind = 'walletconnect' | 'agent';
 
@@ -60,24 +61,35 @@ export function PromptTurnProvider({ children }: { children: ReactNode }) {
   const [covered, setCovered] = useState(false);
   if (covered && !covers) setCovered(false);
   const change = useRef(Promise.resolve());
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    let retry: number | undefined;
 
     // One after the other, so that an earlier change can't undo a later one.
     change.current = change.current
       .then(async () => {
         if (hasApps()) await commands.appsSetCovered(covers);
       })
-      .catch((error) => console.error('Failed to hide or show apps:', error))
       .then(() => {
         if (!cancelled) setCovered(covers);
+      })
+      .catch((error) => {
+        console.error('Failed to hide or show apps:', error);
+        // An app could cover a dialog, so none opens until apps are hidden.
+        if (cancelled) return;
+        retry = window.setTimeout(
+          () => setAttempt((attempt) => attempt + 1),
+          RETRY_MS,
+        );
       });
 
     return () => {
       cancelled = true;
+      window.clearTimeout(retry);
     };
-  }, [covers]);
+  }, [covers, attempt]);
 
   const value = useMemo(
     () => ({ shown: covers && covered ? next : null, setWaiting }),

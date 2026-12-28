@@ -495,7 +495,7 @@ fn approval_summary(
 
 /// Whether a label reads as "XCH", or "TXCH" as on testnets, ignoring case, spaces, punctuation and invisible characters
 /// such as zero-width spaces, and with lookalike letters folded.
-fn is_xch_label(label: Option<&str>) -> bool {
+pub(crate) fn is_xch_label(label: Option<&str>) -> bool {
     label.is_some_and(|label| {
         let label = label
             .nfkc()
@@ -559,7 +559,7 @@ async fn approval_asset(
     let (name, ticker, precision) = match leg.kind {
         WalletCreateOfferApprovalAssetKind::Xch | WalletCreateOfferApprovalAssetKind::Cat => {
             let token = gate
-                .owner()
+                .lookups()
                 .get_token(GetToken {
                     asset_id: leg.asset_id.clone(),
                 })
@@ -575,7 +575,7 @@ async fn approval_asset(
         WalletCreateOfferApprovalAssetKind::Nft => {
             let name = match leg.asset_id.clone() {
                 Some(nft_id) => gate
-                    .owner()
+                    .lookups()
                     .get_nft(GetNft { nft_id })
                     .await
                     .ok()
@@ -588,7 +588,7 @@ async fn approval_asset(
         WalletCreateOfferApprovalAssetKind::Option => {
             let name = match leg.asset_id.clone() {
                 Some(option_id) => gate
-                    .owner()
+                    .lookups()
                     .get_option(GetOption { option_id })
                     .await
                     .ok()
@@ -636,7 +636,7 @@ impl WalletCallMethod for WalletCreateOffer {
             return Ok(call);
         };
         let royalties = gate
-            .owner()
+            .lookups()
             .make_offer_royalties(offer.clone())
             .await
             .map_err(|err| {

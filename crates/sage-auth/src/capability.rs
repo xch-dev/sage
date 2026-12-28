@@ -113,6 +113,11 @@ capabilities! {
 }
 
 impl Capability {
+    /// Whether only apps may hold it. Checked when a grant is saved and again on every use.
+    pub fn is_app_only(self) -> bool {
+        self.reveals_secrets() || self == Self::WalletSendXchAutoSubmit
+    }
+
     /// Parses a key, including aliases from older grants.
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
@@ -246,6 +251,18 @@ mod tests {
                 "wallet.send_transaction",
                 "wallet.prepare_transactions",
             ])
+        );
+    }
+
+    #[test]
+    fn only_apps_may_hold_secrets_and_automatic_sends() {
+        let app_only: Vec<_> = Capability::ALL.iter().filter(|c| c.is_app_only()).collect();
+        assert_eq!(
+            app_only,
+            [
+                &Capability::WalletGetSecretKey,
+                &Capability::WalletSendXchAutoSubmit
+            ]
         );
     }
 
