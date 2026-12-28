@@ -11,6 +11,7 @@ mod parse;
 mod recipients;
 mod spends;
 mod time;
+mod wallet_effect;
 
 pub use coin_selection::*;
 pub use confirmation::*;
@@ -22,3 +23,4 @@ pub use offer_status::*;
 pub use parse::*;
 pub use recipients::*;
 pub use time::*;
+pub use wallet_effect::*;

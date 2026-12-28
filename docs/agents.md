@@ -93,7 +93,7 @@ An agent sees every tool, but one it has no permission for fails with `permissio
 
 ## Approving requests
 
-When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and what it asks for. For coin spends, it shows the coins that move and what your wallet gains or loses, but not every condition in the transaction. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee.
+When an agent wants to send, sign, make an offer or get more permissions, Sage shows a dialog over whatever page you're on. It says which agent asks, for which wallet and network, and what it asks for. For coin spends, it shows the coins that move, what leaves your wallet and what other coins may pay it, but not every condition in the transaction. A message or memo is marked as the agent's own text. Token and NFT names come from whoever made them. For a send, you choose the fee.
 
 - **Approve** runs exactly what is shown, once. The button stays off for the first second, and until you've scrolled to the end of a long request.
 - **Reject**, or Escape, refuses it.
