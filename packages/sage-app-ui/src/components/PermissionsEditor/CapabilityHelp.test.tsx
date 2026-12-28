@@ -1,21 +1,46 @@
 // @vitest-environment jsdom
-import { render } from '@testing-library/react';
-import { expect, it } from 'vitest';
-import { CapabilityHelp } from './CapabilityHelp';
+import { fireEvent, render } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { PermissionRow } from './PermissionRow';
 
-it('describes each permission details button with its own help text', () => {
-  const { getByRole } = render(
+it('keeps permission help outside the checkbox labels without toggling either grant', () => {
+  const onToggle = vi.fn();
+  const entries = [
+    { capability: 'wallet.get_asset_balance', label: 'Balances' },
+    { capability: 'wallet.get_token_names', label: 'Token names' },
+  ] as const;
+  const { getAllByRole, getByRole } = render(
     <>
-      <CapabilityHelp description='Read balances' />
-      <CapabilityHelp description='Read saved labels' />
+      {entries.map(({ capability, label }) => (
+        <PermissionRow
+          key={capability}
+          entry={{
+            id: capability,
+            key: capability,
+            kind: 'capability',
+            capability,
+            label,
+            description: `Read ${label}`,
+            granted: false,
+            required: false,
+            sensitivityRank: 4,
+          }}
+          editable
+          onToggle={onToggle}
+        />
+      ))}
     </>,
   );
 
-  for (const description of ['Read balances', 'Read saved labels']) {
-    const button = getByRole('button', {
-      name: 'Permission details',
-      description,
-    });
-    expect(button.getAttribute('aria-describedby')).toBeTruthy();
+  const buttons = getAllByRole('button', { name: 'Permission details' });
+  for (const [index, { label }] of entries.entries()) {
+    fireEvent.focus(buttons[index]);
+    const tooltip = getByRole('tooltip');
+    expect(tooltip.textContent).toBe(`Read ${label}`);
+    expect(buttons[index].getAttribute('aria-describedby')).toBe(tooltip.id);
+    expect(tooltip.closest('label')).toBeNull();
+    fireEvent.click(tooltip);
+    fireEvent.blur(buttons[index]);
   }
+  expect(onToggle).not.toHaveBeenCalled();
 });
