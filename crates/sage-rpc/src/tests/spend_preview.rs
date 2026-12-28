@@ -1,6 +1,7 @@
 use chia_wallet_sdk::driver::ClawbackV2;
 use sage::WalletEffect;
 use sage_api::TransferDids;
+use sage_wallet::Transaction;
 
 use super::{
     recipients::{address, funded_app, puzzle_hash, send},
@@ -115,6 +116,78 @@ async fn test_preview_counts_a_did_only_when_it_leaves() -> Result<()> {
             assert_eq!(*amount, 1);
         }
         assert!(result.receiving.is_empty());
+        assert!(!result.has_other_coins);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_preview_never_offsets_with_a_clawback_someone_else_can_spend() -> Result<()> {
+    let mut app = funded_app().await?;
+    let clawback = SendXch {
+        clawback: Some(u64::MAX / 2),
+        ..send(&address(7), vec![], true)
+    };
+    let sent = app.send_xch(clawback).await?.coin_spends;
+    app.wait_for_coins().await;
+
+    // The wallet can still take the coin back, but the receiver can spend it too.
+    let own = own_puzzle_hash(&app).await?;
+    let held = Transaction::from_coin_spends(
+        sent.into_iter()
+            .map(sage::rust_spend)
+            .collect::<Result<_, _>>()?,
+    )?;
+    let clawback = held
+        .inputs
+        .iter()
+        .flat_map(|input| &input.outputs)
+        .find(|output| output.kind.custody_p2_puzzle_hashes().len() == 2)
+        .expect("missing clawback")
+        .coin;
+    let db = app.sage.read().await.wallet()?.db.clone();
+    assert_eq!(db.coins_by_ids(&[clawback.coin_id()]).await?.len(), 1);
+
+    let payment = app.send_xch(send(&address(8), vec![], false)).await?;
+    let mut coin_spends = payment.coin_spends;
+    let mut spend = quoted_spend(0, Conditions::new().create_coin(own, 200, Memos::None))?;
+    spend.coin = CoinJson {
+        parent_coin_info: hex::encode(clawback.parent_coin_info),
+        puzzle_hash: hex::encode(clawback.puzzle_hash),
+        amount: Amount::u64(clawback.amount),
+    };
+    coin_spends.push(spend);
+
+    let result = effect(&app, coin_spends).await?;
+    assert_eq!(amounts(&result.sending), [(None, 200)]);
+    assert_eq!(amounts(&result.receiving), [(None, 200)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_preview_shows_what_new_assets_cost() -> Result<()> {
+    let app = funded_app().await?;
+    let did = app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(10),
+        auto_submit: false,
+        fee_per_cost: None,
+    });
+    let cat = app.issue_cat(IssueCat {
+        name: "Test".to_string(),
+        ticker: "TST".to_string(),
+        amount: Amount::u64(10),
+        revocable: false,
+        fee: Amount::u64(1),
+        auto_submit: false,
+        fee_per_cost: None,
+    });
+
+    for coin_spends in [did.await?.coin_spends, cat.await?.coin_spends] {
+        let result = effect(&app, coin_spends).await?;
+        assert_eq!(amounts(&result.sending), [(None, 11)]);
+        assert_eq!(result.receiving.len(), 1);
+        assert!(result.receiving[0].0.asset_id.is_some());
         assert!(!result.has_other_coins);
     }
     Ok(())
