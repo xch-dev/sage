@@ -157,6 +157,7 @@ describe('the coin spends card', () => {
     expect(text).toContain('Amount2 TXCH');
     expect(text).toContain('Amount1.49999 TXCH');
     expect(text).toContain("can't total what leaves your wallet");
+    expect(text).toContain('Coins shown coming to you may not exist');
   });
 
   it("does not promise that an output to the wallet's address is kept", () => {
@@ -176,6 +177,20 @@ describe('the coin spends card', () => {
     const text = spends({ inputs: [{ ...input, asset, amount: '1000' }] });
     expect(text).toContain('Amount1Asset IDab');
     expect(text).toContain('This is not XCH');
+    expect(text).toContain('Input 1 · Not XCH');
+  });
+
+  it('says what kind of asset a name belongs to', () => {
+    const asset: Asset = {
+      assetId: 'nft1ab',
+      name: '1000 XCH',
+      ticker: null,
+      precision: 1,
+      kind: 'nft',
+      impersonatesXch: false,
+    };
+    const text = spends({ inputs: [{ ...input, asset, amount: '1' }] });
+    expect(text).toContain('Input 1 · NFT “1000 XCH”');
   });
 
   it('does not guess what a coin that it does not know holds', () => {
