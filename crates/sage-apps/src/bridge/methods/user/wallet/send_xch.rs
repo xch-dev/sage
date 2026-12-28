@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use sage_api::{Amount, HandleConfirmation, RecipientErrorKind, ResolveHandle, SendXch};
+use sage_api::{Amount, RecipientErrorKind, ResolveHandle, SendXch};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -8,7 +8,7 @@ use crate::{
     RustBridgeApprovalResponse, RustBridgeRequest, WalletCall, WalletCallMethod,
     WalletSendXchHandle, parse_required_params,
 };
-use sage_auth::Gate;
+use sage_auth::{ApprovalChange, Gate};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSendXch;
@@ -35,11 +35,11 @@ fn is_handle_recipient(request: &SendXch) -> bool {
     request.address.trim().starts_with('@')
 }
 
-/// The send with the fee the user chose, and the address they reviewed a handle as resolving to.
+/// The fee the user chose, and the address they reviewed a handle as resolving to.
 pub(crate) fn approve_send_xch(
-    mut request: SendXch,
+    request: &SendXch,
     response: Option<&RustBridgeApprovalResponse>,
-) -> Result<SendXch, BridgeMethodHandleError> {
+) -> Result<ApprovalChange, BridgeMethodHandleError> {
     let Some(RustBridgeApprovalResponse::SendXch(response)) = response else {
         return Err(BridgeMethodHandleError::invalid_request(
             "An approved send XCH request requires a selected fee",
@@ -54,18 +54,15 @@ pub(crate) fn approve_send_xch(
                 "The selected fee must be an integer number of mojos",
             )
         })?;
-    request.fee = Amount::Number(fee);
 
-    if is_handle_recipient(&request)
-        && let Some(address) = response.confirmed_address.clone()
-    {
-        request.confirmed_handles.push(HandleConfirmation {
-            handle: request.address.trim().to_string(),
-            address,
-        });
-    }
-
-    Ok(request)
+    Ok(ApprovalChange::SendXch {
+        fee,
+        // An address was already reviewed as it is.
+        confirmed_address: response
+            .confirmed_address
+            .clone()
+            .filter(|_| is_handle_recipient(request)),
+    })
 }
 
 /// Shows the send, and what a handle recipient resolves to now.
@@ -208,27 +205,25 @@ mod tests {
         })
     }
 
-    #[test]
-    fn selected_fee_replaces_app_suggestion_and_nothing_else() {
-        let request = approve_send_xch(send("reviewed-address"), Some(&approval_response("0")))
-            .expect("selected zero fee should be accepted");
-        let summary = WalletSendXchParams::from(&request);
-
-        assert_eq!(summary.address, "reviewed-address");
-        assert_eq!(summary.amount, "123");
-        assert_eq!(summary.fee, "0");
-        assert_eq!(summary.memos, Some(vec!["reviewed-memo".to_string()]));
-        assert_eq!(summary.clawback, Some(42));
-        assert!(request.auto_submit && request.confirmed_handles.is_empty());
+    /// What the user's response changes, as the fee and the confirmed address.
+    fn change(
+        address: &str,
+        response: &RustBridgeApprovalResponse,
+    ) -> Result<(u64, Option<String>), BridgeMethodHandleError> {
+        let ApprovalChange::SendXch {
+            fee,
+            confirmed_address,
+        } = approve_send_xch(&send(address), Some(response))?;
+        Ok((fee, confirmed_address))
     }
 
     #[test]
     fn selected_fee_is_canonicalized_without_losing_large_values() {
-        let response = approval_response("00018446744073709551615");
-        let request = approve_send_xch(send("reviewed-address"), Some(&response))
-            .expect("u64 max fee should be accepted");
-
-        assert_eq!(request.fee.to_u64(), Some(u64::MAX));
+        let expected = [("0", 0), ("00018446744073709551615", u64::MAX)];
+        for (selected, fee) in expected {
+            let change = change("reviewed-address", &approval_response(selected)).unwrap();
+            assert_eq!(change, (fee, None));
+        }
     }
 
     #[test]
@@ -238,20 +233,16 @@ mod tests {
             confirmed_address: Some("xch1reviewed".to_string()),
         });
 
-        let request = approve_send_xch(send("reviewed-address"), Some(&response))
-            .expect("approval should be accepted");
-        assert!(request.confirmed_handles.is_empty());
-
-        let request = approve_send_xch(send(" @alice"), Some(&response))
-            .expect("approval should be accepted");
-        assert_eq!(request.confirmed_handles.len(), 1);
-        assert_eq!(request.confirmed_handles[0].handle, "@alice");
-        assert_eq!(request.confirmed_handles[0].address, "xch1reviewed");
+        assert_eq!(change("reviewed-address", &response).unwrap(), (0, None));
+        assert_eq!(
+            change(" @alice", &response).unwrap(),
+            (0, Some("xch1reviewed".to_string()))
+        );
     }
 
     #[test]
     fn approved_send_xch_requires_a_selected_fee() {
-        let error = approve_send_xch(send("reviewed-address"), None)
+        let error = approve_send_xch(&send("reviewed-address"), None)
             .expect_err("app suggestion must not be used as a fallback");
 
         assert!(error.message.contains("requires a selected fee"));
@@ -262,7 +253,7 @@ mod tests {
         for fee in ["", "-1", "+1", "1.5", "1e3", " 1", "18446744073709551616"] {
             let response = approval_response(fee);
             assert!(
-                approve_send_xch(send("reviewed-address"), Some(&response)).is_err(),
+                change("reviewed-address", &response).is_err(),
                 "fee {fee:?} should be rejected"
             );
         }

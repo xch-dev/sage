@@ -6,8 +6,8 @@ use sage_api::{
     GetNetwork, GetSecretKey, GetWallet, MakeOffer, SendXch, SignCoinSpends,
     wallet_connect::SignMessageWithPublicKey,
 };
-use sage_auth::{ApprovalRequest, Gate, GateError, Pending, Session};
-use serde_json::Value;
+use sage_auth::{Approval, ApprovalChange, ApprovalRequest, Gate, GateError, Pending, Session};
+use serde::Deserialize;
 
 use crate::{
     AppCallerSource, BridgeHandleResult, BridgeMethod, BridgeMethodCapability,
@@ -54,24 +54,31 @@ impl WalletCall {
         }
     }
 
-    /// Applies what the user chose, and returns the JSON to approve if that changed the call.
-    fn approved(
-        self,
+    /// What the user chose to change about the call.
+    fn change(
+        &self,
         method: &str,
         response: Option<&RustBridgeApprovalResponse>,
-    ) -> Result<(Self, Option<Value>), BridgeMethodHandleError> {
+    ) -> Result<Option<ApprovalChange>, BridgeMethodHandleError> {
         match (self, response) {
-            (Self::SendXch(request), response) => {
-                let request = approve_send_xch(request, response)?;
-                let json = serde_json::to_value(&request)
-                    .map_err(|err| BridgeMethodHandleError::internal_error(err.to_string()))?;
-                Ok((Self::SendXch(request), Some(json)))
-            }
-            (call, None) => Ok((call, None)),
+            (Self::SendXch(request), response) => approve_send_xch(request, response).map(Some),
+            (_, None) => Ok(None),
             (_, Some(_)) => Err(BridgeMethodHandleError::invalid_request(format!(
                 "{method} does not accept approval response data"
             ))),
         }
+    }
+
+    /// The call as it was approved, with what the user changed.
+    fn approved(self, approval: &Approval) -> Result<Self, serde_json::Error> {
+        Ok(match self {
+            Self::SendXch(_) => Self::SendXch(SendXch::deserialize(&approval.request().request)?),
+            // The user can't change these.
+            call @ (Self::GetSecretKey(_)
+            | Self::SignCoinSpends(_)
+            | Self::SignMessage(_)
+            | Self::CreateOffer { .. }) => call,
+        })
     }
 
     async fn run(
@@ -236,11 +243,15 @@ pub(crate) async fn finish_wallet_call(
     };
 
     let call = pending.data.call.take().ok_or_else(missing)?;
-    let (call, changed) = call.approved(method.name(), response)?;
+    let change = call.change(method.name(), response)?;
     let (approval, _) = pending
-        .approve(changed, now_ms)
+        .approve(change, now_ms)
         .map_err(|(refusal, _)| refused(refusal.into()))?;
-    let session = app_session(gate, app).with_approval(approval.ok_or_else(missing)?);
+    let approval = approval.ok_or_else(missing)?;
+    let call = call
+        .approved(&approval)
+        .map_err(|err| BridgeMethodHandleError::internal_error(err.to_string()))?;
+    let session = app_session(gate, app).with_approval(approval);
 
     Box::pin(call.run(session)).await.map_err(refused)
 }
@@ -783,14 +794,21 @@ mod tests {
         bridge.grant("wallet.sendXch");
         let pending = bridge.ask("wallet.sendXch", &send_to(ADDRESS)).await;
         let call = pending.data.call.clone().unwrap();
-        let (WalletCall::SendXch(run), Some(json)) =
-            call.approved("wallet.sendXch", Some(&fee("5"))).unwrap()
-        else {
+        let change = call.change("wallet.sendXch", Some(&fee("5"))).unwrap();
+        let now_ms = pending.created_at_ms();
+        let (approval, _) = pending.approve(change, now_ms).unwrap();
+        let approval = approval.unwrap();
+        let WalletCall::SendXch(run) = call.approved(&approval).unwrap() else {
             panic!("the send became something else");
         };
         assert_eq!(run.fee.to_u64(), Some(5));
-        assert_eq!(json, serde_json::to_value(&run).unwrap());
+        assert_eq!(run.address, ADDRESS);
+        assert_eq!(
+            approval.request().request,
+            serde_json::to_value(&run).unwrap()
+        );
 
+        let pending = bridge.ask("wallet.sendXch", &send_to(ADDRESS)).await;
         // The wallet has no coins, so reaching it fails. The gate would refuse with another message.
         let error = bridge.approve(pending, Some(&fee("5"))).await.unwrap_err();
         assert_eq!(error.code, "internal_error");

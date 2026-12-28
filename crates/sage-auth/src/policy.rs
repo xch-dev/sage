@@ -1,20 +1,15 @@
 use std::any::Any;
 
-use serde_json::Value;
-
 // The table names a capability on every row.
 #[allow(clippy::enum_glob_use)]
 use crate::Capability::*;
 use crate::{
-    Caller, Capability, check_get_handles, check_get_user_theme, check_sign_coin_spends,
-    filter_wallets, hide_handle_history_add, hide_handle_history_contact,
-    hide_handle_history_contacts, hide_handle_history_get, hide_handle_history_import,
-    hide_handle_history_lookup, hide_handle_history_resolve, hide_handle_history_update,
-    is_plain_address, names_handle,
+    Caller, Capability, RequestFacts, filter_wallets, hide_handle_history_add,
+    hide_handle_history_contact, hide_handle_history_contacts, hide_handle_history_get,
+    hide_handle_history_import, hide_handle_history_lookup, hide_handle_history_resolve,
+    hide_handle_history_update,
 };
 use WalletRule::{Active, List, Target};
-
-pub type Check = fn(&Value) -> Result<(), &'static str>;
 
 /// Which wallet an operation concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,12 +31,12 @@ pub enum ApprovalRule {
     /// Not required if the caller holds `waiver` and `condition` accepts the request.
     Unless {
         waiver: Capability,
-        condition: fn(&Value) -> bool,
+        condition: fn(&RequestFacts<'_>) -> bool,
     },
 }
 
 impl ApprovalRule {
-    pub fn is_required(&self, caller: &Caller, request: &Value) -> bool {
+    pub fn is_required(&self, caller: &Caller, request: &RequestFacts<'_>) -> bool {
         match self {
             Self::Never => false,
             Self::Always => true,
@@ -60,7 +55,6 @@ pub struct Policy {
     /// Whether [`Capability::WalletPrepareTransactions`] allows it while `auto_submit` is off. Only
     /// for endpoints that then do nothing but build an unsigned transaction.
     pub preparable: bool,
-    pub check: Option<Check>,
     /// Returns false if the response isn't the type it expects.
     pub filter: Option<fn(&Caller, &mut dyn Any) -> bool>,
 }
@@ -79,7 +73,6 @@ impl Policy {
             approval: ApprovalRule::Never,
             signs: false,
             preparable: false,
-            check: None,
             filter: None,
         }
     }
@@ -103,16 +96,11 @@ impl Policy {
     /// Whether the caller may run this request because it only prepares a transaction. Handles are
     /// left out: they reveal past addresses, take up space in the list of handles to check again
     /// before submitting, and may need the user to confirm a change.
-    pub fn prepares(&self, caller: &Caller, request: &Value) -> bool {
+    pub fn prepares(&self, caller: &Caller, request: &RequestFacts<'_>) -> bool {
         self.preparable
             && caller.holds(WalletPrepareTransactions)
-            && request.get("auto_submit") == Some(&Value::Bool(false))
-            && !names_handle(request)
-    }
-
-    const fn check(mut self, check: Check) -> Self {
-        self.check = Some(check);
-        self
+            && request.auto_submit == Some(false)
+            && !request.uses_handles()
     }
 
     const fn filter(mut self, filter: fn(&Caller, &mut dyn Any) -> bool) -> Self {
@@ -156,20 +144,10 @@ const fn write_contacts(filter: fn(&Caller, &mut dyn Any) -> bool) -> Access {
     )
 }
 
-const GET_HANDLES: Policy = Policy::new(WalletGetHandles, Active).check(check_get_handles);
-
-const GET_USER_THEME: Policy =
-    Policy::new(WalletGetNodeInfo, WalletRule::None).check(check_get_user_theme);
-
-const SIGN_COIN_SPENDS: Policy = Policy::new(WalletSignCoinSpends, Active)
-    .approval(ApprovalRule::Always)
-    .signs()
-    .check(check_sign_coin_spends);
-
 const SEND_XCH: Policy = Policy::new(WalletSendXch, Active)
     .approval(ApprovalRule::Unless {
         waiver: WalletSendXchAutoSubmit,
-        condition: is_plain_address,
+        condition: |request| request.pays_plain_addresses(),
     })
     .signs()
     .preparable();
@@ -210,8 +188,10 @@ static TABLE: &[(&[&str], Access)] = &[
         &["get_handle"],
         read_filtered(WalletResolveHandle, hide_handle_history_get),
     ),
-    (&["get_handles"], Access::Grant(GET_HANDLES)),
-    (&["lookup_address_handles"], read(WalletGetHandles, Active)),
+    (
+        &["get_handles", "lookup_address_handles"],
+        read(WalletGetHandles, Active),
+    ),
     (
         &["get_contacts"],
         read_filtered(WalletGetContacts, hide_handle_history_contacts),
@@ -290,54 +270,51 @@ static TABLE: &[(&[&str], Access)] = &[
             "get_network",
             "get_fee_rate",
             "get_user_themes",
+            "get_user_theme",
         ],
         read(WalletGetNodeInfo, WalletRule::None),
     ),
-    (&["get_user_theme"], Access::Grant(GET_USER_THEME)),
     // Writes
     (&["send_xch"], Access::Grant(SEND_XCH)),
+    (&["bulk_send_xch"], write_preparable(WalletBulkSendXch)),
     (
-        &[
-            "bulk_send_xch",
-            "send_cat",
-            "bulk_send_cat",
-            "multi_send",
-            "transfer_nfts",
-            "transfer_dids",
-            "transfer_options",
-            "finalize_clawback",
-            "claim_clawback",
-        ],
-        write_preparable(WalletSendAssets),
+        &["send_cat", "bulk_send_cat"],
+        write_preparable(WalletSendCats),
+    ),
+    (&["multi_send"], write_preparable(WalletMultiSend)),
+    (&["transfer_nfts"], write_preparable(WalletTransferNfts)),
+    (&["transfer_dids"], write_preparable(WalletTransferDids)),
+    (
+        &["transfer_options"],
+        write_preparable(WalletTransferOptions),
     ),
     (
-        &[
-            "combine",
-            "split",
-            "auto_combine_xch",
-            "auto_combine_cat",
-            "normalize_dids",
-        ],
+        &["finalize_clawback", "claim_clawback"],
+        write_preparable(WalletManageClawbacks),
+    ),
+    (
+        &["combine", "split", "auto_combine_xch", "auto_combine_cat"],
         write_preparable(WalletManageCoins),
     ),
+    (&["normalize_dids"], write_preparable(WalletNormalizeDids)),
+    (&["issue_cat"], write(WalletIssueCats, true)),
+    (&["create_did"], write(WalletCreateDids, true)),
+    (&["bulk_mint_nfts"], write(WalletMintNfts, true)),
+    (&["mint_option"], write(WalletMintOptions, true)),
     (
-        &["issue_cat", "create_did", "bulk_mint_nfts", "mint_option"],
-        write(WalletMintAssets, true),
+        &["add_nft_uri", "assign_nfts_to_did"],
+        write_preparable(WalletEditNfts),
     ),
     (
-        &[
-            "add_nft_uri",
-            "assign_nfts_to_did",
-            "exercise_options",
-            "cancel_options",
-        ],
-        write_preparable(WalletManageAssets),
+        &["exercise_options"],
+        write_preparable(WalletExerciseOptions),
     ),
+    (&["cancel_options"], write_preparable(WalletCancelOptions)),
     (
         &["create_transaction"],
         write(WalletCreateTransaction, true),
     ),
-    (&["sign_coin_spends"], Access::Grant(SIGN_COIN_SPENDS)),
+    (&["sign_coin_spends"], write(WalletSignCoinSpends, true)),
     (
         &["submit_transaction"],
         write(WalletSubmitTransaction, false),
@@ -366,16 +343,14 @@ static TABLE: &[(&[&str], Access)] = &[
         write_contacts(hide_handle_history_import),
     ),
     (
-        &[
-            "resync_cat",
-            "update_cat",
-            "update_did",
-            "update_option",
-            "update_nft",
-            "update_nft_collection",
-            "redownload_nft",
-        ],
-        write(WalletEditRecords, false),
+        &["resync_cat", "update_cat"],
+        write(WalletEditCatRecords, false),
+    ),
+    (&["update_did"], write(WalletEditDidRecords, false)),
+    (&["update_option"], write(WalletEditOptionRecords, false)),
+    (
+        &["update_nft", "update_nft_collection", "redownload_nft"],
+        write(WalletEditNftRecords, false),
     ),
     // Host operations
     (&["get_public_keys"], read(WalletGetPublicKeys, Active)),
@@ -455,10 +430,8 @@ pub fn operations() -> impl Iterator<Item = &'static str> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use serde_json::json;
-
     use super::*;
-    use crate::{CallerId, Capability, WalletScope};
+    use crate::{CallerId, Capability, GateRequest, WalletScope, send_xch};
 
     fn endpoints() -> BTreeSet<String> {
         let json = include_str!("../../sage-api/endpoints.json");
@@ -654,11 +627,12 @@ mod tests {
             Capability::WalletSendXchAutoSubmit,
         ]);
         let without = caller(&[Capability::WalletSendXch]);
-        assert!(!rule.is_required(&with, &json!({"address": "xch1abc"})));
-        assert!(rule.is_required(&with, &json!({"address": " @alice"})));
-        assert!(rule.is_required(&with, &json!({})));
-        assert!(rule.is_required(&with, &json!({"address": 5})));
-        assert!(rule.is_required(&without, &json!({"address": "xch1abc"})));
+        let mut send = send_xch();
+        assert!(!rule.is_required(&with, &send.facts()));
+        assert!(rule.is_required(&without, &send.facts()));
+        send.address = " @alice".to_string();
+        assert!(rule.is_required(&with, &send.facts()));
+        assert!(rule.is_required(&with, &RequestFacts::default()));
     }
 
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -864,54 +838,69 @@ mod tests {
             ],
         ),
         (WalletSendXch, Active, Unless, true, &["send_xch"]),
+        (WalletBulkSendXch, Active, Always, true, &["bulk_send_xch"]),
         (
-            WalletSendAssets,
+            WalletSendCats,
             Active,
             Always,
             true,
-            &[
-                "bulk_send_xch",
-                "send_cat",
-                "bulk_send_cat",
-                "multi_send",
-                "transfer_nfts",
-                "transfer_dids",
-                "transfer_options",
-                "finalize_clawback",
-                "claim_clawback",
-            ],
+            &["send_cat", "bulk_send_cat"],
+        ),
+        (WalletMultiSend, Active, Always, true, &["multi_send"]),
+        (WalletTransferNfts, Active, Always, true, &["transfer_nfts"]),
+        (WalletTransferDids, Active, Always, true, &["transfer_dids"]),
+        (
+            WalletTransferOptions,
+            Active,
+            Always,
+            true,
+            &["transfer_options"],
+        ),
+        (
+            WalletManageClawbacks,
+            Active,
+            Always,
+            true,
+            &["finalize_clawback", "claim_clawback"],
         ),
         (
             WalletManageCoins,
             Active,
             Always,
             true,
-            &[
-                "combine",
-                "split",
-                "auto_combine_xch",
-                "auto_combine_cat",
-                "normalize_dids",
-            ],
+            &["combine", "split", "auto_combine_xch", "auto_combine_cat"],
         ),
         (
-            WalletMintAssets,
+            WalletNormalizeDids,
             Active,
             Always,
             true,
-            &["issue_cat", "create_did", "bulk_mint_nfts", "mint_option"],
+            &["normalize_dids"],
         ),
+        (WalletIssueCats, Active, Always, true, &["issue_cat"]),
+        (WalletCreateDids, Active, Always, true, &["create_did"]),
+        (WalletMintNfts, Active, Always, true, &["bulk_mint_nfts"]),
+        (WalletMintOptions, Active, Always, true, &["mint_option"]),
         (
-            WalletManageAssets,
+            WalletEditNfts,
             Active,
             Always,
             true,
-            &[
-                "add_nft_uri",
-                "assign_nfts_to_did",
-                "exercise_options",
-                "cancel_options",
-            ],
+            &["add_nft_uri", "assign_nfts_to_did"],
+        ),
+        (
+            WalletExerciseOptions,
+            Active,
+            Always,
+            true,
+            &["exercise_options"],
+        ),
+        (
+            WalletCancelOptions,
+            Active,
+            Always,
+            true,
+            &["cancel_options"],
         ),
         (
             WalletCreateTransaction,
@@ -969,19 +958,26 @@ mod tests {
             ],
         ),
         (
-            WalletEditRecords,
+            WalletEditCatRecords,
             Active,
             Always,
             false,
-            &[
-                "resync_cat",
-                "update_cat",
-                "update_did",
-                "update_option",
-                "update_nft",
-                "update_nft_collection",
-                "redownload_nft",
-            ],
+            &["resync_cat", "update_cat"],
+        ),
+        (WalletEditDidRecords, Active, Always, false, &["update_did"]),
+        (
+            WalletEditOptionRecords,
+            Active,
+            Always,
+            false,
+            &["update_option"],
+        ),
+        (
+            WalletEditNftRecords,
+            Active,
+            Always,
+            false,
+            &["update_nft", "update_nft_collection", "redownload_nft"],
         ),
         (
             WalletGetPublicKeys,
@@ -1114,21 +1110,15 @@ mod tests {
 
     #[test]
     fn preparing_needs_auto_submit_to_be_off() {
-        let Some(Access::Grant(policy)) = policy_for("send_cat") else {
-            panic!("send_cat has no grant policy");
+        let Some(Access::Grant(policy)) = policy_for("send_xch") else {
+            panic!("send_xch has no grant policy");
         };
         let with = caller(&[WalletPrepareTransactions]);
-        assert!(policy.prepares(&with, &json!({"auto_submit": false})));
-        assert!(!policy.prepares(&caller(&[]), &json!({"auto_submit": false})));
-        for request in [
-            json!({"auto_submit": true}),
-            json!({"auto_submit": null}),
-            json!({"auto_submit": "false"}),
-            json!({"auto_submit": 0}),
-            json!({}),
-            json!(null),
-        ] {
-            assert!(!policy.prepares(&with, &request), "{request}");
-        }
+        let mut send = send_xch();
+        assert!(policy.prepares(&with, &send.facts()));
+        assert!(!policy.prepares(&caller(&[]), &send.facts()));
+        assert!(!policy.prepares(&with, &RequestFacts::default()));
+        send.auto_submit = true;
+        assert!(!policy.prepares(&with, &send.facts()));
     }
 }
