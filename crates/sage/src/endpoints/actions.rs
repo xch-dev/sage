@@ -85,8 +85,13 @@ impl Sage {
 
         let option_id = parse_option_id(req.option_id)?;
 
-        let Some(mut asset) = wallet.db.asset(option_id).await? else {
-            return Err(Error::MissingDid(option_id));
+        let Some(mut asset) = wallet
+            .db
+            .asset(option_id)
+            .await?
+            .filter(|asset| asset.kind == AssetKind::Option)
+        else {
+            return Err(Error::MissingOption(option_id));
         };
 
         asset.is_visible = req.visible;
@@ -101,7 +106,12 @@ impl Sage {
 
         let did_id = parse_did_id(req.did_id)?;
 
-        let Some(mut asset) = wallet.db.asset(did_id).await? else {
+        let Some(mut asset) = wallet
+            .db
+            .asset(did_id)
+            .await?
+            .filter(|asset| asset.kind == AssetKind::Did)
+        else {
             return Err(Error::MissingDid(did_id));
         };
 
@@ -118,7 +128,12 @@ impl Sage {
 
         let nft_id = parse_nft_id(req.nft_id)?;
 
-        let Some(mut asset) = wallet.db.asset(nft_id).await? else {
+        let Some(mut asset) = wallet
+            .db
+            .asset(nft_id)
+            .await?
+            .filter(|asset| asset.kind == AssetKind::Nft)
+        else {
             return Err(Error::MissingNft(nft_id));
         };
 

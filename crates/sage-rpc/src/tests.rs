@@ -49,8 +49,9 @@ use sage_api::{
     GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
     Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
     NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
-    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat,
-    UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
+    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat, UpdateDid,
+    UpdateNft, UpdateNftAction, UpdateOption, ViewCoinSpends, ViewOffer,
+    wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -2533,6 +2534,76 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
         app.get_dids(GetDids {}).await?.dids[0].name.as_deref(),
         Some("Alice")
     );
+
+    Ok(())
+}
+
+/// Each record endpoint only changes its own kind of asset, whichever prefix the ID is given.
+#[tokio::test]
+async fn test_record_endpoints_ignore_other_assets() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let fingerprint = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint }).await?;
+    app.wait_for_coins().await;
+
+    // XCH is stored as a token, with this ID.
+    let id = |prefix: &str| Address::new(Bytes32::default(), prefix.to_string()).encode();
+    let nft_id = id("nft")?;
+    let did_id = id("did:chia:")?;
+    let option_id = id("option")?;
+    let visible = false;
+
+    let nft = app.update_nft(UpdateNft { nft_id, visible }).await;
+    let did = app
+        .update_did(UpdateDid {
+            did_id,
+            name: Some("Renamed".to_string()),
+            visible,
+        })
+        .await;
+    let option = app.update_option(UpdateOption { option_id, visible }).await;
+    for error in [
+        nft.unwrap_err().to_string(),
+        did.unwrap_err().to_string(),
+        option.unwrap_err().to_string(),
+    ] {
+        assert!(error.contains("Missing"), "{error}");
+    }
+
+    let token = app
+        .get_token(GetToken { asset_id: None })
+        .await?
+        .token
+        .expect("XCH should be a token");
+    assert!(token.visible);
+    assert_ne!(token.name.as_deref(), Some("Renamed"));
+
+    // A DID is still updated by its own endpoint, and by no other.
+    app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let hash = Address::decode(&did_id)?.puzzle_hash;
+    let nft_id = Address::new(hash, "nft".to_string()).encode()?;
+    app.update_nft(UpdateNft { nft_id, visible })
+        .await
+        .unwrap_err();
+    assert!(app.get_dids(GetDids {}).await?.dids[0].visible);
+    app.update_did(UpdateDid {
+        did_id,
+        name: Some("Bob".to_string()),
+        visible,
+    })
+    .await?;
+    let did = app.get_dids(GetDids {}).await?.dids.remove(0);
+    assert_eq!(did.name.as_deref(), Some("Bob"));
+    assert!(!did.visible);
 
     Ok(())
 }
