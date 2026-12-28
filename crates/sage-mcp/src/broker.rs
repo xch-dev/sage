@@ -351,8 +351,7 @@ fn check_approval(
             ));
         }
     }
-    call.clone()
-        .approved(tool.name, response)
+    call.change(tool.name, response)
         .map(|_| ())
         .map_err(|err| ResolveError::Invalid(err.message))
 }

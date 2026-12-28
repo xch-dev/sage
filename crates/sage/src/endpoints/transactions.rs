@@ -23,8 +23,8 @@ use tokio::time::timeout;
 use crate::{
     ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
     json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, rust_bundle,
-    rust_spend, selectable_coin_ids,
+    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, parse_token_id,
+    rust_bundle, rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -226,7 +226,7 @@ impl Sage {
     pub async fn send_cat(&self, req: SendCat) -> Result<TransactionResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
-        let asset_id = parse_asset_id(req.asset_id)?;
+        let asset_id = parse_token_id(&wallet, req.asset_id).await?;
         let mut info = ConfirmationInfo::default();
         let puzzle_hash = self
             .resolve_recipient(&req.address, &req.confirmed_handles, &mut info)
@@ -254,7 +254,7 @@ impl Sage {
     pub async fn bulk_send_cat(&self, req: BulkSendCat) -> Result<TransactionResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
-        let asset_id = parse_asset_id(req.asset_id)?;
+        let asset_id = parse_token_id(&wallet, req.asset_id).await?;
 
         let amount = parse_amount(req.amount)?;
 
@@ -302,7 +302,7 @@ impl Sage {
 
         for (payment, puzzle_hash) in req.payments.into_iter().zip(puzzle_hashes) {
             let asset_id = if let Some(asset_id) = payment.asset_id {
-                Some(parse_asset_id(asset_id)?)
+                Some(parse_token_id(&wallet, asset_id).await?)
             } else {
                 None
             };
@@ -564,7 +564,7 @@ impl Sage {
 
         let wallet = self.wallet()?;
 
-        let asset_id = parse_asset_id(asset_id)?;
+        let asset_id = parse_token_id(&wallet, asset_id).await?;
 
         self.cache_cat(asset_id, None).await?;
 

@@ -746,14 +746,21 @@ mod tests {
         bridge.grant("wallet.sendXch");
         let pending = bridge.ask("wallet.sendXch", &send_to(ADDRESS)).await;
         let call = pending.data.call.clone().unwrap();
-        let (WalletCall::SendXch(run), Some(json)) =
-            call.approved("wallet.sendXch", Some(&fee("5"))).unwrap()
-        else {
+        let change = call.change("wallet.sendXch", Some(&fee("5"))).unwrap();
+        let now_ms = pending.created_at_ms();
+        let (approval, _) = pending.approve(change, now_ms).unwrap();
+        let approval = approval.unwrap();
+        let WalletCall::SendXch(run) = call.approved(&approval).unwrap() else {
             panic!("the send became something else");
         };
         assert_eq!(run.fee.to_u64(), Some(5));
-        assert_eq!(json, serde_json::to_value(&run).unwrap());
+        assert_eq!(run.address, ADDRESS);
+        assert_eq!(
+            approval.request().request,
+            serde_json::to_value(&run).unwrap()
+        );
 
+        let pending = bridge.ask("wallet.sendXch", &send_to(ADDRESS)).await;
         // The wallet has no coins, so reaching it fails. The gate would refuse with another message.
         let error = bridge.approve(pending, Some(&fee("5"))).await.unwrap_err();
         assert_eq!(error.code, "insufficient_funds");
