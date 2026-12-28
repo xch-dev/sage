@@ -49,7 +49,7 @@ impl Sage {
             .iter()
             .map(|input| input.coin_spend.coin.coin_id())
             .collect();
-        let held: HashSet<Bytes32> = db
+        let unspent: HashSet<Bytes32> = db
             .coins_by_ids(&coin_ids)
             .await?
             .into_iter()
@@ -101,8 +101,8 @@ impl Sage {
                 asset,
                 value: value(&input.kind, coin.amount),
                 own: db.is_p2_puzzle_hash(p2_puzzle_hash).await?,
-                held: held.contains(&coin_id)
-                    && db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
+                known: unspent.contains(&coin_id),
+                exclusive: db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
                 settlement: p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into(),
                 outputs,
             });
@@ -177,8 +177,10 @@ struct Spend {
     value: u128,
     /// Whether it has one of the wallet's puzzle hashes. Anyone can make up a coin that does.
     own: bool,
-    /// Whether the wallet knows the coin, hasn't spent it, and nobody else can.
-    held: bool,
+    /// Whether it's in the wallet's database, unspent.
+    known: bool,
+    /// Whether nobody else can spend it.
+    exclusive: bool,
     settlement: bool,
     outputs: Vec<Output>,
 }
@@ -197,7 +199,7 @@ struct Totals {
     has_other_coins: bool,
 }
 
-/// Where a coin's value was counted when it was created.
+/// How a coin's value counts for the wallet.
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     /// A coin the wallet really has, and only it can spend.
@@ -205,8 +207,29 @@ enum Source {
     /// A coin that may not exist, or that someone else can spend too, so it can't make up for
     /// more than itself.
     Claimed,
+    /// A coin that can't exist until the wallet's own spends happen, counted as sent by them.
+    Sent,
+    /// Like `Sent`, but paid back to the wallet, so it's counted as received.
+    Returned,
     /// Someone else's coin. Whoever sends the transaction can leave its spend out.
     Other,
+}
+
+/// How to count a spend of a coin that this transaction created as `created`, if it did.
+fn source(spend: &Spend, created: Option<Source>) -> Source {
+    // A coin that exists already can be spent without the spend that's said to create it.
+    if spend.own && spend.known {
+        return if spend.exclusive {
+            Source::Held
+        } else {
+            Source::Claimed
+        };
+    }
+    match created {
+        Some(Source::Other) | None if spend.own => Source::Claimed,
+        Some(source) => source,
+        None => Source::Other,
+    }
 }
 
 /// Adds up a transaction for the wallet, as if every spend the wallet doesn't sign were left out.
@@ -215,12 +238,7 @@ fn totals(spends: &[Spend]) -> Totals {
     let mut other = Amounts::default();
     let mut totals = Totals::default();
 
-    // Every coin created here, and how it was counted once its parent has been.
-    let mut created: HashMap<Bytes32, Option<Source>> = spends
-        .iter()
-        .flat_map(|spend| &spend.outputs)
-        .map(|output| (output.coin_id, None))
-        .collect();
+    let mut created: HashMap<Bytes32, Source> = HashMap::new();
     let mut waiting: Vec<&Spend> = spends.iter().collect();
 
     while !waiting.is_empty() {
@@ -239,45 +257,40 @@ fn totals(spends: &[Spend]) -> Totals {
         waiting = rest;
 
         for spend in ready {
-            let source = match created.get(&spend.coin_id) {
-                Some(source) => *source,
-                None if spend.own && spend.held => Some(Source::Held),
-                None if spend.own => Some(Source::Claimed),
-                None => {
-                    totals.has_other_coins |= !spend.settlement;
-                    None
-                }
-            };
-            let amounts = match source {
-                Some(Source::Held | Source::Claimed) => Some(&mut own),
-                Some(Source::Other) => Some(&mut other),
-                None => None,
-            };
-            if let Some(amounts) = amounts {
-                amounts.add(spend.asset, -signed(spend.value));
+            let parent = created.get(&spend.coin_id).copied();
+            let source = source(spend, parent);
+            if parent.is_none() && source == Source::Other {
+                totals.has_other_coins |= !spend.settlement;
+            }
+            match source {
+                Source::Held | Source::Claimed => own.add(spend.asset, -signed(spend.value)),
+                Source::Returned => other.add(spend.asset, -signed(spend.value)),
+                Source::Sent | Source::Other => {}
             }
 
             let mut allowance = spend.value;
-            for output in spend.outputs.iter().filter(|output| output.kept) {
+            for output in &spend.outputs {
                 let source = match source {
-                    Some(Source::Claimed)
-                        if output.asset != spend.asset || output.value > allowance =>
+                    Source::Held if output.kept => Source::Held,
+                    Source::Claimed
+                        if output.kept
+                            && output.asset == spend.asset
+                            && output.value <= allowance =>
                     {
-                        Source::Other
+                        allowance -= output.value;
+                        Source::Claimed
                     }
-                    Some(source) => source,
-                    None => Source::Other,
+                    Source::Held => Source::Sent,
+                    Source::Sent | Source::Returned if output.kept => Source::Returned,
+                    Source::Sent | Source::Returned => Source::Sent,
+                    Source::Claimed | Source::Other => Source::Other,
                 };
-                if source == Source::Claimed {
-                    allowance -= output.value;
+                match source {
+                    Source::Held | Source::Claimed => own.add(output.asset, signed(output.value)),
+                    _ if output.kept => other.add(output.asset, signed(output.value)),
+                    _ => {}
                 }
-                let amounts = if source == Source::Other {
-                    &mut other
-                } else {
-                    &mut own
-                };
-                amounts.add(output.asset, signed(output.value));
-                created.insert(output.coin_id, Some(source));
+                created.insert(output.coin_id, source);
             }
         }
     }
@@ -319,7 +332,6 @@ mod tests {
     use super::*;
 
     const XCH: Bytes32 = Bytes32::new([0; 32]);
-    const CAT: Bytes32 = Bytes32::new([9; 32]);
 
     fn id(id: u8) -> Bytes32 {
         Bytes32::new([id; 32])
@@ -338,7 +350,8 @@ mod tests {
             asset,
             value,
             own: true,
-            held: true,
+            known: true,
+            exclusive: true,
             settlement: false,
             outputs: outputs.iter().map(output).collect(),
         }
@@ -347,7 +360,8 @@ mod tests {
     fn other(coin_id: u8, asset: Bytes32, value: u128, outputs: &[(u8, u128, bool)]) -> Spend {
         Spend {
             own: false,
-            held: false,
+            known: false,
+            exclusive: false,
             ..held(coin_id, asset, value, outputs)
         }
     }
@@ -384,7 +398,7 @@ mod tests {
 
         // Nor does a made-up coin with one of the wallet's addresses.
         let made_up = Spend {
-            held: false,
+            known: false,
             ..held(2, XCH, 1, &[(21, 101, true)])
         };
         let result = totals(&[held(1, XCH, 100, &[]), made_up]);
@@ -409,18 +423,54 @@ mod tests {
 
     #[test]
     fn a_coin_that_is_spent_again_is_counted_once() {
+        let new = |spend| Spend {
+            known: false,
+            ..spend
+        };
         let through_own = [
             held(1, XCH, 100, &[(11, 100, true)]),
-            held(11, XCH, 100, &[(12, 40, true)]),
+            new(held(11, XCH, 100, &[(12, 40, true)])),
         ];
         assert_eq!(totals(&through_own), sends(60));
 
-        // The wallet spends what someone else paid it.
-        let passed_on = [
-            other(1, CAT, 50, &[(11, 50, true)]),
-            held(11, CAT, 50, &[(12, 20, true)]),
+        // A coin that comes back through one that anyone can spend, and is sent on.
+        let through_other = [
+            held(1, XCH, 100, &[(11, 100, false)]),
+            other(11, XCH, 100, &[(12, 100, true)]),
+            new(held(12, XCH, 100, &[])),
         ];
-        assert_eq!(totals(&passed_on).sending, []);
-        assert_eq!(totals(&passed_on).receiving, [(CAT, 20)]);
+        assert_eq!(totals(&through_other), sends(100));
+    }
+
+    #[test]
+    fn including_the_spend_that_made_a_coin_does_not_hide_that_it_leaves() {
+        let parent = || other(1, XCH, 100, &[(11, 100, true)]);
+        let shared = Spend {
+            exclusive: false,
+            ..held(11, XCH, 100, &[])
+        };
+        let not_synced = Spend {
+            known: false,
+            ..held(11, XCH, 100, &[])
+        };
+        for coin in [held(11, XCH, 100, &[]), shared, not_synced] {
+            assert_eq!(totals(&[parent(), coin]).sending, [(XCH, 100)]);
+        }
+
+        // The same if the output isn't kept, as for a clawback.
+        let parent = other(1, XCH, 100, &[(11, 100, false)]);
+        let shared = Spend {
+            exclusive: false,
+            ..held(11, XCH, 100, &[])
+        };
+        assert_eq!(totals(&[parent, shared]).sending, [(XCH, 100)]);
+
+        // Or if the wallet made it in a past transaction.
+        let parent = Spend {
+            known: false,
+            ..held(1, XCH, 100, &[(11, 100, true)])
+        };
+        let result = totals(&[parent, held(11, XCH, 100, &[])]);
+        assert_eq!(result.sending, [(XCH, 100)]);
     }
 }
