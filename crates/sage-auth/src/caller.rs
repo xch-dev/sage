@@ -14,6 +14,12 @@ pub enum CallerId {
     Rpc,
 }
 
+impl CallerId {
+    fn may_hold(&self, capability: Capability) -> bool {
+        matches!(self, Self::App(_)) || !capability.is_app_only()
+    }
+}
+
 /// Which wallets a caller may use. Matches the format Sage Apps already store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -44,6 +50,14 @@ pub struct Caller {
     pub id: CallerId,
     pub capabilities: BTreeSet<Capability>,
     pub wallet_scope: WalletScope,
+}
+
+impl Caller {
+    /// Whether the caller may use a capability. One that only apps may hold doesn't count for
+    /// anyone else, even if a source reports it.
+    pub fn holds(&self, capability: Capability) -> bool {
+        self.capabilities.contains(&capability) && self.id.may_hold(capability)
+    }
 }
 
 /// Looks up who is calling.
@@ -77,13 +91,12 @@ pub fn validate_grant(
     id: &CallerId,
     capabilities: &BTreeSet<Capability>,
 ) -> Result<(), GrantError> {
-    let secret = capabilities.iter().find(|c| c.reveals_secrets());
-    if let Some(secret) = secret
-        && !matches!(id, CallerId::App(_))
-    {
-        return Err(GrantError::NotGrantable(*secret));
+    if let Some(refused) = capabilities.iter().find(|c| !id.may_hold(**c)) {
+        return Err(GrantError::NotGrantable(*refused));
     }
-    if secret.is_some() && capabilities.iter().any(|c| c.externally_observable()) {
+    if capabilities.iter().any(|c| c.reveals_secrets())
+        && capabilities.iter().any(|c| c.externally_observable())
+    {
         return Err(GrantError::SecretsWithExternalAccess);
     }
     Ok(())
@@ -122,11 +135,26 @@ mod tests {
     }
 
     #[test]
-    fn only_apps_can_be_granted_the_secret_key() {
-        assert_eq!(
-            validate_grant(&CallerId::Agent("a".into()), &[WalletGetSecretKey].into()),
-            Err(GrantError::NotGrantable(WalletGetSecretKey))
-        );
+    fn only_apps_can_hold_secrets_and_automatic_sends() {
+        for capability in [WalletGetSecretKey, WalletSendXchAutoSubmit] {
+            let granted = BTreeSet::from([capability]);
+            for id in [CallerId::App("a".into()), CallerId::Agent("a".into())] {
+                let is_app = matches!(id, CallerId::App(_));
+                let expected = if is_app {
+                    Ok(())
+                } else {
+                    Err(GrantError::NotGrantable(capability))
+                };
+                assert_eq!(validate_grant(&id, &granted), expected);
+
+                let caller = Caller {
+                    id,
+                    capabilities: granted.clone(),
+                    wallet_scope: WalletScope::AllWallets,
+                };
+                assert_eq!(caller.holds(capability), is_app);
+            }
+        }
     }
 
     #[test]
