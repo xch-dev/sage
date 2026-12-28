@@ -1,0 +1,500 @@
+use async_trait::async_trait;
+use sage::Sage;
+use sage_api::{Amount, GetToken, MakePartialOffer, MakePartialOfferResponse, OfferAmount};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use super::create_offer::{
+    ValidatedLeg, WalletCreateOfferAmount, WalletCreateOfferApprovalAsset,
+    WalletCreateOfferApprovalAssetKind, WalletCreateOfferAsset, approval_asset, make_offer_error,
+    now_seconds, validate_expiry, validate_legs,
+};
+use crate::{
+    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeApprovalBody,
+    RustBridgeApprovalRequest, RustBridgeApprovalResponse, RustBridgeRequest, UserBridgeCapability,
+    parse_required_params,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct WalletCreatePartialOffer;
+
+/// Mirrors the `WalletConnect` command `chia_createPartialOffer`.
+#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WalletCreatePartialOfferParams {
+    /// The XCH or CAT to lock in the offer.
+    pub offer_asset: WalletCreateOfferAsset,
+    /// The XCH or CAT to be paid in, and the amount that fills the whole offer, which sets the
+    /// price.
+    pub request_asset: WalletCreateOfferAsset,
+    /// The least of the requested asset that each fill must pay, in mojos. 1 mojo when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_request_amount: Option<WalletCreateOfferAmount>,
+    /// The network fee that each fill must pay, in mojos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_fee: Option<WalletCreateOfferAmount>,
+    /// The fee of the transaction that locks the offered amount on chain, in mojos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<WalletCreateOfferAmount>,
+    /// Unix time in seconds after which the offer can't be filled. It must be in the future; omit
+    /// it for an offer that never expires. What's left stays locked until the user cancels the
+    /// offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_second: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletCreatePartialOfferResult {
+    /// The offer string, starting with `partial1`. It can't be filled until the transaction is
+    /// confirmed.
+    pub offer: String,
+    /// The offer's id, which is the id of its first coin.
+    pub id: String,
+    /// The transaction that creates the offer's coin.
+    pub transaction_id: String,
+}
+
+impl From<MakePartialOfferResponse> for WalletCreatePartialOfferResult {
+    fn from(response: MakePartialOfferResponse) -> Self {
+        Self {
+            offer: response.offer,
+            id: response.offer_id,
+            transaction_id: response.transaction_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletCreatePartialOfferApprovalSummary {
+    pub offered: WalletCreateOfferApprovalAsset,
+    pub requested: WalletCreateOfferApprovalAsset,
+    /// The address that can take the requested CAT back, if the wallet knows it as revocable.
+    pub requested_revocation_address: Option<String>,
+    /// The least of the requested asset that each fill must pay, in mojos.
+    pub min_request_amount: Option<String>,
+    /// The network fee that each fill must pay, in mojos.
+    pub required_fee: Option<String>,
+    pub fee: String,
+    pub expires_at_second: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+struct ValidatedPartialOffer {
+    offered: ValidatedLeg,
+    requested: ValidatedLeg,
+    min_request_amount: Option<u64>,
+    required_fee: Option<u64>,
+    fee: u64,
+    expires_at_second: Option<u64>,
+}
+
+fn validate_fungible_leg(
+    asset: &WalletCreateOfferAsset,
+    field: &str,
+) -> Result<ValidatedLeg, BridgeMethodHandleError> {
+    let leg = validate_legs(std::slice::from_ref(asset), field)?
+        .pop()
+        .ok_or_else(|| BridgeMethodHandleError::internal_error("a leg went missing"))?;
+
+    match leg.kind {
+        WalletCreateOfferApprovalAssetKind::Xch | WalletCreateOfferApprovalAssetKind::Cat => {
+            Ok(leg)
+        }
+        WalletCreateOfferApprovalAssetKind::Nft | WalletCreateOfferApprovalAssetKind::Option => {
+            Err(BridgeMethodHandleError::invalid_request(format!(
+                "{field} must be XCH or a CAT, since only those can be traded a part at a time"
+            )))
+        }
+    }
+}
+
+fn validate_params(
+    params: &WalletCreatePartialOfferParams,
+    now_seconds: u64,
+) -> Result<ValidatedPartialOffer, BridgeMethodHandleError> {
+    validate_expiry(params.expires_at_second, now_seconds)?;
+
+    let offered = validate_fungible_leg(&params.offer_asset, "offerAsset")?;
+    let requested = validate_fungible_leg(&params.request_asset, "requestAsset")?;
+
+    if offered.asset_id == requested.asset_id {
+        return Err(BridgeMethodHandleError::invalid_request(
+            "offerAsset and requestAsset must be different assets",
+        ));
+    }
+
+    let mojos = |amount: &Option<WalletCreateOfferAmount>| {
+        amount
+            .as_ref()
+            .map(WalletCreateOfferAmount::mojos)
+            .transpose()
+    };
+
+    let min_request_amount = mojos(&params.min_request_amount)?;
+
+    if min_request_amount.is_some_and(|min| min == 0 || min > requested.amount) {
+        return Err(BridgeMethodHandleError::invalid_request(
+            "minRequestAmount must be from 1 mojo to the requested amount",
+        ));
+    }
+
+    Ok(ValidatedPartialOffer {
+        offered,
+        requested,
+        min_request_amount,
+        required_fee: mojos(&params.required_fee)?.filter(|fee| *fee > 0),
+        fee: mojos(&params.fee)?.unwrap_or(0),
+        expires_at_second: params.expires_at_second,
+    })
+}
+
+fn offer_amount(leg: &ValidatedLeg) -> OfferAmount {
+    OfferAmount {
+        asset_id: leg.asset_id.clone(),
+        // Never taken from the app: the wallet uses the hidden puzzle hash it knows for the CAT.
+        hidden_puzzle_hash: None,
+        amount: Amount::Number(leg.amount),
+    }
+}
+
+impl ValidatedPartialOffer {
+    fn to_request(&self) -> MakePartialOffer {
+        MakePartialOffer {
+            offered_asset: offer_amount(&self.offered),
+            requested_asset: offer_amount(&self.requested),
+            min_requested_amount: self.min_request_amount.map(Amount::Number),
+            required_fee: self.required_fee.map(Amount::Number),
+            expires_at_second: self.expires_at_second,
+            // A fixed fee, so the approval shows exactly what is paid.
+            fee: Amount::Number(self.fee),
+            fee_per_cost: None,
+            coin_ids: None,
+        }
+    }
+}
+
+fn approval_summary(
+    offer: &ValidatedPartialOffer,
+    offered: WalletCreateOfferApprovalAsset,
+    requested: WalletCreateOfferApprovalAsset,
+    requested_revocation_address: Option<String>,
+) -> WalletCreatePartialOfferApprovalSummary {
+    WalletCreatePartialOfferApprovalSummary {
+        offered,
+        requested,
+        requested_revocation_address,
+        min_request_amount: offer.min_request_amount.map(|amount| amount.to_string()),
+        required_fee: offer.required_fee.map(|fee| fee.to_string()),
+        fee: offer.fee.to_string(),
+        expires_at_second: offer.expires_at_second,
+    }
+}
+
+/// The address that can revoke the requested CAT, by the same record `make_partial_offer` uses to
+/// decide which CAT the offer asks for.
+async fn revocation_address(
+    sage: &Sage,
+    leg: &ValidatedLeg,
+) -> Result<Option<String>, BridgeMethodHandleError> {
+    if leg.asset_id.is_none() {
+        return Ok(None);
+    }
+
+    let response = sage
+        .get_token(GetToken {
+            asset_id: leg.asset_id.clone(),
+        })
+        .await
+        .map_err(|err| make_offer_error("wallet.createPartialOffer", err))?;
+
+    Ok(response.token.and_then(|token| token.revocation_address))
+}
+
+/// Refuses an offer whose requested CAT isn't what the user approved: one that has since become
+/// revocable, or that another address can now revoke.
+fn check_approved_revocation(
+    approved: Option<&str>,
+    current: Option<&str>,
+) -> Result<(), BridgeMethodHandleError> {
+    if approved == current {
+        Ok(())
+    } else {
+        Err(BridgeMethodHandleError::invalid_request(
+            "whether the requested asset is revocable changed after the offer was approved; \
+             request it again",
+        ))
+    }
+}
+
+#[async_trait]
+impl BridgeMethod for WalletCreatePartialOffer {
+    fn name(&self) -> &'static str {
+        "wallet.createPartialOffer"
+    }
+
+    // The same capability as `wallet.createOffer`: both make an offer from the wallet's coins,
+    // and each one is approved on its own, with what it locks up on the approval.
+    fn capability(&self) -> BridgeMethodCapability {
+        BridgeMethodCapability::user(UserBridgeCapability::WalletCreateOffer)
+    }
+
+    fn requires_signing(&self) -> bool {
+        true
+    }
+
+    fn binds_approval_to_wallet(&self) -> bool {
+        true
+    }
+
+    async fn prepare_approval(
+        &self,
+        _ctx: BridgeContext<'_>,
+        tools: BridgeTools<'_>,
+        request: &RustBridgeRequest,
+    ) -> BridgeApprovalRequestResult {
+        let params: WalletCreatePartialOfferParams = parse_required_params(self, request)?;
+        let offer = validate_params(&params, now_seconds())?;
+
+        let offered = approval_asset(&tools, offer.offered.clone(), 0).await?;
+        let requested = approval_asset(&tools, offer.requested.clone(), 0).await?;
+        let revocation_address =
+            revocation_address(&*tools.app_state.read().await, &offer.requested).await?;
+
+        Ok(Some(RustBridgeApprovalRequest {
+            body: RustBridgeApprovalBody::CreatePartialOffer {
+                summary: Box::new(approval_summary(
+                    &offer,
+                    offered,
+                    requested,
+                    revocation_address,
+                )),
+            },
+        }))
+    }
+
+    async fn handle_approved(
+        &self,
+        approval: &RustBridgeApprovalRequest,
+        _ctx: BridgeContext<'_>,
+        tools: BridgeTools<'_>,
+        request: &RustBridgeRequest,
+        response: Option<&RustBridgeApprovalResponse>,
+    ) -> BridgeHandleResult {
+        if response.is_some() {
+            return Err(BridgeMethodHandleError::invalid_request(format!(
+                "{} does not accept approval response data",
+                self.name()
+            )));
+        }
+
+        let RustBridgeApprovalBody::CreatePartialOffer { summary } = &approval.body else {
+            return Err(BridgeMethodHandleError::invalid_request(format!(
+                "{} approval does not match the request",
+                self.name()
+            )));
+        };
+
+        let params: WalletCreatePartialOfferParams = parse_required_params(self, request)?;
+        // Approving can take long enough for the offer to expire.
+        let offer = validate_params(&params, now_seconds())?;
+
+        let sage = tools.lock_wallet().await?;
+
+        check_approved_revocation(
+            summary.requested_revocation_address.as_deref(),
+            revocation_address(&sage, &offer.requested)
+                .await?
+                .as_deref(),
+        )?;
+
+        let response = sage
+            .make_partial_offer(offer.to_request())
+            .await
+            .map_err(|err| make_offer_error(self.name(), err))?;
+
+        Ok(Box::new(WalletCreatePartialOfferResult::from(response)))
+    }
+
+    async fn handle(
+        &self,
+        _ctx: BridgeContext<'_>,
+        _tools: BridgeTools<'_>,
+        _request: &RustBridgeRequest,
+    ) -> BridgeHandleResult {
+        // Every partial offer is approved, so this can't be reached. Making one here would lock
+        // coins on chain without asking.
+        Err(BridgeMethodHandleError::invalid_request(format!(
+            "{} requires approval",
+            self.name()
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+    const CAT_ID: &str = "a628c1c2c6fcb74d53746157e438e108eab5c0bb3e5c80ff9b1910b3e4832913";
+
+    fn request(changes: Value) -> Value {
+        let mut value = json!({
+            "offerAsset": { "assetId": "", "amount": "1000000000000" },
+            "requestAsset": { "assetId": CAT_ID, "amount": 820 },
+        });
+        let Value::Object(changes) = changes else {
+            panic!("changes should be an object");
+        };
+        for (key, change) in changes {
+            value[key] = change;
+        }
+        value
+    }
+
+    fn validate(changes: Value) -> Result<ValidatedPartialOffer, BridgeMethodHandleError> {
+        let params = serde_json::from_value(request(changes)).expect("params should decode");
+        validate_params(&params, NOW)
+    }
+
+    fn error_message(changes: Value) -> String {
+        match validate(changes) {
+            Ok(_) => panic!("params should be rejected"),
+            Err(error) => error.message,
+        }
+    }
+
+    #[test]
+    fn create_partial_offer_maps_to_make_partial_offer() {
+        let offer = validate(json!({
+            "minRequestAmount": "9",
+            "requiredFee": 5,
+            "fee": "1000",
+            "expiresAtSecond": NOW + 3600,
+        }))
+        .expect("params should be valid");
+        let request = offer.to_request();
+
+        assert_eq!(request.offered_asset.asset_id, None);
+        assert_eq!(
+            request.offered_asset.amount.to_u64(),
+            Some(1_000_000_000_000)
+        );
+        assert_eq!(request.requested_asset.asset_id.as_deref(), Some(CAT_ID));
+        assert_eq!(request.requested_asset.amount.to_u64(), Some(820));
+        assert_eq!(
+            request.min_requested_amount.and_then(|min| min.to_u64()),
+            Some(9)
+        );
+        assert_eq!(request.required_fee.and_then(|fee| fee.to_u64()), Some(5));
+        assert_eq!(request.fee.to_u64(), Some(1000));
+        assert_eq!(request.expires_at_second, Some(NOW + 3600));
+        // Nothing the approval doesn't show.
+        assert!(request.fee_per_cost.is_none());
+        assert!(request.coin_ids.is_none());
+        assert!(request.offered_asset.hidden_puzzle_hash.is_none());
+        assert!(request.requested_asset.hidden_puzzle_hash.is_none());
+    }
+
+    #[test]
+    fn omitted_terms_stay_off_the_request() {
+        let request = validate(json!({ "requiredFee": 0 }))
+            .expect("params should be valid")
+            .to_request();
+
+        assert!(request.min_requested_amount.is_none());
+        assert!(request.required_fee.is_none());
+        assert!(request.expires_at_second.is_none());
+        assert_eq!(request.fee.to_u64(), Some(0));
+    }
+
+    #[test]
+    fn only_two_different_fungible_assets_are_accepted() {
+        assert!(
+            error_message(json!({ "offerAsset": { "assetId": CAT_ID, "amount": 1 } }))
+                .contains("different assets")
+        );
+        // The same CAT in another case is still the same CAT.
+        assert!(
+            error_message(
+                json!({ "offerAsset": { "assetId": CAT_ID.to_uppercase(), "amount": 1 } })
+            )
+            .contains("different assets")
+        );
+        assert!(
+            error_message(json!({ "requestAsset": { "assetId": "nft1abc", "amount": 1 } }))
+                .contains("must be XCH or a CAT")
+        );
+        assert!(
+            error_message(json!({ "offerAsset": { "assetId": "option1abc", "amount": 1 } }))
+                .contains("must be XCH or a CAT")
+        );
+        assert!(
+            error_message(json!({ "requestAsset": { "assetId": "0".repeat(64), "amount": 1 } }))
+                .contains("zero asset id")
+        );
+    }
+
+    #[test]
+    fn amounts_out_of_range_are_rejected() {
+        assert!(
+            error_message(json!({ "offerAsset": { "amount": 0 } })).contains("greater than zero")
+        );
+        assert!(error_message(json!({ "minRequestAmount": 0 })).contains("minRequestAmount"));
+        assert!(error_message(json!({ "minRequestAmount": 821 })).contains("minRequestAmount"));
+        assert!(validate(json!({ "minRequestAmount": 820 })).is_ok());
+        assert!(error_message(json!({ "fee": "0.1" })).contains("integer number of mojos"));
+    }
+
+    #[test]
+    fn expiry_must_be_a_date_in_the_future() {
+        assert!(error_message(json!({ "expiresAtSecond": NOW })).contains("in the past"));
+        assert!(error_message(json!({ "expiresAtSecond": u64::MAX })).contains("9999"));
+    }
+
+    #[test]
+    fn a_hidden_puzzle_hash_from_the_app_is_refused() {
+        assert!(
+            error_message(json!({
+                "requestAsset": {
+                    "assetId": CAT_ID,
+                    "amount": 1,
+                    "hiddenPuzzleHash": "11".repeat(32),
+                },
+            }))
+            .contains("hiddenPuzzleHash is not supported")
+        );
+    }
+
+    #[test]
+    fn unknown_params_are_rejected() {
+        let value = request(json!({ "expiresAt": NOW + 1 }));
+        assert!(serde_json::from_value::<WalletCreatePartialOfferParams>(value).is_err());
+    }
+
+    #[test]
+    fn the_requested_cat_must_be_as_revocable_as_approved() {
+        assert!(check_approved_revocation(None, None).is_ok());
+        assert!(check_approved_revocation(Some("xch1a"), Some("xch1a")).is_ok());
+        assert!(check_approved_revocation(None, Some("xch1a")).is_err());
+        assert!(check_approved_revocation(Some("xch1a"), None).is_err());
+        assert!(check_approved_revocation(Some("xch1a"), Some("xch1b")).is_err());
+    }
+
+    #[test]
+    fn it_is_approved_for_one_wallet_and_shares_the_offer_capability() {
+        assert!(WalletCreatePartialOffer.requires_signing());
+        assert!(WalletCreatePartialOffer.binds_approval_to_wallet());
+        assert_eq!(
+            format!("{:?}", WalletCreatePartialOffer.capability()),
+            format!(
+                "{:?}",
+                BridgeMethodCapability::user(UserBridgeCapability::WalletCreateOffer)
+            )
+        );
+    }
+}

@@ -34,6 +34,7 @@ use crate::{
     SageAppWalletScope, SageNetworkPermissionInfo, SandboxStateChangedEvent, SandboxStateView,
     SelectedWalletChangedEvent, SetBeforeStopListenerParams, SystemKillRuntimeResult,
     SystemWalletView, WalletCreateOfferParams, WalletCreateOfferResult,
+    WalletCreatePartialOfferParams, WalletCreatePartialOfferResult,
     WalletFilterUnlockedCoinsParams, WalletFilterUnlockedCoinsResult, WalletGetAssetBalanceParams,
     WalletGetAssetBalanceResult, WalletGetAssetCoinsParams, WalletGetAssetCoinsResult,
     WalletGetContactsResult, WalletGetPublicKeysParams, WalletGetPublicKeysResult,
@@ -86,6 +87,8 @@ pub fn export_user_bridge_typescript() -> Result<String, String> {
     types.register::<WalletSendTransactionResult>();
     types.register::<WalletCreateOfferParams>();
     types.register::<WalletCreateOfferResult>();
+    types.register::<WalletCreatePartialOfferParams>();
+    types.register::<WalletCreatePartialOfferResult>();
     types.register::<GetSyncStatus>();
     types.register::<GetSyncStatusResponse>();
     types.register::<GetVersion>();

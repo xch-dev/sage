@@ -39,6 +39,8 @@ function titleForApproval(approval: PendingBridgeApprovalView) {
       return 'Approve coin-spend signatures';
     case 'createOffer':
       return 'Approve offer';
+    case 'createPartialOffer':
+      return 'Approve partial offer';
     case 'signMessage':
       return 'Approve message signature';
     case 'openExternalUrl':

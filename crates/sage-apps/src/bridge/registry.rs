@@ -62,6 +62,7 @@ fn build_user_methods() -> HashMap<&'static str, Box<dyn BridgeMethod>> {
     insert_method(&mut methods, WalletSignMessage);
     insert_method(&mut methods, WalletSendTransaction);
     insert_method(&mut methods, WalletCreateOffer);
+    insert_method(&mut methods, WalletCreatePartialOffer);
 
     // Wallet XCH
     insert_method(&mut methods, WalletSendXch);

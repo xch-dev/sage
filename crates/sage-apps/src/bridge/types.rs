@@ -5,7 +5,8 @@ use specta::Type;
 
 use crate::{
     BridgeRegistryKind, SageAppCapabilityDefinitionView, SageNetworkWhitelistEntry, SharedSageApp,
-    UserBridgeCapability, WalletCreateOfferApprovalSummary, WalletSendXchParams,
+    UserBridgeCapability, WalletCreateOfferApprovalSummary,
+    WalletCreatePartialOfferApprovalSummary, WalletSendXchParams,
     WalletSignCoinSpendsApprovalSummary,
 };
 
@@ -124,6 +125,9 @@ pub enum RustBridgeApprovalBody {
     },
     CreateOffer {
         summary: WalletCreateOfferApprovalSummary,
+    },
+    CreatePartialOffer {
+        summary: Box<WalletCreatePartialOfferApprovalSummary>,
     },
     SignMessage {
         message: String,

@@ -1,5 +1,6 @@
 mod contacts;
 mod create_offer;
+mod create_partial_offer;
 mod events;
 mod filter_unlocked_coins;
 mod get_asset_balance;
@@ -16,6 +17,7 @@ mod sign_message;
 
 pub(crate) use contacts::*;
 pub(crate) use create_offer::*;
+pub(crate) use create_partial_offer::*;
 pub(crate) use events::*;
 pub(crate) use filter_unlocked_coins::*;
 pub(crate) use get_asset_balance::*;

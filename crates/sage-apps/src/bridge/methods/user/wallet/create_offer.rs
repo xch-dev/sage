@@ -29,7 +29,7 @@ pub enum WalletCreateOfferAmount {
 impl WalletCreateOfferAmount {
     /// The amount as an integer number of mojos, so the approval shows exactly
     /// what the wallet will be asked to offer or request.
-    fn mojos(&self) -> Result<u64, BridgeMethodHandleError> {
+    pub(super) fn mojos(&self) -> Result<u64, BridgeMethodHandleError> {
         match self {
             Self::Number(value) => Ok(*value),
             Self::String(value) => {
@@ -174,10 +174,10 @@ pub struct WalletCreateOfferApprovalSummary {
 }
 
 #[derive(Debug, Clone)]
-struct ValidatedLeg {
-    kind: WalletCreateOfferApprovalAssetKind,
-    asset_id: Option<String>,
-    amount: u64,
+pub(super) struct ValidatedLeg {
+    pub(super) kind: WalletCreateOfferApprovalAssetKind,
+    pub(super) asset_id: Option<String>,
+    pub(super) amount: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -224,7 +224,7 @@ fn asset_kind(
     )))
 }
 
-fn validate_legs(
+pub(super) fn validate_legs(
     legs: &[WalletCreateOfferAsset],
     field: &str,
 ) -> Result<Vec<ValidatedLeg>, BridgeMethodHandleError> {
@@ -279,6 +279,31 @@ fn validate_legs(
         .collect()
 }
 
+/// Refuses an expiry that has passed, or that the approval couldn't show as a date.
+pub(super) fn validate_expiry(
+    expires_at_second: Option<u64>,
+    now_seconds: u64,
+) -> Result<(), BridgeMethodHandleError> {
+    if let Some(expires_at_second) = expires_at_second
+        && expires_at_second <= now_seconds
+    {
+        return Err(BridgeMethodHandleError::invalid_request(format!(
+            "expiresAtSecond is in the past: {expires_at_second}"
+        )));
+    }
+
+    if let Some(expires_at_second) = expires_at_second
+        && expires_at_second > MAX_EXPIRES_AT_SECOND
+    {
+        return Err(BridgeMethodHandleError::invalid_request(format!(
+            "expiresAtSecond is after the year 9999: {expires_at_second}; omit it for an offer \
+             that never expires"
+        )));
+    }
+
+    Ok(())
+}
+
 fn validate_params(
     params: &WalletCreateOfferParams,
     now_seconds: u64,
@@ -289,22 +314,7 @@ fn validate_params(
         ));
     }
 
-    if let Some(expires_at_second) = params.expires_at_second
-        && expires_at_second <= now_seconds
-    {
-        return Err(BridgeMethodHandleError::invalid_request(format!(
-            "expiresAtSecond is in the past: {expires_at_second}"
-        )));
-    }
-
-    if let Some(expires_at_second) = params.expires_at_second
-        && expires_at_second > MAX_EXPIRES_AT_SECOND
-    {
-        return Err(BridgeMethodHandleError::invalid_request(format!(
-            "expiresAtSecond is after the year 9999: {expires_at_second}; omit it for an offer \
-             that never expires"
-        )));
-    }
+    validate_expiry(params.expires_at_second, now_seconds)?;
 
     let offer = ValidatedOffer {
         offered: validate_legs(&params.offer_assets, "offerAssets")?,
@@ -349,7 +359,7 @@ fn validate_params(
     Ok(offer)
 }
 
-fn now_seconds() -> u64 {
+pub(super) fn now_seconds() -> u64 {
     u64::try_from(unix_timestamp_ms() / 1000).unwrap_or(0)
 }
 
@@ -414,7 +424,7 @@ async fn offer_royalties(
 
 /// Reports a failure to make or price the offer. Errors caused by the request itself, such as an
 /// NFT id that can't be found, are the app's to fix and are reported as invalid requests.
-fn make_offer_error(method: &str, err: SageError) -> BridgeMethodHandleError {
+pub(super) fn make_offer_error(method: &str, err: SageError) -> BridgeMethodHandleError {
     match err {
         SageError::OfferRoyaltiesChanged => BridgeMethodHandleError::invalid_request(
             "the offer's royalties changed after it was approved; request it again",
@@ -552,7 +562,7 @@ fn approval_asset_from_labels(
     })
 }
 
-async fn approval_asset(
+pub(super) async fn approval_asset(
     tools: &BridgeTools<'_>,
     leg: ValidatedLeg,
     royalty: u64,

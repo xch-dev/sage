@@ -163,7 +163,7 @@ pub(crate) fn get_user_capability_definition(
         UserBridgeCapability::WalletCreateOffer => CapabilityDefinition::new(
             capability,
             "Create offers",
-            "Allows the app to request offers made from your wallet's coins after per-request approval. The offer is listed on the Offers page and its coins are reserved.",
+            "Allows the app to request offers made from your wallet's coins after per-request approval. The offer is listed on the Offers page and its coins are reserved. A partial offer locks its coins on chain until it's filled or cancelled.",
             CapabilityFlags::new(true, false, true, true, true),
         ),
         UserBridgeCapability::WalletSignMessage => CapabilityDefinition::new(

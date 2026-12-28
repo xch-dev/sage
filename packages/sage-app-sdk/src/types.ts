@@ -42,6 +42,9 @@ export type SageWalletClient = {
   createOffer(
     input: Generated.WalletCreateOfferParams,
   ): Promise<Generated.WalletCreateOfferResult>;
+  createPartialOffer(
+    input: Generated.WalletCreatePartialOfferParams,
+  ): Promise<Generated.WalletCreatePartialOfferResult>;
   getAssetBalance(
     input: Generated.WalletGetAssetBalanceParams,
   ): Promise<Generated.WalletGetAssetBalanceResult>;
