@@ -43,6 +43,14 @@ mod tests {
         assert_eq!(shared.count(), 26);
     }
 
+    #[test]
+    fn no_level_holds_the_secret_key_or_sends_without_asking() {
+        for &level in AccessLevel::ALL {
+            assert!(!WalletGetSecretKey.is_in_level(level));
+            assert!(!WalletSendXchAutoSubmit.is_in_level(level));
+        }
+    }
+
     /// What installed apps were granted alongside depends on these, so they're written out.
     #[test]
     fn security_flags_are_unchanged() {

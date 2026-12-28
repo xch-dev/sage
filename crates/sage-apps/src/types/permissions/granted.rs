@@ -6,9 +6,9 @@ use specta::Type;
 
 use super::{SageRequestedNetworkPermissions, SageRequestedPermissions};
 use crate::{
-    SageNetworkWhitelistEntry, SharedCapabilitiesExt, SystemBridgeCapability, UserBridgeCapability,
-    build_user_grantable_capability_set, get_user_capability_definition,
-    validate_permissions_policy,
+    PermissionGrantNetworkTarget, SageNetworkWhitelistEntry, SharedCapabilitiesExt,
+    SystemBridgeCapability, UserBridgeCapability, build_user_grantable_capability_set,
+    get_user_capability_definition, validate_permissions_policy,
 };
 
 pub type NetworkWhitelistByNetwork = BTreeMap<String, BTreeSet<SageNetworkWhitelistEntry>>;
@@ -334,6 +334,14 @@ impl SageGrantedPermissions {
 
     pub fn capabilities(&self) -> impl Iterator<Item = &UserBridgeCapability> {
         self.capabilities.iter()
+    }
+
+    pub(crate) fn has_network_target(&self, target: &PermissionGrantNetworkTarget) -> bool {
+        let whitelist = match &target.network_id {
+            Some(network_id) => self.network.whitelist_by_network().get(network_id),
+            None => Some(self.network.whitelist()),
+        };
+        whitelist.is_some_and(|entries| entries.contains(&target.entry))
     }
 
     pub fn has_capability(&self, capability: UserBridgeCapability) -> bool {

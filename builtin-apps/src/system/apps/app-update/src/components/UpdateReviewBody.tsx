@@ -6,6 +6,7 @@ import {
   AppModalShell,
   reachesWebsites,
   unavailableLevels,
+  WebsiteWarning,
   withAccessLevel,
   UpdateDecisionPermissionEditor,
 } from 'sage-app-ui';
@@ -261,6 +262,12 @@ export function UpdateReviewBody({ state, onReload }: any) {
           pendingUpdate={pendingUpdate}
           capabilityDefinitions={state.definitions}
         />
+
+        {currentLevel !== null &&
+        !needsNewLevel &&
+        reachesWebsites(additionalGrantedPermissions.network) ? (
+          <WebsiteWarning />
+        ) : null}
 
         {needsNewLevel ? (
           <div className='space-y-3 border-t border-border pt-4'>

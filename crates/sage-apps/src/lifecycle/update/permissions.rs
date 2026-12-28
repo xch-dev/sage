@@ -1,47 +1,134 @@
+use std::collections::BTreeSet;
+
 use anyhow::Context;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
     AppMutationManager, AppState, AppUpdateResult, AppsHostState, CreateInstalledRuntimeArgs,
     GrantCapabilityOutcome, GrantNetworkWhitelistOutcome, GrantedCapabilitiesChangeEvent,
-    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, SageAppRuntimeVisibility,
-    SageGrantedPermissions, SageNetworkWhitelistEntry, SharedSageApp, UserBridgeCapability,
+    GrantedNetworkWhitelistChangeEvent, GrantedPermissionsChange, PermissionGrantNetworkTarget,
+    RustBridgeApprovalBody, SageAppRuntimeVisibility, SageGrantedPermissions,
+    SageRequestedPermissions, SharedSageApp, UserBridgeCapability,
     emit_user_runtime_event_to_app_id, find_runtime_by_app_id_optional, kill_taskbar_runtime,
     reload_app_runtime, resolve_app, start_user_app,
 };
 
+/// Capabilities and websites an app asks for, or the user approved.
+#[derive(Debug, Clone, Default)]
+pub struct AskedPermissions {
+    pub capabilities: BTreeSet<UserBridgeCapability>,
+    pub network_whitelist: BTreeSet<PermissionGrantNetworkTarget>,
+}
+
+impl AskedPermissions {
+    /// What the dialog asked the user for.
+    pub(crate) fn approved(body: Option<&RustBridgeApprovalBody>) -> Self {
+        match body {
+            Some(RustBridgeApprovalBody::CapabilityGrant { capability, .. }) => Self {
+                capabilities: [*capability].into(),
+                ..Self::default()
+            },
+            Some(RustBridgeApprovalBody::NetworkWhitelistGrant { entry, network_id }) => Self {
+                network_whitelist: [PermissionGrantNetworkTarget {
+                    entry: entry.clone(),
+                    network_id: network_id.clone(),
+                }]
+                .into(),
+                ..Self::default()
+            },
+            Some(RustBridgeApprovalBody::PermissionGrants {
+                capabilities,
+                network_whitelist,
+            }) => Self {
+                capabilities: capabilities.iter().map(|c| c.capability).collect(),
+                network_whitelist: network_whitelist.iter().cloned().collect(),
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
+/// The user's settings don't allow what the app asked for.
+#[derive(Debug)]
+pub(crate) struct AccessRefused(String);
+
+impl std::fmt::Display for AccessRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AccessRefused {}
+
+#[derive(Debug)]
+enum PermissionChange {
+    /// The user's own choice.
+    Set(SageGrantedPermissions),
+    /// An app's request, of which the user approved some or none.
+    Add {
+        asked: AskedPermissions,
+        approved: AskedPermissions,
+    },
+}
+
+impl PermissionChange {
+    /// Works from what the app has now. The user may have changed it while the request waited.
+    fn apply(
+        &self,
+        current: &SageGrantedPermissions,
+        requested: &SageRequestedPermissions,
+    ) -> anyhow::Result<SageGrantedPermissions> {
+        let (asked, approved) = match self {
+            Self::Set(granted) => return Ok(granted.clone()),
+            Self::Add { asked, approved } => (asked, approved),
+        };
+        let ensure_may_add = |approved: bool| {
+            current
+                .ensure_app_may_add()
+                .map_err(|err| AccessRefused(err.to_string()))?;
+            if approved {
+                Ok(())
+            } else {
+                Err(AccessRefused(
+                    "the user removed this permission while the app asked for it".to_string(),
+                ))
+            }
+        };
+
+        let mut granted = current.clone();
+        for capability in &asked.capabilities {
+            if !current.has_capability(*capability) {
+                ensure_may_add(approved.capabilities.contains(capability))?;
+                granted = granted.with_capability_added(requested, *capability)?;
+            }
+        }
+        for target in &asked.network_whitelist {
+            if current.has_network_target(target) {
+                continue;
+            }
+            ensure_may_add(approved.network_whitelist.contains(target))?;
+            let entry = target.entry.clone();
+            granted = match &target.network_id {
+                Some(network_id) => granted
+                    .with_network_whitelist_entry_for_network_added(requested, network_id, entry)?,
+                None => granted.with_network_whitelist_entry_added(requested, entry)?,
+            };
+        }
+        Ok(granted)
+    }
+}
+
+/// Adds what the app asked for and doesn't have, if the user approved it.
 pub async fn grant_permissions(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
-    capabilities: &[UserBridgeCapability],
-    network_whitelist: &[(Option<String>, SageNetworkWhitelistEntry)],
+    asked: AskedPermissions,
+    approved: AskedPermissions,
 ) -> anyhow::Result<AppUpdateResult> {
     let app = resolve_app_for_permission_update(app_handle, app_id).await?;
-
-    let granted_permissions = app.try_with(|sage_app| {
-        let requested = sage_app.common().requested_permissions();
-        let mut granted = sage_app.common().granted_permissions().clone();
-
-        for capability in capabilities {
-            granted = granted.with_capability_added(requested, *capability)?;
-        }
-
-        for (network_id, entry) in network_whitelist {
-            granted = match network_id {
-                Some(network_id) => granted.with_network_whitelist_entry_for_network_added(
-                    requested,
-                    network_id,
-                    entry.clone(),
-                )?,
-                None => granted.with_network_whitelist_entry_added(requested, entry.clone())?,
-            };
-        }
-
-        Ok::<_, anyhow::Error>(granted)
-    })?;
-
-    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions, true).await
+    let change = PermissionChange::Add { asked, approved };
+    apply_permission_change(app_handle, apps_state, &app, change).await
 }
 
 pub async fn update_app_permissions_for_app(
@@ -50,7 +137,8 @@ pub async fn update_app_permissions_for_app(
     app: &SharedSageApp,
     granted_permissions: &SageGrantedPermissions,
 ) -> anyhow::Result<()> {
-    apply_granted_permissions(app_handle, apps_state, app, granted_permissions, false).await?;
+    let change = PermissionChange::Set(granted_permissions.clone());
+    apply_permission_change(app_handle, apps_state, app, change).await?;
     Ok(())
 }
 
@@ -59,8 +147,13 @@ pub async fn grant_capability(
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
     capability: UserBridgeCapability,
+    approved: AskedPermissions,
 ) -> anyhow::Result<GrantCapabilityOutcome> {
-    let update = grant_capability_internal(app_handle, apps_state, app_id, capability).await?;
+    let asked = AskedPermissions {
+        capabilities: [capability].into(),
+        ..AskedPermissions::default()
+    };
+    let update = grant_permissions(app_handle, apps_state, app_id, asked, approved).await?;
 
     Ok(GrantCapabilityOutcome::from_update(capability, &update))
 }
@@ -69,64 +162,20 @@ pub async fn grant_network_whitelist_entry(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     app_id: &str,
-    network_id: Option<&str>,
-    entry: &SageNetworkWhitelistEntry,
+    target: PermissionGrantNetworkTarget,
+    approved: AskedPermissions,
 ) -> anyhow::Result<GrantNetworkWhitelistOutcome> {
-    let update =
-        grant_network_whitelist_entry_internal(app_handle, apps_state, app_id, network_id, entry)
-            .await?;
+    let asked = AskedPermissions {
+        network_whitelist: [target.clone()].into(),
+        ..AskedPermissions::default()
+    };
+    let update = grant_permissions(app_handle, apps_state, app_id, asked, approved).await?;
 
     Ok(GrantNetworkWhitelistOutcome::from_update(
-        network_id, entry, &update,
+        target.network_id.as_deref(),
+        &target.entry,
+        &update,
     ))
-}
-
-async fn grant_capability_internal(
-    app_handle: &AppHandle,
-    apps_state: &State<'_, AppsHostState>,
-    app_id: &str,
-    capability: UserBridgeCapability,
-) -> anyhow::Result<AppUpdateResult> {
-    let app = resolve_app_for_permission_update(app_handle, app_id).await?;
-
-    let granted_permissions = app.try_with(|sage_app| {
-        sage_app
-            .common()
-            .granted_permissions()
-            .with_capability_added(sage_app.common().requested_permissions(), capability)
-    })?;
-
-    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions, true).await
-}
-
-async fn grant_network_whitelist_entry_internal(
-    app_handle: &AppHandle,
-    apps_state: &State<'_, AppsHostState>,
-    app_id: &str,
-    network_id: Option<&str>,
-    entry: &SageNetworkWhitelistEntry,
-) -> anyhow::Result<AppUpdateResult> {
-    let app = resolve_app_for_permission_update(app_handle, app_id).await?;
-
-    let granted_permissions = app.try_with(|sage_app| match network_id {
-        Some(network_id) => sage_app
-            .common()
-            .granted_permissions()
-            .with_network_whitelist_entry_for_network_added(
-                sage_app.common().requested_permissions(),
-                network_id,
-                entry.clone(),
-            ),
-        None => sage_app
-            .common()
-            .granted_permissions()
-            .with_network_whitelist_entry_added(
-                sage_app.common().requested_permissions(),
-                entry.clone(),
-            ),
-    })?;
-
-    apply_granted_permissions(app_handle, apps_state, &app, &granted_permissions, true).await
 }
 
 async fn resolve_app_for_permission_update(
@@ -140,12 +189,11 @@ async fn resolve_app_for_permission_update(
     Ok(resolved_app.clone_app_for_operation())
 }
 
-async fn apply_granted_permissions(
+async fn apply_permission_change(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     app: &SharedSageApp,
-    granted_permissions: &SageGrantedPermissions,
-    asked_by_app: bool,
+    change: PermissionChange,
 ) -> anyhow::Result<AppUpdateResult> {
     let app_id = app.id();
 
@@ -167,14 +215,7 @@ async fn apply_granted_permissions(
         |(_, persistent)| persistent,
     );
 
-    let update_result = mutate_granted_permissions(
-        app_handle,
-        apps_state,
-        app,
-        granted_permissions.clone(),
-        asked_by_app,
-    )
-    .await?;
+    let update_result = mutate_granted_permissions(app_handle, apps_state, app, change).await??;
 
     emit_granted_permissions_change(app_handle, &app_id, update_result.change()).await;
 
@@ -234,44 +275,32 @@ async fn mutate_granted_permissions(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     app: &SharedSageApp,
-    granted_permissions: SageGrantedPermissions,
-    asked_by_app: bool,
-) -> anyhow::Result<AppUpdateResult> {
+    change: PermissionChange,
+) -> anyhow::Result<Result<AppUpdateResult, AccessRefused>> {
     let manager = AppMutationManager::new(app_handle, apps_state);
 
     manager
         .mutate_shared_app(app, move |ctx| {
             Box::pin(async move {
-                let previous = ctx.draft().app().common().granted_permissions().clone();
-
-                if asked_by_app {
-                    ensure_app_may_change(&previous, &granted_permissions)?;
-                }
+                let common = ctx.draft().app().common();
+                let previous = common.granted_permissions().clone();
+                let granted = match change.apply(&previous, common.requested_permissions()) {
+                    Ok(granted) => granted,
+                    Err(err) => return err.downcast::<AccessRefused>().map(Err),
+                };
 
                 ctx.draft_mut()
-                    .update_permissions(&granted_permissions)
+                    .update_permissions(&granted)
                     .context("failed to update app permissions")?;
 
                 let new = ctx.draft().app().common().granted_permissions().clone();
 
-                Ok(AppUpdateResult::new(GrantedPermissionsChange::diff(
-                    &previous, &new,
-                )))
+                let change = GrantedPermissionsChange::diff(&previous, &new);
+                Ok(Ok(AppUpdateResult::new(change)))
             })
         })
         .await
         .map_err(anyhow::Error::msg)
-}
-
-/// The user may have picked a level while the app's request waited.
-fn ensure_app_may_change(
-    current: &SageGrantedPermissions,
-    new: &SageGrantedPermissions,
-) -> anyhow::Result<()> {
-    if new == current {
-        return Ok(());
-    }
-    current.ensure_app_may_add()
 }
 
 async fn emit_granted_permissions_change(
@@ -331,8 +360,8 @@ mod tests {
     use super::*;
     use crate::{
         FakeInstallSource, SageApp, SageAppManifestFile, SageAppPackageManifest,
-        SageAppPackageManifestParts, SageGrantedPermissionsInput, SageRequestedCapabilities,
-        SageRequestedNetworkPermissions, SageRequestedNetworkWhitelist, SageRequestedPermissions,
+        SageAppPackageManifestParts, SageGrantedPermissionsInput, SageNetworkWhitelistEntry,
+        SageRequestedCapabilities, SageRequestedNetworkPermissions, SageRequestedNetworkWhitelist,
         UserSageAppSource, install_app_from_source_for_test,
     };
 
@@ -534,24 +563,96 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_level_picked_while_an_app_waits_wins() {
+    /// An app that asked for sending and `site`, and the grant the user has made since.
+    fn ask(
+        now: &SageGrantedPermissionsInput,
+        approved: AskedPermissions,
+    ) -> (
+        SageGrantedPermissions,
+        anyhow::Result<SageGrantedPermissions>,
+    ) {
         let requested = SageRequestedPermissions::new(
-            SageRequestedNetworkPermissions::empty(),
-            SageRequestedCapabilities::new([], [UserBridgeCapability::WalletSendXch]),
+            SageRequestedNetworkPermissions::new([], [site()], []).unwrap(),
+            SageRequestedCapabilities::new(
+                [],
+                [
+                    UserBridgeCapability::WalletSendXch,
+                    UserBridgeCapability::WalletSignMessage,
+                    UserBridgeCapability::WalletGetSyncStatus,
+                ],
+            ),
         )
         .unwrap();
-        let custom = SageGrantedPermissionsInput::new([], [], BTreeMap::new());
-        let custom = custom.resolve(&requested).unwrap();
-        let asked = custom
-            .with_capability_added(&requested, UserBridgeCapability::WalletSendXch)
-            .unwrap();
-        assert!(ensure_app_may_change(&custom, &asked).is_ok());
+        let now = now.resolve(&requested).unwrap();
+        let change = PermissionChange::Add {
+            asked: send_and_site(),
+            approved,
+        };
+        let result = change.apply(&now, &requested);
+        (now, result)
+    }
 
+    fn site() -> SageNetworkWhitelistEntry {
+        network_whitelist_entry("https", "example.com")
+    }
+
+    fn send_and_site() -> AskedPermissions {
+        AskedPermissions {
+            capabilities: [UserBridgeCapability::WalletSendXch].into(),
+            network_whitelist: [PermissionGrantNetworkTarget {
+                entry: site(),
+                network_id: None,
+            }]
+            .into(),
+        }
+    }
+
+    fn is_refused(result: anyhow::Result<SageGrantedPermissions>) -> bool {
+        result.unwrap_err().is::<AccessRefused>()
+    }
+
+    #[test]
+    fn an_approved_request_keeps_what_the_user_changed_meanwhile() {
+        // The user added the sync status while the dialog was open. It must stay.
+        let sync = UserBridgeCapability::WalletGetSyncStatus;
+        let now = SageGrantedPermissionsInput::new([sync], [], BTreeMap::new());
+        let granted = ask(&now, send_and_site()).1.unwrap();
+        assert_eq!(
+            caps(granted.capabilities().copied()),
+            caps(BTreeSet::from([sync, UserBridgeCapability::WalletSendXch]))
+        );
+        assert_eq!(
+            entries(granted.network().whitelist_iter().cloned()),
+            [site()]
+        );
+    }
+
+    #[test]
+    fn a_request_never_brings_back_what_no_dialog_showed() {
+        // The dialog asked for the website only, because the app could send when it asked.
+        let approved = AskedPermissions {
+            capabilities: BTreeSet::new(),
+            ..send_and_site()
+        };
+        let send = [UserBridgeCapability::WalletSendXch];
+        let still = SageGrantedPermissionsInput::new(send, [], BTreeMap::new());
+        assert!(ask(&still, approved.clone()).1.is_ok());
+
+        let removed = SageGrantedPermissionsInput::new([], [], BTreeMap::new());
+        assert!(is_refused(ask(&removed, approved).1));
+
+        // With everything granted there was no dialog at all.
+        let removed = SageGrantedPermissionsInput::new(send, [], BTreeMap::new());
+        assert!(is_refused(ask(&removed, AskedPermissions::default()).1));
+        let all = SageGrantedPermissionsInput::new(send, [site()], BTreeMap::new());
+        let (now, result) = ask(&all, AskedPermissions::default());
+        assert_eq!(result.unwrap(), now);
+    }
+
+    #[test]
+    fn a_level_picked_while_an_app_waits_wins() {
         let picked = SageGrantedPermissionsInput::at_level(sage_auth::AccessLevel::ReadOnly, []);
-        let picked = picked.resolve(&requested).unwrap();
-        assert!(ensure_app_may_change(&picked, &asked).is_err());
-        assert!(ensure_app_may_change(&picked, &picked).is_ok());
+        assert!(is_refused(ask(&picked, send_and_site()).1));
     }
 
     #[tokio::test]

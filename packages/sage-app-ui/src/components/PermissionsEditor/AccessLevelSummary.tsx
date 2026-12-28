@@ -17,6 +17,14 @@ export function reachesWebsites(
   );
 }
 
+export function WebsiteWarning() {
+  return (
+    <p className='text-sm text-amber-700 dark:text-amber-300'>
+      This app can also contact websites, so it could send out what it reads.
+    </p>
+  );
+}
+
 interface AccessLevelSummaryProps {
   level: AccessLevel;
   /** The capabilities the app's manifest asks for. */
@@ -62,12 +70,7 @@ export function AccessLevelSummary({
           ) : null}
         </div>
       ) : null}
-      {contactsWebsites ? (
-        <p className='text-amber-700 dark:text-amber-300'>
-          This app can also contact websites, so it could send out what it
-          reads.
-        </p>
-      ) : null}
+      {contactsWebsites ? <WebsiteWarning /> : null}
     </div>
   );
 }

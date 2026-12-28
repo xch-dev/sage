@@ -1,14 +1,14 @@
-use super::request_capability_grant::ensure_user_has_not_fixed_access;
+use super::request_capability_grant::{ensure_user_has_not_fixed_access, grant_failed};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, GrantNetworkWhitelistOutcome,
-    RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest,
-    SageNetworkWhitelistEntry, UserBridgeCapability, grant_network_whitelist_entry,
-    parse_required_params,
+    AskedPermissions, BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    BridgeMethodCapability, BridgeTools, GrantNetworkWhitelistOutcome,
+    PermissionGrantNetworkTarget, RustBridgeApprovalBody, RustBridgeApprovalRequest,
+    RustBridgeRequest, SageNetworkWhitelistEntry, UserBridgeCapability,
+    grant_network_whitelist_entry, parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -98,8 +98,11 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
             tools.app_handle,
             tools.host_state,
             &ctx.app.id(),
-            params.network_id.as_deref(),
-            &params.entry,
+            PermissionGrantNetworkTarget {
+                entry: params.entry,
+                network_id: params.network_id.clone(),
+            },
+            AskedPermissions::approved(ctx.approved),
         )
         .await;
 
@@ -125,11 +128,7 @@ impl BridgeMethod for AppRequestNetworkWhitelistGrant {
                 }
             }
 
-            Err(err) => {
-                return Err(BridgeMethodHandleError::internal_error(format!(
-                    "failed to grant requested network whitelist entry: {err}"
-                )));
-            }
+            Err(err) => return Err(grant_failed("network whitelist entry", &err)),
         };
 
         Ok(Box::new(result))

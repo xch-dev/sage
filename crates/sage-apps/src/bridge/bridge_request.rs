@@ -166,7 +166,11 @@ async fn process_shared(
             return Ok(response.into());
         }
 
-        match method.approval_request(BridgeContext { app }, request) {
+        let ctx = || BridgeContext {
+            app,
+            approved: None,
+        };
+        match method.approval_request(ctx(), request) {
             Ok(Some(approval)) => {
                 return request_approval(
                     app_handle,
@@ -194,7 +198,7 @@ async fn process_shared(
             host_state: &app_handle.state::<AppsHostState>(),
         };
         Ok(StartedAppCall::Done(
-            method.handle(BridgeContext { app }, tools, request).await,
+            method.handle(ctx(), tools, request).await,
         ))
     };
 
@@ -268,6 +272,7 @@ async fn execute_approved_bridge_request(
         );
     }
 
+    let approved = pending.data.approval.body.clone();
     if pending.approve(None, now_ms).is_err() {
         return approval_expired(&request);
     }
@@ -277,7 +282,10 @@ async fn execute_approved_bridge_request(
         app_state,
         host_state: &app_handle.state::<AppsHostState>(),
     };
-    let context = BridgeContext { app: &origin.app };
+    let context = BridgeContext {
+        app: &origin.app,
+        approved: Some(&approved),
+    };
     let result = method.handle(context, tools, &request).await;
 
     bridge_handle_result_to_response(&request.id, method.name(), result)

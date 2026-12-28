@@ -11,7 +11,7 @@ use crate::{Capability, PermissionSet};
 #[serde(rename_all = "camelCase")]
 pub enum AccessLevel {
     ReadOnly,
-    /// Also send, sign, make offers and broadcast.
+    /// Also send, sign, make offers, broadcast and look up handles online.
     Transact,
 }
 

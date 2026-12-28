@@ -13,4 +13,8 @@ export {
   initialGrantedPermissionsInput,
   inputToGrantedPermissionsView,
 } from './utils';
-export { AccessLevelSummary, reachesWebsites } from './AccessLevelSummary';
+export {
+  AccessLevelSummary,
+  reachesWebsites,
+  WebsiteWarning,
+} from './AccessLevelSummary';

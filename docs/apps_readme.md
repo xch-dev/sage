@@ -110,7 +110,7 @@ The user can give an app an access level, **Read only** or **Transact**, instead
 - Other capabilities and websites are still the user's individual choices.
 - While a level is set, requests for more capabilities or websites fail with `permission_denied`. Asking for something already granted still succeeds. Check what you have with `app.getCapabilities`, and don't ask again.
 - An update that requires a wallet capability the app doesn't have waits until the user has reviewed it, even if the level includes that capability. If the level leaves it out, the user has to choose the app's access again.
-- An optional capability that's new in an update isn't added, even if the level includes it. The user can allow it in the app's access settings.
+- An optional capability that's new in an update isn't added while the level stays the same, even if the level includes it. The user can allow it in the app's access settings. If the update makes the user choose the app's access again, a level they pick then includes it, and the review lists it.
 
 ## Capabilities & API
 

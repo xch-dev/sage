@@ -122,7 +122,7 @@ Agents and the agent server settings live in their own database, `agents.sqlite`
 
 ## Security
 
-**What an agent reads leaves your computer.** The company that runs its AI model usually receives it: balances, addresses, transactions, and the address book if you allow that. Grant only what the task needs.
+**What an agent reads leaves your computer.** The company that runs its AI model usually receives it: balances, addresses, transactions, and the address book, which **Read only** includes. Grant only what the task needs.
 
 **An agent can be tricked.** Token names, descriptions, contact notes and handles are text that other people wrote, and some of it may be instructions meant for your agent. That's why you approve each send, signature and offer. Read what the dialog shows, not what the agent told you, and reject anything you didn't expect. `send_transaction` and the online lookups don't ask, so grant them only when needed.
 

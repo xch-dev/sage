@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::request_capability_grant::ensure_user_has_not_fixed_access;
+use super::request_capability_grant::{ensure_user_has_not_fixed_access, grant_failed};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
+    AskedPermissions, BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools,
     PermissionGrantCapabilityApproval, PermissionGrantNetworkTarget, RustBridgeApprovalBody,
     RustBridgeApprovalRequest, RustBridgeRequest, SageNetworkWhitelistEntry, UserBridgeCapability,
@@ -158,14 +158,7 @@ fn missing_grants(
         let network_whitelist = params
             .network_whitelist
             .iter()
-            .filter(|target| match target.network_id.as_deref() {
-                Some(network_id) => granted
-                    .network()
-                    .whitelist_by_network()
-                    .get(network_id)
-                    .is_none_or(|entries| !entries.contains(&target.entry)),
-                None => !granted.network().whitelist().contains(&target.entry),
-            })
+            .filter(|target| !granted.has_network_target(target))
             .cloned()
             .collect();
 
@@ -215,25 +208,20 @@ impl BridgeMethod for AppRequestPermissionGrants {
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params = normalized_params(parse_required_params(self, request)?)?;
-        let network_entries = params
-            .network_whitelist
-            .iter()
-            .map(|target| (target.network_id.clone(), target.entry.clone()))
-            .collect::<Vec<_>>();
+        let asked = AskedPermissions {
+            capabilities: params.capabilities.iter().copied().collect(),
+            network_whitelist: params.network_whitelist.iter().cloned().collect(),
+        };
 
         let update = grant_permissions(
             tools.app_handle,
             tools.host_state,
             &ctx.app.id(),
-            &params.capabilities,
-            &network_entries,
+            asked,
+            AskedPermissions::approved(ctx.approved),
         )
         .await
-        .map_err(|err| {
-            BridgeMethodHandleError::internal_error(format!(
-                "failed to grant requested permissions: {err}"
-            ))
-        })?;
+        .map_err(|err| grant_failed("permissions", &err))?;
 
         let change = update.change();
         let already_granted = change.capabilities().is_empty()

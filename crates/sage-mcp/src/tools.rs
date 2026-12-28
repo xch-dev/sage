@@ -531,7 +531,8 @@ static TOOLS: &[AgentTool] = &[
     ),
 ];
 
-/// What is ticked for a new agent: reading the wallet, but not the address book or known handles.
+/// What an agent without a level starts with: reading the wallet, but not the address book or known
+/// handles, which the Read only level does include.
 /// Written out, so that a new capability stays unticked until someone decides otherwise.
 const DEFAULT_CAPABILITIES: &[Capability] = &[
     Capability::WalletGetWallet,

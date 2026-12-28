@@ -633,7 +633,7 @@ syncEvent: "sync-event"
  */
 export type AccessLevel = "readOnly" | 
 /**
- * Also send, sign, make offers and broadcast.
+ * Also send, sign, make offers, broadcast and look up handles online.
  */
 "transact"
 export type Action = ({ type: "send" } & SendAction) | ({ type: "mint_nft" } & MintNftAction) | ({ type: "update_nft" } & UpdateNftAction) | ({ type: "fee" } & FeeAction)

@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, GrantCapabilityOutcome,
-    RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest, UserBridgeCapability,
-    get_user_capability_definition, grant_capability, parse_required_params,
+    AccessRefused, AskedPermissions, BridgeApprovalRequestResult, BridgeContext,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, BridgeTools,
+    GrantCapabilityOutcome, RustBridgeApprovalBody, RustBridgeApprovalRequest, RustBridgeRequest,
+    UserBridgeCapability, get_user_capability_definition, grant_capability, parse_required_params,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +34,14 @@ pub(super) fn ensure_user_has_not_fixed_access(
     ctx.app
         .with(|app| app.granted_permissions().ensure_app_may_add())
         .map_err(|err| BridgeMethodHandleError::new("permission_denied", err.to_string()))
+}
+
+/// Says why a permission the user approved couldn't be added.
+pub(super) fn grant_failed(what: &str, err: &anyhow::Error) -> BridgeMethodHandleError {
+    if err.is::<AccessRefused>() {
+        return BridgeMethodHandleError::new("permission_denied", err.to_string());
+    }
+    BridgeMethodHandleError::internal_error(format!("failed to grant requested {what}: {err}"))
 }
 
 fn ensure_capability_requestable_by_app(
@@ -105,6 +113,7 @@ impl BridgeMethod for AppRequestCapabilityGrant {
             tools.host_state,
             &ctx.app.id(),
             params.capability,
+            AskedPermissions::approved(ctx.approved),
         )
         .await
         {
@@ -127,11 +136,7 @@ impl BridgeMethod for AppRequestCapabilityGrant {
                 }
             }
 
-            Err(err) => {
-                return Err(BridgeMethodHandleError::internal_error(format!(
-                    "failed to grant requested capability: {err}"
-                )));
-            }
+            Err(err) => return Err(grant_failed("capability", &err)),
         };
 
         Ok(Box::new(result))

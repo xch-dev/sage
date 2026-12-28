@@ -6,8 +6,8 @@ use sage_wallet_methods::WalletMethod;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    AppState, AppsHostState, BridgeCapability, RustBridgeApprovalRequest, RustBridgeRequest,
-    SharedSageApp, SystemBridgeCapability, UserBridgeCapability,
+    AppState, AppsHostState, BridgeCapability, RustBridgeApprovalBody, RustBridgeApprovalRequest,
+    RustBridgeRequest, SharedSageApp, SystemBridgeCapability, UserBridgeCapability,
 };
 
 #[async_trait]
@@ -57,6 +57,8 @@ pub(crate) enum BridgeMethodCapability {
 #[derive(Debug)]
 pub(crate) struct BridgeContext<'a> {
     pub app: &'a SharedSageApp,
+    /// What the user approved, if a dialog asked them.
+    pub approved: Option<&'a RustBridgeApprovalBody>,
 }
 
 #[derive(Debug)]
