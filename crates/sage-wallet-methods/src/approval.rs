@@ -23,6 +23,8 @@ pub enum WalletApprovalBody {
     },
     SignCoinSpends {
         summary: WalletSignCoinSpendsApprovalSummary,
+        /// What XCH is called on this network.
+        ticker: String,
         #[serde(rename = "partialSign")]
         partial_sign: bool,
     },

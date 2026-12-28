@@ -31,7 +31,7 @@ impl From<GetNetworkResponse> for EnvironmentGetNetworkResult {
 
 /// What XCH is called on the network in use, for the amounts the user is shown.
 pub(crate) async fn xch_ticker(gate: &Gate) -> String {
-    match gate.owner().get_network(GetNetwork {}).await {
+    match gate.lookups().get_network(GetNetwork {}).await {
         Ok(current) => current.network.ticker,
         Err(_) => "XCH".to_string(),
     }

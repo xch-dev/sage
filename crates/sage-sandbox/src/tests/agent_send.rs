@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use reqwest::Client;
+use sage::Sage;
 use sage_api::GetSyncStatus;
 use sage_auth::{Capability, Gate, WalletScope};
 use sage_mcp::{
@@ -10,6 +11,7 @@ use sage_mcp::{
     start_agent_server,
 };
 use sage_wallet_methods::{WalletApprovalResponse, WalletSendXchApprovalResponse};
+use tokio::sync::RwLock;
 
 use super::*;
 use crate::wallet::start_wallets;
@@ -78,8 +80,8 @@ impl Mcp {
     }
 }
 
-async fn balance(gate: &Gate) -> u64 {
-    let status = gate.owner().get_sync_status(GetSyncStatus {}).await;
+async fn balance(sage: &RwLock<Sage>) -> u64 {
+    let status = sage.read().await.get_sync_status(GetSyncStatus {}).await;
     let balance = status.expect("no sync status").selectable_balance;
     balance.to_u64().expect("the balance isn't a number")
 }
@@ -93,7 +95,7 @@ async fn an_approved_send_happens_once() -> Result<()> {
     let [alice, bob] = &wallets[..] else {
         panic!("expected two wallets");
     };
-    let (alice_gate, bob_gate) = (Gate::new(alice.sage.clone()), Gate::new(bob.sage.clone()));
+    let bob_gate = Gate::new(bob.sage.clone());
 
     let store = AgentStore::open(dir.path()).await?;
     let enabled = AgentServerSettings {
@@ -114,7 +116,7 @@ async fn an_approved_send_happens_once() -> Result<()> {
     };
     let token = AgentToken::generate();
     store.insert_agent(&agent, &token.hash()).await?;
-    let broker = AgentBroker::new(bob_gate.clone(), store, Arc::new(NoHost));
+    let broker = AgentBroker::new(bob_gate, store, Arc::new(NoHost));
     let server = start_agent_server(broker.clone(), "1".to_string(), 0).await?;
     let (port, token) = (server.port(), token.expose().to_string());
 
@@ -169,15 +171,15 @@ async fn an_approved_send_happens_once() -> Result<()> {
     assert!(broker.pending().await?.is_empty());
 
     timeout(Duration::from_secs(10), async {
-        while balance(&alice_gate).await != 105 * MOJOS_PER_XCH {
+        while balance(&alice.sage).await != 105 * MOJOS_PER_XCH {
             sleep(Duration::from_millis(50)).await;
         }
     })
     .await?;
     // Long enough for a second send to arrive.
     sleep(Duration::from_millis(500)).await;
-    assert_eq!(balance(&alice_gate).await, 105 * MOJOS_PER_XCH);
-    assert_eq!(balance(&bob_gate).await, 95 * MOJOS_PER_XCH);
+    assert_eq!(balance(&alice.sage).await, 105 * MOJOS_PER_XCH);
+    assert_eq!(balance(&bob.sage).await, 95 * MOJOS_PER_XCH);
 
     server.stop().await;
     Ok(())

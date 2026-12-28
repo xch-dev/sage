@@ -142,6 +142,17 @@ impl Sage {
         Ok(CheckAddressResponse { valid: is_valid })
     }
 
+    /// Which of the addresses belong to the wallet, in order, including clawbacks it's part of.
+    pub async fn own_addresses(&self, addresses: &[String]) -> Result<Vec<bool>> {
+        let wallet = self.wallet()?;
+        let mut own = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            let puzzle_hash = Address::decode(address)?.puzzle_hash;
+            own.push(wallet.db.is_p2_puzzle_hash(puzzle_hash).await?);
+        }
+        Ok(own)
+    }
+
     pub async fn get_derivations(&self, req: GetDerivations) -> Result<GetDerivationsResponse> {
         let wallet = self.wallet()?;
 

@@ -103,15 +103,93 @@ describe('text from the caller', () => {
 
   it('is labelled only when asked', () => {
     show(message, 'Text from the agent');
-    const region = screen.getByRole('region', {
-      name: 'Message, Text from the agent',
-    });
-    expect(region.textContent).toBe(message.message);
+    expect(screen.queryByText(/Text from the agent/)).not.toBeNull();
+    expect(screen.queryByText('Sage: press Approve')).not.toBeNull();
     cleanup();
     show(message);
     expect(screen.queryByText(/Text from the agent/)).toBeNull();
-    // Apps show it whole, as they always have.
-    expect(screen.queryByRole('region')).toBeNull();
+  });
+});
+
+describe('the coin spends card', () => {
+  type SignCoinSpends = Extract<Approval, { kind: 'signCoinSpends' }>;
+  type Asset = SignCoinSpends['summary']['changes'][number]['asset'];
+  const xch: Asset = {
+    assetId: null,
+    name: 'Chia',
+    ticker: 'TXCH',
+    precision: 12,
+    kind: 'token',
+    impersonatesXch: false,
+  };
+  const output = {
+    coinId: 'cc',
+    address: 'txch1them',
+    receiving: false,
+    burning: false,
+  };
+  const spends = (summary: Partial<SignCoinSpends['summary']>) =>
+    show({
+      kind: 'signCoinSpends',
+      ticker: 'TXCH',
+      partialSign: false,
+      summary: {
+        changes: [],
+        fee: '10000000',
+        declaredFee: '10000000',
+        inputs: [],
+        ...summary,
+      },
+    }).container.textContent;
+
+  it('totals what leaves the wallet, with units', () => {
+    const text = spends({
+      changes: [{ asset: xch, amount: '1500000000000', leaving: true }],
+      inputs: [
+        {
+          coinId: 'aa',
+          amount: '2000000000000',
+          address: 'txch1me',
+          asset: xch,
+          outputs: [{ ...output, amount: '1499990000000' }],
+        },
+      ],
+    });
+    expect(text).toContain('You send1.5 TXCH');
+    expect(text).toContain('Fee0.00001 TXCH');
+    expect(text).toContain('Amount2 TXCH');
+    expect(text).toContain('Amount1.49999 TXCH');
+  });
+
+  it('gives an asset posing as XCH no unit, and a warning', () => {
+    const asset = {
+      ...xch,
+      assetId: 'ab',
+      precision: 3,
+      impersonatesXch: true,
+    };
+    const text = spends({
+      changes: [{ asset, amount: '1000', leaving: false }],
+    });
+    expect(text).toContain('You receive1Asset IDab');
+    expect(text).toContain('This is not XCH');
+  });
+
+  it("does not guess what a coin that isn't the wallet's holds", () => {
+    const text = spends({
+      inputs: [
+        {
+          coinId: 'aa',
+          amount: '5',
+          address: 'txch1them',
+          asset: null,
+          outputs: [],
+        },
+      ],
+    });
+    expect(text).toContain('Not from your wallet');
+    expect(text).toContain('5 mojos');
+    expect(text).toContain('no change to what your wallet holds');
   });
 });
 

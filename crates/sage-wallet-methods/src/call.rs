@@ -193,12 +193,12 @@ pub async fn ask_for_approval(
 
     let unreadable = |err: GateError| MethodError::internal_error(err.to_string());
     let open = gate
-        .owner()
+        .lookups()
         .get_wallet(GetWallet { fingerprint: None })
         .await
         .map_err(unreadable)?;
     let network = gate
-        .owner()
+        .lookups()
         .get_network(GetNetwork {})
         .await
         .map_err(unreadable)?;

@@ -34,6 +34,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
     ticker: 'TXCH',
     precision: 12,
     kind: 'token',
+    impersonatesXch: false,
   } as const;
 
   switch (kind) {
@@ -83,7 +84,9 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
       return {
         kind,
         partialSign: false,
+        ticker: 'TXCH',
         summary: {
+          changes: [{ asset: xch, amount: '10000000', leaving: true }],
           fee: '10000000',
           declaredFee: '10000000',
           inputs: [

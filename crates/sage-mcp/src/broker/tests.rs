@@ -122,8 +122,8 @@ impl Fixture {
             offset: 0,
             limit: 1,
         };
-        let owner = self.broker.gate().owner();
-        let key = owner.get_derivations(derivations).await.unwrap();
+        let sage = self.sage.read().await;
+        let key = sage.get_derivations(derivations).await.unwrap();
         json!({ "message": message, "publicKey": key.derivations[0].public_key })
     }
 

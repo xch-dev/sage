@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 
 use crate::{
     CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
-    WalletMethod,
+    WalletMethod, is_xch_label, xch_ticker,
 };
 use sage_auth::Gate;
 
@@ -135,11 +135,16 @@ pub struct WalletSignCoinSpendsApprovalAsset {
     pub ticker: Option<String>,
     pub precision: u8,
     pub kind: WalletSignCoinSpendsApprovalAssetKind,
+    /// Whether it isn't XCH but its name or ticker reads as if it were.
+    pub impersonates_xch: bool,
 }
 
 impl From<Asset> for WalletSignCoinSpendsApprovalAsset {
     fn from(asset: Asset) -> Self {
+        let impersonates_xch = asset.asset_id.is_some()
+            && (is_xch_label(asset.name.as_deref()) || is_xch_label(asset.ticker.as_deref()));
         Self {
+            impersonates_xch,
             asset_id: asset.asset_id,
             name: asset.name,
             ticker: asset.ticker,
@@ -193,9 +198,21 @@ impl From<TransactionInput> for WalletSignCoinSpendsApprovalInput {
     }
 }
 
+/// What the transaction does to the wallet's balance of one asset.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletSignCoinSpendsApprovalChange {
+    pub asset: WalletSignCoinSpendsApprovalAsset,
+    /// The difference, without a sign.
+    pub amount: String,
+    pub leaving: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsApprovalSummary {
+    /// Every asset the wallet ends up with more or less of. A fee paid by the wallet is included.
+    pub changes: Vec<WalletSignCoinSpendsApprovalChange>,
     /// The fee the transaction actually pays, including any that isn't declared.
     pub fee: WalletSignCoinSpendsAmount,
     /// The sum of the transaction's `RESERVE_FEE` conditions.
@@ -203,14 +220,49 @@ pub struct WalletSignCoinSpendsApprovalSummary {
     pub inputs: Vec<WalletSignCoinSpendsApprovalInput>,
 }
 
-impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
-    fn from(summary: TransactionSummary) -> Self {
+impl WalletSignCoinSpendsApprovalSummary {
+    /// `own` says which inputs are the wallet's.
+    fn new(summary: TransactionSummary, own: &[bool]) -> Self {
         Self {
+            changes: balance_changes(&summary.inputs, own),
             fee: summary.fee.into(),
             declared_fee: summary.declared_fee.into(),
             inputs: summary.inputs.into_iter().map(Into::into).collect(),
         }
     }
+}
+
+/// Adds up what the wallet's coins hold and what it gets back. Coins of no known asset aren't the
+/// wallet's, so they're left out.
+fn balance_changes(
+    inputs: &[TransactionInput],
+    own: &[bool],
+) -> Vec<WalletSignCoinSpendsApprovalChange> {
+    let mut changes: Vec<(&Asset, i128)> = Vec::new();
+    for (input, own) in inputs.iter().zip(own) {
+        let Some(asset) = &input.asset else { continue };
+        let value = |amount: &Amount| i128::from(amount.to_u64().unwrap_or_default());
+        let spent = if *own { value(&input.amount) } else { 0 };
+        let received = input.outputs.iter().filter(|output| output.receiving);
+        let change = received.map(|output| value(&output.amount)).sum::<i128>() - spent;
+
+        match changes
+            .iter_mut()
+            .find(|(a, _)| a.asset_id == asset.asset_id)
+        {
+            Some((_, total)) => *total += change,
+            None => changes.push((asset, change)),
+        }
+    }
+    changes
+        .into_iter()
+        .filter(|(_, change)| *change != 0)
+        .map(|(asset, change)| WalletSignCoinSpendsApprovalChange {
+            asset: asset.clone().into(),
+            amount: change.unsigned_abs().to_string(),
+            leaving: change < 0,
+        })
+        .collect()
 }
 
 fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), MethodError> {
@@ -253,7 +305,7 @@ pub(crate) async fn sign_coin_spends_approval(
     request: &SignCoinSpends,
 ) -> Result<WalletApprovalBody, MethodError> {
     let summary = gate
-        .owner()
+        .lookups()
         .view_coin_spends(ViewCoinSpends {
             coin_spends: request.coin_spends.clone(),
         })
@@ -261,11 +313,85 @@ pub(crate) async fn sign_coin_spends_approval(
         .map_err(|err| {
             MethodError::invalid_request(format!("failed to preview coin spends: {err}"))
         })?
-        .summary
-        .into();
+        .summary;
+    let addresses: Vec<String> = summary.inputs.iter().map(|i| i.address.clone()).collect();
+    let own = gate
+        .lookups()
+        .own_addresses(&addresses)
+        .await
+        .map_err(|err| MethodError::internal_error(err.to_string()))?;
 
     Ok(WalletApprovalBody::SignCoinSpends {
-        summary,
+        summary: WalletSignCoinSpendsApprovalSummary::new(summary, &own),
+        ticker: xch_ticker(gate).await,
         partial_sign: request.partial,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(asset_id: Option<&str>, ticker: &str) -> Asset {
+        Asset {
+            asset_id: asset_id.map(ToString::to_string),
+            name: None,
+            ticker: Some(ticker.to_string()),
+            precision: 3,
+            icon_url: None,
+            description: None,
+            is_sensitive_content: false,
+            is_visible: true,
+            revocation_address: None,
+            kind: AssetKind::Token,
+        }
+    }
+
+    /// An input of `amount`, with outputs as amount and whether the wallet receives it.
+    fn input(asset: Option<Asset>, amount: u64, outputs: &[(u64, bool)]) -> TransactionInput {
+        let output = |&(amount, receiving): &(u64, bool)| TransactionOutput {
+            coin_id: String::new(),
+            amount: Amount::u64(amount),
+            address: String::new(),
+            receiving,
+            burning: false,
+        };
+        TransactionInput {
+            coin_id: String::new(),
+            amount: Amount::u64(amount),
+            address: String::new(),
+            asset,
+            outputs: outputs.iter().map(output).collect(),
+        }
+    }
+
+    #[test]
+    fn changes_are_what_the_wallet_gains_and_loses() {
+        let xch = || Some(asset(None, "XCH"));
+        let cat = || Some(asset(Some("aa"), "xch"));
+        let inputs = [
+            // Two coins of the wallet's, with change and a fee of 5.
+            input(xch(), 1000, &[(600, false), (300, true)]),
+            input(xch(), 100, &[(95, true)]),
+            // Someone else pays the wallet a CAT and keeps the change.
+            input(cat(), 50, &[(20, true), (30, false)]),
+            // A coin of another kind that isn't the wallet's.
+            input(None, u64::MAX, &[(u64::MAX, false)]),
+        ];
+        let changes = balance_changes(&inputs, &[true, true, false, false]);
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|change| {
+                let fake = change.asset.impersonates_xch;
+                (change.amount.as_str(), change.leaving, fake)
+            })
+            .collect();
+        assert_eq!(changes, [("705", true, false), ("20", false, true)]);
+    }
+
+    #[test]
+    fn moving_coins_within_the_wallet_changes_nothing() {
+        let inputs = [input(Some(asset(None, "XCH")), 10, &[(10, true)])];
+        assert!(balance_changes(&inputs, &[true]).is_empty());
+    }
 }
