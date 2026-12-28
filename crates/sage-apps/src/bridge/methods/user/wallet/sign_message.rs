@@ -53,6 +53,10 @@ impl BridgeMethod for WalletSignMessage {
         true
     }
 
+    fn requires_signing(&self) -> bool {
+        true
+    }
+
     fn approval_request(
         &self,
         _ctx: BridgeContext<'_>,
@@ -76,9 +80,8 @@ impl BridgeMethod for WalletSignMessage {
     ) -> BridgeHandleResult {
         let params: WalletSignMessageParams = parse_required_params(self, request)?;
         let response = tools
-            .app_state
-            .lock()
-            .await
+            .lock_wallet()
+            .await?
             .sign_message_with_public_key(params.into())
             .await
             .map_err(|err| {

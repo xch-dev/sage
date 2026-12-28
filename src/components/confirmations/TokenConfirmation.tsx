@@ -1,7 +1,6 @@
 import { CoinRecord } from '@/bindings';
 import { CopyButton } from '@/components/CopyButton';
 import { MemoDisplay } from '@/components/MemoDisplay.tsx';
-import { formatNumber } from '@/i18n.ts';
 import { offersEnabled } from '@/lib/features';
 import { fromMojos } from '@/lib/utils';
 import { formatMemo, Memo } from '@/types/CoinMemo.ts';
@@ -23,7 +22,8 @@ type TokenOperationType =
   | 'issue'
   | 'send'
   | 'clawback'
-  | 'finalize_clawback';
+  | 'finalize_clawback'
+  | 'claim_clawback';
 
 interface TokenConfirmationProps {
   type: TokenOperationType;
@@ -131,6 +131,18 @@ export function TokenConfirmation({
         </Trans>
       ),
     },
+    claim_clawback: {
+      icon: CoinsIcon,
+      title: <Trans>Claim Clawback</Trans>,
+      variant: 'info' as const,
+      message: (
+        <Trans>
+          You are about to claim coins from a v1 clawback. This will send the
+          funds to your wallet, and the original sender will no longer be able
+          to claw it back.
+        </Trans>
+      ),
+    },
   };
 
   const { icon: Icon, title, variant, message } = config[type];
@@ -170,7 +182,7 @@ export function TokenConfirmation({
       {type === 'send' && currentMemo && (
         <ConfirmationCard>
           <div className='flex items-center justify-between'>
-            <div className='break-words whitespace-pre-wrap flex-1'>
+            <div className='wrap-break-word whitespace-pre-wrap flex-1'>
               <MemoDisplay memo={currentMemo} />
             </div>
             <CopyButton
@@ -200,13 +212,7 @@ export function TokenConfirmation({
                 <Trans>Amount</Trans>
               </div>
               <div className='font-medium'>
-                {formatNumber({
-                  value: amount ?? '0',
-                  style: 'decimal',
-                  minimumFractionDigits: 0,
-                  maximumFractionDigits: 0,
-                })}{' '}
-                {ticker}
+                {amount} {ticker}
               </div>
             </div>
 
@@ -225,7 +231,8 @@ export function TokenConfirmation({
       {(type === 'split' ||
         type === 'combine' ||
         type === 'clawback' ||
-        type === 'finalize_clawback') &&
+        type === 'finalize_clawback' ||
+        type === 'claim_clawback') &&
         coins && (
           <>
             <ConfirmationCard
@@ -248,11 +255,17 @@ export function TokenConfirmation({
                     one='Claw back # coin'
                     other='Claw back # coins'
                   />
-                ) : (
+                ) : type === 'finalize_clawback' ? (
                   <Plural
                     value={coinCount}
                     one='Finalize clawback # coin'
                     other='Finalize clawback # coins'
+                  />
+                ) : (
+                  <Plural
+                    value={coinCount}
+                    one='Claim clawback # coin'
+                    other='Claim clawback # coins'
                   />
                 )
               }
@@ -312,6 +325,12 @@ export function TokenConfirmation({
                         value={coinCount}
                         one='# finalized clawback'
                         other='# finalized clawbacks'
+                      />
+                    ) : type === 'claim_clawback' ? (
+                      <Plural
+                        value={coinCount}
+                        one='# claimed coin'
+                        other='# claimed coins'
                       />
                     ) : null}
                   </div>

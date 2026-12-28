@@ -1,3 +1,4 @@
+mod codec;
 mod encrypt;
 mod error;
 mod key_data;

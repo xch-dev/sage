@@ -1,11 +1,10 @@
 [package]
 name = "sage-rpc"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "An RPC server for Sage wallet."
 authors = ["Rigidity <me@rigidnetwork.com>"]
-homepage = "https://github.com/rigidity/sage"
 repository = "https://github.com/rigidity/sage"
 readme = { workspace = true }
 keywords = { workspace = true }
@@ -26,11 +25,13 @@ tracing = { workspace = true }
 serde = { workspace = true }
 rustls = { workspace = true }
 rustls-pemfile = { workspace = true }
-utoipa = "5.2.0"
+utoipa = "6.0.0"
 serde_json = { workspace = true }
 indexmap = { workspace = true }
 
 [dev-dependencies]
+sage-client = { workspace = true }
+reqwest = { workspace = true }
 tempfile = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 rand = { workspace = true }
@@ -38,3 +39,6 @@ rand_chacha = { workspace = true }
 bip39 = { workspace = true }
 chia-wallet-sdk = { workspace = true, features = ["peer-simulator"] }
 sage-wallet = { workspace = true }
+sage-database = { workspace = true }
+hex = { workspace = true }
+sqlx = { workspace = true, features = ["sqlite", "runtime-tokio"] }

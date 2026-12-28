@@ -1,4 +1,9 @@
-use std::{fs, str::FromStr};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    slice,
+    str::FromStr,
+};
 
 use bip39::Mnemonic;
 use chia_wallet_sdk::{
@@ -8,26 +13,37 @@ use chia_wallet_sdk::{
             master_to_wallet_unhardened_intermediate,
         },
         puzzle_types::{DeriveSynthetic, standard::StandardArgs},
+        sha2::Sha256,
     },
     prelude::*,
 };
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
 use sage_api::{
-    DeleteDatabase, DeleteDatabaseResponse, DeleteKey, DeleteKeyResponse, GenerateMnemonic,
-    GenerateMnemonicResponse, GetKey, GetKeyResponse, GetKeys, GetKeysResponse, GetSecretKey,
-    GetSecretKeyResponse, GetWalletAddress, GetWalletAddressResponse, ImportKey, ImportKeyResponse,
-    KeyInfo, KeyKind, Login, LoginResponse, Logout, LogoutResponse, RenameKey, RenameKeyResponse,
-    Resync, ResyncResponse, SecretKeyInfo, SetWalletEmoji, SetWalletEmojiResponse,
+    AddKey, AddKeyResponse, AddWatchAddresses, AddWatchAddressesResponse, DeleteDatabase,
+    DeleteDatabaseResponse, DeleteKey, DeleteKeyResponse, DeleteWallet, DeleteWalletResponse,
+    GenerateMnemonic, GenerateMnemonicResponse, GetKey, GetKeyResponse, GetKeys, GetKeysResponse,
+    GetSecretKey, GetSecretKeyResponse, GetWallet, GetWalletAddress, GetWalletAddressResponse,
+    GetWalletResponse, GetWallets, GetWalletsResponse, ImportWallet, ImportWalletResponse,
+    ImportWatchWallet, ImportWatchWalletResponse, KeyInfo, KeyKind, Login, LoginResponse, Logout,
+    LogoutResponse, RemoveWatchAddresses, RemoveWatchAddressesResponse, RenameWallet,
+    RenameWalletResponse, Resync, ResyncResponse, SecretKeyInfo, SetWalletEmoji,
+    SetWalletEmojiResponse, WalletInfo, WalletKind as ApiWalletKind,
 };
-use sage_config::Wallet;
+use sage_config::{Wallet, WalletKind as ConfigWalletKind};
 use sage_database::{Database, Derivation};
-use sqlx::query;
+use sage_wallet::{SyncCommand, WalletKind};
+use sqlx::{Connection, SqliteConnection, query, query_scalar, sqlite::SqliteConnectOptions};
 
-use crate::{Error, Result, Sage};
+use crate::{Error, Result, Sage, assign_fingerprint, watch_p2_puzzles};
 
 impl Sage {
     pub async fn login(&mut self, req: Login) -> Result<LoginResponse> {
+        // The keychain can hold keys that aren't wallets, and a wallet's key can be missing, so
+        // the wallet is checked before it's saved, since a saved fingerprint is opened on every
+        // start.
+        self.wallet_kind(req.fingerprint)?;
+
         self.config.global.fingerprint = Some(req.fingerprint);
         self.save_config()?;
         self.switch_wallet().await?;
@@ -35,10 +51,17 @@ impl Sage {
     }
 
     pub async fn logout(&mut self, _req: Logout) -> Result<LogoutResponse> {
-        self.config.global.fingerprint = None;
-        self.save_config()?;
-        self.switch_wallet().await?;
-        Ok(LogoutResponse {})
+        let previous = self.config.global.fingerprint.take();
+        if let Err(error) = self.save_app_config() {
+            self.config.global.fingerprint = previous;
+            return Err(error);
+        }
+        // Logout is already persisted and the local wallet is closed before
+        // we notify sync. A stopped receiver cannot keep the wallet open.
+        match self.switch_wallet().await {
+            Ok(()) | Err(Error::Send(_)) => Ok(LogoutResponse {}),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn resync(&mut self, req: Resync) -> Result<ResyncResponse> {
@@ -81,6 +104,16 @@ impl Sage {
 
         if req.delete_offers {
             query!("DELETE FROM offers").execute(&pool).await?;
+
+            // The funds of a partial offer are in a coin that only the offer's terms say how to
+            // spend, and the chain doesn't have those. So only the offers that are over are
+            // forgotten (2 and 3 are completed and cancelled). One that still holds funds is
+            // kept, even if its terms aren't known yet, since importing its offer string needs
+            // it. The coins of the forgotten ones stay, so that they aren't found on chain again
+            // as new offers.
+            query("DELETE FROM partial_offers WHERE status IN (2, 3)")
+                .execute(&pool)
+                .await?;
         }
 
         if req.delete_addresses {
@@ -108,12 +141,13 @@ impl Sage {
     }
 
     pub fn generate_mnemonic(&self, req: GenerateMnemonic) -> Result<GenerateMnemonicResponse> {
-        let mut rng = ChaCha20Rng::from_entropy();
+        let mut rng = ChaCha20Rng::try_from_rng(&mut SysRng)
+            .expect("failed to seed the mnemonic RNG from the OS");
         let mnemonic = if req.use_24_words {
-            let entropy: [u8; 32] = rng.r#gen();
+            let entropy: [u8; 32] = rng.random();
             Mnemonic::from_entropy(&entropy)?
         } else {
-            let entropy: [u8; 16] = rng.r#gen();
+            let entropy: [u8; 16] = rng.random();
             Mnemonic::from_entropy(&entropy)?
         };
         Ok(GenerateMnemonicResponse {
@@ -121,75 +155,49 @@ impl Sage {
         })
     }
 
-    pub async fn import_key(&mut self, req: ImportKey) -> Result<ImportKeyResponse> {
-        let mut key_hex = req.key.as_str();
+    pub async fn import_wallet(&mut self, req: ImportWallet) -> Result<ImportWalletResponse> {
+        let ParsedKey {
+            master_pk,
+            master_sk,
+            mnemonic,
+        } = parse_key(&req.key)?;
 
-        if key_hex.starts_with("0x") || key_hex.starts_with("0X") {
-            key_hex = &key_hex[2..];
-        }
+        let fingerprint = master_pk.get_fingerprint();
 
-        let (fingerprint, master_sk, master_pk) = if let Ok(bytes) = hex::decode(key_hex) {
-            if let Ok(master_pk) = bytes.clone().try_into() {
-                let master_pk = PublicKey::from_bytes(&master_pk)?;
-                let fingerprint = self.keychain.add_public_key(&master_pk)?;
-                (fingerprint, None, master_pk)
-            } else if let Ok(master_sk) = bytes.try_into() {
-                let master_sk = SecretKey::from_bytes(&master_sk)?;
-                let master_pk = master_sk.public_key();
-
-                let fingerprint = if req.save_secrets {
-                    self.keychain.add_secret_key(&master_sk, b"")?
-                } else {
-                    self.keychain.add_public_key(&master_pk)?
-                };
-
-                (fingerprint, Some(master_sk), master_pk)
-            } else {
-                return Err(Error::InvalidKey);
+        // A wallet whose key is missing from the keychain, such as after restoring an older
+        // `keys.bin`, is hidden from the wallet list. Importing its key again restores it.
+        let restoring = match self.wallet_entry(fingerprint).map(|wallet| &wallet.kind) {
+            Some(ConfigWalletKind::Watch { .. }) => {
+                return Err(Error::FingerprintCollision(fingerprint));
             }
-        } else {
-            let words: Vec<&str> = req.key.split_whitespace().collect();
-            let word_count = words.len();
-
-            if word_count != 12 && word_count != 24 {
-                return Err(Error::InvalidMnemonic(format!(
-                    "Expected 12 or 24 words, but got {word_count}."
-                )));
+            Some(ConfigWalletKind::Bls) if self.keychain.contains(fingerprint) => {
+                return Err(Error::WalletExists(fingerprint));
             }
-
-            let mnemonic = Mnemonic::from_str(&req.key).map_err(|e| match e {
-                bip39::Error::BadWordCount(count) => {
-                    Error::InvalidMnemonic(format!("Expected 12 or 24 words, but got {count}."))
-                }
-                bip39::Error::UnknownWord(idx) => Error::InvalidMnemonic(format!(
-                    "Word #{} ({}) is not a valid BIP39 word.",
-                    idx + 1,
-                    words.get(idx).copied().unwrap_or("unknown"),
-                )),
-                bip39::Error::InvalidChecksum => Error::InvalidMnemonic(
-                    "Invalid checksum. Please verify all words are correct and in the right order."
-                        .to_string(),
-                ),
-                _ => Error::InvalidMnemonic(format!("Invalid mnemonic: {e}")),
-            })?;
-            let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
-            let master_pk = master_sk.public_key();
-            let fingerprint = if req.save_secrets {
-                self.keychain.add_mnemonic(&mnemonic, b"")?
-            } else {
-                self.keychain.add_public_key(&master_pk)?
-            };
-
-            (fingerprint, Some(master_sk), master_pk)
+            Some(ConfigWalletKind::Bls) => true,
+            None => false,
         };
 
-        self.wallet_config.wallets.push(Wallet {
-            name: req.name,
-            fingerprint,
-            emoji: req.emoji,
-            ..Default::default()
-        });
-        self.config.global.fingerprint = Some(fingerprint);
+        // The keychain can hold keys that aren't wallets, so the key may already be there. It's
+        // reused, unless this import adds secrets that the keychain doesn't have yet.
+        self.store_key(
+            &master_pk,
+            master_sk.as_ref(),
+            mnemonic.as_ref(),
+            req.save_secrets,
+        )?;
+
+        if !restoring {
+            self.wallet_config.wallets.push(Wallet {
+                name: req.name,
+                fingerprint,
+                emoji: req.emoji,
+                ..Default::default()
+            });
+        }
+
+        if req.login {
+            self.config.global.fingerprint = Some(fingerprint);
+        }
 
         self.save_keychain()?;
         self.save_config()?;
@@ -250,46 +258,78 @@ impl Sage {
             self.switch_wallet().await?;
         }
 
-        Ok(ImportKeyResponse { fingerprint })
+        Ok(ImportWalletResponse { fingerprint })
     }
 
-    pub fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
+    pub async fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
+            let database = path.join(format!("{}.sqlite", req.network));
+
+            ensure_no_locked_partial_offers(slice::from_ref(&database)).await?;
+
             // Delete the specific SQLite file for this network
-            let db_file = path.join(format!("{}.sqlite", req.network));
-            if db_file.try_exists()? {
-                fs::remove_file(&db_file)?;
-            }
+            remove_sqlite_database(&database)?;
+        }
+
+        if req.shared {
+            remove_sqlite_database(&self.shared_db_path(req.fingerprint)?)?;
         }
 
         Ok(DeleteDatabaseResponse {})
     }
 
-    pub fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
-        self.keychain.remove(req.fingerprint);
+    pub async fn delete_wallet(&mut self, req: DeleteWallet) -> Result<DeleteWalletResponse> {
+        // The wallet's databases are deleted even when its key is kept, and the key alone
+        // can't get back what a partial offer holds.
+        let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
+        if path.try_exists()? {
+            // A skipped entry could contain the only copy of an offer's terms.
+            let mut databases = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let file = entry?.path();
+                if file.extension().is_some_and(|ext| ext == "sqlite") {
+                    databases.push(file);
+                }
+            }
+
+            ensure_no_locked_partial_offers(&databases).await?;
+        }
+
+        // A failed switch can leave the loaded wallet different from the selection.
+        if self.config.global.fingerprint == Some(req.fingerprint)
+            || self
+                .wallet
+                .as_ref()
+                .is_some_and(|wallet| wallet.fingerprint == req.fingerprint)
+        {
+            self.logout(Logout {}).await?;
+        }
+
+        let owns_key = self
+            .wallet_entry(req.fingerprint)
+            .is_some_and(|wallet| matches!(wallet.kind, ConfigWalletKind::Bls));
+        let original = self.wallet_config.clone();
         self.wallet_config
             .wallets
             .retain(|wallet| wallet.fingerprint != req.fingerprint);
 
-        if self.config.global.fingerprint == Some(req.fingerprint) {
-            self.config.global.fingerprint = None;
+        let remove_key = req.delete_keys && owns_key && !self.is_key_used(req.fingerprint);
+        if let Err(error) =
+            self.persist_wallet_deletion(req.fingerprint, remove_key, &original, &path)
+        {
+            self.wallet_config = original;
+            return Err(error);
         }
-
-        self.save_keychain()?;
-        self.save_config()?;
-
-        let path = self.path.join("wallets").join(req.fingerprint.to_string());
-        if path.try_exists()? {
-            fs::remove_dir_all(path)?;
+        if remove_key {
+            self.keychain.remove(req.fingerprint);
         }
-
-        Ok(DeleteKeyResponse {})
+        Ok(DeleteWalletResponse {})
     }
 
-    pub fn rename_key(&mut self, req: RenameKey) -> Result<RenameKeyResponse> {
+    pub fn rename_wallet(&mut self, req: RenameWallet) -> Result<RenameWalletResponse> {
         let Some(wallet) = self
             .wallet_config
             .wallets
@@ -302,7 +342,7 @@ impl Sage {
         wallet.name = req.name;
         self.save_config()?;
 
-        Ok(RenameKeyResponse {})
+        Ok(RenameWalletResponse {})
     }
 
     pub fn set_wallet_emoji(&mut self, req: SetWalletEmoji) -> Result<SetWalletEmojiResponse> {
@@ -321,31 +361,20 @@ impl Sage {
         Ok(SetWalletEmojiResponse {})
     }
 
-    pub fn get_key(&self, req: GetKey) -> Result<GetKeyResponse> {
+    pub fn get_wallet(&self, req: GetWallet) -> Result<GetWalletResponse> {
         let fingerprint = req.fingerprint.or(self.config.global.fingerprint);
 
         let Some(fingerprint) = fingerprint else {
-            return Ok(GetKeyResponse { key: None });
+            return Ok(GetWalletResponse { wallet: None });
         };
 
-        let wallet_config = self.wallet_config().cloned().unwrap_or_default();
-
-        let network_id = wallet_config.network.unwrap_or_else(|| self.network_id());
-
-        let Some(master_pk) = self.keychain.extract_public_key(fingerprint)? else {
-            return Ok(GetKeyResponse { key: None });
+        // Only fingerprints listed in `wallets.toml` are wallets.
+        let Some(wallet) = self.wallet_entry(fingerprint) else {
+            return Ok(GetWalletResponse { wallet: None });
         };
 
-        Ok(GetKeyResponse {
-            key: Some(KeyInfo {
-                name: wallet_config.name,
-                fingerprint,
-                public_key: hex::encode(master_pk.to_bytes()),
-                kind: KeyKind::Bls,
-                has_secrets: self.keychain.has_secret_key(fingerprint),
-                network_id,
-                emoji: wallet_config.emoji,
-            }),
+        Ok(GetWalletResponse {
+            wallet: self.wallet_info(wallet)?,
         })
     }
 
@@ -363,34 +392,371 @@ impl Sage {
         })
     }
 
-    pub fn get_keys(&self, _req: GetKeys) -> Result<GetKeysResponse> {
-        let mut keys = Vec::new();
+    pub fn get_wallets(&self, _req: GetWallets) -> Result<GetWalletsResponse> {
+        let mut wallets = Vec::new();
 
         for wallet in &self.wallet_config.wallets {
-            let Some(master_pk) = self.keychain.extract_public_key(wallet.fingerprint)? else {
-                continue;
-            };
+            if let Some(info) = self.wallet_info(wallet)? {
+                wallets.push(info);
+            }
+        }
 
-            keys.push(KeyInfo {
-                name: wallet.name.clone(),
-                fingerprint: wallet.fingerprint,
-                public_key: hex::encode(master_pk.to_bytes()),
-                kind: KeyKind::Bls,
-                has_secrets: self.keychain.has_secret_key(wallet.fingerprint),
-                network_id: wallet.network.clone().unwrap_or_else(|| self.network_id()),
-                emoji: wallet.emoji.clone(),
-            });
+        Ok(GetWalletsResponse { wallets })
+    }
+
+    pub fn get_key(&self, req: GetKey) -> Result<GetKeyResponse> {
+        Ok(GetKeyResponse {
+            key: self.key_info(req.fingerprint)?,
+        })
+    }
+
+    pub fn get_keys(&self, _req: GetKeys) -> Result<GetKeysResponse> {
+        let mut fingerprints: Vec<u32> = self.keychain.fingerprints().collect();
+        fingerprints.sort_unstable();
+
+        let mut keys = Vec::new();
+
+        for fingerprint in fingerprints {
+            if let Some(key) = self.key_info(fingerprint)? {
+                keys.push(key);
+            }
         }
 
         Ok(GetKeysResponse { keys })
+    }
+
+    fn key_info(&self, fingerprint: u32) -> Result<Option<KeyInfo>> {
+        let Some(master_pk) = self.keychain.extract_public_key(fingerprint)? else {
+            return Ok(None);
+        };
+
+        Ok(Some(KeyInfo {
+            fingerprint,
+            kind: KeyKind::Bls,
+            public_key: hex::encode(master_pk.to_bytes()),
+            has_secrets: self.keychain.has_secret_key(fingerprint),
+        }))
+    }
+
+    /// Describes a wallet. Returns `None` for a BLS wallet whose key is missing from the
+    /// keychain.
+    fn wallet_info(&self, wallet: &Wallet) -> Result<Option<WalletInfo>> {
+        let network_id = wallet
+            .network
+            .clone()
+            .unwrap_or_else(|| self.default_network().network_id());
+
+        let kind = match &wallet.kind {
+            ConfigWalletKind::Bls => {
+                if !self.keychain.contains(wallet.fingerprint) {
+                    return Ok(None);
+                }
+
+                ApiWalletKind::Bls
+            }
+            ConfigWalletKind::Watch { p2_puzzle_hashes } => {
+                let prefix = wallet
+                    .network
+                    .as_deref()
+                    .and_then(|name| self.network_list.by_name(name))
+                    .unwrap_or_else(|| self.default_network())
+                    .prefix();
+
+                ApiWalletKind::Watch {
+                    addresses: p2_puzzle_hashes
+                        .iter()
+                        .map(|&p2_puzzle_hash| {
+                            Ok(Address::new(p2_puzzle_hash, prefix.clone()).encode()?)
+                        })
+                        .collect::<Result<_>>()?,
+                }
+            }
+        };
+
+        Ok(Some(WalletInfo {
+            name: wallet.name.clone(),
+            fingerprint: wallet.fingerprint,
+            kind,
+            network_id,
+            emoji: wallet.emoji.clone(),
+        }))
+    }
+
+    pub async fn import_watch_wallet(
+        &mut self,
+        req: ImportWatchWallet,
+    ) -> Result<ImportWatchWalletResponse> {
+        let p2_puzzle_hashes = parse_watch_addresses(req.addresses)?;
+
+        if p2_puzzle_hashes.is_empty() {
+            return Err(Error::NoWatchAddresses);
+        }
+
+        let sorted = sorted_set(&p2_puzzle_hashes);
+
+        if let Some(existing) = self.wallet_config.wallets.iter().find(|wallet| {
+            matches!(&wallet.kind, ConfigWalletKind::Watch { p2_puzzle_hashes } if sorted_set(p2_puzzle_hashes) == sorted)
+        }) {
+            return Err(Error::WalletExists(existing.fingerprint));
+        }
+
+        // A watch wallet has no key to take a fingerprint from, so it's hashed from the set of
+        // addresses it's imported with. It stays the same when addresses are added or removed.
+        let mut hasher = Sha256::new();
+        for p2_puzzle_hash in &sorted {
+            hasher.update(p2_puzzle_hash);
+        }
+        let seed = hasher.finalize();
+
+        let fingerprint =
+            assign_fingerprint(&seed, |fingerprint| self.fingerprint_taken(fingerprint))
+                .ok_or(Error::NoFreeFingerprint)?;
+
+        self.wallet_config.wallets.push(Wallet {
+            name: req.name,
+            fingerprint,
+            emoji: req.emoji,
+            kind: ConfigWalletKind::Watch { p2_puzzle_hashes },
+            ..Default::default()
+        });
+
+        if req.login {
+            self.config.global.fingerprint = Some(fingerprint);
+        }
+
+        self.save_config()?;
+
+        if req.login {
+            self.switch_wallet().await?;
+        }
+
+        Ok(ImportWatchWalletResponse { fingerprint })
+    }
+
+    pub async fn add_watch_addresses(
+        &mut self,
+        req: AddWatchAddresses,
+    ) -> Result<AddWatchAddressesResponse> {
+        let new = parse_watch_addresses(req.addresses)?;
+
+        let p2_puzzle_hashes = self.watch_wallet_mut(req.fingerprint)?;
+
+        for p2_puzzle_hash in new {
+            if !p2_puzzle_hashes.contains(&p2_puzzle_hash) {
+                p2_puzzle_hashes.push(p2_puzzle_hash);
+            }
+        }
+
+        self.save_config()?;
+        self.update_watched_p2_puzzles(req.fingerprint).await?;
+
+        Ok(AddWatchAddressesResponse {})
+    }
+
+    pub async fn remove_watch_addresses(
+        &mut self,
+        req: RemoveWatchAddresses,
+    ) -> Result<RemoveWatchAddressesResponse> {
+        let removed = parse_watch_addresses(req.addresses)?;
+
+        let p2_puzzle_hashes = self.watch_wallet_mut(req.fingerprint)?;
+
+        let remaining: Vec<Bytes32> = p2_puzzle_hashes
+            .iter()
+            .copied()
+            .filter(|p2_puzzle_hash| !removed.contains(p2_puzzle_hash))
+            .collect();
+
+        if remaining.is_empty() {
+            return Err(Error::NoWatchAddresses);
+        }
+
+        *p2_puzzle_hashes = remaining;
+
+        self.save_config()?;
+        self.update_watched_p2_puzzles(req.fingerprint).await?;
+
+        Ok(RemoveWatchAddressesResponse {})
+    }
+
+    fn watch_wallet_mut(&mut self, fingerprint: u32) -> Result<&mut Vec<Bytes32>> {
+        let wallet = self
+            .wallet_config
+            .wallets
+            .iter_mut()
+            .find(|wallet| wallet.fingerprint == fingerprint)
+            .ok_or(Error::UnknownFingerprint)?;
+
+        match &mut wallet.kind {
+            ConfigWalletKind::Watch { p2_puzzle_hashes } => Ok(p2_puzzle_hashes),
+            ConfigWalletKind::Bls => Err(Error::NotWatchWallet(fingerprint)),
+        }
+    }
+
+    /// Brings the open watch wallet's database in line with `wallets.toml`, and subscribes to
+    /// newly watched puzzle hashes, so they sync without a full resync. Other wallets catch up
+    /// the next time they're opened.
+    async fn update_watched_p2_puzzles(&self, fingerprint: u32) -> Result<()> {
+        let Some(wallet) = self
+            .wallet
+            .as_ref()
+            .filter(|wallet| wallet.fingerprint == fingerprint)
+        else {
+            return Ok(());
+        };
+
+        let p2_puzzle_hashes = self
+            .watched_p2_puzzle_hashes(fingerprint)
+            .ok_or(Error::NotWatchWallet(fingerprint))?;
+
+        let added = watch_p2_puzzles(&wallet.db, p2_puzzle_hashes).await?;
+
+        if !added.is_empty() {
+            self.command_sender
+                .send(SyncCommand::SubscribePuzzles {
+                    puzzle_hashes: added,
+                })
+                .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Whether a new wallet without a BLS key can't use this fingerprint. Besides existing
+    /// wallets, this avoids keys in the keychain, whose wallets would use their fingerprint,
+    /// and databases left behind by wallets that are no longer listed.
+    fn fingerprint_taken(&self, fingerprint: u32) -> bool {
+        self.wallet_entry(fingerprint).is_some()
+            || self.keychain.contains(fingerprint)
+            || self
+                .path
+                .join("wallets")
+                .join(fingerprint.to_string())
+                .exists()
+    }
+
+    /// Adds a BLS key to the keychain, and returns whether the keychain changed. A key that's
+    /// already there is kept, unless this adds a secret key or mnemonic that it doesn't have.
+    fn store_key(
+        &mut self,
+        master_pk: &PublicKey,
+        master_sk: Option<&SecretKey>,
+        mnemonic: Option<&Mnemonic>,
+        save_secrets: bool,
+    ) -> Result<bool> {
+        let fingerprint = master_pk.get_fingerprint();
+        let store_secrets = save_secrets && master_sk.is_some();
+
+        // Fingerprints are only 32 bits, so a different key can have the same one. Replacing the
+        // stored key with it would silently change the wallet that uses it.
+        let existing = match self.keychain.extract_public_key(fingerprint)? {
+            Some(existing_pk) if existing_pk != *master_pk => {
+                return Err(Error::KeyConflict(fingerprint));
+            }
+            Some(_) => {
+                let (existing_mnemonic, existing_sk) =
+                    self.keychain.extract_secrets(fingerprint, b"")?;
+
+                let adds_secrets = store_secrets
+                    && (existing_sk.is_none()
+                        || (mnemonic.is_some() && existing_mnemonic.is_none()));
+
+                if !adds_secrets {
+                    return Ok(false);
+                }
+
+                Some(existing_sk)
+            }
+            None => None,
+        };
+
+        self.keychain.remove(fingerprint);
+
+        let stored = match (mnemonic, master_sk) {
+            (Some(mnemonic), _) if store_secrets => self.keychain.add_mnemonic(mnemonic, b""),
+            (None, Some(master_sk)) if store_secrets => {
+                self.keychain.add_secret_key(master_sk, b"")
+            }
+            _ => self.keychain.add_public_key(master_pk),
+        };
+
+        // If the new entry can't be stored, the old one is put back rather than lost.
+        if let Err(error) = stored {
+            match existing {
+                Some(Some(existing_sk)) => {
+                    self.keychain.add_secret_key(&existing_sk, b"")?;
+                }
+                Some(None) => {
+                    self.keychain.add_public_key(master_pk)?;
+                }
+                None => {}
+            }
+
+            return Err(error.into());
+        }
+
+        Ok(true)
+    }
+
+    /// Adds a BLS key to the keychain without creating a wallet for it.
+    pub fn add_key(&mut self, req: AddKey) -> Result<AddKeyResponse> {
+        let ParsedKey {
+            master_pk,
+            master_sk,
+            mnemonic,
+        } = parse_key(&req.key)?;
+
+        if !self.store_key(&master_pk, master_sk.as_ref(), mnemonic.as_ref(), true)? {
+            return Err(Error::KeyExists(master_pk.get_fingerprint()));
+        }
+
+        self.save_keychain()?;
+
+        Ok(AddKeyResponse {
+            fingerprint: master_pk.get_fingerprint(),
+        })
+    }
+
+    /// Removes a key from the keychain. A key that a wallet uses can only be removed along with
+    /// the wallet, since the wallet can't be used without it.
+    pub fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
+        if self.is_key_used(req.fingerprint) {
+            return Err(Error::KeyInUse(req.fingerprint));
+        }
+
+        if !self.keychain.remove(req.fingerprint) {
+            return Err(Error::UnknownFingerprint);
+        }
+
+        self.save_keychain()?;
+
+        Ok(DeleteKeyResponse {})
     }
 
     pub async fn get_wallet_address(
         &self,
         req: GetWalletAddress,
     ) -> Result<GetWalletAddressResponse> {
-        let Some(master_pk) = self.keychain.extract_public_key(req.fingerprint)? else {
-            return Err(Error::UnknownFingerprint);
+        let kind = self.wallet_kind(req.fingerprint)?;
+
+        let network = self
+            .network_list
+            .by_name(&req.network_id)
+            .ok_or(Error::UnknownFingerprint)?;
+
+        let prefix = network.prefix();
+
+        // Watch wallets don't make change, so a change address doesn't replace their first
+        // watched address.
+        let WalletKind::Bls { intermediate_pk } = kind else {
+            let p2_puzzle_hash = self
+                .watched_p2_puzzle_hashes(req.fingerprint)
+                .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())
+                .ok_or(Error::NoWatchAddresses)?;
+
+            return Ok(GetWalletAddressResponse {
+                address: Address::new(p2_puzzle_hash, prefix).encode()?,
+            });
         };
 
         // Return the change_address override directly if one is configured
@@ -407,14 +773,6 @@ impl Sage {
                 address: change_address.clone(),
             });
         }
-
-        let network = self
-            .network_list
-            .by_name(&req.network_id)
-            .ok_or(Error::UnknownFingerprint)?;
-
-        let prefix = network.prefix();
-        let intermediate_pk = master_to_wallet_unhardened_intermediate(&master_pk);
 
         // Try to read the current receive address from the wallet's DB
         let p2_puzzle_hash = self
@@ -456,4 +814,160 @@ impl Sage {
         let index = tx.unused_derivation_index(hardened).await?;
         Ok(tx.custody_p2_puzzle_hash(index, hardened).await.ok())
     }
+}
+
+/// A BLS key given as a mnemonic, or a hex encoded secret or public key.
+struct ParsedKey {
+    master_pk: PublicKey,
+    master_sk: Option<SecretKey>,
+    mnemonic: Option<Mnemonic>,
+}
+
+fn parse_key(key: &str) -> Result<ParsedKey> {
+    let mut key_hex = key;
+
+    if key_hex.starts_with("0x") || key_hex.starts_with("0X") {
+        key_hex = &key_hex[2..];
+    }
+
+    let (master_pk, master_sk, mnemonic) = if let Ok(bytes) = hex::decode(key_hex) {
+        if let Ok(master_pk) = bytes.clone().try_into() {
+            (PublicKey::from_bytes(&master_pk)?, None, None)
+        } else if let Ok(master_sk) = bytes.try_into() {
+            let master_sk = SecretKey::from_bytes(&master_sk)?;
+            (master_sk.public_key(), Some(master_sk), None)
+        } else {
+            return Err(Error::InvalidKey);
+        }
+    } else {
+        let words: Vec<&str> = key.split_whitespace().collect();
+        let word_count = words.len();
+
+        if word_count != 12 && word_count != 24 {
+            return Err(Error::InvalidMnemonic(format!(
+                "Expected 12 or 24 words, but got {word_count}."
+            )));
+        }
+
+        let mnemonic = Mnemonic::from_str(key).map_err(|e| match e {
+            bip39::Error::BadWordCount(count) => {
+                Error::InvalidMnemonic(format!("Expected 12 or 24 words, but got {count}."))
+            }
+            bip39::Error::UnknownWord(idx) => Error::InvalidMnemonic(format!(
+                "Word #{} ({}) is not a valid BIP39 word.",
+                idx + 1,
+                words.get(idx).copied().unwrap_or("unknown"),
+            )),
+            bip39::Error::InvalidChecksum => Error::InvalidMnemonic(
+                "Invalid checksum. Please verify all words are correct and in the right order."
+                    .to_string(),
+            ),
+            _ => Error::InvalidMnemonic(format!("Invalid mnemonic: {e}")),
+        })?;
+        let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
+        (master_sk.public_key(), Some(master_sk), Some(mnemonic))
+    };
+
+    Ok(ParsedKey {
+        master_pk,
+        master_sk,
+        mnemonic,
+    })
+}
+
+fn sorted_set(p2_puzzle_hashes: &[Bytes32]) -> Vec<Bytes32> {
+    let mut sorted = p2_puzzle_hashes.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
+}
+
+/// Decodes addresses for a watch wallet, without duplicates and in the order given. Their prefix
+/// isn't checked: only the puzzle hashes are stored, and the wallet's network decides how they're
+/// shown, so addresses for another network can be imported before switching the wallet to it.
+fn parse_watch_addresses(addresses: Vec<String>) -> Result<Vec<Bytes32>> {
+    let mut p2_puzzle_hashes = Vec::new();
+
+    for address in addresses {
+        let address = Address::decode(address.trim())?;
+
+        if !p2_puzzle_hashes.contains(&address.puzzle_hash) {
+            p2_puzzle_hashes.push(address.puzzle_hash);
+        }
+    }
+
+    Ok(p2_puzzle_hashes)
+}
+
+/// Removes a database file, along with its write-ahead log and shared memory files, which would
+/// otherwise be left behind.
+/// Fails if any of the wallet databases has a partial offer that still holds funds, with terms
+/// that are saved nowhere else. Without the terms, the funds can't be clawed back, even by
+/// restoring the wallet from its mnemonic.
+///
+/// An offer whose terms aren't known doesn't count, since anyone can make a wallet find one.
+/// A database from before partial offers has none. But one that can't be read might have
+/// some, so that fails too rather than letting the only copy of the terms be deleted.
+async fn ensure_no_locked_partial_offers(databases: &[PathBuf]) -> Result<()> {
+    let mut count = 0;
+
+    for path in databases {
+        if !path.try_exists()? {
+            continue;
+        }
+
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+
+        let mut connection = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(Error::PartialOfferCheck)?;
+
+        let result = count_locked_partial_offers(&mut connection).await;
+        connection.close().await.ok();
+
+        count += result.map_err(Error::PartialOfferCheck)?;
+    }
+
+    if count > 0 {
+        return Err(Error::PartialOffersHoldFunds(count));
+    }
+
+    Ok(())
+}
+
+async fn count_locked_partial_offers(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<i64, sqlx::Error> {
+    let has_partial_offers: i64 = query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_offers'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+
+    if has_partial_offers == 0 {
+        return Ok(0);
+    }
+
+    query_scalar(
+        "
+        SELECT COUNT(*) FROM partial_offers
+        WHERE coin_hash IS NOT NULL AND price_numerator IS NOT NULL AND status IN (0, 1, 4)
+        ",
+    )
+    .fetch_one(connection)
+    .await
+}
+
+fn remove_sqlite_database(path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = PathBuf::from(file);
+
+        if file.try_exists()? {
+            fs::remove_file(&file)?;
+        }
+    }
+
+    Ok(())
 }

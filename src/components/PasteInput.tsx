@@ -53,7 +53,7 @@ export const PasteInput = forwardRef<HTMLInputElement, PasteInputProps>(
           placeholder={placeholder}
           className={cn(
             onScanImage ? 'pr-16' : 'pr-10',
-            'w-full focus:outline-none select-none',
+            'w-full focus:outline-hidden select-none',
             truncate && 'truncate',
           )}
           onChange={onChange}
@@ -72,6 +72,7 @@ export const PasteInput = forwardRef<HTMLInputElement, PasteInputProps>(
               />
               <button
                 type='button'
+                tabIndex={-1}
                 aria-label={t`Scan QR code from an image`}
                 className='h-4 w-4 p-0 border-0 bg-transparent text-muted-foreground hover:text-foreground cursor-pointer shrink-0'
                 onClick={() => fileInputRef.current?.click()}
@@ -82,6 +83,7 @@ export const PasteInput = forwardRef<HTMLInputElement, PasteInputProps>(
           )}
           <button
             type='button'
+            tabIndex={-1}
             aria-label={
               isMobile
                 ? t`Scan QR code with the camera`

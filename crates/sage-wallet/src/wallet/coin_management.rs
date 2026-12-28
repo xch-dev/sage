@@ -1,8 +1,13 @@
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{driver::coin_amount, prelude::*};
 
 use crate::WalletError;
 
 use super::Wallet;
+
+/// The most coins a split can create. A transaction can cost at most half a block, which with
+/// each new coin's condition and bytes comes to somewhere under 2,000 coins, so this leaves room
+/// for the rest of the spend and keeps an unreasonable count from being attempted at all.
+pub const MAX_SPLIT_OUTPUTS: usize = 1000;
 
 impl Wallet {
     pub async fn combine(
@@ -24,6 +29,14 @@ impl Wallet {
         output_count: usize,
         fee: u64,
     ) -> Result<Vec<CoinSpend>, WalletError> {
+        if output_count == 0 || output_count > MAX_SPLIT_OUTPUTS {
+            return Err(WalletError::InvalidSplitOutputCount(output_count));
+        }
+
+        if selected_coin_ids.is_empty() {
+            return Err(WalletError::NoCoinsSelected);
+        }
+
         let mut ctx = SpendContext::new();
 
         let mut spends = self
@@ -43,16 +56,21 @@ impl Wallet {
             spends.cats[&Id::Existing(asset_id)].selected_amount()
         } else {
             let total = spends.xch.selected_amount();
-            if fee > total {
+            if u128::from(fee) > total {
                 return Err(WalletError::InsufficientFunds);
             }
             total
         };
 
         let mut remaining_count = output_count;
-        let mut remaining_amount = total - if asset_id.is_none() { fee } else { 0 };
+        let mut remaining_amount = total
+            - if asset_id.is_none() {
+                u128::from(fee)
+            } else {
+                0
+            };
 
-        let max_individual_amount = remaining_amount.div_ceil(output_count as u64);
+        let max_individual_amount = remaining_amount.div_ceil(output_count as u128);
         let derivations_needed = output_count.div_ceil(selected_coin_ids.len()) as u32;
 
         let puzzle_hashes = if let Some(change_p2_puzzle_hash) = self.change_p2_puzzle_hash {
@@ -75,7 +93,7 @@ impl Wallet {
                 actions.push(Action::send(
                     asset_id.map_or(Id::Xch, Id::Existing),
                     puzzle_hash,
-                    amount,
+                    coin_amount(amount)?,
                     if asset_id.is_some() {
                         ctx.hint(puzzle_hash)?
                     } else {
@@ -166,6 +184,40 @@ mod tests {
             test.wallet.db.selectable_cat_coins(asset_id).await?.len(),
             1
         );
+
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_split_rejects_invalid_counts() -> anyhow::Result<()> {
+        let test = TestWallet::new(1000).await?;
+
+        let coin_ids: Vec<Bytes32> = test
+            .wallet
+            .db
+            .selectable_xch_coins()
+            .await?
+            .iter()
+            .map(Coin::coin_id)
+            .collect();
+
+        for output_count in [0, MAX_SPLIT_OUTPUTS + 1, usize::MAX] {
+            assert!(matches!(
+                test.wallet.split(coin_ids.clone(), output_count, 0).await,
+                Err(WalletError::InvalidSplitOutputCount(count)) if count == output_count
+            ));
+        }
+
+        assert!(matches!(
+            test.wallet.split(Vec::new(), 2, 0).await,
+            Err(WalletError::NoCoinsSelected)
+        ));
+
+        // The most outputs allowed are fine. Submitting the split is slow, so it's only built.
+        test.wallet
+            .split(coin_ids, MAX_SPLIT_OUTPUTS, 0)
+            .await
+            .expect("the maximum output count is allowed");
 
         Ok(())
     }

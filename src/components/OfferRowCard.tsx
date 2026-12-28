@@ -2,6 +2,8 @@ import { OfferRecord } from '@/bindings';
 import { CancelOffersFlow } from '@/components/dialogs/CancelOffersFlow';
 import { DeleteOfferDialog } from '@/components/dialogs/DeleteOfferDialog';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
+import { partialCancelText } from '@/components/PartialOfferProgress';
+import { OfferTileCard, offerSummaryLabel } from '@/components/OfferTileCard';
 import { SelectableCard, SelectionState } from '@/components/SelectableCard';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,7 +16,13 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
+import { CardSize } from '@/hooks/useNftParams';
 import { deleteOffers } from '@/lib/offers';
+import {
+  canCancelOffer,
+  canDeleteOffer,
+  isPartialOffer,
+} from '@/lib/partialOffers';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
@@ -31,101 +39,120 @@ interface OfferRowCardProps {
   record: OfferRecord;
   refresh: () => void;
   selectionState?: SelectionState;
+  size?: CardSize;
 }
 
 export function OfferRowCard({
   record,
   refresh,
   selectionState = null,
+  size = CardSize.Large,
 }: OfferRowCardProps) {
   const navigate = useNavigate();
   const { isTransactionDisabled } = useWallet();
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
+  // An expired partial offer can't be taken, but still holds what wasn't.
+  const isReclaim = isPartialOffer(record) && record.status === 'expired';
+
+  const actions = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant='ghost'
+          size='icon'
+          className='-mr-1.5 shrink-0'
+          onClick={(e) => e.stopPropagation()}
+        >
+          <MoreVertical className='h-5 w-5' aria-hidden='true' />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align='end'>
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              writeText(record.offer);
+            }}
+            // The offer string isn't known for a partial offer found on chain.
+            disabled={!record.offer}
+          >
+            <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
+            <span>
+              <Trans>Copy</Trans>
+            </span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsDeleteOpen(true);
+            }}
+            disabled={!canDeleteOffer(record)}
+          >
+            <TrashIcon className='mr-2 h-4 w-4' aria-hidden='true' />
+            <span>
+              <Trans>Delete</Trans>
+            </span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsCancelOpen(true);
+            }}
+            disabled={!canCancelOffer(record) || isTransactionDisabled}
+          >
+            <CircleOff className='mr-2 h-4 w-4' aria-hidden='true' />
+            {isReclaim ? <Trans>Reclaim Funds</Trans> : <Trans>Cancel</Trans>}
+          </DropdownMenuItem>
+
+          <DropdownMenuSeparator />
+
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              writeText(record.offer_id);
+            }}
+          >
+            <Tags className='mr-2 h-4 w-4' />
+            <span>
+              <Trans>Copy ID</Trans>
+            </span>
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   return (
     <>
       <SelectableCard
         selectionState={selectionState}
+        className='rounded-lg transition-all'
+        ariaLabel={
+          size === CardSize.Small ? offerSummaryLabel(record) : undefined
+        }
         onOpen={() => navigate(`/offers/view_saved/${record.offer_id.trim()}`)}
       >
-        <OfferSummaryCard
-          record={record}
-          selectionState={selectionState}
-          content={
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant='ghost'
-                  size='icon'
-                  className='-mr-1.5 flex-shrink-0'
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <MoreVertical className='h-5 w-5' aria-hidden='true' />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align='end'>
-                <DropdownMenuGroup>
-                  <DropdownMenuItem
-                    className='cursor-pointer'
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      writeText(record.offer);
-                    }}
-                  >
-                    <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
-                    <span>
-                      <Trans>Copy</Trans>
-                    </span>
-                  </DropdownMenuItem>
-
-                  <DropdownMenuItem
-                    className='cursor-pointer'
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsDeleteOpen(true);
-                    }}
-                  >
-                    <TrashIcon className='mr-2 h-4 w-4' aria-hidden='true' />
-                    <span>
-                      <Trans>Delete</Trans>
-                    </span>
-                  </DropdownMenuItem>
-
-                  <DropdownMenuItem
-                    className='cursor-pointer'
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsCancelOpen(true);
-                    }}
-                    disabled={
-                      record.status !== 'active' || isTransactionDisabled
-                    }
-                  >
-                    <CircleOff className='mr-2 h-4 w-4' aria-hidden='true' />
-                    <Trans>Cancel</Trans>
-                  </DropdownMenuItem>
-
-                  <DropdownMenuSeparator />
-
-                  <DropdownMenuItem
-                    className='cursor-pointer'
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      writeText(record.offer_id);
-                    }}
-                  >
-                    <Tags className='mr-2 h-4 w-4' />
-                    <span>
-                      <Trans>Copy ID</Trans>
-                    </span>
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          }
-        />
+        {size === CardSize.Small ? (
+          <OfferTileCard
+            record={record}
+            selectionState={selectionState}
+            content={actions}
+          />
+        ) : (
+          <OfferSummaryCard
+            record={record}
+            selectionState={selectionState}
+            content={actions}
+          />
+        )}
       </SelectableCard>
 
       <DeleteOfferDialog
@@ -145,6 +172,7 @@ export function OfferRowCard({
         onOpenChange={setIsCancelOpen}
         offers={[record]}
         onConfirm={refresh}
+        {...(isPartialOffer(record) && partialCancelText(isReclaim))}
       />
     </>
   );

@@ -1,9 +1,9 @@
 use crate::{
-    Error, Result, Sage, address_kind, parse_any_asset_id, parse_asset_id, parse_collection_id,
-    parse_did_id, parse_nft_id, parse_option_id,
+    Error, Result, Sage, address_kind, encode_asset_id, encode_nft_updater_kind,
+    parse_any_asset_id, parse_asset_id, parse_coin_ids, parse_collection_id, parse_did_id,
+    parse_nft_id, parse_option_id,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use chia_wallet_sdk::chia::puzzle_types::nft::NftMetadata;
 use chia_wallet_sdk::prelude::*;
 use chia_wallet_sdk::{driver::BURN_PUZZLE_HASH, utils::Address};
 use sage_api::{
@@ -26,9 +26,10 @@ use sage_api::{
     TransactionCoinRecord, TransactionRecord,
 };
 use sage_database::{
-    AssetFilter, CoinFilterMode, CoinSortMode, NftGroupSearch, NftRow, NftSortMode, OptionSortMode,
-    Transaction, TransactionCoin,
+    AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftFilter, NftGroupSearch, NftRow,
+    NftSortMode, OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
 };
+use sage_wallet::WalletKind;
 
 impl Sage {
     pub fn get_version(&self, _req: GetVersion) -> Result<GetVersionResponse> {
@@ -86,10 +87,16 @@ impl Sage {
         let total_coins = wallet.db.total_coin_count().await?;
         let synced_coins = wallet.db.synced_coin_count().await?;
 
-        let change_p2_puzzle_hash = wallet.change_p2_puzzle_hash().await?;
+        let receive_p2_puzzle_hash = match wallet.kind {
+            WalletKind::Bls { .. } => wallet.change_p2_puzzle_hash().await?,
+            WalletKind::Watch => self
+                .watched_p2_puzzle_hashes(wallet.fingerprint)
+                .and_then(|p2_puzzle_hashes| p2_puzzle_hashes.first().copied())
+                .ok_or(Error::NoWatchAddresses)?,
+        };
 
         let receive_address =
-            Address::new(change_p2_puzzle_hash, self.network().prefix()).encode()?;
+            Address::new(receive_p2_puzzle_hash, self.network().prefix()).encode()?;
 
         let database_size = self
             .wallet_db_path(wallet.fingerprint)
@@ -162,7 +169,8 @@ impl Sage {
         req: GetAreCoinsSpendable,
     ) -> Result<GetAreCoinsSpendableResponse> {
         let wallet = self.wallet()?;
-        let spendable = wallet.db.are_coins_spendable(&req.coin_ids).await?;
+        let coin_ids = parse_coin_ids(req.coin_ids)?;
+        let spendable = wallet.db.are_coins_spendable(&coin_ids).await?;
 
         Ok(GetAreCoinsSpendableResponse { spendable })
     }
@@ -185,17 +193,24 @@ impl Sage {
 
     pub async fn get_coins_by_ids(&self, req: GetCoinsByIds) -> Result<GetCoinsByIdsResponse> {
         let wallet = self.wallet()?;
-        let rows = wallet.db.coins_by_ids(&req.coin_ids).await?;
+        let coin_ids = parse_coin_ids(req.coin_ids)?;
+        let rows = wallet.db.coins_by_ids(&coin_ids).await?;
         let mut coins = Vec::new();
 
         for row in rows {
             coins.push(CoinRecord {
                 coin_id: hex::encode(row.coin.coin_id()),
+                parent_coin_id: hex::encode(row.coin.parent_coin_info),
+                puzzle_hash: hex::encode(row.coin.puzzle_hash),
                 address: Address::new(row.p2_puzzle_hash, self.network().prefix()).encode()?,
                 amount: Amount::u64(row.coin.amount),
+                asset_id: encode_asset_id(row.asset_hash, row.kind.asset_kind())?,
                 transaction_id: row.mempool_item_hash.map(hex::encode),
                 offer_id: row.offer_hash.map(hex::encode),
                 clawback_timestamp: row.clawback_timestamp,
+                clawback_version: row.clawback_version,
+                clawback_is_sender: row.clawback_version.map(|_| row.clawback_is_sender),
+                clawback_is_receiver: row.clawback_version.map(|_| row.clawback_is_receiver),
                 created_height: row.created_height,
                 spent_height: row.spent_height,
                 created_timestamp: row.created_timestamp,
@@ -213,6 +228,7 @@ impl Sage {
             ApiCoinSortMode::CreatedHeight => CoinSortMode::CreatedHeight,
             ApiCoinSortMode::SpentHeight => CoinSortMode::SpentHeight,
             ApiCoinSortMode::ClawbackTimestamp => CoinSortMode::ClawbackTimestamp,
+            ApiCoinSortMode::ClawbackVersion => CoinSortMode::ClawbackVersion,
         };
         let filter_mode = match req.filter_mode {
             ApiCoinFilterMode::All => CoinFilterMode::All,
@@ -242,11 +258,17 @@ impl Sage {
         for row in rows {
             coins.push(CoinRecord {
                 coin_id: hex::encode(row.coin.coin_id()),
+                parent_coin_id: hex::encode(row.coin.parent_coin_info),
+                puzzle_hash: hex::encode(row.coin.puzzle_hash),
                 address: Address::new(row.p2_puzzle_hash, self.network().prefix()).encode()?,
                 amount: Amount::u64(row.coin.amount),
+                asset_id: encode_asset_id(row.asset_hash, row.kind.asset_kind())?,
                 transaction_id: row.mempool_item_hash.map(hex::encode),
                 offer_id: row.offer_hash.map(hex::encode),
                 clawback_timestamp: row.clawback_timestamp,
+                clawback_version: row.clawback_version,
+                clawback_is_sender: row.clawback_version.map(|_| row.clawback_is_sender),
+                clawback_is_receiver: row.clawback_version.map(|_| row.clawback_is_receiver),
                 created_height: row.created_height,
                 spent_height: row.spent_height,
                 created_timestamp: row.created_timestamp,
@@ -326,7 +348,12 @@ impl Sage {
             .map(parse_asset_id)
             .transpose()?
             .unwrap_or_default();
-        let token = wallet.db.asset(asset_id).await?;
+        // NFTs, DIDs and options share the assets table, but aren't tokens.
+        let token = wallet
+            .db
+            .asset(asset_id)
+            .await?
+            .filter(|asset| asset.kind == AssetKind::Token);
         let balance = wallet.db.cat_balance(asset_id).await?;
         // selectable_cat_balance works for any token including xch
         // holde over from when cats and xch were distinct entities
@@ -372,7 +399,10 @@ impl Sage {
                     .encode()?,
                 amount: Amount::u64(row.coin_row.coin.amount),
                 recovery_hash: row.did_info.recovery_list_hash.map(hex::encode),
+                num_verifications_required: row.did_info.num_verifications_required,
                 created_height: row.coin_row.created_height,
+                created_timestamp: row.coin_row.created_timestamp,
+                offer_id: row.coin_row.offer_hash.map(hex::encode),
             });
         }
 
@@ -416,6 +446,12 @@ impl Sage {
             ApiOptionSortMode::ExpirationSeconds => OptionSortMode::ExpirationSeconds,
         };
 
+        let filter = match req.filter {
+            sage_api::OptionFilter::Owned => sage_database::OptionFilter::Owned,
+            sage_api::OptionFilter::Created => sage_database::OptionFilter::Created,
+            sage_api::OptionFilter::All => sage_database::OptionFilter::All,
+        };
+
         let mut options = Vec::new();
 
         let (rows, total) = wallet
@@ -427,6 +463,7 @@ impl Sage {
                 req.ascending,
                 req.find_value,
                 req.include_hidden,
+                filter,
             )
             .await?;
 
@@ -447,6 +484,9 @@ impl Sage {
                 expiration_seconds: row.expiration_seconds,
                 created_height: row.coin_row.created_height,
                 created_timestamp: row.coin_row.created_timestamp,
+                is_owned: row.coin_row.spent_height.is_none()
+                    && row.coin_row.mempool_item_hash.is_none(),
+                is_creator: row.is_creator,
             });
         }
 
@@ -479,6 +519,9 @@ impl Sage {
             expiration_seconds: row.expiration_seconds,
             created_height: row.coin_row.created_height,
             created_timestamp: row.coin_row.created_timestamp,
+            is_owned: row.coin_row.spent_height.is_none()
+                && row.coin_row.mempool_item_hash.is_none(),
+            is_creator: row.is_creator,
         };
 
         Ok(GetOptionResponse {
@@ -574,6 +617,8 @@ impl Sage {
                     metadata_collection_id: row.uuid,
                     name: row.name,
                     icon: row.icon_url,
+                    banner: row.banner_url,
+                    description: row.description,
                     visible: row.is_visible,
                 })
             })
@@ -610,6 +655,8 @@ impl Sage {
                 visible: collection.is_visible,
                 name: collection.name,
                 icon: collection.icon_url,
+                banner: collection.banner_url,
+                description: collection.description,
             }
         } else {
             NftCollectionRecord {
@@ -619,6 +666,8 @@ impl Sage {
                 visible: true,
                 name: Some("Uncategorized".to_string()),
                 icon: None,
+                banner: None,
+                description: None,
             }
         };
 
@@ -672,8 +721,11 @@ impl Sage {
         let (nfts, total) = wallet
             .db
             .owned_nfts(
-                req.name,
-                group,
+                NftFilter {
+                    launcher_id: req.nft_id.map(parse_nft_id).transpose()?,
+                    name: req.name,
+                    group,
+                },
                 sort_mode,
                 req.include_hidden,
                 req.limit,
@@ -714,9 +766,7 @@ impl Sage {
             return Ok(GetNftDataResponse { data: None });
         };
 
-        let mut allocator = Allocator::new();
-        let metadata_ptr = nft.info.metadata.to_clvm(&mut allocator)?;
-        let metadata = NftMetadata::from_clvm(&allocator, metadata_ptr).ok();
+        let metadata = nft.info.parsed_metadata();
 
         let data_hash = metadata.as_ref().and_then(|m| m.data_hash);
         let metadata_hash = metadata.as_ref().and_then(|m| m.metadata_hash);
@@ -759,9 +809,7 @@ impl Sage {
             return Ok(GetNftIconResponse { icon: None });
         };
 
-        let mut allocator = Allocator::new();
-        let metadata_ptr = nft.info.metadata.to_clvm(&mut allocator)?;
-        let metadata = NftMetadata::from_clvm(&allocator, metadata_ptr).ok();
+        let metadata = nft.info.parsed_metadata();
 
         let Some(data_hash) = metadata.as_ref().and_then(|m| m.data_hash) else {
             return Ok(GetNftIconResponse { icon: None });
@@ -781,15 +829,16 @@ impl Sage {
 
         let nft_id = parse_nft_id(req.nft_id)?;
 
-        let Some(nft) = wallet.db.nft(nft_id).await? else {
-            return Ok(GetNftThumbnailResponse { thumbnail: None });
-        };
+        // Any NFT the wallet knows, not only ones it holds: an NFT looked up for an offer is
+        // saved too, and its data is downloaded and thumbnailed like any other.
+        let data_hash = wallet
+            .db
+            .offer_nft_info(nft_id)
+            .await?
+            .and_then(|info| info.parsed_metadata())
+            .and_then(|metadata| metadata.data_hash);
 
-        let mut allocator = Allocator::new();
-        let metadata_ptr = nft.info.metadata.to_clvm(&mut allocator)?;
-        let metadata = NftMetadata::from_clvm(&allocator, metadata_ptr).ok();
-
-        let Some(data_hash) = metadata.as_ref().and_then(|m| m.data_hash) else {
+        let Some(data_hash) = data_hash else {
             return Ok(GetNftThumbnailResponse { thumbnail: None });
         };
 
@@ -803,9 +852,9 @@ impl Sage {
     }
 
     fn nft_record(&self, row: NftRow) -> Result<NftRecord> {
-        let mut allocator = Allocator::new();
-        let metadata_ptr = row.nft_info.metadata.to_clvm(&mut allocator)?;
-        let metadata = NftMetadata::from_clvm(&allocator, metadata_ptr).ok();
+        let metadata_updater_kind = row.nft_info.metadata_updater_kind();
+        let metadata =
+            ParsedNftMetadata::parse_program(&row.nft_info.metadata, metadata_updater_kind);
 
         let data_hash = metadata.as_ref().and_then(|m| m.data_hash);
         let metadata_hash = metadata.as_ref().and_then(|m| m.metadata_hash);
@@ -842,6 +891,7 @@ impl Sage {
                 .transpose()?,
             visible: row.asset.is_visible,
             name: row.asset.name,
+            metadata_updater_kind: encode_nft_updater_kind(metadata_updater_kind),
             sensitive_content: row.asset.is_sensitive_content,
             coin_id: hex::encode(row.coin_row.coin.coin_id()),
             address: Address::new(row.coin_row.p2_puzzle_hash, self.network().prefix()).encode()?,
@@ -851,27 +901,29 @@ impl Sage {
             )
             .encode()?,
             royalty_ten_thousandths: row.nft_info.royalty_basis_points,
-            data_uris: metadata
-                .as_ref()
-                .map(|m| m.data_uris.clone())
-                .unwrap_or_default(),
+            data_uris: metadata.as_ref().map_or_default(|m| m.data_uris.clone()),
             data_hash: data_hash.map(hex::encode),
             metadata_uris: metadata
                 .as_ref()
-                .map(|m| m.metadata_uris.clone())
-                .unwrap_or_default(),
+                .map_or_default(|m| m.metadata_uris.clone()),
             metadata_hash: metadata_hash.map(hex::encode),
-            license_uris: metadata
-                .as_ref()
-                .map(|m| m.license_uris.clone())
-                .unwrap_or_default(),
+            license_uris: metadata.as_ref().map_or_default(|m| m.license_uris.clone()),
             license_hash: license_hash.map(hex::encode),
-            edition_number: metadata.as_ref().map(|m| m.edition_number as u32),
-            edition_total: metadata.as_ref().map(|m| m.edition_total as u32),
+            edition_number: metadata
+                .as_ref()
+                .and_then(|m| m.edition_number)
+                .map(|n| n as u32),
+            edition_total: metadata
+                .as_ref()
+                .and_then(|m| m.edition_total)
+                .map(|n| n as u32),
             created_height: row.coin_row.created_height,
             created_timestamp: row.coin_row.created_timestamp,
             icon_url: row.asset.icon_url,
             special_use_type,
+            display_name: row.nft_info.display_name,
+            transaction_id: row.coin_row.mempool_item_hash.map(hex::encode),
+            offer_id: row.coin_row.offer_hash.map(hex::encode),
         })
     }
 
@@ -879,12 +931,12 @@ impl Sage {
         Ok(TransactionCoinRecord {
             coin_id: hex::encode(transaction_coin.coin.coin_id()),
             address: transaction_coin
-                .p2_puzzle_hash
+                .custody_p2_puzzle_hash
                 .map(|p2_puzzle_hash| {
                     Address::new(p2_puzzle_hash, self.network().prefix()).encode()
                 })
                 .transpose()?,
-            address_kind: address_kind(transaction_coin.p2_puzzle_hash),
+            address_kind: address_kind(transaction_coin.custody_p2_puzzle_hash),
             amount: Amount::u64(transaction_coin.coin.amount),
             asset: self.encode_asset(transaction_coin.asset)?,
         })

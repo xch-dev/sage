@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT height, header_hash\n        FROM blocks\n        WHERE header_hash IS NOT NULL AND is_peak = TRUE AND height < ?\n        ORDER BY height DESC\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "height",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "header_hash",
+        "ordinal": 1,
+        "type_info": "Blob"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "fe9f24c803a6664547fd69e9f27264c95614b8402aa179247ca33253ed78b5f6"
+}
