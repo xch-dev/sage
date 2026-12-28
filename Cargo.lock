@@ -7118,6 +7118,8 @@ dependencies = [
  "axum",
  "futures",
  "hex",
+ "hyper",
+ "hyper-util",
  "rand 0.10.5",
  "reqwest 0.12.24",
  "rmcp",

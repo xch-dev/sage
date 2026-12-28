@@ -1,10 +1,12 @@
 use std::{
     collections::HashMap,
+    io,
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
+use anyhow::anyhow;
 use axum::{
     Extension, Router,
     body::Body,
@@ -16,6 +18,12 @@ use axum::{
     },
     middleware::{self, Next},
     response::Response,
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
+    service::TowerToHyperService,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -32,11 +40,11 @@ use rmcp::{
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::oneshot,
-    task::JoinHandle,
-    time::{Instant, timeout},
+    sync::{Semaphore, oneshot},
+    task::{JoinHandle, JoinSet},
+    time::{Instant, sleep, timeout},
 };
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 use crate::{
     Agent, AgentBroker, AgentRef, AgentStore, AgentToken, AgentTool, CallOutcome, ToolError,
@@ -98,37 +106,111 @@ fn agent_router(broker: AgentBroker, version: String) -> Router {
     build_router(broker, version, StreamableHttpServerConfig::default())
 }
 
+/// How much of the server one program on this computer can tie up.
+#[derive(Debug, Clone, Copy)]
+struct ConnectionLimits {
+    /// How long a connection may take to send a request's headers, or stay idle between requests.
+    header_timeout: Duration,
+    connections: usize,
+}
+
+const CONNECTION_LIMITS: ConnectionLimits = ConnectionLimits {
+    header_timeout: Duration::from_secs(30),
+    connections: 256,
+};
+
 pub async fn start_agent_server(
     broker: AgentBroker,
     version: String,
     port: u16,
 ) -> anyhow::Result<AgentServerHandle> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    start_limited_server(broker, version, port, CONNECTION_LIMITS).await
+}
+
+async fn start_limited_server(
+    broker: AgentBroker,
+    version: String,
+    port: u16,
+    limits: ConnectionLimits,
+) -> anyhow::Result<AgentServerHandle> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|err| bind_error(err, port))?;
     let local_addr = listener.local_addr()?;
 
     let config = StreamableHttpServerConfig::default();
     let cancel = config.cancellation_token.clone();
     let router = build_router(broker, version, config);
     let (shutdown, shutdown_rx) = oneshot::channel::<()>();
-
-    let task = tokio::spawn(async move {
-        let signal = async move {
-            let _ = shutdown_rx.await;
-            cancel.cancel();
-        };
-        if let Err(err) = axum::serve(listener, router)
-            .with_graceful_shutdown(signal)
-            .await
-        {
-            error!("agent server stopped with an error: {err}");
-        }
-    });
+    let task = tokio::spawn(serve(listener, router, limits, shutdown_rx, move || {
+        cancel.cancel();
+    }));
 
     Ok(AgentServerHandle {
         local_addr,
         shutdown,
         task,
     })
+}
+
+/// Whatever holds the port gets the token of any agent that connects.
+fn bind_error(err: io::Error, port: u16) -> anyhow::Error {
+    if err.kind() == io::ErrorKind::AddrInUse {
+        anyhow!(
+            "Another program is using port {port}. If it isn't another copy of Sage, agents may \
+             have sent it their tokens, so rotate them."
+        )
+    } else {
+        err.into()
+    }
+}
+
+/// Like `axum::serve`, but with limits, which it doesn't offer. Aborting it closes every connection.
+async fn serve(
+    listener: TcpListener,
+    router: Router,
+    limits: ConnectionLimits,
+    mut shutdown: oneshot::Receiver<()>,
+    on_shutdown: impl FnOnce(),
+) {
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(limits.header_timeout);
+    let slots = Arc::new(Semaphore::new(limits.connections));
+    let graceful = GracefulShutdown::new();
+    let mut connections = JoinSet::new();
+
+    loop {
+        let accept = async {
+            let slot = slots.clone().acquire_owned().await;
+            (slot, listener.accept().await)
+        };
+        tokio::select! {
+            _ = &mut shutdown => break,
+            Some(_) = connections.join_next() => {}
+            (slot, accepted) = accept => match accepted {
+                Ok((stream, _)) => {
+                    let service = TowerToHyperService::new(router.clone());
+                    let connection = http.serve_connection(TokioIo::new(stream), service);
+                    let connection = graceful.watch(connection);
+                    connections.spawn(async move {
+                        let _slot = slot;
+                        if let Err(err) = connection.await {
+                            debug!("agent connection ended: {err}");
+                        }
+                    });
+                }
+                Err(err) => {
+                    warn!("failed to accept an agent connection: {err}");
+                    sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+
+    drop(listener);
+    on_shutdown();
+    graceful.shutdown().await;
 }
 
 fn build_router(
@@ -427,7 +509,10 @@ mod tests {
     use sage_auth::{Capability, Gate, WalletScope};
     use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
-    use tokio::{io::AsyncWriteExt, sync::RwLock};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        sync::RwLock,
+    };
     use tower::ServiceExt;
 
     use super::*;
@@ -1256,7 +1341,44 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         let result = start_agent_server(f.broker.clone(), VERSION.to_string(), port).await;
-        assert!(result.is_err());
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(&format!("port {port}")), "{error}");
+        assert!(error.contains("rotate"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn stalled_connections_are_dropped_and_make_room() {
+        let f = fixture(&[]).await;
+        let limits = ConnectionLimits {
+            header_timeout: Duration::from_millis(500),
+            connections: 1,
+        };
+        let handle = start_limited_server(f.broker.clone(), VERSION.to_string(), 0, limits)
+            .await
+            .unwrap();
+        let connect = || tokio::net::TcpStream::connect(handle.local_addr());
+        let mut idle = connect().await.unwrap();
+        let mut stalled = connect().await.unwrap();
+        stalled.write_all(b"POST /mcp HTTP/1.1\r\n").await.unwrap();
+
+        // Both hold the only slot until they time out, and then the third is served.
+        let mut served = connect().await.unwrap();
+        served
+            .write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut start = [0; 12];
+        let answer = tokio::time::timeout(Duration::from_secs(10), served.read_exact(&mut start));
+        answer.await.expect("it is served").unwrap();
+        assert_eq!(&start, b"HTTP/1.1 401");
+
+        let mut rest = Vec::new();
+        for connection in [&mut idle, &mut stalled] {
+            let closed = connection.read_to_end(&mut rest);
+            let closed = tokio::time::timeout(Duration::from_secs(5), closed).await;
+            closed.expect("it is closed").unwrap();
+        }
+        handle.stop().await;
     }
 
     #[tokio::test]
