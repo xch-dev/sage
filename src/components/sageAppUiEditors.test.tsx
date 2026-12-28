@@ -222,6 +222,16 @@ describe('access levels', () => {
     expect(onChange.mock.lastCall?.[0].level).toBeNull();
   });
 
+  it("doesn't say an app asks for nothing when its level decides everything", () => {
+    // `app.get_capabilities` is given to every app that asks, so it isn't a choice.
+    renderApp(
+      { required: ['app.get_capabilities', 'wallet.get_coins'] },
+      { level: 'readOnly', capabilities: ['wallet.get_coins'] },
+    );
+    expect(screen.queryByText(/it gets: Read coins/)).not.toBeNull();
+    expect(screen.queryByText(/does not request any/)).toBeNull();
+  });
+
   it('says why no level can be used', () => {
     render(
       <AccessLevelEditor

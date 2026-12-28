@@ -100,6 +100,8 @@ export function AppPermissionEditor({
   const limited = (capability: UserBridgeCapability) =>
     isLimitedByLevel(capabilityDefinitions, capability);
 
+  const definitionsByKey = capabilityDefinitionMap(capabilityDefinitions);
+
   const { level, network } = grantedPermissions;
   const changeLevel = (next: AccessLevel | null) =>
     onGrantedPermissionsChange?.(
@@ -124,8 +126,13 @@ export function AppPermissionEditor({
         };
   const hasIndividual =
     [
-      ...(individual.capabilities?.required ?? []),
-      ...(individual.capabilities?.optional ?? []),
+      // The editor doesn't list what the user can't grant.
+      ...[
+        ...(individual.capabilities?.required ?? []),
+        ...(individual.capabilities?.optional ?? []),
+      ].filter((capability) =>
+        isUserGrantableCapability(capability, definitionsByKey),
+      ),
       ...(requested.network?.whitelist?.required ?? []),
       ...(requested.network?.whitelist?.optional ?? []),
     ].length > 0 ||
