@@ -7,7 +7,7 @@ interface Props {
   children: ReactNode;
 }
 
-/** Text the caller wrote, in full. Labelled text scrolls, so it can't push the rest away. */
+/** Text the caller wrote, in full, so whatever shows it has to scroll. */
 export function CallerText({ title, label, children }: Props) {
   return (
     <div className='rounded-xl border bg-background/70 p-3'>
@@ -15,18 +15,7 @@ export function CallerText({ title, label, children }: Props) {
         {title}
         {label ? <span className='normal-case'> · {label}</span> : null}
       </div>
-      {label ? (
-        <div
-          className='max-h-40 overflow-y-auto'
-          role='region'
-          aria-label={`${title}, ${label}`}
-          tabIndex={0}
-        >
-          {children}
-        </div>
-      ) : (
-        children
-      )}
+      {children}
     </div>
   );
 }
