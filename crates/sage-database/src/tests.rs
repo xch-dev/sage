@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
 };
 use sqlx::{SqlitePool, migrate, raw_sql};
 
-use crate::{Database, NftUpdaterKind};
+use crate::{AssetKind, Database, NftUpdaterKind};
 
 fn encode<T: ToClvm<Allocator>>(value: &T) -> Vec<u8> {
     let mut allocator = Allocator::new();
@@ -72,11 +72,7 @@ async fn token_names_exclude_other_asset_kinds() -> anyhow::Result<()> {
     assert!(db.token_names(&[]).await?.is_empty());
 
     let mut asset = db.asset(Bytes32::default()).await?.unwrap();
-    for kind in [
-        crate::AssetKind::Did,
-        crate::AssetKind::Nft,
-        crate::AssetKind::Option,
-    ] {
+    for kind in [AssetKind::Did, AssetKind::Nft, AssetKind::Option] {
         asset.kind = kind;
         asset.hash = Bytes32::new([kind as u8; 32]);
         db.insert_asset(asset.clone()).await?;

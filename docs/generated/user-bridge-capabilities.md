@@ -310,9 +310,9 @@ Allows the app to read confirmed and spendable balances for XCH, CAT, DID, or NF
 
 ## `wallet.get_token_names`
 
-**Read token names**
+**Read saved token names and tickers**
 
-Allows the app to look up token names and tickers in the selected wallet, including your custom names and tickers.
+Allows the app to look up names and tickers in the selected wallet, including your edits and labels for hidden tokens.
 
 | Flag                      | Value   |
 | ------------------------- | ------- |

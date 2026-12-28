@@ -593,8 +593,13 @@ mod tests {
             panic!("token names require permission");
         };
 
+        let requested = [
+            UserBridgeCapability::WalletGetAssetBalance,
+            UserBridgeCapability::WalletGetTokenNames,
+        ];
         let (balances, _dir) = test_user_app(
             SageAppWalletScope::AllWallets,
+            &requested,
             &[UserBridgeCapability::WalletGetAssetBalance],
         );
         let Err(RustBridgeResponse::Error(denied)) =
@@ -606,6 +611,7 @@ mod tests {
 
         let (names, _names_dir) = test_user_app(
             SageAppWalletScope::AllWallets,
+            &requested,
             &[UserBridgeCapability::WalletGetTokenNames],
         );
         verify_capability(&names, &request, capability).unwrap();

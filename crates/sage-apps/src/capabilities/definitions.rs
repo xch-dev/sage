@@ -156,8 +156,8 @@ pub(crate) fn get_user_capability_definition(
         ),
         UserBridgeCapability::WalletGetTokenNames => CapabilityDefinition::new(
             capability,
-            "Read token names",
-            "Allows the app to look up token names and tickers in the selected wallet, including your custom names and tickers.",
+            "Read saved token names and tickers",
+            "Allows the app to look up names and tickers in the selected wallet, including your edits and labels for hidden tokens.",
             CapabilityFlags::new(false, false, true, true, true),
         ),
         UserBridgeCapability::WalletSignCoinSpends => CapabilityDefinition::new(

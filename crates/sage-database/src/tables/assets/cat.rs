@@ -25,7 +25,12 @@ impl Database {
             ORDER BY requested.position",
         );
 
-        Ok(query.build_query_as().fetch_all(&self.pool).await?)
+        // Each batch length produces a different statement.
+        Ok(query
+            .build_query_as()
+            .persistent(false)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     pub async fn all_cats(&self) -> Result<Vec<Asset>> {

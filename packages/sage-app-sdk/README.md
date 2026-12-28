@@ -22,25 +22,45 @@ The SDK also provides Sage runtime integration, generated bridge types, lifecycl
 
 ## Read token names
 
-Add `wallet.get_token_names` to `permissions.capabilities.optional` in your
-manifest, or to `permissions.capabilities.required` if your app needs it to run.
-Once the user grants access, you can read the selected wallet's saved names and
-tickers, including edits the user made in Sage.
+With permission, your app can look up names and tickers saved in the selected
+wallet, including the user's edits and labels for hidden tokens.
+
+For optional access, add `wallet.get_token_names` to
+`permissions.capabilities.optional` and `app.request_permission_grants` to
+`permissions.capabilities.required` in your manifest. Request access when the
+user chooses to show names. If they decline, keep showing asset IDs.
 
 ```ts
-const { results } = await client.wallet.getTokenNames({
-  assetIds: [catAssetId, null],
-});
-const labels = results.map(
-  ({ name, ticker, assetId }) => name ?? ticker ?? assetId ?? 'XCH',
-);
+async function showTokenNames(catAssetId: string) {
+  try {
+    await client.app.requestPermissionGrants({
+      capabilities: ['wallet.get_token_names'],
+    });
+  } catch {
+    return [catAssetId, 'XCH'];
+  }
+
+  const { results } = await client.wallet.getTokenNames({
+    assetIds: [catAssetId, null],
+  });
+  return results.map(
+    ({ name, ticker, assetId }) => name ?? ticker ?? assetId ?? 'XCH',
+  );
+}
 ```
 
-Pass up to 1,000 IDs per call. Use 64 hex digits for a CAT and `null` for XCH.
-Results follow the request order. Unknown IDs and non-token assets have a `null`
-name and ticker. This permission only lets you look up labels for IDs you supply.
-Read again after a wallet switch or rename to get the current labels. Use the
-asset ID to identify a token because labels can change or repeat.
+If names are essential, make `wallet.get_token_names` required instead. Sage
+asks at installation and you can skip the call to `requestPermissionGrants`.
+
+Pass up to 1,000 IDs per call. Use a nonzero 64-digit hex ID for a CAT and
+`null` for XCH. Filter out `nft1…`, `did:chia:1…` and `option1…` addresses first.
+One invalid ID rejects the whole request. Results follow the request order,
+including duplicates. A valid hash with no matching token has a `null` name
+and ticker.
+
+Read again after a wallet switch or rename to get the current labels. Treat
+labels as display text and identify tokens by asset ID, since names and tickers
+can change or repeat.
 
 ## Finalize an app manifest
 

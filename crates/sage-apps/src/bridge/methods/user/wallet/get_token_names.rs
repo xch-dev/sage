@@ -17,7 +17,9 @@ pub struct WalletGetTokenNames;
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WalletGetTokenNamesParams {
-    /// Up to 1,000 CAT asset IDs (64 hex digits each). Use null for XCH.
+    /// Up to 1,000 nonzero CAT asset IDs (64 hex digits each) or null for XCH.
+    /// Filter out nft1…, did:chia:1… and option1… addresses first.
+    /// An invalid ID rejects the entire request.
     pub asset_ids: Vec<Option<String>>,
 }
 
@@ -34,8 +36,8 @@ pub struct WalletTokenName {
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct WalletGetTokenNamesResult {
-    /// One entry per requested ID, in order. Unknown IDs and non-token assets
-    /// have a null name and ticker.
+    /// One entry per requested ID, in order. A valid hash with no matching
+    /// token has a null name and ticker.
     pub results: Vec<WalletTokenName>,
 }
 
@@ -138,11 +140,13 @@ mod tests {
                 emoji: None,
             })
             .await?;
+        let capabilities = [UserBridgeCapability::WalletGetTokenNames];
         let (app, _app_dir) = test_user_app(
             SageAppWalletScope::SelectedWallets {
                 fingerprints: vec![watch.fingerprint],
             },
-            &[UserBridgeCapability::WalletGetTokenNames],
+            &capabilities,
+            &capabilities,
         );
         let ctx = BridgeContext { app: &app };
         let wallet = sage.wallet()?;
@@ -188,11 +192,11 @@ mod tests {
         );
 
         let batch = WalletGetTokenNamesParams {
-            asset_ids: vec![None; MAX_TOKEN_IDS],
+            asset_ids: vec![None; 1_000],
         };
         assert_eq!(
             batch.lookup(&ctx, &sage).await.unwrap().results.len(),
-            MAX_TOKEN_IDS
+            1_000
         );
 
         // The app was enabled for the first wallet only.
@@ -215,13 +219,14 @@ mod tests {
         let _ = default_provider().install_default();
         let dir = tempdir().unwrap();
         let sage = Sage::new(dir.path(), true);
-        let (app, _app_dir) = test_user_app(SageAppWalletScope::AllWallets, &[]);
+        let (app, _app_dir) = test_user_app(SageAppWalletScope::AllWallets, &[], &[]);
         let ctx = BridgeContext { app: &app };
         for (asset_ids, expected) in [
             (vec![Some("ab".into())], "64-digit hex"),
             (vec![Some("zz".repeat(32))], "64-digit hex"),
+            (vec![None, Some("nft1example".into())], "64-digit hex"),
             (vec![Some("00".repeat(32))], "use null for XCH"),
-            (vec![None; MAX_TOKEN_IDS + 1], "at most"),
+            (vec![None; 1_001], "at most 1000"),
         ] {
             let error = WalletGetTokenNamesParams { asset_ids }
                 .lookup(&ctx, &sage)

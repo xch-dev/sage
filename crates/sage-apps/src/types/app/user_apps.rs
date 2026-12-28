@@ -678,18 +678,19 @@ mod tests {
 
     pub(crate) fn test_user_app(
         wallet_scope: SageAppWalletScope,
-        capabilities: &[UserBridgeCapability],
+        requested: &[UserBridgeCapability],
+        granted: &[UserBridgeCapability],
     ) -> (SharedSageApp, TempDir) {
         let dir = tempdir().unwrap();
         let requested_permissions = SageRequestedPermissions::new(
             SageRequestedNetworkPermissions::empty(),
-            SageRequestedCapabilities::new([], capabilities.iter().copied()),
+            SageRequestedCapabilities::new([], requested.iter().copied()),
         )
         .unwrap();
         let manifest = test_manifest(dir.path(), requested_permissions);
         let granted_permissions = SageGrantedPermissions::new(
             manifest.permissions(),
-            capabilities.iter().copied(),
+            granted.iter().copied(),
             [],
             BTreeMap::new(),
         )
@@ -713,7 +714,7 @@ mod tests {
     async fn stopped_app_guard_can_be_held_after_extracting_app() {
         let lock = Arc::new(Mutex::new(()));
         let guard = lock.clone().lock_owned().await;
-        let (app, _dir) = test_user_app(SageAppWalletScope::AllWallets, &[]);
+        let (app, _dir) = test_user_app(SageAppWalletScope::AllWallets, &[], &[]);
         let resolved = ResolvedStoppedApp::new(app, guard);
 
         let (_app, guard) = resolved.into_app_and_guard();
