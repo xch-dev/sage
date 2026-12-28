@@ -228,8 +228,8 @@ export function SplashSettings() {
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  // Only the latest change is shown, such as a reset clicked while the field
-  // it was clicked from is still being saved.
+  // Only the latest change is shown, such as a reset clicked, or more typed,
+  // while the field is still being saved.
   const latestSave = useRef(0);
   const pendingSaves = useRef(0);
 
@@ -287,7 +287,10 @@ export function SplashSettings() {
               spellCheck={false}
               value={url}
               disabled={savedUrl === null}
-              onChange={(event) => setUrl(event.target.value)}
+              onChange={(event) => {
+                latestSave.current += 1;
+                setUrl(event.target.value);
+              }}
               onBlur={() => {
                 // What's saved can still change while a save is pending.
                 if (url === savedUrl && pendingSaves.current === 0) {

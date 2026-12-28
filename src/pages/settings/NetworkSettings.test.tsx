@@ -161,6 +161,19 @@ describe('SplashSettings', () => {
     expect(field().value).toBe(DEFAULT_URL);
   });
 
+  it('keeps what is typed during a slow save', async () => {
+    let finish: (saved: object) => void = () => undefined;
+    commands.setSplashNodeUrl.mockReturnValueOnce(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    await renderSettings();
+    await enter('http://node:4000');
+    fireEvent.change(field(), { target: { value: 'http://node:40' } });
+    await act(async () => finish({ url: 'http://node:4000' }));
+
+    expect(field().value).toBe('http://node:40');
+  });
+
   it('knows what a slow save saved after a later one failed', async () => {
     let finish: (saved: object) => void = () => undefined;
     commands.setSplashNodeUrl
