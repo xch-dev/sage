@@ -50,7 +50,7 @@ impl FromRef<BridgeState> for FeeEstimatesState {
     }
 }
 
-/// Starts the wallets, pointed at the stand-ins for the XCHandles and Coinset APIs that `listener`
+/// Starts the wallets, pointed at the stand-ins for other APIs that `listener`
 /// will serve, and returns the bridge to serve on it along with the wallets' details.
 pub async fn start_bridge(
     data_dir: &FsPath,

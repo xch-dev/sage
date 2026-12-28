@@ -231,8 +231,7 @@ async fn cannot_save_an_offer_made_by_someone_else() -> Result<()> {
     let mut app = setup().await?;
     let offer = app.make_offer(make_offer(vec![xch(100)])).await?.offer;
 
-    app.setup_bls(1000).await?;
-    app.wait_for_coins().await;
+    app.setup_bls(0).await?;
 
     let error = app.import_offer(ImportOffer { offer }).await.unwrap_err();
     assert!(
