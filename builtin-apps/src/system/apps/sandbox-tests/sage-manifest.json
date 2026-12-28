@@ -1,7 +1,7 @@
 {
   "manifestVersion": 0,
   "sageVersion": {
-    "min": "0.0.0"
+    "min": "0.14.0"
   },
   "name": "Sandbox Tests",
   "icon": "icon.svg",

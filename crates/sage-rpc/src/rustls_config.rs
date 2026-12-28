@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use rustls::{ServerConfig, pki_types::PrivateKeyDer};
+use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider, pki_types::PrivateKeyDer};
 
 use crate::cert_verifier::WalletCertVerifier;
 
@@ -35,7 +35,9 @@ pub(crate) fn load_rustls_config(cert_path: &str, key_path: &str) -> Result<Serv
         wallet_cert: certs[0].as_ref().to_vec(),
     });
 
-    let config = ServerConfig::builder()
+    // Use the same provider as the client certificate verifier, rather than the process default.
+    let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(client_cert_verifier)
         .with_single_cert(certs, PrivateKeyDer::Pkcs8(private_keys.remove(0)))?;
 

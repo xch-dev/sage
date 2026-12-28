@@ -2,6 +2,7 @@
 
 import { Asset, OfferAsset, OfferRecord } from '@/bindings';
 import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OfferTileCard, offerSummaryLabel } from './OfferTileCard';
@@ -193,5 +194,41 @@ describe('offerSummaryLabel', () => {
     expect(offerSummaryLabel(record({ expiration_timestamp: null }), NOW)).toBe(
       'Active offer: 1,500 SBX for Chia Friends #42',
     );
+  });
+
+  it("doesn't state amounts that aren't known for a partial offer found on chain", () => {
+    const unverified = record({
+      expiration_timestamp: null,
+      taker: [offered(asset({ ticker: 'USDC' }), 0)],
+      partial: {
+        coin_id: 'c'.repeat(64),
+        is_verified: false,
+        total_offered_amount: 1_500_000,
+        remaining_offered_amount: 1_500_000,
+        filled_offered_amount: 0,
+        filled_requested_amount: 0,
+        remaining_requested_amount: null,
+        min_requested_amount: null,
+        required_fee: null,
+        price_numerator: null,
+        price_denominator: null,
+        fills: [],
+      },
+    });
+
+    expect(offerSummaryLabel(unverified, NOW)).toBe(
+      'Active partial offer with unknown terms: 1,500 SBX for an unknown amount of USDC',
+    );
+
+    render(
+      <I18nProvider i18n={i18n}>
+        <OfferTileCard record={unverified} content={null} now={NOW} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('Unknown amount')).toBeTruthy();
+    expect(screen.getByText('Progress unknown')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('0')).toBeNull();
   });
 });

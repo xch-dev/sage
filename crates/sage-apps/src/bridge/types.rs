@@ -184,16 +184,8 @@ pub(crate) struct PendingBridgeApproval {
 }
 
 impl RustBridgeInvokeResult {
-    pub fn success(id: &str, result: &Value) -> Self {
-        RustBridgeInvokeResult::Success(RustBridgeSuccessResponse::new(id, result))
-    }
-
     pub fn error(id: &str, code: &str, message: impl Into<String>) -> Self {
         RustBridgeInvokeResult::Error(RustBridgeErrorResponse::new(id, code, message))
-    }
-
-    pub fn pending() -> Self {
-        RustBridgeInvokeResult::Pending
     }
 }
 

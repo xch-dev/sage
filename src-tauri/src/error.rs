@@ -18,6 +18,17 @@ pub struct Error {
     pub recipients: Option<Vec<RecipientError>>,
 }
 
+impl Error {
+    pub fn internal(reason: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Internal,
+            reason: reason.into(),
+            handle_error_code: None,
+            recipients: None,
+        }
+    }
+}
+
 impl From<sage::Error> for Error {
     fn from(error: sage::Error) -> Self {
         Self {
@@ -37,23 +48,13 @@ impl fmt::Display for Error {
 
 impl From<reqwest::Error> for Error {
     fn from(error: reqwest::Error) -> Self {
-        Self {
-            kind: ErrorKind::Internal,
-            reason: error.to_string(),
-            handle_error_code: None,
-            recipients: None,
-        }
+        Self::internal(error.to_string())
     }
 }
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
-        Self {
-            kind: ErrorKind::Internal,
-            reason: error.to_string(),
-            handle_error_code: None,
-            recipients: None,
-        }
+        Self::internal(error.to_string())
     }
 }
 

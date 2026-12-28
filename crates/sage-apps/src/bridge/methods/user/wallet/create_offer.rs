@@ -686,9 +686,8 @@ impl BridgeMethod for WalletCreateOffer {
         let offer = validate_params(&params, now_seconds())?;
 
         let response = tools
-            .app_state
-            .read()
-            .await
+            .lock_wallet()
+            .await?
             .make_offer_with_royalties(offer.to_request(), &royalties)
             .await
             .map_err(|err| make_offer_error(self.name(), err))?;

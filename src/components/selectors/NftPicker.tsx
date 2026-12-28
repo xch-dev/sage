@@ -1,6 +1,7 @@
 import { NftRecord, commands } from '@/bindings';
 import { MutableNftBadge } from '@/components/MutableNftBadge';
 import { useNftThumbnails } from '@/hooks/useOwnedNft';
+import { nftSearch } from '@/lib/nftSearch';
 import { nftUri } from '@/lib/nftUri';
 import { cn, formatAddress, isValidAddress } from '@/lib/utils';
 import { plural, t } from '@lingui/core/macro';
@@ -26,26 +27,17 @@ export function NftPicker({ selected, onToggle, children }: NftPickerProps) {
 
   const load = useCallback(async (query: string, limit: number) => {
     const thisLoad = ++latestLoad.current;
-    const page = isValidAddress(query, 'nft')
-      ? await commands.getNft({ nft_id: query }).then(({ nft }) => ({
-          items: nft ? [nft] : [],
-          hasMore: false,
-        }))
-      : await commands
-          .getNfts({
-            name: query || null,
-            offset: 0,
-            limit,
-            include_hidden: false,
-            sort_mode: 'name',
-            collection_id: null,
-            owner_did_id: null,
-            minter_did_id: null,
-          })
-          .then((data) => ({
-            items: data.nfts,
-            hasMore: data.total > limit,
-          }));
+    const data = await commands.getNfts({
+      ...nftSearch(query),
+      offset: 0,
+      limit,
+      include_hidden: false,
+      sort_mode: 'name',
+      collection_id: null,
+      owner_did_id: null,
+      minter_did_id: null,
+    });
+    const page = { items: data.nfts, hasMore: data.total > limit };
 
     if (thisLoad === latestLoad.current) {
       setListed(page.items.map((nft) => nft.launcher_id));
@@ -61,7 +53,7 @@ export function NftPicker({ selected, onToggle, children }: NftPickerProps) {
       getId={(nft) => nft.launcher_id}
       searchPlaceholder={t`Search by name or paste an NFT ID`}
       isId={(query) => isValidAddress(query, 'nft')}
-      idNotFoundMessage={<Trans>This NFT isn&apos;t in your wallet.</Trans>}
+      idNotFoundMessage={<Trans>No visible NFT matches this ID.</Trans>}
       emptyMessage={<Trans>No NFTs found.</Trans>}
       countLabel={(count) =>
         plural(count, { one: '# NFT added', other: '# NFTs added' })

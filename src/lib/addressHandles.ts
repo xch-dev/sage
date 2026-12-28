@@ -108,6 +108,13 @@ function ownedRefreshKey(fingerprint: number, prefix: string) {
   return `xchandles-owned-refresh-${fingerprint}-${prefix}`;
 }
 
+export function clearOwnedHandleRefreshTimes(fingerprint: number) {
+  const prefix = ownedRefreshKey(fingerprint, '');
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(prefix)) localStorage.removeItem(key);
+  }
+}
+
 /**
  * Verifies the handles this wallet's handle NFTs name, so the wallet's own
  * addresses are labelled with the handles it owns. The NFTs' display names are

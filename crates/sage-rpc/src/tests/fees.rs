@@ -250,6 +250,7 @@ async fn taking_an_offer_counts_the_maker_fee() -> Result<()> {
     app.wait_for_coins().await;
 
     let take = |offer: String| TakeOffer {
+        amount: None,
         offer,
         fee: Amount::u64(0),
         auto_submit: false,

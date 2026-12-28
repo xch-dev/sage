@@ -1,6 +1,6 @@
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
-    driver::{Clawback as ClawbackV1, ClawbackV2},
+    driver::{Clawback as ClawbackV1, ClawbackV2, PartialOfferAsset, PartialOfferInfo},
     prelude::*,
     puzzles::SINGLETON_LAUNCHER_HASH,
 };
@@ -42,6 +42,19 @@ pub enum ChildKind {
         info: OptionInfo,
         lineage_proof: LineageProof,
         clawback: Option<ClawbackV2>,
+    },
+    /// A CHIP-0052 partial offer coin. The first coin of an offer is recognized by its creation
+    /// memos, which anyone can write, so it isn't proof of a partial offer until the terms are
+    /// known and match the coin's puzzle hash.
+    PartialOffer {
+        /// The offered CAT and the coin's lineage proof, or [`None`] if XCH is offered.
+        cat: Option<(CatInfo, LineageProof)>,
+        /// The 1-of-2 puzzle hash that the coin claims to have.
+        p2_puzzle_hash: Bytes32,
+        maker_puzzle_hash: Bytes32,
+        requested_asset: PartialOfferAsset,
+        /// The terms, which are only known for a coin that was recreated by a fill.
+        info: Option<PartialOfferInfo>,
     },
 }
 
@@ -173,6 +186,18 @@ impl ChildKind {
                 let Some(lineage_proof) = cat.lineage_proof else {
                     return Ok(Self::Unknown);
                 };
+
+                if let Some((maker_puzzle_hash, requested_asset)) =
+                    parse_partial_offer_memos(allocator, &create_coin, cat.info.p2_puzzle_hash)
+                {
+                    return Ok(Self::PartialOffer {
+                        p2_puzzle_hash: cat.info.p2_puzzle_hash,
+                        cat: Some((cat.info, lineage_proof)),
+                        maker_puzzle_hash,
+                        requested_asset,
+                        info: None,
+                    });
+                }
 
                 let clawback = parse_clawback_unchecked(allocator, &create_coin, true)
                     .filter(|clawback| clawback.tree_hash() == cat.info.p2_puzzle_hash.into());
@@ -344,6 +369,18 @@ impl ChildKind {
             return Ok(Self::Clawback { info: clawback });
         }
 
+        if let Some((maker_puzzle_hash, requested_asset)) =
+            parse_partial_offer_memos(allocator, &create_coin, coin.puzzle_hash)
+        {
+            return Ok(Self::PartialOffer {
+                cat: None,
+                p2_puzzle_hash: coin.puzzle_hash,
+                maker_puzzle_hash,
+                requested_asset,
+                info: None,
+            });
+        }
+
         // V1 structure lives in parent REMARK conditions (not CREATE_COIN memos). Parsing them
         // requires running the parent puzzle, so do it at most once for all of its children.
         let clawbacks_v1 = clawbacks_v1.get_or_insert_with(|| {
@@ -374,6 +411,9 @@ impl ChildKind {
             Self::Launcher | Self::Unknown => vec![],
             Self::Clawback { info } => vec![info.sender_puzzle_hash, info.receiver_puzzle_hash],
             Self::ClawbackV1 { info } => vec![info.sender_puzzle_hash, info.receiver_puzzle_hash],
+            Self::PartialOffer {
+                maker_puzzle_hash, ..
+            } => vec![*maker_puzzle_hash],
             Self::Cat {
                 info: CatInfo { p2_puzzle_hash, .. },
                 clawback,
@@ -404,6 +444,9 @@ impl ChildKind {
             Self::Launcher | Self::Unknown => None,
             Self::Clawback { info } => Some(info.receiver_puzzle_hash),
             Self::ClawbackV1 { info } => Some(info.receiver_puzzle_hash),
+            // The funds are locked in the offer coin rather than received by the maker, who can
+            // only get them back by clawing the coin back.
+            Self::PartialOffer { p2_puzzle_hash, .. } => Some(*p2_puzzle_hash),
             Self::Cat { info, clawback, .. } => clawback
                 .map_or(Some(info.p2_puzzle_hash), |clawback| {
                     Some(clawback.receiver_puzzle_hash)
@@ -432,8 +475,20 @@ impl ChildKind {
                 | Self::Did { .. }
                 | Self::Nft { .. }
                 | Self::Option { .. }
+                | Self::PartialOffer { .. }
         )
     }
+}
+
+/// Parses the memos that hint the first coin of a partial offer to its maker. A coin which is
+/// sent directly to the hinted puzzle hash is an ordinary payment, whatever its memos are.
+fn parse_partial_offer_memos(
+    allocator: &Allocator,
+    create_coin: &CreateCoin<NodePtr>,
+    p2_puzzle_hash: Bytes32,
+) -> Option<(Bytes32, PartialOfferAsset)> {
+    PartialOfferInfo::parse_creation_memos(allocator, create_coin.memos)
+        .filter(|(maker_puzzle_hash, _)| *maker_puzzle_hash != p2_puzzle_hash)
 }
 
 fn parse_clawback_unchecked(

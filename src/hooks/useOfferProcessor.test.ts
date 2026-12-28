@@ -7,6 +7,7 @@ import type { OfferState } from '@/state';
 
 const bindings = vi.hoisted(() => ({
   makeOffer: vi.fn(),
+  makePartialOffer: vi.fn(),
   getFeeRate: vi.fn(),
 }));
 
@@ -98,5 +99,77 @@ describe('useOfferProcessor', () => {
     const request = await makeOfferRequest(null);
     expect(request.pre_split_fee).toBeNull();
     expect(request.pre_split_fee_per_cost).toBeNull();
+  });
+
+  describe('partial offers', () => {
+    const partialState = {
+      ...offerState,
+      requested: {
+        tokens: [{ asset_id: 'aa', amount: '2' }],
+        nfts: [],
+        options: [],
+      },
+      partial: true,
+      partialMinAmount: '0.5',
+      partialRequiredFee: '',
+    } as unknown as OfferState;
+
+    async function process(state: OfferState) {
+      bindings.makeOffer.mockResolvedValue({
+        offer: 'offer1',
+        offer_id: 'id',
+        pre_split_transaction_id: null,
+      });
+      bindings.makePartialOffer.mockResolvedValue({
+        offer: 'partial1',
+        offer_id: 'id',
+        transaction_id: 'tx',
+      });
+
+      const { result } = renderHook(() =>
+        useOfferProcessor({
+          offerState: state,
+          splitNftOffers: false,
+          preSplitFee: null,
+        }),
+      );
+
+      await act(() => result.current.processOffer());
+
+      return result.current.createdOffers;
+    }
+
+    it('makes a partial offer with its terms in mojos', async () => {
+      const created = await process(partialState);
+
+      expect(bindings.makeOffer).not.toHaveBeenCalled();
+      expect(bindings.makePartialOffer).toHaveBeenCalledWith({
+        offered_asset: { asset_id: null, amount: '1000000000000' },
+        requested_asset: { asset_id: 'aa', amount: '2000' },
+        min_requested_amount: '500',
+        required_fee: null,
+        expires_at_second: null,
+        fee: '1000000000',
+      });
+      // It can't be filled until its funds are locked on chain.
+      expect(created).toEqual([
+        { offer: 'partial1', offerId: 'id', isPending: true },
+      ]);
+    });
+
+    it('sends the taker fee in mojos', async () => {
+      await process({ ...partialState, partialRequiredFee: '0.000001' });
+
+      expect(bindings.makePartialOffer.mock.calls[0][0].required_fee).toBe(
+        '1000000',
+      );
+    });
+
+    it("makes a normal offer when the assets can't be offered partially", async () => {
+      await process({ ...partialState, requested: offerState.requested });
+
+      expect(bindings.makePartialOffer).not.toHaveBeenCalled();
+      expect(bindings.makeOffer).toHaveBeenCalledTimes(1);
+    });
   });
 });

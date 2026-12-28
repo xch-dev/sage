@@ -2,8 +2,10 @@ use std::collections::HashSet;
 
 use chia_wallet_sdk::{driver::SingletonLayer, prelude::*};
 use indexmap::IndexMap;
+use sage_api::OfferRecordStatus;
+use sage_database::OfferStatus;
 
-use crate::Result;
+use crate::{Deadline, Result};
 
 #[derive(Debug, Clone)]
 pub struct OfferExpiration {
@@ -14,9 +16,33 @@ pub struct OfferExpiration {
     pub cancellable_coins: IndexMap<Bytes32, bool>,
 }
 
+/// Whether an offer string is a CHIP-0052 partial offer rather than a normal offer.
+pub fn is_partial_offer(offer: &str) -> bool {
+    offer.trim_start().starts_with("partial1")
+}
+
+pub fn encode_offer_status(status: OfferStatus) -> OfferRecordStatus {
+    match status {
+        OfferStatus::Pending => OfferRecordStatus::Pending,
+        OfferStatus::Active => OfferRecordStatus::Active,
+        OfferStatus::Completed => OfferRecordStatus::Completed,
+        OfferStatus::Cancelled => OfferRecordStatus::Cancelled,
+        OfferStatus::Expired => OfferRecordStatus::Expired,
+    }
+}
+
+pub fn decode_offer_status(status: OfferRecordStatus) -> OfferStatus {
+    match status {
+        OfferRecordStatus::Pending => OfferStatus::Pending,
+        OfferRecordStatus::Active => OfferStatus::Active,
+        OfferRecordStatus::Completed => OfferStatus::Completed,
+        OfferRecordStatus::Cancelled => OfferStatus::Cancelled,
+        OfferRecordStatus::Expired => OfferStatus::Expired,
+    }
+}
+
 pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<OfferExpiration> {
-    let mut expiration_height = None::<u32>;
-    let mut expiration_timestamp = None::<u64>;
+    let mut deadline = Deadline::default();
     let mut cancellable_coins = IndexMap::new();
 
     let mut non_fast_forwardable = HashSet::new();
@@ -27,24 +53,8 @@ pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<Offe
         let output = run_puzzle(allocator, puzzle, solution)?;
         let conditions = Vec::<Condition<NodePtr>>::from_clvm(allocator, output)?;
 
-        for condition in conditions.clone() {
-            match condition {
-                Condition::AssertBeforeHeightAbsolute(cond) => {
-                    expiration_height = if let Some(old_height) = expiration_height {
-                        Some(old_height.min(cond.height))
-                    } else {
-                        Some(cond.height)
-                    };
-                }
-                Condition::AssertBeforeSecondsAbsolute(cond) => {
-                    expiration_timestamp = if let Some(old_timestamp) = expiration_timestamp {
-                        Some(old_timestamp.min(cond.seconds))
-                    } else {
-                        Some(cond.seconds)
-                    };
-                }
-                _ => {}
-            }
+        for condition in &conditions {
+            deadline.add(condition);
         }
 
         let puzzle = Puzzle::parse(allocator, puzzle);
@@ -124,8 +134,8 @@ pub fn offer_expiration(allocator: &mut Allocator, offer: &Offer) -> Result<Offe
     }
 
     Ok(OfferExpiration {
-        expiration_height,
-        expiration_timestamp,
+        expiration_height: deadline.height,
+        expiration_timestamp: deadline.timestamp,
         cancellable_coins,
     })
 }

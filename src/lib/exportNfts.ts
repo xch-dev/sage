@@ -1,6 +1,6 @@
 import { commands, NftRecord } from '@/bindings';
 import { NftGroupMode, NftSortMode } from '@/hooks/useNftParams';
-import { isValidAddress } from '@/lib/utils';
+import { nftSearch } from '@/lib/nftSearch';
 import { t } from '@lingui/core/macro';
 import { toast } from 'react-toastify';
 import { exportText } from './exportText';
@@ -21,16 +21,8 @@ export async function queryNfts(
   limit: number,
   offset: number,
 ): Promise<{ nfts: NftRecord[]; total: number }> {
-  if (params.query && isValidAddress(params.query, 'nft')) {
-    const response = await commands.getNft({ nft_id: params.query });
-    return {
-      nfts: response.nft ? [response.nft] : [],
-      total: response.nft ? 1 : 0,
-    };
-  }
-
   const queryParams = {
-    name: params.query || null,
+    ...nftSearch(params.query),
     collection_id: params.collectionId ?? null,
     owner_did_id:
       params.ownerDid === 'No did' ? 'none' : (params.ownerDid ?? null),
