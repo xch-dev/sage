@@ -11,7 +11,7 @@ pub struct RequestFacts<'a> {
     /// Who it pays, as addresses or `@handles`.
     recipients: Vec<&'a str>,
     /// Whether it confirms what a handle resolves to.
-    confirms_handles: bool,
+    pub(crate) confirms_handles: bool,
     /// Why no grantee may make it, whatever they hold.
     pub(crate) refused: Option<&'static str>,
 }
