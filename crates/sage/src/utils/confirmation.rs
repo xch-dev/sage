@@ -59,12 +59,17 @@ impl Sage {
 
             let mut p2_puzzle_hash = coin.puzzle_hash;
 
-            let expected_kind = match &input.kind {
+            let unnamed = match &input.kind {
                 CoinKind::Launcher | CoinKind::Unknown => None,
-                CoinKind::Cat { .. } => Some(AssetKind::Token),
-                CoinKind::Nft { .. } => Some(AssetKind::Nft),
-                CoinKind::Did { .. } => Some(AssetKind::Did),
-                CoinKind::Option { .. } => Some(AssetKind::Option),
+                CoinKind::Cat { info } => Some(Asset {
+                    hidden_puzzle_hash: info.hidden_puzzle_hash,
+                    ..unnamed_asset(info.asset_id, AssetKind::Token)
+                }),
+                CoinKind::Nft { info, .. } => Some(unnamed_asset(info.launcher_id, AssetKind::Nft)),
+                CoinKind::Did { info, .. } => Some(unnamed_asset(info.launcher_id, AssetKind::Did)),
+                CoinKind::Option { info, .. } => {
+                    Some(unnamed_asset(info.launcher_id, AssetKind::Option))
+                }
             };
 
             let asset = match input.kind {
@@ -100,42 +105,21 @@ impl Sage {
                         .await?,
                     )
                 }
-                CoinKind::Did { info, .. } => {
-                    Some(wallet.db.asset(info.launcher_id).await?.unwrap_or(Asset {
-                        hash: info.launcher_id,
-                        name: None,
-                        ticker: None,
-                        precision: 1,
-                        icon_url: None,
-                        description: None,
-                        is_sensitive_content: false,
-                        is_visible: true,
-                        hidden_puzzle_hash: None,
-                        kind: AssetKind::Did,
-                    }))
-                }
-                CoinKind::Option { info, .. } => {
-                    // TODO: Is this correct? We should probably validate and fill in option info somehow
-                    Some(wallet.db.asset(info.launcher_id).await?.unwrap_or(Asset {
-                        hash: info.launcher_id,
-                        name: None,
-                        ticker: None,
-                        precision: 1,
-                        icon_url: None,
-                        description: None,
-                        is_sensitive_content: false,
-                        is_visible: true,
-                        hidden_puzzle_hash: None,
-                        kind: AssetKind::Option,
-                    }))
-                }
+                CoinKind::Did { info, .. } => wallet.db.asset(info.launcher_id).await?,
+                // TODO: Is this correct? We should probably validate and fill in option info somehow
+                CoinKind::Option { info, .. } => wallet.db.asset(info.launcher_id).await?,
             };
 
             // The spend chooses its asset ID, so it could name XCH or another kind of asset.
-            let asset = asset.filter(|asset| {
-                expected_kind
-                    .is_none_or(|kind| asset.kind == kind && asset.hash != Bytes32::default())
-            });
+            let asset = match unnamed {
+                None => asset,
+                Some(unnamed) if unnamed.hash == Bytes32::default() => None,
+                Some(unnamed) => Some(
+                    asset
+                        .filter(|asset| asset.kind == unnamed.kind)
+                        .unwrap_or(unnamed),
+                ),
+            };
 
             let address = Address::new(p2_puzzle_hash, self.network().prefix()).encode()?;
 
@@ -174,6 +158,21 @@ impl Sage {
             inputs,
             handles: cache.handles,
         })
+    }
+}
+
+fn unnamed_asset(hash: Bytes32, kind: AssetKind) -> Asset {
+    Asset {
+        hash,
+        name: None,
+        ticker: None,
+        precision: if kind == AssetKind::Token { 3 } else { 1 },
+        icon_url: None,
+        description: None,
+        is_sensitive_content: false,
+        is_visible: true,
+        hidden_puzzle_hash: None,
+        kind,
     }
 }
 
