@@ -4965,27 +4965,36 @@ export type WalletSendXchParams = {
  */
 address: string; amount: string; fee: string; memos?: string[] | null; clawback?: number | null }
 export type WalletSignCoinSpendsAmount = string | number
+export type WalletSignCoinSpendsApprovalAmount = { asset: WalletSignCoinSpendsApprovalAsset; amount: string }
 export type WalletSignCoinSpendsApprovalAsset = { assetId: string | null; name: string | null; ticker: string | null; precision: number; kind: WalletSignCoinSpendsApprovalAssetKind; 
 /**
  * Whether it isn't XCH but its name or ticker reads as if it were.
  */
 impersonatesXch: boolean }
 export type WalletSignCoinSpendsApprovalAssetKind = "token" | "nft" | "did" | "option"
-/**
- * What the transaction does to the wallet's balance of one asset.
- */
-export type WalletSignCoinSpendsApprovalChange = { asset: WalletSignCoinSpendsApprovalAsset; 
-/**
- * The difference, without a sign.
- */
-amount: string; leaving: boolean }
 export type WalletSignCoinSpendsApprovalInput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; asset: WalletSignCoinSpendsApprovalAsset | null; outputs: WalletSignCoinSpendsApprovalOutput[] }
-export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; receiving: boolean; burning: boolean }
+export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; 
+/**
+ * Whether only the wallet can spend it.
+ */
+receiving: boolean; 
+/**
+ * Whether it's meant for the wallet, but someone else may be able to take it back.
+ */
+reversible: boolean; burning: boolean }
 export type WalletSignCoinSpendsApprovalSummary = { 
 /**
- * Every asset the wallet ends up with more or less of. A fee paid by the wallet is included.
+ * What the wallet gives up, including any fee it pays.
  */
-changes: WalletSignCoinSpendsApprovalChange[]; 
+sending: WalletSignCoinSpendsApprovalAmount[]; 
+/**
+ * What coins that aren't the wallet's pay it, which may not happen.
+ */
+receiving: WalletSignCoinSpendsApprovalAmount[]; 
+/**
+ * Whether it spends coins that don't look like the wallet's, which `sending` leaves out.
+ */
+hasOtherCoins: boolean; 
 /**
  * The fee the transaction actually pays, including any that isn't declared.
  */

@@ -1357,6 +1357,7 @@ mod tests {
             .await
             .unwrap();
         let connect = || tokio::net::TcpStream::connect(handle.local_addr());
+        let started = std::time::Instant::now();
         let mut idle = connect().await.unwrap();
         let mut stalled = connect().await.unwrap();
         stalled.write_all(b"POST /mcp HTTP/1.1\r\n").await.unwrap();
@@ -1371,6 +1372,7 @@ mod tests {
         let answer = tokio::time::timeout(Duration::from_secs(10), served.read_exact(&mut start));
         answer.await.expect("it is served").unwrap();
         assert_eq!(&start, b"HTTP/1.1 401");
+        assert!(started.elapsed() >= limits.header_timeout);
 
         let mut rest = Vec::new();
         for connection in [&mut idle, &mut stalled] {

@@ -5,12 +5,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use sage::{MakeOfferRoyalties, Sage};
+use sage::{MakeOfferRoyalties, Sage, SpendPreview};
 use sage_api::{
     GetDerivations, GetNetwork, GetNetworkResponse, GetNft, GetNftResponse, GetOption,
     GetOptionResponse, GetToken, GetTokenResponse, GetWallet, GetWalletResponse, MakeOffer,
     MakeOfferResponse, ResolveHandle, ResolveHandleResponse, ViewCoinSpends,
-    ViewCoinSpendsResponse,
     wallet_connect::{
         FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetBalance, GetAssetBalanceResponse,
         GetAssetCoins, GetAssetCoinsResponse, SendTransactionImmediately,
@@ -372,15 +371,14 @@ lookups! {
     get_nft(GetNft) -> GetNftResponse;
     get_option(GetOption) -> GetOptionResponse;
     resolve_handle(ResolveHandle) -> ResolveHandleResponse;
-    view_coin_spends(ViewCoinSpends) -> ViewCoinSpendsResponse;
     make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
 }
 
 impl Lookups {
-    /// Which of the addresses belong to the open wallet, in order.
-    pub async fn own_addresses(self, addresses: &[String]) -> Result<Vec<bool>, GateError> {
+    /// What the coin spends do, and what they do to the open wallet.
+    pub async fn preview_coin_spends(self, req: ViewCoinSpends) -> Result<SpendPreview, GateError> {
         let sage = self.0.sage.read().await;
-        Ok(sage.own_addresses(addresses).await?)
+        Ok(sage.preview_coin_spends(req).await?)
     }
 }
 
