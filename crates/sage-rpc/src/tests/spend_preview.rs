@@ -3,7 +3,12 @@ use chia_wallet_sdk::{
     driver::{Cat, CatInfo, CatSpend},
 };
 
-use super::{recipients::funded_app, *};
+use sage_api::TransferDids;
+
+use super::{
+    recipients::{address, funded_app},
+    *,
+};
 
 /// A spend of a made-up token with this asset ID.
 fn cat_spend(asset_id: Bytes32) -> Result<Vec<CoinSpendJson>> {
@@ -39,14 +44,37 @@ async fn test_view_coin_spends_never_shows_a_token_as_another_asset() -> Result<
     .await?;
     app.wait_for_coins().await;
     let did = app.get_dids(GetDids {}).await?.dids.remove(0).launcher_id;
+    let did_hash = Address::decode(&did)?.puzzle_hash;
 
     // XCH is saved under the zero hash.
-    for asset_id in [Bytes32::default(), Address::decode(&did)?.puzzle_hash] {
-        let coin_spends = cat_spend(asset_id)?;
-        let response = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
-        assert_eq!(response.summary.inputs.len(), 1);
-        assert_eq!(response.summary.inputs[0].outputs.len(), 1);
-        assert!(response.summary.inputs[0].asset.is_none());
-    }
+    let coin_spends = cat_spend(Bytes32::default())?;
+    let summary = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+    let input = &summary.summary.inputs[0];
+    assert!(input.asset.is_none());
+    assert_eq!(input.outputs.len(), 1);
+
+    // A token that names a DID stays a token, without the DID's name.
+    let coin_spends = cat_spend(did_hash)?;
+    let mut summary = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+    let asset = summary.summary.inputs.remove(0).asset.expect("no asset");
+    assert!(matches!(asset.kind, sage_api::AssetKind::Token));
+    assert_eq!(asset.asset_id, Some(hex::encode(did_hash)));
+    assert_eq!(asset.name, None);
+
+    // The DID itself keeps its name.
+    let transfer = TransferDids {
+        did_ids: vec![did.clone()],
+        address: address(7),
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        clawback: None,
+        auto_submit: false,
+        confirmed_handles: vec![],
+    };
+    let inputs = app.transfer_dids(transfer).await?.summary.inputs;
+    let mut assets = inputs.into_iter().filter_map(|input| input.asset);
+    assert!(assets.any(
+        |asset| asset.asset_id.as_ref() == Some(&did) && asset.name.as_deref() == Some("Alice")
+    ));
     Ok(())
 }
