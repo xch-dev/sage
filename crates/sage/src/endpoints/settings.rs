@@ -254,7 +254,8 @@ impl Sage {
     /// Sets what RPC clients can do. It applies to a running server's next request.
     pub fn set_rpc_access(&mut self, access: RpcAccess) -> Result<()> {
         let previous = std::mem::replace(&mut self.config.rpc.access, access);
-        self.save_config()
+        // Only this file, so that a failure can't leave the new setting on disk.
+        self.save_app_config()
             .inspect_err(|_| self.config.rpc.access = previous)
     }
 }

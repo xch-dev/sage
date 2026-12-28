@@ -218,6 +218,16 @@ async fn read_only_can_read_but_not_change_anything() -> Result<()> {
         "get_secret_key",
     );
     assert_forbidden(app.logout(Logout {}).await, "logout");
+    let another = Some(fingerprint.wrapping_add(1));
+    let another = GetWallet {
+        fingerprint: another,
+    };
+    assert_forbidden(app.get_wallet(another).await, "another wallet");
+    let refresh = json!({ "offset": 0, "limit": 1, "refresh": true });
+    assert_forbidden(
+        app.call_rpc::<_, Value>("/get_handles", &refresh).await,
+        "refresh handles",
+    );
     let name = "mainnet".to_string();
     assert_forbidden(app.set_network(SetNetwork { name }).await, "set_network");
 
