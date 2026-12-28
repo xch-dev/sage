@@ -15,9 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 
-use crate::{Deadline, Result, Sage};
-
-use super::contacts::is_hidden;
+use crate::{Deadline, Result, Sage, is_hidden};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -279,7 +277,7 @@ async fn post_offer(url: Url, offer: &str, timeout: Duration) -> SplashResult<()
             &error.unwrap_or_default(),
             offer,
         ))),
-        _ => Err(SplashError::UnexpectedResponse(status.as_u16())),
+        Err(_) => Err(SplashError::UnexpectedResponse(status.as_u16())),
     }
 }
 

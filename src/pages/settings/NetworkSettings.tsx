@@ -230,8 +230,18 @@ export function SplashSettings() {
 
   // Only the latest change is shown, such as a reset clicked, or more typed,
   // while the field is still being saved.
-  const latestSave = useRef(0);
+  const latestChange = useRef(0);
   const pendingSaves = useRef(0);
+  /** Whether the field was edited since it was last saved or reset. */
+  const isEdited = useRef(false);
+  const isMounted = useRef(false);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     commands
@@ -245,19 +255,23 @@ export function SplashSettings() {
 
   /** Saves the URL, or goes back to the default if it's null. */
   const save = (url: string | null) => {
-    const id = ++latestSave.current;
+    const id = ++latestChange.current;
     pendingSaves.current += 1;
+    isEdited.current = false;
+    setError(null);
 
     commands
       .setSplashNodeUrl({ url })
       .then((saved) => {
         setSavedUrl(saved.url);
-        if (id !== latestSave.current) return;
+        if (id !== latestChange.current) return;
         setUrl(saved.url);
-        setError(null);
       })
       .catch((error) => {
-        if (id === latestSave.current) setError(toCustomError(error).reason);
+        if (id !== latestChange.current) return;
+        // The field isn't there to show it if the user has left the page.
+        if (isMounted.current) setError(toCustomError(error).reason);
+        else addError(toCustomError(error));
       })
       .finally(() => {
         pendingSaves.current -= 1;
@@ -288,16 +302,19 @@ export function SplashSettings() {
               value={url}
               disabled={savedUrl === null}
               onChange={(event) => {
-                latestSave.current += 1;
+                latestChange.current += 1;
+                isEdited.current = true;
+                setError(null);
                 setUrl(event.target.value);
               }}
               onBlur={() => {
-                // What's saved can still change while a save is pending.
-                if (url === savedUrl && pendingSaves.current === 0) {
-                  setError(null);
-                } else {
-                  save(url);
-                }
+                // While a save is pending, the field can still show what was
+                // there before it, so only an edit is saved over it.
+                const isChanged =
+                  pendingSaves.current > 0
+                    ? isEdited.current
+                    : url !== savedUrl;
+                if (isChanged) save(url);
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') event.currentTarget.blur();

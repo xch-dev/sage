@@ -56,7 +56,9 @@ const backend = vi.hoisted(() => {
 
 vi.mock('@/bindings', () => ({ commands: backend.commands }));
 vi.mock('@/state', () => ({ clearState: vi.fn(), fetchState: vi.fn() }));
-vi.mock('@/contexts/WalletContext', () => ({ useWallet: vi.fn() }));
+vi.mock('@/contexts/WalletContext', () => ({
+  useWallet: () => ({ isTransactionDisabled: false }),
+}));
 vi.mock('@/hooks/useNetwork', () => ({
   useNetwork: () => ({ network: 'mainnet', isTestnet: false }),
 }));
@@ -172,6 +174,19 @@ describe('the node an offer is sent to after a slow save', () => {
     const release = keepBusy();
     await enter(NEW);
     await enter(OLD);
+    await release();
+    expect(field().value).toBe(OLD);
+
+    await openDialog();
+    await expectSentTo(OLD);
+  });
+
+  it('is the default after a reset, if the field is only visited', async () => {
+    await enter(NEW);
+    const release = keepBusy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    fireEvent.focus(field());
+    fireEvent.blur(field());
     await release();
     expect(field().value).toBe(OLD);
 

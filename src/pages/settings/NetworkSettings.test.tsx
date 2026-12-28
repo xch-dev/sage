@@ -24,10 +24,8 @@ vi.mock('@/state', () => ({ clearState: vi.fn(), fetchState: vi.fn() }));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: vi.fn() }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'linux' }));
-vi.mock('@/hooks/useErrors', () => {
-  const errors = { addError: vi.fn() };
-  return { useErrors: () => errors };
-});
+const errors = vi.hoisted(() => ({ addError: vi.fn() }));
+vi.mock('@/hooks/useErrors', () => ({ useErrors: () => errors }));
 
 import { SplashSettings } from './NetworkSettings';
 
@@ -115,6 +113,67 @@ describe('SplashSettings', () => {
 
     expect(screen.queryByRole('alert')).toBeNull();
     expect(commands.setSplashNodeUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the error as soon as the URL is corrected', async () => {
+    commands.setSplashNodeUrl.mockRejectedValueOnce({
+      kind: 'api',
+      reason: INVALID,
+    });
+    await renderSettings();
+    await enter('node:4000');
+    expect(screen.getByRole('alert')).toBeDefined();
+
+    commands.setSplashNodeUrl.mockReturnValueOnce(new Promise(() => undefined));
+    await enter('http://node:4000');
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(field().getAttribute('aria-invalid')).toBe('false');
+  });
+
+  it('tries again to save a URL that could not be saved', async () => {
+    commands.setSplashNodeUrl
+      .mockRejectedValueOnce({ kind: 'internal', reason: 'Disk full' })
+      .mockResolvedValueOnce({ url: 'http://node:4000' });
+    await renderSettings();
+    await enter('http://node:4000');
+    await act(async () => {
+      fireEvent.blur(field());
+    });
+
+    expect(commands.setSplashNodeUrl).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('reports a failed save after the page was left', async () => {
+    let fail: (error: object) => void = () => undefined;
+    commands.setSplashNodeUrl.mockReturnValueOnce(
+      new Promise((_, reject) => (fail = reject)),
+    );
+    await renderSettings();
+    await enter('http://node:4000');
+    cleanup();
+    const error = { kind: 'internal', reason: 'Disk full' };
+    await act(async () => fail(error));
+
+    expect(errors.addError.mock.calls).toEqual([[error]]);
+  });
+
+  it('cannot be changed if the saved URL is not known', async () => {
+    const error = { kind: 'internal', reason: 'Error' };
+    commands.networkConfig.mockRejectedValue(error);
+    render(
+      <I18nProvider i18n={i18n}>
+        <SplashSettings />
+      </I18nProvider>,
+    );
+    await act(async () => undefined);
+
+    expect(errors.addError).toHaveBeenCalledWith(error);
+    expect(field().disabled).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Reset' }).disabled,
+    ).toBe(true);
   });
 
   it('saves when Enter is pressed', async () => {

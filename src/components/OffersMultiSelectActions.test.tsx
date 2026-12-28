@@ -257,6 +257,19 @@ describe('OffersMultiSelectActions submit to Splash', () => {
     });
   });
 
+  it('reports an offer that could not be loaded, and asks about the rest', async () => {
+    const error = { kind: 'internal', reason: 'Error' };
+    fetchOfferRecords.mockImplementation(async (_, onError) => {
+      onError(error);
+      return [{ offer_id: 'a', status: 'active', summary }];
+    });
+    renderComponent(['a', 'b']);
+    await clickSubmit();
+
+    expect(addError).toHaveBeenCalledWith(error);
+    expect(lastSplashProps).toMatchObject({ open: true, offerIds: ['a'] });
+  });
+
   it('does not ask when none of them can be shared', async () => {
     fetchOfferRecords.mockResolvedValue([
       { offer_id: 'done', status: 'completed', summary },

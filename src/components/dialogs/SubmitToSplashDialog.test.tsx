@@ -27,6 +27,8 @@ const commands = vi.hoisted(() => ({
 const network = vi.hoisted(() => ({ network: 'mainnet', isTestnet: false }));
 
 vi.mock('@/bindings', () => ({ commands }));
+const wallet = vi.hoisted(() => ({ isTransactionDisabled: false }));
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => wallet }));
 vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => network }));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
 
@@ -90,6 +92,7 @@ beforeAll(() => {
 beforeEach(() => {
   network.network = 'mainnet';
   network.isTestnet = false;
+  wallet.isTransactionDisabled = false;
   commands.networkConfig.mockResolvedValue({ splash_node_url: NODE_URL });
   commands.submitOfferToSplash.mockResolvedValue({});
   commands.getOffer.mockImplementation(async ({ offer_id }) => ({
@@ -268,6 +271,56 @@ describe('SubmitToSplashDialog', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('No config');
     expect(button('Submit to Splash').disabled).toBe(true);
+  });
+
+  it('only says that offers can be cancelled if this wallet can', async () => {
+    await open(['a']);
+    expect(screen.getByText(/you can cancel the offer/)).toBeDefined();
+
+    cleanup();
+    wallet.isTransactionDisabled = true;
+    await open(['a']);
+    expect(screen.getByText(/this wallet can't cancel offers/)).toBeDefined();
+    expect(screen.queryByText(/you can cancel/)).toBeNull();
+  });
+
+  it('starts over when it is opened again', async () => {
+    const dialog = (isOpen: boolean, offerIds: string[]) => (
+      <I18nProvider i18n={i18n}>
+        <SubmitToSplashDialog
+          open={isOpen}
+          onOpenChange={onOpenChange}
+          offerIds={offerIds}
+        />
+      </I18nProvider>
+    );
+    commands.submitOfferToSplash.mockRejectedValueOnce({
+      kind: 'api',
+      reason: 'Refused',
+    });
+    const { rerender } = render(dialog(true, ['a']));
+    await act(async () => undefined);
+    await click('Submit to Splash');
+    expect(screen.getByText('Not submitted to Splash')).toBeDefined();
+
+    commands.networkConfig.mockResolvedValue({ splash_node_url: 'http://b' });
+    rerender(dialog(false, ['a']));
+    await act(async () => rerender(dialog(true, ['b'])));
+
+    expect(screen.getByText('http://b')).toBeDefined();
+    expect(screen.getByText('2 B for 3 XCH')).toBeDefined();
+    await click('Submit to Splash');
+    expect(commands.submitOfferToSplash).toHaveBeenLastCalledWith({
+      offer_id: 'b',
+      node_url: 'http://b',
+    });
+  });
+
+  it('shows the ID of an offer that could not be loaded', async () => {
+    commands.getOffer.mockRejectedValue({ kind: 'internal', reason: 'Error' });
+    await open(['1'.repeat(64)]);
+
+    expect(rows()).toEqual(['11111111...11111111']);
   });
 
   it('says how many selected offers were left out', async () => {

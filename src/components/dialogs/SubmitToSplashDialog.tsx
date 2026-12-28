@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { LoadingButton } from '@/components/ui/loading-button';
+import { useWallet } from '@/contexts/WalletContext';
 import { useNetwork } from '@/hooks/useNetwork';
 import { toCustomError } from '@/lib/errors';
 import { fetchOfferRecords } from '@/lib/offers';
@@ -56,6 +57,7 @@ interface RefusedOffer {
 }
 
 function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
+  const { isTransactionDisabled } = useWallet();
   const { network, isTestnet } = useNetwork();
   const isUnsupported = network === 'unknown';
 
@@ -97,17 +99,27 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
   }, []);
 
   useEffect(() => {
-    fetchOfferRecords(offerIds).then((records) =>
+    fetchOfferRecords(offerIds).then((records) => {
+      const trades = records.map(({ offer_id, summary }) => {
+        const offered = describeAssets(summary.maker);
+        const requested = describeAssets(summary.taker);
+        return { id: offer_id, trade: t`${offered} for ${requested}` };
+      });
+      const counts = new Map<string, number>();
+      for (const { trade } of trades) {
+        counts.set(trade, (counts.get(trade) ?? 0) + 1);
+      }
+
+      // Offers can trade the same things, but each has its own result.
       setLabels(
         Object.fromEntries(
-          records.map(({ offer_id, summary }) => {
-            const offered = describeAssets(summary.maker);
-            const requested = describeAssets(summary.taker);
-            return [offer_id, t`${offered} for ${requested}`];
-          }),
+          trades.map(({ id, trade }) => [
+            id,
+            counts.get(trade) === 1 ? trade : `${trade} (${formatAddress(id)})`,
+          ]),
         ),
-      ),
-    );
+      );
+    });
     // The offers don't change while the dialog is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -149,16 +161,8 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
     isBusy.current = false;
   };
 
-  const offerLabel = (offerId: string) => {
-    const label = labels?.[offerId];
-    const id = formatAddress(offerId);
-    if (!label) return id;
-
-    // Offers can trade the same things, but each has its own result.
-    const isUnique =
-      Object.values(labels).filter((other) => other === label).length === 1;
-    return isUnique ? label : `${label} (${id})`;
-  };
+  const offerLabel = (offerId: string) =>
+    labels?.[offerId] ?? formatAddress(offerId);
 
   const offerResult = (offerId: string) => {
     if (submitted.includes(offerId)) return <Trans>Submitted</Trans>;
@@ -197,18 +201,33 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
         </Trans>
       );
     }
-    return isMultiple ? (
-      <Trans>
-        This makes the offers public. The Splash node below will broadcast them
-        to everyone on the Splash network, where anyone can take them. This
-        can&apos;t be undone, but you can cancel the offers on-chain.
-      </Trans>
-    ) : (
-      <Trans>
-        This makes the offer public. The Splash node below will broadcast it to
-        everyone on the Splash network, where anyone can take it. This
-        can&apos;t be undone, but you can cancel the offer on-chain.
-      </Trans>
+    return (
+      <>
+        {isMultiple ? (
+          <Trans>
+            This makes the offers public. The Splash node below will broadcast
+            them to everyone on the Splash network, where anyone can take them.
+          </Trans>
+        ) : (
+          <Trans>
+            This makes the offer public. The Splash node below will broadcast it
+            to everyone on the Splash network, where anyone can take it.
+          </Trans>
+        )}{' '}
+        {isTransactionDisabled ? (
+          <Trans>
+            This can&apos;t be undone, and this wallet can&apos;t cancel offers.
+          </Trans>
+        ) : isMultiple ? (
+          <Trans>
+            This can&apos;t be undone, but you can cancel the offers on-chain.
+          </Trans>
+        ) : (
+          <Trans>
+            This can&apos;t be undone, but you can cancel the offer on-chain.
+          </Trans>
+        )}
+      </>
     );
   };
 

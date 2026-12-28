@@ -224,8 +224,8 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
     Ok(())
 }
 
-/// Only offers that are saved in the wallet can be submitted, and saving someone else's would let
-/// it be made public without them.
+/// Only saved offers can be submitted, so a wallet can't make someone else's offer public. The
+/// exception is a watch-only wallet, which knows the coins of the addresses it watches.
 #[tokio::test]
 async fn cannot_save_an_offer_made_by_someone_else() -> Result<()> {
     let mut app = setup().await?;
