@@ -160,6 +160,11 @@ async fn allow(
     };
     let facts = request.facts();
     let (policy, needs_approval) = authorize(&caller, sage, operation, &facts)?;
+    // Only the user can confirm a handle, so a confirmation is only good in an approved request.
+    if approval.is_none() && facts.confirms_handles {
+        let reason = "only the user can confirm a handle's address";
+        return Err(Refusal::InvalidRequest(reason.to_string()).into());
+    }
     // An approval names the wallet the user saw, so it's checked even if none is needed any more.
     if needs_approval || approval.is_some() {
         let current = ApprovalRequest {
@@ -429,8 +434,8 @@ mod tests {
 
     use sage_api::{
         Amount, CheckAddress, GetCoins, GetHandles, GetSecretKey, GetVersion, GetWallet,
-        GetWalletAddress, GetWallets, Login, Logout, SendXch, SetNetwork, SetNetworkOverride,
-        TransactionResponse,
+        GetWalletAddress, GetWallets, HandleConfirmation, Login, Logout, SendXch, SetNetwork,
+        SetNetworkOverride, TransactionResponse, TransferNfts,
     };
     use serde::{Serializer, de::DeserializeOwned, ser::Error as _};
     use serde_json::{Value, json};
@@ -1427,6 +1432,43 @@ mod tests {
                 let result = send_after_new_fee(edit).await;
                 assert_eq!(refusal(result).code(), "approval_invalid");
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn only_the_user_can_confirm_a_handle() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let confirmed = HandleConfirmation {
+            handle: "@alice".to_string(),
+            address: "txch1alice".to_string(),
+        };
+        for_each_kind(async |make_id| {
+            let caller = grantee(make_id, Capability::ALL);
+            let mut send = send_xch();
+            send.address = "@alice".to_string();
+            let asked = session(&sage, caller.clone()).send_xch(send.clone()).await;
+            let change = ApprovalChange::SendXch {
+                fee: 0,
+                confirmed_address: Some(confirmed.address.clone()),
+            };
+            let approval = approve(approval_request(asked), Some(change));
+
+            send.confirmed_handles.push(confirmed.clone());
+            let result = session(&sage, caller.clone()).send_xch(send.clone()).await;
+            assert_eq!(refusal(result).code(), "invalid_request");
+            let transfer: TransferNfts = parse(json!({
+                "nft_ids": [], "address": "@alice", "fee": 0, "confirmed_handles": [confirmed]
+            }));
+            let result = session(&sage, caller.clone()).transfer_nfts(transfer).await;
+            assert_eq!(refusal(result).code(), "invalid_request");
+
+            let result = session(&sage, caller)
+                .with_approval(approval)
+                .send_xch(send)
+                .await;
+            assert!(matches!(result, Err(GateError::Wallet(_))), "{result:?}");
         })
         .await;
     }
