@@ -196,10 +196,13 @@ fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusa
     }
 }
 
+/// A failed network switch can leave a wallet loaded for the previous network, which doesn't count.
 fn open_wallet(sage: &Sage) -> Result<u32, Refusal> {
     sage.wallet()
+        .ok()
+        .filter(|wallet| wallet.genesis_challenge == sage.network().genesis_challenge)
         .map(|wallet| wallet.fingerprint)
-        .map_err(|_| Refusal::NoWallet)
+        .ok_or(Refusal::NoWallet)
 }
 
 fn named_wallet(request: &Value) -> Result<Option<u32>, Refusal> {
@@ -338,7 +341,7 @@ mod tests {
 
     use sage_api::{
         CheckAddress, GetCoins, GetHandles, GetSecretKey, GetVersion, GetWallet, GetWalletAddress,
-        GetWallets, Login, Logout, SendXch, SetNetworkOverride, TransactionResponse,
+        GetWallets, Login, Logout, SendXch, SetNetwork, SetNetworkOverride, TransactionResponse,
     };
     use serde::{Serializer, de::DeserializeOwned, ser::Error as _};
     use serde_json::json;
@@ -533,6 +536,48 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// Fails to switch from testnet11 to mainnet, which leaves the testnet11 wallet loaded.
+    async fn fail_to_switch_network(sage: &RwLock<Sage>, fingerprint: u32) {
+        let mut sage = sage.write().await;
+        sage.config.network.default_network = "mainnet".to_string();
+        let path = sage.wallet_db_path(fingerprint).unwrap();
+        sage.config.network.default_network = "testnet11".to_string();
+        std::fs::create_dir_all(path).unwrap();
+        let name = "mainnet".to_string();
+        sage.set_network(SetNetwork { name }).await.unwrap_err();
+        assert_eq!(sage.wallet().unwrap().fingerprint, fingerprint);
+        assert_eq!(sage.network().name, "mainnet");
+    }
+
+    #[tokio::test]
+    async fn a_wallet_left_on_another_network_cannot_be_used() {
+        let (sage, a, _, _dir) = two_wallets().await;
+        login(&sage, a).await;
+        let approval = approved_signing(&sage, caller(&[Capability::WalletSignMessage])).await;
+        fail_to_switch_network(&sage, a).await;
+
+        for_each_kind(async |make_id| {
+            let caller = grantee(make_id, Capability::ALL);
+            let read = session(&sage, caller.clone())
+                .check_address(check_address())
+                .await;
+            assert_eq!(refusal(read).code(), "no_wallet");
+            let signing = session(&sage, caller.clone())
+                .sign_message_with_public_key(sign_message("a"))
+                .await;
+            assert_eq!(refusal(signing).code(), "no_wallet");
+            let precheck = session(&sage, caller).precheck("send_xch").await;
+            assert_eq!(refusal(precheck).code(), "no_wallet");
+        })
+        .await;
+
+        let signing = session(&sage, caller(&[Capability::WalletSignMessage]))
+            .with_approval(approval)
+            .sign_message_with_public_key(sign_message("a"))
+            .await;
+        assert_eq!(refusal(signing).code(), "no_wallet");
     }
 
     #[tokio::test]
