@@ -45,9 +45,7 @@ impl ApprovalRule {
         match self {
             Self::Never => false,
             Self::Always => true,
-            Self::Unless { waiver, condition } => {
-                !(caller.capabilities.contains(waiver) && condition(request))
-            }
+            Self::Unless { waiver, condition } => !(caller.holds(*waiver) && condition(request)),
         }
     }
 }
@@ -107,7 +105,7 @@ impl Policy {
     /// before submitting, and may need the user to confirm a change.
     pub fn prepares(&self, caller: &Caller, request: &Value) -> bool {
         self.preparable
-            && caller.capabilities.contains(&WalletPrepareTransactions)
+            && caller.holds(WalletPrepareTransactions)
             && request.get("auto_submit") == Some(&Value::Bool(false))
             && !names_handle(request)
     }

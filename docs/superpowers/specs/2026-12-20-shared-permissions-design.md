@@ -116,8 +116,8 @@ such as leaving row IDs out of an app's contacts, stay in that transport.
   permissions to choose from.
 - Each has a label, a description, and the two flags Apps have now: reveals secrets, and visible
   outside Sage. A grant can't combine the two.
-- `wallet.get_secret_key` can only be granted to an app. The code that saves grants enforces this;
-  the check itself doesn't look at the caller's kind.
+- Only an app can hold `wallet.get_secret_key` or `wallet.send_xch_auto_submit`. The code that saves
+  grants refuses them for anyone else, and the gate ignores them whatever a grant says.
 
 Apps keep `UserBridgeCapability` as the type for manifests and stored grants, with its app-only
 entries (storage, network, lifecycle, theme and so on) and its app-only flags. Each wallet entry
