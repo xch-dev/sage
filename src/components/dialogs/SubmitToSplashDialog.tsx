@@ -154,7 +154,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
 
   const description = () => {
     if (isFinished && submittedCount === 0) {
-      return <Trans>Nothing was made public.</Trans>;
+      return <Trans>The reason is shown below.</Trans>;
     }
     if (isFinished) {
       return submittedCount > 1 ? (
