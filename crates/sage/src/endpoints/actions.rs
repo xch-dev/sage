@@ -19,14 +19,18 @@ use sage_wallet::{SyncCommand, WalletError, WalletKind};
 
 use crate::{
     Error, RECOMMENDED_FEE_PER_COST, Result, Sage, parse_asset_id, parse_collection_id,
-    parse_did_id, parse_nft_id, parse_option_id,
+    parse_did_id, parse_nft_id, parse_option_id, parse_token_id,
 };
 
 impl Sage {
     pub async fn resync_cat(&self, req: ResyncCat) -> Result<ResyncCatResponse> {
         let wallet = self.wallet()?;
 
-        let asset_id = parse_asset_id(req.asset_id)?;
+        let asset_id = parse_token_id(&wallet, req.asset_id).await?;
+        // XCH is stored as a token, but has no details to look up.
+        if asset_id == Bytes32::default() {
+            return Err(Error::MissingCat(asset_id));
+        }
         let testnet = self.network().genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
 
         let cat = DexieCat::fetch(asset_id, testnet).await?;

@@ -2539,6 +2539,66 @@ async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
     Ok(())
 }
 
+/// NFTs and DIDs can't be moved by an endpoint that sends or locks up tokens, or have their records
+/// replaced by a token's.
+#[tokio::test]
+async fn test_token_actions_refuse_other_assets() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let fingerprint = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint }).await?;
+    app.wait_for_coins().await;
+
+    let nft_id = mint_mutable_nft(&mut app).await?;
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let address = app.get_sync_status(GetSyncStatus {}).await?.receive_address;
+
+    for id in [&nft_id, &did_id] {
+        let hash = hex::encode(Address::decode(id)?.puzzle_hash);
+        let common = serde_json::json!({
+            "asset_id": hash, "address": address, "addresses": [address], "amount": 1, "fee": 0,
+            "payments": [{"asset_id": hash, "address": address, "amount": 1}],
+            "underlying": {"asset_id": hash, "amount": 1}, "strike": {"amount": 1},
+            "expiration_seconds": 4_000_000_000_u64,
+        });
+        let errors = [
+            app.send_cat(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.bulk_send_cat(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.multi_send(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.mint_option(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.resync_cat(serde_json::from_value(common)?)
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(error.to_string().contains("Missing CAT"), "{error}");
+        }
+    }
+
+    let xch = serde_json::json!({"asset_id": hex::encode(Bytes32::default())});
+    let error = app.resync_cat(serde_json::from_value(xch)?).await;
+    assert!(error.unwrap_err().to_string().contains("Missing CAT"));
+
+    // An NFT's own endpoint still changes it.
+    app.update_nft(UpdateNft {
+        nft_id: nft_id.clone(),
+        visible: false,
+    })
+    .await?;
+    let nft = app.get_nft(GetNft { nft_id }).await?.nft.expect("the NFT");
+    assert!(!nft.visible);
+
+    Ok(())
+}
+
 /// Each record endpoint only changes its own kind of asset, whichever prefix the ID is given.
 #[tokio::test]
 async fn test_record_endpoints_ignore_other_assets() -> Result<()> {

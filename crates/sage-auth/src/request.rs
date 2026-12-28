@@ -139,7 +139,12 @@ impl Recipients for Action {
         match self {
             Self::Send(send) => send.add_to(recipients),
             Self::MintNft(mint) => mint.add_to(recipients),
-            Self::UpdateNft(_) | Self::Fee(_) => {}
+            Self::UpdateNft(UpdateNftAction {
+                id: _,
+                new_uris: _,
+                transfer: _,
+            })
+            | Self::Fee(FeeAction { amount: _ }) => {}
         }
     }
 }
@@ -151,6 +156,7 @@ pub(crate) trait GateRequest: Serialize {
 
 /// Lists every field of every request: first the ones the gate reads, each with the role it has,
 /// then the ones it ignores. A new, renamed or removed field doesn't compile until it's listed.
+/// Types nested in an ignored field aren't listed, so check them when one changes.
 macro_rules! gate_requests {
     ($($request:ident { $($field:ident: $role:ident),* $(; $($ignored:ident)*)? })*) => {
         $(impl GateRequest for $request {
