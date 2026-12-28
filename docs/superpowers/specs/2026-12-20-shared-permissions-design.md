@@ -78,7 +78,6 @@ appendix.
 | Approval        | `Never`, `Always`, or `Unless(capability, condition)`   |
 | Signs           | Whether it needs the wallet's keys                      |
 | Preparable      | Whether it can be used to build an unsigned transaction |
-| Extra check     | Optional: refuses certain request contents              |
 | Response filter | Optional: removes data the capability doesn't cover     |
 
 **Wallet rules:**
@@ -89,6 +88,15 @@ appendix.
 - `Target`: the request may name a wallet by fingerprint. That wallet, or the logged-in one if none
   is named, must be in scope.
 - `List`: returns several wallets, filtered to those in scope.
+
+A wallet counts as logged in only if it was loaded for the configured network. A failed network switch
+can leave the previous network's wallet loaded.
+
+**What the gate reads from a request.** `request.rs` lists every field of every request type, and either
+gives it a role (the wallet it names, who it pays, whether it submits, and so on) or marks it as ignored.
+Adding, renaming or removing a field doesn't compile until the list is updated, and an endpoint without an
+entry doesn't compile either. The gate never looks fields up by name in JSON. It serializes a request only
+to compare it with an approval.
 
 **Extra checks and filters** today:
 
@@ -101,7 +109,7 @@ appendix.
   do now.
 - `get_wallets` is filtered by scope.
 
-These sit in the table so every caller gets them. Changes of shape that only suit one transport,
+The checks are roles in `request.rs` and the filters sit in the table, so every caller gets them. Changes of shape that only suit one transport,
 such as leaving row IDs out of an app's contacts, stay in that transport.
 
 ### Capabilities
@@ -203,9 +211,10 @@ operation, request, wallet, network and expiry.
 
 - **Limits:** at most 3 waiting per caller, and they expire after 3 minutes, as Apps do now. A
   transport can ask for a shorter expiry, which Apps need for older SDKs.
-- **Granting:** approving produces a single-use approval for the _final_ request. The host may change
-  the request to match what the user picked in the dialog (the fee, or the confirmed address for a
-  handle). The caller can't.
+- **Granting:** approving produces a single-use approval for the _final_ request. The host can only pass a
+  typed change, today the fee of a `send_xch` and the confirmed address for its handle. `sage-auth`
+  applies it to the request it stored, and refuses a change meant for another operation. The host then
+  runs the request the approval holds. The caller can't change anything.
 - **Using:** the gate checks caller, operation, exact request, wallet, network and expiry. A mismatch
   is refused, and the approval is used up either way.
 - **An approval isn't a grant.** The capability and wallet scope are checked again.
