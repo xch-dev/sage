@@ -101,7 +101,8 @@ impl Sage {
                 asset,
                 value: value(&input.kind, coin.amount),
                 own: db.is_p2_puzzle_hash(p2_puzzle_hash).await?,
-                held: held.contains(&coin_id),
+                held: held.contains(&coin_id)
+                    && db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?,
                 settlement: p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into(),
                 outputs,
             });
@@ -176,7 +177,7 @@ struct Spend {
     value: u128,
     /// Whether it has one of the wallet's puzzle hashes. Anyone can make up a coin that does.
     own: bool,
-    /// Whether the wallet knows the coin and hasn't spent it.
+    /// Whether the wallet knows the coin, hasn't spent it, and nobody else can.
     held: bool,
     settlement: bool,
     outputs: Vec<Output>,
@@ -199,9 +200,10 @@ struct Totals {
 /// Where a coin's value was counted when it was created.
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
-    /// A coin the wallet really has.
+    /// A coin the wallet really has, and only it can spend.
     Held,
-    /// A coin that may not exist, so it can't make up for more than itself.
+    /// A coin that may not exist, or that someone else can spend too, so it can't make up for
+    /// more than itself.
     Claimed,
     /// Someone else's coin. Whoever sends the transaction can leave its spend out.
     Other,
