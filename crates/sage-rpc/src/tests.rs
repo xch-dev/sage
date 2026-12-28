@@ -2556,6 +2556,7 @@ async fn test_token_actions_refuse_other_assets() -> Result<()> {
         let hash = hex::encode(Address::decode(id)?.puzzle_hash);
         let common = serde_json::json!({
             "asset_id": hash, "address": address, "addresses": [address], "amount": 1, "fee": 0,
+            "max_coins": 2,
             "payments": [{"asset_id": hash, "address": address, "amount": 1}],
             "underlying": {"asset_id": hash, "amount": 1}, "strike": {"amount": 1},
             "expiration_seconds": 4_000_000_000_u64,
@@ -2572,6 +2573,9 @@ async fn test_token_actions_refuse_other_assets() -> Result<()> {
                 .await
                 .unwrap_err(),
             app.multi_send(serde_json::from_value(common.clone())?)
+                .await
+                .unwrap_err(),
+            app.auto_combine_cat(serde_json::from_value(common.clone())?)
                 .await
                 .unwrap_err(),
             app.mint_option(serde_json::from_value(common.clone())?)
