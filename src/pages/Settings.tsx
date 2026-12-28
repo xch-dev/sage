@@ -108,7 +108,7 @@ function settingsPages(isMobile: boolean): SettingsPage[] {
       id: 'wallet',
       group: 'wallet',
       label: t`Wallet`,
-      description: t`Name, emoji, network override and change address`,
+      description: t`Name, emoji, network, change address and wallet deletion`,
       icon: WalletIcon,
       render: (fingerprint) =>
         fingerprint !== null && <WalletSettings fingerprint={fingerprint} />,

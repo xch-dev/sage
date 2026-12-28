@@ -142,6 +142,7 @@ export default function Login() {
                 <Button
                   variant='ghost'
                   size='icon'
+                  aria-label={t`Settings`}
                   onClick={() => navigate('/settings')}
                 >
                   <CogIcon className='h-5 w-5' aria-hidden='true' />
@@ -242,8 +243,8 @@ function Welcome() {
 
       <div className='text-center mt-4'>
         <Trans>
-          There aren&apos;t any wallets to log into yet. To get started, create
-          a new wallet or import an existing one.
+          Create or import a local wallet on this device. No Sage account is
+          required.
         </Trans>
       </div>
 
@@ -253,6 +254,11 @@ function Welcome() {
         </Button>
         <Button onClick={() => navigate('/create')}>
           <Trans>Create Wallet</Trans>
+        </Button>
+      </div>
+      <div className='mt-3 text-center'>
+        <Button variant='ghost' onClick={() => navigate('/settings')}>
+          <Trans>Settings</Trans>
         </Button>
       </div>
     </Container>

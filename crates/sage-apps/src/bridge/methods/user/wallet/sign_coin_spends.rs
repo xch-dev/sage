@@ -292,9 +292,8 @@ impl BridgeMethod for WalletSignCoinSpends {
         validate_params(&params)?;
 
         let response = tools
-            .app_state
-            .read()
-            .await
+            .lock_wallet()
+            .await?
             .sign_coin_spends(params.into_request())
             .await
             .map_err(|err| {

@@ -2,7 +2,7 @@ import ConfirmationDialog from '@/components/ConfirmationDialog';
 import { TokenConfirmation } from '@/components/confirmations/TokenConfirmation';
 import Header from '@/components/Header';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { LoadingButton } from '@/components/ui/loading-button';
 import {
   Form,
   FormControl,
@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FeeAmountInput, TokenAmountInput } from '@/components/ui/masked-input';
 import { Switch } from '@/components/ui/switch';
-import { useErrors } from '@/hooks/useErrors';
+import { useWallet } from '@/contexts/WalletContext';
 import { feeAmount, feeParams } from '@/lib/fees';
 import { positiveAmount } from '@/lib/formTypes';
 import { toMojos } from '@/lib/utils';
@@ -26,45 +26,78 @@ import { TriangleAlertIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
+import { useIsMounted } from 'usehooks-ts';
 import * as z from 'zod';
 import { commands, TransactionResponse } from '../bindings';
 import Container from '../components/Container';
 import { useWalletState } from '../state';
 
 export default function IssueToken() {
+  const isMounted = useIsMounted();
   const navigate = useNavigate();
-  const walletState = useWalletState();
-  const { addError } = useErrors();
-  const [response, setResponse] = useState<TransactionResponse | null>(null);
+  const { unit, selectable_balance } = useWalletState().sync;
+  const { ticker, precision } = unit;
+  const { isTransactionDisabled } = useWallet();
 
   const formSchema = z.object({
-    name: z.string().min(1, t`Name is required`),
-    ticker: z.string().min(1, t`Ticker is required`),
+    name: z
+      .string()
+      .trim()
+      .min(1, t`Name is required`),
+    ticker: z
+      .string()
+      .trim()
+      .min(1, t`Ticker is required`),
     amount: positiveAmount(3),
-    fee: feeAmount(walletState.sync.unit.precision),
+    fee: feeAmount(precision),
     revocable: z.boolean(),
   });
 
-  const form = useForm<z.infer<typeof formSchema>>({
+  type Values = z.infer<typeof formSchema>;
+  const [prepared, setPrepared] = useState<{
+    response: TransactionResponse;
+    values: Values;
+  } | null>(null);
+  const form = useForm<Values>({
     resolver: zodResolver(formSchema),
     defaultValues: {
+      name: '',
+      ticker: '',
+      amount: '',
       revocable: false,
     },
   });
 
-  const onSubmit = (values: z.infer<typeof formSchema>) => {
-    feeParams(values.fee, walletState.sync.unit.precision)
-      .then((fees) =>
-        commands.issueCat({
-          name: values.name,
-          ticker: values.ticker,
-          amount: toMojos(values.amount.toString(), 3),
-          revocable: values.revocable,
-          ...fees,
-        }),
-      )
-      .then(setResponse)
-      .catch(addError);
+  const { isSubmitting, errors } = form.formState;
+
+  const onSubmit = async (values: Values) => {
+    if (isTransactionDisabled || isSubmitting || prepared) return;
+
+    try {
+      const fees = await feeParams(values.fee, precision);
+      if (!isMounted()) return;
+      const transaction = await commands.issueCat({
+        name: values.name,
+        ticker: values.ticker,
+        amount: toMojos(values.amount, 3),
+        revocable: values.revocable,
+        auto_submit: false,
+        ...fees,
+      });
+      setPrepared({ response: transaction, values });
+    } catch (error) {
+      const { kind, reason } = (error ?? {}) as {
+        kind?: string;
+        reason?: string;
+      };
+      form.setError('root', {
+        message:
+          kind === 'unauthorized'
+            ? t`Reopen your wallet and try again.`
+            : (typeof reason === 'string' && reason.trim()) ||
+              t`Could not prepare the transaction. Check your connection and try again.`,
+      });
+    }
   };
 
   return (
@@ -73,163 +106,190 @@ export default function IssueToken() {
 
       <Container className='max-w-xl'>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className='space-y-4'>
-            <div className='grid sm:grid-cols-2 gap-4'>
-              <FormField
-                control={form.control}
-                name='name'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      <Trans>Name</Trans>
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder={t`Display name`} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          <form onSubmit={form.handleSubmit(onSubmit)}>
+            <fieldset
+              disabled={isSubmitting || isTransactionDisabled || !!prepared}
+              className='min-w-0 space-y-4'
+            >
+              <div className='grid sm:grid-cols-2 gap-4'>
+                <FormField
+                  control={form.control}
+                  name='name'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        <Trans>Name</Trans>
+                      </FormLabel>
+                      <FormControl>
+                        <Input placeholder={t`Display name`} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <FormField
-                control={form.control}
-                name='ticker'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      <Trans>Ticker</Trans>
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder={t`Currency Symbol`} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
+                <FormField
+                  control={form.control}
+                  name='ticker'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        <Trans>Ticker</Trans>
+                      </FormLabel>
+                      <FormControl>
+                        <Input placeholder={t`Currency Symbol`} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
 
-            <div className='grid sm:grid-cols-2 gap-4'>
-              <FormField
-                control={form.control}
-                name='amount'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      <Trans>Amount</Trans>
-                    </FormLabel>
-                    <FormControl>
+              <div className='grid sm:grid-cols-2 gap-4'>
+                <FormField
+                  control={form.control}
+                  name='amount'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        <Trans>Amount</Trans>
+                      </FormLabel>
                       <div className='relative'>
-                        <TokenAmountInput
-                          {...field}
-                          className='pr-12'
-                          precision={3}
-                          hideMaxButton
-                        />
+                        <FormControl>
+                          <TokenAmountInput
+                            {...field}
+                            className='pr-12'
+                            precision={3}
+                            hideMaxButton
+                          />
+                        </FormControl>
                         <div className='pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3'>
                           <span className='text-muted-foreground text-sm'>
                             CAT
                           </span>
                         </div>
                       </div>
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name='fee'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        <Trans>Network Fee</Trans>
+                      </FormLabel>
+                      <FormControl>
+                        <FeeAmountInput {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
 
               <FormField
                 control={form.control}
-                name='fee'
+                name='revocable'
                 render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      <Trans>Network Fee</Trans>
-                    </FormLabel>
+                  <FormItem className='flex items-center justify-between gap-4 rounded-lg border p-4'>
+                    <div className='space-y-1'>
+                      <Label htmlFor='revocable'>
+                        <Trans>Revocable CAT</Trans>
+                      </Label>
+                      <p className='text-sm text-muted-foreground'>
+                        <Trans>
+                          Use this wallet&apos;s change address as the
+                          token&apos;s revocation address.
+                        </Trans>
+                      </p>
+                    </div>
                     <FormControl>
-                      <div className='relative'>
-                        <FeeAmountInput {...field} className='pr-12' />
-                      </div>
+                      <Switch
+                        id='revocable'
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
                     </FormControl>
-                    <FormMessage />
                   </FormItem>
                 )}
               />
-            </div>
 
-            <FormField
-              control={form.control}
-              name='revocable'
-              render={({ field }) => (
-                <FormItem className='flex items-center justify-between gap-4 rounded-lg border p-4'>
-                  <div className='space-y-1'>
-                    <Label htmlFor='revocable'>
-                      <Trans>Revocable CAT</Trans>
-                    </Label>
-                    <p className='text-sm text-muted-foreground'>
-                      <Trans>
-                        Use this wallet&apos;s change address as the
-                        token&apos;s revocation address.
-                      </Trans>
-                    </p>
-                  </div>
-                  <FormControl>
-                    <Switch
-                      id='revocable'
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                </FormItem>
+              {form.watch('revocable') && (
+                <Alert variant='warning'>
+                  <TriangleAlertIcon className='h-4 w-4' aria-hidden='true' />
+                  <AlertTitle>
+                    <Trans>Revocable CAT Warning</Trans>
+                  </AlertTitle>
+                  <AlertDescription>
+                    <Trans>
+                      Only issue a revocable CAT if you understand the risks.
+                      Sage cannot revoke it; revocation currently requires
+                      external tools.
+                    </Trans>
+                  </AlertDescription>
+                </Alert>
               )}
-            />
 
-            {form.watch('revocable') && (
-              <Alert variant='warning'>
-                <TriangleAlertIcon className='h-4 w-4' aria-hidden='true' />
-                <AlertTitle>
-                  <Trans>Revocable CAT Warning</Trans>
-                </AlertTitle>
-                <AlertDescription>
+              {isTransactionDisabled ? (
+                <p role='status'>
                   <Trans>
-                    Only issue a revocable CAT if you understand the risks. Sage
-                    cannot revoke it; revocation currently requires external
-                    tools.
+                    Open a wallet with signing keys to issue a token.
                   </Trans>
-                </AlertDescription>
-              </Alert>
-            )}
-
-            <Button type='submit'>
-              <Trans>Issue Token</Trans>
-            </Button>
+                </p>
+              ) : (
+                Number(selectable_balance) === 0 && (
+                  <p role='status'>
+                    <Trans>
+                      Issuing a token requires spendable {ticker} for the supply
+                      and network fee. Receive funds and wait for sync to
+                      finish.
+                    </Trans>
+                  </p>
+                )
+              )}
+              {errors.root?.message && (
+                <Alert variant='destructive'>
+                  <AlertDescription>{errors.root.message}</AlertDescription>
+                </Alert>
+              )}
+              <LoadingButton
+                type='submit'
+                loading={isSubmitting}
+                loadingText={t`Preparing transaction…`}
+                disabled={isTransactionDisabled}
+                className='min-h-11'
+              >
+                <Trans>Issue Token</Trans>
+              </LoadingButton>
+            </fieldset>
           </form>
         </Form>
       </Container>
 
-      <ConfirmationDialog
-        response={response}
-        close={() => setResponse(null)}
-        onConfirm={() => navigate('/wallet')}
-        showRecipientDetails={false}
-        additionalData={
-          form.getValues().name &&
-          form.getValues().ticker &&
-          form.getValues().amount
-            ? {
-                title: t`Token Details`,
-                content: (
-                  <TokenConfirmation
-                    type='issue'
-                    name={form.getValues().name}
-                    ticker={form.getValues().ticker}
-                    amount={form.getValues().amount.toString()}
-                    revocable={form.getValues().revocable}
-                  />
-                ),
-              }
-            : undefined
-        }
-      />
+      {prepared && (
+        <ConfirmationDialog
+          response={prepared.response}
+          close={() => setPrepared(null)}
+          onConfirm={() => navigate('/wallet')}
+          showRecipientDetails={false}
+          additionalData={{
+            title: t`Token Details`,
+            content: (
+              <TokenConfirmation
+                type='issue'
+                name={prepared.values.name}
+                ticker={prepared.values.ticker}
+                amount={prepared.values.amount}
+                revocable={prepared.values.revocable}
+              />
+            ),
+          }}
+        />
+      )}
     </>
   );
 }

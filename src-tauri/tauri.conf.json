@@ -1,6 +1,6 @@
 {
   "productName": "Sage",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "identifier": "com.rigidnetwork.sage",
   "build": {
     "frontendDist": "../dist",
@@ -23,7 +23,18 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: https: http:",
+        "media-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: http: wss: data: blob:",
+        "frame-src": "https://verify.walletconnect.com https://verify.walletconnect.org",
+        "object-src": "'none'",
+        "base-uri": "'self'"
+      }
     }
   },
   "bundle": {

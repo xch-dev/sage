@@ -40,6 +40,19 @@ The run writes `.sandbox/` in the worktree root. It is gitignored:
 Agents should read URLs from `instance.json` rather than parsing terminal output. It only exists
 while the sandbox is running.
 
+## Iterating on the bridge
+
+If you plan to switch between the browser and Rust sandbox tests in the same worktree,
+start with `pnpm sandbox --test-features`. After a change, run a focused test such as
+`cargo test -p sage-sandbox test_send_between_wallets`. Restart the sandbox with the same
+flag to pick up backend edits. Frontend edits use hot reload.
+
+The flag enables Tokio's `test-util` feature, which the sandbox tests need for a paused
+clock. The running sandbox still uses real time. Matching the features lets Cargo reuse
+compiled dependencies across the two commands. Changing feature sets can trigger a
+one-time rebuild, so stick to plain `pnpm sandbox` for UI-only work. The flag runs no
+tests and never reuses wallet data.
+
 ## What runs
 
 - A `PeerSimulator` from `chia-wallet-sdk`, on testnet11's genesis. It confirms each transaction as
@@ -52,6 +65,14 @@ while the sandbox is running.
 - Vite, with `src/sandbox/install.ts` injected ahead of the app. It sends every Tauri command to the
   bridge, forwards sync events to the app, and gives the plugins the UI uses browser stand-ins. Vite
   only injects it in sandbox mode, so it never ships in a build.
+
+## Content Security Policy
+
+Vite serves the UI with the main window's CSP from `src-tauri/tauri.conf.json`, so anything the
+CSP would block in a release build is blocked here too, and shows up as a CSP error in the browser
+console. Two additions let Vite's dev server work: inline scripts (React Refresh) and `ws:` (HMR).
+`tauri dev` doesn't apply the CSP at all, so the sandbox is where to catch a change that needs a new
+source, such as an image host over a new scheme or a new kind of connection.
 
 ## Two wallets
 
@@ -127,7 +148,10 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
 - Mini-apps. They run in native webviews, so the Apps page lists nothing and can't start an app.
   The app logs "Failed to refresh sandbox state" to the console on each load because of this.
 - Native features: file dialogs, biometrics, NFC, QR scanning, the share sheet, and window controls.
-- The RPC server settings, since starting it would bind the real RPC port.
+- The RPC server's "Run on startup" setting. Start and Stop do run the real server, on the port set
+  in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
+  certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
+  the settings show a server that fails to start.
 - CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
   The backends run in Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never

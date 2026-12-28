@@ -201,7 +201,7 @@ pub struct GetVersion {}
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GetVersionResponse {
     /// Semantic version string
-    #[cfg_attr(feature = "openapi", schema(example = "0.13.1"))]
+    #[cfg_attr(feature = "openapi", schema(example = "0.14.0"))]
     pub version: String,
 }
 
@@ -747,6 +747,10 @@ pub struct GetNftCollectionResponse {
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GetNfts {
+    /// Filter by exact NFT launcher ID
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = true))]
+    pub nft_id: Option<String>,
     /// Filter by collection ID
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]

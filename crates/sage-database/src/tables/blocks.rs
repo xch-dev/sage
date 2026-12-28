@@ -18,7 +18,36 @@ impl Database {
     }
 
     pub async fn latest_peak(&self) -> Result<Option<(u32, Bytes32)>> {
-        latest_peak(&self.pool).await
+        latest_peak_below(&self.pool, i64::from(u32::MAX) + 1).await
+    }
+
+    /// The highest block for which we have a coin creation or spend, even during a full
+    /// replay when there is no checkpoint. Both height columns are indexed.
+    pub async fn latest_coin_height(&self) -> Result<u32> {
+        let height: i64 = sqlx::query_scalar!(
+            r#"SELECT MAX(COALESCE((SELECT MAX(created_height) FROM coins), 0),
+                        COALESCE((SELECT MAX(spent_height) FROM coins), 0)) AS "height!: i64""#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        height.convert()
+    }
+
+    /// Invalidate checkpoints before replay can change any coins they covered. Keep the
+    /// blocks themselves since coins may refer to them.
+    pub async fn remove_peaks_from(&self, height: u32) -> Result<()> {
+        sqlx::query!(
+            "UPDATE blocks SET is_peak = FALSE WHERE is_peak AND height >= ?",
+            height
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The highest peak below a height, such as when the peak at that height was reorged out.
+    pub async fn latest_peak_below(&self, height: u32) -> Result<Option<(u32, Bytes32)>> {
+        latest_peak_below(&self.pool, height.into()).await
     }
 }
 
@@ -89,15 +118,19 @@ async fn insert_block(
     Ok(())
 }
 
-async fn latest_peak(conn: impl SqliteExecutor<'_>) -> Result<Option<(u32, Bytes32)>> {
+async fn latest_peak_below(
+    conn: impl SqliteExecutor<'_>,
+    height: i64,
+) -> Result<Option<(u32, Bytes32)>> {
     sqlx::query!(
         "
         SELECT height, header_hash
         FROM blocks
-        WHERE header_hash IS NOT NULL AND is_peak = TRUE
+        WHERE header_hash IS NOT NULL AND is_peak = TRUE AND height < ?
         ORDER BY height DESC
         LIMIT 1
-        "
+        ",
+        height
     )
     .fetch_optional(conn)
     .await?

@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
     prelude::*,
 };
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteExecutor, SqlitePool, query};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, query};
 
 use crate::{
     AssetKind, Convert, Database, DatabaseError, DatabaseTx, Result, SerializedDid,
@@ -22,6 +24,28 @@ pub enum CoinKind {
     Did,
     Nft,
     Option,
+}
+
+impl CoinKind {
+    /// The kind of a coin of the given asset. XCH is the token whose hash is all zeros.
+    pub fn from_asset(kind: AssetKind, asset_hash: Bytes32) -> Self {
+        match kind {
+            AssetKind::Token if asset_hash == Bytes32::default() => Self::Xch,
+            AssetKind::Token => Self::Cat,
+            AssetKind::Nft => Self::Nft,
+            AssetKind::Did => Self::Did,
+            AssetKind::Option => Self::Option,
+        }
+    }
+
+    pub fn asset_kind(self) -> AssetKind {
+        match self {
+            Self::Xch | Self::Cat => AssetKind::Token,
+            Self::Nft => AssetKind::Nft,
+            Self::Did => AssetKind::Did,
+            Self::Option => AssetKind::Option,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,10 +74,23 @@ pub enum AssetFilter {
     Dids,
 }
 
+/// What the wallet holds of an asset, or of every asset of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetBalance {
+    /// The total of the coins the wallet owns, including those locked in offers and those a
+    /// pending transaction is creating.
+    pub owned: u128,
+    /// The total of the coins that can be selected for a new transaction or offer.
+    pub selectable: u128,
+    pub selectable_coin_count: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CoinRow {
     pub coin: Coin,
     pub p2_puzzle_hash: Bytes32,
+    /// The hash of the coin's asset, which is all zeros for XCH
+    pub asset_hash: Bytes32,
     pub kind: CoinKind,
     pub mempool_item_hash: Option<Bytes32>,
     pub offer_hash: Option<Bytes32>,
@@ -100,8 +137,66 @@ impl Database {
         .await
     }
 
+    pub async fn asset_balance(&self, asset_filter: AssetFilter) -> Result<AssetBalance> {
+        let mut tx = self.read_tx().await?;
+        asset_balance(&mut tx.tx, asset_filter).await
+    }
+
     pub async fn are_coins_spendable(&self, coin_ids: &[Bytes32]) -> Result<bool> {
         are_coins_spendable(&self.pool, coin_ids).await
+    }
+
+    /// Include creations above the checkpoint too. A spent coin tracked only by
+    /// ID was excluded from subscriptions and may not have a wallet hint.
+    pub async fn spends_after(&self, height: u32) -> Result<Vec<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>("SELECT hash FROM coins WHERE spent_height > ?")
+            .bind(height)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(Convert::convert)
+            .collect()
+    }
+
+    pub async fn coin_heights_by_ids(
+        &self,
+        ids: &[Bytes32],
+    ) -> Result<HashMap<Bytes32, CoinHeights>> {
+        let mut query = QueryBuilder::new(
+            "SELECT hash, created_height, spent_height FROM coins WHERE hash IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(id.as_ref());
+        }
+        query.push(")");
+        query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let id = row.try_get::<Vec<u8>, _>("hash")?.convert()?;
+                Ok((id, read_coin_heights(&row)?))
+            })
+            .collect()
+    }
+
+    /// A confirmed child cannot coexist with an unspent parent. Only consider ordinary
+    /// change above the replay checkpoint. An unconfirmed output can still be pending.
+    pub async fn conflicting_change(&self, checkpoint: Option<u32>) -> Result<Vec<Bytes32>> {
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT c.hash FROM coins c JOIN coins parent ON parent.hash = c.parent_coin_hash
+             WHERE c.created_height > ? AND c.asset_id = 0 AND c.spent_height IS NULL
+               AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL
+               AND c.p2_puzzle_id IN (SELECT id FROM p2_puzzles WHERE kind IN (0, 3, 4))",
+        )
+        .bind(checkpoint.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Convert::convert)
+        .collect()
     }
 
     pub async fn total_coin_count(&self) -> Result<u32> {
@@ -134,7 +229,11 @@ impl Database {
     }
 
     pub async fn subscription_coin_ids(&self) -> Result<Vec<Bytes32>> {
-        subscription_coin_ids(&self.pool).await
+        subscription_coin_ids(&self.pool, false).await
+    }
+
+    pub async fn spent_subscription_coin_ids(&self) -> Result<Vec<Bytes32>> {
+        subscription_coin_ids(&self.pool, true).await
     }
 
     pub async fn xch_balance(&self) -> Result<u128> {
@@ -266,6 +365,28 @@ impl DatabaseTx<'_> {
         coin_heights(&mut *self.tx, coin_id).await
     }
 
+    /// Check a lookup's snapshot under the same lock used to apply its result.
+    pub async fn matches_coin_state(&mut self, state: CoinState) -> Result<bool> {
+        Ok(self.coin_heights(state.coin.coin_id()).await?
+            == Some(CoinHeights {
+                created_height: state.created_height,
+                spent_height: state.spent_height,
+            }))
+    }
+
+    /// Whether the coin is known to be spent on chain, with the coins that its spend created
+    /// looked up since.
+    pub async fn is_coin_spent_with_children_synced(&mut self, coin_id: Bytes32) -> Result<bool> {
+        let is_synced: Option<bool> = sqlx::query_scalar(
+            "SELECT spent_height IS NOT NULL AND is_children_synced FROM coins WHERE hash = ?",
+        )
+        .bind(coin_id.as_ref())
+        .fetch_optional(&mut *self.tx)
+        .await?;
+
+        Ok(is_synced.unwrap_or(false))
+    }
+
     pub async fn update_coin(
         &mut self,
         coin_id: Bytes32,
@@ -284,6 +405,29 @@ impl DatabaseTx<'_> {
         mempool_item_id: Bytes32,
     ) -> Result<()> {
         set_transaction_children_unsynced(&mut *self.tx, mempool_item_id).await
+    }
+
+    /// Recheck the conflict under the write lock after waiting for the peer.
+    pub async fn remove_orphaned_change(&mut self, id: Bytes32) -> Result<()> {
+        // Deleting the coin cascades to its mempool links. Remember the transactions
+        // spending it first, since they cannot confirm without this input.
+        let dependent = self.mempool_items_for_input(id).await?;
+        let result = sqlx::query(
+            "DELETE FROM coins WHERE hash = ? AND created_height IS NOT NULL AND spent_height IS NULL
+             AND EXISTS (SELECT 1 FROM coins parent WHERE parent.hash = coins.parent_coin_hash
+                         AND parent.created_height IS NOT NULL AND parent.spent_height IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM mempool_coins WHERE coin_id = coins.id AND is_output)",
+        )
+        .bind(id.as_ref())
+        .execute(&mut *self.tx)
+        .await?;
+        if result.rows_affected() != 0 {
+            for item in dependent {
+                self.set_transaction_children_unsynced(item).await?;
+                self.remove_mempool_item(item).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn delete_coin(&mut self, coin_id: Bytes32) -> Result<()> {
@@ -339,7 +483,9 @@ async fn insert_coin(conn: impl SqliteExecutor<'_>, coin_state: CoinState) -> Re
             (?, ?, ?, ?, ?, ?)
         ON CONFLICT(hash) DO UPDATE SET
             created_height = excluded.created_height,
-            spent_height = excluded.spent_height
+            spent_height = excluded.spent_height,
+            is_children_synced = coins.is_children_synced AND
+                (coins.spent_height IS NULL OR coins.spent_height IS excluded.spent_height)
         ",
         hash,
         parent_coin_hash,
@@ -381,17 +527,17 @@ async fn coin_heights(
         .fetch_optional(conn)
         .await?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    row.as_ref().map(read_coin_heights).transpose()
+}
 
+fn read_coin_heights(row: &sqlx::sqlite::SqliteRow) -> Result<CoinHeights> {
     let created_height: Option<i64> = row.try_get("created_height")?;
     let spent_height: Option<i64> = row.try_get("spent_height")?;
 
-    Ok(Some(CoinHeights {
+    Ok(CoinHeights {
         created_height: created_height.map(u32::try_from).transpose()?,
         spent_height: spent_height.map(u32::try_from).transpose()?,
-    }))
+    })
 }
 
 async fn is_known_coin(conn: impl SqliteExecutor<'_>, coin_id: Bytes32) -> Result<bool> {
@@ -542,21 +688,31 @@ async fn insert_lineage_proof(
     Ok(())
 }
 
-/// Unspent coins that are subscribed to by coin ID. XCH coins at public key (0), arbor (3) and
+/// Coins tracked by ID, either live subscriptions or past spends to recheck. XCH coins at public key (0), arbor (3) and
 /// external (4) puzzles are left out, since sync subscribes to those puzzle hashes.
-async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>) -> Result<Vec<Bytes32>> {
-    query!(
+///
+/// The current coins of partial offers are included even when their puzzle hasn't been
+/// verified, which keeps them out of `wallet_coins`, since their spends are how fills and
+/// claw backs are found.
+async fn subscription_coin_ids(conn: impl SqliteExecutor<'_>, spent: bool) -> Result<Vec<Bytes32>> {
+    let predicate = if spent { "IS NOT NULL" } else { "IS NULL" };
+    let sql = format!(
         "
         SELECT coin_hash FROM wallet_coins
-        WHERE spent_height IS NULL
+        WHERE spent_height {predicate}
         AND (asset_id != 0 OR p2_puzzle_kind NOT IN (0, 3, 4))
-        "
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| row.coin_hash.convert())
-    .collect()
+        UNION
+        SELECT coins.hash AS coin_hash FROM partial_offers
+        INNER JOIN coins ON coins.hash = partial_offers.coin_hash
+        WHERE coins.spent_height {predicate}
+        ",
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|row| row.get::<Vec<u8>, _>("coin_hash").convert())
+        .collect()
 }
 
 async fn selectable_coin_count(conn: impl SqliteExecutor<'_>, asset_id: Bytes32) -> Result<u32> {
@@ -595,40 +751,57 @@ async fn synced_coin_count(conn: impl SqliteExecutor<'_>) -> Result<u32> {
 }
 
 async fn token_balance(conn: impl SqliteExecutor<'_>, asset_id: Bytes32) -> Result<u128> {
-    let asset_id_ref = asset_id.as_ref();
-
-    query!(
-        "SELECT amount FROM owned_coins WHERE asset_hash = ?",
-        asset_id_ref
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let amount: u64 = row.amount.convert()?;
-        Ok(amount as u128)
-    })
-    .sum()
+    let (total, _) = coin_amounts(conn, "owned_coins", AssetFilter::Id(asset_id)).await?;
+    Ok(total)
 }
 
 async fn selectable_token_balance(
     conn: impl SqliteExecutor<'_>,
     asset_id: Bytes32,
 ) -> Result<u128> {
-    let asset_id_ref = asset_id.as_ref();
+    let (total, _) = coin_amounts(conn, "selectable_coins", AssetFilter::Id(asset_id)).await?;
+    Ok(total)
+}
 
-    query!(
-        "SELECT amount FROM selectable_coins WHERE asset_hash = ?",
-        asset_id_ref
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let amount: u64 = row.amount.convert()?;
-        Ok(amount as u128)
+async fn asset_balance(
+    conn: &mut SqliteConnection,
+    asset_filter: AssetFilter,
+) -> Result<AssetBalance> {
+    // Both views compare clawback and option expirations with the time each statement starts,
+    // and every selectable coin is also owned. Reading the selectable coins first means a coin
+    // that unlocks between the two statements is counted in neither or only in owned, so the
+    // spendable total never exceeds the owned one.
+    let (selectable, selectable_coin_count) =
+        coin_amounts(&mut *conn, "selectable_coins", asset_filter).await?;
+    let (owned, _) = coin_amounts(&mut *conn, "owned_coins", asset_filter).await?;
+
+    Ok(AssetBalance {
+        owned,
+        selectable,
+        selectable_coin_count,
     })
-    .sum()
+}
+
+/// The total amount and the number of the coins in a coin view that match the filter. Amounts
+/// are stored as blobs, so they are added up here rather than in SQL.
+async fn coin_amounts(
+    conn: impl SqliteExecutor<'_>,
+    table: &'static str,
+    asset_filter: AssetFilter,
+) -> Result<(u128, u32)> {
+    let mut query = QueryBuilder::new(format!("SELECT amount FROM {table}"));
+    push_asset_filter(&mut query, asset_filter);
+
+    let rows = query.build().fetch_all(conn).await?;
+    let count = rows.len().try_into()?;
+    let mut total = 0u128;
+
+    for row in rows {
+        let amount: u64 = row.get::<Vec<u8>, _>("amount").convert()?;
+        total += u128::from(amount);
+    }
+
+    Ok((total, count))
 }
 
 async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Result<Vec<CoinRow>> {
@@ -636,7 +809,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
         "
        SELECT
             parent_coin_hash, puzzle_hash, amount, spent_height, created_height, p2_puzzle_hash,
-            mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
+            asset_hash, asset_kind, mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
             clawback_expiration_seconds AS clawback_timestamp, clawback_version,
             clawback_sender_p2_puzzle_id, clawback_receiver_p2_puzzle_id
         FROM wallet_coins
@@ -654,6 +827,9 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
     let coins = rows
         .into_iter()
         .map(|row| {
+            let asset_hash: Bytes32 = row.get::<Vec<u8>, _>("asset_hash").convert()?;
+            let asset_kind: AssetKind = row.get::<i64, _>("asset_kind").convert()?;
+
             Ok(CoinRow {
                 coin: Coin::new(
                     row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
@@ -661,6 +837,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
                     row.get::<Vec<u8>, _>("amount").convert()?,
                 ),
                 p2_puzzle_hash: row.get::<Vec<u8>, _>("p2_puzzle_hash").convert()?,
+                asset_hash,
                 mempool_item_hash: row
                     .get::<Option<Vec<u8>>, _>("mempool_item_hash")
                     .map(Convert::convert)
@@ -669,7 +846,7 @@ async fn coins_by_ids(conn: impl SqliteExecutor<'_>, coin_ids: &[Bytes32]) -> Re
                     .get::<Option<Vec<u8>>, _>("offer_hash")
                     .map(Convert::convert)
                     .transpose()?,
-                kind: CoinKind::Xch,
+                kind: CoinKind::from_asset(asset_kind, asset_hash),
                 clawback_timestamp: row.get::<Option<i64>, _>("clawback_timestamp").convert()?,
                 clawback_version: row.get::<Option<u8>, _>("clawback_version"),
                 clawback_is_sender: row
@@ -717,7 +894,7 @@ async fn coin_records(
         SELECT
             parent_coin_hash, puzzle_hash, amount,
             spent_height, created_height, p2_puzzle_hash,
-            mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
+            asset_hash, asset_kind, mempool_item_hash, offer_hash, created_timestamp, spent_timestamp,
             clawback_expiration_seconds AS clawback_timestamp,
             clawback_version,
             clawback_sender_p2_puzzle_id, clawback_receiver_p2_puzzle_id,
@@ -778,6 +955,9 @@ async fn coin_records(
     let coins = rows
         .into_iter()
         .map(|row| {
+            let asset_hash: Bytes32 = row.get::<Vec<u8>, _>("asset_hash").convert()?;
+            let asset_kind: AssetKind = row.get::<i64, _>("asset_kind").convert()?;
+
             Ok(CoinRow {
                 coin: Coin::new(
                     row.get::<Vec<u8>, _>("parent_coin_hash").convert()?,
@@ -785,6 +965,7 @@ async fn coin_records(
                     row.get::<Vec<u8>, _>("amount").convert()?,
                 ),
                 p2_puzzle_hash: row.get::<Vec<u8>, _>("p2_puzzle_hash").convert()?,
+                asset_hash,
                 mempool_item_hash: row
                     .get::<Option<Vec<u8>>, _>("mempool_item_hash")
                     .map(Convert::convert)
@@ -793,7 +974,7 @@ async fn coin_records(
                     .get::<Option<Vec<u8>>, _>("offer_hash")
                     .map(Convert::convert)
                     .transpose()?,
-                kind: CoinKind::Xch,
+                kind: CoinKind::from_asset(asset_kind, asset_hash),
                 clawback_timestamp: row.get::<Option<i64>, _>("clawback_timestamp").convert()?,
                 clawback_version: row.get::<Option<u8>, _>("clawback_version"),
                 clawback_is_sender: row
@@ -819,7 +1000,7 @@ async fn coin_records(
     Ok((coins, total_count))
 }
 
-fn push_asset_filter(query: &mut QueryBuilder<'_, Sqlite>, asset_filter: AssetFilter) {
+fn push_asset_filter(query: &mut QueryBuilder<Sqlite>, asset_filter: AssetFilter) {
     match asset_filter {
         AssetFilter::Id(asset_id) => {
             query.push(" WHERE asset_hash = ");

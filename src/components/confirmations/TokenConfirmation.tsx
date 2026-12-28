@@ -1,7 +1,6 @@
 import { CoinRecord } from '@/bindings';
 import { CopyButton } from '@/components/CopyButton';
 import { MemoDisplay } from '@/components/MemoDisplay.tsx';
-import { formatNumber } from '@/i18n.ts';
 import { offersEnabled } from '@/lib/features';
 import { fromMojos } from '@/lib/utils';
 import { formatMemo, Memo } from '@/types/CoinMemo.ts';
@@ -206,13 +205,7 @@ export function TokenConfirmation({
                 <Trans>Amount</Trans>
               </div>
               <div className='font-medium'>
-                {formatNumber({
-                  value: amount ?? '0',
-                  style: 'decimal',
-                  minimumFractionDigits: 0,
-                  maximumFractionDigits: 0,
-                })}{' '}
-                {ticker}
+                {amount} {ticker}
               </div>
             </div>
 

@@ -1,7 +1,7 @@
 use chia_wallet_sdk::{
     driver::{
-        TransferNftById, calculate_royalty_payments, calculate_trade_price_amounts,
-        calculate_trade_prices, payable_trade_prices,
+        FeeAction, PartialOfferBundle, TransferNftById, calculate_royalty_payments,
+        calculate_trade_price_amounts, calculate_trade_prices, payable_trade_prices,
     },
     prelude::*,
 };
@@ -26,6 +26,40 @@ impl Wallet {
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
 
+        self.take_parsed_offer(ctx, offer, vec![Action::fee(fee)])
+            .await
+    }
+
+    /// Fills a partial offer by paying `requested_amount` of the requested asset to its maker.
+    /// The fee that the offer requires of each fill is paid on top of `fee`.
+    pub async fn take_partial_offer(
+        &self,
+        bundle: &PartialOfferBundle,
+        requested_amount: u64,
+        fee: u64,
+    ) -> Result<TakenOffer, WalletError> {
+        let mut ctx = SpendContext::new();
+        let fill = bundle.fill(&mut ctx, requested_amount)?;
+
+        let mut fee_actions = vec![Action::fee(fee)];
+
+        // The offer coin already reserves the fee it requires, so it's only left unclaimed.
+        if fill.required_fee > 0 {
+            fee_actions.push(Action::Fee(FeeAction {
+                amount: fill.required_fee,
+                reserved: false,
+            }));
+        }
+
+        self.take_parsed_offer(ctx, fill.offer, fee_actions).await
+    }
+
+    async fn take_parsed_offer(
+        &self,
+        mut ctx: SpendContext,
+        offer: Offer,
+        fee_actions: Vec<Action>,
+    ) -> Result<TakenOffer, WalletError> {
         let arbitrage = offer.arbitrage();
 
         let mut requested_nfts = IndexMap::new();
@@ -76,7 +110,7 @@ impl Wallet {
             calculate_trade_price_amounts(&offer_amounts, offer_royalties.len());
 
         // Make payments
-        let mut actions = vec![Action::fee(fee)];
+        let mut actions = fee_actions;
 
         // Pay royalties
         let royalty_payments =

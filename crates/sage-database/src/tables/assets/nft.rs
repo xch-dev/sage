@@ -22,6 +22,13 @@ pub enum NftGroupSearch {
     NoOwnerDid,
 }
 
+#[derive(Debug, Default)]
+pub struct NftFilter {
+    pub launcher_id: Option<Bytes32>,
+    pub name: Option<String>,
+    pub group: Option<NftGroupSearch>,
+}
+
 #[derive(Debug, Clone)]
 pub struct NftCoinInfo {
     pub collection_hash: Bytes32,
@@ -93,7 +100,8 @@ impl Database {
                 royalty_puzzle_hash, royalty_basis_points, data_hash, metadata_hash, license_hash,
                 edition_number, edition_total, display_name,
                 parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash, created_height, spent_height,
-                offer_hash AS 'offer_hash?', created_timestamp, spent_timestamp,
+                offer_hash AS 'offer_hash?', mempool_item_hash AS 'mempool_item_hash?',
+                created_timestamp, spent_timestamp,
                 clawback_expiration_seconds AS 'clawback_timestamp?', clawback_version AS 'clawback_version?',
                 asset_hidden_puzzle_hash
             FROM wallet_nfts
@@ -105,9 +113,11 @@ impl Database {
         .fetch_optional(&self.pool)
         .await?
         .map(|row| {
+            let asset_hash: Bytes32 = row.asset_hash.convert()?;
+
             Ok(NftRow {
                 asset: Asset {
-                    hash: row.asset_hash.convert()?,
+                    hash: asset_hash,
                     name: row.asset_name,
                     ticker: row.asset_ticker,
                     precision: row.asset_precision.convert()?,
@@ -141,8 +151,9 @@ impl Database {
                         row.amount.convert()?,
                     ),
                     p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
+                    asset_hash,
                     kind: CoinKind::Nft,
-                    mempool_item_hash: None,
+                    mempool_item_hash: row.mempool_item_hash.convert()?,
                     offer_hash: row.offer_hash.convert()?,
                     clawback_timestamp: row.clawback_timestamp.convert()?,
                     clawback_version: row.clawback_version.convert()?,
@@ -160,8 +171,7 @@ impl Database {
 
     pub async fn owned_nfts(
         &self,
-        name_search: Option<String>,
-        group_search: Option<NftGroupSearch>,
+        filter: NftFilter,
         sort_mode: NftSortMode,
         include_hidden: bool,
         limit: u32,
@@ -177,7 +187,8 @@ impl Database {
                 owned_nfts.minter_hash, owner_hash, metadata, metadata_updater_puzzle_hash,
                 royalty_puzzle_hash, royalty_basis_points, data_hash, metadata_hash, license_hash,                
                 parent_coin_hash, puzzle_hash, amount, p2_puzzle_hash, edition_number, edition_total,
-                display_name, created_height, spent_height, offer_hash, created_timestamp, spent_timestamp,
+                display_name, created_height, spent_height, offer_hash, mempool_item_hash,
+                created_timestamp, spent_timestamp,
                 clawback_expiration_seconds AS clawback_timestamp, clawback_version,
                 COUNT(*) OVER() as total_count
             FROM owned_nfts
@@ -190,13 +201,18 @@ impl Database {
             query.push("AND (asset_is_visible = 1 AND (owned_nfts.collection_id IS NULL OR collections.is_visible = 1))");
         }
 
-        if let Some(name_search) = name_search {
+        if let Some(launcher_id) = filter.launcher_id {
+            query.push(" AND owned_nfts.asset_hash = ");
+            query.push_bind(launcher_id.to_vec());
+        }
+
+        if let Some(name_search) = filter.name {
             let pattern = format!("%{name_search}%");
-            query.push("AND asset_name LIKE ");
+            query.push(" AND asset_name LIKE ");
             query.push_bind(pattern);
         }
 
-        if let Some(group) = group_search {
+        if let Some(group) = filter.group {
             match group {
                 NftGroupSearch::Collection(id) => {
                     query.push(" AND collections.hash = ");
@@ -294,8 +310,11 @@ impl Database {
                             row.get::<Vec<u8>, _>("amount").convert()?,
                         ),
                         p2_puzzle_hash: row.get::<Vec<u8>, _>("p2_puzzle_hash").convert()?,
+                        asset_hash: row.get::<Vec<u8>, _>("asset_hash").convert()?,
                         kind: CoinKind::Nft,
-                        mempool_item_hash: None,
+                        mempool_item_hash: row
+                            .get::<Option<Vec<u8>>, _>("mempool_item_hash")
+                            .convert()?,
                         offer_hash: row.get::<Option<Vec<u8>>, _>("offer_hash").convert()?,
                         clawback_timestamp: row
                             .get::<Option<i64>, _>("clawback_timestamp")

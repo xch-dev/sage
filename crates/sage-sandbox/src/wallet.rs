@@ -13,10 +13,11 @@ use chia_wallet_sdk::{
 };
 use sage::Sage;
 use sage_api::{GetSyncStatus, ImportWallet, SyncEvent as ApiEvent};
+use sage_rpc::RpcServer;
 use sage_wallet::{SyncCommand, SyncEvent};
 use serde::Serialize;
 use tokio::{
-    sync::{RwLock, broadcast},
+    sync::{Mutex, RwLock, broadcast},
     time::timeout,
 };
 use tracing::info;
@@ -55,6 +56,8 @@ pub struct SandboxWallet {
     pub info: WalletInfo,
     pub sage: Arc<RwLock<Sage>>,
     pub events: broadcast::Sender<ApiEvent>,
+    /// The wallet's RPC server, which runs for real when started from the settings.
+    pub rpc: Arc<Mutex<RpcServer>>,
 }
 
 /// What agents and people need to know about a wallet. This is written to the ready file.
@@ -174,6 +177,7 @@ impl SandboxWallet {
             },
             sage: Arc::new(RwLock::new(sage)),
             events,
+            rpc: Arc::default(),
         })
     }
 }

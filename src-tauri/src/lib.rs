@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use app_state::{AppState, Initialized, RpcTask};
+use app_state::{AppState, Initialized, RpcServerState};
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage::Sage;
 use sage_api::SyncEvent;
@@ -15,7 +15,11 @@ use tokio::sync::{Mutex, RwLock};
 
 mod app_state;
 mod commands;
+#[cfg(target_os = "linux")]
+mod decorated_size;
 mod error;
+#[cfg(target_os = "linux")]
+mod linux_webview;
 
 #[cfg(not(mobile))]
 use sage_apps as apps;
@@ -121,6 +125,7 @@ macro_rules! sage_commands {
             commands::get_transactions,
             commands::validate_address,
             commands::make_offer,
+            commands::make_partial_offer,
             commands::take_offer,
             commands::combine_offers,
             commands::view_offer,
@@ -162,12 +167,13 @@ macro_rules! sage_commands {
             commands::remove_peer,
             commands::filter_unlocked_coins,
             commands::get_asset_coins,
+            commands::get_asset_balance,
             commands::sign_message_with_public_key,
             commands::sign_message_by_address,
             commands::send_transaction_immediately,
             commands::get_selected_theme,
             commands::set_selected_theme,
-            commands::is_rpc_running,
+            commands::get_rpc_status,
             commands::start_rpc_server,
             commands::stop_rpc_server,
             commands::get_rpc_run_on_startup,
@@ -197,6 +203,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             apps::apps_leave_workspace,
             apps::apps_invoke_bridge,
             apps::apps_invoke_system_bridge,
+            apps::apps_subscribe_bridge,
+            apps::apps_subscribe_system_bridge,
             apps::apps_set_environment_theme,
             apps::apps_get_sandbox_state,
             apps::apps_get_app_launch_gate,
@@ -349,11 +357,18 @@ pub fn run() {
                 in_memory_webview_storage,
             )?;
 
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main")
+                && let Err(error) = decorated_size::restore(&window)
+            {
+                tracing::warn!("failed to correct the restored window size: {error}");
+            }
+
             let path = root_override.unwrap_or(default_root);
             let app_state = AppState::new(RwLock::new(Sage::new(&path, false)));
 
             app.manage(Initialized(Mutex::new(None)));
-            app.manage(RpcTask(Mutex::new(None)));
+            app.manage(RpcServerState(Mutex::default()));
             app.manage(app_state);
 
             #[cfg(not(mobile))]
@@ -481,7 +496,13 @@ fn create_main_window(
         let _ = data_store_identifier;
     }
 
-    builder.build()?;
+    let window = builder.build()?;
+
+    #[cfg(target_os = "linux")]
+    linux_webview::fit_to_window(&window)?;
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
 
     Ok(())
 }
@@ -631,6 +652,71 @@ mod tests {
                 "`{name}` in main-host.toml isn't a command"
             );
         }
+    }
+
+    /// App webviews may only use the bridge. In particular they mustn't listen for Tauri events,
+    /// because a listener registered for any target receives what Sage sends to every webview,
+    /// including other apps' bridge responses and the main webview's pending approvals. User apps
+    /// mustn't get the system bridge either.
+    #[test]
+    fn app_webviews_are_only_granted_the_bridge() {
+        let capabilities = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut checked = Vec::new();
+
+        for entry in std::fs::read_dir(capabilities).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let capability: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+            // A capability for a window applies to every webview in it, and app webviews are
+            // children of the main window.
+            assert!(
+                capability.get("windows").is_none(),
+                "{name} applies to windows, which include app webviews"
+            );
+
+            let labels: Vec<&str> = capability["webviews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|label| label.as_str().unwrap())
+                .collect();
+
+            let permissions: Vec<&str> = capability["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|permission| {
+                    permission
+                        .as_str()
+                        .or_else(|| permission["identifier"].as_str())
+                        .unwrap()
+                })
+                .collect();
+
+            let expected: &[&str] = match name.as_str() {
+                "apps.json" => &["allow-apps-invoke-bridge"],
+                "system-apps.json" => &[
+                    "allow-apps-invoke-bridge",
+                    "allow-apps-invoke-system-bridge",
+                ],
+                _ => {
+                    // Other capabilities must name the main webview, not patterns which could
+                    // match an app's label.
+                    for label in &labels {
+                        assert_eq!(*label, "main", "{name} applies to `{label}`");
+                    }
+                    continue;
+                }
+            };
+
+            assert_eq!(permissions, expected, "{name} grants the wrong permissions");
+            checked.push(name);
+        }
+
+        checked.sort();
+        assert_eq!(checked, ["apps.json", "system-apps.json"]);
     }
 
     #[test]

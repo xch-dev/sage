@@ -31,6 +31,17 @@ On Linux (x64), install a downloaded Flatpak with
 
 If you want to build from source, see the [Development](#development) section for instructions.
 
+## Recovering from an incorrect coin balance
+
+If a spent coin still appears available after syncing, connect to a current peer and run
+**Resync** with all options unchecked. This keeps the local coin records and requests
+their history again. Wait for sync to finish before checking the balance.
+
+Sage waits for a peer that has reached the latest creation or spend height recorded in
+the wallet. If the wallet recorded an incorrect height above the network tip, an unchecked
+resync keeps that height. Once you have confirmed the stored height is wrong, **Resync**
+with **Delete coin data** selected clears the local coin records and rebuilds them from peers.
+
 ## Contributing
 
 This is an open source project, and we welcome pull requests to improve any part of the wallet.

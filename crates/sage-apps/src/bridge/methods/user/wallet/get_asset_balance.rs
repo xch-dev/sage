@@ -1,6 +1,5 @@
 use async_trait::async_trait;
-use sage_api::Amount;
-use sage_api::wallet_connect::GetAssetCoins;
+use sage_api::wallet_connect::GetAssetBalance;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -9,8 +8,6 @@ use crate::{
     BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest,
     UserBridgeCapability, WalletAssetCoinType, parse_required_params,
 };
-
-const BALANCE_PAGE_SIZE: u32 = 100;
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletGetAssetBalance;
@@ -29,8 +26,14 @@ pub struct WalletGetAssetBalanceParams {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletGetAssetBalanceResult {
+    /// Total of the coins the wallet owns, including those locked in offers and those a pending
+    /// transaction is creating, such as unconfirmed change.
     pub confirmed: String,
+    /// Total of the coins that can be selected for a new transaction or offer: confirmed coins
+    /// that aren't locked in an offer or being spent by a pending transaction. Always zero for a
+    /// watch wallet, which can't sign for its coins.
     pub spendable: String,
+    /// Number of the coins counted in `spendable`.
     pub spendable_coin_count: u32,
 }
 
@@ -42,18 +45,6 @@ fn validate_params(params: &WalletGetAssetBalanceParams) -> Result<(), BridgeMet
     }
 
     Ok(())
-}
-
-fn amount_value(amount: &Amount) -> Result<u128, BridgeMethodHandleError> {
-    amount.to_u128().ok_or_else(|| {
-        BridgeMethodHandleError::internal_error(format!("wallet returned invalid amount: {amount}"))
-    })
-}
-
-fn checked_add(total: u128, value: u128) -> Result<u128, BridgeMethodHandleError> {
-    total.checked_add(value).ok_or_else(|| {
-        BridgeMethodHandleError::internal_error("asset balance exceeds supported range")
-    })
 }
 
 #[async_trait]
@@ -85,59 +76,21 @@ impl BridgeMethod for WalletGetAssetBalance {
         let params: WalletGetAssetBalanceParams = parse_required_params(self, request)?;
         validate_params(&params)?;
 
-        let mut confirmed = 0_u128;
-        let mut spendable = 0_u128;
-        let mut spendable_coin_count = 0_u32;
-        let mut offset = 0_u32;
         let sage = tools.app_state.read().await;
-
-        loop {
-            let coins = sage
-                .get_asset_coins(GetAssetCoins {
-                    kind: params.kind.map(Into::into),
-                    asset_id: params.asset_id.clone(),
-                    included_locked: Some(true),
-                    offset: Some(offset),
-                    limit: Some(BALANCE_PAGE_SIZE),
-                })
-                .await
-                .map_err(|err| {
-                    BridgeMethodHandleError::internal_error(format!(
-                        "{} failed: {err}",
-                        self.name()
-                    ))
-                })?;
-
-            let page_len = u32::try_from(coins.len()).map_err(|_| {
-                BridgeMethodHandleError::internal_error("asset coin page is too large")
+        let balance = sage
+            .get_asset_balance(GetAssetBalance {
+                kind: params.kind.map(Into::into),
+                asset_id: params.asset_id,
+            })
+            .await
+            .map_err(|err| {
+                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
             })?;
-
-            for record in coins {
-                let amount = amount_value(&record.coin.amount)?;
-                confirmed = checked_add(confirmed, amount)?;
-
-                if !record.locked {
-                    spendable = checked_add(spendable, amount)?;
-                    spendable_coin_count =
-                        spendable_coin_count.checked_add(1).ok_or_else(|| {
-                            BridgeMethodHandleError::internal_error("spendable coin count overflow")
-                        })?;
-                }
-            }
-
-            if page_len < BALANCE_PAGE_SIZE {
-                break;
-            }
-
-            offset = offset.checked_add(page_len).ok_or_else(|| {
-                BridgeMethodHandleError::internal_error("asset coin pagination overflow")
-            })?;
-        }
 
         Ok(Box::new(WalletGetAssetBalanceResult {
-            confirmed: confirmed.to_string(),
-            spendable: spendable.to_string(),
-            spendable_coin_count,
+            confirmed: balance.confirmed.to_string(),
+            spendable: balance.spendable.to_string(),
+            spendable_coin_count: balance.spendable_coin_count,
         }))
     }
 }

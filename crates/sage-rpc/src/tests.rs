@@ -2,8 +2,11 @@ mod contacts;
 mod fees;
 mod keys;
 mod locking;
+mod partial_offers;
 mod recipients;
+mod rpc_server;
 mod spend_lock;
+mod wallet_connect;
 mod wallets;
 mod watch_wallets;
 
@@ -34,7 +37,7 @@ use chia_wallet_sdk::{
     types::puzzles::{ANY_METADATA_UPDATER_HASH, HandleNftMetadata},
     utils::Address,
 };
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage::Sage;
@@ -43,11 +46,11 @@ use sage_api::{
     CoinSortMode, CoinSpendJson, CreateDid, CreateTransaction, GetAreCoinsSpendable, GetCats,
     GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft, GetNftMetadataUpdater,
     GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions, GetSyncStatus,
-    GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification, Id as ApiId,
-    ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer, NewNftUri,
-    NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus, ResolveHandle, SendXch,
-    SignCoinSpends, TakeOffer, UpdateNftAction, ViewCoinSpends, ViewOffer,
-    wallet_connect::FilterUnlockedCoins,
+    GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus, HandleVerification,
+    Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login, LookupAddressHandles, MakeOffer,
+    NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount, OfferAsset, OfferRecordStatus,
+    ResolveHandle, SendXch, SignCoinSpends, SubmitTransaction, TakeOffer, UpdateCat,
+    UpdateNftAction, ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
 };
 use sage_api_macro::impl_endpoints;
 use sage_database::{OfferStatus, ResizedImageKind, XchandleRow, XchandleStatus};
@@ -204,7 +207,7 @@ impl TestApp {
 
     /// Imports a new wallet that starts with a coin of each of the given amounts.
     async fn setup_bls_coins(&mut self, amounts: &[u64]) -> Result<u32> {
-        let mnemonic = Mnemonic::from_entropy(&self.rng.r#gen::<[u8; 16]>())?;
+        let mnemonic = Mnemonic::from_entropy(&self.rng.random::<[u8; 16]>())?;
 
         if !amounts.is_empty() {
             let master_sk = SecretKey::from_seed(&mnemonic.to_seed(""));
@@ -241,6 +244,22 @@ impl TestApp {
         self.consume_until(|event| matches!(event, SyncEvent::Subscribed))
             .await;
 
+        // Creating a block directly doesn't send NewPeakWallet. Announce the funding
+        // height before reconnecting so this peer can serve the wallet's known history.
+        if !amounts.is_empty() {
+            let (height, hash) = {
+                let mut sim = self.sim.lock().await;
+                let peak = (sim.height(), sim.header_hash());
+                // The simulator records the next transaction at its current height.
+                sim.create_block();
+                peak
+            };
+            self.sage.read().await.peer_state.lock().await.update_peak(
+                self.sim.socket_addr().ip(),
+                height,
+                hash,
+            );
+        }
         Ok(fingerprint)
     }
 
@@ -510,6 +529,7 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
 
     let summary = app
         .take_offer(TakeOffer {
+            amount: None,
             offer,
             fee: Amount::u64(20),
             auto_submit: false,
@@ -521,6 +541,254 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
     // Both sides' fees are declared, so nothing is left over without being declared.
     assert_eq!(summary.fee.to_u64(), Some(70));
     assert_eq!(summary.declared_fee.to_u64(), Some(70));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+
+    let offer_amount = |amount: u64| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+
+    let request = |expires_at_second| MakeOffer {
+        confirmed_handles: Vec::new(),
+        requested_assets: vec![offer_amount(100)],
+        offered_assets: vec![offer_amount(300)],
+        fee: Amount::u64(0),
+        receive_address: None,
+        expires_at_second,
+        auto_import: true,
+        coin_ids: None,
+        pre_split_fee: None,
+        pre_split_fee_per_cost: None,
+    };
+
+    for expires_at_second in [0, now - 1, now] {
+        let refused = app
+            .sage
+            .read()
+            .await
+            .make_offer(request(Some(expires_at_second)))
+            .await;
+        assert!(
+            matches!(refused, Err(sage::Error::OfferExpirationInPast)),
+            "an offer expiring at {expires_at_second} must be refused"
+        );
+    }
+    let saved = app.sage.read().await.wallet()?.db.offers(None).await?;
+    assert!(saved.is_empty(), "a refused offer must not be saved");
+
+    app.make_offer(request(Some(now + 60 * 60))).await?;
+
+    Ok(())
+}
+
+/// Waits until this computer's clock reaches a Unix time.
+async fn wait_until(timestamp: u64) -> Result<()> {
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        < timestamp
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls(1000).await?;
+    let bob = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let offer_amount = |amount: u64| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+
+    // Long enough to take the offer before it expires, and short enough to wait for.
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 20;
+
+    let offer = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![offer_amount(100)],
+            offered_assets: vec![offer_amount(300)],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: Some(expires_at),
+            auto_import: false,
+            coin_ids: None,
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+        })
+        .await?
+        .offer;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    let take = |auto_submit| TakeOffer {
+        offer: offer.clone(),
+        amount: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit,
+    };
+
+    // Taken while it's valid, and left waiting to be submitted.
+    let taken = app.take_offer(take(false)).await?;
+
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?;
+    assert_eq!(view.offer.expiration_timestamp, Some(expires_at));
+    assert!(matches!(view.status, OfferRecordStatus::Active));
+
+    wait_until(expires_at).await?;
+
+    // From its deadline on, the offer is shown as expired, and isn't signed or submitted.
+    let view = app
+        .view_offer(ViewOffer {
+            offer: offer.clone(),
+        })
+        .await?;
+    assert!(matches!(view.status, OfferRecordStatus::Expired));
+
+    for auto_submit in [false, true] {
+        let refused = Box::pin(app.sage.read().await.take_offer(take(auto_submit))).await;
+        assert!(
+            matches!(refused, Err(sage::Error::OfferExpired)),
+            "an expired offer must not be taken: {refused:?}"
+        );
+    }
+
+    // What was signed before it expired isn't submitted after.
+    let refused = app
+        .sage
+        .read()
+        .await
+        .submit_transaction(SubmitTransaction {
+            spend_bundle: taken.spend_bundle,
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(sage::Error::TransactionExpired)),
+        "an expired transaction must not be submitted: {refused:?}"
+    );
+
+    let pending = app
+        .get_pending_transactions(GetPendingTransactions {})
+        .await?
+        .transactions;
+    assert!(pending.is_empty(), "nothing must be queued: {pending:?}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let alice = app.setup_bls_coins(&[500, 500]).await?;
+    let bob = app.setup_bls(1000).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let offer_amount = |amount: u64| OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    };
+
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 60 * 60;
+
+    // Each offer locks one of the coins.
+    let mut offers = Vec::new();
+
+    for _ in 0..2 {
+        let offer = app
+            .make_offer(MakeOffer {
+                confirmed_handles: Vec::new(),
+                requested_assets: vec![offer_amount(100)],
+                offered_assets: vec![offer_amount(300)],
+                fee: Amount::u64(0),
+                receive_address: None,
+                expires_at_second: Some(expires_at),
+                auto_import: true,
+                coin_ids: None,
+                pre_split_fee: None,
+                pre_split_fee_per_cost: None,
+            })
+            .await?
+            .offer;
+        offers.push(offer);
+    }
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    let take = |offer: &str, auto_submit| TakeOffer {
+        offer: offer.to_string(),
+        amount: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        auto_submit,
+    };
+
+    // Submitted when it's taken, as WalletConnect does.
+    app.take_offer(take(&offers[0], true)).await?;
+    app.wait_for_coins().await;
+
+    // Submitted after it's taken, as the Offer page does.
+    let taken = app.take_offer(take(&offers[1], false)).await?;
+    app.submit_transaction(SubmitTransaction {
+        spend_bundle: taken.spend_bundle,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    for offer in &offers {
+        let view = app
+            .view_offer(ViewOffer {
+                offer: offer.clone(),
+            })
+            .await?;
+        assert!(
+            matches!(view.status, OfferRecordStatus::Completed),
+            "the offer must be taken: {:?}",
+            view.status
+        );
+    }
 
     Ok(())
 }
@@ -711,6 +979,7 @@ async fn assert_only_second_offer_completed(
     app.wait_for_coins().await;
 
     app.take_offer(TakeOffer {
+        amount: None,
         offer: second.clone(),
         fee: Amount::u64(0),
         auto_submit: true,
@@ -2217,4 +2486,148 @@ async fn test_nft_metadata_updater_of_unspent_singleton() -> Result<()> {
     assert_eq!(updater.name, None);
 
     Ok(())
+}
+
+/// NFTs, DIDs and options share the assets table with tokens, but a token lookup or a CAT
+/// update mustn't treat them as tokens.
+#[tokio::test]
+async fn test_token_endpoints_ignore_other_assets() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let fingerprint = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint }).await?;
+    app.wait_for_coins().await;
+
+    app.create_did(CreateDid {
+        name: "Alice".to_string(),
+        fee: Amount::u64(0),
+        auto_submit: true,
+        fee_per_cost: None,
+    })
+    .await?;
+    app.wait_for_coins().await;
+
+    let did_id = app.get_dids(GetDids {}).await?.dids[0].launcher_id.clone();
+    let did_id = hex::encode(Address::decode(&did_id)?.puzzle_hash);
+
+    let token = app
+        .get_token(GetToken {
+            asset_id: Some(did_id.clone()),
+        })
+        .await?
+        .token;
+    assert!(token.is_none(), "a DID isn't a token: {token:?}");
+
+    let mut record = app
+        .get_token(GetToken { asset_id: None })
+        .await?
+        .token
+        .expect("XCH should be a token");
+    record.asset_id = Some(did_id);
+    record.name = Some("Renamed".to_string());
+    assert!(
+        app.update_cat(UpdateCat { record }).await.is_err(),
+        "a DID can't be updated as a CAT"
+    );
+    assert_eq!(
+        app.get_dids(GetDids {}).await?.dids[0].name.as_deref(),
+        Some("Alice")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_records_describe_assets_and_pending_spends() -> Result<()> {
+    let mut app = TestApp::new().await?;
+
+    let fingerprint = app.setup_bls(1000).await?;
+    app.login(Login { fingerprint }).await?;
+    app.wait_for_coins().await;
+
+    let nft_id = mint_mutable_nft(&mut app).await?;
+
+    let nft = app
+        .get_nft(GetNft {
+            nft_id: nft_id.clone(),
+        })
+        .await?
+        .nft
+        .expect("missing nft");
+    assert_eq!(nft.display_name.as_deref(), Some("@alice"));
+    assert_eq!(nft.transaction_id, None);
+    assert_eq!(nft.offer_id, None);
+
+    let did = app.get_dids(GetDids {}).await?.dids.remove(0);
+    assert_eq!(did.offer_id, None);
+
+    // Coins looked up by id can be of any asset, so each one says which.
+    let coins = app
+        .get_coins_by_ids(GetCoinsByIds {
+            coin_ids: vec![nft.coin_id.clone(), did.coin_id.clone()],
+        })
+        .await?
+        .coins;
+    let nft_coin = coins
+        .iter()
+        .find(|coin| coin.coin_id == nft.coin_id)
+        .expect("missing nft coin");
+    assert_eq!(nft_coin.asset_id.as_deref(), Some(nft_id.as_str()));
+    let did_coin = coins
+        .iter()
+        .find(|coin| coin.coin_id == did.coin_id)
+        .expect("missing did coin");
+    assert_eq!(did_coin.asset_id.as_deref(), Some(did.launcher_id.as_str()));
+
+    // The full puzzle hash includes the singleton layers, so it isn't the address.
+    let coin = Coin::new(
+        hex_bytes32(&nft_coin.parent_coin_id)?,
+        hex_bytes32(&nft_coin.puzzle_hash)?,
+        nft_coin.amount.to_u64().expect("amount should fit"),
+    );
+    assert_eq!(hex::encode(coin.coin_id()), nft.coin_id);
+    assert_ne!(
+        hex_bytes32(&nft_coin.puzzle_hash)?,
+        Address::decode(&nft_coin.address)?.puzzle_hash
+    );
+
+    let xch_coin = app
+        .get_coins(GetCoins {
+            asset_id: None,
+            offset: 0,
+            limit: 1,
+            sort_mode: CoinSortMode::default(),
+            filter_mode: CoinFilterMode::default(),
+            ascending: false,
+        })
+        .await?
+        .coins
+        .remove(0);
+    assert_eq!(xch_coin.asset_id, None);
+
+    // A transaction that spends the NFT shows on its record. It's recorded directly, since
+    // the transaction queue waits before submitting it.
+    let transaction_id = Bytes32::new([7; 32]);
+    {
+        let wallet = app.sage.read().await.wallet()?;
+        let mut tx = wallet.db.tx().await?;
+        tx.insert_mempool_item(transaction_id, Signature::default(), 0)
+            .await?;
+        tx.insert_mempool_coin(transaction_id, hex_bytes32(&nft.coin_id)?, true, false)
+            .await?;
+        tx.commit().await?;
+    }
+
+    let nft = app
+        .get_nft(GetNft { nft_id })
+        .await?
+        .nft
+        .expect("missing nft");
+    assert_eq!(nft.transaction_id, Some(hex::encode(transaction_id)));
+
+    Ok(())
+}
+
+fn hex_bytes32(value: &str) -> Result<Bytes32> {
+    Ok(Bytes32::try_from(hex::decode(value)?.as_slice())?)
 }

@@ -92,3 +92,16 @@ export function futureExpirationTimestamp(
   if (error !== undefined) throw new Error(error);
   return expirationTimestamp(expiration, now);
 }
+
+/**
+ * Whether an offer that expires at `timestamp` (Unix seconds) has expired at
+ * `nowMs`. It expires at that second, since it has to be in a block before
+ * then, and this computer's clock is used, like the wallet does when it checks
+ * an offer before signing it.
+ */
+export function hasOfferExpired(
+  timestamp: number | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  return timestamp != null && Math.floor(nowMs / 1000) >= timestamp;
+}

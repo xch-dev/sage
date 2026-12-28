@@ -39,9 +39,11 @@ impl Database {
         .await?
         .into_iter()
         .map(|row| {
+            let asset_hash: Bytes32 = row.asset_hash.convert()?;
+
             Ok(DidRow {
                 asset: Asset {
-                    hash: row.asset_hash.convert()?,
+                    hash: asset_hash,
                     name: row.asset_name,
                     ticker: row.asset_ticker,
                     precision: row.asset_precision.convert()?,
@@ -64,6 +66,7 @@ impl Database {
                         row.amount.convert()?,
                     ),
                     p2_puzzle_hash: row.p2_puzzle_hash.convert()?,
+                    asset_hash,
                     kind: CoinKind::Did,
                     mempool_item_hash: None,
                     offer_hash: row.offer_hash.convert()?,
