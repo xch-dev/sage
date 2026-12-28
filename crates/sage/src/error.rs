@@ -383,7 +383,13 @@ impl Error {
                 error if error.is_unavailable() => ErrorKind::Internal,
                 _ => ErrorKind::Api,
             },
-            Self::Splash(error) if error.is_node_failure() => ErrorKind::Internal,
+            Self::Splash(error) => {
+                if error.is_node_failure() {
+                    ErrorKind::Internal
+                } else {
+                    ErrorKind::Api
+                }
+            }
             Self::NotLoggedIn => ErrorKind::Unauthorized,
             Self::Keychain(error) => match error {
                 KeychainError::Decrypt => ErrorKind::Unauthorized,
@@ -486,7 +492,6 @@ impl Error {
             | Self::DuplicateContactName { .. }
             | Self::ContactNetworkMismatch(..)
             | Self::OfferHandleNft(..)
-            | Self::Splash(..)
             | Self::OfferPending(..) => ErrorKind::Api,
         }
     }

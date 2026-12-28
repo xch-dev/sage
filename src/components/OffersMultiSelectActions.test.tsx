@@ -251,7 +251,7 @@ describe('OffersMultiSelectActions submit to Splash', () => {
     await clickSubmit();
 
     expect(lastSplashProps).toMatchObject({ open: true, offerIds: ['a', 'b'] });
-    expect(toastInfo.mock.calls[0][0]).toMatch(/^2 of the selected offers/);
+    expect(toastInfo.mock.calls[0][0]).toMatch(/^2 offers were left out/);
   });
 
   it('does not ask when none of them can be shared', async () => {

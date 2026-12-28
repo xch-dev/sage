@@ -51,8 +51,8 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
   const { isTestnet } = useNetwork();
 
   const [nodeUrl, setNodeUrl] = useState<string | null>(null);
-  /** What each offer trades, by its id. */
-  const [labels, setLabels] = useState<Record<string, string>>({});
+  /** What each offer trades, by its id. It's null until they're loaded. */
+  const [labels, setLabels] = useState<Record<string, string> | null>(null);
   const [submitted, setSubmitted] = useState<string[]>([]);
   // Submitting these again wouldn't help, unlike after a problem with the node.
   const [refused, setRefused] = useState<RefusedOffer[]>([]);
@@ -137,7 +137,13 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
   };
 
   const offerLabel = (offerId: string) =>
-    labels[offerId] ?? formatAddress(offerId);
+    labels?.[offerId] ?? formatAddress(offerId);
+
+  const offerResult = (offerId: string) => {
+    if (submitted.includes(offerId)) return <Trans>Submitted</Trans>;
+    if (!remaining.includes(offerId)) return <Trans>Not submitted</Trans>;
+    return null;
+  };
 
   const title = () => {
     if (isFinished) {
@@ -200,7 +206,14 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
               </div>
               <ul className='max-h-32 space-y-1 overflow-y-auto wrap-anywhere'>
                 {offerIds.map((offerId) => (
-                  <li key={offerId}>{offerLabel(offerId)}</li>
+                  <li key={offerId} className='flex justify-between gap-3'>
+                    <span>{offerLabel(offerId)}</span>
+                    {isMultiple && (
+                      <span className='shrink-0 text-muted-foreground'>
+                        {offerResult(offerId)}
+                      </span>
+                    )}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -215,7 +228,8 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
           {!isFinished && (
             <p className='text-muted-foreground'>
               <Trans>
-                You can change the node in Settings, under Network &amp; Sync.
+                You need to run a Splash node yourself. You can find out how, or
+                change its address, in Settings, under Network &amp; Sync.
               </Trans>
               {isTestnet && (
                 <>
@@ -295,7 +309,7 @@ function OpenDialog({ onClose, offerIds }: OpenDialogProps) {
                 onClick={submit}
                 loading={isSubmitting}
                 loadingText={t`Submitting...`}
-                disabled={nodeUrl === null}
+                disabled={nodeUrl === null || labels === null}
               >
                 {nodeError !== null && nodeUrl !== null ? (
                   <Trans>Try Again</Trans>

@@ -104,6 +104,46 @@ describe('SplashSettings', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('forgets an invalid URL that was changed back', async () => {
+    commands.setSplashNodeUrl.mockRejectedValueOnce({
+      kind: 'api',
+      reason: INVALID,
+    });
+    await renderSettings();
+    await enter('node:4000');
+    await enter(DEFAULT_URL);
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(commands.setSplashNodeUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves when Enter is pressed', async () => {
+    commands.setSplashNodeUrl.mockResolvedValue({ url: 'http://node:4000' });
+    await renderSettings();
+    act(() => field().focus());
+    fireEvent.change(field(), { target: { value: 'http://node:4000' } });
+    await act(async () => {
+      fireEvent.keyDown(field(), { key: 'Enter' });
+    });
+
+    expect(commands.setSplashNodeUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the reset URL after a slow save that worked', async () => {
+    let finish: (saved: object) => void = () => undefined;
+    commands.setSplashNodeUrl
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce({ url: DEFAULT_URL });
+    await renderSettings();
+    await enter('http://node:4000');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    await act(async () => finish({ url: 'http://node:4000' }));
+
+    expect(field().value).toBe(DEFAULT_URL);
+  });
+
   it('ignores a slow save that was followed by a reset', async () => {
     let fail: (error: object) => void = () => undefined;
     commands.setSplashNodeUrl

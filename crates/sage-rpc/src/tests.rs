@@ -598,6 +598,14 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
     Ok(())
 }
 
+fn xch(amount: u64) -> OfferAmount {
+    OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    }
+}
+
 /// Waits until this computer's clock reaches a Unix time.
 async fn wait_until(timestamp: u64) -> Result<()> {
     while std::time::SystemTime::now()

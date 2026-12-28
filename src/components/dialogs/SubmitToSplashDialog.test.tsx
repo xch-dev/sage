@@ -74,6 +74,10 @@ async function click(name: string) {
   });
 }
 
+function rows() {
+  return screen.getAllByRole('listitem').map((row) => row.textContent);
+}
+
 function submittedIds() {
   return commands.submitOfferToSplash.mock.calls.map(([req]) => req.offer_id);
 }
@@ -197,6 +201,11 @@ describe('SubmitToSplashDialog', () => {
     expect(submittedIds()).toEqual(['a', 'b', 'c']);
     expect(screen.getByText('2 of 3 offers submitted')).toBeDefined();
     expect(screen.getByRole('alert').textContent).toBe('2 B for 3 XCHRefused');
+    expect(rows()).toEqual([
+      '2 A for 3 XCHSubmitted',
+      '2 B for 3 XCHNot submitted',
+      '2 C for 3 XCHSubmitted',
+    ]);
     expect(screen.getByText("Some offers weren't submitted")).toBeDefined();
     // It would only be refused again.
     expect(screen.queryByRole('button', { name: /Submit|Again/ })).toBeNull();
@@ -233,6 +242,18 @@ describe('SubmitToSplashDialog', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('No config');
     expect(button('Submit to Splash').disabled).toBe(true);
+  });
+
+  it('cannot submit before it says what the offers trade', async () => {
+    let load: (response: object) => void = () => undefined;
+    commands.getOffer.mockReturnValue(
+      new Promise<object>((resolve) => (load = resolve)),
+    );
+    await open(['a']);
+    expect(button('Submit to Splash').disabled).toBe(true);
+
+    await act(async () => load({ offer: record('a') }));
+    expect(button('Submit to Splash').disabled).toBe(false);
   });
 
   it('stays open while submitting', async () => {
@@ -274,5 +295,16 @@ describe('SubmitToSplashDialog', () => {
     expect(
       screen.getByText('Submit the remaining offers to Splash?'),
     ).toBeDefined();
+    expect(rows()).toEqual(['2 A for 3 XCHSubmitted', '2 B for 3 XCH']);
+
+    commands.submitOfferToSplash.mockReturnValueOnce(
+      new Promise<void>((resolve) => (finish = resolve)),
+    );
+    await click('Submit to Splash');
+    expect(button('Stop').disabled).toBe(false);
+    await act(async () => finish());
+
+    expect(submittedIds()).toEqual(['a', 'b']);
+    expect(screen.getByText('Submitted to Splash')).toBeDefined();
   });
 });

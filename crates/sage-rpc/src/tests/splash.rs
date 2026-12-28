@@ -16,13 +16,15 @@ use axum::{
 };
 use sage::{Error, Sage, SplashError};
 use sage_api::{
-    Amount, DeleteOffer, Login, MakeOffer, OfferAmount, SetSplashNodeUrl, SubmitOfferToSplash,
+    Amount, DeleteOffer, ImportOffer, Login, MakeOffer, OfferAmount, SetSplashNodeUrl,
+    SubmitOfferToSplash,
 };
 use sage_database::OfferStatus;
+use sage_wallet::WalletError;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use super::{TestApp, wait_until};
+use super::{TestApp, wait_until, xch};
 
 const DEFAULT_URL: &str = "http://localhost:4000";
 
@@ -86,14 +88,6 @@ async fn answer(
         .push((method, uri.to_string(), content_type, body));
 
     mock.response.lock().unwrap().clone().into_response()
-}
-
-fn xch(amount: u64) -> OfferAmount {
-    OfferAmount {
-        asset_id: None,
-        hidden_puzzle_hash: None,
-        amount: Amount::u64(amount),
-    }
 }
 
 fn make_offer(requested_assets: Vec<OfferAmount>) -> MakeOffer {
@@ -189,7 +183,6 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
         OfferStatus::Pending,
         OfferStatus::Completed,
         OfferStatus::Cancelled,
-        OfferStatus::Expired,
     ] {
         let wallet = app.sage.read().await.wallet()?;
         wallet.db.update_offer_status(id, status).await?;
@@ -200,6 +193,16 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
             "{status:?}"
         );
     }
+
+    let wallet = app.sage.read().await.wallet()?;
+    wallet
+        .db
+        .update_offer_status(id, OfferStatus::Expired)
+        .await?;
+    assert_eq!(
+        submit(&app, &offer, &splash.url).await,
+        Err(SplashError::OfferExpired)
+    );
 
     app.delete_offer(DeleteOffer {
         offer_id: offer.clone(),
@@ -217,6 +220,27 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
     assert!(matches!(missing, Err(Error::MissingOffer(..))));
 
     assert!(splash.requests().is_empty());
+
+    Ok(())
+}
+
+/// Only offers that are saved in the wallet can be submitted, and saving someone else's would let
+/// it be made public without them.
+#[tokio::test]
+async fn cannot_save_an_offer_made_by_someone_else() -> Result<()> {
+    let mut app = setup().await?;
+    let offer = app.make_offer(make_offer(vec![xch(100)])).await?.offer;
+
+    app.setup_bls(1000).await?;
+    app.wait_for_coins().await;
+
+    let error = app.import_offer(ImportOffer { offer }).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&WalletError::CannotImportOffer.to_string()),
+        "{error}"
+    );
 
     Ok(())
 }
@@ -252,11 +276,24 @@ async fn refuses_offers_past_their_expiration() -> Result<()> {
             ..make_offer(vec![xch(100)])
         })
         .await?;
+
+    // Without a peer, the saved status isn't updated.
+    {
+        let sage = app.sage.read().await;
+        let mut peers = sage.peer_state.lock().await;
+        for peer in peers.peers() {
+            peers.remove_peer(peer.socket_addr().ip());
+        }
+    }
     wait_until(expires_at).await?;
 
+    let id = hex::decode(&offer.offer_id)?.try_into()?;
+    let wallet = app.sage.read().await.wallet()?;
+    let saved = wallet.db.offer(id).await?.expect("missing offer");
+    assert_eq!(saved.status, OfferStatus::Active);
     assert_eq!(
         submit(&app, &offer.offer_id, &splash.url).await,
-        Err(SplashError::OfferNotActive)
+        Err(SplashError::OfferExpired)
     );
     assert!(splash.requests().is_empty());
 
@@ -386,6 +423,18 @@ async fn saves_a_valid_node_url() -> Result<()> {
 
     assert_eq!(set(&mut sage, None)?, DEFAULT_URL);
     assert!(is_saved(DEFAULT_URL)?);
+
+    // A URL that couldn't be saved isn't used, and can be saved again.
+    let path = app._dir.path().join("config.toml");
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    assert!(set(&mut sage, Some(url)).is_err());
+    assert_eq!(sage.config.network.splash_node_url, DEFAULT_URL);
+    assert!(set(&mut sage, Some(url)).is_err());
+
+    fs::remove_dir(&path)?;
+    assert_eq!(set(&mut sage, Some(url))?, url);
+    assert!(is_saved(url)?);
 
     Ok(())
 }

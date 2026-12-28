@@ -268,7 +268,7 @@ export function SplashSettings() {
         label={t`Splash Node URL`}
         description={
           isMobile
-            ? t`The node to submit offers to, started with --listen-offer-submission. If it runs on your computer, enter that computer's address, since localhost is this device.`
+            ? t`The node to submit offers to, started with --listen-offer-submission. If it runs on your computer, enter that computer's address, since localhost is this device. It must also accept connections from your network, for example with --listen-offer-submission 0.0.0.0:4000.`
             : t`The node to submit offers to, started with --listen-offer-submission. The default is a node on this computer.`
         }
         control={

@@ -30,7 +30,16 @@ vi.mock('@/hooks/useNetwork', () => ({
 vi.mock('@/contexts/WalletContext', () => ({
   useWallet: () => ({ wallet: { fingerprint: 1 } }),
 }));
-vi.mock('@/lib/marketplaces', () => ({ marketplaces: [] }));
+vi.mock('@/lib/marketplaces', () => ({
+  marketplaces: [
+    {
+      id: 'market',
+      name: 'Market',
+      isSupported: () => true,
+      uploadToMarketplace: () => new Promise(() => undefined),
+    },
+  ],
+}));
 vi.mock('@/lib/pendingOfferUploads', () => ({
   queuePendingOfferUpload: vi.fn(),
 }));
@@ -54,6 +63,7 @@ function renderDialog(
   createdOffers: CreatedOffer[],
   requested = '1',
   requestedOptions: string[] = [],
+  enabledMarketplaces: Record<string, boolean> = {},
 ) {
   processor.createdOffers = createdOffers;
   const assets = (amount: string) => ({
@@ -76,6 +86,7 @@ function renderDialog(
         splitNftOffers={createdOffers.length > 1}
         preSplitFee={null}
         clearOfferState={vi.fn()}
+        enabledMarketplaces={enabledMarketplaces}
       />
     </I18nProvider>,
   );
@@ -107,7 +118,13 @@ describe('OfferCreationProgressDialog and Splash', () => {
 
   it('waits until the offers are created', () => {
     processor.isProcessing = true;
-    renderDialog([]);
+    renderDialog([created('a')]);
+
+    expect(submitButton()).toBeNull();
+  });
+
+  it('waits until the offers are uploaded to marketplaces', () => {
+    renderDialog([created('a')], '1', [], { market: true });
 
     expect(submitButton()).toBeNull();
   });

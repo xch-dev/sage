@@ -3,7 +3,7 @@
 //! `{"offer":"offer1..."}`, and answers `{"success":true}` once it has queued the offer, or
 //! `{"success":false,"error":"..."}` if it refused it. Both have the status 200.
 
-use std::{net::IpAddr, time::Duration};
+use std::{mem, net::IpAddr, time::Duration};
 
 use reqwest::{Client, Response, StatusCode, Url, redirect::Policy};
 use sage_api::{
@@ -45,8 +45,11 @@ pub enum SplashError {
     #[error("Only active offers can be submitted to Splash")]
     OfferNotActive,
 
+    #[error("The offer has expired, so nobody can take it anymore")]
+    OfferExpired,
+
     #[error(
-        "Couldn't connect to the Splash node at {0}. Check the address, and that the node was started with --listen-offer-submission."
+        "Couldn't connect to the Splash node at {0}. Check the address, and that the node was started with --listen-offer-submission and accepts connections from this device."
     )]
     Unreachable(String),
 
@@ -79,6 +82,7 @@ impl SplashError {
             | Self::PartialOffer
             | Self::NothingRequested
             | Self::OfferNotActive
+            | Self::OfferExpired
             | Self::Refused(..) => false,
         }
     }
@@ -102,9 +106,11 @@ impl Sage {
             None => DEFAULT_SPLASH_NODE_URL.to_string(),
         };
 
-        if self.config.network.splash_node_url != url {
-            self.config.network.splash_node_url.clone_from(&url);
-            self.save_config()?;
+        let previous = mem::replace(&mut self.config.network.splash_node_url, url.clone());
+
+        if let Err(error) = self.save_config() {
+            self.config.network.splash_node_url = previous;
+            return Err(error);
         }
 
         Ok(SetSplashNodeUrlResponse { url })
@@ -138,16 +144,22 @@ impl Sage {
             return Err(SplashError::NothingRequested.into());
         }
 
-        // The saved status is only updated as blocks arrive, so the expiration is checked as well.
+        match record.status {
+            OfferRecordStatus::Active => {}
+            OfferRecordStatus::Expired => return Err(SplashError::OfferExpired.into()),
+            OfferRecordStatus::Pending
+            | OfferRecordStatus::Completed
+            | OfferRecordStatus::Cancelled => return Err(SplashError::OfferNotActive.into()),
+        }
+
+        // The saved status is updated in the background, so it can still be active.
         let deadline = Deadline {
             height: record.summary.expiration_height,
             timestamp: record.summary.expiration_timestamp,
         };
 
-        if !matches!(record.status, OfferRecordStatus::Active)
-            || self.deadline_has_passed(deadline).await
-        {
-            return Err(SplashError::OfferNotActive.into());
+        if self.deadline_has_passed(deadline).await {
+            return Err(SplashError::OfferExpired.into());
         }
 
         post_offer(node_url, &record.offer, REQUEST_TIMEOUT).await?;
@@ -298,6 +310,7 @@ fn refusal_reason(reason: &str, offer: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sage_api::Asset;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -359,6 +372,36 @@ mod tests {
         for url in ["http://192.168.1.20:4000", "https://localhost.example.com"] {
             assert!(!is_this_device(url), "{url}");
         }
+    }
+
+    #[test]
+    fn only_a_requested_token_can_be_worth_nothing() {
+        let has_value = |kind, amount| {
+            has_value(&OfferAsset {
+                asset: Asset {
+                    asset_id: None,
+                    name: None,
+                    ticker: None,
+                    precision: 0,
+                    icon_url: None,
+                    description: None,
+                    is_sensitive_content: false,
+                    is_visible: true,
+                    revocation_address: None,
+                    kind,
+                },
+                amount: Amount::u64(amount),
+                royalty: Amount::u64(0),
+                nft_royalty: None,
+                option_assets: None,
+                nft_metadata_updater_kind: None,
+            })
+        };
+
+        assert!(!has_value(AssetKind::Token, 0));
+        assert!(has_value(AssetKind::Token, 1));
+        assert!(has_value(AssetKind::Nft, 0));
+        assert!(has_value(AssetKind::Option, 0));
     }
 
     #[test]

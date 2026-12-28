@@ -6,7 +6,7 @@ import { useErrors } from '@/hooks/useErrors';
 import { deleteOffers, fetchOfferRecords } from '@/lib/offers';
 import { canCancelOffer, canDeleteOffer } from '@/lib/partialOffers';
 import { canSubmitToSplash } from '@/lib/splash';
-import { t } from '@lingui/core/macro';
+import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { CircleOff, RadioTower, TrashIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -83,7 +83,9 @@ export function OffersMultiSelectActions({
         .map((offer) => offer.offer_id);
 
       if (offerIds.length === 0) {
-        toast.info(t`None of the selected offers can be submitted to Splash`);
+        toast.info(
+          t`None of the selected offers can be submitted to Splash. Only active offers that request something can be, and partial offers can't.`,
+        );
         return;
       }
 
@@ -91,7 +93,11 @@ export function OffersMultiSelectActions({
 
       if (skipped > 0) {
         toast.info(
-          t`${skipped} of the selected offers can't be submitted to Splash and were left out`,
+          plural(skipped, {
+            one: "# offer was left out. Only active offers that request something can be submitted to Splash, and partial offers can't.",
+            other:
+              "# offers were left out. Only active offers that request something can be submitted to Splash, and partial offers can't.",
+          }),
         );
       }
 
