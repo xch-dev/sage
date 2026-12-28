@@ -107,7 +107,7 @@ export function PermissionRow({
   }
 
   return (
-    <label className='flex min-h-9 items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/50'>
+    <label className='relative flex min-h-9 items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/50'>
       <input
         type='checkbox'
         checked={entry.granted}

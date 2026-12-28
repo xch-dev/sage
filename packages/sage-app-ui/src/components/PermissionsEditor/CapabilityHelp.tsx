@@ -1,4 +1,5 @@
 import { CircleHelp } from 'lucide-react';
+import { useId } from 'react';
 import { resolveBackgroundTintWithAlpha } from '../../presentation';
 
 export function CapabilityHelp({
@@ -6,21 +7,25 @@ export function CapabilityHelp({
 }: {
   description: string | null;
 }) {
+  const descriptionId = useId();
   if (!description) return null;
 
   return (
-    <span className='relative inline-flex shrink-0 group'>
+    <span className='inline-flex shrink-0 group'>
       <button
         type='button'
         className='rounded-xs p-0.5 text-muted-foreground transition-colors hover:text-foreground'
         onClick={(event) => event.preventDefault()}
         aria-label='Permission details'
+        aria-describedby={descriptionId}
       >
         <CircleHelp className='h-3.5 w-3.5' />
       </button>
 
       <span
-        className='pointer-events-none absolute bottom-6 left-1/2 z-50 hidden w-[min(18rem,calc(100vw-2rem))] -translate-x-1/2 rounded-md border p-2 text-left text-xs text-popover-foreground shadow-md group-hover:block'
+        id={descriptionId}
+        role='tooltip'
+        className='pointer-events-none absolute bottom-full left-1/2 z-50 hidden w-[min(18rem,100%)] -translate-x-1/2 rounded-md border p-2 text-left text-xs text-popover-foreground shadow-md group-hover:block group-focus-within:block'
         style={{
           background: resolveBackgroundTintWithAlpha(),
           backdropFilter: 'blur(16px)',
