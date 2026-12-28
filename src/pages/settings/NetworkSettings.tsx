@@ -9,11 +9,14 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useWallet } from '@/contexts/WalletContext';
+import { CustomError } from '@/contexts/ErrorContext';
 import { useErrors } from '@/hooks/useErrors';
+import { offersEnabled } from '@/lib/features';
 import { clearState, fetchState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useEffect, useState } from 'react';
+import { platform } from '@tauri-apps/plugin-os';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   commands,
@@ -157,6 +160,8 @@ export function NetworkSettings() {
         mempoolDiscovery={mempoolDiscovery ?? config?.mempool_discovery ?? true}
         setMempoolDiscovery={setMempoolDiscovery}
       />
+
+      {offersEnabled && <SplashSettings />}
     </>
   );
 }
@@ -209,6 +214,97 @@ function SyncSettings({
           />
         }
       />
+    </SettingsSection>
+  );
+}
+
+export function SplashSettings() {
+  const { addError } = useErrors();
+  const isMobile = platform() === 'ios' || platform() === 'android';
+
+  const [savedUrl, setSavedUrl] = useState<string | null>(null);
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  // Only the latest change is shown, such as a reset clicked while the field
+  // it was clicked from is still being saved.
+  const latestSave = useRef(0);
+
+  useEffect(() => {
+    commands
+      .networkConfig()
+      .then((config) => {
+        setSavedUrl(config.splash_node_url);
+        setUrl(config.splash_node_url);
+      })
+      .catch(addError);
+  }, [addError]);
+
+  /** Saves the URL, or goes back to the default if it's null. */
+  const save = (url: string | null) => {
+    const id = ++latestSave.current;
+
+    commands
+      .setSplashNodeUrl({ url })
+      .then((saved) => {
+        if (id !== latestSave.current) return;
+        setSavedUrl(saved.url);
+        setUrl(saved.url);
+        setError(null);
+      })
+      .catch((error: CustomError) => {
+        if (id === latestSave.current) setError(error.reason);
+      });
+  };
+
+  return (
+    <SettingsSection
+      title={t`Splash`}
+      description={t`Splash is a peer-to-peer network for sharing offers. Nothing is sent to it unless you choose Submit to Splash on an offer.`}
+    >
+      <SettingItem
+        label={t`Splash Node URL`}
+        description={
+          isMobile
+            ? t`The node to submit offers to, started with --listen-offer-submission. If it runs on your computer, enter that computer's address, since localhost is this device.`
+            : t`The node to submit offers to, started with --listen-offer-submission. The default is a node on this computer.`
+        }
+        control={
+          <div className='flex w-full gap-2 sm:w-[340px]'>
+            <Input
+              type='url'
+              aria-label={t`Splash Node URL`}
+              aria-invalid={error !== null}
+              autoCapitalize='none'
+              autoCorrect='off'
+              spellCheck={false}
+              value={url}
+              disabled={savedUrl === null}
+              onChange={(event) => setUrl(event.target.value)}
+              onBlur={() => {
+                if (url === savedUrl) setError(null);
+                else save(url);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+            />
+            <Button
+              variant='outline'
+              disabled={savedUrl === null}
+              onClick={() => save(null)}
+            >
+              <Trans>Reset</Trans>
+            </Button>
+          </div>
+        }
+      >
+        {error && (
+          <p role='alert' className='mt-2 text-sm text-destructive'>
+            {error}
+          </p>
+        )}
+      </SettingItem>
     </SettingsSection>
   );
 }

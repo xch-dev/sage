@@ -1,6 +1,7 @@
 import { OfferRecord } from '@/bindings';
 import { CancelOffersFlow } from '@/components/dialogs/CancelOffersFlow';
 import { DeleteOfferDialog } from '@/components/dialogs/DeleteOfferDialog';
+import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
 import { partialCancelText } from '@/components/PartialOfferProgress';
 import { OfferTileCard, offerSummaryLabel } from '@/components/OfferTileCard';
@@ -23,12 +24,14 @@ import {
   canDeleteOffer,
   isPartialOffer,
 } from '@/lib/partialOffers';
+import { canSubmitToSplash } from '@/lib/splash';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   CircleOff,
   CopyIcon,
   MoreVertical,
+  RadioTower,
   Tags,
   TrashIcon,
 } from 'lucide-react';
@@ -53,6 +56,7 @@ export function OfferRowCard({
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
+  const [isSplashOpen, setIsSplashOpen] = useState(false);
   // An expired partial offer can't be taken, but still holds what wasn't.
   const isReclaim = isPartialOffer(record) && record.status === 'expired';
 
@@ -82,6 +86,20 @@ export function OfferRowCard({
             <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
             <span>
               <Trans>Copy</Trans>
+            </span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsSplashOpen(true);
+            }}
+            disabled={!canSubmitToSplash(record)}
+          >
+            <RadioTower className='mr-2 h-4 w-4' aria-hidden='true' />
+            <span>
+              <Trans>Submit to Splash</Trans>
             </span>
           </DropdownMenuItem>
 
@@ -165,6 +183,12 @@ export function OfferRowCard({
             .catch(addError)
             .finally(() => setIsDeleteOpen(false));
         }}
+      />
+
+      <SubmitToSplashDialog
+        open={isSplashOpen}
+        onOpenChange={setIsSplashOpen}
+        offerIds={[record.offer_id]}
       />
 
       <CancelOffersFlow

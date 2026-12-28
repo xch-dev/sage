@@ -8,11 +8,12 @@ use std::{
 
 use anyhow::Result;
 use chia_wallet_sdk::prelude::*;
+use sage::{Error, SplashError};
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
     GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
     MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync,
-    SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
+    SubmitOfferToSplash, SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
 };
 
 use sage_wallet::incremental_sync;
@@ -654,6 +655,47 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
         matches!(record.status, OfferRecordStatus::Cancelled)
     })
     .await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_is_not_submitted_to_splash() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let offer_id = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 600),
+            requested_asset: amount(Some(&cat_id), 300),
+            min_requested_amount: None,
+            required_fee: None,
+            expires_at_second: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?
+        .offer_id;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    let refused = app
+        .sage
+        .read()
+        .await
+        .submit_offer_to_splash(SubmitOfferToSplash {
+            offer_id,
+            // Nothing listens on this port.
+            node_url: "http://127.0.0.1:1".to_string(),
+        })
+        .await;
+    assert!(matches!(
+        refused,
+        Err(Error::Splash(SplashError::PartialOffer))
+    ));
 
     Ok(())
 }

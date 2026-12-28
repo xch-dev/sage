@@ -140,6 +140,8 @@ commands.allow = [
     "send_transaction_immediately",
     "get_selected_theme",
     "set_selected_theme",
+    "set_splash_node_url",
+    "submit_offer_to_splash",
     "get_rpc_status",
     "start_rpc_server",
     "stop_rpc_server",

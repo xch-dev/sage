@@ -104,6 +104,15 @@ vi.mock('./dialogs/DeleteOfferDialog', () => ({
   DeleteOfferDialog: () => null,
 }));
 
+let lastSplashProps: { open: boolean; offerIds: string[] } | null = null;
+
+vi.mock('./dialogs/SubmitToSplashDialog', () => ({
+  SubmitToSplashDialog: (props: { open: boolean; offerIds: string[] }) => {
+    lastSplashProps = props;
+    return null;
+  },
+}));
+
 const { OffersMultiSelectActions } = await import('./OffersMultiSelectActions');
 
 function renderComponent(selected: string[]) {
@@ -128,6 +137,7 @@ beforeEach(() => {
   toastInfo.mockReset();
   isTransactionDisabled = false;
   lastCancelFlowProps = null;
+  lastSplashProps = null;
 });
 
 afterEach(() => {
@@ -212,5 +222,46 @@ describe('OffersMultiSelectActions bulk cancel', () => {
     expect(cancelMenuItem()).not.toHaveProperty('disabled', true);
     // No stale-fetch-on-mount: nothing is fetched until Cancel is clicked.
     expect(fetchOfferRecords).not.toHaveBeenCalled();
+  });
+});
+
+describe('OffersMultiSelectActions submit to Splash', () => {
+  const summary = { maker: [{}], taker: [{}] };
+
+  async function clickSubmit() {
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: /offers to Splash/ }),
+      );
+    });
+  }
+
+  it('asks about the offers that can be shared, and says how many cannot', async () => {
+    fetchOfferRecords.mockResolvedValue([
+      { offer_id: 'a', status: 'active', summary },
+      { offer_id: 'b', status: 'active', summary },
+      { offer_id: 'done', status: 'completed', summary },
+      {
+        offer_id: 'free',
+        status: 'active',
+        summary: { ...summary, taker: [] },
+      },
+    ]);
+    renderComponent(['a', 'b', 'done', 'free']);
+    await clickSubmit();
+
+    expect(lastSplashProps).toMatchObject({ open: true, offerIds: ['a', 'b'] });
+    expect(toastInfo.mock.calls[0][0]).toMatch(/^2 of the selected offers/);
+  });
+
+  it('does not ask when none of them can be shared', async () => {
+    fetchOfferRecords.mockResolvedValue([
+      { offer_id: 'done', status: 'completed', summary },
+    ]);
+    renderComponent(['done']);
+    await clickSubmit();
+
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(lastSplashProps?.open).toBe(false);
   });
 });

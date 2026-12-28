@@ -422,6 +422,12 @@ async getSelectedTheme(req: GetSelectedTheme) : Promise<GetSelectedThemeResponse
 async setSelectedTheme(req: SetSelectedTheme) : Promise<EmptyResponse> {
     return await TAURI_INVOKE("set_selected_theme", { req });
 },
+async setSplashNodeUrl(req: SetSplashNodeUrl) : Promise<SetSplashNodeUrlResponse> {
+    return await TAURI_INVOKE("set_splash_node_url", { req });
+},
+async submitOfferToSplash(req: SubmitOfferToSplash) : Promise<EmptyResponse> {
+    return await TAURI_INVOKE("submit_offer_to_splash", { req });
+},
 async getRpcStatus() : Promise<RpcStatus> {
     return await TAURI_INVOKE("get_rpc_status");
 },
@@ -3294,7 +3300,11 @@ export type NetworkConfig = { default_network: string; target_peers: number; dis
  * before they're confirmed, including after a resync. This tells Coinset which mempool
  * transactions involve the wallet.
  */
-mempool_discovery: boolean }
+mempool_discovery: boolean; 
+/**
+ * The HTTP address of the Splash node that offers are submitted to when the user asks.
+ */
+splash_node_url: string }
 export type NetworkKind = "mainnet" | "testnet" | "unknown"
 export type NetworkList = { networks: Network[] }
 export type NewNftUri = { 
@@ -4173,6 +4183,22 @@ export type SetSelectedTheme = {
  */
 theme: string | null }
 /**
+ * Set the Splash node that offers are submitted to
+ */
+export type SetSplashNodeUrl = { 
+/**
+ * The node's HTTP address (null to reset it to the default)
+ */
+url: string | null }
+/**
+ * Response with the Splash node that was saved
+ */
+export type SetSplashNodeUrlResponse = { 
+/**
+ * The address as it was saved, which may be written differently than it was entered
+ */
+url: string }
+/**
  * Set target number of peers to maintain
  */
 export type SetTargetPeers = { 
@@ -4362,6 +4388,14 @@ export type StartAppUpdateArgs = { mode: StartAppUpdateMode; appId: string }
 export type StartAppUpdateMode = "reviewUpdate" | "reviewPermissions"
 export type StartDonationArgs = { appId: string }
 export type StartSystemAppArgs = ({ kind: "appInstall" } & StartAppInstallArgs) | ({ kind: "appUpdate" } & StartAppUpdateArgs) | ({ kind: "donation" } & StartDonationArgs) | { kind: "sandboxTests" }
+/**
+ * Submit one of the wallet's offers to a Splash node, which broadcasts it publicly
+ */
+export type SubmitOfferToSplash = { offer_id: string; 
+/**
+ * The node's HTTP address, as it was shown to the user when they approved this
+ */
+node_url: string }
 /**
  * Submit a transaction to the network
  */

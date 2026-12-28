@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+
+import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const DEFAULT_URL = 'http://localhost:4000';
+const INVALID = 'Invalid Splash node URL: it must start with http://';
+
+const commands = vi.hoisted(() => ({
+  networkConfig: vi.fn(),
+  setSplashNodeUrl: vi.fn(),
+}));
+
+vi.mock('../../bindings', () => ({ commands }));
+vi.mock('@/state', () => ({ clearState: vi.fn(), fetchState: vi.fn() }));
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: vi.fn() }));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'linux' }));
+vi.mock('@/hooks/useErrors', () => {
+  const errors = { addError: vi.fn() };
+  return { useErrors: () => errors };
+});
+
+import { SplashSettings } from './NetworkSettings';
+
+i18n.loadAndActivate({ locale: 'en', messages: {} });
+
+async function renderSettings() {
+  render(
+    <I18nProvider i18n={i18n}>
+      <SplashSettings />
+    </I18nProvider>,
+  );
+  await screen.findByDisplayValue(DEFAULT_URL);
+}
+
+function field() {
+  return screen.getByLabelText<HTMLInputElement>('Splash Node URL', {
+    selector: 'input',
+  });
+}
+
+async function enter(url: string) {
+  fireEvent.change(field(), { target: { value: url } });
+  await act(async () => {
+    fireEvent.blur(field());
+  });
+}
+
+beforeEach(() => {
+  commands.networkConfig.mockResolvedValue({ splash_node_url: DEFAULT_URL });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+describe('SplashSettings', () => {
+  it('saves an edited URL and shows it as it was saved', async () => {
+    commands.setSplashNodeUrl.mockResolvedValue({ url: 'http://node:4000' });
+    await renderSettings();
+    await enter('http://NODE:4000/');
+
+    expect(commands.setSplashNodeUrl.mock.calls).toEqual([
+      [{ url: 'http://NODE:4000/' }],
+    ]);
+    expect(field().value).toBe('http://node:4000');
+  });
+
+  it('does not save an unchanged URL', async () => {
+    await renderSettings();
+    await enter(DEFAULT_URL);
+
+    expect(commands.setSplashNodeUrl).not.toHaveBeenCalled();
+  });
+
+  it('keeps an invalid URL to be corrected, and resets it', async () => {
+    commands.setSplashNodeUrl.mockRejectedValueOnce({
+      kind: 'api',
+      reason: INVALID,
+    });
+    await renderSettings();
+    await enter('node:4000');
+
+    expect(screen.getByRole('alert').textContent).toBe(INVALID);
+    expect(field().value).toBe('node:4000');
+
+    commands.setSplashNodeUrl.mockResolvedValueOnce({ url: DEFAULT_URL });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+
+    expect(commands.setSplashNodeUrl).toHaveBeenLastCalledWith({ url: null });
+    expect(field().value).toBe(DEFAULT_URL);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('ignores a slow save that was followed by a reset', async () => {
+    let fail: (error: object) => void = () => undefined;
+    commands.setSplashNodeUrl
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValueOnce({ url: DEFAULT_URL });
+    await renderSettings();
+    await enter('node:4000');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    await act(async () => fail({ kind: 'api', reason: INVALID }));
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(field().value).toBe(DEFAULT_URL);
+  });
+});

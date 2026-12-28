@@ -25,6 +25,8 @@ use tracing::{metadata::ParseLevelError, subscriber::SetGlobalDefaultError};
 use tracing_appender::rolling::InitError;
 use tracing_subscriber::util::TryInitError;
 
+use crate::SplashError;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
@@ -348,6 +350,9 @@ pub enum Error {
 
     #[error("The offer can't be taken: {0}")]
     OfferHandleNft(String),
+
+    #[error("{0}")]
+    Splash(#[from] SplashError),
 }
 
 fn recipient_errors_message(errors: &[RecipientError]) -> String {
@@ -378,6 +383,7 @@ impl Error {
                 error if error.is_unavailable() => ErrorKind::Internal,
                 _ => ErrorKind::Api,
             },
+            Self::Splash(error) if error.is_unavailable() => ErrorKind::Internal,
             Self::NotLoggedIn => ErrorKind::Unauthorized,
             Self::Keychain(error) => match error {
                 KeychainError::Decrypt => ErrorKind::Unauthorized,
@@ -480,6 +486,7 @@ impl Error {
             | Self::DuplicateContactName { .. }
             | Self::ContactNetworkMismatch(..)
             | Self::OfferHandleNft(..)
+            | Self::Splash(..)
             | Self::OfferPending(..) => ErrorKind::Api,
         }
     }

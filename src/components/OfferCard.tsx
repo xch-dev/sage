@@ -1,11 +1,13 @@
 import { commands, OfferRecordStatus, OfferSummary } from '@/bindings';
 import { Assets } from '@/components/Assets';
+import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
 import { MarketplaceCard } from '@/components/MarketplaceCard';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
+import { canSubmitToSplash } from '@/lib/splash';
 import { cn, formatTimestamp, fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
@@ -20,6 +22,7 @@ import {
   Copy,
   HandCoinsIcon,
   InfoIcon,
+  RadioTower,
   Share,
   ShoppingBasketIcon,
   Tags,
@@ -29,6 +32,7 @@ import { toast } from 'react-toastify';
 import { LabeledItem } from './LabeledItem';
 import { PartialOfferDetails } from './PartialOfferDetails';
 import { PartialOfferBadge } from './PartialOfferProgress';
+import { Button } from './ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 
 // Interface to track CAT presence in wallet
@@ -58,6 +62,7 @@ export function OfferCard({
   const { isTestnet } = useNetwork();
   // State to track which CATs are present in the wallet
   const [catPresence, setCatPresence] = useState<CatPresence>({});
+  const [isSplashOpen, setIsSplashOpen] = useState(false);
   const isMobile = platform() === 'ios' || platform() === 'android';
 
   const handleShare = async () => {
@@ -330,6 +335,35 @@ export function OfferCard({
           </CardContent>
         </Card>
       )}
+
+      {offerId &&
+        status &&
+        canSubmitToSplash({ status, summary: offerSummary }) && (
+          <Card>
+            <CardHeader className={headerClass}>
+              <CardTitle className={titleClass}>
+                <RadioTower className='mr-2 h-5 w-5' aria-hidden='true' />
+                <Trans>Splash</Trans>
+              </CardTitle>
+              <p className='text-sm text-muted-foreground'>
+                <Trans>
+                  Share your offer with everyone on the Splash peer-to-peer
+                  network, using a Splash node you run.
+                </Trans>
+              </p>
+            </CardHeader>
+            <CardContent className={contentClass}>
+              <Button variant='outline' onClick={() => setIsSplashOpen(true)}>
+                <Trans>Submit to Splash</Trans>
+              </Button>
+              <SubmitToSplashDialog
+                open={isSplashOpen}
+                onOpenChange={setIsSplashOpen}
+                offerIds={[offerId]}
+              />
+            </CardContent>
+          </Card>
+        )}
     </div>
   );
 }

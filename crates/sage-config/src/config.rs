@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Where a Splash node that's started as its documentation suggests accepts offers.
+pub const DEFAULT_SPLASH_NODE_URL: &str = "http://localhost:4000";
+
 #[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct Config {
@@ -51,6 +54,8 @@ pub struct NetworkConfig {
     /// before they're confirmed, including after a resync. This tells Coinset which mempool
     /// transactions involve the wallet.
     pub mempool_discovery: bool,
+    /// The HTTP address of the Splash node that offers are submitted to when the user asks.
+    pub splash_node_url: String,
 }
 
 impl Default for NetworkConfig {
@@ -60,6 +65,7 @@ impl Default for NetworkConfig {
             target_peers: 5,
             discover_peers: true,
             mempool_discovery: true,
+            splash_node_url: DEFAULT_SPLASH_NODE_URL.to_string(),
         }
     }
 }
@@ -103,6 +109,7 @@ mod tests {
 
         // Configs from before the setting existed get the default.
         assert!(config.network.mempool_discovery);
+        assert_eq!(config.network.splash_node_url, "http://localhost:4000");
     }
 
     #[test]
