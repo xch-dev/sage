@@ -14,8 +14,8 @@ use chia_wallet_sdk::{
     clvm_traits::{clvm_list, clvm_quote},
     clvm_utils::CurriedProgram,
     driver::{
-        CatSpend, ClawbackV2, IntermediateLauncher, NftMint, OptionType, PartialOfferAsset,
-        SettlementLayer,
+        CatSpend, ClawbackV2, IntermediateLauncher, NftMint, OptionType, PartialOffer,
+        PartialOfferAsset, PartialOfferInfo, SettlementLayer,
     },
     puzzles::{NFT_INTERMEDIATE_LAUNCHER, NFT_METADATA_UPDATER_DEFAULT_HASH},
     test::K1Pair,
@@ -1325,6 +1325,142 @@ async fn test_fee_through_other_coins() -> anyhow::Result<()> {
     );
     assert_eq!(transaction.actual_fee, Some(0));
 
+    Ok(())
+}
+
+/// Two CHIP-0052 siblings can ask for the same payment. A separate signed spend
+/// insisting on that payment must not turn it into additional income.
+#[test(tokio::test)]
+async fn test_payment_shared_by_sibling_fills_and_a_request() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let mut ctx = SpendContext::new();
+    let info = PartialOfferInfo::from_amounts(
+        PartialOfferAsset::Xch,
+        PartialOfferAsset::Cat {
+            asset_id: OTHER,
+            hidden_puzzle_hash: None,
+        },
+        alice.puzzle_hash,
+        600.try_into()?,
+        300.try_into()?,
+    );
+    let parent = Bytes32::new([42; 32]);
+    let sibling =
+        |amount| PartialOffer::new(Coin::new(parent, info.puzzle_hash(), amount), None, info);
+    let first = sibling(600);
+    let second = sibling(800);
+    let payment = first.notarized_payment(&mut ctx, 100)?;
+    let hash = tree_hash_notarized_payment(&ctx, &payment);
+    let other_payment = second.notarized_payment(&mut ctx, 100)?;
+    assert_eq!(hash, tree_hash_notarized_payment(&ctx, &other_payment));
+    for offer in [first, second] {
+        let fill = offer.fill_spend(&mut ctx, 100)?;
+        ctx.spend(offer.coin, fill)?;
+    }
+
+    let mut cat = wallet_cat(&alice, 100, None);
+    cat.info.p2_puzzle_hash = settlement_puzzle_hash();
+    cat.coin.puzzle_hash = cat.info.puzzle_hash().into();
+    let paid = SettlementLayer
+        .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, paid)])?;
+    let mut spends = ctx.take();
+    let signed = wallet_coin(&alice, 1);
+    let assertion = payment_assertion(cat.coin.puzzle_hash, hash);
+    spends.push(spend(&alice, signed, Conditions::new().with(assertion))?);
+    let result = requested(&alice, spends).await?;
+    assert_eq!(shown(&result.certain), [(signed.coin_id(), vec![])]);
+    assert_eq!(result.unguaranteed.len(), 1);
+    assert_eq!(result.unguaranteed[0].coin_spend.coin, cat.coin);
+    assert_eq!(result.unguaranteed[0].outputs.len(), 1);
+    assert_eq!(result.unguaranteed[0].outputs[0].coin.amount, 100);
+    Ok(())
+}
+
+/// Even the wallet's own settlement coin has another spending path if it is revocable.
+#[test(tokio::test)]
+async fn test_revocable_receipt_from_own_settlement() -> anyhow::Result<()> {
+    let alice = TestWallet::new(0).await?;
+    let mut ctx = SpendContext::new();
+    let cat = wallet_cat(&alice, 1000, Some(OTHER));
+    let settlement = cat.child(settlement_puzzle_hash(), 1000);
+    let coin = wallet_coin(&alice, 1);
+    let payment = NotarizedPayment::new(
+        coin.coin_id(),
+        vec![Payment::new(alice.puzzle_hash, 1000, Memos::None)],
+    );
+    let assertion = payment_assertion(
+        settlement.coin.puzzle_hash,
+        tree_hash_notarized_payment(&ctx, &payment),
+    );
+    let paid = SettlementLayer
+        .construct_spend(&mut ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    let given = StandardLayer::new(public_key(&alice)).spend_with_conditions(
+        &mut ctx,
+        Conditions::new().create_coin(settlement_puzzle_hash(), 1000, Memos::None),
+    )?;
+    Cat::spend_all(
+        &mut ctx,
+        &[CatSpend::new(cat, given), CatSpend::new(settlement, paid)],
+    )?;
+    let mut spends = ctx.take();
+    spends.push(spend(&alice, coin, Conditions::new().with(assertion))?);
+    let result = requested(&alice, spends).await?;
+    assert!(
+        !result
+            .certain
+            .inputs
+            .iter()
+            .any(|input| input.coin_spend.coin == settlement.coin)
+    );
+    assert_eq!(result.unguaranteed.len(), 1);
+    assert_eq!(result.unguaranteed[0].coin_spend.coin, settlement.coin);
+    Ok(())
+}
+
+/// Exercising an option doesn't prove that a revocable settlement paid its creator.
+#[test(tokio::test)]
+async fn test_revocable_strike_payment_is_not_guaranteed() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(10000).await?;
+    let (spends, asset_id) = alice
+        .wallet
+        .issue_cat_with_hidden_puzzle_hash(1000, 0, None, Some(OTHER))
+        .await?;
+    alice.transact(spends).await?;
+    alice.wait_for_coins().await;
+    let mint = WalletOptionMint {
+        expiration_seconds: 1 << 40,
+        underlying_type: OptionType::Xch { amount: 3000 },
+        strike_type: OptionType::RevocableCat {
+            asset_id,
+            hidden_puzzle_hash: OTHER,
+            amount: 70,
+        },
+    };
+    let (spends, option) = alice.wallet.mint_option(mint, 0).await?;
+    alice.transact(spends).await?;
+    alice.wait_for_coins().await;
+    let spends = alice
+        .wallet
+        .exercise_options(vec![option.info.launcher_id], 0)
+        .await?;
+    let result = requested(&alice, spends).await?;
+    let is_strike = |output: &TransactionOutput| pays(output, alice.puzzle_hash, 70);
+    assert!(
+        !result
+            .certain
+            .inputs
+            .iter()
+            .flat_map(|input| &input.outputs)
+            .any(is_strike)
+    );
+    assert!(
+        result
+            .unguaranteed
+            .iter()
+            .flat_map(|input| &input.outputs)
+            .any(is_strike)
+    );
     Ok(())
 }
 
