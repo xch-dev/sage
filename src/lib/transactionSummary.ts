@@ -1,4 +1,4 @@
-import { fromMojos } from '@/lib/utils';
+import { formatExactMojos } from '@/lib/formatExactMojos';
 import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 import {
@@ -10,14 +10,13 @@ import {
   UnaccountedAsset,
   Unit,
 } from '@/bindings';
-import { formatNumber } from '@/i18n';
 
 export interface SpentCoin {
   sort: number;
   badge: string;
   label: string;
   coinId: string;
-  /** Whether it's a CAT that its issuer can take back. */
+  /** Whether it's a CAT that can be taken back. */
   isRevocable?: boolean;
 }
 
@@ -36,7 +35,7 @@ export interface CreatedCoin {
   warnings: string[];
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
   assetKey: string;
-  /** Whether it's a CAT that its issuer can take back. */
+  /** Whether it's a CAT that can be taken back. */
   isRevocable?: boolean;
   /** Raw amount and display unit, for fungible assets (XCH and CATs) only. */
   fungible?: FungibleAmount;
@@ -53,6 +52,7 @@ export interface UnaccountedItem {
   label: string;
   /** What tells it apart from others with the same name, unless it's XCH. */
   assetId: string | null;
+  isRevocable?: boolean;
 }
 
 export interface UnidentifiedItem {
@@ -306,6 +306,7 @@ function describeUnaccounted(
         ticker,
       }),
       assetId,
+      isRevocable: !!asset.revocation_address,
     };
   }
 
@@ -373,11 +374,7 @@ export function formatFungibleAmount({
   precision,
   ticker,
 }: FungibleAmount) {
-  return `${formatNumber({
-    value: fromMojos(mojos, precision),
-    minimumFractionDigits: 0,
-    maximumFractionDigits: precision,
-  })} ${ticker}`;
+  return `${formatExactMojos(mojos, precision)} ${ticker}`;
 }
 
 export interface SentAssetGroup {
