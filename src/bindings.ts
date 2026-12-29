@@ -3186,6 +3186,10 @@ results: AddressHandlesRecord[] }
  */
 export type MakeOffer = { 
 /**
+ * Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+ */
+require_explicit_terms?: boolean; 
+/**
  * Assets requested in the offer
  */
 requested_assets: OfferAmount[]; 
@@ -3255,6 +3259,10 @@ pre_split_transaction_id: string | null }
  * Create a new partial offer
  */
 export type MakePartialOffer = { 
+/**
+ * Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+ */
+require_explicit_terms?: boolean; 
 /**
  * The asset and amount to lock in the offer
  */
@@ -4974,7 +4982,12 @@ royalty: string;
 /**
  * `amount` plus `royalty`: what the offer spends of this asset, in mojos.
  */
-total: string }
+total: string; 
+/**
+ * Who can take a requested CAT back at any time, if it's revocable. This comes from the
+ * wallet, since apps can't choose it.
+ */
+revocationAddress: string | null }
 export type WalletCreateOfferApprovalAssetKind = "xch" | "cat" | "nft" | "option"
 export type WalletCreateOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset[]; requested: WalletCreateOfferApprovalAsset[]; fee: string; 
 /**
@@ -5057,14 +5070,34 @@ export type WalletSignCoinSpendsApprovalAsset = { assetId: string | null; name: 
 /**
  * Whether it isn't XCH but its name or ticker reads as if it were.
  */
-impersonatesXch: boolean }
+impersonatesXch: boolean; 
+/**
+ * Whether it's a CAT that its issuer can take back.
+ */
+isRevocable: boolean }
 export type WalletSignCoinSpendsApprovalAssetKind = "token" | "nft" | "did" | "option"
+/**
+ * A coin that its sender can take back until it's claimed.
+ */
+export type WalletSignCoinSpendsApprovalClawback = { senderAddress: string; receiverAddress: string }
 export type WalletSignCoinSpendsApprovalInput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; asset: WalletSignCoinSpendsApprovalAsset | null; outputs: WalletSignCoinSpendsApprovalOutput[] }
 export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; 
 /**
  * Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
  */
-receiving: boolean; burning: boolean }
+receiving: boolean; burning: boolean; 
+/**
+ * What the coin is for, if it isn't simply sent to the address.
+ */
+purpose: OutputPurpose | null; 
+/**
+ * Who can still take the coin back, if it's somebody other than this wallet.
+ */
+clawback: WalletSignCoinSpendsApprovalClawback | null; 
+/**
+ * Whether it's a profile that others are able to recover.
+ */
+isRecoverable: boolean }
 export type WalletSignCoinSpendsApprovalSummary = { 
 /**
  * The fee the transaction actually pays, including any that isn't declared.
@@ -5073,7 +5106,11 @@ fee: WalletSignCoinSpendsAmount;
 /**
  * The sum of the transaction's `RESERVE_FEE` conditions.
  */
-declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[] }
+declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[]; 
+/**
+ * The spends that seem to pay this wallet, although its signature doesn't insist on it.
+ */
+unguaranteedPayments: WalletSignCoinSpendsApprovalInput[] }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.
