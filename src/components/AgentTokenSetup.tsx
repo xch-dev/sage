@@ -102,7 +102,7 @@ export function AgentTokenSetup({
         <Label htmlFor='agent-token'>
           <Trans>Token only</Trans>
         </Label>
-        <CopyBox id='agent-token' title={t`Token`} value={token} />
+        <CopyBox id='agent-token' title={t`Token only`} value={token} />
       </div>
     </div>
   );
