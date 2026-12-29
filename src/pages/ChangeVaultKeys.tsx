@@ -1,3 +1,4 @@
+import { offersEnabled } from '@/lib/features';
 import {
   ChangeVaultKeys as ChangeVaultKeysRequest,
   commands,
@@ -140,7 +141,8 @@ function ChangeForm({
   });
 
   const takeable = offers?.takeable ?? [];
-  const toCancel = cancelsOffers && !isCancelling ? takeable : [];
+  const toCancel =
+    offersEnabled && cancelsOffers && !isCancelling ? takeable : [];
   const offer_ids = toCancel.map((offer) => offer.offer_id);
   const cancelCost = useVaultCost(
     payment.fee,
@@ -166,7 +168,7 @@ function ChangeForm({
       const { confirmed } = payment;
       if (!isReady || !confirmed) return;
 
-      if (cancelCost.cost) {
+      if (offer_ids.length > 0 && cancelCost.cost) {
         // The preview shows the batch total. Reusing it as a per-offer fee would multiply it.
         try {
           await commands.signCoinSpends({
@@ -345,8 +347,9 @@ function ChangeForm({
             {changesRecovery && (
               <Note>
                 <Trans>
-                  The old recovery words can&apos;t recover this vault anymore.
-                  Destroy every copy of them once this is done.
+                  Once the change is confirmed, the old recovery words will no
+                  longer work for this vault. Keep them if another wallet or
+                  vault still needs them.
                 </Trans>
               </Note>
             )}
@@ -504,27 +507,29 @@ function OpenOffers({
                 other='# offers have coins set aside, so somebody could still take them afterwards.'
               />
             </p>
-            <div className='text-foreground'>
-              <SwitchRow
-                label={
-                  <Plural
-                    value={takeable}
-                    one='Cancel It First'
-                    other='Cancel Them First'
-                  />
-                }
-                description={
-                  cancels && (
-                    <Trans>
-                      It takes a transaction of its own. Network fee: {cost}
-                    </Trans>
-                  )
-                }
-                checked={cancels}
-                onChange={onCancelsChange}
-              />
-            </div>
-            {cancels && error && (
+            {offersEnabled && (
+              <div className='text-foreground'>
+                <SwitchRow
+                  label={
+                    <Plural
+                      value={takeable}
+                      one='Cancel It First'
+                      other='Cancel Them First'
+                    />
+                  }
+                  description={
+                    cancels && (
+                      <Trans>
+                        It takes a transaction of its own. Network fee: {cost}
+                      </Trans>
+                    )
+                  }
+                  checked={cancels}
+                  onChange={onCancelsChange}
+                />
+              </div>
+            )}
+            {offersEnabled && cancels && error && (
               <p
                 role='alert'
                 className='tone-danger rounded-md border px-3 py-2'
@@ -545,11 +550,19 @@ function OpenOffers({
         )}
         {hasUnknown && (
           <p>
-            <Trans>
-              The Offers page lists coins that are set aside for offers which
-              this wallet doesn&apos;t have. Take them back there, or somebody
-              may still be able to take those offers.
-            </Trans>
+            {offersEnabled ? (
+              <Trans>
+                The Offers page lists coins that are set aside for offers which
+                this wallet doesn&apos;t have. Take them back there, or somebody
+                may still be able to take those offers.
+              </Trans>
+            ) : (
+              <Trans>
+                Coins are set aside for offers that this wallet doesn&apos;t
+                have. Somebody may still be able to take those offers after the
+                keys change.
+              </Trans>
+            )}
           </p>
         )}
       </AlertDescription>

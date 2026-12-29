@@ -1,3 +1,4 @@
+import { offersEnabled } from '@/lib/features';
 import {
   commands,
   StartVaultRecovery,
@@ -167,12 +168,20 @@ function RecoveryForm({
         )}
         {offers?.hasUnknown && (
           <p className='tone-warning rounded-md border px-3 py-2 text-sm'>
-            <Trans>
-              Coins are set aside for offers that this wallet doesn&apos;t have.
-              Somebody may still be able to take those offers, until you take
-              the coins back on the Offers page.
-            </Trans>{' '}
-            {!setup.custody.can_sign && (
+            {offersEnabled ? (
+              <Trans>
+                Coins are set aside for offers that this wallet doesn&apos;t
+                have. Somebody may still be able to take those offers, until you
+                take the coins back on the Offers page.
+              </Trans>
+            ) : (
+              <Trans>
+                Coins are set aside for offers that this wallet doesn&apos;t
+                have. Somebody may still be able to take those offers during and
+                after the recovery.
+              </Trans>
+            )}{' '}
+            {offersEnabled && !setup.custody.can_sign && (
               <Trans>That has to wait until the recovery is finished.</Trans>
             )}
           </p>

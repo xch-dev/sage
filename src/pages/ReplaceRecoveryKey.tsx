@@ -85,8 +85,9 @@ export function ReplaceRecoveryKey() {
           >
             <p className='text-sm text-muted-foreground'>
               <Trans>
-                Whoever has the old recovery key can&apos;t use it on this vault
-                anymore. Destroy every copy of the old words once this is done.
+                Once the change is confirmed, the old recovery words will no
+                longer work for this vault. Keep them if another wallet or vault
+                still needs them.
               </Trans>
             </p>
             <DetailLine label={<Trans>Recovery Key</Trans>}>

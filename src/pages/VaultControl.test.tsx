@@ -20,6 +20,7 @@ import { ReplaceRecoveryKey } from './ReplaceRecoveryKey';
 import { VaultKeys } from './VaultKeys';
 
 const mocks = vi.hoisted(() => ({
+  offersEnabled: true,
   addError: vi.fn(),
   addVaultKey: vi.fn(),
   cancelOffers: vi.fn(),
@@ -43,6 +44,12 @@ const mocks = vi.hoisted(() => ({
 const words = Array.from({ length: 24 }, (_, i) => `word${i + 1}`).join(' ');
 const otherWords = words.replace(/word/g, 'other');
 
+vi.mock('@/lib/features', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/features')>()),
+  get offersEnabled() {
+    return mocks.offersEnabled;
+  },
+}));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('@/bindings', () => ({
   commands: {
@@ -159,6 +166,7 @@ const mockOffers = (offers: OfferRecord[]) =>
   });
 
 beforeEach(() => {
+  mocks.offersEnabled = true;
   mocks.generateMnemonic.mockResolvedValue({ mnemonic: words });
   localStorage.clear();
   mocks.getVaultPayers.mockResolvedValue({ payers: [payer] });
@@ -290,6 +298,29 @@ it("doesn't recover with the custody key, but adds it", async () => {
   fireEvent.click(button('Use It in Sage'));
   await screen.findByText('at /wallet');
   expect(mocks.addVaultKey).toHaveBeenCalledWith({ key: words });
+});
+
+it('warns without offering or signing a cancellation when offers are disabled', async () => {
+  mocks.offersEnabled = false;
+  mockOffers([offer('reserved', true)]);
+  mocks.getReservedCoins.mockResolvedValue({
+    coins: [{ coin_id: '01', asset: {}, amount: '5', offer_id: null }],
+  });
+  renderPage('/keys/change', vault());
+  fireEvent.click(button('Continue'));
+  await screen.findByText('You have 1 open offer');
+  screen.getByText(/after the keys change/);
+  expect(screen.queryByText(/Offers page|Cancel It First/)).toBeNull();
+  await waitForButton('Change Keys');
+  fireEvent.click(button('Change Keys'));
+  await screen.findByRole('group', { name: 'Keys' });
+  expect(mocks.cancelOffers).not.toHaveBeenCalled();
+  expect(mocks.signCoinSpends).not.toHaveBeenCalled();
+  cleanup();
+
+  renderPage('/keys/recover', viewOnly());
+  await screen.findByText(/during and after the recovery/);
+  expect(screen.queryByText(/Offers page/)).toBeNull();
 });
 
 it('cancels the offers that could still be taken before it changes the keys', async () => {
@@ -474,6 +505,7 @@ it('changes only the recovery key and wait', async () => {
 
   await backUpWords();
   await screen.findByText(/set up exactly like that before/);
+  screen.getByText(/Keep them if another wallet or vault still needs them/);
   fireEvent.click(button('Change Keys'));
   await screen.findByRole('group', { name: 'Keys' });
   expect(mocks.changeVaultKeys).toHaveBeenLastCalledWith(
@@ -500,6 +532,7 @@ it('stops a recovery that somebody else started with a new recovery key', async 
 
   await backUpWords();
   await waitForButton('Stop the Recovery');
+  screen.getByText(/Keep them if another wallet or vault still needs them/);
   fireEvent.click(button('Stop the Recovery'));
   await screen.findByText('at /wallet');
   expect(mocks.stopVaultRecovery).toHaveBeenLastCalledWith({
