@@ -331,7 +331,12 @@ mod tests {
                 limit: 1,
             };
             let response = self.state.read().await.get_derivations(derivations).await;
-            response.unwrap().derivations.remove(0).public_key
+            response
+                .unwrap()
+                .derivations
+                .remove(0)
+                .public_key
+                .expect("a BLS wallet has a public key")
         }
     }
 
