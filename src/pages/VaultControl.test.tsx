@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   addError: vi.fn(),
   addVaultKey: vi.fn(),
   cancelOffers: vi.fn(),
+  signCoinSpends: vi.fn(),
   cancelVaultOperation: vi.fn(),
   changeVaultKeys: vi.fn(),
   deleteKey: vi.fn(),
@@ -171,8 +172,8 @@ beforeEach(() => {
     replaces_custody_key: false,
   });
   mocks.cancelOffers.mockResolvedValue({
-    summary: { fee: '50' },
-    coin_spends: [],
+    summary: { fee: '51' },
+    coin_spends: [{ coin: 'reviewed batch' }],
   });
 });
 afterEach(() => {
@@ -291,13 +292,13 @@ it("doesn't recover with the custody key, but adds it", async () => {
 });
 
 it('cancels the offers that could still be taken before it changes the keys', async () => {
-  mockOffers([offer('normal', false), offer('reserved', true)]);
+  mockOffers([offer('normal', false), offer('reserved', true), offer('second', true)]);
   renderPage('/keys/change', vault());
   fireEvent.click(button('Continue'));
-  await screen.findByText('You have 2 open offers');
+  await screen.findByText('You have 3 open offers');
   await waitForButton('Change Keys');
   expect(mocks.cancelOffers).toHaveBeenCalledWith(
-    expect.objectContaining({ offer_ids: ['reserved'] }),
+    expect.objectContaining({ offer_ids: ['reserved', 'second'] }),
   );
   expect(mocks.cancelOffers).not.toHaveBeenCalledWith(
     expect.objectContaining({ auto_submit: true }),
@@ -309,10 +310,11 @@ it('cancels the offers that could still be taken before it changes the keys', as
   fireEvent.click(button('Change Keys'));
   await screen.findByText('Your offers are being cancelled');
   expect(mocks.addError).toHaveBeenCalledWith(failure);
-  expect(mocks.cancelOffers).toHaveBeenLastCalledWith({
-    offer_ids: ['reserved'],
-    fee: '50',
-    fee_per_cost: null,
+  expect(mocks.cancelOffers).not.toHaveBeenCalledWith(
+    expect.objectContaining({ auto_submit: true }),
+  );
+  expect(mocks.signCoinSpends).toHaveBeenCalledWith({
+    coin_spends: [{ coin: 'reviewed batch' }],
     auto_submit: true,
   });
   const cancellations = mocks.cancelOffers.mock.calls.length;
@@ -321,6 +323,7 @@ it('cancels the offers that could still be taken before it changes the keys', as
   fireEvent.click(button('Change Keys'));
   await screen.findByRole('group', { name: 'Keys' });
   expect(mocks.cancelOffers).toHaveBeenCalledTimes(cancellations);
+  expect(mocks.signCoinSpends).toHaveBeenCalledOnce();
   expect(mocks.changeVaultKeys).toHaveBeenLastCalledWith({
     custody_keys: [{ kind: 'new' }],
     custody_threshold: 1,

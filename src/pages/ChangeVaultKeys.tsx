@@ -144,8 +144,8 @@ function ChangeForm({
     payment.fee,
     isReview && offer_ids.length > 0 ? offer_ids.join() : null,
     async (fee) => {
-      const { summary } = await commands.cancelOffers({ offer_ids, ...fee });
-      return { fee: summary.fee, payer: null };
+      const { summary, coin_spends } = await commands.cancelOffers({ offer_ids, ...fee, auto_submit: false });
+      return { fee: summary.fee, payer: null, coin_spends };
     },
   );
   const isReady =
@@ -159,10 +159,9 @@ function ChangeForm({
       if (!isReady || !confirmed) return;
 
       if (cancelCost.cost) {
-        await commands.cancelOffers({
-          offer_ids,
-          fee: cancelCost.cost.fee.toString(),
-          fee_per_cost: null,
+        // The preview shows the batch total. Reusing it as a per-offer fee would multiply it.
+        await commands.signCoinSpends({
+          coin_spends: cancelCost.cost.coin_spends,
           auto_submit: true,
         });
         setIsCancelling(true);
