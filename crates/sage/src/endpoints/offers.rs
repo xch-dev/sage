@@ -29,7 +29,7 @@ use crate::{
     decode_offer_status, encode_nft_updater_kind, encode_offer_status, is_partial_offer,
     json_bundle, offer_expiration, offered_option_info, parse_amount, parse_asset_id,
     parse_coin_ids, parse_did_id, parse_hash, parse_nft_id, parse_offer_id, parse_option_id,
-    requested_option_info, selectable_coin_ids, unix_time,
+    parse_token_id, requested_option_info, selectable_coin_ids, unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -260,7 +260,8 @@ impl Sage {
             let amount = parse_amount(raw_amount.clone())?;
 
             if let Some(asset_id) = asset_id {
-                if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
+                if parse_asset_id(asset_id.clone()).is_ok() {
+                    let asset_id = parse_token_id(wallet, asset_id).await?;
                     add_offer_amount(offered.cats.entry(asset_id).or_insert(0), amount)?;
                 } else if let Ok(nft_id) = parse_nft_id(asset_id.clone()) {
                     if amount != 1 {
