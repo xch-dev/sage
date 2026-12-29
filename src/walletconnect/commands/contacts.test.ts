@@ -122,6 +122,18 @@ describe('address book WalletConnect methods', () => {
     }
   });
 
+  it('trims notes before counting Unicode characters', () => {
+    const note = '🐱'.repeat(1000);
+    const contact = { name: 'Alice', recipient: '@alice' };
+    expect(
+      parseCommand('chia_addContact', { ...contact, note: ' ' + note + ' ' })
+        .note,
+    ).toBe(note);
+    expect(() =>
+      parseCommand('chia_addContact', { ...contact, note: note + 'x' }),
+    ).toThrow();
+  });
+
   it('counts name lengths in characters', () => {
     const cats = '🐱'.repeat(64);
 
