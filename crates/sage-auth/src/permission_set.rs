@@ -101,7 +101,11 @@ mod tests {
     #[test]
     fn every_set_can_be_granted_to_anyone() {
         for set in PermissionSet::ALL {
-            for id in [CallerId::App("a".into()), CallerId::Agent("a".into())] {
+            for id in [
+                CallerId::App("a".into()),
+                CallerId::Agent("a".into()),
+                CallerId::Rpc,
+            ] {
                 assert_eq!(validate_grant(&id, &set.capabilities()), Ok(()), "{set:?}");
             }
         }

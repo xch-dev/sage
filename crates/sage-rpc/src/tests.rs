@@ -1,3 +1,4 @@
+mod access;
 mod contacts;
 mod fees;
 mod keys;

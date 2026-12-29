@@ -10,6 +10,8 @@ use crate::Capability;
 pub enum CallerId {
     App(String),
     Agent(String),
+    /// Every client with the RPC server's certificate, when it doesn't have full access.
+    Rpc,
 }
 
 impl CallerId {
