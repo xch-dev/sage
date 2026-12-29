@@ -403,11 +403,160 @@ describe('SubmitToSplashDialog', () => {
     });
   });
 
-  it('shows the ID of an offer that could not be loaded', async () => {
-    commands.getOffer.mockRejectedValue({ kind: 'internal', reason: 'Error' });
-    await open(['1'.repeat(64)]);
+  it.each([
+    [['a'], 'internal'],
+    [['b', 'a', 'c'], 'internal'],
+    [['b', 'a'], 'not_found'],
+  ])(
+    'submits none of %j until it can say what they all trade',
+    async (offerIds, kind) => {
+      const fail = async ({ offer_id }: { offer_id: string }) => {
+        if (offer_id === 'a') throw { kind, reason: 'Error' };
+        return { offer: record(offer_id) };
+      };
+      commands.getOffer.mockImplementation(fail);
+      await open(offerIds);
 
-    expect(rows()).toEqual(['11111111...11111111']);
+      // Loading it again can fail too.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(screen.getByRole('alert').textContent).toMatch(/be loaded/);
+        expect(button('Submit to Splash').disabled).toBe(true);
+        await click('Submit to Splash');
+        await click('Try Again');
+      }
+      expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
+
+      commands.getOffer.mockImplementation(async ({ offer_id }) => ({
+        offer: record(offer_id),
+      }));
+      await click('Try Again');
+
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(rows()).toEqual(
+        offerIds.map((id) => `2 ${id.toUpperCase()} for 3 XCH`),
+      );
+      expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
+      await click('Submit to Splash');
+      expect(submittedIds()).toEqual(offerIds);
+    },
+  );
+
+  it('cannot submit while it loads the offers again', async () => {
+    commands.getOffer.mockRejectedValueOnce({ kind: 'internal', reason: '' });
+    await open(['a']);
+    let load: (response: object) => void = () => undefined;
+    commands.getOffer.mockReturnValueOnce(
+      new Promise<object>((resolve) => (load = resolve)),
+    );
+    await click('Try Again');
+
+    expect(button('Loading...').disabled).toBe(true);
+    expect(button('Submit to Splash').disabled).toBe(true);
+    await act(async () => load({ offer: record('a') }));
+    expect(button('Submit to Splash').disabled).toBe(false);
+  });
+
+  /** Opens it, and returns a function that changes the offers it's for. */
+  async function openWith(offerIds: string[]) {
+    const dialog = (offerIds: string[]) => (
+      <I18nProvider i18n={i18n}>
+        <SubmitToSplashDialog
+          open
+          onOpenChange={onOpenChange}
+          offerIds={offerIds}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(dialog(offerIds));
+    await act(async () => undefined);
+    return (offerIds: string[]) =>
+      act(async () => rerender(dialog([...offerIds])));
+  }
+
+  /** Makes the next lookups wait, and returns a function that finishes one. */
+  function holdLookups() {
+    const load: Record<string, (response: object) => void> = {};
+    commands.getOffer.mockImplementation(
+      ({ offer_id }) =>
+        new Promise<object>((resolve) => (load[offer_id] = resolve)),
+    );
+    return (offerId: string) =>
+      act(async () => load[offerId]({ offer: record(offerId) }));
+  }
+
+  it('shows what the offers trade again when they change', async () => {
+    const change = await openWith(['a', 'b']);
+    const finishLookup = holdLookups();
+    await change(['b', 'c']);
+
+    // The trade of the first one is known already, but not the other's.
+    expect(rows()).toEqual(['2 B for 3 XCH', 'c']);
+    expect(button('Submit to Splash').disabled).toBe(true);
+    await click('Submit to Splash');
+    expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
+
+    await finishLookup('b');
+    await finishLookup('c');
+    expect(rows()).toEqual(['2 B for 3 XCH', '2 C for 3 XCH']);
+    await click('Submit to Splash');
+    expect(submittedIds()).toEqual(['b', 'c']);
+  });
+
+  it('cannot submit a shorter list of offers until it is loaded', async () => {
+    const change = await openWith(['a', 'b']);
+    const finishLookup = holdLookups();
+    await change(['a']);
+    expect(button('Submit to Splash').disabled).toBe(true);
+
+    await finishLookup('a');
+    await click('Submit to Splash');
+    expect(submittedIds()).toEqual(['a']);
+  });
+
+  it('does not call it a failure when it loads other offers after a retry', async () => {
+    commands.getOffer.mockRejectedValueOnce({ kind: 'internal', reason: '' });
+    const change = await openWith(['a']);
+    await click('Try Again');
+    expect(button('Submit to Splash').disabled).toBe(false);
+
+    holdLookups();
+    await change(['b']);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button('Submit to Splash').disabled).toBe(true);
+  });
+
+  it('ignores lookups that finish after the offers have changed', async () => {
+    const finishLookup = holdLookups();
+    const change = await openWith(['a']);
+    await change(['b']);
+    await finishLookup('a');
+
+    expect(rows()).toEqual(['b']);
+    expect(button('Submit to Splash').disabled).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await change(['c']);
+    await finishLookup('c');
+    await finishLookup('b');
+    expect(rows()).toEqual(['2 C for 3 XCH']);
+    await click('Submit to Splash');
+    expect(submittedIds()).toEqual(['c']);
+  });
+
+  it('keeps to the confirmed offers when they change while submitting', async () => {
+    let finish: (error: object) => void = () => undefined;
+    commands.submitOfferToSplash.mockReturnValueOnce(
+      new Promise<void>((_, reject) => (finish = reject)),
+    );
+    const change = await openWith(['a', 'b']);
+    await click('Submit to Splash');
+    await change(['c']);
+    await act(async () => finish({ kind: 'internal', reason: 'No answer' }));
+
+    expect(rows()).toEqual(['2 A for 3 XCH', '2 B for 3 XCH']);
+    await click('Try Again');
+    expect(submittedIds()).toEqual(['a', 'a', 'b']);
+    expect(screen.getByText('Submitted to Splash')).toBeDefined();
   });
 
   it('says how many selected offers were left out', async () => {

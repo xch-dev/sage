@@ -57,15 +57,28 @@ interface RefusedOffer {
   reason: string;
 }
 
-function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
+function isSameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+function OpenDialog({
+  onClose,
+  offerIds: currentOfferIds,
+  skippedCount,
+}: OpenDialogProps) {
   const { isTransactionDisabled } = useWallet();
   const { network, isTestnet } = useNetwork();
   const isUnsupported = network === 'unknown';
   const warningId = useId();
 
   const [nodeUrl, setNodeUrl] = useState<string | null>(null);
-  /** What each offer trades, by its id. It's null until they're loaded. */
-  const [labels, setLabels] = useState<Record<string, string> | null>(null);
+  const [offerIds, setOfferIds] = useState(currentOfferIds);
+  /** What each offer trades, by its id, for those that could be loaded. */
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const [loadState, setLoadState] = useState<'loading' | 'retrying' | 'done'>(
+    'loading',
+  );
+  const [hasStarted, setHasStarted] = useState(false);
   const [submitted, setSubmitted] = useState<string[]>([]);
   // Submitting these again wouldn't help, unlike after a problem with the node.
   const [refused, setRefused] = useState<RefusedOffer[]>([]);
@@ -78,6 +91,16 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
   // Unlike state, these are already set for a second click in the same render.
   const isBusy = useRef(false);
   const isStopped = useRef(false);
+
+  // Once some have been sent, it keeps to the offers that were confirmed.
+  if (!hasStarted && !isSameList(offerIds, currentOfferIds)) {
+    setOfferIds(currentOfferIds);
+    setLoadState('loading');
+  }
+
+  // Nothing is sent until it says what all of the offers trade.
+  const isPreviewComplete =
+    loadState === 'done' && offerIds.every((id) => id in labels);
 
   const remaining = offerIds.filter(
     (id) =>
@@ -103,7 +126,11 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
   }, []);
 
   useEffect(() => {
+    let isCurrent = true;
+
     fetchOfferRecords(offerIds).then((records) => {
+      if (!isCurrent) return;
+
       const trades = records.map(({ offer_id, summary }) => {
         const offered = describeAssets(summary.maker);
         const requested = describeAssets(summary.taker);
@@ -123,16 +150,20 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
           ]),
         ),
       );
+      setLoadState('done');
     });
-    // The offers don't change while the dialog is open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [offerIds]);
 
   const submit = async () => {
-    if (isBusy.current || nodeUrl === null) return;
+    if (isBusy.current || nodeUrl === null || !isPreviewComplete) return;
 
     isBusy.current = true;
     isStopped.current = false;
+    setHasStarted(true);
     setIsSubmitting(true);
     setNodeError(null);
     setFailedOfferId(null);
@@ -166,7 +197,7 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
   };
 
   const offerLabel = (offerId: string) =>
-    labels?.[offerId] ?? formatAddress(offerId);
+    labels[offerId] ?? formatAddress(offerId);
 
   const offerResult = (offerId: string) => {
     if (submitted.includes(offerId)) return <Trans>Submitted</Trans>;
@@ -330,6 +361,41 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
             </Alert>
           )}
 
+          {!isPreviewComplete && loadState !== 'loading' && (
+            <Alert variant='destructive'>
+              <AlertDescription className='space-y-2'>
+                <p>
+                  {isMultiple ? (
+                    <Trans>
+                      Some of the offers couldn&apos;t be loaded. You can submit
+                      them once you can see what they all trade.
+                    </Trans>
+                  ) : (
+                    <Trans>
+                      The offer couldn&apos;t be loaded. You can submit it once
+                      you can see what it trades.
+                    </Trans>
+                  )}
+                </p>
+                {/* It isn't in place of the submit button, so that clicking it
+                    twice can't submit offers that have only just been shown. */}
+                <LoadingButton
+                  variant='outline'
+                  size='sm'
+                  loading={loadState === 'retrying'}
+                  loadingText={t`Loading...`}
+                  onClick={() => {
+                    setLoadState('retrying');
+                    // A new list loads them again, even if it's the same ones.
+                    setOfferIds([...offerIds]);
+                  }}
+                >
+                  <Trans>Try Again</Trans>
+                </LoadingButton>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {(nodeError !== null || refused.length > 0) && (
             <Alert variant='destructive'>
               <AlertDescription className='max-h-40 space-y-2 overflow-y-auto wrap-anywhere'>
@@ -394,7 +460,9 @@ function OpenDialog({ onClose, offerIds, skippedCount }: OpenDialogProps) {
                 loading={isSubmitting}
                 loadingText={t`Submitting...`}
                 aria-describedby={isUnencrypted ? warningId : undefined}
-                disabled={isUnsupported || nodeUrl === null || labels === null}
+                disabled={
+                  isUnsupported || nodeUrl === null || !isPreviewComplete
+                }
               >
                 {isUnencrypted ? (
                   <Trans>Submit Unencrypted</Trans>
