@@ -767,6 +767,13 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     let imported = app.import_offer(ImportOffer { offer: backup }).await?;
     assert_eq!(imported.offer_id, offer_id);
 
+    let record = offer(&app, &offer_id).await?;
+    assert_eq!(record.offer, encoded);
+
+    let partial = record.summary.partial.expect("partial offer details");
+    assert!(partial.is_verified);
+    assert_eq!(partial.remaining_requested_amount, Some(Amount::u64(300)));
+
     // Importing it again changes nothing.
     let imported = app
         .import_offer(ImportOffer {
@@ -774,13 +781,6 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
         })
         .await?;
     assert_eq!(imported.offer_id, offer_id);
-
-    let record = offer(&app, &offer_id).await?;
-    assert_eq!(record.offer, encoded);
-
-    let partial = record.summary.partial.expect("partial offer details");
-    assert!(partial.is_verified);
-    assert_eq!(partial.remaining_requested_amount, Some(Amount::u64(300)));
 
     app.cancel_offer(cancel).await?;
 

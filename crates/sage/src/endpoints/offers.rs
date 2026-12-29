@@ -1145,14 +1145,13 @@ impl Sage {
             }
         }
 
-        let reserved_coins =
-            wallet
-                .kind
-                .launcher_id()
-                .zip(bundle.as_ref())
-                .is_some_and(|(launcher_id, bundle)| {
-                    PendingVaultSpend::find(launcher_id, &bundle.coin_spends).is_none()
-                });
+        // A damaged local copy cannot prove that a change of keys will
+        // invalidate the offer. Another party may still have a usable copy.
+        let reserved_coins = wallet.kind.launcher_id().is_some_and(|launcher_id| {
+            bundle.as_ref().is_none_or(|bundle| {
+                PendingVaultSpend::find(launcher_id, &bundle.coin_spends).is_none()
+            })
+        });
 
         Ok(OfferRecord {
             offer_id: hex::encode(offer.offer_id),
