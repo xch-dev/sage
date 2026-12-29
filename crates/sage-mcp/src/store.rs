@@ -325,7 +325,7 @@ impl AgentStore {
                 }
 
                 let scope = WalletScope::SelectedWallets { fingerprints: kept };
-                let now = unix_timestamp_ms();
+                let now = unix_timestamp_ms().max(agent.updated_at_ms + 1);
                 if self
                     .replace_agent_wallet_scope(&agent.id, agent.updated_at_ms, &scope, now)
                     .await?
@@ -864,6 +864,18 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("agents.sqlite"), b"not a database").unwrap();
         assert!(AgentStore::open(dir.path()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn pruning_returns_the_stored_edit_revision_even_after_clock_rollback() {
+        let (store, _dir) = store().await;
+        let mut agent = scoped("a", &[7, 8]);
+        agent.updated_at_ms = unix_timestamp_ms() + 60_000;
+        store.insert_agent(&agent, "h").await.unwrap();
+        let pruned = store.retain_agent_wallets(&[8]).await.unwrap();
+        let stored = store.get_agent("a").await.unwrap().unwrap();
+        assert_eq!(pruned[0].updated_at_ms, stored.updated_at_ms);
+        assert!(stored.updated_at_ms > agent.updated_at_ms);
     }
 
     #[tokio::test]
