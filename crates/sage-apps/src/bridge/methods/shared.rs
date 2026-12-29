@@ -1,10 +1,13 @@
+pub(crate) use sage_wallet_methods::MethodError as BridgeMethodHandleError;
+
 use async_trait::async_trait;
-use sage_auth::{Access, Session, policy_for};
+use sage_auth::{Access, policy_for};
+use sage_wallet_methods::WalletMethod;
 use serde::de::DeserializeOwned;
 
 use crate::{
     AppState, AppsHostState, BridgeCapability, RustBridgeApprovalRequest, RustBridgeRequest,
-    SharedSageApp, SystemBridgeCapability, UserBridgeCapability, WalletCallMethod,
+    SharedSageApp, SystemBridgeCapability, UserBridgeCapability,
 };
 
 #[async_trait]
@@ -25,23 +28,9 @@ pub(crate) trait BridgeMethod: Send + Sync {
         Ok(None)
     }
 
-    /// The method as a wallet call. The gate decides whether these need approval, and `handle` and
-    /// `approval_request` aren't used.
-    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+    /// The shared wallet method this is, if any. These don't use `handle` or `approval_request`.
+    fn wallet_method(&self) -> Option<&'static dyn WalletMethod> {
         None
-    }
-
-    /// Runs a wallet method that never needs approval, with the app's own access. These don't use
-    /// `handle` or `approval_request` either.
-    async fn handle_wallet(
-        &self,
-        _session: Session,
-        _request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        Err(BridgeMethodHandleError::internal_error(format!(
-            "{} has no wallet handler",
-            self.name()
-        )))
     }
 
     async fn handle(
@@ -77,38 +66,8 @@ pub(crate) struct BridgeTools<'a> {
     pub host_state: &'a tauri::State<'a, AppsHostState>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct BridgeMethodHandleError {
-    pub code: &'static str,
-    pub message: String,
-}
-
 pub(crate) type BridgeApprovalRequestResult =
     Result<Option<RustBridgeApprovalRequest>, BridgeMethodHandleError>;
-
-impl BridgeMethodHandleError {
-    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn wallet_changed() -> Self {
-        Self::new(
-            "wallet_changed",
-            "Active wallet changed since the approval was requested",
-        )
-    }
-
-    pub(crate) fn invalid_request(message: impl Into<String>) -> Self {
-        Self::new("invalid_request", message)
-    }
-
-    pub(crate) fn internal_error(message: impl Into<String>) -> Self {
-        Self::new("internal_error", message)
-    }
-}
 
 pub(crate) type BridgeHandleResult =
     Result<Box<dyn erased_serde::Serialize + Send>, BridgeMethodHandleError>;
@@ -153,25 +112,6 @@ where
             "invalid_request",
             format!("{} requires params", method.name()),
         ));
-    };
-
-    serde_json::from_str(params_json).map_err(|err| {
-        BridgeMethodHandleError::new(
-            "invalid_request",
-            format!("Failed to decode {} params: {err}", method.name()),
-        )
-    })
-}
-
-pub(crate) fn parse_optional_params<T>(
-    method: &impl BridgeMethod,
-    request: &RustBridgeRequest,
-) -> Result<T, BridgeMethodHandleError>
-where
-    T: DeserializeOwned + Default,
-{
-    let Some(params_json) = request.params_json.as_deref() else {
-        return Ok(T::default());
     };
 
     serde_json::from_str(params_json).map_err(|err| {

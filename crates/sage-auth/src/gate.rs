@@ -7,7 +7,10 @@ use std::{
 
 use sage::{MakeOfferRoyalties, Sage};
 use sage_api::{
-    GetDerivations, MakeOffer, MakeOfferResponse,
+    GetDerivations, GetNetwork, GetNetworkResponse, GetNft, GetNftResponse, GetOption,
+    GetOptionResponse, GetToken, GetTokenResponse, GetWallet, GetWalletResponse, MakeOffer,
+    MakeOfferResponse, ResolveHandle, ResolveHandleResponse, ViewCoinSpends,
+    ViewCoinSpendsResponse,
     wallet_connect::{
         FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetBalance, GetAssetBalanceResponse,
         GetAssetCoins, GetAssetCoinsResponse, SendTransactionImmediately,
@@ -36,8 +39,8 @@ impl Gate {
         Self { sage }
     }
 
-    /// A session that may do anything.
-    pub fn owner(&self) -> Session {
+    /// A session that may do anything. Code that serves grantees gets [`Gate::lookups`] instead.
+    pub(crate) fn owner(&self) -> Session {
         self.start(Subject::Owner)
     }
 
@@ -45,6 +48,11 @@ impl Gate {
     /// that the operation runs under, so a change applies to requests that are already waiting.
     pub fn rpc(&self) -> Session {
         self.start(Subject::Rpc)
+    }
+
+    /// What Sage reads for itself while serving a grantee, such as for an approval dialog.
+    pub fn lookups(&self) -> Lookups {
+        Lookups(self.owner())
     }
 
     /// A session that may do what `source`'s caller has been granted.
@@ -340,6 +348,32 @@ host_operations! {
     send_transaction_immediately(SendTransactionImmediately) -> SendTransactionImmediatelyResponse;
 }
 
+/// The only operations that code serving a grantee may run without the grantee's permissions. None
+/// of them signs, sends or returns secrets, and the answers are for the user, not the grantee.
+#[derive(Debug)]
+pub struct Lookups(Session);
+
+macro_rules! lookups {
+    ($($name:ident($req:ty) -> $res:ty;)*) => {
+        impl Lookups {
+            $(pub async fn $name(self, req: $req) -> Result<$res, GateError> {
+                self.0.$name(req).await
+            })*
+        }
+    };
+}
+
+lookups! {
+    get_wallet(GetWallet) -> GetWalletResponse;
+    get_network(GetNetwork) -> GetNetworkResponse;
+    get_token(GetToken) -> GetTokenResponse;
+    get_nft(GetNft) -> GetNftResponse;
+    get_option(GetOption) -> GetOptionResponse;
+    resolve_handle(ResolveHandle) -> ResolveHandleResponse;
+    make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
+    view_coin_spends(ViewCoinSpends) -> ViewCoinSpendsResponse;
+}
+
 /// What `make_offer_with_royalties` is checked and approved as.
 #[derive(Serialize)]
 struct OfferWithRoyalties<'a, C> {
@@ -360,6 +394,14 @@ impl<C: Serialize> GateRequest for OfferWithRoyalties<'_, C> {
 }
 
 impl Session {
+    /// The network in use. Any known caller may ask, unlike the `get_network` operation, whose
+    /// capability also covers the user's peers and network list.
+    pub async fn current_network(self) -> Result<GetNetworkResponse, GateError> {
+        let sage = self.sage.read().await;
+        self.subject.resolve(&sage).await?;
+        Ok(sage.get_network(GetNetwork {})?)
+    }
+
     pub async fn get_public_keys(self, req: GetDerivations) -> Result<Vec<String>, GateError> {
         let sage = self.sage.read().await;
         let allowed = allow(&self.subject, self.approval, &sage, "get_public_keys", &req).await?;

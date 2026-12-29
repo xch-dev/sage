@@ -8,6 +8,7 @@ mod paths;
 mod recipients;
 mod rpc_server;
 mod spend_lock;
+mod spend_preview;
 mod wallet_connect;
 mod wallets;
 mod watch_wallets;

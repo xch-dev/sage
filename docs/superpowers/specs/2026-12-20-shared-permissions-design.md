@@ -35,8 +35,8 @@ and brings over #1019's policy table, caller IDs and approval binding.
   approvals and so on) stay in Apps. A built-in app that uses wallet methods, as Donation does, is an
   ordinary app caller for those.
 - **Moving app installs into a shared store.** Apps keep their install records and manifests.
-- **Scoped RPC tokens, pairing and agent signing.** This design leaves room for them (see Phase 5)
-  but they get their own design.
+- **Scoped RPC tokens and pairing.** This design leaves room for them (see Phase 5) but they get
+  their own design. Agent signing did too, and is now part of phase 4.
 
 ## Anti-goals
 
@@ -279,12 +279,13 @@ Each is its own PR, stacked in order.
 2. **RPC access setting.** The user picks full access (the default), prepare only or read-only for the RPC
    certificate. It comes before Apps because it's small and is the first real use of a limited caller.
 3. **Apps.** Bridge wallet methods call the gate, and Apps use the shared approval queue. No visible change apart from the stricter approval and a few error codes in rare cases, listed in that PR.
-4. **MCP (#1005).** Rebased onto the others. Keeps the server, agent store, token handling and UI. The
-   agent store moves out of `sage-auth` if that keeps phase 1 free of agents. Still read-only: it
-   offers the same 12 tools.
-5. **Scoped RPC tokens and signing for agents.** Separate design. It adds `Service` callers and an
-   approval dialog for callers without a webview, and settles whether a waiting call holds its
-   connection or returns "pending". MCP clients' timeouts need checking first. #1019's pairing flow
+4. **MCP (#1005).** Stacked on the others. Keeps the server, agent store, token handling and UI. The
+   agent records, tokens and store move to `sage-mcp`, so `sage-auth` knows nothing about them. It
+   started read-only with 12 tools. Agents now have the same wallet functions as Apps, except the
+   secret key, and the user approves the same operations in a dialog in Sage's main window. A call
+   that waits longer than 45 seconds returns a request id to collect the result with.
+5. **Scoped RPC tokens.** Separate design. It adds `Service` callers, which can use the approval
+   dialog agents have. #1019's pairing flow
    and credential screens are the starting point. One credential store should serve both kinds, and
    only one listener can default to port 9258.
 
