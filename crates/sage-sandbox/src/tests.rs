@@ -442,7 +442,7 @@ async fn test_errors_match_the_desktop_app() -> Result<()> {
 
     // Like Tauri, parse a known command's arguments before checking the wallet kind.
     let (status, body) = bridge
-        .invoke("alice", "get_vault", json!({ "req": 1 }))
+        .invoke("alice", "take_back_reserved_coins", json!({ "req": {} }))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["kind"], "api", "{body}");
@@ -453,8 +453,13 @@ async fn test_errors_match_the_desktop_app() -> Result<()> {
         "{body}"
     );
 
+    // Once the request deserializes, refuse the wallet before the handler parses the coin ID.
     let (status, body) = bridge
-        .invoke("alice", "get_vault", json!({ "req": {} }))
+        .invoke(
+            "alice",
+            "take_back_reserved_coins",
+            json!({ "req": { "coin_ids": ["bad"], "fee": "0" } }),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["kind"], "wallet", "{body}");
