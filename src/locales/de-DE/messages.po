@@ -5869,7 +5869,7 @@ msgstr "Dieses NFT ist Teil eines offenen Angebots"
 
 #: src/pages/Nft.tsx:521
 msgid "This NFT Offered For Sale"
-msgstr "Dieses NFT steht zum Verkauf"
+msgstr "Verkaufsangebote für dieses NFT"
 
 #: src/lib/nftUpdater.ts:14
 msgid "This NFT uses an unrecognized metadata updater, so its owner may be able to change or replace its metadata, including its name and image."
