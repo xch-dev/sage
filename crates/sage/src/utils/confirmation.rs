@@ -85,10 +85,14 @@ impl Sage {
                 }
                 CoinKind::Cat { info } => {
                     p2_puzzle_hash = info.p2_puzzle_hash;
+                    // What the wallet has saved for the CAT can differ from this coin.
                     match self.cache_cat(info.asset_id, info.hidden_puzzle_hash).await {
-                        // The ID is saved as another kind of asset, so the token is shown unnamed.
+                        Ok(mut asset) => {
+                            asset.hidden_puzzle_hash = info.hidden_puzzle_hash;
+                            Some(asset)
+                        }
                         Err(Error::MissingCat(_)) => None,
-                        asset => Some(asset?),
+                        Err(err) => return Err(err),
                     }
                 }
                 CoinKind::Nft { info, .. } => {
