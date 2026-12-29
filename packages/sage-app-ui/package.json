@@ -10,10 +10,7 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./color": {
-      "types": "./dist/color.d.ts",
-      "import": "./dist/color.js"
-    }
+    "./color": "./src/color.ts"
   },
   "dependencies": {
     "@tauri-apps/plugin-os": "^2.3.2",

@@ -1,6 +1,7 @@
 // Theme color helpers shared by the wallet and the built-in apps. This module
 // has no dependencies so the wallet can import it as `sage-app-ui/color`
-// without pulling in the app SDK.
+// without pulling in the app SDK. Mobile and sandbox builds consume this file
+// directly because they skip the workspace package build.
 
 /** An sRGB color: channels 0..255, alpha 0..1. */
 export interface Rgba {
@@ -113,8 +114,7 @@ const DARK_SURFACE = '#1d2530';
  * color. Themes with a background image set `--background` to transparent, and
  * a theme's light accents can sit under light text (the awizard NFT theme's
  * `--secondary` is #f5f5f5 under #e0f7ff text), so every candidate is checked
- * against `--foreground`. If none passes, the fallback is chosen from the
- * text's own luminance, never white under light text or dark under dark.
+ * against `--foreground`. If none passes, use the higher-contrast fallback.
  */
 export function resolveReadableSurface({
   candidates,
@@ -132,15 +132,18 @@ export function resolveReadableSurface({
     if (!css || css.toLowerCase() === 'transparent') continue;
 
     const surface = parseColor(css);
-    // A color the browser accepts but that cannot be read back is used as is.
-    if (!surface) return css;
-    if (surface.a < minAlpha) continue;
+    if (!surface || surface.a < minAlpha) continue;
     if (!foreground || contrastRatio(surface, foreground) >= minContrast) {
       return css;
     }
   }
 
-  return foreground && relativeLuminance(foreground) < 0.5
+  if (!foreground) return DARK_SURFACE;
+  const light = parseColor(LIGHT_SURFACE);
+  const dark = parseColor(DARK_SURFACE);
+  return light &&
+    dark &&
+    contrastRatio(light, foreground) > contrastRatio(dark, foreground)
     ? LIGHT_SURFACE
     : DARK_SURFACE;
 }

@@ -220,6 +220,24 @@ describe('resolveReadableSurface', () => {
     );
   });
 
+  it('chooses the higher contrast fallback for midtone text', async () => {
+    const { resolveReadableSurface } = await load();
+    setTheme({ '--foreground': '#aaa', '--secondary': '#aaa' });
+    expect(resolveReadableSurface({ candidates, minAlpha: 1 })).toBe('#1d2530');
+    setTheme({ '--foreground': '#777', '--secondary': '#777' });
+    expect(resolveReadableSurface({ candidates, minAlpha: 1 })).toBe('#ffffff');
+  });
+
+  it('skips a candidate when its contrast cannot be measured', async () => {
+    const { resolveReadableSurface } = await load();
+    setTheme({
+      '--foreground': '#fff',
+      '--secondary': 'oklch(0.9 0.1 200)',
+      '--popover': '#111',
+    });
+    expect(resolveReadableSurface({ candidates, minAlpha: 1 })).toBe('#111');
+  });
+
   it('falls back by the text color when nothing is readable', async () => {
     const { resolveReadableSurface } = await load();
     setTheme({ '--foreground': '#e0f7ff', '--secondary': '#f5f5f5' });

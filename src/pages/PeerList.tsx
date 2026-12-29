@@ -225,16 +225,8 @@ const MobileRow = ({
       <animated.div
         {...bind()}
         {...longPressHandlers}
-        style={{
-          x,
-          // this removes transparency of the surface color
-          backgroundColor:
-            // because otherwise the trashcan shows through when there is
-            // transparency or a background image set. The surface is the
-            // theme's secondary unless that clashes with the text color.
-            `color-mix(in srgb, ${surfaceColor} 100%, transparent)`,
-        }}
-        className='relative p-4 touch-pan-y select-none'
+        style={{ x, backgroundColor: surfaceColor }}
+        className='relative p-4 touch-pan-y select-none text-foreground'
       >
         <div className='flex items-center space-x-3'>
           {selectionMode && (
@@ -250,12 +242,12 @@ const MobileRow = ({
               <TooltipTrigger>
                 {peer.user_managed ? (
                   <UserIcon
-                    className='h-4 w-4 text-muted-foreground'
+                    className='h-4 w-4'
                     aria-label={t`Manually added peer`}
                   />
                 ) : (
                   <CableIcon
-                    className='h-4 w-4 text-muted-foreground'
+                    className='h-4 w-4'
                     aria-label={t`Auto-discovered peer`}
                   />
                 )}
@@ -269,15 +261,15 @@ const MobileRow = ({
           </TooltipProvider>
         </div>
 
-        <div className='mt-3 grid grid-cols-2 gap-2 text-sm text-muted-foreground'>
+        <div className='mt-3 grid grid-cols-2 gap-2 text-sm'>
           <div className='flex items-center space-x-2'>
-            <span className='text-muted-foreground'>
+            <span>
               <Trans>Height:</Trans>
             </span>
             <span>{peer.peak_height.toLocaleString()}</span>
           </div>
           <div className='flex items-center justify-end space-x-2'>
-            <span className='text-muted-foreground'>
+            <span>
               <Trans>Port:</Trans>
             </span>
             <span>{peer.port}</span>

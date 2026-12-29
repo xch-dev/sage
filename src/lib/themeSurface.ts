@@ -26,6 +26,6 @@ export function getFloatingSurfaceStyle(
 export function getReadableSurfaceColor(): string {
   return resolveReadableSurface({
     candidates: ['--secondary', '--popover', '--card', '--background'],
-    minAlpha: 0.9,
+    minAlpha: 1,
   });
 }

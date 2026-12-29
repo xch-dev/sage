@@ -3,7 +3,7 @@ import { resolveReadableSurface } from '../color';
 // Modal tints may stay translucent: the alpha below is applied on top of the
 // surface's own, and modals sit over a dimmed backdrop, so a half-opaque theme
 // surface still reads as a panel. Contrast with peer rows in the wallet, which
-// need a near-opaque surface to hide the delete button underneath.
+// need an opaque surface to hide the delete button underneath.
 const MIN_ALPHA = 0.5;
 
 export function resolveBackgroundTintWithAlpha(alpha: number = 0.85): string {
