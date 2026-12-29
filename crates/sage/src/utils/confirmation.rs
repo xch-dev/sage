@@ -85,10 +85,15 @@ impl Sage {
                 }
                 CoinKind::Cat { info } => {
                     p2_puzzle_hash = info.p2_puzzle_hash;
-                    Some(
-                        self.cache_cat(info.asset_id, info.hidden_puzzle_hash)
-                            .await?,
-                    )
+                    // What the wallet has saved for the CAT can differ from this coin.
+                    match self.cache_cat(info.asset_id, info.hidden_puzzle_hash).await {
+                        Ok(mut asset) => {
+                            asset.hidden_puzzle_hash = info.hidden_puzzle_hash;
+                            Some(asset)
+                        }
+                        Err(Error::MissingCat(_)) => None,
+                        Err(err) => return Err(err),
+                    }
                 }
                 CoinKind::Nft { info, .. } => {
                     let mut allocator = Allocator::new();
