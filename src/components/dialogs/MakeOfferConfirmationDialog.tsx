@@ -48,7 +48,7 @@ interface MakeOfferConfirmationDialogProps {
    * Called with the split fee to pay. An automatic one is at the rate shown, rather than
    * whatever the tier's rate is by the time the offer is made.
    */
-  onConfirm: (preSplitFee: string | null) => void;
+  onConfirm: (preSplitFee: string | null, reviewed: OfferState) => void;
   offerState: OfferState;
   splitNftOffers: boolean;
   fee: string;
@@ -63,10 +63,38 @@ interface TokenWithName extends TokenAmount {
   precision?: number;
 }
 
+// Each visit reviews its own snapshot, even when the same offer is reopened.
+function useReviewTokens(tokens: TokenAmount[], open: boolean) {
+  const request = useMemo(() => ({ tokens, open }), [tokens, open]);
+  const [result, setResult] = useState<{ request: typeof request; rows: TokenWithName[] }>();
+  useEffect(() => {
+    if (!request.open || !request.tokens.length) return;
+    let active = true;
+    async function lookup({ asset_id, amount }: TokenAmount): Promise<TokenWithName> {
+      const { token } = await commands.getToken({ asset_id }).catch(() => ({ token: null }));
+      return {
+        asset_id, amount,
+        displayName: getAssetDisplayName(token?.name ?? null, token?.ticker ?? null, 'token'),
+        iconUrl: token?.icon_url ?? null,
+        precision: token?.precision ?? 3,
+        revocationAddress: token?.revocation_address,
+      };
+    }
+    void Promise.all(request.tokens.map(lookup)).then((rows) => {
+      if (active) setResult({ request, rows });
+    });
+    return () => { active = false; };
+  }, [request]);
+  if (tokens.length === 0) return [];
+  return result?.request === request ? result.rows : null;
+}
+
 function AssetDisplay({
+  tokensWithNames,
   assets,
   type,
 }: {
+  tokensWithNames: TokenWithName[] | null;
   assets: Assets;
   type: 'offered' | 'requested';
 }) {
@@ -78,9 +106,6 @@ function AssetDisplay({
     [],
   );
   const [loadingOptions, setLoadingOptions] = useState(false);
-  const [tokensWithNames, setTokensWithNames] = useState<TokenWithName[]>([]);
-  const [loadingTokens, setLoadingTokens] = useState(false);
-
   // Create a stable reference for IDs to prevent infinite re-renders
   const nftIds = useMemo(() => {
     if (!assets.nfts || assets.nfts.length === 0) return [];
@@ -91,81 +116,6 @@ function AssetDisplay({
     if (!assets.options || assets.options.length === 0) return [];
     return assets.options.filter((id) => id && typeof id === 'string');
   }, [assets.options]);
-
-  useEffect(() => {
-    const fetchTokenNames = async () => {
-      if (assets.tokens.length === 0) {
-        setTokensWithNames([]);
-        return;
-      }
-      setLoadingTokens(true);
-
-      try {
-        const tokensWithNamesPromises = assets.tokens.map(
-          async ({ asset_id: assetId, amount }) => {
-            try {
-              const tokenResponse = await commands.getToken({
-                asset_id: assetId,
-              });
-              const token = tokenResponse.token;
-              if (token) {
-                return {
-                  asset_id: assetId,
-                  amount,
-                  displayName: getAssetDisplayName(
-                    token.name,
-                    token.ticker,
-                    'token',
-                  ),
-                  iconUrl: token.icon_url,
-                  revocationAddress: token.revocation_address,
-                  precision: token.precision,
-                };
-              } else {
-                return {
-                  asset_id: assetId,
-                  amount,
-                  displayName: getAssetDisplayName(null, null, 'token'),
-                  iconUrl: null,
-                  precision: 3,
-                };
-              }
-            } catch (error) {
-              console.error(
-                `Failed to fetch token info for ${assetId}:`,
-                error,
-              );
-              return {
-                asset_id: assetId,
-                amount,
-                displayName: getAssetDisplayName(null, null, 'token'),
-                iconUrl: null,
-                precision: 3,
-              };
-            }
-          },
-        );
-
-        const tokensWithNamesResults = await Promise.all(
-          tokensWithNamesPromises,
-        );
-        setTokensWithNames(tokensWithNamesResults);
-      } catch (error) {
-        console.error('Error fetching token names:', error);
-        // Fallback to original tokens without names
-        setTokensWithNames(
-          assets.tokens.map((token) => ({
-            ...token,
-            displayName: getAssetDisplayName(null, null, 'token'),
-            iconUrl: null,
-          })),
-        );
-      }
-      setLoadingTokens(false);
-    };
-
-    fetchTokenNames();
-  }, [assets.tokens]);
 
   useEffect(() => {
     let cancelled = false;
@@ -262,7 +212,7 @@ function AssetDisplay({
             <Trans>Tokens</Trans>
           </h4>
           <ScrollArea className='max-h-32'>
-            {loadingTokens ? (
+            {tokensWithNames === null ? (
               <p className='text-sm text-muted-foreground'>
                 <Trans>Loading token details...</Trans>
               </p>
@@ -441,6 +391,8 @@ export function MakeOfferConfirmationDialog({
   enabledMarketplaces,
   setEnabledMarketplaces,
 }: MakeOfferConfirmationDialogProps) {
+  const offered = useReviewTokens(offerState.offered.tokens, open);
+  const requested = useReviewTokens(offerState.requested.tokens, open);
   const { isVault } = useWallet();
   const [xchToken, setXchToken] = useState<TokenRecord | null>(null);
   const feeRates = useFeeRates();
@@ -474,10 +426,16 @@ export function MakeOfferConfirmationDialog({
   }, [open]);
 
   const handleConfirm = () => {
+    if (!requested || !offered) return;
+    const tokens = requested.map(({ asset_id, amount, revocationAddress }) => ({
+      asset_id, amount,
+      ...(asset_id && revocationAddress ? { hidden_puzzle_hash: puzzleHash(revocationAddress) } : {}),
+    }));
     onConfirm(
       splitFeeTier !== null && shownSplitFeeRate !== null
         ? autoFeeAtRate(shownSplitFeeRate)
         : preSplitFee,
+      { ...offerState, requested: { ...offerState.requested, tokens } },
     );
     onOpenChange(false);
   };
@@ -538,7 +496,7 @@ export function MakeOfferConfirmationDialog({
               <h3 className='text-md font-semibold mb-2'>
                 <Trans>You Are Offering</Trans>
               </h3>
-              <AssetDisplay assets={offerState.offered} type='offered' />
+              <AssetDisplay tokensWithNames={offered} assets={offerState.offered} type='offered' />
             </div>
             <div>
               <h3 className='text-md font-semibold mb-2'>
@@ -805,7 +763,7 @@ export function MakeOfferConfirmationDialog({
           <Button variant='outline' onClick={() => onOpenChange(false)}>
             <Trans>Cancel</Trans>
           </Button>
-          <Button onClick={handleConfirm}>
+          <Button disabled={!requested || !offered} onClick={handleConfirm}>
             <Trans>Confirm & Create</Trans>
           </Button>
         </DialogFooter>

@@ -145,7 +145,9 @@ export function MakeOffer() {
     string | null
   >(null);
 
-  const handleConfirm = (fee: string | null) => {
+  const [reviewedOffer, setReviewedOffer] = useState<typeof state | null>(null);
+  const handleConfirm = (fee: string | null, reviewed: typeof state) => {
+    setReviewedOffer(reviewed);
     setConfirmedPreSplitFee(fee);
     setIsProgressDialogOpen(true);
   };
@@ -505,7 +507,7 @@ export function MakeOffer() {
         <OfferCreationProgressDialog
           open={isProgressDialogOpen}
           onOpenChange={handleProgressDialogClose}
-          offerState={offerState}
+          offerState={reviewedOffer ?? offerState}
           splitNftOffers={isSplittingNftOffers}
           preSplitFee={confirmedPreSplitFee}
           enabledMarketplaces={isPartial ? undefined : enabledMarketplaces}

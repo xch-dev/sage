@@ -1,19 +1,21 @@
 // @vitest-environment jsdom
 
 import type { GetFeeRateResponse } from '@/bindings';
+import { toAddress } from '@/lib/utils';
 import type { OfferState } from '@/state';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const rates = vi.hoisted(() => ({
   current: null as GetFeeRateResponse | null,
 }));
 
+const getToken = vi.hoisted(() => vi.fn().mockResolvedValue({ token: null }));
 vi.mock('@/bindings', () => ({
   commands: {
-    getToken: vi.fn().mockResolvedValue({ token: null }),
+    getToken,
   },
 }));
 const wallet = vi.hoisted(() => ({ isVault: false }));
@@ -48,7 +50,7 @@ const offerState: OfferState = {
   preSplitFee: '',
 };
 
-function renderDialog(preSplitFee: string | null) {
+function renderDialog(preSplitFee: string | null, state = offerState) {
   const onConfirm = vi.fn();
   render(
     <I18nProvider i18n={i18n}>
@@ -56,7 +58,7 @@ function renderDialog(preSplitFee: string | null) {
         open
         onOpenChange={vi.fn()}
         onConfirm={onConfirm}
-        offerState={offerState}
+        offerState={state}
         splitNftOffers={false}
         fee='0'
         preSplitFee={preSplitFee}
@@ -93,7 +95,7 @@ describe('MakeOfferConfirmationDialog split fee', () => {
 
     // Fixed at the rate shown, so a newer estimate doesn't change what's paid.
     confirm();
-    expect(onConfirm).toHaveBeenCalledWith('auto:48.15');
+    expect(onConfirm).toHaveBeenCalledWith('auto:48.15', offerState);
   });
 
   it('shows the recommended rate without estimates', () => {
@@ -102,7 +104,7 @@ describe('MakeOfferConfirmationDialog split fee', () => {
 
     expect(splitFee()).toBe('Automatic, 5 mojos per cost');
     confirm();
-    expect(onConfirm).toHaveBeenCalledWith('auto:5');
+    expect(onConfirm).toHaveBeenCalledWith('auto:5', offerState);
   });
 
   it('leaves a tier to be priced later until the rates load', () => {
@@ -110,7 +112,7 @@ describe('MakeOfferConfirmationDialog split fee', () => {
 
     expect(splitFee()).toBe('Automatic');
     confirm();
-    expect(onConfirm).toHaveBeenCalledWith('auto:standard');
+    expect(onConfirm).toHaveBeenCalledWith('auto:standard', offerState);
   });
 
   it('shows and confirms an entered rate as it was entered', () => {
@@ -119,15 +121,34 @@ describe('MakeOfferConfirmationDialog split fee', () => {
 
     expect(splitFee()).toBe('Automatic, 5.123 mojos per cost');
     confirm();
-    expect(onConfirm).toHaveBeenCalledWith('auto:5.123');
+    expect(onConfirm).toHaveBeenCalledWith('auto:5.123', offerState);
   });
 
   it('confirms a split fee amount as it is', () => {
     const onConfirm = renderDialog('0.0001');
 
     confirm();
-    expect(onConfirm).toHaveBeenCalledWith('0.0001');
+    expect(onConfirm).toHaveBeenCalledWith('0.0001', offerState);
   });
+});
+
+it('only confirms the revocation terms shown for the requested token', async () => {
+  const asset_id = 'ab'.repeat(32);
+  const hash = '07'.repeat(32);
+  let resolve!: (response: { token: unknown }) => void;
+  const lookup = new Promise<{ token: unknown }>((done) => { resolve = done; });
+  getToken.mockImplementation(({ asset_id: id }) => id ? lookup : Promise.resolve({ token: null }));
+  const onConfirm = renderDialog(null, {
+    ...offerState,
+    requested: { ...offerState.requested, tokens: [{ asset_id, amount: '1' }] },
+  });
+  confirm();
+  expect(onConfirm).not.toHaveBeenCalled();
+  resolve({ token: { asset_id, name: 'Sample', ticker: 'TKN', precision: 3, revocation_address: toAddress(hash, 'txch') } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm & Create' }).hasAttribute('disabled')).toBe(false));
+  confirm();
+  expect(onConfirm.mock.calls[0][1].requested.tokens[0].hidden_puzzle_hash).toBe(hash);
+  getToken.mockResolvedValue({ token: null });
 });
 
 describe('MakeOfferConfirmationDialog for a vault', () => {
