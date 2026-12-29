@@ -17,7 +17,7 @@ use sage_wallet::{
 
 use crate::{
     Deadline, Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount,
-    parse_asset_id, parse_hash, selectable_coin_ids, unix_time,
+    parse_asset_id, parse_hash, parse_token_id, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
@@ -106,7 +106,10 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
 
-        let offered_asset_id = req.offered_asset.asset_id.map(parse_asset_id).transpose()?;
+        let offered_asset_id = match req.offered_asset.asset_id {
+            Some(asset_id) => Some(parse_token_id(&wallet, asset_id).await?),
+            None => None,
+        };
 
         let requested_asset = if let Some(asset_id) = req.requested_asset.asset_id {
             let asset_id = parse_asset_id(asset_id)?;
