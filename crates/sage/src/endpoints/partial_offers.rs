@@ -113,20 +113,30 @@ impl Sage {
         let requested_asset = if let Some(asset_id) = req.requested_asset.asset_id {
             let asset_id = parse_asset_id(asset_id)?;
 
-            let hidden_puzzle_hash =
-                if let Some(hidden_puzzle_hash) = req.requested_asset.hidden_puzzle_hash {
-                    Some(parse_hash(hidden_puzzle_hash)?)
-                } else {
-                    wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?
-                };
-
-            // Sync may have learned revocation terms while waiting for the
-            // spend lock. Check the exact asset used to build the offer.
-            if matches!(source, PartialOfferSource::App) && hidden_puzzle_hash.is_some() {
-                return Err(Error::RevocableAppPayment);
-            }
-
-            self.cache_cat(asset_id, hidden_puzzle_hash).await?;
+            let hidden_puzzle_hash = match source {
+                PartialOfferSource::App => {
+                    // The approval is for plain CAT consideration only. The
+                    // cache lookup itself can discover a revocation address.
+                    if req.requested_asset.hidden_puzzle_hash.is_some()
+                        || self
+                            .cache_cat(asset_id, None)
+                            .await?
+                            .hidden_puzzle_hash
+                            .is_some()
+                    {
+                        return Err(Error::RevocableAppPayment);
+                    }
+                    None
+                }
+                PartialOfferSource::Wallet => {
+                    let hash = match req.requested_asset.hidden_puzzle_hash {
+                        Some(hash) => Some(parse_hash(hash)?),
+                        None => wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?,
+                    };
+                    self.cache_cat(asset_id, hash).await?;
+                    hash
+                }
+            };
 
             PartialOfferAsset::Cat {
                 asset_id,
@@ -164,6 +174,16 @@ impl Sage {
 
         let partial_offer = made.partial_offer;
 
+        // A sync during coin selection must not silently change what was approved.
+        if matches!(source, PartialOfferSource::App)
+            && let PartialOfferAsset::Cat { asset_id, .. } = requested_asset
+            && wallet
+                .fetch_offer_cat_hidden_puzzle_hash(asset_id)
+                .await?
+                .is_some()
+        {
+            return Err(Error::RevocableAppPayment);
+        }
         let spend_bundle = self.sign(made.coin_spends, false).await?;
         let transaction_id = spend_bundle.name();
 

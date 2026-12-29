@@ -198,9 +198,10 @@ impl ValidatedPartialOffer {
             .await
             .map_err(|err| MethodError::internal_error(err.to_string()))?
             .network;
-        let (offered, _) = partial_asset(gate, &self.offered).await?;
+        let (offered, _) =
+            partial_asset(gate, &self.offered, &network.ticker, network.precision).await?;
         let (requested, requested_revocation_address) =
-            partial_asset(gate, &self.requested).await?;
+            partial_asset(gate, &self.requested, &network.ticker, network.precision).await?;
         Ok(WalletCreatePartialOfferApprovalSummary {
             offered,
             requested,
@@ -215,12 +216,31 @@ impl ValidatedPartialOffer {
     }
 }
 
+fn native_asset(
+    leg: &ValidatedLeg,
+    ticker: &str,
+    precision: u8,
+) -> Result<WalletCreateOfferApprovalAsset, MethodError> {
+    approval_asset_from_labels(
+        leg.clone(),
+        0,
+        None,
+        Some(ticker.to_string()),
+        Some(precision),
+    )
+}
+
 // Read the label and revocation terms from the same token record. An unknown
 // CAT can still be identified by id, but a failed lookup must stop approval.
 async fn partial_asset(
     gate: &Gate,
     leg: &ValidatedLeg,
+    ticker: &str,
+    precision: u8,
 ) -> Result<(WalletCreateOfferApprovalAsset, Option<String>), MethodError> {
+    if leg.asset_id.is_none() {
+        return Ok((native_asset(leg, ticker, precision)?, None));
+    }
     let token = gate
         .lookups()
         .get_token(GetToken {
@@ -429,6 +449,15 @@ mod tests {
     fn unknown_params_are_rejected() {
         let value = request(json!({ "expiresAt": NOW + 1 }));
         assert!(serde_json::from_value::<WalletCreatePartialOfferParams>(value).is_err());
+    }
+
+    #[test]
+    fn native_amount_uses_the_network_precision() {
+        let terms = validate(json!({"offerAsset":{"amount":1000000}})).unwrap();
+        let asset = native_asset(&terms.offered, "TEST", 6).unwrap();
+        assert_eq!(asset.ticker.as_deref(), Some("TEST"));
+        assert_eq!(asset.precision, 6);
+        assert_eq!(asset.amount, "1000000");
     }
 
     #[test]

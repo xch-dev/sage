@@ -247,6 +247,7 @@ async fn test_partial_offer_checks_revocation_after_waiting_for_the_spend_lock()
         sage.make_app_partial_offer(explicit).await,
         Err(sage::Error::RevocableAppPayment)
     ));
+    Ok(())
 }
 
 #[tokio::test]

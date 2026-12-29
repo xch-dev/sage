@@ -404,6 +404,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn partial_offer_revocation_blocks_signing_even_if_metadata_changes() -> anyhow::Result<()>
+    {
+        let bridge = Bridge::new(&[WalletCreateOffer]).await;
+        let wallet = bridge.state.read().await.wallet()?;
+        let mut cat = wallet.db.asset([0; 32].into()).await?.unwrap();
+        cat.hash = [0xab; 32].into();
+        let id = cat.hash;
+        cat.hidden_puzzle_hash = Some([7; 32].into());
+        let method = "wallet.createPartialOffer";
+
+        // Unknown at approval time, then learned before signing.
+        let pending = bridge.ask(method, &partial_request()).await;
+        wallet.db.insert_asset(cat).await?;
+        assert_eq!(bridge.approval_code(pending).await, "invalid_request");
+
+        // Known at approval time, then forgotten before signing.
+        let pending = bridge.ask(method, &partial_request()).await;
+        let RustBridgeApprovalBody::CreatePartialOffer { summary } = &pending.data.approval.body
+        else {
+            panic!()
+        };
+        assert!(summary.requested_revocation_address.is_some());
+        let mut tx = wallet.db.tx().await?;
+        tx.update_hidden_puzzle_hash(id, None).await?;
+        tx.commit().await?;
+        assert_eq!(bridge.approval_code(pending).await, "invalid_request");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn partial_offer_cannot_sign_on_another_network() {
         use futures::FutureExt;
         let bridge = Bridge::new(&[WalletCreateOffer]).await;
