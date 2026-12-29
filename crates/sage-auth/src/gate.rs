@@ -494,6 +494,7 @@ impl Session {
         if revocable {
             return Err(sage::Error::RevocableAppPayment.into());
         }
+        sage.check_wallet_support("make_app_partial_offer").await?;
         let response = sage.make_app_partial_offer(request).await?;
         finish(allowed, response)
     }

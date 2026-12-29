@@ -236,7 +236,11 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         | "transfer_options" | "exercise_options" | "cancel_options" | "finalize_clawback"
         | "claim_clawback" | "create_transaction" | "cancel_offer" | "cancel_offers" => SPEND,
 
-        "make_offer" | "make_offer_with_royalties" | "make_partial_offer" | "take_offer" => SIGN,
+        "make_offer"
+        | "make_offer_with_royalties"
+        | "make_partial_offer"
+        | "make_app_partial_offer"
+        | "take_offer" => SIGN,
 
         "sign_coin_spends" => EndpointSupport::PerWallet {
             seed_phrase: Works,
@@ -518,6 +522,7 @@ mod tests {
             "create_transaction",
             "make_offer",
             "make_partial_offer",
+            "make_app_partial_offer",
             "take_offer",
             "cancel_offers",
             "sign_coin_spends",

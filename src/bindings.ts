@@ -5962,7 +5962,7 @@ export type Wallet =
 /**
  * What the user is shown before approving a wallet call.
  */
-export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; ticker: string; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; ticker: string; partialSign: boolean } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
+export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; ticker: string; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; ticker: string; partialSign: boolean } | { kind: "createPartialOffer"; summary: WalletCreatePartialOfferApprovalSummary } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
 export type WalletCreateOfferApprovalAsset = { kind: WalletCreateOfferApprovalAssetKind; assetId: string | null; name: string | null; ticker: string | null; 
 /**
  * Decimal places used to show `amount`.
@@ -6010,6 +6010,19 @@ preSplitFee: string | null;
  * Whether the vault sets coins aside for this offer.
  */
 reservesCoins: boolean; expiresAtSecond: number | null }
+export type WalletCreatePartialOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset; requested: WalletCreateOfferApprovalAsset; 
+/**
+ * The address that can take the requested CAT back, if the wallet knows it as revocable.
+ */
+requestedRevocationAddress: string | null; 
+/**
+ * Smallest payment in mojos that can fill the offer when it is created.
+ */
+smallestFill: string; 
+/**
+ * The network fee that each fill must pay, in mojos.
+ */
+requiredFee: string | null; fee: string; feeTicker: string; feePrecision: number; expiresAtSecond: number | null }
 export type WalletDefaults = { delta_sync: boolean; 
 /**
  * How many seconds after a transaction is created that it can no longer be confirmed, or 0
