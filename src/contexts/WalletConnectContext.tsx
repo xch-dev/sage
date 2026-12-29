@@ -9,6 +9,7 @@ import {
 } from '@/bindings';
 import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
 import { HandleResolution } from '@/components/HandleResolution';
+import { formatExactMojos } from '@/lib/formatExactMojos';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
@@ -685,11 +686,7 @@ function EditableFee({
         </div>
         <div className='flex items-center gap-2'>
           <div className='text-sm text-muted-foreground'>
-            {formatNumber({
-              value: fromMojos(suggestedFeeMojos || 0, precision),
-              minimumFractionDigits: 0,
-              maximumFractionDigits: precision,
-            })}{' '}
+            {formatExactMojos(suggestedFeeMojos || 0, precision)}{' '}
             {walletState.sync.unit.ticker}
           </div>
           <Button
@@ -1200,7 +1197,7 @@ function PreSplitNote({ fee }: { fee: string | number }) {
           <Trans>Split fee, if needed</Trans>
         </span>
         <span>
-          {fromMojos(fee, unit.precision).toFixed()} {unit.ticker}
+          {formatExactMojos(fee, unit.precision)} {unit.ticker}
         </span>
       </div>
       <p className='text-muted-foreground'>
@@ -1840,7 +1837,11 @@ function RequestDialog({
   return (
     <Dialog open={true} onOpenChange={(open) => !open && reject(request)}>
       <DialogContent
-        className='md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
+        className={
+          splitFee !== undefined
+            ? 'md:max-w-2xl flex flex-col overflow-y-auto p-4 sm:p-6 [&>*]:shrink-0'
+            : 'md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
+        }
         style={style}
       >
         <DialogHeader>
@@ -1853,7 +1854,13 @@ function RequestDialog({
           <DialogDescription>{metadata.description}</DialogDescription>
         </DialogHeader>
 
-        <div className='min-h-0 flex-1 overflow-y-auto'>
+        <div
+          className={
+            splitFee !== undefined
+              ? undefined
+              : 'min-h-0 flex-1 overflow-y-auto'
+          }
+        >
           {CommandComponent && (
             <CommandComponent
               params={parsedParams ?? {}}

@@ -261,23 +261,27 @@ describe('chia_createOffer', () => {
     );
   });
 
-  it('splits at the given fee alone without a fee rate', async () => {
-    await handleCreateOffer(
-      parseCommand('chia_createOffer', {
-        offerAssets: [{ assetId: 'aa', amount: 100 }],
-        requestAssets: [{ assetId: '', amount: 50 }],
-        preSplitFee: '1000',
-      }),
-      context,
-    );
+  it.each([0, '1000'])(
+    'keeps a fixed split fee of %s without a rate',
+    async (preSplitFee) => {
+      const result = await handleCreateOffer(
+        parseCommand('chia_createOffer', {
+          offerAssets: [{ assetId: 'aa', amount: 100 }],
+          requestAssets: [{ assetId: '', amount: 50 }],
+          preSplitFee,
+        }),
+        context,
+      );
 
-    expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        pre_split_fee: '1000',
-        pre_split_fee_per_cost: null,
-      }),
-    );
-  });
+      expect(result).not.toHaveProperty('preSplitTransactionId');
+      expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pre_split_fee: preSplitFee,
+          pre_split_fee_per_cost: null,
+        }),
+      );
+    },
+  );
 
   it('does not split unless asked, and says nothing of a split', async () => {
     await expect(

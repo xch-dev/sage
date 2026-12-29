@@ -698,7 +698,7 @@ describe('WalletConnectProvider fees', () => {
   it.each([
     [0, '0 XCH'],
     ['5000000', '0.000005 XCH'],
-    ['18446744073709551615', '18446744.073709551615 XCH'],
+    ['18446744073709551615', '18,446,744.073709551615 XCH'],
   ] as const)(
     'keeps a fixed split fee of %s when editing the offer fee',
     async (preSplitFee, display) => {
@@ -721,6 +721,28 @@ describe('WalletConnectProvider fees', () => {
       });
     },
   );
+
+  it('shows both fees in the same locale without losing a mojo', async () => {
+    const language = vi
+      .spyOn(navigator, 'language', 'get')
+      .mockReturnValue('de-DE');
+    try {
+      await renderProvider();
+      await emit(
+        'session_request',
+        request('chia_createOffer', {
+          ...offer,
+          fee: '100000000000000001',
+          preSplitFee: '18446744073709551615',
+        }),
+      );
+      await screen.findByText('Split fee, if needed');
+      expect(screen.getByText('100.000,000000000001 XCH')).toBeTruthy();
+      expect(screen.getByText('18.446.744,073709551615 XCH')).toBeTruthy();
+    } finally {
+      language.mockRestore();
+    }
+  });
 
   it('omits the split fee when no split was requested', async () => {
     await renderProvider();
