@@ -3,7 +3,7 @@ import { CustomError } from '@/contexts/ErrorContext';
 import { useNetworkUnit } from '@/hooks/useNetworkUnit';
 import { toCustomError } from '@/lib/errors';
 import { FeeParams, feeParams, isAutoFee, isValidAutoFee } from '@/lib/fees';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 const DELAY = 300;
 
@@ -27,13 +27,17 @@ export function useVaultCost<
   request: (fee: FeeParams) => Promise<T>,
 ): VaultCost<T> {
   const { precision } = useNetworkUnit();
-  const [result, setResult] = useState<{ key: string } & VaultCost<T>>();
+  const [result, setResult] = useState<{ key: object } & VaultCost<T>>();
   const latestRequest = useRef(request);
   latestRequest.current = request;
 
   const isValid = isAutoFee(fee) ? isValidAutoFee(fee) : fee !== '';
-  const fullKey =
-    key === null || !isValid ? null : JSON.stringify([key, fee, precision]);
+  // Leaving review invalidates the preview, even when the next review uses the same fee.
+  // Object identity distinguishes those visits without putting recovery words in a key.
+  const fullKey = useMemo(
+    () => key === null || !isValid ? null : {key, fee, precision},
+    [key, fee, precision, isValid],
+  );
 
   useEffect(() => {
     if (fullKey === null) return;

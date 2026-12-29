@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   getOffer: vi.fn(),
   getReservedCoins: vi.fn(),
   getVaultPayers: vi.fn(),
+  generateMnemonic: vi.fn(),
   startVaultRecovery: vi.fn(),
   stopVaultRecovery: vi.fn(),
   vault: { current: null as unknown },
@@ -46,7 +47,6 @@ vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('@/bindings', () => ({
   commands: {
     ...mocks,
-    generateMnemonic: async () => ({ mnemonic: words }),
     getNetworks: async () => ({ networks: [] }),
     networkConfig: async () => ({ default_network: 'testnet11' }),
     getWallet: async () => ({ wallet: { fingerprint: 1 } }),
@@ -159,6 +159,7 @@ const mockOffers = (offers: OfferRecord[]) =>
   });
 
 beforeEach(() => {
+  mocks.generateMnemonic.mockResolvedValue({ mnemonic: words });
   localStorage.clear();
   mocks.getVaultPayers.mockResolvedValue({ payers: [payer] });
   mockOffers([]);
@@ -213,11 +214,11 @@ const isDisabled = (name: string | RegExp) =>
 const waitForButton = (name: string) =>
   waitFor(() => expect(isDisabled(name)).toBe(false));
 
-async function backUpWords() {
+async function backUpWords(phrase = words) {
   await waitForButton('Continue');
   fireEvent.click(button('Continue'));
   fireEvent.change(screen.getByRole('textbox', { name: 'Recovery Words' }), {
-    target: { value: words },
+    target: { value: phrase },
   });
   fireEvent.click(button('Continue'));
 }
@@ -370,6 +371,55 @@ it("only warns about coins of offers that aren't over", async () => {
   reserve(null);
   renderPage('/keys/recover', viewOnly());
   await screen.findByText(/set aside for offers that this wallet doesn't have/);
+});
+
+it('rebuilds the cancellation after a failed submission', async () => {
+  mockOffers([offer('reserved', true)]);
+  mocks.signCoinSpends.mockRejectedValueOnce({ kind: 'wallet', reason: 'Spent' });
+  renderPage('/keys/change', vault());
+  fireEvent.click(button('Continue'));
+  await waitForButton('Change Keys');
+  mocks.cancelOffers.mockResolvedValue({ summary: { fee: '71' }, coin_spends: [{ coin: 'fresh' }] });
+  fireEvent.click(button('Change Keys'));
+  await waitFor(() => expect(mocks.addError).toHaveBeenCalled());
+  expect(isDisabled('Change Keys')).toBe(true);
+  await waitForButton('Change Keys');
+  fireEvent.click(button('Change Keys'));
+  await screen.findByRole('group', { name: 'Keys' });
+  expect(mocks.signCoinSpends).toHaveBeenLastCalledWith({
+    coin_spends: [{ coin: 'fresh' }], auto_submit: true,
+  });
+});
+
+it.each(['change', 'replace'])('requires a new backup and preview on %s after returning from review', async (flow) => {
+  const replacing = flow === 'replace';
+  const submit = replacing ? 'Stop the Recovery' : 'Change Keys';
+  const command = replacing ? mocks.stopVaultRecovery : mocks.changeVaultKeys;
+  if (replacing) {
+    renderPage('/keys/replace-recovery', recovering({ is_expected: false }));
+  } else {
+    renderPage('/keys/change', vault());
+    fireEvent.click(screen.getByRole('switch', { name: 'Recovery Key' }));
+    fireEvent.click(button('Continue'));
+  }
+  await backUpWords();
+  await waitForButton(submit);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Back' }).at(-1)!);
+  if (!replacing) fireEvent.click(button('Continue'));
+  fireEvent.click(screen.getByRole('switch', { name: 'Keep a Copy in Sage' }));
+  let finish!: (value: { mnemonic: string }) => void;
+  mocks.generateMnemonic.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  fireEvent.click(button('Regenerate'));
+  expect(isDisabled('Continue')).toBe(true);
+  finish({ mnemonic: otherWords });
+  command.mockResolvedValue({ fee: '123', payer: null, replaces_custody_key: false });
+  await backUpWords(otherWords);
+  expect(isDisabled(submit)).toBe(true);
+  await waitForButton(submit);
+  fireEvent.click(button(submit));
+  await waitFor(() => expect(command).toHaveBeenLastCalledWith(expect.objectContaining({
+    recovery_keys: [otherWords], save_recovery_keys: false, auto_submit: true, fee: '123',
+  })));
 });
 
 it('changes only the recovery key and wait', async () => {

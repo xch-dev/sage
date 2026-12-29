@@ -114,6 +114,7 @@ function ChangeForm({
   const [cancelsOffers, setCancelsOffers] = useState(true);
   // Once they're being cancelled, it must not be done again if the change itself didn't work.
   const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelAttempt, setCancelAttempt] = useState(0);
 
   const newWait = changesWait ? parseWait(waitHours) : setup.recovery_wait;
   const currentWait = formatWait(setup.recovery_wait);
@@ -142,7 +143,7 @@ function ChangeForm({
   const offer_ids = toCancel.map((offer) => offer.offer_id);
   const cancelCost = useVaultCost(
     payment.fee,
-    isReview && offer_ids.length > 0 ? offer_ids.join() : null,
+    isReview && offer_ids.length > 0 ? JSON.stringify([cancelAttempt, offer_ids]) : null,
     async (fee) => {
       const { summary, coin_spends } = await commands.cancelOffers({ offer_ids, ...fee, auto_submit: false });
       return { fee: summary.fee, payer: null, coin_spends };
@@ -160,10 +161,16 @@ function ChangeForm({
 
       if (cancelCost.cost) {
         // The preview shows the batch total. Reusing it as a per-offer fee would multiply it.
-        await commands.signCoinSpends({
-          coin_spends: cancelCost.cost.coin_spends,
-          auto_submit: true,
-        });
+        try {
+          await commands.signCoinSpends({
+            coin_spends: cancelCost.cost.coin_spends,
+            auto_submit: true,
+          });
+        } catch (error) {
+          // The coins may have changed. Require a fresh preview before retrying.
+          setCancelAttempt((attempt) => attempt + 1);
+          throw error;
+        }
         setIsCancelling(true);
       }
 
