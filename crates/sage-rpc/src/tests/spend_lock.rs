@@ -321,6 +321,57 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
 }
 
 #[tokio::test]
+async fn matching_address_only_mint_preserves_the_handle_warning() -> Result<()> {
+    use super::recipients::{address, confirm, puzzle_hash, store_handle, stored_handle};
+
+    let mut app = TestApp::new().await?;
+    let (_, did_id) = wallet_with_did(&mut app).await?;
+    app.set_transaction_expiration(sage_api::SetTransactionExpiration { seconds: 0 })
+        .await?;
+    store_handle(&app, "alice", puzzle_hash(1), |row| {
+        row.last_sent_puzzle_hash = Some(puzzle_hash(2));
+    })
+    .await?;
+    let draft = app
+        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
+            "mints": [{"address": "@alice"}],
+            "did_id": did_id,
+            "fee": 0,
+            "confirmed_handles": [confirm("alice", address(1))]
+        }))?)
+        .await?;
+    let direct = app
+        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
+            "mints": [{"address": address(1)}],
+            "did_id": did_id,
+            "fee": 0
+        }))?)
+        .await?;
+    // Matching spends need not be returned in the same order.
+    let sorted = |spends: &[sage_api::CoinSpendJson]| {
+        let mut encoded = spends
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        encoded.sort_unstable();
+        anyhow::Ok(encoded)
+    };
+    assert_eq!(sorted(&draft.coin_spends)?, sorted(&direct.coin_spends)?);
+    app.sign_coin_spends(SignCoinSpends {
+        coin_spends: direct.coin_spends,
+        auto_submit: true,
+        partial: false,
+        aggregated_signature: None,
+    })
+    .await?;
+    assert_eq!(
+        stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+        Some(puzzle_hash(2))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn bulk_mint_releases_the_spend_lock_before_loading_the_preview() -> Result<()> {
     let mut app = TestApp::new().await?;
     let (_, did_id) = wallet_with_did(&mut app).await?;
