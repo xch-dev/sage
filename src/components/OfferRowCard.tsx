@@ -1,7 +1,6 @@
 import { OfferRecord } from '@/bindings';
 import { CancelOffersFlow } from '@/components/dialogs/CancelOffersFlow';
 import { DeleteOfferDialog } from '@/components/dialogs/DeleteOfferDialog';
-import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
 import { partialCancelText } from '@/components/PartialOfferProgress';
 import { OfferTileCard, offerSummaryLabel } from '@/components/OfferTileCard';
@@ -41,6 +40,8 @@ import { useNavigate } from 'react-router-dom';
 interface OfferRowCardProps {
   record: OfferRecord;
   refresh: () => void;
+  /** Asks before submitting it. The list does, since this row can go away. */
+  onSubmitToSplash: () => void;
   selectionState?: SelectionState;
   size?: CardSize;
 }
@@ -48,6 +49,7 @@ interface OfferRowCardProps {
 export function OfferRowCard({
   record,
   refresh,
+  onSubmitToSplash,
   selectionState = null,
   size = CardSize.Large,
 }: OfferRowCardProps) {
@@ -56,7 +58,6 @@ export function OfferRowCard({
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
-  const [isSplashOpen, setIsSplashOpen] = useState(false);
   // An expired partial offer can't be taken, but still holds what wasn't.
   const isReclaim = isPartialOffer(record) && record.status === 'expired';
 
@@ -93,7 +94,7 @@ export function OfferRowCard({
             className='cursor-pointer'
             onClick={(e) => {
               e.stopPropagation();
-              setIsSplashOpen(true);
+              onSubmitToSplash();
             }}
             disabled={!canSubmitToSplash(record)}
           >
@@ -183,12 +184,6 @@ export function OfferRowCard({
             .catch(addError)
             .finally(() => setIsDeleteOpen(false));
         }}
-      />
-
-      <SubmitToSplashDialog
-        open={isSplashOpen}
-        onOpenChange={setIsSplashOpen}
-        offerIds={[record.offer_id]}
       />
 
       <CancelOffersFlow

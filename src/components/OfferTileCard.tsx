@@ -1,7 +1,7 @@
 import { Asset, OfferAsset, OfferRecord } from '@/bindings';
 import { formatCompactNumber, formatNumber, formatRelativeTime } from '@/i18n';
 import { hasUnknownTerms, partialFillPercent } from '@/lib/partialOffers';
-import { formatTimestamp, fromMojos } from '@/lib/utils';
+import { formatAddress, formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
@@ -213,6 +213,13 @@ function TileExpiry({ timestamp, height, now }: TileExpiryProps) {
   return null;
 }
 
+/** Its name, or part of its ID if it has none. */
+function identifyAsset(item: OfferAsset): string {
+  const { asset_id, name, ticker } = item.asset;
+  if (name || ticker || !asset_id) return assetName(item);
+  return `${assetName(item)} (${formatAddress(asset_id)})`;
+}
+
 /** Lists assets with their amounts, such as "1.5 XCH, My NFT". */
 export function describeAssets(
   assets: OfferAsset[],
@@ -220,7 +227,7 @@ export function describeAssets(
 ): string {
   return assets
     .map((item) => {
-      const name = assetName(item);
+      const name = identifyAsset(item);
 
       if (unknownAmounts) return t`an unknown amount of ${name}`;
 

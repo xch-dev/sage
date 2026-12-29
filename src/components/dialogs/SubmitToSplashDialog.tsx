@@ -78,6 +78,8 @@ function OpenDialog({
   const [loadState, setLoadState] = useState<'loading' | 'retrying' | 'done'>(
     'loading',
   );
+  /** Why some couldn't be loaded, unless they aren't in the wallet anymore. */
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [hasStarted, setHasStarted] = useState(false);
   const [submitted, setSubmitted] = useState<string[]>([]);
   // Submitting these again wouldn't help, unlike after a problem with the node.
@@ -127,8 +129,11 @@ function OpenDialog({
 
   useEffect(() => {
     let isCurrent = true;
+    let reason: string | null = null;
 
-    fetchOfferRecords(offerIds).then((records) => {
+    fetchOfferRecords(offerIds, (error) => {
+      reason = toCustomError(error).reason;
+    }).then((records) => {
       if (!isCurrent) return;
 
       const trades = records.map(({ offer_id, summary }) => {
@@ -150,6 +155,7 @@ function OpenDialog({
           ]),
         ),
       );
+      setLoadError(reason);
       setLoadState('done');
     });
 
@@ -363,35 +369,55 @@ function OpenDialog({
 
           {!isPreviewComplete && loadState !== 'loading' && (
             <Alert variant='destructive'>
-              <AlertDescription className='space-y-2'>
-                <p>
-                  {isMultiple ? (
-                    <Trans>
-                      Some of the offers couldn&apos;t be loaded. You can submit
-                      them once you can see what they all trade.
-                    </Trans>
-                  ) : (
-                    <Trans>
-                      The offer couldn&apos;t be loaded. You can submit it once
-                      you can see what it trades.
-                    </Trans>
-                  )}
-                </p>
-                {/* It isn't in place of the submit button, so that clicking it
-                    twice can't submit offers that have only just been shown. */}
-                <LoadingButton
-                  variant='outline'
-                  size='sm'
-                  loading={loadState === 'retrying'}
-                  loadingText={t`Loading...`}
-                  onClick={() => {
-                    setLoadState('retrying');
-                    // A new list loads them again, even if it's the same ones.
-                    setOfferIds([...offerIds]);
-                  }}
-                >
-                  <Trans>Try Again</Trans>
-                </LoadingButton>
+              <AlertDescription className='space-y-2 wrap-anywhere'>
+                {loadError === null ? (
+                  <p>
+                    {isMultiple ? (
+                      <Trans>
+                        Some of the offers aren&apos;t in this wallet anymore,
+                        so none were submitted. Close this and select the others
+                        again.
+                      </Trans>
+                    ) : (
+                      <Trans>
+                        The offer isn&apos;t in this wallet anymore, so it
+                        can&apos;t be submitted.
+                      </Trans>
+                    )}
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      {isMultiple ? (
+                        <Trans>
+                          Some of the offers couldn&apos;t be loaded, so none
+                          can be submitted yet.
+                        </Trans>
+                      ) : (
+                        <Trans>
+                          The offer couldn&apos;t be loaded, so it can&apos;t be
+                          submitted yet.
+                        </Trans>
+                      )}
+                    </p>
+                    <p>{loadError}</p>
+                    {/* It isn't in place of the submit button, so that clicking
+                        it twice can't submit offers that were only just shown. */}
+                    <LoadingButton
+                      variant='outline'
+                      size='sm'
+                      loading={loadState === 'retrying'}
+                      loadingText={t`Loading...`}
+                      onClick={() => {
+                        setLoadState('retrying');
+                        // A new list loads them again, even if it's the same ones.
+                        setOfferIds([...offerIds]);
+                      }}
+                    >
+                      <Trans>Try Again</Trans>
+                    </LoadingButton>
+                  </>
+                )}
               </AlertDescription>
             </Alert>
           )}

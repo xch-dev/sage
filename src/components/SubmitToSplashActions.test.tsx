@@ -91,8 +91,16 @@ function wrap(children: ReactNode) {
   );
 }
 
+const onSubmitToSplash = vi.fn();
+
 const row = (status: OfferRecord['status']) =>
-  wrap(<OfferRowCard record={record(status)} refresh={vi.fn()} />);
+  wrap(
+    <OfferRowCard
+      record={record(status)}
+      refresh={vi.fn()}
+      onSubmitToSplash={onSubmitToSplash}
+    />,
+  );
 
 function card(status: OfferRecord['status'], offerId?: string) {
   const { offer, summary } = record(status);
@@ -116,11 +124,17 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe('the Submit to Splash actions', () => {
-  it.each([
-    ['list', row('active')],
-    ['details', card('active', 'abc')],
-  ])('asks about that offer from the %s', (_, ui) => {
-    render(ui);
+  it('asks the list to submit an offer', () => {
+    render(row('active'));
+    expect(onSubmitToSplash).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit to Splash' }));
+
+    expect(onSubmitToSplash).toHaveBeenCalledOnce();
+  });
+
+  it('asks about that offer from the details', () => {
+    render(card('active', 'abc'));
     expect(screen.queryByRole('dialog')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Submit to Splash' }));

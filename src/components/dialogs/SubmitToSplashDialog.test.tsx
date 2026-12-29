@@ -403,23 +403,20 @@ describe('SubmitToSplashDialog', () => {
     });
   });
 
-  it.each([
-    [['a'], 'internal'],
-    [['b', 'a', 'c'], 'internal'],
-    [['b', 'a'], 'not_found'],
-  ])(
+  it.each([[['a']], [['b', 'a', 'c']]])(
     'submits none of %j until it can say what they all trade',
-    async (offerIds, kind) => {
-      const fail = async ({ offer_id }: { offer_id: string }) => {
-        if (offer_id === 'a') throw { kind, reason: 'Error' };
+    async (offerIds) => {
+      commands.getOffer.mockImplementation(async ({ offer_id }) => {
+        if (offer_id === 'a') throw { kind: 'internal', reason: 'Database' };
         return { offer: record(offer_id) };
-      };
-      commands.getOffer.mockImplementation(fail);
+      });
       await open(offerIds);
 
       // Loading it again can fail too.
       for (let attempt = 0; attempt < 2; attempt++) {
-        expect(screen.getByRole('alert').textContent).toMatch(/be loaded/);
+        expect(screen.getByRole('alert').textContent).toMatch(
+          /be loaded.*Database/,
+        );
         expect(button('Submit to Splash').disabled).toBe(true);
         await click('Submit to Splash');
         await click('Try Again');
@@ -440,6 +437,46 @@ describe('SubmitToSplashDialog', () => {
       expect(submittedIds()).toEqual(offerIds);
     },
   );
+
+  it.each([
+    [['a'], /^The offer isn't in this wallet anymore/],
+    [['b', 'a'], /^Some of the offers aren't in this wallet anymore/],
+  ])('submits none of %j when one is gone', async (offerIds, message) => {
+    commands.getOffer.mockImplementation(async ({ offer_id }) => {
+      if (offer_id === 'a') throw { kind: 'not_found', reason: 'Missing' };
+      return { offer: record(offer_id) };
+    });
+    await open(offerIds);
+
+    expect(screen.getByRole('alert').textContent).toMatch(message);
+    // It would only be missing again.
+    expect(screen.queryByRole('button', { name: 'Try Again' })).toBeNull();
+    expect(button('Submit to Splash').disabled).toBe(true);
+    await click('Submit to Splash');
+    expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
+  });
+
+  it('identifies assets that have no name', async () => {
+    const offer = record('a');
+    Object.assign(offer.summary.taker[0].asset, {
+      name: null,
+      ticker: null,
+      asset_id: 'c'.repeat(64),
+    });
+    commands.getOffer.mockResolvedValue({ offer });
+    await open(['a']);
+
+    expect(rows()).toEqual(['2 A for 3 Unknown (cccccccc...cccccccc)']);
+  });
+
+  it('includes offers that are added before it submits', async () => {
+    const change = await openWith(['a']);
+    await change(['a', 'b']);
+    expect(rows()).toEqual(['2 A for 3 XCH', '2 B for 3 XCH']);
+
+    await click('Submit to Splash');
+    expect(submittedIds()).toEqual(['a', 'b']);
+  });
 
   it('cannot submit while it loads the offers again', async () => {
     commands.getOffer.mockRejectedValueOnce({ kind: 'internal', reason: '' });
