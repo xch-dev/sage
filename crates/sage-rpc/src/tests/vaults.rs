@@ -3,14 +3,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use chia_wallet_sdk::{
     chia::puzzle_types::{
-        Memos,
+        Memos, Proof,
         cat::GenesisByCoinIdTailArgs,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
-    clvm_traits::clvm_quote,
+    clvm_traits::{clvm_list, clvm_quote},
     clvm_utils::ToTreeHash,
     clvmr::NodePtr,
-    driver::{CatInfo, CatSpend, P2Singleton, Vault, VaultInfo},
+    driver::{
+        CatInfo, CatSpend, ClawbackV2, OptionContract, OptionInfo, P2Singleton, Vault, VaultInfo,
+    },
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     test::{BlsPair, sign_transaction},
@@ -18,9 +20,10 @@ use chia_wallet_sdk::{
     utils::Address,
 };
 use sage_api::{
-    AddVaultKey, Combine, FindVaults, FoundVault, GetKeys, GetVault, GetVaultRecoveryKit,
-    GetWalletAddress, ImportVault, OutputPurpose, SetChangeAddress, SetNetworkOverride,
-    TransactionInput, VaultKeyKind, VaultKeyRole, VaultState, ViewCoinSpends, WalletKind,
+    AddVaultKey, AssetKind, Combine, FindVaults, FoundVault, GetKeys, GetVault,
+    GetVaultRecoveryKit, GetWalletAddress, ImportVault, OutputPurpose, SetChangeAddress,
+    SetNetworkOverride, TransactionInput, VaultKeyKind, VaultKeyRole, VaultState, ViewCoinSpends,
+    WalletKind,
 };
 use sage_database::{VaultConfig, VaultLayout};
 use sage_wallet::{
@@ -524,6 +527,13 @@ struct OpenVault {
     custody_hash: Bytes32,
 }
 
+/// A coin that the vault lets do this.
+#[derive(Clone, Copy)]
+struct Approval {
+    coin_id: Bytes32,
+    delegated_puzzle_hash: Bytes32,
+}
+
 impl OpenVault {
     async fn new(app: &mut TestApp) -> Result<Self> {
         let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
@@ -568,28 +578,57 @@ impl OpenVault {
         expires_at: Option<u64>,
     ) -> Result<Vec<CoinSpend>> {
         let mut ctx = SpendContext::new();
-        let delegated = ctx.delegated_spend(conditions)?;
-        let spend = self.p2().spend(&mut ctx, self.custody_hash, 1, delegated)?;
+        let (spend, approval) = self.p2_spend(&mut ctx, coin.coin_id(), conditions)?;
         ctx.spend(coin, spend)?;
+        self.approve(&mut ctx, &[approval], target, expires_at)?;
+        Ok(ctx.take())
+    }
 
-        let hash: Bytes32 = ctx.tree_hash(delegated.puzzle).into();
-        let coin_id = ctx.alloc(&coin.coin_id())?;
-        let mut conditions = Conditions::new()
-            .create_coin(target, 1, Memos::None)
-            .send_message(VAULT_MESSAGE_MODE, hash.to_vec().into(), vec![coin_id]);
+    /// Spends the puzzle of the vault's address, along with the message that approves it.
+    fn p2_spend(
+        &self,
+        ctx: &mut SpendContext,
+        coin_id: Bytes32,
+        conditions: Conditions,
+    ) -> Result<(Spend, Approval)> {
+        let delegated = ctx.delegated_spend(conditions)?;
+        let spend = self.p2().spend(ctx, self.custody_hash, 1, delegated)?;
+        let approval = Approval {
+            coin_id,
+            delegated_puzzle_hash: ctx.tree_hash(delegated.puzzle).into(),
+        };
+        Ok((spend, approval))
+    }
+
+    /// Recreates the vault with the puzzle hash, and approves what the coins do.
+    fn approve(
+        &self,
+        ctx: &mut SpendContext,
+        approvals: &[Approval],
+        target: Bytes32,
+        expires_at: Option<u64>,
+    ) -> Result<()> {
+        let mut conditions = Conditions::new().create_coin(target, 1, Memos::None);
+        for approval in approvals {
+            conditions = conditions.send_message(
+                VAULT_MESSAGE_MODE,
+                approval.delegated_puzzle_hash.to_vec().into(),
+                vec![ctx.alloc(&approval.coin_id)?],
+            );
+        }
         if let Some(expires_at) = expires_at {
             conditions = conditions.assert_before_seconds_absolute(expires_at);
         }
 
         let delegated = ctx.delegated_spend(conditions)?;
         let spend = spend_custody_side(
-            &mut ctx,
+            ctx,
             &VaultLayout::Active(self.config.clone()),
             delegated,
             &[secret_key(1).public_key()],
         )?;
-        self.vault.spend(&mut ctx, &spend)?;
-        Ok(ctx.take())
+        self.vault.spend(ctx, &spend)?;
+        Ok(())
     }
 }
 
@@ -672,6 +711,7 @@ async fn test_sign_coin_spends_for_a_vault() -> Result<()> {
     Ok(())
 }
 
+/// Views a request that only has what Sage can identify.
 async fn view_for_signing(
     app: &TestApp,
     coin_spends: &[CoinSpend],
@@ -683,7 +723,161 @@ async fn view_for_signing(
         })
         .await?
         .summary;
+    assert!(summary.unidentified.is_empty());
     Ok(summary.inputs)
+}
+
+/// A coin that the vault approves can have anything around the puzzle of its address.
+#[tokio::test]
+async fn test_requests_with_unidentified_coins() -> Result<()> {
+    let mut app = connected_app().await?;
+    let vault = OpenVault::new(&mut app).await?;
+    let mut ctx = SpendContext::new();
+    let sent = |amount| Conditions::new().create_coin(Bytes32::new([8; 32]), amount, Memos::None);
+    let soon = Some(unix_time()? + 1000);
+
+    let coin = app.sim.lock().await.new_coin(vault.address(), 1000);
+    let (spend, approved_xch) = vault.p2_spend(&mut ctx, coin.coin_id(), sent(1000))?;
+    ctx.spend(coin, spend)?;
+
+    let info = CatInfo::new(Bytes32::new([6; 32]), None, vault.address());
+    let issued = Coin::new(Bytes32::new([5; 32]), info.puzzle_hash().into(), 1000);
+    let cat = Cat::new(issued, None, info).child(vault.address(), 1000);
+    let (spend, approved_cat) = vault.p2_spend(&mut ctx, cat.coin.coin_id(), sent(1000))?;
+    Cat::spend_all(&mut ctx, &[CatSpend::new(cat, spend)])?;
+
+    // Somebody else can create a clawback for the vault, which it hasn't saved yet.
+    let clawback = ClawbackV2::new(vault.address(), Bytes32::new([8; 32]), 1 << 40, 1000, false);
+    let clawback_hash = clawback.tree_hash().into();
+    let memos = ctx.memos(&(Bytes32::new([8; 32]), (clawback.memo(), ())))?;
+    let created = ctx.delegated_spend(sent(0).create_coin(clawback_hash, 1000, memos))?;
+    let parent = Coin::new(
+        Bytes32::new([3; 32]),
+        ctx.tree_hash(created.puzzle).into(),
+        1000,
+    );
+    ctx.spend(parent, created)?;
+    let returned = Coin::new(parent.coin_id(), clawback_hash, 1000);
+    let (spend, approved_clawback) = vault.p2_spend(&mut ctx, returned.coin_id(), sent(1000))?;
+    let spend = clawback.sender_spend(&mut ctx, spend)?;
+    ctx.spend(returned, spend)?;
+    let known = ctx.take();
+    let approved_known = [approved_xch, approved_cat, approved_clawback];
+
+    // This only runs the puzzle that it's given in the solution, but any layer would do.
+    let wrapper = ctx.alloc(&clvm_list!(2, 2, 3))?;
+    let wrapper_hash = ctx.tree_hash(wrapper).into();
+    let unknown = Coin::new(Bytes32::new([4; 32]), wrapper_hash, 3);
+    let (inner, approved_unknown) = vault.p2_spend(&mut ctx, unknown.coin_id(), sent(3))?;
+    let solution = ctx.alloc(&(inner.puzzle, inner.solution))?;
+    ctx.spend(unknown, Spend::new(wrapper, solution))?;
+    let unknown_spends = ctx.take();
+
+    // This one comes from the vault's own XCH, so there's nothing else in it.
+    let parent = Coin::new(Bytes32::new([5; 32]), vault.address(), 3);
+    let created = Conditions::new().create_coin(wrapper_hash, 3, Memos::None);
+    let (spend, approved_parent) = vault.p2_spend(&mut ctx, parent.coin_id(), created)?;
+    ctx.spend(parent, spend)?;
+    let own = Coin::new(parent.coin_id(), wrapper_hash, 3);
+    let (inner, approved_own) = vault.p2_spend(&mut ctx, own.coin_id(), sent(3))?;
+    let solution = ctx.alloc(&(inner.puzzle, inner.solution))?;
+    ctx.spend(own, Spend::new(wrapper, solution))?;
+    let own_spends = ctx.take();
+
+    // The vault gives up an option for something that isn't known, and that it might not even get.
+    let paid = Conditions::new().create_coin(vault.address(), 5, Memos::None);
+    let paid = ctx.delegated_spend(paid)?;
+    let held_hash = ctx.tree_hash(paid.puzzle).into();
+    let held = Coin::new(Bytes32::new([4; 32]), held_hash, 5);
+    ctx.spend(held, paid)?;
+    let info = OptionInfo::new(
+        Bytes32::new([7; 32]),
+        held.coin_id(),
+        Bytes32::new([7; 32]),
+        vault.address(),
+    );
+    let option = OptionContract::new(
+        Coin::new(Bytes32::new([7; 32]), info.puzzle_hash().into(), 1),
+        Proof::Lineage(LineageProof {
+            parent_parent_coin_info: Bytes32::new([7; 32]),
+            parent_inner_puzzle_hash: Bytes32::new([7; 32]),
+            parent_amount: 1,
+        }),
+        info,
+    );
+    let held_coin_id = ctx.alloc(&held.coin_id())?;
+    let exercised = Conditions::new()
+        .send_message(
+            23,
+            info.underlying_delegated_puzzle_hash.into(),
+            vec![held_coin_id],
+        )
+        .melt_singleton();
+    let (spend, approved_option) = vault.p2_spend(&mut ctx, option.coin.coin_id(), exercised)?;
+    option.spend(&mut ctx, spend)?;
+    let option_spends = ctx.take();
+
+    for (coin_spends, approvals, unidentified) in [
+        (known.clone(), approved_known.to_vec(), vec![]),
+        (
+            unknown_spends.clone(),
+            vec![approved_unknown],
+            vec![unknown],
+        ),
+        (
+            [known.clone(), unknown_spends.clone()].concat(),
+            [&approved_known[..], &[approved_unknown]].concat(),
+            vec![unknown],
+        ),
+        // The vault has nothing to do with the coin here.
+        (
+            [known, unknown_spends].concat(),
+            approved_known.to_vec(),
+            vec![],
+        ),
+        (own_spends, vec![approved_parent, approved_own], vec![]),
+        (option_spends, vec![approved_option], vec![held]),
+    ] {
+        vault.approve(&mut ctx, &approvals, vault.custody_hash, soon)?;
+        let summary = app
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends: coin_spends
+                    .iter()
+                    .chain(&ctx.take())
+                    .map(json_spend)
+                    .collect(),
+                for_signing: false,
+            })
+            .await?
+            .summary;
+        let found: Vec<_> = summary
+            .unidentified
+            .iter()
+            .map(|coin| (coin.coin_id.clone(), coin.amount.to_u64()))
+            .collect();
+        let expected: Vec<_> = unidentified
+            .iter()
+            .map(|coin| (hex::encode(coin.coin_id()), Some(coin.amount)))
+            .collect();
+        assert_eq!(found, expected);
+
+        // What the option holds isn't certain to go to the vault, so it could lose the option.
+        if unidentified == [held] {
+            let lost: Vec<_> = summary
+                .unaccounted
+                .iter()
+                .map(|lost| {
+                    (
+                        lost.asset.as_ref().map(|asset| asset.kind),
+                        lost.amount.to_u64(),
+                    )
+                })
+                .collect();
+            assert_eq!(lost, [(Some(AssetKind::Option), Some(1))]);
+        }
+    }
+
+    Ok(())
 }
 
 /// Nobody is named who might not get what the vault pays.
@@ -741,7 +935,12 @@ async fn test_requests_show_where_the_money_goes() -> Result<()> {
         .flat_map(|input| input.outputs)
         .map(|output| (output.address, output.receiving, output.purpose))
         .collect();
-    assert!(outputs.contains(&(address(merchant)?, false, Some(OutputPurpose::Trade))));
+    assert!(outputs.contains(&(address(settlement)?, false, Some(OutputPurpose::Trade))));
+    assert!(
+        !outputs
+            .iter()
+            .any(|(to, ..)| Some(to) == address(merchant).ok().as_ref())
+    );
     assert!(outputs.contains(&(address(vault.address())?, true, None)));
 
     Ok(())

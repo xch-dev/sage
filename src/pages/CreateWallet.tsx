@@ -46,20 +46,20 @@ export default function CreateWallet() {
   const [use24Words, setUse24Words] = useState(true);
   const [saveMnemonic, setSaveMnemonic] = useState(true);
   const { mnemonic, regenerate } = useNewWords(use24Words);
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [verifiedPhrase, setVerifiedPhrase] = useState<string | null>(null);
   const headingRef = useStepFocus(step);
 
   const form = useForm<WalletNameValues>({
     defaultValues: { name: '', emoji: null },
   });
 
-  const create = () => {
+  const create = (phrase: string) => {
     const { name, emoji } = form.getValues();
 
     addWallet(
       commands.importWallet({
         name,
-        key: mnemonic,
+        key: phrase,
         // The initial sync status needs a receive address before background sync starts.
         derivation_index: 1,
         save_secrets: saveMnemonic,
@@ -158,13 +158,13 @@ export default function CreateWallet() {
               pending={pending}
               submitLabel={<Trans>Create Wallet</Trans>}
               onBack={() => setStep(WORDS_STEP)}
-              onDone={() => (saveMnemonic ? create() : setIsConfirmOpen(true))}
+              onDone={() => (saveMnemonic ? create(mnemonic) : setVerifiedPhrase(mnemonic))}
             />
           )}
         </Column>
       </Container>
 
-      <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
+      <Dialog open={verifiedPhrase !== null} onOpenChange={(open) => { if (!open) setVerifiedPhrase(null); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -179,13 +179,13 @@ export default function CreateWallet() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant='outline' onClick={() => setIsConfirmOpen(false)}>
+            <Button variant='outline' onClick={() => setVerifiedPhrase(null)}>
               <Trans>Cancel</Trans>
             </Button>
             <Button
               onClick={() => {
-                setIsConfirmOpen(false);
-                create();
+                setVerifiedPhrase(null);
+                if (verifiedPhrase) create(verifiedPhrase);
               }}
             >
               <Trans>Create Wallet</Trans>

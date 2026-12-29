@@ -19,7 +19,8 @@ use sage_database::{
 };
 use sage_wallet::{
     Offered, PendingVaultSpend, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer,
-    Wallet, WalletError, WalletKind, combine_offers, offer_royalty_amounts, sort_offer,
+    Wallet, WalletError, WalletKind, check_usual_conditions, combine_offers, offer_royalty_amounts,
+    sort_offer,
 };
 use tracing::{debug, warn};
 
@@ -81,6 +82,23 @@ struct AssetToOffer {
     amount: u64,
     royalty: u64,
     is_requested: bool,
+}
+
+/// An approval without a hidden puzzle hash must never pick up newly learned terms.
+pub(super) async fn requested_cat_terms(
+    wallet: &Wallet,
+    asset_id: Bytes32,
+    hidden_puzzle_hash: Option<String>,
+    require_explicit_terms: bool,
+) -> Result<Option<Bytes32>> {
+    if let Some(hash) = hidden_puzzle_hash {
+        return Ok(Some(parse_hash(hash)?));
+    }
+    let known = wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?;
+    if require_explicit_terms && known.is_some() {
+        return Err(Error::OfferRevocationTerms);
+    }
+    Ok(known)
 }
 
 impl Sage {
@@ -343,11 +361,20 @@ impl Sage {
 
             if let Some(asset_id) = asset_id {
                 if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
-                    let hidden_puzzle_hash = if let Some(hidden_puzzle_hash) = hidden_puzzle_hash {
-                        Some(parse_hash(hidden_puzzle_hash)?)
-                    } else {
-                        wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?
-                    };
+                    let hidden_puzzle_hash = requested_cat_terms(
+                        wallet,
+                        asset_id,
+                        hidden_puzzle_hash,
+                        req.require_explicit_terms,
+                    )
+                    .await?;
+
+                    if self
+                        .has_other_revocation_terms(asset_id, hidden_puzzle_hash, true)
+                        .await?
+                    {
+                        return Err(Error::OfferRevocationTerms);
+                    }
 
                     let requested_cat = requested.cats.entry(asset_id).or_insert(RequestedCat {
                         amount: 0,
@@ -397,6 +424,15 @@ impl Sage {
             }
         }
 
+        self.check_received_options(
+            requested
+                .options
+                .iter()
+                .map(|(&id, &info)| (id, info))
+                .collect(),
+        )
+        .await?;
+
         Ok((offered, requested, info))
     }
 
@@ -427,19 +463,6 @@ impl Sage {
             return Err(Error::OfferExpired);
         }
 
-        let parsed_offer = Offer::from_spend_bundle(&mut Allocator::new(), &offer)?;
-        let asset_info = parsed_offer.asset_info();
-
-        for &asset_id in asset_info.cats() {
-            let hidden_puzzle_hash = asset_info
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
-            if self.has_other_terms(asset_id, hidden_puzzle_hash).await? {
-                return Err(WalletError::OtherTokenTerms(asset_id).into());
-            }
-        }
-
         // The handle NFTs are checked right before the offer is taken, rather than relying
         // on the check made when it was viewed.
         if let Some(handle_nft) = self
@@ -459,6 +482,35 @@ impl Sage {
                     .unwrap_or_else(|| handle_nft.handle.clone()),
             ));
         }
+
+        let parsed = Offer::from_spend_bundle(&mut SpendContext::new(), &offer)?;
+        check_requested_singletons(&parsed)?;
+
+        for &asset_id in parsed.asset_info().cats() {
+            let hidden_puzzle_hash = parsed
+                .asset_info()
+                .cat(asset_id)
+                .and_then(|cat| cat.hidden_puzzle_hash);
+            let is_received = !parsed.requested_payments().cats.contains_key(&asset_id);
+
+            if self
+                .has_other_revocation_terms(asset_id, hidden_puzzle_hash, is_received)
+                .await?
+            {
+                return Err(Error::OfferRevocationTerms);
+            }
+        }
+
+        // The offered options are checked again as well.
+        self.check_received_options(
+            parsed
+                .offered_coins()
+                .options
+                .iter()
+                .map(|(&launcher_id, option)| (launcher_id, offered_option_info(option)))
+                .collect(),
+        )
+        .await?;
 
         let taken = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .take_offer(offer.clone(), fee)
@@ -632,6 +684,8 @@ impl Sage {
 
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_usual_conditions(&spend_bundle.coin_spends)?;
+        check_requested_singletons(&offer)?;
         let mut coin_ids = Vec::new();
 
         for coin_spend in offer.cancellable_coin_spends()? {
@@ -684,6 +738,9 @@ impl Sage {
         }
 
         for option in offer.offered_coins().options.values() {
+            self.offer_option(option.info.launcher_id, offered_option_info(option))
+                .await?;
+
             option_rows.push(AssetToOffer {
                 offer_id,
                 is_requested: false,
@@ -724,7 +781,8 @@ impl Sage {
         }
 
         for &launcher_id in offer.requested_payments().options.keys() {
-            self.cache_option(launcher_id).await?;
+            self.offer_option(launcher_id, requested_option_info(&offer, launcher_id)?)
+                .await?;
 
             nft_rows.push(AssetToOffer {
                 offer_id,
@@ -1037,21 +1095,22 @@ impl Sage {
                 )
             });
 
+            // What an option holds isn't known if it couldn't be verified, but the offer still is.
             let option_assets = if asset.kind == AssetKind::Option {
-                let Some(row) = wallet.db.option_assets(asset.hash).await? else {
-                    return Err(Error::MissingOfferOption {
-                        offer_id: offer.offer_id,
-                        option_id: asset.hash,
-                    });
-                };
-
-                Some(OptionAssets {
-                    underlying_asset: self.encode_asset(row.underlying_asset)?,
-                    underlying_amount: Amount::u64(row.underlying_amount),
-                    strike_asset: self.encode_asset(row.strike_asset)?,
-                    strike_amount: Amount::u64(row.strike_amount),
-                    expiration_seconds: row.expiration_seconds,
-                })
+                wallet
+                    .db
+                    .option_assets(asset.hash)
+                    .await?
+                    .map(|row| {
+                        Result::Ok(OptionAssets {
+                            underlying_asset: self.encode_asset(row.underlying_asset)?,
+                            underlying_amount: Amount::u64(row.underlying_amount),
+                            strike_asset: self.encode_asset(row.strike_asset)?,
+                            strike_amount: Amount::u64(row.strike_amount),
+                            expiration_seconds: row.expiration_seconds,
+                        })
+                    })
+                    .transpose()?
             } else {
                 None
             };

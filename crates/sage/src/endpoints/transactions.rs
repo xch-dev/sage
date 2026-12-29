@@ -724,15 +724,7 @@ impl Sage {
         }
 
         Ok(ViewCoinSpendsResponse {
-            summary: self
-                .summarize(
-                    coin_spends,
-                    ConfirmationInfo {
-                        is_request: true,
-                        ..Default::default()
-                    },
-                )
-                .await?,
+            summary: self.summarize_request(coin_spends).await?,
         })
     }
 

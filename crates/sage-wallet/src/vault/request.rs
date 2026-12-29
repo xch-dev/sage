@@ -25,7 +25,7 @@ use itertools::Itertools;
 use crate::{
     Announcement, CheckedVaultSpends, ChildKind, CoinKind, PendingVaultSpend, RequestedTransaction,
     Transaction, TransactionInput, TransactionOutput, VaultCheck, VaultSafetyError, Wallet,
-    WalletError, authorizing_spend, find_unaccounted, p2_spend, parse_payments,
+    WalletError, authorizing_spend, find_exercised, find_unaccounted, p2_spend, parse_payments,
     parse_vault_address, run_usual_conditions, vault::token_rules::has_unknown_rules,
 };
 
@@ -193,15 +193,73 @@ impl Wallet {
             .into_iter()
             .flat_map(|input| input.outputs);
         let mut received_coin_ids = HashSet::new();
+        let mut created_clawbacks = HashSet::new();
 
         for output in outputs {
+            if output.kind.clawback_puzzle_hashes().is_some() {
+                created_clawbacks.insert(output.coin.coin_id());
+            }
+
             if self.is_paid_by(&output).await? {
                 received_coin_ids.insert(output.coin.coin_id());
             }
         }
 
-        split_request(self.launcher_id()?, coin_spends, &received_coin_ids)
+        let launcher_id = self.launcher_id()?;
+        let mut requested = split_request(launcher_id, coin_spends.clone(), &received_coin_ids)?;
+
+        let given = given_away(launcher_id, &coin_spends, &requested.certain)?;
+        requested.unidentified = self
+            .find_unidentified(given.into_iter(), &requested.exercised, &created_clawbacks)
+            .await?;
+
+        Ok(requested)
     }
+}
+
+/// The vault's coin and the ones that it approves, if the transaction spends it.
+fn find_approved(
+    launcher_id: Bytes32,
+    coin_spends: &[CoinSpend],
+) -> Result<HashSet<Bytes32>, WalletError> {
+    Ok(PendingVaultSpend::find(launcher_id, coin_spends)
+        .and_then(|vault_spend| {
+            coin_spends
+                .iter()
+                .find(|spend| spend.coin == vault_spend.coin)
+        })
+        .map(approved_coin_ids)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// The coins that the vault gives away. The vault's own coin isn't one of them, and those that come
+/// from the others only have what's already shown.
+fn given_away<'a>(
+    launcher_id: Bytes32,
+    coin_spends: &[CoinSpend],
+    certain: &'a Transaction,
+) -> Result<Vec<&'a TransactionInput>, WalletError> {
+    let vault_coin = PendingVaultSpend::find(launcher_id, coin_spends).map(|spend| spend.coin);
+    let approved = find_approved(launcher_id, coin_spends)?;
+    let given: Vec<&TransactionInput> = certain
+        .inputs
+        .iter()
+        .filter(|input| {
+            let coin = input.coin_spend.coin;
+            Some(coin) != vault_coin && approved.contains(&coin.coin_id())
+        })
+        .collect();
+    let created: HashSet<Bytes32> = given
+        .iter()
+        .flat_map(|input| &input.outputs)
+        .map(|output| output.coin.coin_id())
+        .collect();
+
+    Ok(given
+        .into_iter()
+        .filter(|input| !created.contains(&input.coin_spend.coin.coin_id()))
+        .collect())
 }
 
 /// The vault's coin, and the ones that it sends a message to. That approves exactly what they do, which
@@ -309,15 +367,7 @@ pub(crate) fn split_request(
     coin_spends: Vec<CoinSpend>,
     received_coin_ids: &HashSet<Bytes32>,
 ) -> Result<RequestedTransaction, WalletError> {
-    let approved = PendingVaultSpend::find(launcher_id, &coin_spends)
-        .and_then(|vault_spend| {
-            coin_spends
-                .iter()
-                .find(|spend| spend.coin == vault_spend.coin)
-        })
-        .map(approved_coin_ids)
-        .transpose()?
-        .unwrap_or_default();
+    let approved = find_approved(launcher_id, &coin_spends)?;
     let added = added_amounts(&coin_spends, &approved)?;
 
     let mut transaction = Transaction::from_coin_spends(coin_spends)?;
@@ -349,6 +399,9 @@ pub(crate) fn split_request(
         .filter(|input| is_certain(input))
         .flat_map(|input| input.assertions.iter().copied())
         .collect();
+    let is_own = |coin_id: &Bytes32| approved.contains(coin_id);
+    // Even if all that an option holds is a payment that isn't guaranteed.
+    let exercised = find_exercised(&transaction, is_own);
     let mut inputs = Vec::new();
     let mut unguaranteed = Vec::new();
 
@@ -407,9 +460,13 @@ pub(crate) fn split_request(
     transaction.inputs = inputs;
 
     Ok(RequestedTransaction {
-        unaccounted: find_unaccounted(&transaction, |coin_id| approved.contains(coin_id)),
+        // An option is lost if what it holds is only for a payment that isn't guaranteed.
+        unaccounted: find_unaccounted(&transaction, &find_exercised(&transaction, is_own), is_own),
         certain: transaction,
         unguaranteed,
+        exercised,
+        // This needs the wallet's database.
+        unidentified: Vec::new(),
     })
 }
 

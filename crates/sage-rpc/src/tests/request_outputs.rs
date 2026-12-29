@@ -61,7 +61,10 @@ impl Requester {
         let coin_spends = coin_spends.iter().map(json_spend).collect();
         let response = self
             .app
-            .view_coin_spends(ViewCoinSpends { coin_spends })
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends,
+                for_signing: false,
+            })
             .await?;
         Ok(response.summary)
     }
@@ -468,6 +471,8 @@ async fn payments_of_a_swap_are_guaranteed() -> Result<()> {
             coin_ids: None,
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            never_expires: None,
+            reserve_coins: None,
         })
         .await?
         .offer;
@@ -498,7 +503,12 @@ async fn payments_of_a_swap_are_guaranteed() -> Result<()> {
             .collect::<Vec<_>>()
     };
     let view = async |coin_spends| {
-        let response = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+        let response = app
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends,
+                for_signing: false,
+            })
+            .await?;
         anyhow::Ok(response.summary)
     };
 
@@ -632,6 +642,7 @@ async fn test_unusual_conditions_in_requests() -> Result<()> {
                 .app
                 .view_coin_spends(ViewCoinSpends {
                     coin_spends: coin_spends.clone(),
+                    for_signing: false,
                 })
                 .await
                 .map(|_| ());

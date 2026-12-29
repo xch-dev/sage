@@ -2,10 +2,12 @@ import { fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 import {
+  Amount,
   Asset,
   TransactionInput,
   TransactionOutput,
   TransactionSummary,
+  UnaccountedAsset,
   Unit,
 } from '@/bindings';
 import { formatNumber } from '@/i18n';
@@ -15,6 +17,8 @@ export interface SpentCoin {
   badge: string;
   label: string;
   coinId: string;
+  /** Whether it's a CAT that its issuer can take back. */
+  isRevocable?: boolean;
 }
 
 export interface CreatedCoin {
@@ -28,8 +32,12 @@ export interface CreatedCoin {
   toSelf: boolean;
   /** Whether it's worth nothing, and only there so that a recovery key can find the vault. */
   isMarker: boolean;
+  /** What others can still do with the output. */
+  warnings: string[];
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
   assetKey: string;
+  /** Whether it's a CAT that its issuer can take back. */
+  isRevocable?: boolean;
   /** Raw amount and display unit, for fungible assets (XCH and CATs) only. */
   fungible?: FungibleAmount;
 }
@@ -40,15 +48,31 @@ export interface FungibleAmount {
   ticker: string;
 }
 
+export interface UnaccountedItem {
+  /** How much of what it is. */
+  label: string;
+  /** What tells it apart from others with the same name, unless it's XCH. */
+  assetId: string | null;
+}
+
+export interface UnidentifiedItem {
+  /** The XCH in it, which might not be all that it's worth. */
+  label: string;
+  coinId: string;
+}
+
 export interface CalculatedTransaction {
   spent: SpentCoin[];
   created: CreatedCoin[];
   /**
-   * Spent coins that Sage can't describe, so they aren't in the lists: XCH that isn't this
-   * wallet's, or a kind it doesn't recognize. A coin that only links others isn't counted, such as
-   * the launcher of a new NFT, since both the coins it comes from and goes to are accounted for.
+   * Whether it does something to the vault itself, which has no asset. The coins of others don't
+   * either, unless the transaction was made elsewhere.
    */
-  unlistedCoins: number;
+  changesVault: boolean;
+  /** What the wallet would sign away without it being certain where that goes. */
+  unaccounted: UnaccountedItem[];
+  /** The coins that the wallet would sign away, although it can't tell what they are. */
+  unidentified: UnidentifiedItem[];
 }
 
 export function calculateTransaction(
@@ -67,12 +91,28 @@ export function calculateTransaction(
     inputs.flatMap((input) => input.outputs.map((output) => output.coin_id)),
   );
 
+  const unidentified = summary.unidentified ?? [];
+  const unidentifiedCoinIds = new Set(unidentified.map((coin) => coin.coin_id));
+
+  const spendXch = (
+    coinId: string,
+    mojos: Amount | BigNumber,
+    badge = 'Chia',
+  ) => {
+    spent.push({
+      badge,
+      label: formatFungibleAmount({ ...xch, mojos: BigNumber(mojos) }),
+      coinId,
+      sort: 1,
+    });
+  };
+
   const addXch = (
-    amount: BigNumber,
     recipient: ReturnType<typeof outputRecipient>,
+    mojos: BigNumber,
   ) => {
     const fungible = {
-      mojos: amount,
+      mojos,
       precision: xch.precision,
       ticker: xch.ticker,
     };
@@ -89,69 +129,49 @@ export function calculateTransaction(
   };
 
   // Tokens are made out of XCH, which isn't worth the same afterwards.
-  const addTokensMadeOf = (
-    token: Asset | null | undefined,
-    amount: BigNumber,
-    coinId: string,
-  ) => {
+  const addXchForTokens = (output: TransactionOutput) => {
+    const token = inputAssets.get(output.coin_id);
     if (token?.kind !== 'token' || !token.asset_id) return;
 
     const ticker = token.ticker || 'CAT';
-    addXch(amount, {
-      coinId,
-      address: t`New ${ticker} tokens`,
-      toSelf: false,
-      isMarker: false,
-    });
+    addXch(
+      {
+        coinId: output.coin_id,
+        address: t`New ${ticker} tokens`,
+        toSelf: false,
+        isMarker: false,
+        warnings: [],
+      },
+      BigNumber(output.amount),
+    );
   };
-
-  // A token's coins can also create more than they hold, out of XCH that other coins leave over.
-  for (const [assetId, coins] of groupTokenInputs(inputs)) {
-    const issued = coins
-      .flatMap((coin) => coin.outputs)
-      .reduce((total, output) => total.plus(output.amount), BigNumber(0))
-      .minus(
-        coins.reduce((total, coin) => total.plus(coin.amount), BigNumber(0)),
-      );
-
-    if (issued.gt(0)) {
-      addTokensMadeOf(coins[0].asset, issued, `${assetId}-xch`);
-    }
-  }
 
   for (const input of inputs) {
     const isEphemeral = outputCoinIds.has(input.coin_id);
 
     if (input.asset && !input.asset.asset_id) {
       if (!isEphemeral) {
-        spent.push({
-          badge: 'Chia',
-          label: formatFungibleAmount({
-            mojos: BigNumber(input.amount),
-            precision: xch.precision,
-            ticker: xch.ticker,
-          }),
-          coinId: input.coin_id,
-          sort: 1,
-        });
+        const isUnidentified = unidentifiedCoinIds.has(input.coin_id);
+        spendXch(
+          input.coin_id,
+          input.amount,
+          isUnidentified ? t`Unidentified` : undefined,
+        );
       }
 
       for (const output of input.outputs) {
         if (inputCoinIds.has(output.coin_id)) {
-          addTokensMadeOf(
-            inputAssets.get(output.coin_id),
-            BigNumber(output.amount),
-            output.coin_id,
-          );
+          addXchForTokens(output);
           continue;
         }
 
-        addXch(BigNumber(output.amount), outputRecipient(output));
+        addXch(outputRecipient(output), BigNumber(output.amount));
       }
     }
 
     if (input.asset?.kind === 'token' && input.asset.asset_id) {
       const ticker = input.asset.ticker || 'CAT';
+      const isRevocable = !!input.asset.revocation_address;
 
       if (!isEphemeral) {
         spent.push({
@@ -162,6 +182,7 @@ export function calculateTransaction(
             ticker,
           }),
           coinId: input.coin_id,
+          isRevocable,
           sort: 2,
         });
       }
@@ -183,6 +204,7 @@ export function calculateTransaction(
           assetKey: `cat:${input.asset.asset_id}`,
           fungible,
           asset: input.asset,
+          isRevocable,
           ...outputRecipient(output),
           sort: 2,
         });
@@ -190,82 +212,109 @@ export function calculateTransaction(
     }
 
     if (input.asset && input.asset.kind !== 'token') {
-      const { badge, label, sort } = describeSingleton(input.asset);
+      const singleton = describeSingleton(input.asset);
 
       if (!isEphemeral) {
-        spent.push({ badge, label, coinId: input.coin_id, sort });
+        spent.push({ ...singleton, coinId: input.coin_id });
+
+        // It usually has 1 mojo. If it has more, that's XCH that goes wherever it does.
+        const held = BigNumber(input.amount).minus(1);
+        if (held.gt(0)) spendXch(input.coin_id, held);
       }
 
       for (const output of input.outputs) {
         const amount = BigNumber(output.amount);
-        const isAsset = amount.mod(2).eq(1);
+        // Only an odd amount is the singleton itself. Anything else it creates is XCH.
+        const isXch = amount.mod(2).eq(0);
 
         if (inputCoinIds.has(output.coin_id)) {
-          if (!isAsset) {
-            addTokensMadeOf(
-              inputAssets.get(output.coin_id),
-              amount,
-              output.coin_id,
-            );
-          }
+          if (isXch) addXchForTokens(output);
           continue;
         }
 
         const recipient = outputRecipient(output);
 
-        // Only the odd one is the asset itself. Its coin can make others, which are XCH.
-        if (!isAsset) {
-          addXch(amount, recipient);
+        if (isXch) {
+          if (!amount.isZero()) addXch(recipient, amount);
           continue;
         }
 
         created.push({
-          badge,
-          label,
-          assetKey: `${input.asset.kind}:${input.asset.asset_id ?? input.coin_id}`,
+          ...singleton,
+          assetKey: singletonKey(input),
           asset: input.asset,
           ...recipient,
-          sort,
         });
 
-        // It can also hold more than it needs to, and whoever gets it can take that out.
-        if (amount.gt(1)) {
-          addXch(amount.minus(1), {
-            ...recipient,
-            coinId: `${recipient.coinId}-xch`,
-          });
-        }
+        if (amount.gt(1)) addXch(recipient, amount.minus(1));
       }
+    }
+  }
+
+  const unguaranteed = summary.unguaranteed_payments ?? [];
+  if (unguaranteed.length > 0) {
+    // Whoever sends these could leave them out, so what they spend isn't listed.
+    const payments = calculateTransaction(xch, {
+      ...summary,
+      inputs: unguaranteed,
+      unguaranteed_payments: [],
+    });
+    const warning = t`This payment isn't guaranteed. You might not receive it, even after you sign.`;
+
+    for (const payment of payments.created) {
+      created.push({
+        ...payment,
+        toSelf: true,
+        warnings: [warning, ...payment.warnings],
+      });
     }
   }
 
   return {
     spent: spent.sort((a, b) => a.sort - b.sort),
     created: created.sort((a, b) => a.sort - b.sort),
-    unlistedCoins: inputs.filter(
-      (input) =>
-        input.asset === null &&
-        !(
-          outputCoinIds.has(input.coin_id) &&
-          input.outputs.length > 0 &&
-          input.outputs.every((output) => inputCoinIds.has(output.coin_id))
-        ),
-    ).length,
+    changesVault: inputs.some((input) => input.asset === null),
+    unaccounted: (summary.unaccounted ?? []).map((item) =>
+      describeUnaccounted(xch, item),
+    ),
+    unidentified: unidentified.map(({ coin_id, amount }) => ({
+      label: formatFungibleAmount({ ...xch, mojos: BigNumber(amount) }),
+      coinId: coin_id,
+    })),
   };
 }
 
-function groupTokenInputs(inputs: TransactionInput[]) {
-  const groups = new Map<string, TransactionInput[]>();
+function describeUnaccounted(
+  xch: Unit,
+  { asset, amount }: UnaccountedAsset,
+): UnaccountedItem {
+  const assetId = asset?.asset_id ?? null;
 
-  for (const input of inputs) {
-    if (input.asset?.kind !== 'token' || !input.asset.asset_id) continue;
-
-    const group = groups.get(input.asset.asset_id);
-    if (group) group.push(input);
-    else groups.set(input.asset.asset_id, [input]);
+  if (!asset || !assetId) {
+    return {
+      label: formatFungibleAmount({ ...xch, mojos: BigNumber(amount) }),
+      assetId,
+    };
   }
 
-  return groups;
+  if (asset.kind === 'token') {
+    const ticker = asset.ticker || 'CAT';
+    return {
+      label: formatFungibleAmount({
+        mojos: BigNumber(amount),
+        precision: 3,
+        ticker,
+      }),
+      assetId,
+    };
+  }
+
+  const { badge, label } = describeSingleton(asset);
+  return { label: `${badge} ${label}`, assetId };
+}
+
+function singletonKey({ asset, coin_id }: TransactionInput) {
+  return `${asset?.kind}:${asset?.asset_id ?? coin_id}`;
 }
 
 function describeSingleton({ kind, name }: Asset) {
@@ -296,14 +345,27 @@ function xchAsset({ ticker, precision }: Unit): Asset {
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
   const isMarker = output.purpose === 'vault_marker';
+  const warnings: string[] = [];
   let address = output.address;
 
   if (output.burning) address = t`Permanently Burned`;
   else if (toSelf) address = t`You`;
   else if (isMarker) address = t`Lets your recovery key find this vault`;
   else if (output.purpose === 'trade') address = t`Whoever completes the trade`;
+  else if (output.clawback) address = output.clawback.receiver_address;
 
-  return { coinId: output.coin_id, address, toSelf, isMarker };
+  if (output.clawback) {
+    const sender = output.clawback.sender_address;
+    warnings.push(t`Until it's claimed, this can be taken back by ${sender}`);
+  }
+
+  if (output.is_recoverable) {
+    warnings.push(
+      t`Others can take over this profile, along with everything it holds.`,
+    );
+  }
+
+  return { coinId: output.coin_id, address, toSelf, isMarker, warnings };
 }
 
 export function formatFungibleAmount({
@@ -328,6 +390,8 @@ export interface SentAssetGroup {
   total: string;
   /** Each recipient once, in the order they first appear. */
   recipients: string[];
+  /** What others can still do with any of the coins. */
+  warnings: string[];
 }
 
 /**
@@ -339,7 +403,12 @@ export interface SentAssetGroup {
 export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
   const groups = new Map<
     string,
-    { coin: CreatedCoin; total?: FungibleAmount; recipients: Set<string> }
+    {
+      coin: CreatedCoin;
+      total?: FungibleAmount;
+      recipients: Set<string>;
+      warnings: Set<string>;
+    }
   >();
 
   for (const coin of created) {
@@ -352,11 +421,13 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
         coin,
         total: coin.fungible,
         recipients: new Set([coin.address]),
+        warnings: new Set(coin.warnings),
       });
       continue;
     }
 
     group.recipients.add(coin.address);
+    coin.warnings.forEach((warning) => group.warnings.add(warning));
     if (group.total && coin.fungible) {
       group.total = {
         ...group.total,
@@ -365,12 +436,13 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
     }
   }
 
-  return [...groups].map(([key, { coin, total, recipients }]) => ({
+  return [...groups].map(([key, { coin, total, recipients, warnings }]) => ({
     key,
     badge: coin.badge,
     asset: coin.asset,
     fungible: total,
     total: total ? formatFungibleAmount(total) : coin.label,
     recipients: [...recipients],
+    warnings: [...warnings],
   }));
 }

@@ -12,14 +12,15 @@ use chia_wallet_sdk::{
         NFT_INTERMEDIATE_LAUNCHER_HASH, P2_1_OF_N_HASH, SETTLEMENT_PAYMENT_HASH,
         SINGLETON_LAUNCHER_HASH,
     },
-    types::{MAINNET_CONSTANTS, announcement_id, payment_assertion, tree_hash_notarized_payment},
+    types::{MAINNET_CONSTANTS, payment_assertion, tree_hash_notarized_payment},
 };
 use indexmap::IndexMap;
 use itertools::Itertools;
 
 use crate::{
-    CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet, WalletError,
-    has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions, runs_custom_program,
+    Announcement, CoinKind, SignedCoins, Transaction, TransactionInput, TransactionOutput, Wallet,
+    WalletError, has_canonical_conditions, is_placeholder_spend, p2_spend, run_conditions,
+    runs_custom_program,
 };
 
 /// What a transaction that Sage didn't make does, once the wallet signs it.
@@ -181,7 +182,7 @@ impl Wallet {
     /// Finds which of the coins that the wallet gives away, and of those that its options hold, could be
     /// anything. A known asset has a puzzle around it that says so, and the wallet's XCH has a puzzle
     /// that it has saved.
-    async fn find_unidentified(
+    pub(crate) async fn find_unidentified(
         &self,
         given: impl Iterator<Item = &TransactionInput>,
         exercised: &[TransactionInput],
@@ -210,7 +211,7 @@ impl Wallet {
     }
 
     /// Whether an output is meant for this wallet, even if somebody else can still take it back.
-    async fn is_paid_by(&self, output: &TransactionOutput) -> Result<bool, WalletError> {
+    pub(crate) async fn is_paid_by(&self, output: &TransactionOutput) -> Result<bool, WalletError> {
         let puzzle_hash = output
             .kind
             .receiver_custody_p2_puzzle_hash()
@@ -525,7 +526,7 @@ fn created_xch(input: &TransactionInput) -> i128 {
 }
 
 /// Finds the spends of what's in the wallet's own options that end, unless those are its own too.
-fn find_exercised(
+pub(crate) fn find_exercised(
     transaction: &Transaction,
     is_own: impl Fn(&Bytes32) -> bool,
 ) -> Vec<TransactionInput> {
@@ -574,7 +575,7 @@ fn ended_option(input: &TransactionInput) -> Option<Bytes32> {
 /// Finds the tokens, NFTs, DIDs, and options in the wallet's own coins, and in the options that it
 /// exercises, that the outputs of those, and of what comes from them, don't have all of. What others
 /// spend is theirs to lose.
-fn find_unaccounted(
+pub(crate) fn find_unaccounted(
     transaction: &Transaction,
     exercised: &[TransactionInput],
     is_own: impl Fn(&Bytes32) -> bool,
@@ -717,42 +718,6 @@ fn pays(output: &TransactionOutput, puzzle_hash: Bytes32, amount: u64) -> bool {
         .p2_puzzle_hash()
         .unwrap_or(output.coin.puzzle_hash);
     output.coin.amount == amount && p2_puzzle_hash == puzzle_hash
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Announcement {
-    Coin(Bytes32),
-    Puzzle(Bytes32),
-}
-
-impl Announcement {
-    /// The announcement that a coin makes with this condition.
-    fn made(coin: Coin, condition: &Condition) -> Option<Self> {
-        match condition {
-            Condition::CreateCoinAnnouncement(condition) => Some(Self::Coin(announcement_id(
-                coin.coin_id(),
-                condition.message.clone(),
-            ))),
-            Condition::CreatePuzzleAnnouncement(condition) => Some(Self::Puzzle(announcement_id(
-                coin.puzzle_hash,
-                condition.message.clone(),
-            ))),
-            _ => None,
-        }
-    }
-
-    /// The announcement that a coin needs with this condition.
-    fn asserted(condition: &Condition) -> Option<Self> {
-        match condition {
-            Condition::AssertCoinAnnouncement(condition) => {
-                Some(Self::Coin(condition.announcement_id))
-            }
-            Condition::AssertPuzzleAnnouncement(condition) => {
-                Some(Self::Puzzle(condition.announcement_id))
-            }
-            _ => None,
-        }
-    }
 }
 
 /// The spends that can only do what they're shown to do, and what they insist on.

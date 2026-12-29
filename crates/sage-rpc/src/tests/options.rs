@@ -213,6 +213,8 @@ fn trade(
         coin_ids: None,
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
+        never_expires: None,
+        reserve_coins: None,
     }
 }
 

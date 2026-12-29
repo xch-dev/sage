@@ -632,6 +632,24 @@ describe('TransactionReview', () => {
     expect(screen.getAllByText(notGuaranteed)).toHaveLength(1);
   });
 
+  it.each([
+    ['external', 1],
+    ['wallet', 0],
+  ] as const)(
+    'warns when an %s transaction changes a vault',
+    (source, count) => {
+      show(
+        <TransactionReview
+          summary={summary({ inputs: [spend('vault', null, [])] })}
+          source={source}
+        />,
+      );
+      expect(screen.queryAllByText('This changes the vault')).toHaveLength(
+        count,
+      );
+    },
+  );
+
   it("warns that a coin it can't identify could be worth more", () => {
     const title = "Sage can't identify some of this";
     const inputs = [

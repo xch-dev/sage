@@ -28,6 +28,9 @@ pub struct OptionCoinInfo {
     pub underlying_coin_hash: Bytes32,
     pub underlying_delegated_puzzle_hash: Bytes32,
     pub strike_asset_hash: Bytes32,
+    /// What the option asks for if the strike asset is a CAT, which isn't necessarily what the
+    /// wallet knows about the asset.
+    pub strike_hidden_puzzle_hash: Option<Bytes32>,
     pub strike_amount: u64,
 }
 
@@ -44,7 +47,7 @@ pub struct OptionRow {
     pub is_creator: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OptionOfferInfo {
     pub underlying_coin_hash: Bytes32,
     pub underlying_delegated_puzzle_hash: Bytes32,
@@ -107,7 +110,7 @@ impl Database {
                 strike_asset.ticker AS strike_asset_ticker, strike_asset.precision AS strike_asset_precision,
                 strike_asset.icon_url AS strike_asset_icon_url, strike_asset.description AS strike_asset_description,
                 strike_asset.is_visible AS strike_asset_is_visible, strike_asset.is_sensitive_content AS strike_asset_is_sensitive_content,
-                strike_asset.hidden_puzzle_hash AS strike_asset_hidden_puzzle_hash, strike_asset.kind AS strike_asset_kind,
+                strike_hidden_puzzle_hash AS strike_asset_hidden_puzzle_hash, strike_asset.kind AS strike_asset_kind,
 
                 underlying_asset.hash AS underlying_asset_hash, underlying_asset.name AS underlying_asset_name,
                 underlying_asset.ticker AS underlying_asset_ticker, underlying_asset.precision AS underlying_asset_precision,
@@ -210,15 +213,11 @@ impl Database {
             "
             SELECT
                 creator_puzzle_hash, expiration_seconds,
-                (
-                    SELECT amount FROM coins
-                    WHERE coins.p2_puzzle_id = p2_options.p2_puzzle_id LIMIT 1
-                ) AS underlying_amount,
+                (SELECT amount FROM coins WHERE coins.id = underlying_coin_id) AS underlying_amount,
                 (SELECT hash FROM assets WHERE id = strike_asset_id) AS strike_asset_hash,
-                strike_amount, strike_assets.hidden_puzzle_hash AS strike_hidden_puzzle_hash
+                strike_amount, strike_hidden_puzzle_hash
             FROM p2_options
             INNER JOIN options ON options.asset_id = p2_options.option_asset_id
-            INNER JOIN assets AS strike_assets ON strike_assets.id = options.strike_asset_id
             WHERE option_asset_id = (SELECT id FROM assets WHERE hash = ?)
             ",
             launcher_id_ref
@@ -281,6 +280,7 @@ impl Database {
         .collect()
     }
 
+    /// What the contract of an option says, if it has been checked on-chain.
     pub async fn offer_option_info(&self, hash: Bytes32) -> Result<Option<OptionOfferInfo>> {
         let hash = hash.as_ref();
 
@@ -291,7 +291,7 @@ impl Database {
                 underlying_delegated_puzzle_hash
             FROM options
             INNER JOIN assets ON assets.id = options.asset_id
-            WHERE hash = ?
+            WHERE hash = ? AND is_verified
             ",
             hash
         )
@@ -306,6 +306,7 @@ impl Database {
         .transpose()
     }
 
+    /// What an option holds, if it has been checked on-chain.
     pub async fn option_assets(&self, launcher_id: Bytes32) -> Result<Option<OptionAssetsRow>> {
         let launcher_id_ref = launcher_id.as_ref();
 
@@ -316,7 +317,7 @@ impl Database {
                 strike_asset.ticker AS strike_asset_ticker, strike_asset.precision AS strike_asset_precision,
                 strike_asset.icon_url AS strike_asset_icon_url, strike_asset.description AS strike_asset_description,
                 strike_asset.is_visible AS strike_asset_is_visible, strike_asset.is_sensitive_content AS strike_asset_is_sensitive_content,
-                strike_asset.hidden_puzzle_hash AS strike_asset_hidden_puzzle_hash, strike_asset.kind AS strike_asset_kind,
+                strike_hidden_puzzle_hash AS strike_asset_hidden_puzzle_hash, strike_asset.kind AS strike_asset_kind,
 
                 underlying_asset.hash AS underlying_asset_hash, underlying_asset.name AS underlying_asset_name,
                 underlying_asset.ticker AS underlying_asset_ticker, underlying_asset.precision AS underlying_asset_precision,
@@ -333,7 +334,7 @@ impl Database {
             INNER JOIN p2_options ON p2_options.option_asset_id = options.asset_id
             INNER JOIN assets AS strike_asset ON strike_asset.id = options.strike_asset_id
             INNER JOIN assets AS underlying_asset ON underlying_asset.id = underlying_coin.asset_id
-            WHERE option_asset.hash = ?
+            WHERE option_asset.hash = ? AND is_verified
             ",
             launcher_id_ref
         )
@@ -375,30 +376,43 @@ impl Database {
 }
 
 impl DatabaseTx<'_> {
+    /// Saves what an option holds, which has to have been checked on-chain.
     pub async fn insert_option(&mut self, hash: Bytes32, coin_info: &OptionCoinInfo) -> Result<()> {
         let hash = hash.as_ref();
         let underlying_coin_hash = coin_info.underlying_coin_hash.as_ref();
         let underlying_delegated_puzzle_hash = coin_info.underlying_delegated_puzzle_hash.as_ref();
         let strike_asset_hash = coin_info.strike_asset_hash.as_ref();
+        let strike_hidden_puzzle_hash = coin_info.strike_hidden_puzzle_hash.as_deref();
         let strike_amount = coin_info.strike_amount.to_be_bytes().to_vec();
 
         query!(
             "
-            INSERT OR IGNORE INTO options (
-                asset_id, underlying_coin_id, underlying_delegated_puzzle_hash, strike_asset_id, strike_amount
+            INSERT INTO options (
+                asset_id, underlying_coin_id, underlying_delegated_puzzle_hash, strike_asset_id,
+                strike_hidden_puzzle_hash, strike_amount, is_verified
             )
             VALUES (
                 (SELECT id FROM assets WHERE hash = ?),
                 (SELECT id FROM coins WHERE hash = ?),
                 ?,
                 (SELECT id FROM assets WHERE hash = ?),
-                ?
+                ?,
+                ?,
+                TRUE
             )
+            ON CONFLICT(asset_id) DO UPDATE SET
+                underlying_coin_id = excluded.underlying_coin_id,
+                underlying_delegated_puzzle_hash = excluded.underlying_delegated_puzzle_hash,
+                strike_asset_id = excluded.strike_asset_id,
+                strike_hidden_puzzle_hash = excluded.strike_hidden_puzzle_hash,
+                strike_amount = excluded.strike_amount,
+                is_verified = excluded.is_verified
             ",
             hash,
             underlying_coin_hash,
             underlying_delegated_puzzle_hash,
             strike_asset_hash,
+            strike_hidden_puzzle_hash,
             strike_amount
         )
         .execute(&mut *self.tx)
@@ -447,7 +461,7 @@ async fn owned_options(
             strike_asset.ticker AS strike_asset_ticker, strike_asset.precision AS strike_asset_precision,
             strike_asset.icon_url AS strike_asset_icon_url, strike_asset.description AS strike_asset_description,
             strike_asset.is_visible AS strike_asset_is_visible, strike_asset.is_sensitive_content AS strike_asset_is_sensitive_content,
-            strike_asset.hidden_puzzle_hash AS strike_asset_hidden_puzzle_hash, strike_asset.kind AS strike_asset_kind,
+            strike_hidden_puzzle_hash AS strike_asset_hidden_puzzle_hash, strike_asset.kind AS strike_asset_kind,
 
             underlying_asset.hash AS underlying_asset_hash, underlying_asset.name AS underlying_asset_name,
             underlying_asset.ticker AS underlying_asset_ticker, underlying_asset.precision AS underlying_asset_precision,

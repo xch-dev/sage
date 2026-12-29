@@ -5173,6 +5173,24 @@ declared_fee?: Amount;
  */
 cost?: number | null; inputs: TransactionInput[]; 
 /**
+ * The spends that seem to pay this wallet in a transaction that was made elsewhere, although
+ * the wallet's signature doesn't insist on it. These payments could be left out afterwards, so
+ * they aren't a part of `inputs` or `fee`. Only the payments are listed as outputs
+ */
+unguaranteed_payments?: TransactionInput[]; 
+/**
+ * What this wallet would sign away in a transaction that was made elsewhere, without it being
+ * certain that any of the `inputs` send it somewhere, or that it's a part of the `fee`
+ */
+unaccounted?: UnaccountedAsset[]; 
+/**
+ * The coins that this wallet would sign away in a transaction that was made elsewhere, or get
+ * from its options, although Sage can't identify what they are. The XCH in them might not be all
+ * that they're worth. A coin of a known asset is here as well if a signature for it isn't tied
+ * to its ID
+ */
+unidentified?: UnidentifiedCoin[]; 
+/**
  * The handle recipients of the transaction, and the verified addresses they were
  * resolved to
  */
@@ -5285,6 +5303,22 @@ auto_submit?: boolean;
  * confirmed here before it can be used.
  */
 confirmed_handles?: HandleConfirmation[] }
+/**
+ * A part of what this wallet's coins hold that could go anywhere
+ */
+export type UnaccountedAsset = { asset: Asset | null; 
+/**
+ * How much of the asset it is, which is 1 for an NFT, DID, or option
+ */
+amount: Amount }
+/**
+ * A coin that could be worth more than the XCH in it
+ */
+export type UnidentifiedCoin = { coin_id: string; 
+/**
+ * The amount of the coin itself, in mojos. It says nothing about what else it could be worth
+ */
+amount: Amount }
 export type Unit = { ticker: string; precision: number }
 /**
  * Update a `CAT` token's metadata and visibility

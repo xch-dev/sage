@@ -6,7 +6,8 @@ use sage_api::{
     Amount, CancelOffer, CoinJson, CoinSpendJson, DeleteOffer, GetOffer, GetReservedCoins,
     GetSyncStatus, GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse, MakePartialOffer,
     OfferAmount, OfferRecord, OfferRecordStatus, OutputPurpose, SendXch, SignCoinSpends,
-    SpendBundleJson, TakeBackReservedCoins, TakeOffer, VaultOfferMode, ViewCoinSpends,
+    SpendBundleJson, TakeBackReservedCoins, TakeOffer, TransactionSummary, VaultOfferMode,
+    ViewCoinSpends,
 };
 use sage_database::VaultConfig;
 use sage_wallet::{SyncEvent, vault_p2_puzzle_hash};
@@ -302,13 +303,15 @@ async fn test_normal_vault_offer() -> Result<()> {
     assert!(!record.reserved_coins);
 
     // Nobody has taken it yet, so it isn't known who gets what it offers.
-    let purposes = app
+    let summary = app
         .view_coin_spends(ViewCoinSpends {
             coin_spends: spent_by_offer(&made.offer)?.coin_spends,
             for_signing: false,
         })
         .await?
-        .summary
+        .summary;
+    assert!(summary.unidentified.is_empty());
+    let purposes = summary
         .inputs
         .into_iter()
         .flat_map(|input| input.outputs)
@@ -510,13 +513,10 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
         hidden_puzzle_hash: Some("07".repeat(32)),
         ..requested
     };
-    let made = make_for(&app, revocable, None, Some(true), Some(false)).await?;
-    app.login(Login { fingerprint: bob }).await?;
-    let error = take(&app, &made.offer)
+    let error = make_for(&app, revocable, None, Some(true), Some(false))
         .await
         .expect_err("it isn't what the wallet has");
     assert!(error.to_string().contains("revocation terms"), "{error}");
-    app.login(Login { fingerprint: vault }).await?;
 
     // The same goes for what an app asks the vault to sign.
     app.login(Login { fingerprint: bob }).await?;
@@ -690,6 +690,91 @@ async fn test_vault_fills_a_partial_offer_with_a_fee() -> Result<()> {
     .await?;
     wait_for_token(&app, &asset_id, 50).await?;
     wait_until_confirmed(&app, 2892).await
+}
+
+/// What the swap pays the vault is guaranteed, even if there's a payment next to it that isn't.
+#[tokio::test]
+async fn test_summary_of_a_swap_with_a_vault() -> Result<()> {
+    let (mut app, vault, bob) = setup().await?;
+    let asset_id = issue(&mut app, bob).await?;
+    let offer = app
+        .make_offer(MakeOffer {
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![xch(100)],
+            offered_assets: vec![OfferAmount {
+                asset_id: Some(asset_id),
+                hidden_puzzle_hash: None,
+                amount: Amount::u64(300),
+            }],
+            fee: Amount::u64(0),
+            receive_address: None,
+            expires_at_second: Some(unix_time()? + 3600),
+            never_expires: None,
+            auto_import: false,
+            coin_ids: None,
+            pre_split_fee: None,
+            pre_split_fee_per_cost: None,
+            reserve_coins: None,
+        })
+        .await?
+        .offer;
+
+    app.login(Login { fingerprint: vault }).await?;
+    wait_until_confirmed(&app, 3000).await?;
+    let mut coin_spends = app
+        .take_offer(TakeOffer {
+            offer,
+            amount: None,
+            fee: Amount::u64(5),
+            fee_per_cost: None,
+            auto_submit: false,
+        })
+        .await?
+        .spend_bundle
+        .coin_spends;
+
+    let view = async |coin_spends| {
+        let response = app
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends,
+                for_signing: false,
+            })
+            .await?;
+        assert!(response.summary.unidentified.is_empty());
+        anyhow::Ok(response.summary)
+    };
+    let received = |summary: &TransactionSummary| {
+        summary
+            .inputs
+            .iter()
+            .flat_map(|input| &input.outputs)
+            .filter(|output| output.receiving)
+            .map(|output| output.amount.to_u64())
+            .collect::<Vec<_>>()
+    };
+
+    let swap = view(coin_spends.clone()).await?;
+    assert!(received(&swap).contains(&Some(300)));
+    assert!(swap.unguaranteed_payments.is_empty());
+    assert_eq!(swap.fee.to_u64(), Some(5));
+
+    let own = {
+        let wallet = app.sage.read().await.wallet()?;
+        wallet.db.selectable_xch_coins().await?[0].puzzle_hash
+    };
+    coin_spends.push(json_spend(&token_spend(Bytes32::new([9; 32]), None, own)?));
+    let mixed = view(coin_spends).await?;
+    assert_eq!(received(&mixed), received(&swap));
+    assert_eq!(mixed.fee.to_u64(), swap.fee.to_u64());
+
+    let [payment] = mixed.unguaranteed_payments.as_slice() else {
+        panic!("expected one payment that isn't guaranteed");
+    };
+    assert_eq!(payment.outputs.len(), 1);
+    assert_eq!(payment.outputs[0].amount.to_u64(), Some(1000));
+    assert!(payment.outputs[0].receiving);
+
+    Ok(())
 }
 
 /// Nobody else took the offer yet, so submitting it by itself doesn't do anything. It's still just an

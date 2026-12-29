@@ -2,6 +2,7 @@
 
 use chia_wallet_sdk::{
     chia::puzzle_types::{
+        cat::CatSolution,
         nft::NftMetadata,
         offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
     },
@@ -350,8 +351,6 @@ async fn test_partial_offer_next_to_other_trades() -> anyhow::Result<()> {
     let taken = wallet.wallet.take_offer(offer, 0).await?.spend_bundle;
     assert!(!is_repeated(&wallet, &taken.coin_spends).await?);
 
-    // It's only fine because it's clear that the nonce belongs to a coin that isn't the partial
-    // offer's.
     let settlement = taken
         .coin_spends
         .iter()
@@ -366,7 +365,33 @@ async fn test_partial_offer_next_to_other_trades() -> anyhow::Result<()> {
         })
         .expect("a settlement coin")
         .clone();
+
+    // Other apps use the ID of the settlement coin as the nonce. That's fine as well, but only because
+    // it's clear that it belongs to a coin that isn't the partial offer's.
+    let mut allocator = Allocator::new();
+    let solution = settlement.solution.to_clvm(&mut allocator)?;
+    let solution =
+        CatSolution::<SettlementPaymentsSolution<NodePtr>>::from_clvm(&allocator, solution)?;
+    let payment = &solution.inner_puzzle_solution.notarized_payments[0];
+    let renamed = NotarizedPayment::new(settlement.coin.coin_id(), payment.payments.clone());
+    let assertion = |payment| {
+        let hash = tree_hash_notarized_payment(&allocator, payment);
+        payment_assertion(settlement.coin.puzzle_hash, hash).announcement_id
+    };
+    let changes = [
+        (payment.nonce, renamed.nonce),
+        (assertion(payment), assertion(&renamed)),
+    ];
+
     let mut replaced = taken.coin_spends;
+    for spend in &mut replaced {
+        let mut solution = hex::encode(&spend.solution);
+        for (from, to) in &changes {
+            solution = solution.replace(&hex::encode(from), &hex::encode(to));
+        }
+        spend.solution = hex::decode(solution)?.into();
+    }
+    assert!(!is_repeated(&wallet, &replaced).await?);
     for spend in &mut replaced {
         if spend.coin == settlement.coin {
             spend.coin.amount = 101;

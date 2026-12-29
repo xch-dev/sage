@@ -20,7 +20,10 @@ use chia_wallet_sdk::{
     },
 };
 
-use crate::{ChildKind, MAX_REQUEST_DURATION, Transaction, replaceable_coin_ids, with_descendants};
+use crate::{
+    ChildKind, MAX_REQUEST_DURATION, RequestedTransaction, Transaction, TransactionInput,
+    TransactionOutput, split_request,
+};
 
 use super::*;
 
@@ -84,6 +87,42 @@ fn assert_refused(result: Request, expected: &VaultSafetyError) {
         Err(error) => panic!("expected {expected:?}, got {error:?}"),
         Ok(..) => panic!("expected {expected:?}, but it's allowed"),
     }
+}
+
+/// What's shown for a request, given the puzzle hashes that are the vault's.
+fn split(
+    test: &Test,
+    coin_spends: &[CoinSpend],
+    own_puzzle_hashes: &[Bytes32],
+) -> anyhow::Result<RequestedTransaction> {
+    let received_coin_ids = Transaction::from_coin_spends(coin_spends.to_vec())?
+        .inputs
+        .iter()
+        .flat_map(|input| &input.outputs)
+        .filter(|output| {
+            let receiver = output.kind.receiver_custody_p2_puzzle_hash();
+            own_puzzle_hashes.contains(&receiver.unwrap_or(output.coin.puzzle_hash))
+        })
+        .map(|output| output.coin.coin_id())
+        .collect();
+
+    Ok(split_request(
+        test.launcher_id(),
+        coin_spends.to_vec(),
+        &received_coin_ids,
+    )?)
+}
+
+/// The coins that are shown to go to whoever completes the trade.
+fn traded_coin_ids(requested: &RequestedTransaction) -> HashSet<Bytes32> {
+    outputs(&requested.certain.inputs)
+        .filter(|output| output.is_shared)
+        .map(|output| output.coin.coin_id())
+        .collect()
+}
+
+fn outputs(inputs: &[TransactionInput]) -> impl Iterator<Item = &TransactionOutput> {
+    inputs.iter().flat_map(|input| &input.outputs)
 }
 
 #[test]
@@ -891,12 +930,12 @@ fn test_recipients_that_can_be_replaced() -> anyhow::Result<()> {
     ctx.spend(between, Spend::new(anyone, solution))?;
     coin_spends.extend(ctx.take());
 
-    let replaceable = replaceable_coin_ids(test.launcher_id(), &coin_spends)?;
+    let traded = traded_coin_ids(&split(&test, &coin_spends, &[address])?);
     let child = |parent: Coin, puzzle_hash, amount| {
         Coin::new(parent.coin_id(), puzzle_hash, amount).coin_id()
     };
     assert_eq!(
-        replaceable,
+        traded,
         HashSet::from([
             // It's shown to be for the merchant, but the thief can take it back.
             child(first, clawback.tree_hash().into(), 100),
@@ -910,7 +949,104 @@ fn test_recipients_that_can_be_replaced() -> anyhow::Result<()> {
     // Without a trade, everything is what it seems.
     let conditions = test.send(&mut ctx)?;
     let coin_spends = test.custody(&mut ctx, &conditions)?;
-    assert!(replaceable_coin_ids(test.launcher_id(), &coin_spends)?.is_empty());
+    let requested = split(&test, &coin_spends, &[address])?;
+    assert!(traded_coin_ids(&requested).is_empty());
+    assert!(requested.unguaranteed.is_empty());
+
+    Ok(())
+}
+
+/// Somebody else's coins can pay the vault, but whoever submits the transaction can leave them out.
+#[test]
+fn test_payments_that_arent_guaranteed() -> anyhow::Result<()> {
+    let settlement: Bytes32 = SETTLEMENT_PAYMENT_HASH.into();
+    let mut test = Test::new()?;
+    let mut ctx = SpendContext::new();
+    let address: Bytes32 = test.address().tree_hash().into();
+    let coin = test.sim.new_coin(address, 1000);
+    let incoming = test.sim.new_coin(settlement, 5000);
+    let other = test.sim.new_coin(settlement, 700);
+    let price = payment(3, address, 5000);
+    let extra = payment(4, address, 600);
+    let price_id = Coin::new(incoming.coin_id(), address, 5000).coin_id();
+    let extra_id = Coin::new(other.coin_id(), address, 600).coin_id();
+    let change_id = Coin::new(coin.coin_id(), address, 300).coin_id();
+    let ids = |inputs: &[TransactionInput]| -> HashSet<Bytes32> {
+        outputs(inputs)
+            .map(|output| output.coin.coin_id())
+            .collect()
+    };
+
+    for has_price in [false, true] {
+        for has_extra in [false, true] {
+            // Without a trade, the vault only gets its change back.
+            let mut conditions = Conditions::new()
+                .create_coin(address, 300, Memos::None)
+                .reserve_fee(100);
+            conditions = if has_price {
+                conditions
+                    .create_coin(settlement, 600, Memos::None)
+                    .with(insist_on(&ctx, settlement, &price))
+            } else {
+                conditions.create_coin(MERCHANT, 600, Memos::None)
+            };
+            let approval = test.use_coin(&mut ctx, coin, conditions)?;
+            let mut coin_spends =
+                test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+
+            if has_price {
+                let offered = Coin::new(coin.coin_id(), settlement, 600);
+                coin_spends.push(settle(&mut ctx, offered, vec![payment(5, MERCHANT, 600)])?);
+                coin_spends.push(settle(&mut ctx, incoming, vec![price.clone()])?);
+            }
+
+            if has_extra {
+                coin_spends.push(settle(&mut ctx, other, vec![extra.clone()])?);
+            }
+
+            let requested = split(&test, &coin_spends, &[address])?;
+            let certain = ids(&requested.certain.inputs);
+            let unguaranteed = ids(&requested.unguaranteed);
+
+            assert!(certain.contains(&change_id));
+            assert_eq!(certain.contains(&price_id), has_price);
+            assert!(!certain.contains(&extra_id));
+            assert_eq!(
+                unguaranteed,
+                if has_extra {
+                    HashSet::from([extra_id])
+                } else {
+                    HashSet::new()
+                }
+            );
+
+            // The vault doesn't sign anything that shows a payment which might not happen.
+            if has_extra {
+                assert_refused(
+                    request(&test, coin_spends),
+                    &VaultSafetyError::UncertainPayment,
+                );
+            } else {
+                request(&test, coin_spends)?;
+            }
+        }
+    }
+
+    // A payment can't hide that the vault leaves something for whoever submits the transaction.
+    let conditions = Conditions::new().create_coin(MERCHANT, 400, Memos::None);
+    let approval = test.use_coin(&mut ctx, coin, conditions)?;
+    let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+    coin_spends.push(settle(&mut ctx, other, vec![payment(6, address, 1300)])?);
+    let requested = split(&test, &coin_spends, &[address])?;
+    assert_eq!(requested.certain.actual_fee, Some(600));
+    assert_eq!(outputs(&requested.unguaranteed).count(), 1);
+    assert_refused(request(&test, coin_spends), &VaultSafetyError::LeftOver);
+
+    // If the vault doesn't approve anything, it doesn't insist on anything either.
+    let coin_spends = vec![settle(&mut ctx, incoming, vec![price])?];
+    let requested = split(&test, &coin_spends, &[address])?;
+    assert_eq!(ids(&requested.unguaranteed), HashSet::from([price_id]));
+    assert!(requested.certain.inputs.is_empty());
 
     Ok(())
 }
@@ -1060,27 +1196,6 @@ fn test_requests_cant_last_for_long() -> anyhow::Result<()> {
     );
 
     Ok(())
-}
-
-#[test]
-fn test_coins_that_come_from_others() {
-    let coin = |parent: Bytes32| Coin::new(parent, Bytes32::default(), 1);
-    let first = coin(Bytes32::new([1; 32]));
-    let second = coin(first.coin_id());
-    let third = coin(second.coin_id());
-    let other = coin(Bytes32::new([2; 32]));
-    let after_other = coin(other.coin_id());
-    let coins = [third, after_other, second, other, first];
-    let ids = |coins: &[Coin]| coins.iter().map(Coin::coin_id).collect::<HashSet<_>>();
-
-    assert_eq!(
-        with_descendants(ids(&[first]), coins),
-        ids(&[first, second, third])
-    );
-    assert_eq!(
-        with_descendants(ids(&[after_other]), coins),
-        ids(&[after_other])
-    );
 }
 
 /// XCH that goes into a profile isn't a payment, whatever kind of profile it is.
@@ -1532,8 +1647,10 @@ fn test_take_backs_cant_insist_on_payments() -> anyhow::Result<()> {
         coin_spends.push(settle(&mut ctx, incoming, vec![price])?);
 
         let paid = Coin::new(incoming.coin_id(), address, 5000).coin_id();
-        let replaceable = replaceable_coin_ids(test.launcher_id(), &coin_spends)?;
-        assert_eq!(replaceable.contains(&paid), has_take_back);
+        let requested = split(&test, &coin_spends, &[address])?;
+        let is_unguaranteed =
+            outputs(&requested.unguaranteed).any(|output| output.coin.coin_id() == paid);
+        assert_eq!(is_unguaranteed, has_take_back);
 
         let result = request(&test, coin_spends);
 

@@ -38,9 +38,7 @@ use chia_wallet_sdk::{
         traits::Streamable,
     },
     clvm_traits::{FromClvm, ToClvm, match_quote},
-    clvm_utils::{
-        TreeCache, TreeHash, tree_hash, tree_hash_atom, tree_hash_cached, tree_hash_pair,
-    },
+    clvm_utils::{TreeHash, tree_hash, tree_hash_atom, tree_hash_pair},
     clvmr::{Allocator, NodePtr, SExp},
     driver::{
         Cat, Layer, Puzzle, SingletonLayer, get_extra_delta_message,
@@ -51,7 +49,6 @@ use chia_wallet_sdk::{
     types::{
         Mod, announcement_id,
         puzzles::{AddDelegatedPuzzleWrapper, DelegatedPuzzleFeederSolution, OneOfNSolution},
-        run_puzzle,
     },
 };
 use itertools::Itertools;
@@ -60,7 +57,8 @@ use thiserror::Error;
 
 use crate::{
     VaultCustodySide, VaultMarker, VaultStatus, WalletError, is_placeholder_spend,
-    parse_vault_coin_spend, vault_hashes, vault_layout_hashes, vault_marker_puzzle_hash,
+    parse_vault_coin_spend, run_usual_conditions, usual_conditions, vault_hashes,
+    vault_layout_hashes, vault_marker_puzzle_hash,
 };
 
 use super::{
@@ -1070,44 +1068,10 @@ fn quoted_conditions(
     let (_, output) = <match_quote!(NodePtr)>::from_clvm(allocator, puzzle)
         .map_err(|_| VaultSafetyError::NotQuoted)?;
 
-    usual_conditions(allocator, output)?.ok_or(VaultSafetyError::UnexpectedCondition)
-}
-
-/// What a spend does, or nothing if any of its conditions aren't written the usual way.
-pub(super) fn run_usual_conditions(
-    spend: &CoinSpend,
-) -> Result<Option<Vec<Condition>>, WalletError> {
-    let mut allocator = Allocator::new();
-    let puzzle = spend.puzzle_reveal.to_clvm(&mut allocator)?;
-    let solution = spend.solution.to_clvm(&mut allocator)?;
-    let output = run_puzzle(&mut allocator, puzzle, solution)?;
-
-    Ok(usual_conditions(&mut allocator, output)?)
-}
-
-/// Reads a list of conditions, or nothing if any of them aren't known, or aren't written the usual
-/// way. Sage could read those differently than a node does.
-fn usual_conditions(
-    allocator: &mut Allocator,
-    output: NodePtr,
-) -> Result<Option<Vec<Condition>>, VaultSafetyError> {
-    let Ok(conditions) = Vec::<Condition>::from_clvm(allocator, output) else {
-        return Ok(None);
-    };
-    let rewritten = conditions
-        .to_clvm(allocator)
-        .map_err(|_| VaultSafetyError::UnexpectedCondition)?;
-
-    // What a puzzle returns can share its parts, so that it's huge once it's written out.
-    let mut cache = TreeCache::default();
-
-    let is_usual = !conditions
-        .iter()
-        .any(|condition| matches!(condition, Condition::Other(_)))
-        && tree_hash_cached(allocator, rewritten, &mut cache)
-            == tree_hash_cached(allocator, output, &mut cache);
-
-    Ok(is_usual.then_some(conditions))
+    usual_conditions(allocator, output)
+        .ok()
+        .flatten()
+        .ok_or(VaultSafetyError::UnexpectedCondition)
 }
 
 /// Removes the wrappers which limit what a recovery key can do.

@@ -480,7 +480,8 @@ it.each(['did', 'option'])('lists the XCH that goes along with %s', (kind) => {
     { badge: 'Chia', total: '0.00000001 XCH', recipients: ['xch1'] },
     { asset: { kind }, recipients: ['xch1'] },
   ]);
-  expect(new Set(created.map((coin) => coin.coinId)).size).toBe(2);
+  // The coin holds both, so the badge is what tells them apart.
+  expect(new Set(created.map((coin) => coin.badge)).size).toBe(2);
 });
 
 it.each([
@@ -513,28 +514,6 @@ it.each([
       recipients: ['New TKN tokens'],
     },
   ]);
-});
-
-it.each([
-  ['a new token', 1, true, '0.000000001 XCH'],
-  ['an existing token', 1, false, '0.000000000999 XCH'],
-])('lists the XCH that %s takes in', (_, held, isNew, total) => {
-  const { created } = calculateTransaction(xch, {
-    fee: 0,
-    handles: [],
-    inputs: [
-      input('base', 1000, isNew ? [output('token', held)] : []),
-      {
-        ...input('token', held, [output('received', 1000)]),
-        asset: cat('a1'),
-      },
-    ],
-  } as unknown as TransactionSummary);
-
-  expect(groupSentAssets(created)).toMatchObject([
-    { badge: 'Chia', total, recipients: ['New TKN tokens'] },
-  ]);
-  expect(new Set(created.map((coin) => coin.coinId)).size).toBe(created.length);
 });
 
 it("doesn't list XCH for tokens that are only sent or melted", () => {

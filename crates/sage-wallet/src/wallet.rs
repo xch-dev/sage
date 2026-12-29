@@ -19,6 +19,7 @@ use chia_wallet_sdk::{
     },
 };
 use indexmap::IndexMap;
+use rand::RngExt;
 use sage_database::{AssetKind, Custody, Database, DeserializePrimitive, P2Puzzle, SharedDatabase};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -47,6 +48,7 @@ pub use nfts::*;
 pub use offer::*;
 pub use options::*;
 pub use partial_offer::*;
+pub use signed_coins::*;
 pub use signing::*;
 pub use wallet_kind::*;
 
@@ -86,6 +88,8 @@ pub struct Wallet {
     spend_lock: Mutex<()>,
     /// Held while the vault's own coin is followed on chain, so that it's only done once at a time.
     pub(crate) vault_follow_lock: Mutex<()>,
+    /// What each transaction that was signed needed signatures for.
+    signed_transactions: Mutex<Vec<SignatureCounts>>,
 }
 
 impl Wallet {
@@ -110,6 +114,7 @@ impl Wallet {
             offer_replay_generation: AtomicU64::new(0),
             spend_lock: Mutex::new(()),
             vault_follow_lock: Mutex::new(()),
+            signed_transactions: Mutex::new(Vec::new()),
         }
     }
 
@@ -563,6 +568,12 @@ impl Wallet {
         mut spends: Spends,
         mut vault: Option<&mut VaultSpender>,
     ) -> Result<Outputs, WalletError> {
+        // A vault's coin can only be spent once, which already keeps its transactions apart.
+        if vault.is_none() {
+            let remark = version_remark(ctx)?;
+            spends.conditions.optional = spends.conditions.optional.with(remark);
+        }
+
         let mut p2_puzzles = IndexMap::new();
 
         for p2_puzzle_hash in spends.p2_puzzle_hashes() {
@@ -760,6 +771,12 @@ fn spend_custody(
             .ok_or(WalletError::NotVault)?
             .spend_coin(ctx, coin_id, nonce, conditions),
     }
+}
+
+/// Makes what's signed different for every version of a transaction, even for the same coins.
+fn version_remark(ctx: &mut SpendContext) -> Result<Remark<NodePtr>, WalletError> {
+    let version = Bytes32::new(rand::rng().random());
+    Ok(Remark::new(ctx.alloc(&[version])?))
 }
 
 /// Selects coins of `asset` covering `amount`, saying what was short if they can't.
