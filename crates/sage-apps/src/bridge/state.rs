@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::sync::Mutex as SyncMutex;
+use std::sync::{
+    Mutex as SyncMutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
-use sage_auth::{
-    APPROVAL_TIMEOUT_MS, ApprovalQueue, ApprovalRequest, CallerId, Pendable, Pending,
-    TooManyPending,
-};
+use sage_auth::{APPROVAL_TIMEOUT_MS, ApprovalQueue, ApprovalRequest, CallerId, Pendable, Pending};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::{Mutex, Notify, oneshot};
@@ -28,6 +28,7 @@ pub(crate) type WaitingRequest = oneshot::Sender<RustBridgeResponse>;
 
 #[derive(Debug, Default)]
 pub struct BridgeState {
+    network_generation: AtomicU64,
     pending_approvals: Mutex<ApprovalQueue<PendingAppApproval>>,
     approval_expiry_task: Mutex<Option<JoinHandle<()>>>,
     /// The callback each app webview's SDK registered, keyed by webview label and bridge.
@@ -35,6 +36,18 @@ pub struct BridgeState {
     /// Wakes the expiry loop when an approval is written, since it may expire sooner than the one
     /// the loop is sleeping until.
     approval_written: Notify,
+}
+
+impl BridgeState {
+    pub(crate) fn network_generation(&self) -> u64 {
+        self.network_generation.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum QueueError {
+    NetworkChanged,
+    TooManyPending,
 }
 
 pub(crate) fn subscribe_bridge(
@@ -76,9 +89,10 @@ pub(crate) fn remove_bridge_subscriptions(bridge: &BridgeState, webview_label: &
 /// [`UNSUBSCRIBED_APPROVAL_TIMEOUT_MS`]).
 pub(crate) async fn write_pending_approval(
     bridge: &BridgeState,
+    generation: u64,
     needed: Option<ApprovalRequest>,
     data: PendingAppApproval,
-) -> Result<String, TooManyPending> {
+) -> Result<String, QueueError> {
     let subject = match needed {
         Some(needed) => Pendable::Operation(needed),
         None => Pendable::Other(CallerId::App(data.app_id.clone())),
@@ -89,12 +103,14 @@ pub(crate) async fn write_pending_approval(
         APPROVAL_TIMEOUT_MS
     };
 
-    let approval_id = bridge.pending_approvals.lock().await.insert(
-        subject,
-        data,
-        unix_timestamp_ms() as u64,
-        timeout_ms,
-    )?;
+    // Check under the same lock as the drain, including requests still preparing a dialog.
+    let mut queue = bridge.pending_approvals.lock().await;
+    if bridge.network_generation() != generation {
+        return Err(QueueError::NetworkChanged);
+    }
+    let approval_id = queue
+        .insert(subject, data, unix_timestamp_ms() as u64, timeout_ms)
+        .map_err(|_| QueueError::TooManyPending)?;
     bridge.approval_written.notify_one();
 
     Ok(approval_id)
@@ -118,9 +134,10 @@ pub(crate) async fn take_pending_approval(
     bridge.pending_approvals.lock().await.take(approval_id)
 }
 
-async fn take_all_pending_approvals(bridge: &BridgeState) -> Vec<Pending<PendingAppApproval>> {
-    let queue = std::mem::take(&mut *bridge.pending_approvals.lock().await);
-    queue.into_pending()
+async fn drain_for_network_change(bridge: &BridgeState) -> Vec<Pending<PendingAppApproval>> {
+    let mut queue = bridge.pending_approvals.lock().await;
+    bridge.network_generation.fetch_add(1, Ordering::Relaxed);
+    std::mem::take(&mut *queue).into_pending()
 }
 
 fn network_changed_response(pending: &PendingAppApproval) -> RustBridgeResponse {
@@ -136,7 +153,7 @@ pub(crate) async fn cancel_approvals_on_network_change(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
 ) {
-    let cancelled = take_all_pending_approvals(&apps_state.bridge).await;
+    let cancelled = drain_for_network_change(&apps_state.bridge).await;
     if cancelled.is_empty() {
         return;
     }
@@ -288,7 +305,7 @@ mod tests {
     }
 
     /// Asks for approval of a wallet operation.
-    async fn ask_wallet(bridge: &BridgeState, app_id: &str) -> Result<String, TooManyPending> {
+    async fn ask_wallet(bridge: &BridgeState, app_id: &str) -> Result<String, QueueError> {
         let needed = ApprovalRequest {
             caller: CallerId::App(app_id.to_string()),
             operation: "get_secret_key",
@@ -296,11 +313,23 @@ mod tests {
             fingerprint: Some(1),
             network: "testnet11".to_string(),
         };
-        write_pending_approval(bridge, Some(needed), approval(app_id, None)).await
+        write_pending_approval(
+            bridge,
+            bridge.network_generation(),
+            Some(needed),
+            approval(app_id, None),
+        )
+        .await
     }
 
-    async fn ask_other(bridge: &BridgeState, app_id: &str) -> Result<String, TooManyPending> {
-        write_pending_approval(bridge, None, approval(app_id, None)).await
+    async fn ask_other(bridge: &BridgeState, app_id: &str) -> Result<String, QueueError> {
+        write_pending_approval(
+            bridge,
+            bridge.network_generation(),
+            None,
+            approval(app_id, None),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -311,8 +340,14 @@ mod tests {
         let first = ask_wallet(&bridge, "flooder").await.unwrap();
         ask_wallet(&bridge, "flooder").await.unwrap();
         ask_other(&bridge, "flooder").await.unwrap();
-        assert_eq!(ask_wallet(&bridge, "flooder").await, Err(TooManyPending));
-        assert_eq!(ask_other(&bridge, "flooder").await, Err(TooManyPending));
+        assert_eq!(
+            ask_wallet(&bridge, "flooder").await,
+            Err(QueueError::TooManyPending)
+        );
+        assert_eq!(
+            ask_other(&bridge, "flooder").await,
+            Err(QueueError::TooManyPending)
+        );
 
         // Other apps have their own allowance.
         ask_wallet(&bridge, "other").await.unwrap();
@@ -327,9 +362,10 @@ mod tests {
         let bridge = BridgeState::default();
         let (sender, receiver) = oneshot::channel();
         let waiting = approval("old-sdk", Some(sender));
-        let waiting_id = write_pending_approval(&bridge, None, waiting)
-            .await
-            .unwrap();
+        let waiting_id =
+            write_pending_approval(&bridge, bridge.network_generation(), None, waiting)
+                .await
+                .unwrap();
         let subscribed_id = ask_other(&bridge, "new-sdk").await.unwrap();
 
         let subscribed = take_pending_approval(&bridge, &subscribed_id)
@@ -432,19 +468,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reloading_keeps_new_approvals_and_refuses_late_ones_from_the_old_network() {
+        let bridge = BridgeState::default();
+        let before = bridge.network_generation();
+        let old = ask_wallet(&bridge, "app").await.unwrap();
+        let cancelled = drain_for_network_change(&bridge).await;
+        let fresh = ask_wallet(&bridge, "app").await.unwrap();
+        let late = write_pending_approval(&bridge, before, None, approval("app", None)).await;
+        assert_eq!(late, Err(QueueError::NetworkChanged));
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].id(), old);
+        assert!(take_pending_approval(&bridge, &fresh).await.is_some());
+    }
+
+    #[tokio::test]
     async fn changing_network_takes_every_approval_and_answers_with_wallet_changed() {
         let bridge = BridgeState::default();
         ask_wallet(&bridge, "wallet").await.unwrap();
         let (sender, receiver) = oneshot::channel();
         let waiting = approval("old-sdk", Some(sender));
-        write_pending_approval(&bridge, None, waiting)
+        write_pending_approval(&bridge, bridge.network_generation(), None, waiting)
             .await
             .unwrap();
 
-        let taken = take_all_pending_approvals(&bridge).await;
+        let taken = drain_for_network_change(&bridge).await;
         let apps: Vec<_> = taken.iter().map(|p| p.data.app_id.as_str()).collect();
         assert_eq!(apps, ["wallet", "old-sdk"]);
-        assert!(take_all_pending_approvals(&bridge).await.is_empty());
+        assert!(drain_for_network_change(&bridge).await.is_empty());
 
         for pending in taken {
             let response = network_changed_response(&pending.data);
