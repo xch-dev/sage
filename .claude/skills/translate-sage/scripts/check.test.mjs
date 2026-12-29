@@ -1,6 +1,12 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -43,8 +49,20 @@ test('release check compares compiled placeholders and catches fallback before s
   const valid = check();
   assert.equal(valid.status, 0, valid.stderr);
 
+  const spanish = join(cwd, 'src/locales/es-MX/messages.po');
   writeFileSync(
-    join(cwd, 'src/locales/es-MX/messages.po'),
+    spanish,
+    catalog(false).replace(
+      '<1>{name}</1> enviar <0>{amount}</0>',
+      '<1>{amount}</1> enviar <0>{name}</0>',
+    ),
+  );
+  const swapped = check();
+  assert.equal(swapped.status, 1);
+  assert.match(swapped.stderr, /Send <0>.*different arguments/);
+
+  writeFileSync(
+    spanish,
     catalog(false)
       .replace('msgid "Send"', '#, fuzzy\nmsgid "Send"')
       .replace('Enviar', 'Send')
@@ -59,4 +77,45 @@ test('release check compares compiled placeholders and catches fallback before s
   assert.match(invalid.stderr, /empty translation/);
   assert.match(invalid.stderr, /Send <0>.*different arguments/);
   assert.match(invalid.stderr, /plural.*different arguments/);
+});
+
+function translations(locale) {
+  const path = config.catalogs[0].path.replace('{locale}', locale) + '.po';
+  return Object.values(config.format.parse(readFileSync(path, 'utf8')));
+}
+
+test('Chinese contact permissions limit sharing to the user’s own wallets', () => {
+  const prompts = translations('zh-CN').filter(({ message }) =>
+    message?.startsWith(
+      'The site wants to read the contacts in your address book',
+    ),
+  );
+  assert.equal(prompts.length, 2);
+  for (const { translation } of prompts) {
+    assert.match(translation, /你在此网络上的所有钱包/);
+  }
+});
+
+test('the Chinese offer type describes eligibility even before the first fill', () => {
+  const badge = translations('zh-CN').find(
+    ({ message }) => message === 'Partial',
+  );
+  assert.equal(badge?.translation, '可部分成交');
+});
+
+test('wallet types and payment preview labels stay distinct', () => {
+  for (const locale of config.locales) {
+    const labels = new Map(
+      translations(locale).map(({ message, translation }) => [
+        message,
+        translation,
+      ]),
+    );
+    assert.notEqual(labels.get('Sending'), labels.get('Submitting'), locale);
+    assert.notEqual(
+      labels.get('Watch-only wallet'),
+      labels.get('Read-only wallet'),
+      locale,
+    );
+  }
 });

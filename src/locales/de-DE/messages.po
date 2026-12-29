@@ -4042,7 +4042,7 @@ msgstr "Sie zahlen diese Gebühr bei Annahme des Angebots. Sie ist erforderlich,
 #: src/components/PartialOfferProgress.tsx:22
 #: src/contexts/WalletConnectContext.tsx:1393
 msgid "Partial"
-msgstr "Teilweise"
+msgstr "Teilausführung möglich"
 
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:640
 #: src/components/PartialOfferDetails.tsx:38
@@ -4984,7 +4984,7 @@ msgstr "Token senden"
 
 #: src/components/ConfirmationDialog.tsx:323
 msgid "Sending"
-msgstr "Wird gesendet"
+msgstr "Zu sendende Assets"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
@@ -5434,7 +5434,7 @@ msgstr "bis zur Spitze bei Block {peerMaxHeight} synchronisiert"
 #: src/pages/settings/NetworkSettings.tsx:182
 #: src/pages/settings/WalletSettings.tsx:433
 msgid "Syncing"
-msgstr "Wird synchronisiert"
+msgstr "Synchronisierung"
 
 #: src/components/Nav.tsx:176
 msgid "Syncing {syncedCoins} / {totalCoins}"
@@ -6862,7 +6862,7 @@ msgstr "Warnung: Dieses Angebot ist einseitig. Sie fordern keine Gegenleistung a
 
 #: src/components/WalletCard.tsx:402
 msgid "Watch"
-msgstr "Beobachten"
+msgstr "Nur Beobachtung"
 
 #: src/components/WatchedAddressesCard.tsx:134
 msgid "Watch Addresses"

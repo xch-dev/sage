@@ -308,11 +308,11 @@ msgstr "Hay una transferencia pendiente de @{handle}, así que el vendedor podr�
 
 #: src/components/WatchedAddressesCard.tsx:109
 msgid "A watch wallet needs at least one address"
-msgstr "Una billetera de solo lectura necesita al menos una dirección"
+msgstr "Una billetera de observación necesita al menos una dirección"
 
 #: src/pages/ImportWallet.tsx:119
 msgid "A watch-only wallet shows the balances, assets and history of addresses, but can't spend from them."
-msgstr "Una billetera de solo lectura muestra el saldo, los activos y el historial de las direcciones, pero no permite gastar sus fondos."
+msgstr "Una billetera de observación muestra el saldo, los activos y el historial de las direcciones, pero no permite gastar sus fondos."
 
 #: src/pages/Settings.tsx:130
 msgid "About"
@@ -4355,7 +4355,7 @@ msgstr "Recibido"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:66
 msgid "Receiving"
-msgstr "Recibiendo"
+msgstr "Recibes"
 
 #: src/contexts/WalletConnectContext.tsx:1458
 msgid "Recipient"
@@ -4984,12 +4984,12 @@ msgstr "Enviar Token"
 
 #: src/components/ConfirmationDialog.tsx:323
 msgid "Sending"
-msgstr "Enviando"
+msgstr "Activos por enviar"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
 msgid "sending_to_recipients"
-msgstr "Enviando <0>{groupLabel}</0> a <1>{recipientCount}</1> destinatarios"
+msgstr "Enviar <0>{groupLabel}</0> a <1>{recipientCount}</1> destinatarios"
 
 #: src/components/AmountCell.tsx:35
 #: src/pages/Transaction.tsx:113
@@ -5434,7 +5434,7 @@ msgstr "sincronizado hasta el último bloque ({peerMaxHeight})"
 #: src/pages/settings/NetworkSettings.tsx:182
 #: src/pages/settings/WalletSettings.tsx:433
 msgid "Syncing"
-msgstr "Sincronizando"
+msgstr "Sincronización"
 
 #: src/components/Nav.tsx:176
 msgid "Syncing {syncedCoins} / {totalCoins}"
@@ -6862,7 +6862,7 @@ msgstr "Advertencia: Esta oferta es unilateral. No estás solicitando nada a cam
 
 #: src/components/WalletCard.tsx:402
 msgid "Watch"
-msgstr "Observar"
+msgstr "En observación"
 
 #: src/components/WatchedAddressesCard.tsx:134
 msgid "Watch Addresses"
@@ -6870,11 +6870,11 @@ msgstr "Observar direcciones"
 
 #: src/components/Layout.tsx:53
 msgid "Watch-only wallet"
-msgstr "Billetera de solo lectura"
+msgstr "Billetera de observación"
 
 #: src/components/Layout.tsx:52
 msgid "Watch-only wallet — these addresses can't be spent from here"
-msgstr "Billetera de solo lectura. Desde aquí no puedes gastar fondos de estas direcciones"
+msgstr "Billetera de observación. Desde aquí no puedes gastar fondos de estas direcciones"
 
 #: src/components/WalletCard.tsx:592
 #: src/components/WatchedAddressesCard.tsx:79

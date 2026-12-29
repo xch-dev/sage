@@ -29,6 +29,7 @@ Verify who pays and receives, per-offer versus per-fill fees, on-chain cancellat
 python3 scripts/agent-run.py pnpm exec lingui check sync --clean --overwrite
 python3 scripts/agent-run.py pnpm exec lingui check missing --mode catalog
 python3 scripts/agent-run.py node .claude/skills/translate-sage/scripts/check.mjs
+python3 scripts/agent-run.py node --test .claude/skills/translate-sage/scripts/check.test.mjs
 ```
 
 The checker compiles in memory. Verify the rendered UI with disposable sandbox wallets across locales, including a formatted amount, a warning, a multi-recipient summary and singular and plural counts. Check for clipping and untranslated fragments. Report counts, exceptions and unresolved issues. Include the PO changes in release preparation. Hold the release if checks fail or wording affecting funds is uncertain. Repeat after any further string changes. This skill does not tag or publish.

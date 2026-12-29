@@ -228,7 +228,7 @@ msgstr "{skipped, plural, one {已跳过 # 项，原因是无效或已保存。}
 
 #: src/components/OffersMultiSelectActions.tsx:140
 msgid "{skipped} partial offers still hold funds and were kept. Cancel them first."
-msgstr "已保留 {skipped} 份仍锁有资金的部分成交报价。请先取消这些报价。"
+msgstr "有 {skipped} 份可部分成交的报价仍锁有资金，已予以保留。请先取消这些报价。"
 
 #: src/components/OfferTileCard.tsx:242
 msgid "{status} offer: {offeredAssets} for {requestedAssets}"
@@ -236,11 +236,11 @@ msgstr "报价（{status}）：用 {offeredAssets} 换取 {requestedAssets}"
 
 #: src/components/OfferTileCard.tsx:245
 msgid "{status} partial offer with unknown terms: {offeredAssets} for {requestedAssets}"
-msgstr "条件未知的部分成交报价（{status}）：用 {offeredAssets} 换取 {requestedAssets}"
+msgstr "可部分成交的报价（{status}，条件未知）：用 {offeredAssets} 换取 {requestedAssets}"
 
 #: src/components/OfferTileCard.tsx:247
 msgid "{status} partial offer, {percent}% filled: {offeredAssets} for {requestedAssets}"
-msgstr "部分成交报价（{status}），已成交 {percent}%：用 {offeredAssets} 换取 {requestedAssets}"
+msgstr "可部分成交的报价（{status}），已成交 {percent}%：用 {offeredAssets} 换取 {requestedAssets}"
 
 #: src/components/OfferTileCard.tsx:254
 msgid "{summary}, expires {expiry}"
@@ -1026,7 +1026,7 @@ msgstr "取消期权"
 
 #: src/components/PartialOfferProgress.tsx:113
 msgid "Cancel partial offer?"
-msgstr "取消部分成交报价？"
+msgstr "取消可部分成交的报价？"
 
 #: src/components/OffersMultiSelectActions.tsx:117
 msgid "Cancel selected offers?"
@@ -2679,7 +2679,7 @@ msgstr "正在导入"
 
 #: src/components/dialogs/MigrationDialog.tsx:39
 msgid "In order to proceed with the update, the address book and handle mappings shared by the wallets on this network will be reset, and the wallet will be fully resynced. You can add contacts and custom asset names again after if needed."
-msgstr "要继续更新，必须重置此网络上各钱包共享的通讯录和别名映射，并对钱包进行完整的重新同步。之后可按需重新添加联系人和自定义资产名称。"
+msgstr "要继续更新，必须重置你在此网络上的各钱包共享的通讯录和别名映射，并对钱包进行完整的重新同步。之后可按需重新添加联系人和自定义资产名称。"
 
 #: src/components/dialogs/MigrationDialog.tsx:46
 msgid "In order to proceed with the update, the wallet will be fully resynced. This means any imported offer files or custom asset names will be removed, but you can manually add them again after if needed."
@@ -3677,7 +3677,7 @@ msgstr "余额不足以支付手续费"
 
 #: src/pages/MakeOffer.tsx:388
 msgid "Not needed for a partial offer, which locks the exact amount on chain."
-msgstr "部分成交报价会在链上锁定确切金额，无需此操作。"
+msgstr "可部分成交的报价会在链上锁定确切金额，无需此操作。"
 
 #: src/components/dialogs/KeyDetailsDialog.tsx:101
 msgid "Not stored. Only the public key is in the keychain."
@@ -4042,7 +4042,7 @@ msgstr "报价被接受时由你支付。如果你只请求资产，则必须支
 #: src/components/PartialOfferProgress.tsx:22
 #: src/contexts/WalletConnectContext.tsx:1393
 msgid "Partial"
-msgstr "部分成交"
+msgstr "可部分成交"
 
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:640
 #: src/components/PartialOfferDetails.tsx:38
@@ -4355,7 +4355,7 @@ msgstr "收到"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:66
 msgid "Receiving"
-msgstr "正在接收"
+msgstr "接收"
 
 #: src/contexts/WalletConnectContext.tsx:1458
 msgid "Recipient"
@@ -4984,12 +4984,12 @@ msgstr "发送代币"
 
 #: src/components/ConfirmationDialog.tsx:323
 msgid "Sending"
-msgstr "发送中"
+msgstr "待发送资产"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
 msgid "sending_to_recipients"
-msgstr "正在向 <1>{recipientCount}</1> 位收款人发送 <0>{groupLabel}</0>"
+msgstr "将向 <1>{recipientCount}</1> 位收款人发送 <0>{groupLabel}</0>"
 
 #: src/components/AmountCell.tsx:35
 #: src/pages/Transaction.tsx:113
@@ -5434,7 +5434,7 @@ msgstr "已同步至最新区块 {peerMaxHeight}"
 #: src/pages/settings/NetworkSettings.tsx:182
 #: src/pages/settings/WalletSettings.tsx:433
 msgid "Syncing"
-msgstr "正在同步"
+msgstr "同步设置"
 
 #: src/components/Nav.tsx:176
 msgid "Syncing {syncedCoins} / {totalCoins}"
@@ -5660,11 +5660,11 @@ msgstr "网站请求从第 {first} 份报价开始，获取你最多 {limit} 份
 
 #: src/contexts/WalletConnectContext.tsx:1346
 msgid "The site wants to read the contacts in your address book matching <0>{search}</0>, including their names, notes, addresses and handles. Your address book is shared by all of your wallets on this network."
-msgstr "网站想读取通讯录中与 <0>{search}</0> 匹配的联系人，包括姓名、备注、地址和别名。此网络上的所有钱包共用你的通讯录。"
+msgstr "网站想读取通讯录中与 <0>{search}</0> 匹配的联系人，包括姓名、备注、地址和别名。你在此网络上的所有钱包共用同一通讯录。"
 
 #: src/contexts/WalletConnectContext.tsx:1353
 msgid "The site wants to read the contacts in your address book, including their names, notes, addresses and handles. Your address book is shared by all of your wallets on this network."
-msgstr "网站想读取通讯录中的联系人，包括姓名、备注、地址和别名。此网络上的所有钱包共用你的通讯录。"
+msgstr "网站想读取通讯录中的联系人，包括姓名、备注、地址和别名。你在此网络上的所有钱包共用同一通讯录。"
 
 #: src/contexts/WalletConnectContext.tsx:1629
 msgid "The site's address doesn't match the domain it claims to be. It was opened from <0>{origin}</0>."
@@ -6003,11 +6003,11 @@ msgstr "此花费包未签名。只要其中任一笔币花费需要签名，整
 
 #: src/contexts/WalletConnectContext.tsx:886
 msgid "This takes a part of the partial offer: you pay {paysText} and receive {receivesText}."
-msgstr "你将接受此部分成交报价的一部分，支付 {paysText}，收到 {receivesText}。"
+msgstr "你将接受这份可部分成交报价中的一部分，支付 {paysText}，收到 {receivesText}。"
 
 #: src/contexts/WalletConnectContext.tsx:881
 msgid "This takes everything that's left of the partial offer: you pay {paysText} and receive {receivesText}."
-msgstr "你将接受此部分成交报价的全部剩余数量，支付 {paysText}，收到 {receivesText}。"
+msgstr "你将接受这份可部分成交报价的全部剩余数量，支付 {paysText}，收到 {receivesText}。"
 
 #: src/components/UndeclaredFeeAlert.tsx:46
 msgid "This transaction pays a fee of {formattedFee} {ticker}, which differs from the fee it declares."
@@ -7091,7 +7091,7 @@ msgstr "报价已创建，正在按报价提供的确切金额拆分币。拆分
 
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:302
 msgid "Your partial offer has been created, and its funds are being locked on chain. It can be filled once that transaction is confirmed, and shouldn't be shared until then."
-msgstr "部分成交报价已创建，正在链上锁定资金。交易确认后报价才可成交，在此之前请勿分享。"
+msgstr "可部分成交的报价已创建，正在链上锁定资金。交易确认后报价才可成交，在此之前请勿分享。"
 
 #: src/components/ThemeSelector.tsx:105
 msgid "Your Themes"
