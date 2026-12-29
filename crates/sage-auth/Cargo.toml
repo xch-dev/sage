@@ -22,6 +22,7 @@ sage = { workspace = true }
 sage-api = { workspace = true }
 sage-api-macro = { workspace = true }
 sage-config = { workspace = true }
+sage-wallet = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 specta = { workspace = true, features = ["derive"], optional = true }
@@ -30,6 +31,9 @@ tokio = { workspace = true, features = ["sync"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+chia-wallet-sdk = { workspace = true }
+futures-util = { workspace = true }
+sage-database = { workspace = true }
 specta-typescript = { workspace = true }
 rustls = { workspace = true }
 tempfile = { workspace = true }

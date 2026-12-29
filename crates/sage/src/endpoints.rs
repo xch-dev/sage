@@ -14,3 +14,4 @@ mod xchandles;
 
 pub use offers::MakeOfferRoyalties;
 pub use splash::SplashError;
+pub use xchandles::{HandleLookup, HandleLookupOutcome};

@@ -25,7 +25,8 @@ use tokio::sync::RwLock;
 
 use crate::{
     Access, Approval, ApprovalRequest, Caller, CallerId, CallerSource, Capability, GateError,
-    GateRequest, PermissionSet, Policy, Refusal, RequestFacts, WalletRule, WalletScope, policy_for,
+    GateRequest, HandleWallet, PermissionSet, Policy, Refusal, RequestFacts, WalletRule,
+    WalletScope, policy_for,
 };
 
 /// The only way for a grantee to reach the wallet.
@@ -168,6 +169,13 @@ async fn allow(
     // An approval names the wallet the user saw, so it's checked even if none is needed any more.
     if needs_approval || approval.is_some() {
         let current = ApprovalRequest {
+            handle_wallet: if operation == "send_xch" && facts.uses_handles() {
+                Some(HandleWallet(Arc::downgrade(
+                    &sage.wallet().map_err(|_| Refusal::NoWallet)?,
+                )))
+            } else {
+                None
+            },
             caller: caller.id.clone(),
             operation,
             request: serde_json::to_value(request)
@@ -369,9 +377,55 @@ lookups! {
     get_token(GetToken) -> GetTokenResponse;
     get_nft(GetNft) -> GetNftResponse;
     get_option(GetOption) -> GetOptionResponse;
-    resolve_handle(ResolveHandle) -> ResolveHandleResponse;
     make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
     view_coin_spends(ViewCoinSpends) -> ViewCoinSpendsResponse;
+}
+
+impl ApprovalRequest {
+    fn check_wallet(&self, sage: &Sage) -> Result<(), Refusal> {
+        if self.network != sage.network().name || self.fingerprint != open_wallet(sage).ok() {
+            return Err(Refusal::WalletChanged);
+        }
+        if let Some(expected) = &self.handle_wallet {
+            let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
+            if !expected.0.ptr_eq(&Arc::downgrade(&current)) {
+                return Err(Refusal::WalletChanged);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Lookups {
+    pub async fn check_approval_wallet(self, needed: &ApprovalRequest) -> Result<(), Refusal> {
+        let sage = self.0.sage.read().await;
+        needed.check_wallet(&sage)
+    }
+
+    /// Only the handle preview releases the guard. The approved send still
+    /// runs through Session under the gate's usual permission and wallet checks.
+    pub async fn resolve_handle(
+        self,
+        needed: &ApprovalRequest,
+        request: ResolveHandle,
+    ) -> Result<ResolveHandleResponse, GateError> {
+        let lookup = {
+            let sage = self.0.sage.read().await;
+            needed.check_wallet(&sage)?;
+            if needed.handle_wallet.is_none() {
+                return Err(Refusal::ApprovalInvalid.into());
+            }
+            sage.prepare_handle_lookup(request)
+        };
+        let selected = lookup.await;
+        // Peer state is reset in place. Never query a replacement network's peer.
+        needed.check_wallet(&*self.0.sage.read().await)?;
+        let outcome = selected?.verify().await;
+        // Even a rejected reply can change the cache. Apply it under the guard.
+        let sage = self.0.sage.read().await;
+        needed.check_wallet(&sage)?;
+        Ok(outcome.resolve().await?)
+    }
 }
 
 /// What `make_offer_with_royalties` is checked and approved as.
@@ -430,6 +484,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    mod handle_approval;
     use std::time::Duration;
 
     use sage_api::{
@@ -1118,6 +1173,7 @@ mod tests {
 
         let approval = approve(
             ApprovalRequest {
+                handle_wallet: None,
                 caller: agent.id.clone(),
                 operation: "get_secret_key",
                 request: serde_json::to_value(secret_key()).unwrap(),
@@ -1579,6 +1635,7 @@ mod tests {
         let sage = sage.read().await;
         let grantee = Subject::Grantee(TestSource::new(caller(Capability::ALL)));
         let approval = Pendable::Operation(ApprovalRequest {
+            handle_wallet: None,
             caller: CallerId::App("a".to_string()),
             operation: "get_version",
             request: Value::Null,

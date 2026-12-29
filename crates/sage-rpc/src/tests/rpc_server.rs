@@ -184,6 +184,7 @@ async fn test_a_server_that_returned_or_panicked_is_not_running() -> Result<()> 
 #[test]
 fn a_refusal_is_forbidden() {
     let needs_approval = ApprovalRequest {
+        handle_wallet: None,
         caller: CallerId::Agent("a".to_string()),
         operation: "send_xch",
         request: serde_json::Value::Null,
