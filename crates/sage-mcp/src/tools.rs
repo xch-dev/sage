@@ -686,7 +686,11 @@ mod tests {
     ];
 
     /// App methods without a tool. A new app method fails the test below until someone decides.
-    const NOT_FOR_AGENTS: [&str; 1] = ["wallet.getSecretKey"];
+    const NOT_FOR_AGENTS: [&str; 3] = [
+        "wallet.getSecretKey",
+        "wallet.getTokenNames",
+        "wallet.createPartialOffer",
+    ];
 
     fn snake_case(method: &str) -> String {
         let name = method.strip_prefix("wallet.").unwrap();

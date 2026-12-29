@@ -261,18 +261,28 @@ impl Both {
     }
 }
 
+const NOT_FOR_AGENTS: [&str; 3] = [
+    "wallet.getSecretKey",
+    "wallet.getTokenNames",
+    "wallet.createPartialOffer",
+];
+
 fn agent_requests() -> Vec<(&'static str, Value)> {
-    let requests = direct_requests().into_iter().chain(requests());
-    let requests = requests.filter(|(name, _)| *name != "wallet.getSecretKey");
-    requests.collect()
+    direct_requests()
+        .into_iter()
+        .chain(requests())
+        .filter(|(name, _)| !NOT_FOR_AGENTS.contains(name))
+        .collect()
 }
 
 #[tokio::test]
 async fn apps_and_agents_are_refused_alike() {
     let both = Both::new().await;
     let requests = agent_requests();
-    // The secret key is the one method agents don't have.
-    assert_eq!(requests.len(), wallet_methods().len() - 1);
+    assert_eq!(
+        requests.len(),
+        wallet_methods().len() - NOT_FOR_AGENTS.len()
+    );
     let malformed = json!({ "address": 1, "handle": 1, "offset": "x", "coinSpends": 1 });
 
     login(&both.bridge.state, both.bridge.first).await;
@@ -320,7 +330,7 @@ async fn apps_and_agents_get_the_same_results() {
     let both = Both::new().await;
     login(&both.bridge.state, both.bridge.first).await;
     for (name, params) in direct_requests() {
-        if ONLINE.contains(&name) {
+        if ONLINE.contains(&name) || NOT_FOR_AGENTS.contains(&name) {
             continue;
         }
         both.grant(name, None).await;
@@ -353,7 +363,7 @@ async fn apps_and_agents_ask_the_user_the_same() {
     login(&both.bridge.state, both.bridge.first).await;
     let key = both.bridge.public_key().await;
     for (name, mut params) in requests() {
-        if name == "wallet.getSecretKey" {
+        if NOT_FOR_AGENTS.contains(&name) {
             continue;
         }
         if name == "wallet.signMessage" {
@@ -394,7 +404,7 @@ async fn holding_everything_does_not_skip_the_user() {
     let everything = sage_mcp::grantable_capabilities().into_iter().collect();
     both.grant_agent(everything, WalletScope::AllWallets).await;
     for (name, params) in requests() {
-        if name == "wallet.getSecretKey" {
+        if NOT_FOR_AGENTS.contains(&name) {
             continue;
         }
         let (call, pending) = both.ask(name, &params).await;
@@ -412,7 +422,7 @@ async fn holding_everything_does_not_skip_the_user() {
         "repeat_of",
     ] {
         for (name, mut params) in requests() {
-            if name == "wallet.getSecretKey" {
+            if NOT_FOR_AGENTS.contains(&name) {
                 continue;
             }
             params[field] = json!(true);

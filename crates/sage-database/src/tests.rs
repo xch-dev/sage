@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
 };
 use sqlx::{SqlitePool, migrate, raw_sql};
 
-use crate::{Database, NftUpdaterKind, PendingHandleSend};
+use crate::{AssetKind, Database, NftUpdaterKind, PendingHandleSend};
 
 fn encode<T: ToClvm<Allocator>>(value: &T) -> Vec<u8> {
     let mut allocator = Allocator::new();
@@ -62,6 +62,23 @@ async fn nft_columns(
     .bind(launcher_id.to_vec())
     .fetch_one(pool)
     .await?)
+}
+
+#[tokio::test]
+async fn token_names_exclude_other_asset_kinds() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    migrate!("../../migrations").run(&pool).await?;
+    let db = Database::new(pool);
+    assert!(db.token_names(&[]).await?.is_empty());
+
+    let mut asset = db.asset(Bytes32::default()).await?.unwrap();
+    for kind in [AssetKind::Did, AssetKind::Nft, AssetKind::Option] {
+        asset.kind = kind;
+        asset.hash = Bytes32::new([kind as u8; 32]);
+        db.insert_asset(asset.clone()).await?;
+        assert_eq!(db.token_names(&[asset.hash]).await?, vec![(None, None)]);
+    }
+    Ok(())
 }
 
 #[tokio::test]

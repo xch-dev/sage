@@ -9,7 +9,7 @@ interface Props {
   appName: string;
 }
 
-type OfferAsset = Props['approval']['summary']['offered'][number];
+export type OfferAsset = Props['approval']['summary']['offered'][number];
 
 const KIND_LABELS: Record<OfferAsset['kind'], string> = {
   xch: 'XCH',
@@ -28,7 +28,7 @@ function formatAmount(mojos: string, precision: number) {
   return formatMojos(BigInt(mojos), precision);
 }
 
-function assetAmount(asset: OfferAsset, mojos = asset.amount) {
+export function assetAmount(asset: OfferAsset, mojos = asset.amount) {
   const amount = formatAmount(mojos, asset.precision);
   if (asset.kind === 'nft' || asset.kind === 'option') return amount;
 
@@ -46,7 +46,13 @@ function assetAmount(asset: OfferAsset, mojos = asset.amount) {
     : `${formatted} (precision unknown, assuming ${asset.precision} decimals)`;
 }
 
-function AssetList({ title, assets }: { title: string; assets: OfferAsset[] }) {
+export function AssetList({
+  title,
+  assets,
+}: {
+  title: string;
+  assets: OfferAsset[];
+}) {
   return (
     <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
       <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>

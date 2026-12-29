@@ -73,11 +73,11 @@ mod tests {
 
     /// A new capability that only reads fails this until it's added to the set.
     #[test]
-    fn read_only_is_every_read_that_stays_on_the_device() {
+    fn read_only_is_every_shareable_read_that_stays_on_the_device() {
         let expected: BTreeSet<_> = policies()
             .filter(|policy| matches!(policy.approval, ApprovalRule::Never))
             .map(|policy| policy.capability)
-            .filter(|c| !c.reveals_secrets() && !c.externally_observable())
+            .filter(|c| !c.is_app_only() && !c.externally_observable())
             .collect();
         assert_eq!(PermissionSet::ReadOnly.capabilities(), expected);
     }

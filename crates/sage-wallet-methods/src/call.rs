@@ -25,6 +25,7 @@ pub enum WalletCall {
     SendXch(SendXch),
     SignCoinSpends(SignCoinSpends),
     SignMessage(SignMessageWithPublicKey),
+    CreatePartialOffer(Box<crate::AppPartialOffer>),
     CreateOffer {
         offer: MakeOffer,
         /// What the user is shown, once `WalletCallMethod::complete` has priced them. The offer isn't
@@ -37,6 +38,7 @@ impl WalletCall {
     /// The call as JSON, which is the same for two calls that ask for the same thing.
     pub fn to_json(&self) -> Result<Value, serde_json::Error> {
         match self {
+            Self::CreatePartialOffer(call) => serde_json::to_value(&call.request),
             Self::GetSecretKey(request) => serde_json::to_value(request),
             Self::SendXch(request) => serde_json::to_value(request),
             Self::SignCoinSpends(request) => serde_json::to_value(request),
@@ -56,6 +58,9 @@ impl WalletCall {
         needed: &ApprovalRequest,
     ) -> Result<WalletApprovalBody, MethodError> {
         match self {
+            Self::CreatePartialOffer(call) => Ok(WalletApprovalBody::CreatePartialOffer {
+                summary: Box::new(call.summary.clone()),
+            }),
             Self::GetSecretKey(request) => Ok(WalletApprovalBody::GetSecretKey {
                 fingerprint: request.fingerprint,
             }),
@@ -94,12 +99,24 @@ impl WalletCall {
             call @ (Self::GetSecretKey(_)
             | Self::SignCoinSpends(_)
             | Self::SignMessage(_)
+            | Self::CreatePartialOffer(_)
             | Self::CreateOffer { .. }) => call,
         })
     }
 
     pub async fn run(self, session: Session) -> Result<MethodOutput, GateError> {
         Ok(match self {
+            Self::CreatePartialOffer(call) => {
+                Box::new(crate::WalletCreatePartialOfferResult::from(
+                    session
+                        .make_app_partial_offer(
+                            call.request,
+                            &call.wallet,
+                            call.summary.requested_revocation_address.is_some(),
+                        )
+                        .await?,
+                ))
+            }
             Self::GetSecretKey(request) => Box::new(session.get_secret_key(request).await?),
             Self::SendXch(request) => Box::new(session.send_xch(request).await?),
             Self::SignCoinSpends(request) => Box::new(WalletSignCoinSpendsResult::from(

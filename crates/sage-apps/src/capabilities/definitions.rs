@@ -154,6 +154,12 @@ pub(crate) fn get_user_capability_definition(
             "Allows the app to read confirmed and spendable balances for XCH, CAT, DID, or NFT assets.",
             CapabilityFlags::wallet(capability, true, true, true),
         ),
+        UserBridgeCapability::WalletGetTokenNames => CapabilityDefinition::new(
+            capability,
+            "Read saved token names and tickers",
+            "Allows the app to look up names and tickers in the selected wallet, including your edits and labels for hidden tokens.",
+            CapabilityFlags::wallet(capability, true, true, true),
+        ),
         UserBridgeCapability::WalletSignCoinSpends => CapabilityDefinition::new(
             capability,
             "Sign wallet coin spends",
@@ -163,7 +169,7 @@ pub(crate) fn get_user_capability_definition(
         UserBridgeCapability::WalletCreateOffer => CapabilityDefinition::new(
             capability,
             "Create offers",
-            "Allows the app to request offers made from your wallet's coins after per-request approval. The offer is listed on the Offers page and its coins are reserved.",
+            "Allows the app to request offers made from your wallet's coins after per-request approval. The offer is listed on the Offers page and its coins are reserved. A partial offer locks its coins on chain until it's filled or cancelled.",
             CapabilityFlags::wallet(capability, true, true, true),
         ),
         UserBridgeCapability::WalletSignMessage => CapabilityDefinition::new(

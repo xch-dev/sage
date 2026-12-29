@@ -30,11 +30,11 @@ mod tests {
     }
 
     #[test]
-    fn there_are_26_shared_capabilities() {
+    fn there_are_27_shared_capabilities() {
         let shared = UserBridgeCapability::ALL
             .iter()
             .filter(|capability| capability.shared_capability().is_some());
-        assert_eq!(shared.count(), 26);
+        assert_eq!(shared.count(), 27);
     }
 
     /// What installed apps were granted alongside depends on these, so they're written out.
