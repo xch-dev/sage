@@ -248,6 +248,13 @@ async fn test_hand_written_commands() -> Result<()> {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (status, _) = bridge
+        .invoke("alice", "set_rpc_access", json!({ "access": "read_only" }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = bridge.invoke("alice", "get_rpc_access", json!({})).await;
+    assert_eq!(body, json!("read_only"));
+
+    let (status, _) = bridge
         .invoke("alice", "set_log_level", json!({ "level": "debug" }))
         .await;
     assert_eq!(status, StatusCode::OK);

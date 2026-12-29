@@ -142,6 +142,7 @@ pub fn migrate_config(old: OldConfig) -> Result<(Config, WalletConfig), ParseInt
         rpc: RpcConfig {
             enabled: old.rpc.run_on_startup,
             port: old.rpc.server_port,
+            ..RpcConfig::default()
         },
     };
 

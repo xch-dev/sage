@@ -36,6 +36,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
+      - name: Check WalletConnect methods and reference
+        run: pnpm exec vitest run --dir src src/walletconnect
+
       - name: Prettier
         run: |
           pnpm prettier:check --version
