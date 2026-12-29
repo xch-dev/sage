@@ -32,7 +32,7 @@ pub enum WalletCreateOfferAmount {
 impl WalletCreateOfferAmount {
     /// The amount as an integer number of mojos, so the approval shows exactly
     /// what the wallet will be asked to offer or request.
-    fn mojos(&self) -> Result<u64, MethodError> {
+    pub(super) fn mojos(&self) -> Result<u64, MethodError> {
         match self {
             Self::Number(value) => Ok(*value),
             Self::String(value) => {
@@ -178,10 +178,10 @@ pub struct WalletCreateOfferApprovalSummary {
 }
 
 #[derive(Debug, Clone)]
-struct ValidatedLeg {
-    kind: WalletCreateOfferApprovalAssetKind,
-    asset_id: Option<String>,
-    amount: u64,
+pub(super) struct ValidatedLeg {
+    pub(super) kind: WalletCreateOfferApprovalAssetKind,
+    pub(super) asset_id: Option<String>,
+    pub(super) amount: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -228,7 +228,7 @@ fn asset_kind(
     )))
 }
 
-fn validate_legs(
+pub(super) fn validate_legs(
     legs: &[WalletCreateOfferAsset],
     field: &str,
 ) -> Result<Vec<ValidatedLeg>, MethodError> {
@@ -283,7 +283,7 @@ fn validate_legs(
         .collect()
 }
 
-fn validate_expiry(expiry: Option<u64>, now_seconds: u64) -> Result<(), MethodError> {
+pub(super) fn validate_expiry(expiry: Option<u64>, now_seconds: u64) -> Result<(), MethodError> {
     if let Some(expires_at_second) = expiry
         && expires_at_second <= now_seconds
     {
@@ -408,7 +408,7 @@ fn leg_royalty(leg: &ValidatedLeg, royalties: &MakeOfferRoyalties) -> u64 {
 
 /// Reports a failure to make or price the offer. Errors caused by the request itself, such as an
 /// NFT id that can't be found, are the app's to fix and are reported as invalid requests.
-fn make_offer_error(method: &str, err: SageError) -> MethodError {
+pub(super) fn make_offer_error(method: &str, err: SageError) -> MethodError {
     match err {
         SageError::OfferRoyaltiesChanged => MethodError::invalid_request(
             "the offer's royalties changed after it was approved; request it again",
@@ -508,7 +508,7 @@ pub(crate) fn is_xch_label(label: Option<&str>) -> bool {
     })
 }
 
-fn approval_asset_from_labels(
+pub(super) fn approval_asset_from_labels(
     leg: ValidatedLeg,
     royalty: u64,
     name: Option<String>,

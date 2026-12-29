@@ -1,8 +1,9 @@
 pub use sage_wallet_methods::WalletApprovalResponse as RustBridgeApprovalResponse;
 
 use sage_wallet_methods::{
-    WalletApprovalBody, WalletCall, WalletCreateOfferApprovalSummary, WalletSendXchHandle,
-    WalletSendXchParams, WalletSignCoinSpendsApprovalSummary,
+    WalletApprovalBody, WalletCall, WalletCreateOfferApprovalSummary,
+    WalletCreatePartialOfferApprovalSummary, WalletSendXchHandle, WalletSendXchParams,
+    WalletSignCoinSpendsApprovalSummary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -100,6 +101,9 @@ pub enum RustBridgeApprovalBody {
         /// What XCH is called on this network.
         ticker: String,
     },
+    CreatePartialOffer {
+        summary: Box<WalletCreatePartialOfferApprovalSummary>,
+    },
     CreateOffer {
         summary: WalletCreateOfferApprovalSummary,
     },
@@ -151,6 +155,9 @@ impl From<WalletApprovalBody> for RustBridgeApprovalBody {
                 partial_sign,
                 ticker,
             },
+            WalletApprovalBody::CreatePartialOffer { summary } => {
+                Self::CreatePartialOffer { summary }
+            }
             WalletApprovalBody::CreateOffer { summary } => Self::CreateOffer { summary },
             WalletApprovalBody::SignMessage {
                 message,

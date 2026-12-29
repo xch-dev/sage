@@ -161,6 +161,7 @@ pub const HOST_OPERATIONS: &[&str] = &[
     "filter_unlocked_coins",
     "make_offer_royalties",
     "make_offer_with_royalties",
+    "make_app_partial_offer",
     "sign_message_with_public_key",
     "send_transaction_immediately",
 ];
@@ -364,7 +365,7 @@ static TABLE: &[(&[&str], Access)] = &[
     ),
     // Its own capability, so making offers doesn't grant signing arbitrary coin spends.
     (
-        &["make_offer_with_royalties"],
+        &["make_offer_with_royalties", "make_app_partial_offer"],
         write(WalletCreateOffer, true),
     ),
     (
@@ -585,7 +586,10 @@ mod tests {
             (WalletGetAssetBalance, vec!["get_asset_balance"]),
             (WalletGetTokenNames, vec!["get_token_names"]),
             (WalletSignCoinSpends, vec!["sign_coin_spends"]),
-            (WalletCreateOffer, vec!["make_offer_with_royalties"]),
+            (
+                WalletCreateOffer,
+                vec!["make_offer_with_royalties", "make_app_partial_offer"],
+            ),
             (WalletSignMessage, vec!["sign_message_with_public_key"]),
             (WalletSendTransaction, vec!["send_transaction_immediately"]),
             (WalletGetPublicKeys, vec!["get_public_keys"]),
@@ -1022,7 +1026,7 @@ mod tests {
             Active,
             Always,
             true,
-            &["make_offer_with_royalties"],
+            &["make_offer_with_royalties", "make_app_partial_offer"],
         ),
         (
             WalletSignMessage,

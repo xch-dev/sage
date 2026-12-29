@@ -172,6 +172,9 @@ pub enum Error {
     #[error("The offer's NFT royalties are not the ones that were approved")]
     OfferRoyaltiesChanged,
 
+    #[error("Sage cannot verify payment of a revocable token for an app partial offer")]
+    RevocableAppPayment,
+
     #[error("The offer's expiration is in the past")]
     OfferExpirationInPast,
 
@@ -452,6 +455,7 @@ impl Error {
             | Self::InvalidAmount(..)
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
+            | Self::RevocableAppPayment
             | Self::OfferExpirationInPast
             | Self::OfferExpired
             | Self::TransactionExpired

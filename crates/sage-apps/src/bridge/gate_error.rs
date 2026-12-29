@@ -111,6 +111,7 @@ mod tests {
         let expected = [
             ("wallet.checkAddress", "wallet.check_address"),
             ("wallet.createOffer", "wallet.create_offer"),
+            ("wallet.createPartialOffer", "wallet.create_offer"),
             ("wallet.filterUnlockedCoins", "wallet.filter_unlocked_coins"),
             ("wallet.getAssetBalance", "wallet.get_asset_balance"),
             ("wallet.getAssetCoins", "wallet.get_asset_coins"),

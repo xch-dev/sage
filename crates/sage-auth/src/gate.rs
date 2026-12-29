@@ -252,6 +252,9 @@ fn permission_denied(operation: &str) -> Refusal {
 /// The operation's policy, if the caller holds a capability that can allow it. Preparing a
 /// transaction also depends on the request, which [`authorize`] checks.
 fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusal> {
+    if operation == "make_app_partial_offer" && !matches!(caller.id, CallerId::App(_)) {
+        return Err(permission_denied(operation));
+    }
     match policy_for(operation) {
         Some(Access::Grant(policy))
             if caller.holds(policy.capability)
@@ -432,6 +435,46 @@ impl Lookups {
         let sage = self.0.sage.read().await;
         needed.check_wallet(&sage)?;
         Ok(outcome.resolve().await?)
+    }
+}
+
+/// A weak reference distinguishes closing and reopening the same wallet
+/// without keeping it alive while an approval waits.
+#[derive(Debug, Clone)]
+pub struct PartialOfferWallet(std::sync::Weak<sage_wallet::Wallet>);
+
+impl Lookups {
+    pub async fn partial_offer_wallet(self) -> Result<PartialOfferWallet, GateError> {
+        let sage = self.0.sage.read().await;
+        Ok(PartialOfferWallet(Arc::downgrade(&sage.wallet()?)))
+    }
+}
+
+impl Session {
+    pub async fn make_app_partial_offer(
+        self,
+        request: sage_api::MakePartialOffer,
+        wallet: &PartialOfferWallet,
+        revocable: bool,
+    ) -> Result<sage_api::MakePartialOfferResponse, GateError> {
+        let sage = self.sage.read().await;
+        let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
+        if !wallet.0.ptr_eq(&Arc::downgrade(&current)) {
+            return Err(Refusal::WalletChanged.into());
+        }
+        let allowed = allow(
+            &self.subject,
+            self.approval,
+            &sage,
+            "make_app_partial_offer",
+            &request,
+        )
+        .await?;
+        if revocable {
+            return Err(sage::Error::RevocableAppPayment.into());
+        }
+        let response = sage.make_app_partial_offer(request).await?;
+        finish(allowed, response)
     }
 }
 
@@ -1156,6 +1199,15 @@ mod tests {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
         let agent = grantee(CallerId::Agent, Capability::ALL);
+        assert_eq!(
+            refusal(
+                session(&sage, agent.clone())
+                    .precheck("make_app_partial_offer")
+                    .await
+            )
+            .code(),
+            "permission_denied"
+        );
 
         let submit = SendXch {
             auto_submit: true,

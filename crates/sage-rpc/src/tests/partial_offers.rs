@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::Result;
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{
+    driver::{PartialOfferAsset, PartialOfferBundle, decode_partial_offer},
+    prelude::*,
+};
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
     GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
@@ -144,23 +147,107 @@ async fn setup(app: &mut TestApp) -> Result<(u32, u32, String)> {
     Ok((alice, bob, cat_id))
 }
 
+fn partial_offer_request(cat_id: &str) -> MakePartialOffer {
+    MakePartialOffer {
+        offered_asset: amount(None, 600),
+        requested_asset: amount(Some(cat_id), 300),
+        min_requested_amount: Some(Amount::u64(10)),
+        required_fee: None,
+        expires_at_second: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        coin_ids: None,
+    }
+}
+
 async fn make(app: &mut TestApp, cat_id: &str) -> Result<(String, String)> {
     let response = app
-        .make_partial_offer(MakePartialOffer {
-            offered_asset: amount(None, 600),
-            requested_asset: amount(Some(cat_id), 300),
-            min_requested_amount: Some(Amount::u64(10)),
-            required_fee: None,
-            expires_at_second: None,
-            fee: Amount::u64(0),
-            fee_per_cost: None,
-            coin_ids: None,
-        })
+        .make_partial_offer(partial_offer_request(cat_id))
         .await?;
 
     assert!(response.offer.starts_with("partial1"));
 
     Ok((response.offer, response.offer_id))
+}
+
+fn requested_asset(offer: &str) -> Result<PartialOfferAsset> {
+    let bundle = PartialOfferBundle::from_spend_bundle(
+        &mut Allocator::new(),
+        &decode_partial_offer(offer)?,
+    )?;
+    Ok(bundle.partial_offer().info.requested_asset)
+}
+
+#[tokio::test]
+async fn test_partial_offer_accepts_an_approved_non_revocable_cat() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_, _, cat_id) = setup(&mut app).await?;
+    let sage = app.sage.read().await;
+    let made = sage
+        .make_app_partial_offer(partial_offer_request(&cat_id))
+        .await?;
+    assert_eq!(
+        requested_asset(&made.offer)?,
+        PartialOfferAsset::Cat {
+            asset_id: hex::decode(cat_id)?.try_into()?,
+            hidden_puzzle_hash: None,
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_checks_revocation_after_waiting_for_the_spend_lock() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_, _, cat_id) = setup(&mut app).await?;
+    let sage = app.sage.read().await;
+    let wallet = sage.wallet()?;
+    let req = partial_offer_request(&cat_id);
+    let asset_id: Bytes32 = hex::decode(&cat_id)?.try_into()?;
+    let hash = Bytes32::new([7; 32]);
+    // Queue the approved request, then simulate sync learning a revocation address.
+    let guard = wallet.lock_spends().await;
+    let pending = sage.make_app_partial_offer(req.clone());
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("the spend lock is held"),
+        () = std::future::ready(()) => {}
+    }
+    let mut tx = wallet.db.tx().await?;
+    tx.update_hidden_puzzle_hash(asset_id, Some(hash)).await?;
+    tx.commit().await?;
+    drop(guard);
+    // Tokio queues mutex waiters in order. A new waiter must not get the
+    // lock first, even if an early database lookup would also have yielded.
+    tokio::select! {
+        biased;
+        _ = wallet.lock_spends() => panic!("the approved request was not queued"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(matches!(
+        pending.await,
+        Err(sage::Error::RevocableAppPayment)
+    ));
+
+    assert!(matches!(
+        sage.make_app_partial_offer(req.clone()).await,
+        Err(sage::Error::RevocableAppPayment)
+    ));
+    assert!(
+        sage.get_offers(GetOffers::default())
+            .await?
+            .offers
+            .is_empty()
+    );
+    // An explicitly supplied revocation hash must also fail on the app path.
+    let mut explicit = req;
+    explicit.requested_asset.hidden_puzzle_hash = Some(hex::encode(hash));
+    assert!(matches!(
+        sage.make_app_partial_offer(explicit).await,
+        Err(sage::Error::RevocableAppPayment)
+    ));
+    Ok(())
 }
 
 #[tokio::test]

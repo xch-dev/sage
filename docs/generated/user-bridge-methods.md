@@ -88,6 +88,12 @@
 | ---------- | --------------------- |
 | Capability | `wallet.create_offer` |
 
+## `wallet.createPartialOffer`
+
+| Field      | Value                 |
+| ---------- | --------------------- |
+| Capability | `wallet.create_offer` |
+
 ## `wallet.filterUnlockedCoins`
 
 | Field      | Value                          |

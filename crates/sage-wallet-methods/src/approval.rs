@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    WalletCreateOfferApprovalSummary, WalletSendXchParams, WalletSignCoinSpendsApprovalSummary,
+    WalletCreateOfferApprovalSummary, WalletCreatePartialOfferApprovalSummary, WalletSendXchParams,
+    WalletSignCoinSpendsApprovalSummary,
 };
 
 /// What the user is shown before approving a wallet call.
@@ -27,6 +28,9 @@ pub enum WalletApprovalBody {
         ticker: String,
         #[serde(rename = "partialSign")]
         partial_sign: bool,
+    },
+    CreatePartialOffer {
+        summary: Box<WalletCreatePartialOfferApprovalSummary>,
     },
     CreateOffer {
         summary: WalletCreateOfferApprovalSummary,

@@ -379,7 +379,7 @@ mod tests {
     }
 
     /// Requests that ask for approval, one for each method.
-    fn requests() -> [(&'static str, Value); 5] {
+    fn requests() -> [(&'static str, Value); 6] {
         [
             ("wallet.getSecretKey", json!({})),
             ("wallet.sendXch", send_to(ADDRESS)),
@@ -395,7 +395,93 @@ mod tests {
                 "wallet.signCoinSpends",
                 json!({ "coinSpends": [coin_spend()], "partialSign": true }),
             ),
+            ("wallet.createPartialOffer", partial_request()),
         ]
+    }
+
+    fn partial_request() -> Value {
+        json!({"offerAsset":{"amount":3},"requestAsset":{"assetId":"ab".repeat(32),"amount":10}})
+    }
+
+    #[tokio::test]
+    async fn partial_offer_revocation_blocks_signing_even_if_metadata_changes() -> anyhow::Result<()>
+    {
+        let bridge = Bridge::new(&[WalletCreateOffer]).await;
+        let wallet = bridge.state.read().await.wallet()?;
+        let mut cat = wallet.db.asset([0; 32].into()).await?.unwrap();
+        cat.hash = [0xab; 32].into();
+        let id = cat.hash;
+        cat.hidden_puzzle_hash = Some([7; 32].into());
+        let method = "wallet.createPartialOffer";
+
+        // Unknown at approval time, then learned before signing.
+        let pending = bridge.ask(method, &partial_request()).await;
+        wallet.db.insert_asset(cat).await?;
+        assert_eq!(bridge.approval_code(pending).await, "invalid_request");
+
+        // Known at approval time, then forgotten before signing.
+        let pending = bridge.ask(method, &partial_request()).await;
+        let RustBridgeApprovalBody::CreatePartialOffer { summary } = &pending.data.approval.body
+        else {
+            panic!()
+        };
+        assert!(summary.requested_revocation_address.is_some());
+        let mut tx = wallet.db.tx().await?;
+        tx.update_hidden_puzzle_hash(id, None).await?;
+        tx.commit().await?;
+        assert_eq!(bridge.approval_code(pending).await, "invalid_request");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn partial_offer_cannot_sign_on_another_network() {
+        use futures::FutureExt;
+        let bridge = Bridge::new(&[WalletCreateOffer]).await;
+        let pending = bridge
+            .ask("wallet.createPartialOffer", &partial_request())
+            .await;
+        let original = bridge
+            .state
+            .read()
+            .await
+            .wallet()
+            .unwrap()
+            .genesis_challenge;
+        bridge
+            .state
+            .write()
+            .await
+            .set_network_override(SetNetworkOverride {
+                fingerprint: bridge.first,
+                name: Some("mainnet".into()),
+            })
+            .await
+            .unwrap();
+        let wallet = bridge.state.read().await.wallet().unwrap();
+        assert_eq!(wallet.fingerprint, bridge.first);
+        assert_ne!(wallet.genesis_challenge, original);
+        let _guard = wallet.lock_spends().await;
+        let code = bridge
+            .approval_code(pending)
+            .now_or_never()
+            .expect("stale approval reached the spend lock");
+        assert_eq!(code, "wallet_changed");
+    }
+
+    #[tokio::test]
+    async fn partial_offer_cannot_sign_after_reopening_the_same_wallet() {
+        let bridge = Bridge::new(&[WalletCreateOffer]).await;
+        let pending = bridge
+            .ask("wallet.createPartialOffer", &partial_request())
+            .await;
+        let RustBridgeApprovalBody::CreatePartialOffer { summary } = &pending.data.approval.body
+        else {
+            panic!()
+        };
+        assert_eq!(summary.smallest_fill, "4");
+        bridge.state.write().await.logout(Logout {}).await.unwrap();
+        login(&bridge.state, bridge.first).await;
+        assert_eq!(bridge.approval_code(pending).await, "wallet_changed");
     }
 
     /// A request for each wallet method that never needs approval.
