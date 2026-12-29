@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -37,12 +38,15 @@ export function VaultProvider({ children }: PropsWithChildren) {
     vault: VaultInfo;
   } | null>(null);
 
+  const latest = useRef(0);
+  const active = useRef(fingerprint);
   const refreshVault = useCallback(async () => {
-    if (fingerprint === null) return;
-
+    if (fingerprint === null || active.current !== fingerprint) return;
+    const request = ++latest.current;
     try {
       const { vault } = await commands.getVault({});
-      setLoaded({ fingerprint, vault });
+      // An older active reply must not clear a newer recovery warning or stop polling.
+      if (request === latest.current) setLoaded({ fingerprint, vault });
     } catch (error) {
       // Another wallet may have been opened in the meantime.
       console.error('Failed to load the vault', error);
@@ -57,6 +61,7 @@ export function VaultProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if (fingerprint === null) return;
+    active.current = fingerprint;
     void refreshVault();
 
     const unlisten = events.syncEvent.listen((event) => {
@@ -69,6 +74,8 @@ export function VaultProvider({ children }: PropsWithChildren) {
     });
 
     return () => {
+      active.current = null;
+      latest.current++;
       unlisten.then((stop) => stop());
     };
   }, [fingerprint, refreshVault]);
