@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn all_wallet_methods_are_listed_once() {
         let names: BTreeSet<_> = wallet_methods().iter().map(|m| m.name()).collect();
-        assert_eq!((names.len(), wallet_methods().len()), (29, 29));
+        assert_eq!((names.len(), wallet_methods().len()), (30, 30));
         for method in wallet_methods() {
             let policy = policy_for(method.operation());
             assert!(matches!(policy, Some(Access::Grant(_))), "{method:?}");
