@@ -61,6 +61,12 @@ function trade(ask: number, royalty: number): OfferSummary {
   };
 }
 
+function verifiedAmounts(summary: OfferSummary) {
+  const amounts = takeOfferAmounts(summary);
+  if (amounts === null) throw new Error('Expected verified trade amounts');
+  return amounts;
+}
+
 describe('taking an aggregate offer', () => {
   it.each([
     [500, 15, 'You receive', '0.000000000485'],
@@ -69,7 +75,7 @@ describe('taking an aggregate offer', () => {
     'shows the net trade when the ask is %s',
     (ask, royalty, heading, amount) => {
       const summary = trade(ask, royalty);
-      const amounts = takeOfferAmounts(summary)!;
+      const amounts = verifiedAmounts(summary);
       render(
         <I18nProvider i18n={i18n}>
           <TakeOfferAmounts amounts={amounts} catPresence={{}} />
@@ -95,7 +101,7 @@ describe('taking an aggregate offer', () => {
       token('9007199254740992', 0, 'cat1'),
       token(0, 10, 'cat2'),
     );
-    const amounts = takeOfferAmounts(summary)!;
+    const amounts = verifiedAmounts(summary);
     expect(amounts.receiving).toContainEqual(token('1', 0, 'cat1'));
     expect(amounts.paying).toEqual([token('10', 0, 'cat2')]);
   });
@@ -141,10 +147,7 @@ describe('taking an aggregate offer', () => {
     summary.maker[0].amount = '100000000000000516';
     render(
       <I18nProvider i18n={i18n}>
-        <TakeOfferAmounts
-          amounts={takeOfferAmounts(summary)!}
-          catPresence={{}}
-        />
+        <TakeOfferAmounts amounts={verifiedAmounts(summary)} catPresence={{}} />
       </I18nProvider>,
     );
     expect(
