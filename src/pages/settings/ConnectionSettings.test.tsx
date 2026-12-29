@@ -172,10 +172,10 @@ describe('RpcSettings', () => {
     renderWith({ running: true, error: null });
     const select = await choose('Read-only');
 
-    await vi.waitFor(() => expect(promptIfEnabled).toHaveBeenCalled());
+    await vi.waitFor(() => expect(select.hasAttribute('disabled')).toBe(false));
+    expect(promptIfEnabled).toHaveBeenCalled();
     expect(commands.setRpcAccess).not.toHaveBeenCalled();
     expect(select.textContent).toBe('Full access');
-    expect(select.hasAttribute('disabled')).toBe(false);
   });
 
   it('hides an old error while the server is running', async () => {
