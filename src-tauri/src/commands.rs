@@ -85,8 +85,10 @@ impl_endpoints_tauri! {
         #[command]
         #[specta]
         pub async fn endpoint(state: State<'_, AppState>, req: Endpoint) -> Result<EndpointResponse> {
-            state.read().await.check_wallet_support(endpoint_string).await?;
-            Ok(state.read_or_write().await.endpoint(req) maybe_await?)
+            #[allow(unused_mut)]
+            let mut sage = state.read_or_write().await;
+            sage.check_wallet_support(endpoint_string).await?;
+            Ok(sage.endpoint(req) maybe_await?)
         }
     )
 }

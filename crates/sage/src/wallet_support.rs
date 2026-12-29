@@ -234,7 +234,7 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         | "transfer_options" | "exercise_options" | "cancel_options" | "finalize_clawback"
         | "claim_clawback" | "create_transaction" | "cancel_offer" | "cancel_offers" => SPEND,
 
-        "make_offer" | "make_partial_offer" | "take_offer" => SIGN,
+        "make_offer" | "make_offer_with_royalties" | "make_partial_offer" | "take_offer" => SIGN,
 
         "sign_coin_spends" => EndpointSupport::PerWallet {
             seed_phrase: Works,
@@ -297,6 +297,11 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         "get_sync_status" => differs(
             "the unhardened index is how many addresses it has, and the hardened one is 0",
             Differs("both derivation indices are 0"),
+        ),
+
+        "get_public_keys" => differs(
+            "its addresses have no public keys, so the list is empty",
+            Differs("there are none"),
         ),
 
         "get_derivations" => differs(
@@ -431,7 +436,9 @@ impl Sage {
     /// Refuses an endpoint that doesn't work for the open wallet, before it does anything. Whether
     /// the wallet can really sign is checked again when it does.
     pub async fn check_wallet_support(&self, endpoint: &str) -> Result<()> {
-        let Some(support @ EndpointSupport::PerWallet { .. }) = endpoint_support(endpoint) else {
+        let support = endpoint_support(endpoint)
+            .ok_or_else(|| Error::MissingWalletSupport(endpoint.to_string()))?;
+        let EndpointSupport::PerWallet { .. } = support else {
             return Ok(());
         };
 

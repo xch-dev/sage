@@ -201,6 +201,34 @@ async fn limited_access_allows_exactly_these_endpoints() -> Result<()> {
 }
 
 #[tokio::test]
+async fn limited_access_cannot_manage_an_open_vault() -> Result<()> {
+    let (app, _, _) = super::vault_offers::setup().await?;
+    for access in [RpcAccess::ReadOnly, RpcAccess::PrepareOnly] {
+        set_access(&app, access).await?;
+        app.get_sync_status(GetSyncStatus {}).await?;
+        assert_forbidden(app.get_vault(sage_api::GetVault {}).await, "get_vault");
+        assert_forbidden(
+            app.get_vault_recovery_kit(sage_api::GetVaultRecoveryKit {})
+                .await,
+            "get_vault_recovery_kit",
+        );
+        assert_forbidden(
+            app.take_back_reserved_coins(sage_api::TakeBackReservedCoins {
+                coin_ids: vec![],
+                fee: Amount::u64(0),
+                fee_per_cost: None,
+                auto_submit: false,
+            })
+            .await,
+            "take_back_reserved_coins",
+        );
+    }
+    set_access(&app, RpcAccess::Full).await?;
+    app.get_vault(sage_api::GetVault {}).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn read_only_can_read_but_not_change_anything() -> Result<()> {
     let mut app = TestApp::new().await?;
     let fingerprint = app.setup_bls(1000).await?;

@@ -513,6 +513,13 @@ mod tests {
     }
 
     #[test]
+    fn host_operations_have_wallet_support_rules() {
+        for operation in HOST_OPERATIONS {
+            assert!(sage::endpoint_support(operation).is_some(), "{operation}");
+        }
+    }
+
+    #[test]
     fn owner_only_operations_are_exactly_these() {
         let expected: BTreeSet<&str> = [
             "login",

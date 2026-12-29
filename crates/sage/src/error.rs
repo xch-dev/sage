@@ -112,6 +112,9 @@ pub enum Error {
     #[error("SQLx Migration error: {0}")]
     SqlxMigration(#[from] MigrateError),
 
+    #[error("No wallet support rule for {0}")]
+    MissingWalletSupport(String),
+
     #[error("Unknown network")]
     UnknownNetwork,
 
@@ -609,6 +612,7 @@ impl Error {
             | Self::NotInitialized
             | Self::InvalidConfig { .. }
             | Self::FingerprintCollision(..)
+            | Self::MissingWalletSupport(..)
             | Self::NoFreeFingerprint => ErrorKind::Internal,
             Self::AlreadyRunning => ErrorKind::AlreadyRunning,
             Self::CustodyKeyForRecovery => ErrorKind::VaultCustodyKey,

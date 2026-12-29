@@ -139,8 +139,10 @@ Over WalletConnect and in Sage Apps:
 
 ## Limits
 
-- When you create a vault, you can choose up to ten custody keys and how many must sign.
-  Sage creates one recovery key. It can read other setups from the chain.
+- When you create a vault, change keys or recover it, the screens let you choose up to ten
+  custody keys and how many must sign. They create one recovery key. The endpoints can accept
+  several recovery keys.
+- The vault endpoints require Full RPC access. Read only and Prepare only both exclude them.
 - If you lose the recovery key and too many custody keys to sign, nobody can help.
 - Sage follows a recovery that somebody else started only while it's running, and only shows it in
   that vault.

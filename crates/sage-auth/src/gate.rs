@@ -344,6 +344,7 @@ macro_rules! host_operations {
                 let sage = self.sage.read().await;
                 let allowed =
                     allow(&self.subject, self.approval, &sage, stringify!($name), &req).await?;
+                sage.check_wallet_support(stringify!($name)).await?;
                 let response = sage.$name(req).await?;
                 finish(allowed, response)
             })*
@@ -510,8 +511,12 @@ impl Session {
     pub async fn get_public_keys(self, req: GetDerivations) -> Result<Vec<String>, GateError> {
         let sage = self.sage.read().await;
         let allowed = allow(&self.subject, self.approval, &sage, "get_public_keys", &req).await?;
+        sage.check_wallet_support("get_public_keys").await?;
         let response = sage.get_derivations(req).await?;
-        let public_keys = response.derivations.into_iter().map(|d| d.public_key);
+        let public_keys = response
+            .derivations
+            .into_iter()
+            .filter_map(|d| d.public_key);
         finish(allowed, public_keys.collect())
     }
 
@@ -528,6 +533,7 @@ impl Session {
         };
         let operation = "make_offer_with_royalties";
         let allowed = allow(&self.subject, self.approval, &sage, operation, &request).await?;
+        sage.check_wallet_support(operation).await?;
         let response = sage.make_offer_with_royalties(req, expected).await?;
         finish(allowed, response)
     }
@@ -1813,7 +1819,7 @@ mod tests {
         let expected: Vec<_> = expected
             .derivations
             .into_iter()
-            .map(|d| d.public_key)
+            .filter_map(|d| d.public_key)
             .collect();
         assert_eq!(expected.len(), 2);
 

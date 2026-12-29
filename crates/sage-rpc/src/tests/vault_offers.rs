@@ -3,11 +3,11 @@
 use anyhow::Result;
 use chia_wallet_sdk::{driver::decode_offer, utils::Address};
 use sage_api::{
-    Amount, CancelOffer, CoinJson, CoinSpendJson, DeleteOffer, GetOffer, GetReservedCoins,
-    GetSyncStatus, GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse, MakePartialOffer,
-    OfferAmount, OfferRecord, OfferRecordStatus, OutputPurpose, SendXch, SignCoinSpends,
-    SpendBundleJson, TakeBackReservedCoins, TakeOffer, TransactionSummary, VaultOfferMode,
-    ViewCoinSpends,
+    Amount, CancelOffer, CancelOffers, CoinJson, CoinSpendJson, DeleteOffer, GetOffer,
+    GetReservedCoins, GetSyncStatus, GetVault, ImportOffer, Login, MakeOffer, MakeOfferResponse,
+    MakePartialOffer, OfferAmount, OfferRecord, OfferRecordStatus, OutputPurpose, SendXch,
+    SignCoinSpends, SpendBundleJson, TakeBackReservedCoins, TakeOffer, TransactionSummary,
+    VaultOfferMode, ViewCoinSpends,
 };
 use sage_database::VaultConfig;
 use sage_wallet::{SyncEvent, vault_p2_puzzle_hash};
@@ -24,7 +24,7 @@ use super::{
 
 /// An app with a vault that nobody has used yet, which is open, and a wallet that can take its
 /// offers. Returns their fingerprints.
-async fn setup() -> Result<(TestApp, u32, u32)> {
+pub(super) async fn setup() -> Result<(TestApp, u32, u32)> {
     let mut app = connected_app().await?;
     let config = VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
     let launcher_id = create_vault(&app, &config, &[]).await?;
@@ -399,6 +399,46 @@ async fn test_normal_vault_offer_with_split_coins() -> Result<()> {
     wait_for_status(&app, &made.offer_id, OfferRecordStatus::Cancelled).await?;
     wait_for_balance(&app, 2900).await?;
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_two_reserved_offers_charges_the_reviewed_batch_fee() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let mut offer_ids = Vec::new();
+    for remaining in [2500, 2000] {
+        let made = make(&app, None, Some(true)).await?;
+        wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+        wait_until_confirmed(&app, remaining).await?;
+        offer_ids.push(made.offer_id);
+    }
+    let preview = app
+        .cancel_offers(CancelOffers {
+            offer_ids: offer_ids.clone(),
+            fee: Amount::u64(5),
+            fee_per_cost: None,
+            coin_ids: None,
+            auto_submit: false,
+        })
+        .await?;
+    assert_eq!(preview.summary.fee, Amount::u64(10));
+    app.sign_coin_spends(SignCoinSpends {
+        coin_spends: preview.coin_spends,
+        aggregated_signature: None,
+        auto_submit: true,
+        partial: false,
+    })
+    .await?;
+    for id in offer_ids {
+        wait_for_status(&app, &id, OfferRecordStatus::Cancelled).await?;
+    }
+    wait_until_confirmed(&app, 2990).await?;
+    assert!(
+        app.get_reserved_coins(GetReservedCoins {})
+            .await?
+            .coins
+            .is_empty()
+    );
     Ok(())
 }
 
