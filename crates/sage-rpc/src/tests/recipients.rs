@@ -196,7 +196,7 @@ async fn switch_away_and_back(app: &mut TestApp, first: u32, other: u32) -> Resu
     Ok(())
 }
 
-async fn wallet_pool(app: &TestApp, fingerprint: u32) -> Result<sqlx::SqlitePool> {
+pub(super) async fn wallet_pool(app: &TestApp, fingerprint: u32) -> Result<sqlx::SqlitePool> {
     Ok(app
         .sage
         .read()
@@ -205,7 +205,7 @@ async fn wallet_pool(app: &TestApp, fingerprint: u32) -> Result<sqlx::SqlitePool
         .await?)
 }
 
-async fn pending_handle_count(pool: &sqlx::SqlitePool) -> Result<i64> {
+pub(super) async fn pending_handle_count(pool: &sqlx::SqlitePool) -> Result<i64> {
     Ok(
         sqlx::query_scalar("SELECT COUNT(*) FROM pending_handle_sends")
             .fetch_one(pool)

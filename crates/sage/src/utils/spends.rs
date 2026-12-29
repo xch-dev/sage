@@ -1,5 +1,5 @@
 use chia_wallet_sdk::prelude::*;
-use sage_wallet::{SpendGuard, SyncCommand, Wallet, WalletKind, is_fully_signed};
+use sage_wallet::{SpendGuard, SyncCommand, WalletKind, is_fully_signed};
 use tracing::warn;
 
 use crate::{CheckedHandleSends, Error, Result, Sage, SpendOrigin, SubmissionMode};
@@ -80,15 +80,7 @@ impl Sage {
     ) -> Result<()> {
         let wallet = self.wallet()?;
         self.submit_unchecked(spend_bundle, is_own, spends).await?;
-        self.finish_handle_submission(&wallet, checked).await;
-        Ok(())
-    }
 
-    pub(crate) async fn finish_handle_submission(
-        &self,
-        wallet: &Wallet,
-        checked: Option<CheckedHandleSends>,
-    ) {
         if let Some(checked) = checked {
             self.record_handle_sends(&checked.to_record).await;
             // The transaction is already queued. A cleanup error must not report it as failed.
@@ -96,6 +88,7 @@ impl Sage {
                 warn!("Failed to remove submitted handle recipients: {error}");
             }
         }
+        Ok(())
     }
 
     /// Saves a transaction to be submitted by the transaction queue, which marks its coins as

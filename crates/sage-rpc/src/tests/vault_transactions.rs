@@ -51,9 +51,19 @@ pub async fn setup() -> Result<(TestApp, u32, [Coin; 2])> {
 
 /// Pays with a coin, and returns what was signed.
 pub async fn pay(app: &TestApp, coin: Coin, auto_submit: bool) -> Result<SpendBundleJson> {
+    let address = Address::new(TARGET, "txch".to_string()).encode()?;
+    pay_to(app, coin, address, auto_submit).await
+}
+
+async fn pay_to(
+    app: &TestApp,
+    coin: Coin,
+    address: String,
+    auto_submit: bool,
+) -> Result<SpendBundleJson> {
     let made = app
         .send_xch(SendXch {
-            address: Address::new(TARGET, "txch".to_string()).encode()?,
+            address,
             amount: Amount::u64(1000),
             fee: Amount::u64(0),
             fee_per_cost: None,
@@ -169,8 +179,13 @@ async fn test_resync_keeps_submitted_transactions() -> Result<()> {
 /// confirmed after that.
 #[tokio::test]
 async fn test_app_submission_is_kept_after_it_was_turned_down() -> Result<()> {
-    let (app, _, coins) = setup().await?;
-    let signed = pay(&app, coins[0], false).await?;
+    use super::recipients::{pending_handle_count, store_handle, stored_handle, wallet_pool};
+
+    let (app, fingerprint, coins) = setup().await?;
+    let pool = wallet_pool(&app, fingerprint).await?;
+    store_handle(&app, "alice", TARGET, |_| {}).await?;
+    let signed = pay_to(&app, coins[0], "@alice".to_string(), false).await?;
+    assert_eq!(pending_handle_count(&pool).await?, 1);
 
     // The app could submit it at any time, so its coin isn't used for anything else.
     assert_eq!(selectable_balance(&app).await?, Amount::u64(1000));
@@ -182,6 +197,11 @@ async fn test_app_submission_is_kept_after_it_was_turned_down() -> Result<()> {
 
     assert_eq!(submit_from_app(&app, signed).await?, 3);
     assert_eq!(pending_count(&app).await?, 1);
+    assert_eq!(pending_handle_count(&pool).await?, 0);
+    assert_eq!(
+        stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+        Some(TARGET)
+    );
     assert_eq!(selectable_balance(&app).await?, Amount::u64(0));
 
     // Sage submits it again with the vault's newest coin.
