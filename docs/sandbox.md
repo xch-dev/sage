@@ -61,7 +61,7 @@ tests and never reuses wallet data.
   simulator. Each wallet starts with 100 TXCH in ten 10 TXCH coins. Their mnemonics are fixed, so
   fingerprints and addresses are the same on every run.
 - A bridge (`crates/sage-sandbox`) that serves both backends over plain HTTP in place of Tauri's IPC,
-  and stands in for the XCHandles API and Coinset's fee estimates.
+  and stands in for the XCHandles API, Coinset's fee estimates and a Splash node.
 - Vite, with `src/sandbox/install.ts` injected ahead of the app. It sends every Tauri command to the
   bridge, forwards sync events to the app, and gives the plugins the UI uses browser stand-ins. Vite
   only injects it in sandbox mode, so it never ships in a build.
@@ -170,6 +170,9 @@ await __SAGE_SANDBOX__.askAsAgent('sendXch');
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never
   shows as pending.
 - Fiat prices still come from the real price APIs.
+- Refusals from a Splash node. The stand-in accepts every offer and does nothing with it. Resetting
+  the node's URL in Settings goes back to `http://localhost:4000`, where a real node could be
+  running, so don't submit offers after that.
 
 ## Changing the sandbox
 

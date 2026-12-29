@@ -21,5 +21,6 @@
   "set_delta_sync_override",
   "set_change_address",
   "set_transaction_expiration",
-  "set_selected_theme"
+  "set_selected_theme",
+  "set_splash_node_url"
 ]

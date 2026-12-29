@@ -23,12 +23,14 @@ import {
   canDeleteOffer,
   isPartialOffer,
 } from '@/lib/partialOffers';
+import { canSubmitToSplash } from '@/lib/splash';
 import { Trans } from '@lingui/react/macro';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import {
   CircleOff,
   CopyIcon,
   MoreVertical,
+  RadioTower,
   Tags,
   TrashIcon,
 } from 'lucide-react';
@@ -38,6 +40,8 @@ import { useNavigate } from 'react-router-dom';
 interface OfferRowCardProps {
   record: OfferRecord;
   refresh: () => void;
+  /** Asks before submitting it. The list does, since this row can go away. */
+  onSubmitToSplash: () => void;
   selectionState?: SelectionState;
   size?: CardSize;
 }
@@ -45,6 +49,7 @@ interface OfferRowCardProps {
 export function OfferRowCard({
   record,
   refresh,
+  onSubmitToSplash,
   selectionState = null,
   size = CardSize.Large,
 }: OfferRowCardProps) {
@@ -82,6 +87,20 @@ export function OfferRowCard({
             <CopyIcon className='mr-2 h-4 w-4' aria-hidden='true' />
             <span>
               <Trans>Copy</Trans>
+            </span>
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            className='cursor-pointer'
+            onClick={(e) => {
+              e.stopPropagation();
+              onSubmitToSplash();
+            }}
+            disabled={!canSubmitToSplash(record)}
+          >
+            <RadioTower className='mr-2 h-4 w-4' aria-hidden='true' />
+            <span>
+              <Trans>Submit to Splash</Trans>
             </span>
           </DropdownMenuItem>
 

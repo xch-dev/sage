@@ -8,7 +8,7 @@ mod sage;
 mod sync_events;
 mod utils;
 
-pub use endpoints::{HandleLookup, HandleLookupOutcome, MakeOfferRoyalties};
+pub use endpoints::{HandleLookup, HandleLookupOutcome, MakeOfferRoyalties, SplashError};
 pub use error::*;
 pub use sage::*;
 pub use sync_events::*;
