@@ -33,7 +33,8 @@ export function ReplaceRecoveryKey() {
   const navigate = useNavigate();
   const { vault, refreshVault } = useVault();
   const { addError } = useErrors();
-  const { mnemonic, regenerate, verifiedWords, confirmWords } = useRecoveryWords();
+  const { mnemonic, regenerate, verifiedWords, confirmWords } =
+    useRecoveryWords();
   const [step, setStep] = useState(WORDS_STEP);
   const [saveWords, setSaveWords] = useState(true);
   const { pending, submit } = useVaultSubmit(addError);
@@ -134,7 +135,10 @@ export function ReplaceRecoveryKey() {
           isSaved={saveWords}
           onSavedChange={setSaveWords}
           onBack={leave}
-          onDone={() => { confirmWords(); setStep(REVIEW_STEP); }}
+          onDone={() => {
+            confirmWords();
+            setStep(REVIEW_STEP);
+          }}
         />
       )}
     </VaultPage>

@@ -100,7 +100,8 @@ function ChangeForm({
   const navigate = useNavigate();
   const { refreshVault } = useVault();
   const headingRef = useStepFocus(step);
-  const { mnemonic, regenerate, verifiedWords, confirmWords } = useRecoveryWords();
+  const { mnemonic, regenerate, verifiedWords, confirmWords } =
+    useRecoveryWords();
   const offers = useOpenVaultOffers();
 
   const [changesCustody, setChangesCustody] = useState(true);
@@ -143,9 +144,15 @@ function ChangeForm({
   const offer_ids = toCancel.map((offer) => offer.offer_id);
   const cancelCost = useVaultCost(
     payment.fee,
-    isReview && offer_ids.length > 0 ? JSON.stringify([cancelAttempt, offer_ids]) : null,
+    isReview && offer_ids.length > 0
+      ? JSON.stringify([cancelAttempt, offer_ids])
+      : null,
     async (fee) => {
-      const { summary, coin_spends } = await commands.cancelOffers({ offer_ids, ...fee, auto_submit: false });
+      const { summary, coin_spends } = await commands.cancelOffers({
+        offer_ids,
+        ...fee,
+        auto_submit: false,
+      });
       return { fee: summary.fee, payer: null, coin_spends };
     },
   );
@@ -262,7 +269,10 @@ function ChangeForm({
           isSaved={saveWords}
           onSavedChange={setSaveWords}
           onBack={() => setStep(CHOOSE_STEP)}
-          onDone={() => { confirmWords(); setStep(REVIEW_STEP); }}
+          onDone={() => {
+            confirmWords();
+            setStep(REVIEW_STEP);
+          }}
         />
       )}
       {isReview && (

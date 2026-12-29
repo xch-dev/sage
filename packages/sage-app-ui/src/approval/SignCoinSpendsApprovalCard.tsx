@@ -60,25 +60,23 @@ function createsXch(input: Input, output: Output) {
 function AssetDetails({ asset }: { asset: Asset | null }) {
   return (
     <>
-            {asset?.assetId ? (
-              <ApprovalDetailRow
-                label={asset.kind === 'token' ? 'Asset ID' : 'ID'}
-                value={asset.assetId}
-                mono
-                breakAll
-              />
-            ) : null}
-            {asset?.impersonatesXch ? (
-              <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
-                This is not XCH. Its name or ticker looks like XCH. Check the
-                asset ID before approving.
-              </div>
-            ) : null}
-            {asset?.isRevocable ? (
-              <Warning>
-                The issuer can take this token back at any time.
-              </Warning>
-            ) : null}
+      {asset?.assetId ? (
+        <ApprovalDetailRow
+          label={asset.kind === 'token' ? 'Asset ID' : 'ID'}
+          value={asset.assetId}
+          mono
+          breakAll
+        />
+      ) : null}
+      {asset?.impersonatesXch ? (
+        <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
+          This is not XCH. Its name or ticker looks like XCH. Check the asset ID
+          before approving.
+        </div>
+      ) : null}
+      {asset?.isRevocable ? (
+        <Warning>The issuer can take this token back at any time.</Warning>
+      ) : null}
     </>
   );
 }
@@ -188,10 +186,10 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
 
       <div className='rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300'>
         Coins shown coming to you may not exist. Payments marked as not
-        guaranteed can be left out. Sage can&apos;t total what leaves your wallet
-        or show every way a token can be spent.
-        The transaction can also set conditions that aren&apos;t shown. Approve
-        it only if you trust {appName} and know what this transaction is for.
+        guaranteed can be left out. Sage can&apos;t total what leaves your
+        wallet or show every way a token can be spent. The transaction can also
+        set conditions that aren&apos;t shown. Approve it only if you trust{' '}
+        {appName} and know what this transaction is for.
       </div>
 
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
@@ -324,7 +322,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               <OutputDetails
                 key={output.coinId}
                 input={input}
-                  ticker={approval.ticker}
+                ticker={approval.ticker}
                 output={output}
                 title='Payment'
               />

@@ -35,7 +35,7 @@ export function useVaultCost<
   // Leaving review invalidates the preview, even when the next review uses the same fee.
   // Object identity distinguishes those visits without putting recovery words in a key.
   const fullKey = useMemo(
-    () => key === null || !isValid ? null : {key, fee, precision},
+    () => (key === null || !isValid ? null : { key, fee, precision }),
     [key, fee, precision, isValid],
   );
 

@@ -66,15 +66,28 @@ interface TokenWithName extends TokenAmount {
 // Each visit reviews its own snapshot, even when the same offer is reopened.
 function useReviewTokens(tokens: TokenAmount[], open: boolean) {
   const request = useMemo(() => ({ tokens, open }), [tokens, open]);
-  const [result, setResult] = useState<{ request: typeof request; rows: TokenWithName[] }>();
+  const [result, setResult] = useState<{
+    request: typeof request;
+    rows: TokenWithName[];
+  }>();
   useEffect(() => {
     if (!request.open || !request.tokens.length) return;
     let active = true;
-    async function lookup({ asset_id, amount }: TokenAmount): Promise<TokenWithName> {
-      const { token } = await commands.getToken({ asset_id }).catch(() => ({ token: null }));
+    async function lookup({
+      asset_id,
+      amount,
+    }: TokenAmount): Promise<TokenWithName> {
+      const { token } = await commands
+        .getToken({ asset_id })
+        .catch(() => ({ token: null }));
       return {
-        asset_id, amount,
-        displayName: getAssetDisplayName(token?.name ?? null, token?.ticker ?? null, 'token'),
+        asset_id,
+        amount,
+        displayName: getAssetDisplayName(
+          token?.name ?? null,
+          token?.ticker ?? null,
+          'token',
+        ),
         iconUrl: token?.icon_url ?? null,
         precision: token?.precision ?? 3,
         revocationAddress: token?.revocation_address,
@@ -83,7 +96,9 @@ function useReviewTokens(tokens: TokenAmount[], open: boolean) {
     void Promise.all(request.tokens.map(lookup)).then((rows) => {
       if (active) setResult({ request, rows });
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [request]);
   if (tokens.length === 0) return [];
   return result?.request === request ? result.rows : null;
@@ -241,7 +256,11 @@ function AssetDisplay({
                         ? token.displayName ||
                           `${token.asset_id.slice(0, 8)}...`
                         : t`Chia`}
-                      {token.revocationAddress && <OfferRevocationWarning address={token.revocationAddress} />}
+                      {token.revocationAddress && (
+                        <OfferRevocationWarning
+                          address={token.revocationAddress}
+                        />
+                      )}
                     </span>
                   </li>
                 ))}
@@ -428,8 +447,11 @@ export function MakeOfferConfirmationDialog({
   const handleConfirm = () => {
     if (!requested || !offered) return;
     const tokens = requested.map(({ asset_id, amount, revocationAddress }) => ({
-      asset_id, amount,
-      ...(asset_id && revocationAddress ? { hidden_puzzle_hash: puzzleHash(revocationAddress) } : {}),
+      asset_id,
+      amount,
+      ...(asset_id && revocationAddress
+        ? { hidden_puzzle_hash: puzzleHash(revocationAddress) }
+        : {}),
     }));
     onConfirm(
       splitFeeTier !== null && shownSplitFeeRate !== null
@@ -496,7 +518,11 @@ export function MakeOfferConfirmationDialog({
               <h3 className='text-md font-semibold mb-2'>
                 <Trans>You Are Offering</Trans>
               </h3>
-              <AssetDisplay tokensWithNames={offered} assets={offerState.offered} type='offered' />
+              <AssetDisplay
+                tokensWithNames={offered}
+                assets={offerState.offered}
+                type='offered'
+              />
             </div>
             <div>
               <h3 className='text-md font-semibold mb-2'>

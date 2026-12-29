@@ -6,7 +6,13 @@ import { toAddress } from '@/lib/utils';
 import type { OfferState } from '@/state';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const rates = vi.hoisted(() => ({
@@ -137,19 +143,39 @@ it('only confirms the revocation terms shown for the requested token', async () 
   const asset_id = 'ab'.repeat(32);
   const hash = '07'.repeat(32);
   let resolve!: (response: { token: unknown }) => void;
-  const lookup = new Promise<{ token: unknown }>((done) => { resolve = done; });
-  getToken.mockImplementation(({ asset_id: id }) => id ? lookup : Promise.resolve({ token: null }));
+  const lookup = new Promise<{ token: unknown }>((done) => {
+    resolve = done;
+  });
+  getToken.mockImplementation(({ asset_id: id }) =>
+    id ? lookup : Promise.resolve({ token: null }),
+  );
   const onConfirm = renderDialog(null, {
     ...offerState,
     requested: { ...offerState.requested, tokens: [{ asset_id, amount: '1' }] },
   });
   confirm();
   expect(onConfirm).not.toHaveBeenCalled();
-  resolve({ token: { asset_id, name: 'Sample', ticker: 'TKN', precision: 3, revocation_address: toAddress(hash, 'txch') } });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm & Create' }).hasAttribute('disabled')).toBe(false));
+  resolve({
+    token: {
+      asset_id,
+      name: 'Sample',
+      ticker: 'TKN',
+      precision: 3,
+      revocation_address: toAddress(hash, 'txch'),
+    },
+  });
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole('button', { name: 'Confirm & Create' })
+        .hasAttribute('disabled'),
+    ).toBe(false),
+  );
   expect(screen.getByText(toAddress(hash, 'txch'))).toBeTruthy();
   confirm();
-  expect(onConfirm.mock.calls[0][1].requested.tokens[0].hidden_puzzle_hash).toBe(hash);
+  expect(
+    onConfirm.mock.calls[0][1].requested.tokens[0].hidden_puzzle_hash,
+  ).toBe(hash);
   getToken.mockResolvedValue({ token: null });
 });
 
@@ -178,7 +204,11 @@ it('shows the revoker specified by a site even without a wallet lookup', () => {
   const hash = '04'.repeat(32);
   render(
     <I18nProvider i18n={i18n}>
-      <OfferRevocationWarning hiddenPuzzleHash={hash} prefix='txch' address={null} />
+      <OfferRevocationWarning
+        hiddenPuzzleHash={hash}
+        prefix='txch'
+        address={null}
+      />
     </I18nProvider>,
   );
   expect(screen.getByText(toAddress(hash, 'txch'))).toBeTruthy();

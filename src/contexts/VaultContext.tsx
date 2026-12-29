@@ -64,7 +64,8 @@ export function VaultProvider({ children }: PropsWithChildren) {
       ? loaded.vault
       : null;
   const isBusy = Boolean(vault?.operation ?? vault?.recovery);
-  const shouldPoll = fingerprint !== null && (isBusy || failed > (loaded?.request ?? 0));
+  const shouldPoll =
+    fingerprint !== null && (isBusy || failed > (loaded?.request ?? 0));
 
   useEffect(() => {
     if (fingerprint === null) return;

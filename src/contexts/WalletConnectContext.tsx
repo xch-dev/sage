@@ -21,7 +21,10 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
-import { OfferRevocationWarning, revocationAddress } from '@/components/RevocableWarning';
+import {
+  OfferRevocationWarning,
+  revocationAddress,
+} from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -503,7 +506,10 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
   // Each request is answered once, even when the dialog's Reject and its close
   // both fire, or the user rejects while an approval runs.
-  const approveRequest = async (request: SessionRequest, reserveCoins?: boolean) => {
+  const approveRequest = async (
+    request: SessionRequest,
+    reserveCoins?: boolean,
+  ) => {
     if (!isQueued(request) || answeringRef.current.has(request.id)) return;
 
     // The request stays queued while it runs, so its dialog stays open.
@@ -1102,7 +1108,11 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </Alert>
-      <OfferRevocationWarning address={knownAddress} hiddenPuzzleHash={givenHiddenPuzzleHash} prefix={prefix} />
+      <OfferRevocationWarning
+        address={knownAddress}
+        hiddenPuzzleHash={givenHiddenPuzzleHash}
+        prefix={prefix}
+      />
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
@@ -1233,9 +1243,11 @@ function CreateOfferDialog({
                 <Trans>Warning: Revocable Assets</Trans>
               </h4>
               <p className='text-sm text-amber-700 dark:text-amber-300 mt-1'>
-                <Trans>These assets can be taken back at any time, even after you
-                receive them. Usually only the issuer can do that, but check
-                that you trust whoever has the address for each one.</Trans>
+                <Trans>
+                  These assets can be taken back at any time, even after you
+                  receive them. Usually only the issuer can do that, but check
+                  that you trust whoever has the address for each one.
+                </Trans>
               </p>
               {revocableAssets.map((asset) => (
                 <div
@@ -1930,7 +1942,10 @@ function RequestDialog({
 
   // Keep this wallet decision outside the site's parameters. Capture it on click,
   // before checking the session or asking for biometric authentication.
-  const reserveCoins = method === 'chia_createOffer' && !!vault?.offer_mode && vault.offer_mode !== 'normal';
+  const reserveCoins =
+    method === 'chia_createOffer' &&
+    !!vault?.offer_mode &&
+    vault.offer_mode !== 'normal';
   const approveWithFee = useCallback(async () => {
     const hasFeeOverride = feeOverride !== null && hasFee;
 
@@ -2020,7 +2035,10 @@ function RequestDialog({
           <LoadingButton
             loading={isApproving}
             loadingText={t`Approving`}
-            disabled={!isReady || (method === 'chia_createOffer' && isVault && !vault?.offer_mode)}
+            disabled={
+              !isReady ||
+              (method === 'chia_createOffer' && isVault && !vault?.offer_mode)
+            }
             onClick={async () => {
               setIsApproving(true);
               try {

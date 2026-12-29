@@ -32,7 +32,10 @@ export function RevocableWarning({ className }: { className?: string }) {
   );
 }
 
-export function revocationAddress(hiddenPuzzleHash: string, prefix: string | null) {
+export function revocationAddress(
+  hiddenPuzzleHash: string,
+  prefix: string | null,
+) {
   try {
     return prefix ? toAddress(hiddenPuzzleHash, prefix) : hiddenPuzzleHash;
   } catch {
@@ -57,7 +60,9 @@ export function OfferRevocationWarning({
   if (!revoker) return null;
   return (
     <TakeBackWarning>
-      <Trans>Whoever controls this address can take the token back at any time.</Trans>
+      <Trans>
+        Whoever controls this address can take the token back at any time.
+      </Trans>
       <span className='block break-all font-mono text-xs'>{revoker}</span>
     </TakeBackWarning>
   );

@@ -67,7 +67,8 @@ export default function CreateVault() {
   const [saveWords, setSaveWords] = useState(true);
   const [payer, setPayer] = useState<number | null>(null);
   const [fee, setFee] = useState(defaultFee);
-  const { mnemonic, regenerate, verifiedWords, confirmWords } = useRecoveryWords();
+  const { mnemonic, regenerate, verifiedWords, confirmWords } =
+    useRecoveryWords();
   const headingRef = useStepFocus(step);
 
   const form = useForm<WalletNameValues>({
@@ -214,7 +215,10 @@ export default function CreateVault() {
           isSaved={saveWords}
           onSavedChange={setSaveWords}
           onBack={() => setStep(NAME_STEP)}
-          onDone={() => { confirmWords(); setStep(REVIEW_STEP); }}
+          onDone={() => {
+            confirmWords();
+            setStep(REVIEW_STEP);
+          }}
         />
       )}
       {step === REVIEW_STEP && (

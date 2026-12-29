@@ -196,7 +196,11 @@ it('requires the replacement recovery words after regeneration starts', async ()
   await waitFor(() => expect(isDisabled('Continue')).toBe(false));
   fireEvent.click(screen.getByRole('switch', { name: 'Keep a Copy in Sage' }));
   let finish!: (value: { mnemonic: string }) => void;
-  mocks.generateMnemonic.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  mocks.generateMnemonic.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
   fireEvent.click(button('Regenerate'));
   expect(isDisabled('Continue')).toBe(true);
   expect(screen.queryByText('word1')).toBeNull();
@@ -206,16 +210,33 @@ it('requires the replacement recovery words after regeneration starts', async ()
   fireEvent.change(screen.getByRole('textbox', { name: 'Recovery Words' }), {
     target: { value: otherWords },
   });
-  mocks.createVault.mockResolvedValue({ fee: '600000000', amount: '1', payer, fingerprint: 9 });
+  mocks.createVault.mockResolvedValue({
+    fee: '600000000',
+    amount: '1',
+    payer,
+    fingerprint: 9,
+  });
   fireEvent.click(button('Continue'));
-  await waitFor(() => expect(mocks.createVault).toHaveBeenCalledWith(
-    expect.objectContaining({ recovery_keys: [otherWords], save_recovery_keys: false, auto_submit: false }),
-  ));
+  await waitFor(() =>
+    expect(mocks.createVault).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recovery_keys: [otherWords],
+        save_recovery_keys: false,
+        auto_submit: false,
+      }),
+    ),
+  );
   await waitFor(() => expect(isDisabled('Create Vault')).toBe(false));
   fireEvent.click(button('Create Vault'));
-  await waitFor(() => expect(mocks.createVault).toHaveBeenLastCalledWith(
-    expect.objectContaining({ recovery_keys: [otherWords], save_recovery_keys: false, auto_submit: true }),
-  ));
+  await waitFor(() =>
+    expect(mocks.createVault).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        recovery_keys: [otherWords],
+        save_recovery_keys: false,
+        auto_submit: true,
+      }),
+    ),
+  );
 });
 
 it('only creates a vault for the fee that was shown', async () => {

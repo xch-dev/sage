@@ -250,22 +250,22 @@ function AppInner() {
         <HandleChangeDialog />
         <WalletProvider>
           <VaultProvider>
-          <RustThemeSync />
-          <PeerProvider>
-            <AppsProvider>
-              <PromptTurnProvider>
-                {/* Outside WalletConnect, whose requests show what they're worth. */}
-                <PriceProvider>
-                  <WalletConnectProvider>
-                    <UpdateProvider>
-                      <RouterProvider router={router} />
-                    </UpdateProvider>
-                  </WalletConnectProvider>
-                </PriceProvider>
-                {supportsSageApps && <AgentApprovals />}
-              </PromptTurnProvider>
-            </AppsProvider>
-          </PeerProvider>
+            <RustThemeSync />
+            <PeerProvider>
+              <AppsProvider>
+                <PromptTurnProvider>
+                  {/* Outside WalletConnect, whose requests show what they're worth. */}
+                  <PriceProvider>
+                    <WalletConnectProvider>
+                      <UpdateProvider>
+                        <RouterProvider router={router} />
+                      </UpdateProvider>
+                    </WalletConnectProvider>
+                  </PriceProvider>
+                  {supportsSageApps && <AgentApprovals />}
+                </PromptTurnProvider>
+              </AppsProvider>
+            </PeerProvider>
           </VaultProvider>
         </WalletProvider>
       </I18nProvider>

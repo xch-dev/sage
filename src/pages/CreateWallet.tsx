@@ -158,13 +158,20 @@ export default function CreateWallet() {
               pending={pending}
               submitLabel={<Trans>Create Wallet</Trans>}
               onBack={() => setStep(WORDS_STEP)}
-              onDone={() => (saveMnemonic ? create(mnemonic) : setVerifiedPhrase(mnemonic))}
+              onDone={() =>
+                saveMnemonic ? create(mnemonic) : setVerifiedPhrase(mnemonic)
+              }
             />
           )}
         </Column>
       </Container>
 
-      <Dialog open={verifiedPhrase !== null} onOpenChange={(open) => { if (!open) setVerifiedPhrase(null); }}>
+      <Dialog
+        open={verifiedPhrase !== null}
+        onOpenChange={(open) => {
+          if (!open) setVerifiedPhrase(null);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
