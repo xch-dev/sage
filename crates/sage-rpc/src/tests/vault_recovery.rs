@@ -456,11 +456,15 @@ async fn wait_until_forgotten(app: &TestApp) -> Result<()> {
 #[tokio::test]
 async fn test_stop_a_recovery() -> Result<()> {
     let (app, _, _) = setup().await?;
+    wait_until_confirmed(&app, 2_000).await?;
     let before = vault(&app).await?.setup.expect("known");
 
     app.start_vault_recovery(start(Some(2))).await?;
     let info = wait_for_recovery(&app).await?;
     assert!(info.recovery.expect("it started").is_expected);
+
+    let balance = wallet_connect::balance(&app, None, None).await?;
+    wallet_connect::assert_balance(&balance, 2_000, 0, 0);
 
     // It can be stopped even though Sage is about to finish it.
     set_elapsed(&app, 0).await?;
@@ -480,6 +484,10 @@ async fn test_stop_a_recovery() -> Result<()> {
     let info = wait_until_final(&app).await?;
     assert!(info.stopped_recovery.is_none());
     wait_until_confirmed(&app, 1900).await?;
+
+    let balance = wallet_connect::balance(&app, None, None).await?;
+    assert_eq!(balance.spendable, Amount::u64(1_900));
+    assert!(balance.spendable_coin_count > 0);
 
     // The recovery key can start it again, unless it's replaced.
     app.start_vault_recovery(start(Some(2))).await?;

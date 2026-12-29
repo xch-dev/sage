@@ -793,6 +793,11 @@ impl Sage {
     pub async fn delete_key(&mut self, req: DeleteKey) -> Result<DeleteKeyResponse> {
         let wallets: Vec<_> = self.wallets_using_key(req.fingerprint).cloned().collect();
 
+        let refresh_open_vault = self.wallet.as_ref().is_some_and(|open| {
+            wallets
+                .iter()
+                .any(|entry| entry.fingerprint == open.fingerprint)
+        });
         for wallet in wallets {
             if !matches!(wallet.kind, ConfigWalletKind::Vault { .. }) {
                 return Err(Error::KeyInUse(req.fingerprint));
@@ -826,6 +831,11 @@ impl Sage {
         // If the key is added again, it has to be linked again.
         self.linked_vaults = None;
         self.save_config()?;
+
+        // The open vault also uses its list of keys when selecting signers for new spends.
+        if refresh_open_vault {
+            self.switch_wallet().await?;
+        }
 
         Ok(DeleteKeyResponse {})
     }

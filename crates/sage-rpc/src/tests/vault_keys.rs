@@ -8,7 +8,7 @@ use sage_api::{
     DeleteWallet, FindVaults, GetKeys, GetSyncStatus, GetVault, GetVaultRecoveryKit, ImportWallet,
     Logout, NewVaultKey, RaiseVaultOperationFee, Resync, SendXch, VaultInfo, VaultOperationState,
 };
-use sage_database::{VaultConfig, VaultOperation};
+use sage_database::{VaultConfig, VaultMember, VaultOperation};
 use sage_wallet::{VAULT_FINAL_BLOCKS, Wallet, vault_p2_puzzle_hash};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -240,8 +240,12 @@ pub fn delete(fingerprint: u32) -> DeleteKey {
 #[tokio::test]
 async fn test_keep_database_during_a_change() -> Result<()> {
     let (app, fingerprint, _) = setup().await?;
+    wait_until_confirmed(&app, 2_000).await?;
     disconnect(&app).await;
     app.change_vault_keys(new_custody_key()).await?;
+
+    let balance = wallet_connect::balance(&app, None, None).await?;
+    wallet_connect::assert_balance(&balance, 2_000, 0, 0);
 
     // Resyncing doesn't forget it either, although it starts over with what's on chain.
     let operation = last_operation(&app).await?;
@@ -952,5 +956,45 @@ async fn former_key_with_unknown_vault(is_deleted: bool) -> Result<()> {
 
     // It's the other vault's recovery key.
     assert_eq!(vault(&app).await?.former_keys, Vec::<u32>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_one_custody_key_uses_the_other_without_logging_in_again() -> Result<()> {
+    // Try both keys, since the vault chooses signers in puzzle order.
+    for removed in [1, 3] {
+        let mut app = connected_app().await?;
+        let mut config =
+            VaultConfig::new(secret_key(1).public_key(), secret_key(2).public_key(), WAIT);
+        config
+            .custody
+            .members
+            .push(VaultMember::custody(secret_key(3).public_key()));
+        let launcher = create_vault(&app, &config, &[]).await?;
+        let coin = app
+            .sim
+            .lock()
+            .await
+            .new_coin(vault_p2_puzzle_hash(launcher, 0), 1_000);
+        app.import_vault(import(vault_id(launcher), Some(mnemonic(1))))
+            .await?;
+        app.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+        wait_until_confirmed(&app, 1_000).await?;
+        app.add_vault_key(AddVaultKey {
+            key: mnemonic(3).to_string(),
+        })
+        .await?;
+        let key = secret_key(removed).public_key().get_fingerprint();
+        app.delete_key(delete(key)).await?;
+        let wallet = app.sage.read().await.wallet()?;
+        let sage_wallet::WalletKind::Vault { keys, .. } = &wallet.kind else {
+            bail!("expected an open vault");
+        };
+        assert_eq!(keys.len(), 1);
+        assert_ne!(keys[0].get_fingerprint(), key);
+        pay(&app, coin, true).await?;
+        wait_until_confirmed(&app, 0).await?;
+    }
     Ok(())
 }

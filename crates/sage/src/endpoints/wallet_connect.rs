@@ -19,12 +19,12 @@ use sage_api::{
     },
 };
 use sage_database::{AssetFilter, CoinFilterMode, CoinSortMode, DeserializePrimitive, P2Puzzle};
-use sage_wallet::{Status, WalletError, submit_to_peers};
+use sage_wallet::{Status, VaultSpender, VaultStatus, WalletError, WalletKind, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Error, Result, Sage, WalletAccess, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
-    parse_nft_id, parse_program, parse_public_key, parse_signature, parse_signature_message,
+    Error, Result, Sage, parse_asset_id, parse_coin_id, parse_did_id, parse_hash, parse_nft_id,
+    parse_program, parse_public_key, parse_signature, parse_signature_message,
 };
 
 impl Sage {
@@ -198,14 +198,22 @@ impl Sage {
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
 
-        // Without the keys to sign for its coins, none of them can be spent.
-        let (spendable, spendable_coin_count) = if matches!(
-            self.wallet_access().await?,
-            Some(WalletAccess::Watch | WalletAccess::ViewOnlyVault)
-        ) {
-            (0, 0)
-        } else {
+        // Custody keys can stop a recovery even while ordinary spends are unavailable.
+        // Use the same checks as a send, without waiting for a peer to sync the vault.
+        let can_spend = match &wallet.kind {
+            WalletKind::Watch => false,
+            WalletKind::Bls { .. } => true,
+            WalletKind::Vault { launcher_id, keys } => {
+                let status =
+                    VaultStatus::load(&mut wallet.db.read_tx().await?, *launcher_id).await?;
+                !wallet.db.is_vault_changing().await?
+                    && VaultSpender::new(*launcher_id, &status, keys).is_ok()
+            }
+        };
+        let (spendable, spendable_coin_count) = if can_spend {
             (balance.selectable, balance.selectable_coin_count)
+        } else {
+            (0, 0)
         };
 
         Ok(GetAssetBalanceResponse {
