@@ -228,7 +228,7 @@ async fn payments_that_can_change_are_not_shown() -> Result<()> {
 
     // A token's own rules, which can depend on more than what the wallet signs.
     let tail = ctx.alloc(&(3, (5, (clvm_quote!([assertion]), ((1, ()), ())))))?;
-    let run = RunCatTail::new(tail, NodePtr::NIL);
+    let run = RunCatTail::new(None, tail, NodePtr::NIL);
     let info = CatInfo::new(ctx.tree_hash(tail).into(), None, own);
     let parent = Coin::new(OTHER, info.puzzle_hash().into(), 5);
     let cat = Cat::new(

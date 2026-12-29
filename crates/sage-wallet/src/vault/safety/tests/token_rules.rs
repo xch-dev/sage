@@ -100,12 +100,12 @@ fn test_rules_of_an_approved_token() -> anyhow::Result<()> {
     let written_differently = ctx.alloc(&clvm_list!(51, (), -113, rules, payment, 1))?;
     // The token's puzzle only runs the last ones.
     let hidden = Conditions::new()
-        .run_cat_tail(own_rules, NodePtr::NIL)
-        .run_cat_tail(rules, payment);
+        .run_cat_tail(None, own_rules, NodePtr::NIL)
+        .run_cat_tail(None, rules, payment);
 
     for conditions in [
-        Conditions::new().run_cat_tail(rules, NodePtr::NIL),
-        Conditions::new().run_cat_tail(rules, payment),
+        Conditions::new().run_cat_tail(None, rules, NodePtr::NIL),
+        Conditions::new().run_cat_tail(None, rules, payment),
         Conditions::new().with(Condition::Other(written_differently)),
         hidden,
     ] {
@@ -137,7 +137,9 @@ fn test_rules_of_a_new_token() -> anyhow::Result<()> {
     // This goes by whether the coin comes with a proof.
     let rules = ctx.alloc(&clvm_list!(3, 11, 95, ()))?;
     let back = ctx.alloc(&Conditions::new().create_coin(address, 9000, Memos::None))?;
-    let puzzle = ctx.alloc(&clvm_quote!(Conditions::new().run_cat_tail(rules, back)))?;
+    let puzzle = ctx.alloc(&clvm_quote!(
+        Conditions::new().run_cat_tail(None, rules, back)
+    ))?;
     let info = CatInfo::new(
         ctx.tree_hash(rules).into(),
         None,
@@ -187,7 +189,7 @@ fn test_new_token_with_known_rules() -> anyhow::Result<()> {
         coin.coin_id(),
         None,
         1000,
-        RunCatTail::new(rules, NodePtr::NIL),
+        RunCatTail::new(None, rules, NodePtr::NIL),
         Conditions::new().create_coin(address, 1000, hint),
     )?;
     let approval = test.use_coin(&mut ctx, coin, issue)?;

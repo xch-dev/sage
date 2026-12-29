@@ -103,11 +103,7 @@ impl VaultCheck<'_> {
 
         // The parser also goes by the coins that the vault only insists on being spent.
         for spend in &transaction.spends {
-            let coin_id = spend.asset.coin().coin_id();
-
-            if !certain.coin_ids.contains(&coin_id) {
-                return Err(VaultSafetyError::UncertainSpend(coin_id).into());
-            }
+            certain.require_spend(spend.asset.coin().coin_id())?;
         }
 
         check_left_over(&transaction, &inputs, &certain)?;
@@ -592,6 +588,13 @@ struct CertainSpends {
 }
 
 impl CertainSpends {
+    fn require_spend(&self, coin_id: Bytes32) -> Result<(), VaultSafetyError> {
+        if !self.coin_ids.contains(&coin_id) {
+            return Err(VaultSafetyError::UncertainSpend(coin_id));
+        }
+        Ok(())
+    }
+
     /// Finds the others, given the ones that the vault approves.
     fn from_approved<'a>(
         mut coin_ids: HashSet<Bytes32>,
@@ -1014,5 +1017,62 @@ impl From<&TransactionOutput> for Payment {
                 .unwrap_or(output.coin.puzzle_hash),
             amount: output.coin.amount,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chia_wallet_sdk::{
+        chia::puzzle_types::Memos,
+        clvm_traits::{clvm_list, clvm_quote},
+    };
+
+    // Exercise Sage's own certainty check independently. The SDK now refuses
+    // the noncanonical opcode before check_request reaches this point.
+    #[test]
+    fn intermediate_spend_must_be_certain_even_if_required() -> anyhow::Result<()> {
+        for opcode in [vec![63], vec![0, 63], vec![1, 63]] {
+            let mut ctx = SpendContext::new();
+            let parent = Bytes32::new([1; 32]);
+            let assertion = clvm_list!(Bytes::new(opcode.clone()), Bytes32::new([2; 32]));
+            let puzzle = ctx.alloc(&clvm_quote!(clvm_list!(assertion)))?;
+            let hash = ctx.tree_hash(puzzle).into();
+            let funding = crate::quoted_spend(
+                parent,
+                100,
+                Conditions::new().create_coin(hash, 100, Memos::None),
+            )?;
+            let intermediate = Coin::new(funding.coin.coin_id(), hash, 100);
+            let id = intermediate.coin_id();
+            let child = CoinSpend::new(
+                intermediate,
+                ctx.serialize(&puzzle)?,
+                ctx.serialize(&NodePtr::NIL)?,
+            );
+            // Use a separate approved spend to require this coin, so the
+            // funding puzzle doesn't depend on its own coin ID.
+            let insist = crate::quoted_spend(
+                Bytes32::new([3; 32]),
+                1,
+                Conditions::new().assert_concurrent_spend(id),
+            )?;
+            let approved = HashSet::from([funding.coin.coin_id(), insist.coin.coin_id()]);
+            let inputs = Transaction::from_coin_spends(vec![funding, insist, child])?
+                .inputs
+                .into_iter()
+                .map(OpenedInput::new)
+                .collect::<Result<Vec<_>, _>>()?;
+            let certain = CertainSpends::from_approved(approved, &inputs);
+            if opcode == [63] {
+                certain.require_spend(id)?;
+            } else {
+                assert_eq!(
+                    certain.require_spend(id),
+                    Err(VaultSafetyError::UncertainSpend(id))
+                );
+            }
+        }
+        Ok(())
     }
 }

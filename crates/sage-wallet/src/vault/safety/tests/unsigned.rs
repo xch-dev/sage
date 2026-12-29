@@ -45,7 +45,7 @@ fn check_new_token(
     conditions: Conditions,
     hidden_puzzle_hash: Option<Bytes32>,
 ) -> anyhow::Result<()> {
-    let puzzle = ctx.alloc(&clvm_quote!(conditions.run_cat_tail(rules, returned)))?;
+    let puzzle = ctx.alloc(&clvm_quote!(conditions.run_cat_tail(None, rules, returned)))?;
     let info = CatInfo::new(
         ctx.tree_hash(rules).into(),
         hidden_puzzle_hash,
@@ -184,7 +184,7 @@ fn test_approved_token_with_known_rules() -> anyhow::Result<()> {
         &test,
         &mut ctx,
         Cat::new(coin, None, info),
-        Conditions::new().run_cat_tail(rules, NodePtr::NIL),
+        Conditions::new().run_cat_tail(None, rules, NodePtr::NIL),
     )?;
     let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
     accept(&test, coin_spends)

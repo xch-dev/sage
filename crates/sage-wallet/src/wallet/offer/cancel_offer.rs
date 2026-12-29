@@ -1,6 +1,6 @@
 use chia_wallet_sdk::prelude::*;
 
-use crate::{PendingVaultSpend, Wallet, WalletError};
+use crate::{PendingVaultSpend, Wallet, WalletError, parse_maker_spends, saved_offer_inputs};
 
 impl Wallet {
     pub async fn cancel_offer(
@@ -34,19 +34,17 @@ impl Wallet {
 
         let mut selected_coin_ids = Vec::with_capacity(spend_bundles.len());
 
-        for spend_bundle in &spend_bundles {
-            let offer = Offer::from_spend_bundle(&mut ctx, spend_bundle)?;
+        for spend_bundle in spend_bundles {
+            let offer = parse_maker_spends(&mut ctx, spend_bundle)?;
 
             let mut coins = Vec::new();
 
-            let coin_ids: Vec<_> = offer
-                .cancellable_coin_spends()?
-                .into_iter()
-                .map(|coin_spend| coin_spend.coin.coin_id())
+            let coin_ids: Vec<_> = saved_offer_inputs(&offer)
+                .map(|coin| coin.coin_id())
                 .collect();
             let heights = self.db.coin_heights_by_ids(&coin_ids).await?;
             let is_reserved = self.kind.launcher_id().is_some_and(|launcher_id| {
-                PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends).is_none()
+                PendingVaultSpend::find(launcher_id, &offer.spend_bundle().coin_spends).is_none()
             });
 
             for coin_id in coin_ids {

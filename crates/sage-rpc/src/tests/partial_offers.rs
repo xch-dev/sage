@@ -725,12 +725,46 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     };
     assert!(app.cancel_offer(cancel.clone()).await.is_err());
 
-    // Importing the offer string fills them in.
-    let imported = app
-        .import_offer(ImportOffer {
-            offer: encoded.clone(),
+    // An older backup can include the confirmed parent and unrelated
+    // creation spends that the current SDK cannot use in a trade.
+    use chia_wallet_sdk::{
+        chia::puzzle_types::Memos,
+        driver::{OLD_SETTLEMENT_PAYMENT_HASH, decode_partial_offer, encode_partial_offer},
+        test::Simulator,
+    };
+    let mut backup = decode_partial_offer(&encoded)?;
+    let parent = backup.coin_spends[0].coin.parent_coin_info;
+    let mut ctx = SpendContext::new();
+    let maker = Simulator::new().bls(1);
+    StandardLayer::new(maker.pk).spend(
+        &mut ctx,
+        maker.coin,
+        Conditions::new().create_coin(OLD_SETTLEMENT_PAYMENT_HASH.into(), 1, Memos::None),
+    )?;
+    let mut creation = ctx.take();
+    creation.push(
+        app.sim
+            .lock()
+            .await
+            .coin_spend(parent)
+            .expect("confirmed parent"),
+    );
+    assert!(matches!(
+        Offer::from_spend_bundle(
+            &mut ctx,
+            &SpendBundle::new(creation.clone(), Signature::default())
+        ),
+        Err(DriverError::OldSettlementPayment)
+    ));
+    backup.coin_spends.extend(creation);
+    let backup = encode_partial_offer(&backup)?;
+    let view = app
+        .view_offer(ViewOffer {
+            offer: backup.clone(),
         })
         .await?;
+    assert!(!view.offer.partial.expect("synced offer").is_verified);
+    let imported = app.import_offer(ImportOffer { offer: backup }).await?;
     assert_eq!(imported.offer_id, offer_id);
 
     // Importing it again changes nothing.

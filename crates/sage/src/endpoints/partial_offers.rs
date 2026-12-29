@@ -57,6 +57,15 @@ fn decode_bundle(offer: &str) -> Result<PartialOfferBundle> {
     Ok(bundle)
 }
 
+/// A new quote can include the maker's unconfirmed creation spends.
+/// Recovering a synced coin uses only its terms and never signs those spends.
+fn check_creation(bundle: &PartialOfferBundle) -> Result<()> {
+    if !bundle.spend_bundle().coin_spends.is_empty() {
+        sage_wallet::parse_offer(&mut Allocator::new(), bundle.spend_bundle())?;
+    }
+    Ok(())
+}
+
 /// What's known about a partial offer when it's summarized.
 struct PartialOfferState {
     claw_back_coin_id: Option<Bytes32>,
@@ -234,6 +243,7 @@ impl Sage {
         _spends: &SpendGuard<'_>,
     ) -> Result<TakenOffer> {
         let bundle = decode_bundle(&req.offer)?;
+        check_creation(&bundle)?;
         let fee = parse_amount(req.fee.clone())?;
 
         let Some(peer) = self.peer_state.lock().await.acquire_peer() else {
@@ -326,6 +336,7 @@ impl Sage {
             });
         }
 
+        check_creation(&bundle)?;
         let peer = self.peer_state.lock().await.acquire_peer();
 
         let resolved = if let Some(peer) = peer {

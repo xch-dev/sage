@@ -89,7 +89,12 @@ impl OfferSettlement {
             height = Some(created_height);
         }
 
-        let Some(height) = height else {
+        // Request-only offers and some legacy offers have no recognized settlement
+        // coins. Check the maker's exact spends in the block that spent the first input.
+        let Some(height) = height.or_else(|| {
+            let id = self.solution_hashes.keys().next()?;
+            coin_states.get(id)?.spent_height
+        }) else {
             return Ok(false);
         };
 

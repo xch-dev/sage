@@ -1547,7 +1547,7 @@ async fn test_custom_programs() -> anyhow::Result<()> {
 
     let info = CatInfo::new(ctx.tree_hash(tail).into(), None, alice.puzzle_hash);
     let cat = Cat::new(Coin::new(OTHER, info.puzzle_hash().into(), 5), None, info);
-    let run_tail = Conditions::new().run_cat_tail(tail, NodePtr::NIL);
+    let run_tail = Conditions::new().run_cat_tail(None, tail, NodePtr::NIL);
     let run_tail = custody.spend_with_conditions(&mut ctx, run_tail)?;
     Cat::spend_all(&mut ctx, &[CatSpend::new(cat, run_tail)])?;
 
@@ -1595,7 +1595,7 @@ async fn test_custom_programs() -> anyhow::Result<()> {
         (genesis_tail, kept.clone(), true),
         (issuer_tail, kept, true),
     ] {
-        let issued = ctx.delegated_spend(kept.run_cat_tail(tail, NodePtr::NIL))?;
+        let issued = ctx.delegated_spend(kept.run_cat_tail(None, tail, NodePtr::NIL))?;
         let info = CatInfo::new(
             ctx.tree_hash(tail).into(),
             None,
@@ -1640,7 +1640,7 @@ async fn test_token_rules() -> anyhow::Result<()> {
     };
     let token = Coin::new(parent.coin_id(), info.puzzle_hash().into(), 1);
     let kept = Conditions::new().create_coin(alice.puzzle_hash, 1, Memos::None);
-    let run_rules = kept.clone().run_cat_tail(rules, payment);
+    let run_rules = kept.clone().run_cat_tail(None, rules, payment);
 
     for proof in [Some(proof), None] {
         let run_rules = custody.spend_with_conditions(&mut ctx, run_rules.clone())?;
@@ -1674,8 +1674,8 @@ async fn test_token_rules() -> anyhow::Result<()> {
         (kept.clone().with(Condition::Other(with_more)), false),
         (kept.clone().with(Condition::Other(with_puzzle_hash)), true),
         (
-            kept.run_cat_tail(known_rules, NodePtr::NIL)
-                .run_cat_tail(rules, payment),
+            kept.run_cat_tail(None, known_rules, NodePtr::NIL)
+                .run_cat_tail(None, rules, payment),
             false,
         ),
     ] {

@@ -552,3 +552,16 @@ impl MempoolSource for FakeMempool {
         Box::pin(async move { Ok(spend_bundle) })
     }
 }
+
+pub(crate) fn test_metadata_singleton(
+    ctx: &mut SpendContext,
+) -> Result<MetadataSingleton, DriverError> {
+    let metadata = ctx.alloc_hashed(&())?;
+    let (_, eve) = Launcher::new(Bytes32::new([1; 32]), 1).create_eve_metadata_singleton(
+        ctx,
+        metadata,
+        chia_wallet_sdk::types::puzzles::ANY_METADATA_UPDATER_HASH.into(),
+        Bytes32::new([2; 32]),
+    )?;
+    Ok(eve)
+}

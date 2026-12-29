@@ -741,7 +741,7 @@ fn test_even_payments_arent_the_asset() -> anyhow::Result<()> {
             (vec![2, 1], false),
         ] {
             let has_asset = amounts.contains(&1);
-            let is_received = matches!(offered, Offered::Nft(_)) && has_asset;
+            let is_nft = matches!(offered, Offered::Nft(_));
             let paid = NotarizedPayment::new(
                 coin.coin_id(),
                 amounts
@@ -800,7 +800,16 @@ fn test_even_payments_arent_the_asset() -> anyhow::Result<()> {
                 Offered::Option(_) => has_asset,
             };
 
-            if is_received {
+            if is_nft && amounts != [1] {
+                // The SDK requires exactly one odd payment. Even a valid
+                // NFT payment accompanied by an even amount is rejected.
+                assert_refused(
+                    result,
+                    &VaultSafetyError::Unverifiable(
+                        WalletError::Driver(DriverError::UnsupportedSingletonPayment).to_string(),
+                    ),
+                );
+            } else if is_nft {
                 result?;
             } else if has_other_payment {
                 assert_refused(result, &VaultSafetyError::UncertainPayment);
@@ -1505,7 +1514,12 @@ fn test_conditions_in_between_are_written_the_usual_way() -> anyhow::Result<()> 
         if is_usual {
             result?;
         } else {
-            assert_refused(result, &VaultSafetyError::UncertainSpend(between.coin_id()));
+            assert_refused(
+                result,
+                &VaultSafetyError::Unverifiable(
+                    WalletError::Driver(DriverError::InvalidDelegatedSpendFormat).to_string(),
+                ),
+            );
         }
     }
 

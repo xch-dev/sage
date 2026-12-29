@@ -29,6 +29,9 @@ impl Wallet {
             .await?;
 
         match asset {
+            SpendableAsset::MetadataSingleton(_) => {
+                return Err(WalletError::UnsupportedMetadataSingleton);
+            }
             SpendableAsset::Xch(coin) => spends.add(coin),
             SpendableAsset::Cat(cat) | SpendableAsset::RevokedCat(cat) => spends.add(cat),
             SpendableAsset::Did(did) => spends.add(did),
@@ -47,7 +50,7 @@ impl Wallet {
         p2_puzzle_hash: Bytes32,
     ) -> Result<SpendableAsset, WalletError> {
         Ok(if self.is_shared_with_vault(asset).await? {
-            moved_to(asset, p2_puzzle_hash)
+            moved_to(asset, p2_puzzle_hash)?
         } else {
             *asset
         })
@@ -97,7 +100,7 @@ impl Wallet {
 
         let mut replaced = Vec::new();
 
-        for replacement in first_spends(spends) {
+        for replacement in first_spends(spends)? {
             let parent_id = replacement.coin().parent_coin_info;
 
             // Once the parent is spent, this is a coin of its own.
@@ -117,7 +120,7 @@ impl Wallet {
             };
 
             if self.is_shared_with_vault(&asset).await?
-                && moved_to(&asset, spends.intermediate_puzzle_hash).coin() == replacement.coin()
+                && moved_to(&asset, spends.intermediate_puzzle_hash)?.coin() == replacement.coin()
             {
                 replaced.push((asset, replacement));
             }
@@ -203,6 +206,9 @@ impl Wallet {
             .await?;
 
         match asset {
+            SpendableAsset::MetadataSingleton(_) => {
+                return Err(WalletError::UnsupportedMetadataSingleton);
+            }
             SpendableAsset::Xch(coin) => ctx.spend(*coin, spend)?,
             SpendableAsset::Cat(cat) | SpendableAsset::RevokedCat(cat) => {
                 Cat::spend_all(ctx, &[CatSpend::new(*cat, spend)])?;
@@ -238,10 +244,16 @@ pub(super) fn put_revocable_coins_last(spends: &mut Spends) {
 }
 
 /// The coin at the address that has all of what's in this one.
-fn moved_to(asset: &SpendableAsset, p2_puzzle_hash: Bytes32) -> SpendableAsset {
+fn moved_to(
+    asset: &SpendableAsset,
+    p2_puzzle_hash: Bytes32,
+) -> Result<SpendableAsset, WalletError> {
     let amount = asset.coin().amount;
 
-    match asset {
+    Ok(match asset {
+        SpendableAsset::MetadataSingleton(_) => {
+            return Err(WalletError::UnsupportedMetadataSingleton);
+        }
         SpendableAsset::Xch(coin) => {
             SpendableAsset::Xch(Coin::new(coin.coin_id(), p2_puzzle_hash, amount))
         }
@@ -260,11 +272,17 @@ fn moved_to(asset: &SpendableAsset, p2_puzzle_hash: Bytes32) -> SpendableAsset {
         SpendableAsset::Option(option) => {
             SpendableAsset::Option(option.child(p2_puzzle_hash, amount))
         }
-    }
+    })
 }
 
 /// What the transaction spends, without the later spends of the same singletons.
-fn first_spends(spends: &Spends) -> Vec<SpendableAsset> {
+fn first_spends(spends: &Spends) -> Result<Vec<SpendableAsset>, WalletError> {
+    // Spends assembled by the SDK can bypass add_to_spends. Never drop a
+    // singleton from the list of coins checked for shared vault custody.
+    if !spends.metadata_singletons.is_empty() {
+        return Err(WalletError::UnsupportedMetadataSingleton);
+    }
+
     let xch = spends.xch.items.iter();
     let cats = spends.cats.values().flat_map(|cats| &cats.items);
     let dids = spends.dids.values().filter_map(|did| did.lineage.first());
@@ -272,10 +290,35 @@ fn first_spends(spends: &Spends) -> Vec<SpendableAsset> {
     let options = spends.options.values();
     let options = options.filter_map(|option| option.lineage.first());
 
-    xch.map(|item| SpendableAsset::Xch(item.asset))
+    Ok(xch
+        .map(|item| SpendableAsset::Xch(item.asset))
         .chain(cats.map(|item| SpendableAsset::Cat(item.asset)))
         .chain(dids.map(|item| SpendableAsset::Did(item.asset)))
         .chain(nfts.map(|item| SpendableAsset::Nft(item.asset)))
         .chain(options.map(|item| SpendableAsset::Option(item.asset)))
-        .collect()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_coin_rejects_metadata_singleton_before_replacement() -> anyhow::Result<()> {
+        let mut ctx = SpendContext::new();
+        let eve = crate::test_metadata_singleton(&mut ctx)?;
+        assert!(matches!(
+            moved_to(
+                &SpendableAsset::MetadataSingleton(eve),
+                Bytes32::new([3; 32])
+            ),
+            Err(WalletError::UnsupportedMetadataSingleton)
+        ));
+        let mut spends = Spends::new(Bytes32::new([4; 32]));
+        spends.add(eve);
+        assert!(matches!(
+            first_spends(&spends),
+            Err(WalletError::UnsupportedMetadataSingleton)
+        ));
+        Ok(())
+    }
 }

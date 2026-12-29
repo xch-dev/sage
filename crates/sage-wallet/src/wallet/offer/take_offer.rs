@@ -5,7 +5,7 @@ use chia_wallet_sdk::{
 };
 use itertools::Itertools;
 
-use crate::{PendingVaultSpend, Wallet, WalletError, check_usual_conditions};
+use crate::{PendingVaultSpend, Wallet, WalletError, check_usual_conditions, parse_offer};
 
 #[derive(Debug)]
 pub struct TakenOffer {
@@ -57,7 +57,7 @@ impl Wallet {
         fee: u64,
     ) -> Result<TakenOffer, WalletError> {
         let mut ctx = SpendContext::new();
-        let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        let offer = parse_offer(&mut ctx, &spend_bundle)?;
         check_usual_conditions(&spend_bundle.coin_spends)?;
         check_aggregate_payment(&offer)?;
 
@@ -75,6 +75,7 @@ impl Wallet {
     ) -> Result<TakenOffer, WalletError> {
         let mut ctx = SpendContext::new();
         let fill = bundle.fill(&mut ctx, requested_amount)?;
+        super::check_offer_assets(&fill.offer)?;
 
         let mut fee_actions = vec![Action::fee(fee)];
 

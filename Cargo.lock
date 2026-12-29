@@ -1190,9 +1190,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-client"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75050bf4498e6644385643d7bd34f13fa95d5b1af8a3daea5d1a62d600b1003d"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "aws-lc-rs",
  "chia-protocol",
@@ -1210,9 +1209,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-coinset"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cd8e2064dd9e70b2989b834670822047e92a587ab44bacc0eb61fb9c358f4df"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "chia-protocol",
  "hex",
@@ -1224,9 +1222,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-daemon"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9390a6e0199b4449f4d221eb2061ba6972209f549863a1543a3a56f7e687058c"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "chia-sdk-client",
  "chia-sdk-coinset",
@@ -1242,9 +1239,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-derive"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e21bcac685aca9f726d28a88a1e88e9eba6711626825e4d9da6813450bd373b4"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "convert_case 0.12.0",
  "quote",
@@ -1253,9 +1249,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-driver"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2596dfb42ef397951078ff2de427451593dad97c441f88feaaffff4c3a08b380"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "bip39",
  "chia-bls 0.54.0",
@@ -1285,9 +1280,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-signer"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "685429341543f9a4bc4004d2ba33de104aad099717416250ac9f1e5aa85ea066"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "chia-bls 0.54.0",
  "chia-consensus",
@@ -1296,7 +1290,6 @@ dependencies = [
  "chia-secp",
  "chia-sha2 0.54.0",
  "clvm-traits",
- "clvm-utils",
  "clvmr",
  "k256",
  "rue-lir",
@@ -1306,9 +1299,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-test"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62b60d16b035cbdf42ac720fc96f1ed89d033350ef6eb57dc3703ca296f721f8"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "anyhow",
  "bincode",
@@ -1347,9 +1339,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-types"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "638d84ab9e4cc6d2b6ef1898d1b167762eb1da539766dea44eefacba27ddbe5a"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "chia-bls 0.54.0",
  "chia-consensus",
@@ -1364,6 +1355,7 @@ dependencies = [
  "clvm-utils",
  "clvmr",
  "hex-literal 1.1.0",
+ "num-bigint 0.4.8",
  "rue-compiler",
  "rue-lir",
  "rue-options",
@@ -1373,9 +1365,8 @@ dependencies = [
 
 [[package]]
 name = "chia-sdk-utils"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba2b60c9a8f4102c1fc481d5fbf770b02ab2c905f5e9e33dd82b55e60aab2b34"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "bech32",
  "chia-protocol",
@@ -1463,9 +1454,8 @@ dependencies = [
 
 [[package]]
 name = "chia-wallet-sdk"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a8340dab21c165ff35078a0bcd380bef0cdb558de132a12ba0482b6c8b4ce44"
+version = "0.40.0"
+source = "git+https://github.com/xch-dev/chia-wallet-sdk.git?rev=46be13edbadfcf84308213e10217c0af1478c09d#46be13edbadfcf84308213e10217c0af1478c09d"
 dependencies = [
  "chia-bls 0.54.0",
  "chia-consensus",

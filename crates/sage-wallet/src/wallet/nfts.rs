@@ -437,7 +437,13 @@ mod tests {
                 0,
                 did.info.launcher_id,
                 vec![WalletNftMint {
-                    metadata: NftMetadata::default(),
+                    // The default updater can only prepend to URI lists present at mint.
+                    metadata: NftMetadata {
+                        data_uris: vec!["original-data".to_string()],
+                        metadata_uris: vec!["original-metadata".to_string()],
+                        license_uris: vec!["original-license".to_string()],
+                        ..NftMetadata::default()
+                    },
                     p2_puzzle_hash: None,
                     royalty_puzzle_hash: Some(Bytes32::default()),
                     royalty_basis_points: 300,
@@ -489,6 +495,10 @@ mod tests {
             .await?
             .expect("missing nft");
         assert_eq!(nft.info.current_owner, Some(did.info.launcher_id));
+        let metadata = nft.info.parsed_metadata().expect("missing metadata");
+        assert_eq!(metadata.data_uris, ["abc", "original-data"]);
+        assert_eq!(metadata.metadata_uris, ["xyz", "original-metadata"]);
+        assert_eq!(metadata.license_uris, ["123", "original-license"]);
 
         Ok(())
     }
@@ -520,6 +530,18 @@ mod tests {
         let puzzle_hash = test.wallet.change_p2_puzzle_hash().await?;
 
         let nft = nfts.remove(0);
+
+        // An absent list cannot be created by the default metadata updater.
+        let update = MetadataUpdate {
+            kind: UriKind::License,
+            uri: "first-license".to_string(),
+        };
+        assert!(matches!(
+            test.wallet
+                .add_nft_uri(nft.info.launcher_id, 0, update)
+                .await,
+            Err(WalletError::Driver(DriverError::MetadataNotUpdated))
+        ));
 
         // Without a fee, no XCH is spent, so the NFT spend carries the expiration.
         test.wallet.set_transaction_expiration(3600);

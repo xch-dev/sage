@@ -21,17 +21,14 @@ use super::{
     options::{Seller, import, take, view},
 };
 
-async fn assert_refused(app: &TestApp, offer: &str) {
+async fn assert_refused(app: &TestApp, offer: &str, reason: &str) {
     for result in [
         view(app, offer).await.map(|_| ()),
         import(app, offer).await,
         take(app, offer).await,
     ] {
         let error = result.expect_err("the offer was accepted").to_string();
-        assert!(
-            error.contains("The offer doesn't ask for NFT or option"),
-            "{error}"
-        );
+        assert!(error.contains(reason), "{error}");
     }
 }
 
@@ -41,33 +38,65 @@ async fn offer_for(
     seller: &Seller,
     ctx: &mut SpendContext,
     puzzle: NodePtr,
-    amounts: &[u64],
+    groups: &[&[u64]],
 ) -> Result<String> {
     let own = seller.puzzle_hash();
     let coin = app.sim.lock().await.new_coin(own, 100);
     let hint = ctx.hint(own)?;
-    let payments = amounts
-        .iter()
-        .map(|&amount| Payment::new(own, amount, hint))
-        .collect();
-    let payment = NotarizedPayment::new(Offer::nonce(vec![coin.coin_id()]), payments);
     let puzzle_hash = ctx.tree_hash(puzzle).into();
-    let assertion = payment_assertion(puzzle_hash, tree_hash_notarized_payment(ctx, &payment));
-    let solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![payment]))?;
+    let mut offered =
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 100, Memos::None);
+    let mut notarized = Vec::new();
+    for (index, amounts) in groups.iter().enumerate() {
+        let payments = amounts
+            .iter()
+            .map(|&amount| Payment::new(own, amount, hint))
+            .collect();
+        let nonce = if index == 0 {
+            Offer::nonce(vec![coin.coin_id()])
+        } else {
+            own
+        };
+        let payment = NotarizedPayment::new(nonce, payments);
+        offered = offered.with(payment_assertion(
+            puzzle_hash,
+            tree_hash_notarized_payment(ctx, &payment),
+        ));
+        notarized.push(payment);
+    }
+    let solution = ctx.alloc(&SettlementPaymentsSolution::new(notarized))?;
     let requested = CoinSpend::new(
         Coin::new(Bytes32::default(), puzzle_hash, 0),
         ctx.serialize(&puzzle)?,
         ctx.serialize(&solution)?,
     );
 
-    let offered = Conditions::new()
-        .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 100, Memos::None)
-        .with(assertion);
     seller.layer().spend(ctx, coin, offered)?;
     let mut spend_bundle = seller.sign(ctx.take())?;
     spend_bundle.coin_spends.push(requested);
 
     Ok(encode_offer(&spend_bundle)?)
+}
+
+async fn check_refusals(
+    app: &TestApp,
+    seller: &Seller,
+    ctx: &mut SpendContext,
+    puzzle: NodePtr,
+) -> Result<()> {
+    for amounts in [&[2][..], &[1, 2], &[1, 1], &[]] {
+        let offer = offer_for(app, seller, ctx, puzzle, &[amounts]).await?;
+        assert_refused(
+            app,
+            &offer,
+            &DriverError::UnsupportedSingletonPayment.to_string(),
+        )
+        .await;
+    }
+    // The SDK accepts each group individually. Sage still requires one payment in total.
+    let offer = offer_for(app, seller, ctx, puzzle, &[&[1], &[1]]).await?;
+    assert_refused(app, &offer, "The offer doesn't ask for NFT or option").await;
+    Ok(())
 }
 
 #[tokio::test]
@@ -103,13 +132,10 @@ async fn offers_for_xch_from_an_nft_are_refused() -> Result<()> {
         .into_layers(SettlementLayer)
         .construct_puzzle(&mut ctx)?;
 
-    for amounts in [&[2][..], &[1, 2], &[1, 1], &[]] {
-        let offer = offer_for(&app, &seller, &mut ctx, puzzle, amounts).await?;
-        assert_refused(&app, &offer).await;
-    }
+    check_refusals(&app, &seller, &mut ctx, puzzle).await?;
 
     // The NFT itself can still be bought.
-    let offer = offer_for(&app, &seller, &mut ctx, puzzle, &[1]).await?;
+    let offer = offer_for(&app, &seller, &mut ctx, puzzle, &[&[1]]).await?;
     assert_eq!(view(&app, &offer).await?.taker[0].amount, Amount::u64(1));
     take(&app, &offer).await?;
     app.wait_for_coins().await;
@@ -136,10 +162,7 @@ async fn offers_for_xch_from_an_option_are_refused() -> Result<()> {
         .into_layers(SettlementLayer)
         .construct_puzzle(&mut ctx)?;
 
-    for amounts in [&[2][..], &[1, 2], &[1, 1], &[]] {
-        let offer = offer_for(&app, &seller, &mut ctx, puzzle, amounts).await?;
-        assert_refused(&app, &offer).await;
-    }
+    check_refusals(&app, &seller, &mut ctx, puzzle).await?;
 
     Ok(())
 }
