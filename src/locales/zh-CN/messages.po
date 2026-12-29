@@ -5088,8 +5088,8 @@ msgid "Showing {length} {rowLabelText}"
 msgstr "显示 {length} {rowLabelText}"
 
 #: src/components/ui/data-table.tsx:116
-msgid "Showing {length} of {maxRows} {rowLabelPlural}"
-msgstr "显示 {length} / {maxRows} {rowLabelPlural}"
+msgid "Showing {length} of {maxRows} {rowLabelText}"
+msgstr "显示 {length} / {maxRows} {rowLabelText}"
 
 #: src/components/AddressList.tsx:127
 msgid "Showing {shownDerivations} of {totalDerivations} addresses"

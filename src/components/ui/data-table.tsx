@@ -111,9 +111,9 @@ export function DataTable<TData extends RowData>({
 
   const length = data.length;
   const maxRows = state?.maxRows;
-  const rowLabelText = length !== 1 ? rowLabelPlural : rowLabel;
+  const rowLabelText = (maxRows ?? length) === 1 ? rowLabel : rowLabelPlural;
   const showingLabel = maxRows
-    ? t`Showing ${length} of ${maxRows} ${rowLabelPlural}`
+    ? t`Showing ${length} of ${maxRows} ${rowLabelText}`
     : t`Showing ${length} ${rowLabelText}`;
 
   return (

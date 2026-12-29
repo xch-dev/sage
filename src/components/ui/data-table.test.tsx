@@ -25,3 +25,25 @@ it.each([
   view.rerender(table([{ id: 'a' }, { id: 'b' }]));
   expect(view.getByText(two)).toBeTruthy();
 });
+
+it.each([
+  [1, 'Mostrando 1 de 1 moneda'],
+  [5, 'Mostrando 1 de 5 monedas'],
+] as const)(
+  'uses the total of %i coins to label a page',
+  async (maxRows, footer) => {
+    await loadCatalog('es-MX');
+    const view = render(
+      <I18nProvider i18n={i18n}>
+        <DataTable
+          columns={[{ accessorKey: 'id', header: 'ID' }]}
+          data={[{ id: 'a' }]}
+          state={{ maxRows }}
+          rowLabel='moneda'
+          rowLabelPlural='monedas'
+        />
+      </I18nProvider>,
+    );
+    expect(view.getByText(footer)).toBeTruthy();
+  },
+);

@@ -13,6 +13,16 @@ import {
 import { bech32m } from 'bech32';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+const liveOption = {
+  launcher_id: 'option1live',
+  name: 'Live option',
+  expiration_seconds: 4102444800,
+  underlying_asset: { kind: 'token', ticker: 'CAT', precision: 3 },
+  underlying_amount: 1000,
+  strike_asset: { kind: 'token', ticker: 'XCH', precision: 12 },
+  strike_amount: 1000000000000,
+};
+
 vi.mock('@/bindings', () => ({
   commands: {
     getCats: vi.fn(() =>
@@ -63,19 +73,15 @@ vi.mock('@/bindings', () => ({
       }),
     ),
     getNft: vi.fn(() => Promise.resolve({ nft: null })),
-    getOption: vi.fn(() => Promise.resolve({ option: null })),
+    getOption: vi.fn(({ option_id }: { option_id: string }) =>
+      Promise.resolve({
+        option: option_id === liveOption.launcher_id ? liveOption : null,
+      }),
+    ),
     getOptions: vi.fn(() =>
       Promise.resolve({
         options: [
-          {
-            launcher_id: 'option1live',
-            name: 'Live option',
-            expiration_seconds: 4102444800,
-            underlying_asset: { kind: 'token', ticker: 'CAT', precision: 3 },
-            underlying_amount: 1000,
-            strike_asset: { kind: 'token', ticker: 'XCH', precision: 12 },
-            strike_amount: 1000000000000,
-          },
+          liveOption,
           {
             launcher_id: 'option1expired',
             name: 'Expired option',
@@ -482,6 +488,12 @@ describe('AssetSelector pickers', () => {
       ...empty,
       options: ['option1live'],
     });
+  });
+
+  it('lets selected option rows grow to keep the expiry visible', async () => {
+    renderOffering({ ...empty, options: [liveOption.launcher_id] });
+    const terms = await screen.findByText(/1 CAT for 1 XCH, expires /);
+    expect(terms.closest('.truncate, .h-12')).toBeNull();
   });
 
   it('shows requestable tokens a page at a time, held tokens first', async () => {

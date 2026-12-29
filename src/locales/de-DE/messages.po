@@ -2423,7 +2423,7 @@ msgstr "Verarbeitete Dateien"
 
 #: src/components/PartialOfferDetails.tsx:119
 msgid "Fills"
-msgstr "Teilausführungen"
+msgstr "Ausführungen"
 
 #: src/components/OfferOptions.tsx:92
 msgid "Filter by status: {currentStatusLabel}"
@@ -2811,7 +2811,7 @@ msgstr "JSON in die Zwischenablage kopiert"
 
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:651
 msgid "Keep a copy of the offer once it's made. Until its first fill, your recovery phrase alone can't get the locked amount back: a restored wallet finds the offer on chain, but needs the offer to be imported before it can cancel it."
-msgstr "Bewahren Sie nach der Erstellung eine Kopie des Angebots auf. Bis zur ersten Teilausführung reicht Ihre Wiederherstellungsphrase allein nicht aus, um den gesperrten Betrag zurückzuerhalten. Eine wiederhergestellte Wallet findet das Angebot auf der Blockchain, kann es aber erst nach dem Import stornieren."
+msgstr "Bewahren Sie nach der Erstellung eine Kopie des Angebots auf. Bis zur ersten Ausführung reicht Ihre Wiederherstellungsphrase allein nicht aus, um den gesperrten Betrag zurückzuerhalten. Eine wiederhergestellte Wallet findet das Angebot auf der Blockchain, kann es aber erst nach dem Import stornieren."
 
 #: src/pages/MakeOffer.tsx:395
 msgid "Keeps the rest of your balance spendable. The offer is shared once the split is confirmed."
@@ -4485,7 +4485,7 @@ msgstr "Biometrische Authentifizierung für sensible Aktionen verlangen"
 #: src/components/PartialOfferDetails.tsx:100
 #: src/contexts/WalletConnectContext.tsx:1084
 msgid "Required Fee Per Fill"
-msgstr "Erforderliche Gebühr pro Teilausführung"
+msgstr "Erforderliche Gebühr pro Ausführung"
 
 #: src/contexts/WalletConnectContext.tsx:741
 #: src/pages/settings/AppearanceSettings.tsx:40
@@ -5088,8 +5088,8 @@ msgid "Showing {length} {rowLabelText}"
 msgstr "Angezeigt: {length} {rowLabelText}"
 
 #: src/components/ui/data-table.tsx:116
-msgid "Showing {length} of {maxRows} {rowLabelPlural}"
-msgstr "Angezeigt: {length} von {maxRows} {rowLabelPlural}"
+msgid "Showing {length} of {maxRows} {rowLabelText}"
+msgstr "Angezeigt: {length} von {maxRows} {rowLabelText}"
 
 #: src/components/AddressList.tsx:127
 msgid "Showing {shownDerivations} of {totalDerivations} addresses"
@@ -5163,16 +5163,16 @@ msgstr "Kleine Karten"
 
 #: src/pages/MakeOffer.tsx:310
 msgid "Smallest fill"
-msgstr "Kleinste Teilausführung"
+msgstr "Kleinste Ausführung"
 
 #: src/components/PartialOfferDetails.tsx:84
 #: src/contexts/WalletConnectContext.tsx:1071
 msgid "Smallest Fill"
-msgstr "Kleinste Teilausführung"
+msgstr "Kleinste Ausführung"
 
 #: src/pages/MakeOffer.tsx:306
 msgid "Smallest fill (optional)"
-msgstr "Kleinste Teilausführung (optional)"
+msgstr "Kleinste Ausführung (optional)"
 
 #: src/contexts/WalletConnectContext.tsx:1681
 msgid "Some, such as reading your addresses, balances, coins and NFTs, are answered without asking you. Signing, sending and offers always ask."
@@ -5461,11 +5461,11 @@ msgstr "Angebot annehmen"
 
 #: src/pages/MakeOffer.tsx:332
 msgid "Taker fee per fill"
-msgstr "Gebühr des Abnehmers pro Teilausführung"
+msgstr "Gebühr des Abnehmers pro Ausführung"
 
 #: src/pages/MakeOffer.tsx:328
 msgid "Taker fee per fill (optional)"
-msgstr "Gebühr des Abnehmers pro Teilausführung (optional)"
+msgstr "Gebühr des Abnehmers pro Ausführung (optional)"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:37
 msgid "Taking Offer"
@@ -5582,7 +5582,7 @@ msgstr "Die Lizenzgebühr darf höchstens 655,36 % betragen"
 
 #: src/pages/MakeOffer.tsx:343
 msgid "The network fee each taker must pay, which keeps small fills from being replaced for free."
-msgstr "Netzwerkgebühr, die jeder Abnehmer zahlen muss. Sie verhindert, dass kleine Teilausführungen kostenlos ersetzt werden."
+msgstr "Netzwerkgebühr, die jeder Abnehmer zahlen muss. Sie verhindert, dass kleine Ausführungen kostenlos ersetzt werden."
 
 #: src/pages/settings/WalletSettings.tsx:470
 msgid "The number of addresses managed by this wallet"
@@ -5674,7 +5674,7 @@ msgstr "Die Adresse der Website stimmt nicht mit der angegebenen Domain überein
 
 #: src/pages/MakeOffer.tsx:121
 msgid "The smallest fill can't be more than the requested amount."
-msgstr "Die kleinste Teilausführung darf den angeforderten Betrag nicht überschreiten."
+msgstr "Die kleinste Ausführung darf den angeforderten Betrag nicht überschreiten."
 
 #: src/components/confirmations/CancelOfferConfirmation.tsx:49
 msgid "The transaction fee of {fee} applies to each offer being canceled."
@@ -5841,7 +5841,7 @@ msgstr "So sieht eine Karte im aktuellen Design aus."
 
 #: src/pages/Offer.tsx:128
 msgid "This is less than the offer's smallest fill."
-msgstr "Das unterschreitet die kleinste Teilausführung dieses Angebots."
+msgstr "Das unterschreitet die kleinste Ausführung dieses Angebots."
 
 #: src/pages/Offer.tsx:125
 msgid "This is more than the offer has left."
@@ -5913,11 +5913,11 @@ msgstr "Dieses Angebot ist abgelaufen und kann nicht mehr angenommen werden."
 
 #: src/components/PartialOfferFeeNote.tsx:43
 msgid "This offer requires a fee of {requiredText} for each fill, which is added to the network fee."
-msgstr "Für jede Teilausführung dieses Angebots fallen zusätzlich zur Netzwerkgebühr {requiredText} an."
+msgstr "Für jede Ausführung dieses Angebots fallen zusätzlich zur Netzwerkgebühr {requiredText} an."
 
 #: src/components/PartialOfferFeeNote.tsx:48
 msgid "This offer requires a fee of {requiredText} for each fill, which is added to the network fee. In total, you pay {totalText} in fees."
-msgstr "Für jede Teilausführung dieses Angebots fallen zusätzlich zur Netzwerkgebühr {requiredText} an. Sie zahlen insgesamt {totalText} an Gebühren."
+msgstr "Für jede Ausführung dieses Angebots fallen zusätzlich zur Netzwerkgebühr {requiredText} an. Sie zahlen insgesamt {totalText} an Gebühren."
 
 #: src/components/PartialOfferProgress.tsx:27
 msgid "This offer was found on chain, and its terms aren't known until it's imported or filled."

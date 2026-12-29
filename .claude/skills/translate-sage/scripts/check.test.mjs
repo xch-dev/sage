@@ -164,3 +164,16 @@ test('Chinese pre-signing summaries do not report a completed transaction', () =
     assert.match(translation, /将/);
   }
 });
+
+test('German per-fill fees include executions that take the entire offer', () => {
+  const labels = catalogLabels('de-DE');
+  assert.equal(labels.get('Fills'), 'Ausführungen');
+  assert.equal(labels.get('Partial Fills'), 'Teilausführungen');
+  const fees = [...labels].filter(([message]) =>
+    /(?:fee per fill|fee of .* for each fill)/i.test(message),
+  );
+  assert.equal(fees.length, 5);
+  for (const [, translation] of fees) {
+    assert.match(translation, /(?:pro|jede) Ausführung/);
+  }
+});
