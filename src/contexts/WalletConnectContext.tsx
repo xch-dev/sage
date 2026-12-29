@@ -650,9 +650,11 @@ interface CommandDialogProps<T extends WalletConnectCommand> {
 }
 
 function EditableFee({
+  label = t`Fee`,
   suggestedFeeMojos,
   onFeeChange,
 }: {
+  label?: string;
   suggestedFeeMojos: string | number | undefined;
   onFeeChange?: (feeMojos: string | null) => void;
 }) {
@@ -689,18 +691,14 @@ function EditableFee({
     return (
       <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
         <div className='font-medium'>
-          <Trans>Fee</Trans>{' '}
+          {label}{' '}
           <span className='text-xs text-muted-foreground'>
             (<Trans>suggested by dApp</Trans>)
           </span>
         </div>
         <div className='flex items-center gap-2'>
           <div className='text-sm text-muted-foreground'>
-            {formatNumber({
-              value: fromMojos(suggestedFeeMojos || 0, precision),
-              minimumFractionDigits: 0,
-              maximumFractionDigits: precision,
-            })}{' '}
+            {formatExactMojos(suggestedFeeMojos || 0, precision)}{' '}
             {walletState.sync.unit.ticker}
           </div>
           <Button
@@ -728,9 +726,7 @@ function EditableFee({
 
   return (
     <div>
-      <div className='font-medium'>
-        <Trans>Fee</Trans>
-      </div>
+      <div className='font-medium'>{label}</div>
       <div className='flex items-center gap-2 mt-1'>
         <div className='flex-1'>
           <FeeAmountInput
@@ -1270,6 +1266,28 @@ function CreateOfferDialog({
         </ul>
       </div>
       <OfferExpiry expiresAt={params.expiresAt} />
+    </div>
+  );
+}
+
+function PreSplitNote({ fee }: { fee: string | number }) {
+  const { unit } = useWalletState().sync;
+  return (
+    <div className='mb-3 space-y-1 text-sm'>
+      <div className='flex flex-wrap items-center gap-x-3'>
+        <span className='font-medium'>
+          <Trans>Split fee, if needed</Trans>
+        </span>
+        <span>
+          {formatExactMojos(fee, unit.precision)} {unit.ticker}
+        </span>
+      </div>
+      <p className='text-muted-foreground'>
+        <Trans>
+          Exact coins skip the split. Otherwise, you pay this fee even if nobody
+          takes the offer. The offer stays pending until the split confirms.
+        </Trans>
+      </p>
     </div>
   );
 }
@@ -1850,6 +1868,10 @@ function RequestDialog({
     method === 'chia_cancelOffer' &&
     (parsedParams as Params<'chia_cancelOffer'>).offChain === true;
 
+  const splitFee =
+    method === 'chia_createOffer'
+      ? (parsedParams as Params<'chia_createOffer'>).preSplitFee
+      : undefined;
   const hasFee = COMMANDS_WITH_FEE.has(method) && !isOffChainCancel;
 
   const metadata = (isOffChainCancel
@@ -1889,7 +1911,13 @@ function RequestDialog({
 
   return (
     <Dialog open={true} onOpenChange={(open) => !open && reject(request)}>
-      <DialogContent className='md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'>
+      <DialogContent
+        className={
+          splitFee !== undefined
+            ? 'md:max-w-2xl flex flex-col overflow-y-auto p-4 sm:p-6 [&>*]:shrink-0'
+            : 'md:max-w-2xl flex flex-col overflow-hidden p-4 sm:p-6'
+        }
+      >
         <DialogHeader>
           <DialogTitle>{metadata.title}</DialogTitle>
           <DialogDescription>{metadata.description}</DialogDescription>
@@ -1903,7 +1931,13 @@ function RequestDialog({
           )}
         </DialogHeader>
 
-        <div className='min-h-0 flex-1 overflow-y-auto'>
+        <div
+          className={
+            splitFee !== undefined
+              ? undefined
+              : 'min-h-0 flex-1 overflow-y-auto'
+          }
+        >
           {CommandComponent && (
             <CommandComponent
               params={parsedParams ?? {}}
@@ -1916,7 +1950,9 @@ function RequestDialog({
 
         {hasFee && (
           <div className='border-t pt-3'>
+            {splitFee !== undefined && <PreSplitNote fee={splitFee} />}
             <EditableFee
+              label={splitFee !== undefined ? t`Offer fee` : undefined}
               suggestedFeeMojos={
                 (parsedParams as { fee?: string | number }).fee
               }
