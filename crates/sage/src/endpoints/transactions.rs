@@ -22,9 +22,9 @@ use tokio::time::timeout;
 
 use crate::{
     ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
-    json_bundle, json_spend, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature, parse_token_id,
-    rust_bundle, rust_spend, selectable_coin_ids,
+    json_bundle, json_spend, parse_amount, parse_coin_ids, parse_did_id, parse_hash, parse_memos,
+    parse_nft_id, parse_option_id, parse_signature, parse_token_id, rust_bundle, rust_spend,
+    selectable_coin_ids,
 };
 
 impl Sage {
@@ -152,7 +152,7 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
         let fee = parse_amount(req.fee)?;
-        let asset_id = parse_asset_id(req.asset_id)?;
+        let asset_id = parse_token_id(&wallet, req.asset_id).await?;
         let max_amount = req.max_coin_amount.map(parse_amount).transpose()?;
 
         let cats = wallet
