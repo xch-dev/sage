@@ -10,9 +10,9 @@ import { DataTable } from './data-table';
 afterEach(cleanup);
 
 it.each([
-  ['de-DE', '1 Zeile', '2 Zeilen'],
-  ['es-MX', '1 fila', '2 filas'],
-  ['zh-CN', '1 行', '2 行'],
+  ['de-DE', 'Angezeigt: 1 Zeile', 'Angezeigt: 2 Zeilen'],
+  ['es-MX', 'Mostrando 1 fila', 'Mostrando 2 filas'],
+  ['zh-CN', '显示 1 行', '显示 2 行'],
 ])('localizes the default row count in %s', async (locale, one, two) => {
   await loadCatalog(locale);
   const table = (data: { id: string }[]) => (
@@ -21,7 +21,7 @@ it.each([
     </I18nProvider>
   );
   const view = render(table([{ id: 'a' }]));
-  expect(view.container.textContent).toContain(one);
+  expect(view.getByText(one)).toBeTruthy();
   view.rerender(table([{ id: 'a' }, { id: 'b' }]));
-  expect(view.container.textContent).toContain(two);
+  expect(view.getByText(two)).toBeTruthy();
 });
