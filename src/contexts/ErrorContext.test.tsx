@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { useErrors } from '@/hooks/useErrors';
+import { loadCatalog } from '@/i18n';
 import { i18n } from '@lingui/core';
 import {
   act,
@@ -41,6 +42,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('ErrorProvider', () => {
+  it('can dismiss a blank startup error before a locale is active', () => {
+    const locale = vi.spyOn(i18n, 'locale', 'get').mockReturnValue('');
+    try {
+      report(undefined);
+      expect(screen.getByText(FALLBACK)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
+  it('translates the close button outside the app provider', async () => {
+    await loadCatalog('es-MX');
+    report('Error');
+    expect(screen.getByRole('button', { name: 'Cerrar' })).toBeTruthy();
+  });
+
   it('shows the reason and kind of a Sage error', () => {
     report({ kind: 'wallet', reason: 'Not enough funds' });
 
