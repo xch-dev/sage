@@ -50,6 +50,8 @@ export interface Assets {
 }
 
 export interface TokenAmount {
+  /** Set only on the snapshot passed from offer review to signing. */
+  hidden_puzzle_hash?: string;
   asset_id: string | null;
   amount: Amount;
 }
