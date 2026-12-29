@@ -10,6 +10,8 @@ export function useNewWords(use24Words: boolean) {
 
   const regenerate = useCallback(() => {
     const id = ++requestId.current;
+    // Disable verification before starting either a manual or a length change request.
+    setMnemonic('');
 
     commands
       .generateMnemonic({ use_24_words: use24Words })
@@ -22,8 +24,6 @@ export function useNewWords(use24Words: boolean) {
   }, [use24Words, addError]);
 
   useEffect(() => {
-    // Words of another length must not be written down for this one.
-    setMnemonic('');
     regenerate();
   }, [regenerate]);
 

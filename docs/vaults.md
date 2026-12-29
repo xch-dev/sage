@@ -139,10 +139,9 @@ Over WalletConnect and in Sage Apps:
 
 ## Limits
 
-- Several keys, or keys of different kinds, can be read from the chain, but the screens for creating
-  a vault only make ones with a single custody key and a single recovery key. The endpoints can do
-  more.
-- If the custody and the recovery key are both lost, nobody can help.
+- When you create a vault, you can choose up to ten custody keys and how many must sign.
+  Sage creates one recovery key. It can read other setups from the chain.
+- If you lose the recovery key and too many custody keys to sign, nobody can help.
 - Sage follows a recovery that somebody else started only while it's running, and only shows it in
   that vault.
 

@@ -20,6 +20,7 @@ import NewVault from './NewVault';
 const mocks = vi.hoisted(() => ({
   addError: vi.fn(),
   createVault: vi.fn(),
+  generateMnemonic: vi.fn(),
   findVaults: vi.fn(),
   importVault: vi.fn(),
   importWallet: vi.fn(),
@@ -40,7 +41,6 @@ vi.mock('theme-o-rama', () => ({ useTheme: () => ({}) }));
 vi.mock('@/bindings', () => ({
   commands: {
     ...mocks,
-    generateMnemonic: async () => ({ mnemonic: words }),
     getNetworks: async () => ({ networks: [] }),
     networkConfig: async () => ({ default_network: 'testnet11' }),
     getWallet: async () => ({ wallet: { fingerprint: 1 } }),
@@ -136,6 +136,7 @@ const found = (vault: Partial<FoundVault> = {}): FoundVault => ({
 });
 
 beforeEach(() => {
+  mocks.generateMnemonic.mockResolvedValue({ mnemonic: words });
   mocks.getVaultPayers.mockResolvedValue({ payers: [payer] });
   mocks.sync.receive_address = '';
   mocks.vault.current = null;
@@ -184,6 +185,32 @@ async function createUpToReview() {
   });
   fireEvent.click(button('Continue'));
 }
+
+it('requires the replacement recovery words after regeneration starts', async () => {
+  renderPage('/create/vault');
+  await waitFor(() => expect(mocks.getVaultPayers).toHaveBeenCalled());
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'Savings' },
+  });
+  fireEvent.click(button('Continue'));
+  await waitFor(() => expect(isDisabled('Continue')).toBe(false));
+  let finish!: (value: { mnemonic: string }) => void;
+  mocks.generateMnemonic.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  fireEvent.click(button('Regenerate'));
+  expect(isDisabled('Continue')).toBe(true);
+  expect(screen.queryByText('word1')).toBeNull();
+  finish({ mnemonic: otherWords });
+  await waitFor(() => expect(isDisabled('Continue')).toBe(false));
+  fireEvent.click(button('Continue'));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Recovery Words' }), {
+    target: { value: otherWords },
+  });
+  mocks.createVault.mockResolvedValue({ fee: '600000000', amount: '1', payer, fingerprint: null });
+  fireEvent.click(button('Continue'));
+  await waitFor(() => expect(mocks.createVault).toHaveBeenCalledWith(
+    expect.objectContaining({ recovery_keys: [otherWords], auto_submit: false }),
+  ));
+});
 
 it('only creates a vault for the fee that was shown', async () => {
   mocks.createVault.mockImplementation(
