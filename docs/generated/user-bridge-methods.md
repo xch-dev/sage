@@ -172,6 +172,12 @@
 | ---------- | ------------------------ |
 | Capability | `wallet.get_sync_status` |
 
+## `wallet.getTokenNames`
+
+| Field      | Value                    |
+| ---------- | ------------------------ |
+| Capability | `wallet.get_token_names` |
+
 ## `wallet.getTransaction`
 
 | Field      | Value                    |

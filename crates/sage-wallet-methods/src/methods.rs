@@ -5,6 +5,7 @@ mod get_asset_balance;
 mod get_asset_coins;
 mod get_public_keys;
 mod get_secret_key;
+mod get_token_names;
 mod get_wallet;
 mod handles;
 mod read_methods;
@@ -20,6 +21,7 @@ pub use get_asset_balance::*;
 pub use get_asset_coins::*;
 pub use get_public_keys::*;
 pub use get_secret_key::*;
+pub use get_token_names::*;
 pub use get_wallet::*;
 pub use handles::*;
 pub use read_methods::*;
@@ -39,6 +41,7 @@ pub fn wallet_methods() -> &'static [&'static dyn WalletMethod] {
         &WalletFilterUnlockedCoins,
         &WalletGetAssetCoins,
         &WalletGetAssetBalance,
+        &WalletGetTokenNames,
         &WalletSignCoinSpends,
         &WalletSignMessage,
         &WalletSendTransaction,
@@ -75,7 +78,7 @@ mod tests {
     #[test]
     fn all_wallet_methods_are_listed_once() {
         let names: BTreeSet<_> = wallet_methods().iter().map(|m| m.name()).collect();
-        assert_eq!((names.len(), wallet_methods().len()), (28, 28));
+        assert_eq!((names.len(), wallet_methods().len()), (29, 29));
         for method in wallet_methods() {
             let policy = policy_for(method.operation());
             assert!(matches!(policy, Some(Access::Grant(_))), "{method:?}");

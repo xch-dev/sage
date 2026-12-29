@@ -347,7 +347,14 @@ macro_rules! host_operations {
     };
 }
 
+impl GateRequest for Vec<[u8; 32]> {
+    fn facts(&self) -> RequestFacts<'_> {
+        RequestFacts::default()
+    }
+}
+
 host_operations! {
+    get_token_names(Vec<[u8; 32]>) -> Vec<(Option<String>, Option<String>)>;
     make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
     get_asset_balance(GetAssetBalance) -> GetAssetBalanceResponse;
     get_asset_coins(GetAssetCoins) -> GetAssetCoinsResponse;
@@ -1690,6 +1697,10 @@ mod tests {
         assert_denied(
             refusal(denied().get_public_keys(derivations()).await),
             "get_public_keys",
+        );
+        assert_denied(
+            refusal(denied().get_token_names(vec![[0; 32]]).await),
+            "get_token_names",
         );
         let balance: GetAssetBalance = parse(json!({}));
         assert_denied(

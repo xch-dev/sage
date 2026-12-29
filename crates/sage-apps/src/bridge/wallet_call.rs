@@ -399,7 +399,7 @@ mod tests {
     }
 
     /// A request for each wallet method that never needs approval.
-    fn direct_requests() -> [(&'static str, Value); 23] {
+    fn direct_requests() -> [(&'static str, Value); 24] {
         let page = || json!({ "offset": 0, "limit": 10, "ascending": true, "find_value": null });
         [
             ("wallet.checkAddress", json!({ "address": ADDRESS })),
@@ -422,6 +422,7 @@ mod tests {
             ("wallet.getPublicKeys", json!({})),
             ("wallet.getSpendableCoinCount", json!({ "asset_id": null })),
             ("wallet.getSyncStatus", json!({})),
+            ("wallet.getTokenNames", json!({"assetIds":[null]})),
             ("wallet.getTransaction", json!({ "height": 1 })),
             ("wallet.getTransactions", page()),
             ("wallet.getVersion", json!({})),
@@ -469,6 +470,103 @@ mod tests {
         // An invalid fee is only a suggestion.
         let (method, params) = with("fee", json!("lots"));
         assert!(bridge.start(method, &params).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn token_names_require_their_own_grant_and_the_active_wallet_in_scope()
+    -> anyhow::Result<()> {
+        use sage_api::{GetToken, UpdateCat};
+        const NAME: &str = "wallet.getTokenNames";
+        async fn lookup(bridge: &Bridge, params: &Value) -> Result<Value, &'static str> {
+            let request = bridge_request(NAME, params);
+            let output = run_app_method(
+                &bridge.gate,
+                &bridge.app,
+                &sage_wallet_methods::WalletGetTokenNames,
+                &request,
+            )
+            .await
+            .map_err(|e| e.code)?;
+            Ok(serde_json::to_value(output).unwrap())
+        }
+        let bridge = Bridge::new(&[WalletGetAssetBalance]).await;
+        login(&bridge.state, bridge.first).await;
+        assert_eq!(
+            lookup(&bridge, &json!({"assetIds":[null]}))
+                .await
+                .unwrap_err(),
+            "permission_denied"
+        );
+        bridge.grant_in(
+            NAME,
+            SageAppWalletScope::SelectedWallets {
+                fingerprints: vec![bridge.first],
+            },
+        );
+        let wallet = bridge.state.read().await.wallet()?;
+        let mut cat = wallet.db.asset([0; 32].into()).await?.unwrap();
+        cat.hash = [0xab; 32].into();
+        cat.name = Some("Original".into());
+        cat.ticker = None;
+        cat.precision = 3;
+        wallet.db.insert_asset(cat).await?;
+
+        let id = "AB".repeat(32);
+        let unknown = "cd".repeat(32);
+        let params = json!({
+            "assetIds": [id, null, unknown, id]
+        });
+        let before = lookup(&bridge, &params).await.unwrap();
+        assert_eq!(before["results"][0]["name"], "Original");
+        assert_eq!(before["results"][0]["ticker"], Value::Null);
+
+        // Rename through the same command as the token editor.
+        let mut record = bridge
+            .state
+            .read()
+            .await
+            .get_token(GetToken {
+                asset_id: Some(id.clone()),
+            })
+            .await?
+            .token
+            .unwrap();
+        record.name = Some("My garden 🌱".into());
+        record.ticker = Some("LEAF".into());
+        record.visible = false;
+        bridge
+            .state
+            .read()
+            .await
+            .update_cat(UpdateCat { record })
+            .await?;
+
+        let after = lookup(&bridge, &params).await.unwrap();
+        let edited = json!({ "assetId": id, "name": "My garden 🌱", "ticker": "LEAF" });
+        assert_eq!(
+            after,
+            json!({ "results": [
+                edited,
+                { "assetId": null, "name": "Chia", "ticker": bridge.state.read().await.network().ticker.clone() },
+                { "assetId": unknown, "name": null, "ticker": null },
+                edited
+            ] })
+        );
+
+        let batch = json!({"assetIds":vec![None::<String>; 1000]});
+        assert_eq!(
+            lookup(&bridge, &batch).await.unwrap()["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1000
+        );
+        login(&bridge.state, bridge.second).await;
+        assert_eq!(
+            lookup(&bridge, &params).await.unwrap_err(),
+            "app_not_enabled_for_scope"
+        );
+        Ok(())
     }
 
     #[tokio::test]

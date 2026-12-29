@@ -156,6 +156,7 @@ const SEND_XCH: Policy = Policy::new(WalletSendXch, Active)
 pub const HOST_OPERATIONS: &[&str] = &[
     "get_public_keys",
     "get_asset_balance",
+    "get_token_names",
     "get_asset_coins",
     "filter_unlocked_coins",
     "make_offer_royalties",
@@ -355,6 +356,7 @@ static TABLE: &[(&[&str], Access)] = &[
     // Host operations
     (&["get_public_keys"], read(WalletGetPublicKeys, Active)),
     (&["get_asset_balance"], read(WalletGetAssetBalance, Active)),
+    (&["get_token_names"], read(WalletGetTokenNames, Active)),
     (&["get_asset_coins"], read(WalletGetAssetCoins, Active)),
     (
         &["filter_unlocked_coins"],
@@ -581,6 +583,7 @@ mod tests {
             (WalletFilterUnlockedCoins, vec!["filter_unlocked_coins"]),
             (WalletGetAssetCoins, vec!["get_asset_coins"]),
             (WalletGetAssetBalance, vec!["get_asset_balance"]),
+            (WalletGetTokenNames, vec!["get_token_names"]),
             (WalletSignCoinSpends, vec!["sign_coin_spends"]),
             (WalletCreateOffer, vec!["make_offer_with_royalties"]),
             (WalletSignMessage, vec!["sign_message_with_public_key"]),
@@ -600,7 +603,7 @@ mod tests {
             (WalletGetTransaction, vec!["get_transaction"]),
             (WalletGetTransactions, vec!["get_transactions"]),
         ];
-        assert_eq!(expected.len(), 26);
+        assert_eq!(expected.len(), 27);
         for (capability, ops) in expected {
             let ops: BTreeSet<&str> = ops.into_iter().collect();
             assert_eq!(ops_for(capability), ops, "{capability:?}");
@@ -992,6 +995,13 @@ mod tests {
             Never,
             false,
             &["get_asset_balance"],
+        ),
+        (
+            WalletGetTokenNames,
+            Active,
+            Never,
+            false,
+            &["get_token_names"],
         ),
         (
             WalletGetAssetCoins,

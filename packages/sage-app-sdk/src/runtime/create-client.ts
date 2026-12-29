@@ -197,6 +197,13 @@ export function createSageClient(core: BridgeRuntimeCore): SageClient {
         );
       },
 
+      async getTokenNames(input: Generated.WalletGetTokenNamesParams) {
+        return await callHost<Generated.WalletGetTokenNamesResult>(
+          'wallet.getTokenNames',
+          input,
+        );
+      },
+
       async getAssetCoins(input: Generated.WalletGetAssetCoinsParams) {
         return await callHost<Generated.WalletGetAssetCoinsResult>(
           'wallet.getAssetCoins',
