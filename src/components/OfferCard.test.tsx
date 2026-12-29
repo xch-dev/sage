@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+
+import type { OfferAsset, OfferSummary } from '@/bindings';
+import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { TakeOfferConfirmation } from './confirmations/TakeOfferConfirmation';
+import { OfferCard } from './OfferCard';
+
+vi.mock('@/bindings', () => ({
+  commands: { getCats: async () => ({ cats: [] }) },
+}));
+vi.mock('@/hooks/useNetwork', () => ({
+  useNetwork: () => ({ isTestnet: true }),
+}));
+vi.mock('./AddressLabels', () => ({ AddressLabels: () => null }));
+vi.mock('@/state', () => ({
+  useWalletState: () => ({ sync: { unit: { precision: 12, ticker: 'XCH' } } }),
+}));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'linux' }));
+
+beforeAll(() => {
+  i18n.loadAndActivate({ locale: 'en', messages: {} });
+});
+afterEach(cleanup);
+
+const nft: OfferAsset = {
+  asset: {
+    asset_id: 'nft1abcdef1111abcd',
+    kind: 'nft',
+    name: 'Collectible',
+    ticker: null,
+    precision: 0,
+    icon_url: null,
+    description: null,
+    is_sensitive_content: false,
+    is_visible: true,
+    revocation_address: null,
+  },
+  amount: 1,
+  royalty: 0,
+  nft_royalty: { royalty_address: 'xch1creator', royalty_basis_points: 500 },
+  option_assets: null,
+  nft_metadata_updater_kind: 'any',
+};
+
+describe.each(['preview', 'confirmation'])('offer %s', (view) => {
+  async function show(maker: OfferAsset[], taker: OfferAsset[]) {
+    const summary: OfferSummary = {
+      maker,
+      taker,
+      fee: 0,
+      expiration_height: null,
+      expiration_timestamp: null,
+    };
+    await act(async () => {
+      render(
+        <I18nProvider i18n={i18n}>
+          {view === 'preview' ? (
+            <OfferCard summary={summary} />
+          ) : (
+            <TakeOfferConfirmation offer={summary} />
+          )}
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('warns once for the same mutable NFT on both sides even if renamed', async () => {
+    await show([{ ...nft, asset: { ...nft.asset, name: 'Renamed' } }], [nft]);
+    const warning = screen.getByRole('alert').textContent;
+    expect(warning).toContain('This offer contains a mutable NFT');
+    expect(warning?.match(/nft1abcdef\.\.\.abcd/g)).toHaveLength(1);
+  });
+
+  it('keeps distinct NFTs with the same shortened label and treats unknown updaters as mutable', async () => {
+    await show(
+      [
+        {
+          ...nft,
+          asset: { ...nft.asset, asset_id: 'nft1abcdef2222abcd' },
+          nft_metadata_updater_kind: 'unknown',
+        },
+      ],
+      [nft],
+    );
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Collectible (nft1abcdef...abcd), Collectible (nft1abcdef...abcd)',
+    );
+  });
+});

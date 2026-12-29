@@ -242,12 +242,7 @@ export function OfferCard({
         />
       )}
 
-      <MutableNftWarning
-        labels={[
-          ...mutableOfferNftLabels(offerSummary.taker),
-          ...mutableOfferNftLabels(offerSummary.maker),
-        ]}
-      />
+      <MutableNftWarning labels={mutableOfferNftLabels(offerSummary)} />
 
       <div
         className={cn(

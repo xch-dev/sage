@@ -15,10 +15,6 @@ interface TakeOfferConfirmationProps {
 export function TakeOfferConfirmation({ offer }: TakeOfferConfirmationProps) {
   const summary = 'summary' in offer ? offer.summary : offer;
   const [catPresence, setCatPresence] = useState<CatPresence>({});
-  const mutableNftLabels = [
-    ...mutableOfferNftLabels(summary.taker),
-    ...mutableOfferNftLabels(summary.maker),
-  ];
 
   useEffect(() => {
     commands.getCats({}).then((data) => {
@@ -43,7 +39,7 @@ export function TakeOfferConfirmation({ offer }: TakeOfferConfirmationProps) {
         </Trans>
       </ConfirmationAlert>
 
-      <MutableNftWarning labels={mutableNftLabels} />
+      <MutableNftWarning labels={mutableOfferNftLabels(summary)} />
 
       <div className='grid grid-cols-1 gap-2'>
         <ConfirmationCard>
