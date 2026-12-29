@@ -197,7 +197,7 @@ The following things have to be done before a new release is published:
 2. Bump the versions in `src-tauri/gen/apple/sage-tauri_iOS/Info.plist`
 3. Run `pnpm generate:walletconnect-openapi` after updating the version in `src-tauri/tauri.conf.json`
 4. Run `pnpm prettier` to format the code
-5. Run `pnpm extract` to extract new translations
+5. Run [`$translate-sage`](.claude/skills/translate-sage/SKILL.md) on the final changes before building or tagging. Commit the translated catalogs and resolve all failed checks.
 6. Create a new tagged release
 7. Upload to TestFlight and the Google Play Store
 8. Generate the RPC OpenAPI specification `cargo run --bin sage rpc generate_openapi -o dist/openapi.json`

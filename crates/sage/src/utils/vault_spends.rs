@@ -5,7 +5,7 @@ use sage_config::VaultKey;
 use sage_database::VaultSigners;
 use sage_wallet::{
     CheckedVaultSpends, ChildKind, KeychainVaultSigner, Transaction, VaultAction, VaultCheck,
-    Wallet, WalletError, WalletKind, is_fully_signed, sign_vault_spends, vault_transaction_hash,
+    Wallet, WalletError, is_fully_signed, sign_vault_spends, vault_transaction_hash,
 };
 
 use crate::{Error, Result, Sage, derive_vault_key, find_vault_key, unix_time};
@@ -53,13 +53,11 @@ impl PreparedVaultSpends {
 
 impl Sage {
     /// Remembers that Sage made a transaction, which is going to be signed later.
-    pub(crate) fn remember_vault_spends(&self, wallet: &Wallet, coin_spends: &[CoinSpend]) {
-        if matches!(wallet.kind, WalletKind::Vault { .. }) {
-            self.prepared_vault_spends
-                .lock()
-                .expect("prepared vault spends lock poisoned")
-                .insert(vault_transaction_hash(coin_spends));
-        }
+    pub(crate) fn remember_vault_spends(&self, hash: Bytes32) {
+        self.prepared_vault_spends
+            .lock()
+            .expect("prepared vault spends lock poisoned")
+            .insert(hash);
     }
 
     /// Tells whether Sage made a transaction that it's asked to sign.

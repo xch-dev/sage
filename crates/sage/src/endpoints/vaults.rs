@@ -447,7 +447,7 @@ impl Sage {
         self.save_config()?;
 
         // The open wallet has to know which keys it can sign with.
-        self.reload_wallet().await?;
+        self.switch_wallet().await?;
 
         Ok(AddVaultKeyResponse {
             fingerprint: vault_key.fingerprint,
@@ -661,7 +661,7 @@ impl Sage {
 
         sage.add_vault_keys(fingerprint, found);
         sage.save_config()?;
-        sage.reload_wallet().await
+        sage.switch_wallet().await
     }
 
     /// Does the same for the vaults that aren't open, whenever the keychain or which ones are open

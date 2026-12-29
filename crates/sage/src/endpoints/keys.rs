@@ -834,7 +834,7 @@ impl Sage {
 
         // The open vault also uses its list of keys when selecting signers for new spends.
         if refresh_open_vault {
-            self.reload_wallet().await?;
+            self.switch_wallet().await?;
         }
 
         Ok(DeleteKeyResponse {})

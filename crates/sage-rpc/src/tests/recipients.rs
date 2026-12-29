@@ -577,8 +577,22 @@ async fn test_expired_handle_payment_skips_lookup_before_immediate_submission() 
 #[tokio::test]
 async fn test_immediate_submission_rechecks_a_signed_handle_payment() -> Result<()> {
     let app = funded_app().await?;
-    let request = signed_handle_payment(&app).await?;
-    store_handle(&app, "alice", puzzle_hash(2), |_| {}).await?;
+    check_immediate_handle_payment(&app).await
+}
+
+#[tokio::test]
+async fn test_immediate_vault_submission_rechecks_before_queueing_or_broadcast() -> Result<()> {
+    let (app, _, _) = super::vault_transactions::setup().await?;
+    super::vaults::wait_until_confirmed(&app, 2_000).await?;
+    check_immediate_handle_payment(&app).await
+}
+
+async fn check_immediate_handle_payment(app: &TestApp) -> Result<()> {
+    let fingerprint = app.sage.read().await.wallet()?.fingerprint;
+    let pool = wallet_pool(app, fingerprint).await?;
+    let request = signed_handle_payment(app).await?;
+    assert_eq!(pending_handle_count(&pool).await?, 1);
+    store_handle(app, "alice", puzzle_hash(2), |_| {}).await?;
     let height = app.sim.lock().await.height();
     let response = app
         .sage
@@ -592,11 +606,18 @@ async fn test_immediate_submission_rechecks_a_signed_handle_payment() -> Result<
         "sent to a peer before checking the recipient"
     );
     assert_eq!(response.status, 3);
+    assert!(
+        app.get_pending_transactions(sage_api::GetPendingTransactions {})
+            .await?
+            .transactions
+            .is_empty()
+    );
+    assert_eq!(pending_handle_count(&pool).await?, 1);
     assert_eq!(
         response.error.as_deref(),
         Some("Could not verify transaction recipients")
     );
-    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    store_handle(app, "alice", puzzle_hash(1), |_| {}).await?;
     let retry = app
         .sage
         .read()
@@ -604,8 +625,9 @@ async fn test_immediate_submission_rechecks_a_signed_handle_payment() -> Result<
         .send_transaction_immediately(request)
         .await?;
     assert_eq!(retry.status, 1);
+    assert_eq!(pending_handle_count(&pool).await?, 0);
     assert_eq!(
-        stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+        stored_handle(app, "alice").await?.last_sent_puzzle_hash,
         Some(puzzle_hash(1))
     );
     Ok(())
