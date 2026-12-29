@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   commands: {
     getCats: vi.fn(),
+    getDerivations: vi.fn(),
+    getNfts: vi.fn(),
     getToken: vi.fn(),
   },
 }));
@@ -37,6 +39,29 @@ const context = {
   promptIfEnabled: () => Promise.resolve(true),
   isReadOnly: true,
 };
+
+it.each([
+  [
+    'chip0002_getPublicKeys',
+    undefined,
+    mocks.commands.getDerivations,
+    { derivations: [] },
+  ],
+  ['chia_getNfts', {}, mocks.commands.getNfts, { nfts: [] }],
+] as const)(
+  '%s uses the documented first page unless overridden',
+  async (method, params, query, result) => {
+    query.mockResolvedValue(result);
+    await handleCommand(method, params, context);
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 0, limit: 10 }),
+    );
+    await handleCommand(method, { offset: 10, limit: 5 }, context);
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 10, limit: 5 }),
+    );
+  },
+);
 
 function getBalances(params: unknown) {
   return handleCommand('chia_getWalletBalances', params, context);
