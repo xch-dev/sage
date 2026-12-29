@@ -95,8 +95,8 @@ export function DataTable<TData extends RowData>({
   getRowStyles,
   getRowId,
   showTotalRows = true,
-  rowLabel = 'row',
-  rowLabelPlural = 'rows',
+  rowLabel = t`row`,
+  rowLabelPlural = t`rows`,
 }: DataTableProps<TData>) {
   const table = useTable({
     features: dataTableFeatures,
@@ -119,7 +119,7 @@ export function DataTable<TData extends RowData>({
   return (
     <div>
       <div className='border rounded-lg table-theme'>
-        <Table aria-label='Table' style={{ border: 'none' }}>
+        <Table style={{ border: 'none' }}>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id}>

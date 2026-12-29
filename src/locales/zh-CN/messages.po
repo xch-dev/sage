@@ -204,7 +204,7 @@ msgstr "{queued, plural, one {另有 # 项等待处理} other {另有 # 项等�
 
 #: src/components/ui/auto-fee-input.tsx:114
 msgid "{rate} mojos/cost"
-msgstr "{rate} mojo/成本单位"
+msgstr "{rate} mojo/成本"
 
 #: src/components/ClawbackCoinsCard.tsx:405
 msgid "{selectedCoinCount} {selectedCoinLabel} selected"
@@ -220,7 +220,7 @@ msgstr "已选择 {selectedCount}"
 
 #: src/components/ui/auto-fee-input.tsx:148
 msgid "{shownRate} mojos/cost"
-msgstr "{shownRate} mojo/成本单位"
+msgstr "{shownRate} mojo/成本"
 
 #: src/components/contacts/ContactsView.tsx:254
 msgid "{skipped, plural, one {# was skipped because it was invalid or already saved.} other {# were skipped because they were invalid or already saved.}}"
@@ -2783,6 +2783,14 @@ msgstr "发行代币需要有足够的可用 {ticker} 来支付发行量和网�
 msgid "It can no longer be taken, since the network would reject it."
 msgstr "网络会拒绝此报价，因此无法再接受。"
 
+#: src/pages/Themes.tsx:255
+msgid "item"
+msgstr "项"
+
+#: src/pages/Themes.tsx:256
+msgid "items"
+msgstr "项"
+
 #: src/components/Pagination.tsx:125
 msgid "Items per page"
 msgstr "每页项目数"
@@ -3243,7 +3251,7 @@ msgstr "助记词或密钥"
 
 #: src/components/ui/auto-fee-input.tsx:168
 msgid "mojos/cost"
-msgstr "mojo/成本单位"
+msgstr "mojo/成本"
 
 #: src/components/contacts/ContactsView.tsx:333
 msgid "More address book actions"
@@ -4590,6 +4598,14 @@ msgstr "撤销智能体访问权限"
 msgid "Rotate token"
 msgstr "轮换令牌"
 
+#: src/components/ui/data-table.tsx:98
+msgid "row"
+msgstr "行"
+
+#: src/components/ui/data-table.tsx:99
+msgid "rows"
+msgstr "行"
+
 #: src/pages/Nft.tsx:451
 msgid "Royalties {royaltyPercentage}%"
 msgstr "版税 {royaltyPercentage}%"
@@ -4972,6 +4988,7 @@ msgstr "发送中"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
+#: src/i18n.test.ts:49
 msgid "sending_to_recipients"
 msgstr "正在向 <1>{recipientCount}</1> 位收款人发送 <0>{groupLabel}</0>"
 
@@ -5427,6 +5444,10 @@ msgstr "正在同步 {syncedCoins} / {totalCoins}"
 #: src/pages/TokenList.tsx:220
 msgid "Syncing in progress..."
 msgstr "同步进行中..."
+
+#: src/components/ui/table.tsx:12
+msgid "Table"
+msgstr "表格"
 
 #: src/pages/Themes.tsx:250
 msgid "Tables"

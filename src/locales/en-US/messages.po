@@ -2783,6 +2783,14 @@ msgstr "Issuing a token requires spendable {ticker} for the supply and network f
 msgid "It can no longer be taken, since the network would reject it."
 msgstr "It can no longer be taken, since the network would reject it."
 
+#: src/pages/Themes.tsx:255
+msgid "item"
+msgstr "item"
+
+#: src/pages/Themes.tsx:256
+msgid "items"
+msgstr "items"
+
 #: src/components/Pagination.tsx:125
 msgid "Items per page"
 msgstr "Items per page"
@@ -4590,6 +4598,14 @@ msgstr "Revoke agent"
 msgid "Rotate token"
 msgstr "Rotate token"
 
+#: src/components/ui/data-table.tsx:98
+msgid "row"
+msgstr "row"
+
+#: src/components/ui/data-table.tsx:99
+msgid "rows"
+msgstr "rows"
+
 #: src/pages/Nft.tsx:451
 msgid "Royalties {royaltyPercentage}%"
 msgstr "Royalties {royaltyPercentage}%"
@@ -4972,6 +4988,7 @@ msgstr "Sending"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
+#: src/i18n.test.ts:49
 msgid "sending_to_recipients"
 msgstr "Sending <0>{groupLabel}</0> to <1>{recipientCount}</1> recipients"
 
@@ -5427,6 +5444,10 @@ msgstr "Syncing {syncedCoins} / {totalCoins}"
 #: src/pages/TokenList.tsx:220
 msgid "Syncing in progress..."
 msgstr "Syncing in progress..."
+
+#: src/components/ui/table.tsx:12
+msgid "Table"
+msgstr "Table"
 
 #: src/pages/Themes.tsx:250
 msgid "Tables"
