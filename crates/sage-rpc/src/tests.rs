@@ -1301,6 +1301,20 @@ async fn requested_cats_keep_their_amounts_and_metadata_when_viewed_and_imported
             .await?;
     }
 
+    // The cache supplies metadata, but only this offer determines who can revoke its CATs.
+    let different = offer_requesting_cats([
+        (hash(2), None, [10, 20]),
+        (hash(1), Some(hash(8)), [30, 40]),
+    ])?;
+    let terms = app
+        .view_offer(ViewOffer { offer: different })
+        .await?
+        .offer
+        .taker;
+    assert_eq!(terms[0].asset.revocation_address, None);
+    let address = terms[1].asset.revocation_address.as_deref().unwrap();
+    assert_eq!(Address::decode(address)?.puzzle_hash, hash(8));
+
     let offer =
         offer_requesting_cats(cats.map(|(id, hash, amounts, _)| (id, Some(hash), amounts)))?;
     let viewed = app
