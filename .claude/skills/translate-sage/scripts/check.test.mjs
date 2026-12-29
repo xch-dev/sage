@@ -116,14 +116,18 @@ test('the Chinese offer type describes eligibility even before the first fill', 
   assert.equal(badge?.translation, '可部分成交');
 });
 
+function catalogLabels(locale) {
+  return new Map(
+    translations(locale).map(({ message, translation }) => [
+      message,
+      translation,
+    ]),
+  );
+}
+
 test('wallet types and payment preview labels stay distinct', () => {
   for (const locale of config.locales) {
-    const labels = new Map(
-      translations(locale).map(({ message, translation }) => [
-        message,
-        translation,
-      ]),
-    );
+    const labels = catalogLabels(locale);
     assert.notEqual(labels.get('Sending'), labels.get('Submitting'), locale);
     assert.notEqual(
       labels.get('Watch-only wallet'),
@@ -133,11 +137,17 @@ test('wallet types and payment preview labels stay distinct', () => {
   }
 });
 
-test('Chinese option terms show the strike as payment for the underlying', () => {
-  const terms = translations('zh-CN').find(
-    ({ message }) => message === '{underlying} for {strike}, expires {expires}',
-  );
-  assert.match(terms.translation, /支付 \{strike\}，获得 \{underlying\}/);
+test('option summaries label the contract terms without promising the seller a payment', () => {
+  for (const locale of config.locales) {
+    if (locale === config.sourceLocale) continue;
+    const labels = catalogLabels(locale);
+    const terms = labels.get('{underlying} for {strike}, expires {expires}');
+    assert.ok(
+      terms.includes(labels.get('Underlying Asset') + ' {underlying}'),
+      locale,
+    );
+    assert.ok(terms.includes(labels.get('Strike Price') + ' {strike}'), locale);
+  }
 });
 
 test('Chinese pre-signing summaries do not report a completed transaction', () => {

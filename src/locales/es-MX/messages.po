@@ -248,7 +248,7 @@ msgstr "{summary}, vence el {expiry}"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"
-msgstr "Recibes {underlying} a cambio de {strike}, vence el {expires}"
+msgstr "Activo subyacente {underlying} · Precio de ejercicio {strike} · Vence el {expires}"
 
 #: src/components/OfferHandleNftWarning.tsx:57
 msgid "@{handle} couldn't be checked for a pending transfer. Try again later."
@@ -1234,7 +1234,7 @@ msgid "Clients can read your wallets, but can't make transactions, switch wallet
 msgstr "Los clientes pueden leer tus billeteras, pero no pueden realizar transacciones, cambiar de billetera ni modificar la configuración."
 
 #: src/components/ui/dialog.tsx:83
-#: src/components/ui/sheet.tsx:79
+#: src/components/ui/sheet.tsx:78
 #: src/pages/settings/WalletSettings.tsx:765
 msgid "Close"
 msgstr "Cerrar"

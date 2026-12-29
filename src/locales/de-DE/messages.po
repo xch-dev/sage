@@ -248,7 +248,7 @@ msgstr "{summary}, läuft ab am {expiry}"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"
-msgstr "{underlying} für {strike} erhalten, Ablauf am {expires}"
+msgstr "Basiswert {underlying} · Ausübungspreis {strike} · Ablauf {expires}"
 
 #: src/components/OfferHandleNftWarning.tsx:57
 msgid "@{handle} couldn't be checked for a pending transfer. Try again later."
@@ -1234,7 +1234,7 @@ msgid "Clients can read your wallets, but can't make transactions, switch wallet
 msgstr "Clients dürfen Ihre Wallets lesen, aber keine Transaktionen durchführen, die Wallet wechseln oder Einstellungen ändern."
 
 #: src/components/ui/dialog.tsx:83
-#: src/components/ui/sheet.tsx:79
+#: src/components/ui/sheet.tsx:78
 #: src/pages/settings/WalletSettings.tsx:765
 msgid "Close"
 msgstr "Schließen"
