@@ -726,7 +726,13 @@ async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
     app.login(Login { fingerprint: bob }).await?;
     app.wait_for_coins().await;
     app.take_offer(take(&encoded, Some(100), true)).await?;
-    app.wait_for_coins().await;
+    wait_for_view(&app, &encoded, |view| {
+        view.offer
+            .partial
+            .as_ref()
+            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(400))
+    })
+    .await?;
 
     // What's sent after a fill describes the coin that holds what's left.
     app.login(Login { fingerprint: alice }).await?;
@@ -810,7 +816,13 @@ async fn test_partial_offer_with_nothing_to_fill_is_not_submitted_to_splash() ->
     app.wait_for_coins().await;
     app.take_offer(take(&response.offer, Some(200), true))
         .await?;
-    app.wait_for_coins().await;
+    wait_for_view(&app, &response.offer, |view| {
+        view.offer
+            .partial
+            .as_ref()
+            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(200))
+    })
+    .await?;
 
     app.login(Login { fingerprint: alice }).await?;
     wait_for_offer(&app, &response.offer_id, |record| {
