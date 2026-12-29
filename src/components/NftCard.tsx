@@ -89,11 +89,19 @@ interface NftCardProps {
   nft: NftRecord;
   updateNfts: () => void;
   selectionState: SelectionState;
+  bulkPreviewPending: boolean;
 }
 
-export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
+export function NftCard({
+  nft,
+  updateNfts,
+  selectionState,
+  bulkPreviewPending,
+}: NftCardProps) {
   const walletState = useWalletState();
   const { isTransactionDisabled } = useWallet();
+  const disableTransactions =
+    isTransactionDisabled || bulkPreviewPending || !nft.created_height;
   const [offerState, setOfferState] = useOfferStateWithDefault();
   const navigate = useNavigate();
 
@@ -427,12 +435,16 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                 variant='ghost'
                 size='icon'
                 aria-label={t`Options for ${nftName}`}
+                onKeyDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
               >
                 <MoreVertical className='h-5 w-5' aria-hidden='true' />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align='end'>
+            <DropdownMenuContent
+              align='end'
+              onKeyDown={(e) => e.stopPropagation()}
+            >
               <DropdownMenuGroup>
                 <DropdownMenuItem
                   className='cursor-pointer'
@@ -440,7 +452,7 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                     e.stopPropagation();
                     setTransferOpen(true);
                   }}
-                  disabled={isTransactionDisabled || !nft.created_height}
+                  disabled={disableTransactions}
                   aria-label={t`Transfer ${nftName}`}
                 >
                   <SendIcon className='mr-2 h-4 w-4' aria-hidden='true' />
@@ -455,7 +467,7 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                     e.stopPropagation();
                     setAssignOpen(true);
                   }}
-                  disabled={isTransactionDisabled || !nft.created_height}
+                  disabled={disableTransactions}
                   aria-label={
                     nft.owner_did === null ? t`Assign profile` : t`Edit profile`
                   }
@@ -478,7 +490,7 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                       addUrlForm.reset();
                       setAddUrlOpen(true);
                     }}
-                    disabled={isTransactionDisabled || !nft.created_height}
+                    disabled={disableTransactions}
                     aria-label={t`Add URL to ${nftName}`}
                   >
                     <LinkIcon className='mr-2 h-4 w-4' aria-hidden='true' />
@@ -494,7 +506,7 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                     e.stopPropagation();
                     setBurnOpen(true);
                   }}
-                  disabled={isTransactionDisabled || !nft.created_height}
+                  disabled={disableTransactions}
                   aria-label={t`Burn ${nftName}`}
                 >
                   <Flame className='mr-2 h-4 w-4' aria-hidden='true' />
@@ -526,8 +538,7 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
                       });
                     }}
                     disabled={
-                      isTransactionDisabled ||
-                      !nft.created_height ||
+                      disableTransactions ||
                       offerState.offered.nfts.findIndex(
                         (nftId) => nftId === nft.launcher_id,
                       ) !== -1
@@ -552,6 +563,7 @@ export function NftCard({ nft, updateNfts, selectionState }: NftCardProps) {
 
                     toast.success(t`Re-downloading NFT data`);
                   }}
+                  disabled={bulkPreviewPending}
                   aria-label={t`Redownload ${nftName}`}
                 >
                   <RefreshCcw className='mr-2 h-4 w-4' aria-hidden='true' />

@@ -3,6 +3,8 @@
 import type { NftRecord } from '@/bindings';
 import type { NftConfirmation } from './confirmations/NftConfirmation';
 import type { SelectionState } from './SelectableCard';
+import { offersEnabled } from '@/lib/features';
+import { emptyNftRecord } from '@/lib/utils';
 import { NftList } from '@/pages/NftList';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
@@ -14,7 +16,8 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { useState } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -25,6 +28,8 @@ const {
   getWallet,
   transferNfts,
   assignNftsToDid,
+  signCoinSpends,
+  submitTransaction,
   addError,
 } = vi.hoisted(() => ({
   redownloadNft: vi.fn(),
@@ -33,30 +38,45 @@ const {
   getWallet: vi.fn(),
   transferNfts: vi.fn(),
   assignNftsToDid: vi.fn(),
+  signCoinSpends: vi.fn(),
+  submitTransaction: vi.fn(),
   addError: vi.fn(),
 }));
 let readOnly = false;
 const wallet = { fingerprint: 1, network_id: 'testnet11' };
 
 vi.mock('@/bindings', () => ({
+  events: { syncEvent: { listen: async () => vi.fn() } },
   commands: {
+    getOffersForAsset: async () => ({ offers: [] }),
     getWallet,
     getNft,
     getNftThumbnail,
     redownloadNft,
     transferNfts,
     assignNftsToDid,
+    signCoinSpends,
+    submitTransaction,
   },
 }));
 vi.mock('@/contexts/WalletContext', () => ({
   useWallet: () => ({ wallet, isTransactionDisabled: readOnly }),
 }));
-vi.mock('@/hooks/useOfferStateWithDefault', () => ({ default: () => [] }));
+vi.mock('@/hooks/useOfferStateWithDefault', () => ({
+  default: () => [{ offered: { nfts: [] } }],
+}));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({ addError }) }));
-vi.mock('@/lib/fees', () => ({ feeParams: async () => ({ fee: '0' }) }));
+vi.mock('@/lib/fees', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/fees')>()),
+  feeParams: async () => ({ fee: '0' }),
+}));
 vi.mock('@/state', () => ({
   useWalletState: () => ({
-    sync: { unit: { precision: 12 }, burn_address: 'burn' },
+    sync: {
+      unit: { precision: 12, ticker: 'TXCH' },
+      burn_address: 'burn',
+      selectable_balance: '1000000',
+    },
   }),
 }));
 vi.mock('react-toastify', () => ({ toast: { success: vi.fn() } }));
@@ -90,13 +110,16 @@ vi.mock('./NftCard', () => ({
   NftCard: ({
     nft,
     selectionState,
+    bulkPreviewPending,
   }: {
     nft: NftRecord;
     selectionState: SelectionState;
+    bulkPreviewPending: boolean;
   }) => (
     <button
       type='button'
       aria-pressed={selectionState?.[0]}
+      data-bulk-preview={bulkPreviewPending}
       onClick={() => selectionState?.[1](!selectionState[0])}
     >
       {nft.launcher_id}
@@ -113,16 +136,24 @@ function submitDialog(value: string) {
     setOpen: (open: boolean) => void;
     onSubmit: (value: string, fee: string) => void;
   }) {
+    const [recipient, setRecipient] = useState(value);
     return open ? (
-      <button
-        type='button'
-        onClick={() => onSubmit(value, '0')}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') setOpen(false);
-        }}
-      >
-        Preview
-      </button>
+      <>
+        <input
+          aria-label='Recipient'
+          value={recipient}
+          onChange={(event) => setRecipient(event.target.value)}
+        />
+        <button
+          type='button'
+          onClick={() => onSubmit(recipient, '0')}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setOpen(false);
+          }}
+        >
+          Preview
+        </button>
+      </>
     ) : null;
   };
 }
@@ -133,13 +164,10 @@ vi.mock('./TransferDialog', () => ({
   TransferDialog: submitDialog('recipient'),
 }));
 vi.mock('./FeeOnlyDialog', () => ({ FeeOnlyDialog: submitDialog('0') }));
-vi.mock('./ConfirmationDialog', () => ({
-  default: ({
-    additionalData,
-  }: {
-    additionalData?: { content: React.ReactNode };
-  }) => additionalData?.content ?? null,
+vi.mock('@/hooks/useBiometric', () => ({
+  useBiometric: () => ({ promptIfEnabled: async () => true }),
 }));
+vi.mock('@/hooks/useFeeRates', () => ({ useFeeRates: () => null }));
 vi.mock('./confirmations/NftConfirmation', () => ({
   NftConfirmation: ({
     nfts,
@@ -162,18 +190,32 @@ vi.mock('./confirmations/NftConfirmation', () => ({
 
 i18n.loadAndActivate({ locale: 'en', messages: {} });
 
+const transaction = { summary: { fee: 0, inputs: [] }, coin_spends: [] };
+
 beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
   readOnly = false;
+  wallet.fingerprint = 1;
+  wallet.network_id = 'testnet11';
   getWallet.mockResolvedValue({ wallet });
   getNft.mockImplementation(async ({ nft_id }) => ({
     nft: { launcher_id: nft_id },
   }));
   getNftThumbnail.mockResolvedValue({ thumbnail: null });
-  transferNfts.mockResolvedValue({});
+  transferNfts.mockResolvedValue(transaction);
+  submitTransaction.mockResolvedValue({});
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -191,19 +233,23 @@ function closeMenu() {
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
 }
 
-async function openActions(...ids: string[]) {
-  const { unmount } = render(
+function gallery() {
+  return (
     <MemoryRouter>
       <I18nProvider i18n={i18n}>
         <NftList />
       </I18nProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+async function openActions(...ids: string[]) {
+  const { unmount, rerender } = render(gallery());
   fireEvent.click(button('Toggle multi-select'));
   for (const id of ids) fireEvent.click(button(id));
   fireEvent.keyDown(button(/Actions for/), { key: 'Enter' });
   const item = await screen.findByRole('menuitem', { name: /Redownload/ });
-  return { item, unmount };
+  return { item, unmount, rerender };
 }
 
 it('requests the selected IDs in a read-only wallet and waits for the queue', async () => {
@@ -347,7 +393,7 @@ it.each([
   getWallet
     .mockResolvedValueOnce({ wallet }) // Gallery network
     .mockResolvedValueOnce({ wallet })
-    .mockResolvedValue({ wallet: next });
+    .mockResolvedValueOnce({ wallet: next }); // Stop even if the wallet switches back.
   const { item } = await openActions('a', 'b', 'c');
   fireEvent.click(item);
   await waitFor(() => expect(redownloadNft).toHaveBeenCalled());
@@ -389,6 +435,225 @@ const transactionActions = [
   },
 ];
 
+it.each([{ fingerprint: 2 }, { network_id: 'mainnet' }])(
+  'drops an old preview after a wallet change (%o)',
+  async (change) => {
+    const pending = deferred();
+    transferNfts.mockReturnValueOnce(pending.promise);
+    const { rerender } = await openActions('a', 'b');
+    fireEvent.click(menuItem(/Burn 2/));
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(transferNfts).toHaveBeenCalledOnce());
+    Object.assign(wallet, change);
+    rerender(gallery());
+    await act(async () => pending.resolve(transaction));
+    expect(screen.queryByTestId('preview')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Actions for/ })).toBeNull();
+  },
+);
+
+it.each([{ fingerprint: 2 }, { network_id: 'mainnet' }])(
+  'discards a prepared response if only the backend wallet changed (%o)',
+  async (change) => {
+    const pending = deferred();
+    transferNfts.mockReturnValueOnce(pending.promise);
+    await openActions('a', 'b');
+    fireEvent.click(menuItem(/Burn 2/));
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(transferNfts).toHaveBeenCalledOnce());
+    getWallet.mockResolvedValue({ wallet: { ...wallet, ...change } });
+    await act(async () => pending.resolve(transaction));
+    expect(screen.queryByTestId('preview')).toBeNull();
+    expect(addError).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'wallet' }),
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  'only clears the submitted selection on close (reselected: %s)',
+  async (reselect) => {
+    const pending = deferred();
+    transferNfts.mockReturnValueOnce(pending.promise);
+    await openActions('a', 'b');
+    fireEvent.click(menuItem(/Burn 2/));
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(transferNfts).toHaveBeenCalledOnce());
+    fireEvent.keyDown(button('Preview'), { key: 'Escape' });
+    if (reselect) {
+      for (const id of ['a', 'b', 'a', 'b']) fireEvent.click(button(id));
+    }
+    await act(async () => pending.resolve(transaction));
+    fireEvent.click(button('Cancel'));
+    expect(button('a').getAttribute('aria-pressed')).toBe(
+      reselect ? 'true' : null,
+    );
+  },
+);
+
+it('waits for the gallery network before enabling transaction previews', async () => {
+  const lookup = deferred();
+  getWallet.mockReturnValueOnce(lookup.promise);
+  await openActions('a', 'b');
+  for (const { label } of transactionActions)
+    expect(menuItem(label).getAttribute('aria-disabled')).toBe('true');
+  await act(async () => lookup.resolve({ wallet }));
+  fireEvent.click(menuItem(/Burn 2/));
+  fireEvent.click(button('Preview'));
+  expect((await screen.findByTestId('preview')).textContent).toBe('a,b');
+  expect(addError).not.toHaveBeenCalled();
+});
+
+it('disables competing actions on a confirmed NFT card only during the bulk preview', async () => {
+  const { NftCard } =
+    await vi.importActual<typeof import('./NftCard')>('./NftCard');
+  const nft: NftRecord = {
+    ...emptyNftRecord('c'),
+    name: 'Third',
+    created_height: 1,
+    metadata_updater_kind: 'default',
+    visible: true,
+  };
+  const card = (pending: boolean) => (
+    <MemoryRouter>
+      <I18nProvider i18n={i18n}>
+        <Routes>
+          <Route
+            path='/'
+            element={
+              <NftCard
+                nft={nft}
+                updateNfts={vi.fn()}
+                selectionState={null}
+                bulkPreviewPending={pending}
+              />
+            }
+          />
+          <Route path='*' element={<span>Left gallery</span>} />
+        </Routes>
+      </I18nProvider>
+    </MemoryRouter>
+  );
+  const { rerender } = render(card(true));
+  fireEvent.keyDown(button('Options for Third'), { key: 'Enter' });
+  expect(screen.queryByText('Left gallery')).toBeNull();
+  await screen.findByRole('menu');
+  const actions = [
+    /Transfer Third/,
+    /Assign profile/,
+    /Add URL/,
+    /Burn Third/,
+    /Redownload/,
+    ...(offersEnabled ? [/Add Third to offer/] : []),
+  ];
+  for (const name of actions)
+    expect(menuItem(name).getAttribute('aria-disabled')).toBe('true');
+  rerender(card(false));
+  for (const name of actions)
+    expect(menuItem(name).getAttribute('aria-disabled')).toBeNull();
+});
+
+it('discards the previous recipient after replacing a selection during preparation', async () => {
+  const pending = deferred();
+  transferNfts.mockReturnValueOnce(pending.promise);
+  await openActions('a', 'b');
+  fireEvent.click(menuItem(/Transfer 2/));
+  fireEvent.change(screen.getByLabelText('Recipient'), {
+    target: { value: 'old-recipient' },
+  });
+  fireEvent.click(button('Preview'));
+  await waitFor(() => expect(transferNfts).toHaveBeenCalledOnce());
+  fireEvent.keyDown(button('Preview'), { key: 'Escape' });
+  fireEvent.click(button('Toggle multi-select'));
+  fireEvent.click(button('Toggle multi-select'));
+  fireEvent.click(button('c'));
+  await act(async () => pending.resolve(transaction));
+  expect(screen.getByTestId('preview').dataset.address).toBe('old-recipient');
+  fireEvent.click(button('Cancel'));
+  fireEvent.keyDown(button(/Actions for 1/), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Transfer 1/ }));
+  expect((screen.getByLabelText('Recipient') as HTMLInputElement).value).toBe(
+    'recipient',
+  );
+});
+
+it('blocks card transactions after exiting multi-select until the preview closes', async () => {
+  const pending = deferred();
+  transferNfts.mockReturnValueOnce(pending.promise);
+  await openActions('a', 'b');
+  fireEvent.click(menuItem(/Burn 2/));
+  fireEvent.click(button('Preview'));
+  await waitFor(() => expect(transferNfts).toHaveBeenCalledOnce());
+  fireEvent.keyDown(button('Preview'), { key: 'Escape' });
+  fireEvent.click(button('Toggle multi-select'));
+  expect(button('c').dataset.bulkPreview).toBe('true');
+  await act(async () => pending.resolve(transaction));
+  fireEvent.click(button('Cancel'));
+  expect(button('c').dataset.bulkPreview).toBe('false');
+});
+
+it('does not submit a cancelled burn when a new selection keeps the toolbar open', async () => {
+  const preview = deferred();
+  const signing = deferred();
+  transferNfts.mockReturnValueOnce(preview.promise);
+  signCoinSpends.mockReturnValueOnce(signing.promise);
+  await openActions('a', 'b');
+  fireEvent.click(menuItem(/Burn 2/));
+  fireEvent.click(button('Preview'));
+  await waitFor(() => expect(transferNfts).toHaveBeenCalledOnce());
+  fireEvent.keyDown(button('Preview'), { key: 'Escape' });
+  fireEvent.click(button('a'));
+  fireEvent.click(button('b'));
+  fireEvent.click(button('c'));
+  await act(async () => preview.resolve(transaction));
+
+  fireEvent.click(button('Submit'));
+  await waitFor(() => expect(signCoinSpends).toHaveBeenCalledOnce());
+  fireEvent.click(button('Cancel'));
+  await act(async () =>
+    signing.resolve({ spend_bundle: { aggregated_signature: 'old' } }),
+  );
+
+  expect(submitTransaction).not.toHaveBeenCalled();
+  expect(button('c').getAttribute('aria-pressed')).toBe('true');
+});
+
+it.each(transactionActions)(
+  'keeps the submitted $type preview through an empty selection and preserves a new selection',
+  async ({ type, label, prepare }) => {
+    const pending = deferred();
+    prepare.mockReturnValueOnce(pending.promise);
+    await openActions('a', 'b');
+    fireEvent.click(menuItem(label));
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    fireEvent.keyDown(button('Preview'), { key: 'Escape' });
+    if (type === 'transfer') {
+      fireEvent.click(button('Toggle multi-select'));
+      fireEvent.click(button('Toggle multi-select'));
+    } else {
+      fireEvent.click(button('a'));
+      fireEvent.click(button('b'));
+    }
+    expect(screen.queryByRole('button', { name: /Actions for/ })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain(
+      'Preparing transaction preview',
+    );
+
+    fireEvent.click(button('c'));
+    fireEvent.keyDown(button(/Actions for 1/), { key: 'Enter' });
+    const retry = await screen.findByRole('menuitem', { name: /Redownload/ });
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    closeMenu();
+    await act(async () => pending.resolve(transaction));
+    expect(screen.getByTestId('preview').textContent).toBe('a,b');
+    fireEvent.click(button('Cancel'));
+    expect(button('c').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('preview')).toBeNull();
+  },
+);
+
 it.each(transactionActions)(
   'keeps a pending $type preview fixed after Escape',
   async ({ type, label, prepare, request }) => {
@@ -422,7 +687,7 @@ it.each(transactionActions)(
     });
     closeMenu();
     fireEvent.click(button('a'));
-    await act(async () => pending.resolve({}));
+    await act(async () => pending.resolve(transaction));
     const preview = screen.getByTestId('preview');
     expect(preview.textContent).toBe('a,b');
     expect(preview.dataset.type).toBe(type);

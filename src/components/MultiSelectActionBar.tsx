@@ -33,6 +33,7 @@ export function MultiSelectActionBar({
   children,
 }: MultiSelectActionBarProps) {
   const { currentTheme } = useTheme();
+  if (!selectedCount) return null;
 
   return (
     <div

@@ -2,7 +2,10 @@ import { commands } from '@/bindings';
 import { Banner } from '@/components/Banner';
 import Container from '@/components/Container';
 import Header from '@/components/Header';
-import { MultiSelectActions } from '@/components/MultiSelectActions';
+import {
+  MultiSelectActions,
+  type NftPreview,
+} from '@/components/MultiSelectActions';
 import { NftCardList } from '@/components/NftCardList';
 import { NftOptions } from '@/components/NftOptions';
 import { NftPageTitle } from '@/components/NftPageTitle';
@@ -28,6 +31,11 @@ import { toast } from 'react-toastify';
 import { useIsMounted } from 'usehooks-ts';
 
 export function NftList() {
+  const { wallet } = useWallet();
+  return <NftGallery key={`${wallet?.fingerprint}:${wallet?.network_id}`} />;
+}
+
+function NftGallery() {
   const navigate = useNavigate();
   const {
     collection_id: collectionId,
@@ -47,6 +55,11 @@ export function NftList() {
   const { addError } = useErrors();
   const { wallet } = useWallet();
   const isMounted = useIsMounted();
+  // The submitted preview outlives the selection, including leaving multi-select.
+  const [submitted, setSubmitted] = useState<{
+    preview: NftPreview;
+    selection: string[];
+  } | null>(null);
   const [redownloadCount, setRedownloadCount] = useState(0);
   const [galleryNetwork, setGalleryNetwork] = useState<string>();
   const stillSelected = useRef<Set<string> | null>(null);
@@ -114,6 +127,22 @@ export function NftList() {
     }
   }, [selected]);
 
+  // An RPC client can change the active wallet without closing this view.
+  const checkGalleryWallet = async (): Promise<CustomError | null> => {
+    const { wallet: current } = await commands.getWallet({});
+    if (
+      !wallet ||
+      current?.fingerprint !== wallet.fingerprint ||
+      current.network_id !== galleryNetwork
+    ) {
+      return {
+        kind: 'wallet',
+        reason: t`The active wallet or network changed.`,
+      };
+    }
+    return null;
+  };
+
   // The gallery owns the batch so clearing the selection won't interrupt it.
   const redownload = async () => {
     const selectedCount = selected.length;
@@ -126,18 +155,10 @@ export function NftList() {
     // Each request writes to the wallet database. Selections can span many pages.
     for (const id of selected) {
       try {
-        // An RPC client can change the active wallet without closing this view.
-        const { wallet: current } = await commands.getWallet({});
+        const walletError = await checkGalleryWallet();
         if (!isMounted()) return;
-        if (
-          !wallet ||
-          current?.fingerprint !== wallet.fingerprint ||
-          current.network_id !== galleryNetwork
-        ) {
-          firstError = {
-            kind: 'wallet',
-            reason: t`The active wallet or network changed.`,
-          };
+        if (walletError) {
+          firstError = walletError;
           break;
         }
         await commands.redownloadNft({ nft_id: id });
@@ -333,6 +354,7 @@ export function NftList() {
             page={params.page}
             multiSelect={multiSelect}
             selected={selected}
+            bulkPreviewPending={submitted !== null}
             setSelected={setSelected}
             addError={addError}
             cardSize={params.cardSize}
@@ -340,10 +362,20 @@ export function NftList() {
         </main>
       </Container>
 
-      {selected.length > 0 && (
+      {(selected.length > 0 || submitted) && (
         <MultiSelectActions
           selected={selected}
-          onConfirm={() => setMultiSelect(false)}
+          preview={submitted?.preview ?? null}
+          galleryReady={!!galleryNetwork}
+          checkGalleryWallet={checkGalleryWallet}
+          setPreview={(preview) =>
+            setSubmitted(preview && { preview, selection: selected })
+          }
+          onConfirm={() => {
+            // useMultiSelect replaces the array on each selection change.
+            if (!submitted || submitted.selection === selected)
+              setMultiSelect(false);
+          }}
           onRedownload={galleryNetwork ? redownload : undefined}
           isRedownloading={redownloadCount > 0}
           onSelectAll={() => selectAll(nfts.map((nft) => nft.launcher_id))}

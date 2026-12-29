@@ -20,6 +20,8 @@ import {
 import { ComponentProps, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
+import { useIsMounted } from 'usehooks-ts';
+import { toCustomError } from '@/lib/errors';
 import { AssignNftDialog } from './AssignNftDialog';
 import { Banner } from './Banner';
 import ConfirmationDialog from './ConfirmationDialog';
@@ -29,10 +31,17 @@ import { MultiSelectActionBar } from './MultiSelectActionBar';
 import { TransferDialog } from './TransferDialog';
 import { DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu';
 
-type NftPreview = Omit<ComponentProps<typeof NftConfirmation>, 'thumbnails'>;
+export type NftPreview = Omit<
+  ComponentProps<typeof NftConfirmation>,
+  'thumbnails'
+>;
 
 export interface MultiSelectActionsProps {
   selected: string[];
+  preview: NftPreview | null;
+  galleryReady: boolean;
+  checkGalleryWallet: () => Promise<CustomError | null>;
+  setPreview: (preview: NftPreview | null) => void;
   nfts?: NftRecord[];
   thumbnails?: Record<string, string | null>;
   onConfirm: () => void;
@@ -43,6 +52,10 @@ export interface MultiSelectActionsProps {
 }
 
 export function MultiSelectActions({
+  preview,
+  galleryReady,
+  checkGalleryWallet,
+  setPreview,
   selected,
   nfts: propNfts,
   thumbnails: propThumbnails,
@@ -52,6 +65,7 @@ export function MultiSelectActions({
   onSelectAll,
   onClearSelection,
 }: MultiSelectActionsProps) {
+  const isMounted = useIsMounted();
   const walletState = useWalletState();
   const { isTransactionDisabled } = useWallet();
   const [offerState, setOfferState] = useOfferStateWithDefault();
@@ -62,9 +76,6 @@ export function MultiSelectActions({
   const [transferOpen, setTransferOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const [burnOpen, setBurnOpen] = useState(false);
-  // The form can close before preparation finishes. Preview the submitted records
-  // even if the user changes the gallery selection while waiting.
-  const [preview, setPreview] = useState<NftPreview | null>(null);
   const [response, setResponse] = useState<TransactionResponse | null>(null);
 
   // State for fetched NFT data when props aren't provided
@@ -84,6 +95,7 @@ export function MultiSelectActions({
   // Requests use the selected IDs, but transaction previews also need matching records.
   const disableTransactions =
     isTransactionDisabled ||
+    !galleryReady ||
     busy ||
     nfts.length !== selectedCount ||
     nfts.some((nft, i) => nft.launcher_id !== selected[i]);
@@ -154,6 +166,19 @@ export function MultiSelectActions({
     };
   }, [isTransactionDisabled, nftsToFetch, propThumbnails, addError]);
 
+  const showPreview = async (result: TransactionResponse) => {
+    if (!isMounted()) return;
+    const walletError = await checkGalleryWallet();
+    if (walletError) throw walletError;
+    if (isMounted()) setResponse(result);
+  };
+
+  const previewFailed = (err: unknown) => {
+    if (!isMounted()) return;
+    setPreview(null);
+    addError(toCustomError(err));
+  };
+
   const onTransferSubmit = (address: string, fee: string) => {
     if (disableTransactions) return;
     setPreview({ type: 'transfer', nfts, address });
@@ -165,11 +190,8 @@ export function MultiSelectActions({
         confirmed_handles,
       }),
     )
-      .then(setResponse)
-      .catch((err: unknown) => {
-        setPreview(null);
-        addError(err as CustomError);
-      })
+      .then(showPreview)
+      .catch(previewFailed)
       .finally(() => setTransferOpen(false));
   };
 
@@ -184,11 +206,8 @@ export function MultiSelectActions({
           ...fees,
         }),
       )
-      .then(setResponse)
-      .catch((err: unknown) => {
-        setPreview(null);
-        addError(err as CustomError);
-      })
+      .then(showPreview)
+      .catch(previewFailed)
       .finally(() => setAssignOpen(false));
   };
 
@@ -203,11 +222,8 @@ export function MultiSelectActions({
           ...fees,
         }),
       )
-      .then(setResponse)
-      .catch((err: unknown) => {
-        setPreview(null);
-        addError(err as CustomError);
-      })
+      .then(showPreview)
+      .catch(previewFailed)
       .finally(() => setBurnOpen(false));
   };
 
@@ -354,70 +370,75 @@ export function MultiSelectActions({
         </DropdownMenuItem>
       </MultiSelectActionBar>
 
-      <TransferDialog
-        title={t`Bulk Transfer NFTs`}
-        open={transferOpen}
-        setOpen={setTransferOpen}
-        onSubmit={onTransferSubmit}
-        aria-describedby='bulk-transfer-description'
-      >
-        <p id='bulk-transfer-description'>
-          <Trans>
-            This will bulk transfer {selectedCount} NFTs to another wallet. Are
-            you sure you want to proceed?
-          </Trans>
-        </p>
-      </TransferDialog>
-      <AssignNftDialog
-        title={t`Edit Profile`}
-        open={assignOpen}
-        setOpen={setAssignOpen}
-        onSubmit={onAssignSubmit}
-        aria-describedby='bulk-assign-description'
-      >
-        <p id='bulk-assign-description'>
-          <Trans>This will bulk assign the NFTs to the selected profile.</Trans>
-        </p>
-      </AssignNftDialog>
-      <FeeOnlyDialog
-        title={t`Bulk Burn NFTs`}
-        open={burnOpen}
-        setOpen={setBurnOpen}
-        onSubmit={onBurnSubmit}
-        submitButtonLabel={t`Burn`}
-        aria-describedby='bulk-burn-description'
-      >
-        <p id='bulk-burn-description'>
-          <Trans>
-            This will bulk burn {selectedCount} NFTs. This cannot be undone. Are
-            you sure you want to proceed?
-          </Trans>
-        </p>
-      </FeeOnlyDialog>
-      <ConfirmationDialog
-        response={response}
-        showRecipientDetails={false}
-        close={() => {
-          setResponse(null);
-          setPreview(null);
-          onConfirm();
-        }}
-        additionalData={
-          preview && response
-            ? {
-                title:
-                  preview.type === 'burn'
-                    ? t`Burn NFT`
-                    : preview.type === 'transfer'
-                      ? t`Transfer NFT`
-                      : t`Edit NFT Profile`,
-                content: (
-                  <NftConfirmation {...preview} thumbnails={thumbnails} />
-                ),
-              }
-            : undefined
-        }
-      />
+      {transferOpen && (
+        <TransferDialog
+          title={t`Bulk Transfer NFTs`}
+          open
+          setOpen={setTransferOpen}
+          onSubmit={onTransferSubmit}
+          aria-describedby='bulk-transfer-description'
+        >
+          <p id='bulk-transfer-description'>
+            <Trans>
+              This will bulk transfer {selectedCount} NFTs to another wallet.
+              Are you sure you want to proceed?
+            </Trans>
+          </p>
+        </TransferDialog>
+      )}
+      {assignOpen && (
+        <AssignNftDialog
+          title={t`Edit Profile`}
+          open
+          setOpen={setAssignOpen}
+          onSubmit={onAssignSubmit}
+          aria-describedby='bulk-assign-description'
+        >
+          <p id='bulk-assign-description'>
+            <Trans>
+              This will bulk assign the NFTs to the selected profile.
+            </Trans>
+          </p>
+        </AssignNftDialog>
+      )}
+      {burnOpen && (
+        <FeeOnlyDialog
+          title={t`Bulk Burn NFTs`}
+          open
+          setOpen={setBurnOpen}
+          onSubmit={onBurnSubmit}
+          submitButtonLabel={t`Burn`}
+          aria-describedby='bulk-burn-description'
+        >
+          <p id='bulk-burn-description'>
+            <Trans>
+              This will bulk burn {selectedCount} NFTs. This cannot be undone.
+              Are you sure you want to proceed?
+            </Trans>
+          </p>
+        </FeeOnlyDialog>
+      )}
+      {/* Closing must unmount the dialog so a pending signature cannot submit. */}
+      {preview && response && (
+        <ConfirmationDialog
+          response={response}
+          showRecipientDetails={false}
+          close={() => {
+            setResponse(null);
+            setPreview(null);
+            onConfirm();
+          }}
+          additionalData={{
+            title:
+              preview.type === 'burn'
+                ? t`Burn NFT`
+                : preview.type === 'transfer'
+                  ? t`Transfer NFT`
+                  : t`Edit NFT Profile`,
+            content: <NftConfirmation {...preview} thumbnails={thumbnails} />,
+          }}
+        />
+      )}
     </>
   );
 }
