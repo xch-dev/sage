@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import type { OfferAsset, OfferSummary } from '@/bindings';
+import { i18n } from '@lingui/core';
+import { I18nProvider } from '@lingui/react';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { TakeOfferAmounts, takeOfferAmounts } from './TakeOfferAmounts';
+
+beforeAll(() => {
+  i18n.loadAndActivate({ locale: 'en', messages: {} });
+});
+afterEach(cleanup);
+
+function token(
+  amount: number | string,
+  royalty: number,
+  id: string | null = null,
+): OfferAsset {
+  return {
+    asset: {
+      asset_id: id,
+      kind: 'token',
+      name: id ? 'Example' : 'Chia',
+      ticker: id ? 'EXM' : 'XCH',
+      precision: id ? 3 : 12,
+      icon_url: null,
+      description: null,
+      is_sensitive_content: false,
+      is_visible: true,
+      revocation_address: null,
+    },
+    amount,
+    royalty,
+    nft_royalty: null,
+    option_assets: null,
+    nft_metadata_updater_kind: null,
+  };
+}
+
+const nft: OfferAsset = {
+  ...token(1, 0),
+  asset: {
+    ...token(1, 0).asset,
+    kind: 'nft',
+    name: 'Demo NFT',
+    ticker: null,
+    asset_id: 'nft1example',
+  },
+};
+function trade(ask: number, royalty: number): OfferSummary {
+  return {
+    maker: [token(1000, 30), nft],
+    taker: [token(ask, royalty), nft],
+    fee: 0,
+    expiration_height: null,
+    expiration_timestamp: null,
+  };
+}
+
+describe('taking an aggregate offer', () => {
+  it.each([
+    [500, 15, 'You receive', '0.000000000485'],
+    [980, 29, 'You pay', '0.000000000009'],
+  ] as const)(
+    'shows the net trade when the ask is %s',
+    (ask, royalty, heading, amount) => {
+      const summary = trade(ask, royalty);
+      const amounts = takeOfferAmounts(summary)!;
+      render(
+        <I18nProvider i18n={i18n}>
+          <TakeOfferAmounts amounts={amounts} catPresence={{}} />
+        </I18nProvider>,
+      );
+      expect(screen.getByText(heading)).toBeTruthy();
+      expect(
+        screen.queryByText(heading === 'You pay' ? 'You receive' : 'You pay'),
+      ).toBeNull();
+      expect(screen.getByText(amount, { exact: false })).toBeTruthy();
+      expect(screen.getByText('Pass-through NFTs')).toBeTruthy();
+      expect(screen.getAllByText('Demo NFT')).toHaveLength(1);
+      expect(amounts.paying).toEqual(ask === 500 ? [] : [token('9', 0)]);
+      expect(amounts.receiving).toEqual(ask === 500 ? [token('485', 0)] : []);
+      expect(summary.maker[0].royalty).toBe(30);
+    },
+  );
+
+  it('keeps royalty-only CAT payments distinct from XCH and accounts exactly above the safe integer bound', () => {
+    const summary = trade(500, 15);
+    summary.maker.push(token('9007199254740993', 8, 'cat1'));
+    summary.taker.push(
+      token('9007199254740992', 0, 'cat1'),
+      token(0, 10, 'cat2'),
+    );
+    const amounts = takeOfferAmounts(summary)!;
+    expect(amounts.receiving).toContainEqual(token('1', 0, 'cat1'));
+    expect(amounts.paying).toEqual([token('10', 0, 'cat2')]);
+  });
+
+  it('keeps a zero-net trade distinct from an ordinary offer', () => {
+    const summary = trade(971, 29);
+    expect(takeOfferAmounts(summary)).toMatchObject({
+      paying: [],
+      receiving: [],
+      passThrough: [nft],
+    });
+    summary.maker = [token(1000, 0)];
+    summary.taker = [nft];
+    expect(takeOfferAmounts(summary)).toBeNull();
+  });
+});

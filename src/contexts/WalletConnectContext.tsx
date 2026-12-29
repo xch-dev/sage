@@ -964,7 +964,7 @@ function TakeOfferDialog({
         />
       )}
       {offer ? (
-        <OfferCard summary={offer} compact />
+        <OfferCard summary={offer} compact taking />
       ) : (
         <div className='p-4 text-center'>
           <Trans>Loading offer details...</Trans>

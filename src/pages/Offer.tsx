@@ -215,6 +215,7 @@ export function Offer() {
           summary && (
             <>
               <OfferCard
+                taking
                 status={shownStatus ?? undefined}
                 summary={summary}
                 content={

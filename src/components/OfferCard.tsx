@@ -3,6 +3,10 @@ import { Assets } from '@/components/Assets';
 import { MarketplaceCard } from '@/components/MarketplaceCard';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
+import {
+  TakeOfferAmounts,
+  takeOfferAmounts,
+} from '@/components/TakeOfferAmounts';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
@@ -43,6 +47,8 @@ interface OfferCardProps {
   content?: React.ReactNode;
   /** Tighter padding and no section descriptions, for dialogs. */
   compact?: boolean;
+  /** Show the taker's balance changes on the offer review and approval screens. */
+  taking?: boolean;
 }
 
 export function OfferCard({
@@ -53,6 +59,7 @@ export function OfferCard({
   summary: offerSummary,
   content,
   compact = false,
+  taking = false,
 }: OfferCardProps) {
   const walletState = useWalletState();
   const { isTestnet } = useNetwork();
@@ -96,6 +103,7 @@ export function OfferCard({
 
   if (!offerSummary) return null;
 
+  const amounts = taking ? takeOfferAmounts(offerSummary) : null;
   const headerClass = cn('pb-2', compact && 'p-4 pb-2');
   const contentClass = compact ? 'p-4 pt-0' : undefined;
   const titleClass = cn(
@@ -244,53 +252,65 @@ export function OfferCard({
         ]}
       />
 
-      <div
-        className={cn(
-          'grid grid-cols-1 @xl:grid-cols-2',
-          compact ? 'gap-3' : 'gap-4',
-        )}
-      >
-        <Card>
-          <CardHeader className={headerClass}>
-            <CardTitle className={titleClass}>
-              <ShoppingBasketIcon className='mr-2 h-5 w-5' aria-hidden='true' />
-              <Trans>Requested</Trans>
-            </CardTitle>
-            {!compact && (
-              <p className='text-sm text-muted-foreground'>
-                <Trans>
-                  The assets the taker will have to pay to fulfill the offer.
-                </Trans>
-              </p>
-            )}
-          </CardHeader>
-          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
-            <Assets
-              assets={offerSummary.taker}
-              catPresence={catPresence}
-              unknownAmounts={hasUnknownTerms(offerSummary)}
-            />
-            {content}
-          </CardContent>
-        </Card>
+      {amounts ? (
+        <>
+          <TakeOfferAmounts amounts={amounts} catPresence={catPresence} />
+          {content}
+        </>
+      ) : (
+        <div
+          className={cn(
+            'grid grid-cols-1 @xl:grid-cols-2',
+            compact ? 'gap-3' : 'gap-4',
+          )}
+        >
+          <Card>
+            <CardHeader className={headerClass}>
+              <CardTitle className={titleClass}>
+                <ShoppingBasketIcon
+                  className='mr-2 h-5 w-5'
+                  aria-hidden='true'
+                />
+                <Trans>Requested</Trans>
+              </CardTitle>
+              {!compact && (
+                <p className='text-sm text-muted-foreground'>
+                  <Trans>
+                    The assets the taker will have to pay to fulfill the offer.
+                  </Trans>
+                </p>
+              )}
+            </CardHeader>
+            <CardContent className={cn('flex flex-col gap-3', contentClass)}>
+              <Assets
+                assets={offerSummary.taker}
+                catPresence={catPresence}
+                unknownAmounts={hasUnknownTerms(offerSummary)}
+              />
+              {content}
+            </CardContent>
+          </Card>
 
-        <Card>
-          <CardHeader className={headerClass}>
-            <CardTitle className={titleClass}>
-              <HandCoinsIcon className='mr-2 h-5 w-5' aria-hidden='true' />
-              <Trans>Offered</Trans>
-            </CardTitle>
-            {!compact && (
-              <p className='text-sm text-muted-foreground'>
-                <Trans>The assets being given to the taker in the offer.</Trans>
-              </p>
-            )}
-          </CardHeader>
-          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
-            <Assets assets={offerSummary.maker} catPresence={catPresence} />
-          </CardContent>
-        </Card>
-      </div>
+          <Card>
+            <CardHeader className={headerClass}>
+              <CardTitle className={titleClass}>
+                <HandCoinsIcon className='mr-2 h-5 w-5' aria-hidden='true' />
+                <Trans>Offered</Trans>
+              </CardTitle>
+              {!compact && (
+                <p className='text-sm text-muted-foreground'>
+                  <Trans>
+                    The assets being given to the taker in the offer.
+                  </Trans>
+                </p>
+              )}
+            </CardHeader>
+            <CardContent className={cn('flex flex-col gap-3', contentClass)}>
+              <Assets assets={offerSummary.maker} catPresence={catPresence} />
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {offerId && !offerSummary.partial && (
         <Card>
