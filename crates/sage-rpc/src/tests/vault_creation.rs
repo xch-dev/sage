@@ -6,10 +6,10 @@ use chia_wallet_sdk::{
     test::{Simulator, sign_transaction},
 };
 use sage_api::{
-    Amount, CancelVaultOperation, CreateVault, CreateVaultResponse, DeleteWallet, FindVaults,
-    GetDerivations, GetKeys, GetSyncStatus, GetVault, GetVaultPayers, GetWalletAddress, GetWallets,
-    Login, NewVaultKey, RaiseVaultOperationFee, SendXch, VaultOperationInfo, VaultOperationState,
-    VaultState,
+    Amount, CancelVaultOperation, CreateVault, CreateVaultResponse, DeleteDatabase, DeleteWallet,
+    FindVaults, GetDerivations, GetKeys, GetSyncStatus, GetVault, GetVaultPayers, GetWalletAddress,
+    GetWallets, Login, NewVaultKey, RaiseVaultOperationFee, SendXch, VaultOperationInfo,
+    VaultOperationState, VaultState,
 };
 use sage_database::VaultOperationRow;
 use sage_wallet::{SyncEvent, VAULT_FINAL_BLOCKS, vault_payment_coin_id};
@@ -451,6 +451,24 @@ async fn test_cancel_vault_operation() -> Result<()> {
 
     app.login(Login { fingerprint: payer }).await?;
     wait_until_confirmed(&app, payment.amount - 10).await?;
+    let network = app.sage.read().await.network().name.clone();
+    expect_error(
+        app.delete_database(DeleteDatabase {
+            fingerprint: delete.fingerprint,
+            network,
+            shared: true,
+        })
+        .await,
+        "no address yet",
+    )?;
+    expect_error(
+        app.get_wallet_address(GetWalletAddress {
+            fingerprint: delete.fingerprint,
+            network_id: "testnet11".to_string(),
+        })
+        .await,
+        "no address yet",
+    )?;
     app.delete_wallet(delete).await?;
 
     Ok(())

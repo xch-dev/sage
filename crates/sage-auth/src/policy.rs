@@ -4,7 +4,7 @@ use std::any::Any;
 #[allow(clippy::enum_glob_use)]
 use crate::Capability::*;
 use crate::{
-    Caller, Capability, RequestFacts, filter_wallets, hide_handle_history_add,
+    Caller, Capability, RequestFacts, filter_wallet, filter_wallets, hide_handle_history_add,
     hide_handle_history_contact, hide_handle_history_contacts, hide_handle_history_get,
     hide_handle_history_import, hide_handle_history_lookup, hide_handle_history_resolve,
     hide_handle_history_update,
@@ -169,7 +169,10 @@ pub const HOST_OPERATIONS: &[&str] = &[
 /// Operations that share a row, in the order of the spec's appendix.
 static TABLE: &[(&[&str], Access)] = &[
     // Reads
-    (&["get_wallet"], read(WalletGetWallet, Active)),
+    (
+        &["get_wallet"],
+        Access::Grant(Policy::new(WalletGetWallet, Active).filter(filter_wallet)),
+    ),
     (
         &["get_wallets"],
         Access::Grant(Policy::new(WalletGetWallets, List).filter(filter_wallets)),

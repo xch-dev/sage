@@ -982,6 +982,51 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn only_the_owner_sees_vault_key_fingerprints() {
+        use sage_api::{GetWalletsResponse, WalletInfo, WalletKind};
+
+        let kind = |keys| WalletKind::Vault {
+            vault_id: "vault1".into(),
+            launcher_id: "01".into(),
+            keys,
+        };
+        let vault = WalletInfo {
+            name: "Savings".into(),
+            fingerprint: 1,
+            kind: kind(vec![2]),
+            network_id: "mainnet".into(),
+            emoji: None,
+        };
+        let single = || GetWalletResponse {
+            wallet: Some(vault.clone()),
+        };
+        let list = || GetWalletsResponse {
+            wallets: vec![vault.clone()],
+        };
+        assert_eq!(
+            finish(None, single()).unwrap().wallet.unwrap().kind,
+            vault.kind
+        );
+        assert_eq!(finish(None, list()).unwrap().wallets[0].kind, vault.kind);
+        for_each_kind(async |make_id| {
+            let mut caller = grantee(
+                make_id,
+                &[Capability::WalletGetWallet, Capability::WalletGetWallets],
+            );
+            caller.wallet_scope = only(1);
+            let allowed = |op| Some((caller.clone(), grant_for(&caller, op).unwrap()));
+            let wallet = finish(allowed("get_wallet"), single())
+                .unwrap()
+                .wallet
+                .unwrap();
+            assert_eq!(wallet.kind, kind(vec![]));
+            let wallets = finish(allowed("get_wallets"), list()).unwrap().wallets;
+            assert_eq!(wallets[0].kind, kind(vec![]));
+        })
+        .await;
+    }
+
     #[test]
     fn an_unfiltered_response_is_never_returned() {
         let caller = caller(&[Capability::WalletGetWallets]);

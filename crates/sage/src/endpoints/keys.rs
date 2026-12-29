@@ -306,6 +306,20 @@ impl Sage {
             ensure_no_vault_transactions(slice::from_ref(&database)).await?;
             ensure_no_unfinished_vaults(slice::from_ref(&database)).await?;
 
+            // A failed creation can be forgotten only when removing the wallet too.
+            // Otherwise a fresh database makes the nonexistent vault look like an import.
+            if count_rows(
+                slice::from_ref(&database),
+                "vault_operations",
+                "SELECT COUNT(*) FROM vault_operations WHERE kind = 0 AND confirmed_height IS NULL",
+            )
+            .await
+            .map_err(Error::VaultCreationCheck)?
+                > 0
+            {
+                return Err(Error::VaultNotCreated);
+            }
+
             // Without the database, it would look like the vault has no use for the new keys.
             if has_unfinished_operation(slice::from_ref(&database)).await? {
                 return Err(Error::VaultKeysChanging);
