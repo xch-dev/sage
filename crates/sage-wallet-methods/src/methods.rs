@@ -6,6 +6,7 @@ mod get_asset_balance;
 mod get_asset_coins;
 mod get_public_keys;
 mod get_secret_key;
+mod get_token_names;
 mod get_wallet;
 mod handles;
 mod read_methods;
@@ -22,6 +23,7 @@ pub use get_asset_balance::*;
 pub use get_asset_coins::*;
 pub use get_public_keys::*;
 pub use get_secret_key::*;
+pub use get_token_names::*;
 pub use get_wallet::*;
 pub use handles::*;
 pub use read_methods::*;
@@ -41,6 +43,7 @@ pub fn wallet_methods() -> &'static [&'static dyn WalletMethod] {
         &WalletFilterUnlockedCoins,
         &WalletGetAssetCoins,
         &WalletGetAssetBalance,
+        &WalletGetTokenNames,
         &WalletSignCoinSpends,
         &WalletSignMessage,
         &WalletSendTransaction,

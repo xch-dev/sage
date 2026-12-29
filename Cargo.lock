@@ -7291,6 +7291,7 @@ dependencies = [
  "async-trait",
  "chia-wallet-sdk",
  "erased-serde",
+ "hex",
  "sage",
  "sage-api",
  "sage-auth",
