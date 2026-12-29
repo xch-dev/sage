@@ -71,7 +71,7 @@ impl DialogCoverage {
 pub struct AppRuntimeState {
     pub apps_workspace_active: tokio::sync::RwLock<bool>,
     /// Whether a dialog of the main window is open. App webviews are drawn above it, so none is shown.
-    pub covered_by_dialog: tokio::sync::RwLock<DialogCoverage>,
+    pub(crate) covered_by_dialog: tokio::sync::RwLock<DialogCoverage>,
 
     pub runtime_by_runtime_id: Mutex<BTreeMap<String, SharedRuntime>>,
     pub runtime_id_by_app_id: Mutex<BTreeMap<String, String>>,
