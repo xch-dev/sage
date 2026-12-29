@@ -15,7 +15,8 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-const WARNING = 'The issuer can take this token back at any time.';
+const WARNING =
+  'Whoever controls this address can take the token back at any time.';
 
 function asset(kind: Asset['kind'], revocationAddress: string | null): Asset {
   return {
@@ -75,7 +76,7 @@ describe('Assets', () => {
           asset('token', address),
         ),
     ],
-  ])('says when the issuer can take back %s', (_name, build) => {
+  ])('identifies the address that can take back %s', (_name, build) => {
     const renderAsset = (address: string | null) =>
       render(
         <I18nProvider i18n={i18n}>
@@ -89,5 +90,28 @@ describe('Assets', () => {
 
     renderAsset('xch1revoker');
     expect(screen.getAllByText(WARNING)).toHaveLength(1);
+    expect(screen.getByText('xch1revoker')).toBeTruthy();
+  });
+
+  it('distinguishes the two revocation addresses on an option', () => {
+    render(
+      <I18nProvider i18n={i18n}>
+        <Assets
+          assets={[
+            offerAsset(
+              asset('option', null),
+              asset('token', 'xch1backing'),
+              asset('token', 'xch1strike'),
+            ),
+          ]}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByText('Underlying Asset').parentElement?.textContent,
+    ).toContain('xch1backing');
+    expect(
+      screen.getByText('Strike Asset').parentElement?.textContent,
+    ).toContain('xch1strike');
   });
 });

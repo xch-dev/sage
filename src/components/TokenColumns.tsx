@@ -84,9 +84,7 @@ export const columns = (
               </TooltipTrigger>
               <TooltipContent>
                 <p>
-                  <Trans>
-                    The issuer can take this token back at any time.
-                  </Trans>
+                  <Trans>This token can be taken back at any time.</Trans>
                 </p>
               </TooltipContent>
             </Tooltip>

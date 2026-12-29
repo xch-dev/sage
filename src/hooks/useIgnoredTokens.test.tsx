@@ -32,6 +32,27 @@ vi.mock('react-toastify', () => ({ toast: { warn: mocks.warn } }));
 
 import { useIgnoredTokens } from './useIgnoredTokens';
 
+it('keeps the first sync warning until the initial catalog is active', async () => {
+  const locale = vi.spyOn(i18n, 'locale', 'get').mockReturnValue('');
+  try {
+    mocks.getToken.mockResolvedValue({ token: { ticker: 'EARLY' } });
+    renderHook(() => useIgnoredTokens());
+    await mocks.emit({
+      type: 'revocable_token_ignored',
+      asset_id: '01',
+      was_held: false,
+    });
+    expect(mocks.warn).not.toHaveBeenCalled();
+    locale.mockRestore();
+    i18n.loadAndActivate({ locale: 'en', messages: {} });
+    expect(mocks.warn).toHaveBeenCalledOnce();
+    expect(mocks.warn.mock.calls[0][0]).toContain('You were sent EARLY');
+  } finally {
+    locale.mockRestore();
+    cleanup();
+  }
+});
+
 describe('useIgnoredTokens', () => {
   beforeEach(() => {
     vi.resetAllMocks();

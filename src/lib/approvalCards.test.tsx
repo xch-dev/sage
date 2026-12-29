@@ -209,7 +209,7 @@ describe('the coin spends card', () => {
     expect(text).toContain('Not guaranteed');
     expect(text).toContain('Asset IDab');
     expect(text).toContain('You might not receive it');
-    expect(text).toContain('The issuer can take this token back');
+    expect(text).toContain('This token can be taken back');
   });
 
   it('gives an asset posing as XCH no unit, and a warning', () => {

@@ -71,7 +71,7 @@ function AssetDetails({ asset }: { asset: Asset | null }) {
         </div>
       ) : null}
       {asset?.isRevocable ? (
-        <Warning>The issuer can take this token back at any time.</Warning>
+        <Warning>This token can be taken back at any time.</Warning>
       ) : null}
     </>
   );

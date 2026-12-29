@@ -10,7 +10,7 @@ import { AssetCoin } from './AssetCoin';
 import { AssetIcon } from './AssetIcon';
 import { CopyButton } from './CopyButton';
 import { MutableNftBadge } from './MutableNftBadge';
-import { RevocableWarning } from './RevocableWarning';
+import { OfferRevocationWarning } from './RevocableWarning';
 import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
 import {
@@ -106,8 +106,8 @@ export function Assets({
                         ) : asset.revocation_address ? (
                           <p>
                             <Trans>
-                              This CAT is not in your wallet yet, and its issuer
-                              can take it back at any time
+                              This CAT is not in your wallet yet and can be
+                              taken back at any time
                             </Trans>
                           </p>
                         ) : (
@@ -141,25 +141,7 @@ export function Assets({
               )}
             </div>
 
-            {asset.revocation_address && <RevocableWarning />}
-
-            {asset.revocation_address && (
-              <div className='flex gap-1.5 items-center text-sm text-muted-foreground min-w-0'>
-                <span className='truncate'>
-                  {t`Can be taken back by`}{' '}
-                  <span className='font-mono'>
-                    {asset.revocation_address.slice(0, 10) +
-                      '...' +
-                      asset.revocation_address.slice(-10)}
-                  </span>
-                </span>
-                <CopyButton
-                  value={asset.revocation_address}
-                  className='w-4 h-4'
-                />
-                <AddressLabels address={asset.revocation_address} compact />
-              </div>
-            )}
+            <RevocationDetails address={asset.revocation_address} />
 
             {!nft_royalty && BigNumber(royalty).isGreaterThan(0) && (
               <div className='text-sm text-muted-foreground wrap-break-word'>
@@ -212,9 +194,11 @@ export function Assets({
                       amount={option_assets.underlying_amount}
                       coinId={null}
                     />
-                    {option_assets.underlying_asset.revocation_address && (
-                      <RevocableWarning />
-                    )}
+                    <RevocationDetails
+                      address={
+                        option_assets.underlying_asset.revocation_address
+                      }
+                    />
                   </div>
 
                   <div className='flex flex-col gap-2'>
@@ -226,9 +210,9 @@ export function Assets({
                       amount={option_assets.strike_amount}
                       coinId={null}
                     />
-                    {option_assets.strike_asset.revocation_address && (
-                      <RevocableWarning />
-                    )}
+                    <RevocationDetails
+                      address={option_assets.strike_asset.revocation_address}
+                    />
                   </div>
 
                   <div className='flex items-center gap-2 text-md text-muted-foreground'>
@@ -257,6 +241,19 @@ export function Assets({
           </div>
         ),
       )}
+    </div>
+  );
+}
+
+function RevocationDetails({ address }: { address: string | null }) {
+  if (!address) return null;
+  return (
+    <div>
+      <OfferRevocationWarning address={address} />
+      <div className='flex gap-1.5 items-center text-sm text-muted-foreground min-w-0'>
+        <CopyButton value={address} className='w-4 h-4' />
+        <AddressLabels address={address} compact />
+      </div>
     </div>
   );
 }

@@ -27,7 +27,7 @@ export function TakeBackWarning({ className, children }: TakeBackWarningProps) {
 export function RevocableWarning({ className }: { className?: string }) {
   return (
     <TakeBackWarning className={className}>
-      <Trans>The issuer can take this token back at any time.</Trans>
+      <Trans>This token can be taken back at any time.</Trans>
     </TakeBackWarning>
   );
 }
