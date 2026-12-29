@@ -10,7 +10,7 @@ vi.mock('@/hooks/useInitialization', () => ({
   default: () => ({ initialized: true, startupError: null }),
 }));
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async () => () => {},
+  listen: async () => vi.fn(),
 }));
 vi.mock('@/contexts/WalletContext', () => ({ WalletProvider: () => null }));
 vi.mock('theme-o-rama', () => ({
