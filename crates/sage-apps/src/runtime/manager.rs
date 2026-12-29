@@ -2,15 +2,15 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, State};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, State, Webview};
 
 use crate::{
     AppPresentation, AppsHostState, ResolvedRunningApp, SageAppRuntimeRecord,
-    SageAppRuntimeVisibility, SharedRuntime, emit_active_taskbar_runtime_changed,
-    emit_runtime_manager_runtimes_changed, ensure_apps_workspace_active,
-    find_active_taskbar_runtime, find_runtime_by_runtime_id_optional, get_sage_window,
-    get_taskbar_runtimes, get_webview_in_sage_window, kill_runtime_inner, list_runtimes,
-    resolve_running_app,
+    SageAppRuntimeVisibility, SharedRuntime, cancel_approvals_on_network_change,
+    emit_active_taskbar_runtime_changed, emit_runtime_manager_runtimes_changed,
+    ensure_apps_workspace_active, find_active_taskbar_runtime, find_runtime_by_runtime_id_optional,
+    find_webview_in_sage_window, get_sage_webview, get_sage_window, get_taskbar_runtimes,
+    get_webview_in_sage_window, kill_runtime_inner, list_runtimes, resolve_running_app,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, Type)]
@@ -48,6 +48,9 @@ pub async fn process_sage_network_change(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
 ) {
+    // Reloaded pages can immediately request a new approval. Drain the old queue first.
+    cancel_approvals_on_network_change(app_handle, apps_state).await;
+
     // Possible infinite loop is intentional here since failing to reload runtimes may cause a security issue
     // If this gets stuck, Sage main thread freezes and the user will kill it manually. Problem solved
     // It should never happen. But if it does, it won't be silent.
@@ -409,6 +412,78 @@ fn assert_taskbar_presentation(resolved_running_app: &ResolvedRunningApp) -> Res
     Ok(())
 }
 
+/// Hides the visible apps' webviews while a dialog of the main window is open, and shows them again
+/// after. Apps stay marked as visible meanwhile, including ones that would have been shown since.
+pub(crate) async fn set_covered_by_dialog(
+    app_handle: &AppHandle,
+    apps_state: &State<'_, AppsHostState>,
+    covered: bool,
+) -> Result<(), String> {
+    let mut current = apps_state.runtime.covered_by_dialog.write().await;
+    if !current.begin(covered) {
+        return Ok(());
+    }
+
+    let mut visible = Vec::new();
+    for runtime in list_runtimes(apps_state).await? {
+        let (is_visible, is_modal, label) = runtime.with_runtime(|runtime| {
+            (
+                runtime.visibility() == SageAppRuntimeVisibility::Visible,
+                matches!(runtime.presentation(), AppPresentation::Modal(_)),
+                runtime.webview_label(),
+            )
+        });
+        if is_visible {
+            visible.push((is_modal, label, runtime));
+        }
+    }
+    // Modals last, so that they're focused.
+    visible.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+
+    // One that fails doesn't keep the others from being hidden or shown.
+    let mut result = Ok(());
+    for (_, label, runtime) in &visible {
+        // It may have been closed since.
+        let Some(webview) = find_webview_in_sage_window(app_handle, label) else {
+            continue;
+        };
+        let changed = if covered {
+            webview
+                .hide()
+                .map_err(|err| format!("failed to hide webview: {err}"))
+        } else if runtime.with_runtime(SageAppRuntimeRecord::visibility)
+            == SageAppRuntimeVisibility::Visible
+        {
+            show_webview(&webview)
+        } else {
+            Ok(())
+        };
+        result = result.and(changed);
+    }
+
+    if covered && !visible.is_empty() {
+        let focused = get_sage_webview(app_handle).and_then(|webview| {
+            webview
+                .set_focus()
+                .map_err(|err| format!("failed to focus webview: {err}"))
+        });
+        result = result.and(focused);
+    }
+
+    result?;
+    current.finish();
+    Ok(())
+}
+
+fn show_webview(webview: &Webview) -> Result<(), String> {
+    webview
+        .show()
+        .map_err(|err| format!("failed to show webview: {err}"))?;
+    webview
+        .set_focus()
+        .map_err(|err| format!("failed to focus webview: {err}"))
+}
+
 async fn show_runtime_inner(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
@@ -424,12 +499,11 @@ async fn show_runtime_inner(
     let app_webview_label = runtime.with_runtime(SageAppRuntimeRecord::webview_label);
     let webview = get_webview_in_sage_window(app_handle, &app_webview_label)?;
 
-    webview
-        .show()
-        .map_err(|err| format!("failed to show webview: {err}"))?;
-    webview
-        .set_focus()
-        .map_err(|err| format!("failed to focus webview: {err}"))?;
+    // Held until it's shown, so that a dialog can't open in between.
+    let covered = apps_state.runtime.covered_by_dialog.read().await;
+    if !covered.covered() {
+        show_webview(&webview)?;
+    }
 
     runtime.with_runtime_mut(SageAppRuntimeRecord::mark_visible);
     changes.runtimes_changed();

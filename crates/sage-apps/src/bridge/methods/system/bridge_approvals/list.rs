@@ -1,10 +1,11 @@
 use async_trait::async_trait;
+use sage_auth::Pending;
 use serde::Serialize;
 use specta::Type;
 
 use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeTools, PendingBridgeApproval, RustBridgeApprovalRequest,
+    BridgeMethodCapability, BridgeTools, PendingAppApproval, RustBridgeApprovalRequest,
     RustBridgeRequest, SystemBridgeCapability, list_pending_approvals,
 };
 
@@ -45,23 +46,19 @@ impl BridgeMethod for BridgeApprovalsListPending {
         tools: BridgeTools<'_>,
         _request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
-        let approvals = list_pending_approvals(tools.host_state)
-            .await
-            .into_iter()
-            .map(PendingBridgeApprovalView::from)
-            .collect::<Vec<_>>();
+        let approvals = list_pending_approvals(tools.host_state).await;
         Ok(Box::new(approvals))
     }
 }
 
-impl From<PendingBridgeApproval> for PendingBridgeApprovalView {
-    fn from(approval: PendingBridgeApproval) -> Self {
+impl From<&Pending<PendingAppApproval>> for PendingBridgeApprovalView {
+    fn from(pending: &Pending<PendingAppApproval>) -> Self {
         Self {
-            approval_id: approval.approval_id,
-            app_id: approval.app_id,
-            approval: approval.approval,
-            created_at_ms: approval.created_at_ms,
-            expires_at_ms: approval.expires_at_ms,
+            approval_id: pending.id().to_string(),
+            app_id: pending.data.app_id.clone(),
+            approval: pending.data.approval.clone(),
+            created_at_ms: pending.created_at_ms(),
+            expires_at_ms: pending.expires_at_ms(),
         }
     }
 }

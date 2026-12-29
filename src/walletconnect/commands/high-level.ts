@@ -4,6 +4,7 @@ import { isValidAssetId, normalizeAssetId } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import { Params, Return } from '../commands';
 import { HandlerContext } from '../handler';
+import { NFTS_PAGE_SIZE } from '../limits';
 
 export async function handleUpdateCat(
   params: Params<'chia_updateCat'>,
@@ -37,7 +38,7 @@ export async function handleGetNfts(
   params: Params<'chia_getNfts'>,
 ): Promise<Return<'chia_getNfts'>> {
   const data = await commands.getNfts({
-    limit: params.limit ?? 10,
+    limit: params.limit ?? NFTS_PAGE_SIZE,
     offset: params.offset ?? 0,
     collection_id: params.collectionId ?? null,
     // TODO: Add sort mode and include hidden to WalletConnect API?
