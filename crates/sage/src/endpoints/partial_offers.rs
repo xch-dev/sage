@@ -136,7 +136,10 @@ impl Sage {
                         req.require_explicit_terms,
                     )
                     .await?;
-                    if self.has_other_revocation_terms(asset_id, hash, true).await? {
+                    if self
+                        .has_other_revocation_terms(asset_id, hash, true)
+                        .await?
+                    {
                         return Err(Error::OfferRevocationTerms);
                     }
                     self.cache_cat(asset_id, hash).await?;
