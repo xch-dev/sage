@@ -1088,13 +1088,13 @@ mod tests {
         assert!(offer.require_explicit_terms);
         assert_eq!(offer.requested_assets[0].hidden_puzzle_hash, None);
         let hidden = [7; 32].into();
-        bridge
-            .state
-            .read()
-            .await
-            .cache_cat([0xab; 32].into(), Some(hidden))
-            .await
-            .unwrap();
+        let wallet = bridge.state.read().await.wallet().unwrap();
+        let mut token = wallet.db.asset(Default::default()).await.unwrap().unwrap();
+        token.hash = [0xab; 32].into();
+        token.name = None;
+        token.ticker = None;
+        token.hidden_puzzle_hash = Some(hidden);
+        wallet.db.insert_asset(token).await.unwrap();
         let error = bridge.approve(pending, None).await.unwrap_err();
         assert!(
             error.message.contains("revocation terms"),

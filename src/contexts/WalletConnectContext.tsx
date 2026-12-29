@@ -16,7 +16,10 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
-import { OfferRevocationWarning } from '@/components/RevocableWarning';
+import {
+  OfferRevocationWarning,
+  revocationAddress,
+} from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -48,7 +51,6 @@ import {
   isHex,
   normalizeAssetId,
   puzzleHash,
-  toAddress,
 } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import {
@@ -1012,9 +1014,6 @@ function CreatePartialOfferDialog({
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
   const prefix = useAddressPrefix();
   const [knownAddress, setRevocationAddress] = useState<string | null>(null);
-  const takeBackAddress = givenHiddenPuzzleHash
-    ? revocationAddress(givenHiddenPuzzleHash, prefix)
-    : knownAddress;
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1072,7 +1071,11 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </div>
-      {takeBackAddress && <OfferRevocationWarning address={takeBackAddress} />}
+      <OfferRevocationWarning
+        address={knownAddress}
+        hiddenPuzzleHash={givenHiddenPuzzleHash}
+        prefix={prefix}
+      />
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
@@ -1142,15 +1145,6 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
   );
 }
 
-function revocationAddress(hiddenPuzzleHash: string, prefix: string | null) {
-  try {
-    return prefix ? toAddress(hiddenPuzzleHash, prefix) : hiddenPuzzleHash;
-  } catch {
-    // The site gave something else, which the wallet refuses.
-    return hiddenPuzzleHash;
-  }
-}
-
 function CreateOfferDialog({
   params,
   onParamsChange,
@@ -1207,9 +1201,11 @@ function CreateOfferDialog({
                 <Trans>Warning: Revocable Assets</Trans>
               </h4>
               <p className='text-sm text-amber-700 dark:text-amber-300 mt-1'>
-                <Trans>These assets can be taken back at any time, even after you
-                receive them. Usually only the issuer can do that, but check
-                that you trust whoever has the address for each one.</Trans>
+                <Trans>
+                  These assets can be taken back at any time, even after you
+                  receive them. Usually only the issuer can do that, but check
+                  that you trust whoever has the address for each one.
+                </Trans>
               </p>
               {revocableAssets.map((asset) => (
                 <div

@@ -171,8 +171,14 @@ describe('useOfferProcessor', () => {
           },
         });
       }
-      expect(bindings.makeOffer.mock.calls[0][0].requested_assets[0].hidden_puzzle_hash).toBe(hash);
-      expect(bindings.makePartialOffer.mock.calls[0][0].requested_asset.hidden_puzzle_hash).toBe(hash);
+      expect(
+        bindings.makeOffer.mock.calls[0][0].requested_assets[0]
+          .hidden_puzzle_hash,
+      ).toBe(hash);
+      expect(
+        bindings.makePartialOffer.mock.calls[0][0].requested_asset
+          .hidden_puzzle_hash,
+      ).toBe(hash);
     });
 
     it('sends the taker fee in mojos', async () => {

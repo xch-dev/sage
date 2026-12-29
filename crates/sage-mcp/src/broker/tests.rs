@@ -285,6 +285,45 @@ async fn the_same_call_joins_the_one_that_waits() {
 }
 
 #[tokio::test]
+async fn an_agent_cannot_gain_a_revoker_while_an_offer_waits_for_approval() {
+    let f = Fixture::new().await;
+    let offer = json!({
+        "offerAssets": [{ "amount": 1000 }],
+        "requestAssets": [{ "assetId": "ab".repeat(32), "amount": 50 }]
+    });
+    let id = f.ask("create_offer", &offer).await;
+    let pending = f.broker.pending().await.unwrap().remove(0);
+    let AgentApprovalBody::Wallet(WalletApprovalBody::CreateOffer { summary }) = pending.body
+    else {
+        panic!("expected an offer");
+    };
+    assert!(summary.requested[0].revocation_address.is_none());
+
+    let wallet = f.sage.read().await.wallet().unwrap();
+    let mut token = wallet.db.asset(Default::default()).await.unwrap().unwrap();
+    token.hash = [0xab; 32].into();
+    token.name = None;
+    token.ticker = None;
+    let hidden = [7; 32].into();
+    token.hidden_puzzle_hash = Some(hidden);
+    wallet.db.insert_asset(token).await.unwrap();
+    f.broker.resolve(&id, approve()).unwrap();
+    let error = f.collect(&id).await.unwrap_err();
+    assert!(error.message.contains("revocation terms"), "{error:?}");
+
+    let mut next = offer;
+    next["requestAssets"][0]["amount"] = json!(51);
+    f.ask("create_offer", &next).await;
+    let pending = f.broker.pending().await.unwrap().remove(0);
+    let AgentApprovalBody::Wallet(WalletApprovalBody::CreateOffer { summary }) = pending.body
+    else {
+        panic!("expected an offer");
+    };
+    let address = summary.requested[0].revocation_address.clone().unwrap();
+    assert_eq!(f.sage.read().await.parse_address(address).unwrap(), hidden);
+}
+
+#[tokio::test]
 async fn an_offer_with_another_expiry_is_another_request() {
     let f = Fixture::new().await;
     let offer = |expires: u64| {

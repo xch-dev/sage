@@ -114,13 +114,19 @@ describe('text from the caller', () => {
 });
 
 it('renders the sandbox agent signing request', () => {
-  const request = sampleRequest('signCoinSpends', { name: 'Test', fingerprint: 1 });
+  const request = sampleRequest('signCoinSpends', {
+    name: 'Test',
+    fingerprint: 1,
+  });
   show(toApprovalRequest(request.body));
   expect(screen.getByText('Sign coin spends')).toBeTruthy();
 });
 
 it('shows the address that can take the requested token back', () => {
-  const { body } = sampleRequest('createOffer', { name: 'Test', fingerprint: 1 });
+  const { body } = sampleRequest('createOffer', {
+    name: 'Test',
+    fingerprint: 1,
+  });
   if (body.kind !== 'createOffer') throw new Error('Expected an offer');
   body.summary.requested[0].revocationAddress = 'txch1revoker';
   show(toApprovalRequest(body));
@@ -192,7 +198,11 @@ describe('the coin spends card', () => {
     const text = spends({
       inputs: [input, { ...input, coinId: 'cc', outputs: [] }],
       unguaranteedPayments: [
-        { ...input, coinId: 'gift', asset: { ...xch, assetId: 'ab', isRevocable: true } },
+        {
+          ...input,
+          coinId: 'gift',
+          asset: { ...xch, assetId: 'ab', isRevocable: true },
+        },
       ],
     });
     expect(text).toContain('Spent again');
@@ -223,7 +233,7 @@ describe('the coin spends card', () => {
       precision: 1,
       kind: 'nft',
       impersonatesXch: false,
-    isRevocable: false,
+      isRevocable: false,
     };
     const text = spends({ inputs: [{ ...input, asset, amount: '1' }] });
     expect(text).toContain('Input 1 · NFT “1000 XCH”');

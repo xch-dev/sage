@@ -1,4 +1,4 @@
-import { cn } from '@/lib/utils';
+import { cn, toAddress } from '@/lib/utils';
 import { Trans } from '@lingui/react/macro';
 import { UndoDot } from 'lucide-react';
 import { ReactNode } from 'react';
@@ -32,12 +32,38 @@ export function RevocableWarning({ className }: { className?: string }) {
   );
 }
 
+export function revocationAddress(
+  hiddenPuzzleHash: string,
+  prefix: string | null,
+) {
+  try {
+    return prefix ? toAddress(hiddenPuzzleHash, prefix) : hiddenPuzzleHash;
+  } catch {
+    // The site gave something else, which the wallet refuses.
+    return hiddenPuzzleHash;
+  }
+}
+
 /** The authority on an offer may be someone other than the issuer. */
-export function OfferRevocationWarning({ address }: { address: string }) {
+export function OfferRevocationWarning({
+  address,
+  hiddenPuzzleHash,
+  prefix = null,
+}: {
+  address: string | null;
+  hiddenPuzzleHash?: string;
+  prefix?: string | null;
+}) {
+  const revoker = hiddenPuzzleHash
+    ? revocationAddress(hiddenPuzzleHash, prefix)
+    : address;
+  if (!revoker) return null;
   return (
     <TakeBackWarning>
-      <Trans>Whoever controls this address can take the token back at any time.</Trans>
-      <span className='block break-all font-mono text-xs'>{address}</span>
+      <Trans>
+        Whoever controls this address can take the token back at any time.
+      </Trans>
+      <span className='block break-all font-mono text-xs'>{revoker}</span>
     </TakeBackWarning>
   );
 }
