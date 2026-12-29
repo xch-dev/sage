@@ -122,7 +122,12 @@ async fn test_view_coin_spends_uses_the_tokens_own_revocation_address() -> Resul
             .await?;
 
         let coin_spends = cat_spend_with_revocation(hash, Some(Bytes32::new([8; 32])))?;
-        let preview = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+        let preview = app
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends,
+                for_signing: false,
+            })
+            .await?;
         let asset = preview.summary.inputs[0].asset.as_ref().expect("no asset");
         assert_eq!(asset.kind, sage_api::AssetKind::Token);
         assert_eq!(asset.asset_id, Some(hex::encode(hash)));
@@ -135,7 +140,12 @@ async fn test_view_coin_spends_uses_the_tokens_own_revocation_address() -> Resul
 
     // A plain coin of the saved token has no revoker.
     let coin_spends = cat_spend(token_id)?;
-    let preview = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+    let preview = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
+        .await?;
     let asset = preview.summary.inputs[0].asset.as_ref().expect("no asset");
     assert_eq!(asset.name.as_deref(), Some("Saved"));
     assert_eq!(asset.revocation_address, None);
