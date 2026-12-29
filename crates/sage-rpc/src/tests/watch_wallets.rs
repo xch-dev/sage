@@ -7,7 +7,7 @@ use sage_api::{
     GetNfts, GetOptions, GetSyncStatus, GetWallet, GetWalletAddress, ImportWatchWallet,
     IncreaseDerivationIndex, IssueCat, Login, MintOption, NftSortMode, OptionAsset, OptionFilter,
     OptionSortMode, RemoveWatchAddresses, SendXch, SetChangeAddress, SignCoinSpends, TransferNfts,
-    WalletKind, wallet_connect::SignMessageByAddress,
+    UpdateOption, WalletKind, wallet_connect::SignMessageByAddress,
 };
 use sage_wallet::SyncEvent;
 use tokio::time::sleep;
@@ -183,6 +183,13 @@ async fn alice_with_assets(app: &mut TestApp) -> Result<(u32, Holdings, Vec<Stri
     assert_eq!(holdings.nfts.len(), 1);
     assert_eq!(holdings.dids.len(), 1);
     assert_eq!(holdings.options.len(), 1);
+
+    // An option can be updated by its own endpoint.
+    app.update_option(UpdateOption {
+        option_id: holdings.options[0].clone(),
+        visible: true,
+    })
+    .await?;
 
     let addresses = app
         .get_derivations(GetDerivations {

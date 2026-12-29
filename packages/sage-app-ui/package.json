@@ -12,9 +12,9 @@
     }
   },
   "dependencies": {
-    "@radix-ui/react-tooltip": "^1.4.4",
+    "@radix-ui/react-tooltip": "^1.5.1",
     "@tauri-apps/plugin-os": "^2.3.2",
-    "lucide-react": "^1.91.0",
+    "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "sage-system-app-sdk": "workspace:*"
   },
