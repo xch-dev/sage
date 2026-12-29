@@ -112,6 +112,36 @@ async fn owns_nft(wallet: &TestWallet, nft: &SerializedNft) -> anyhow::Result<bo
     Ok(wallet.wallet.db.nft(nft.info.launcher_id).await?.is_some())
 }
 
+#[test(tokio::test)]
+async fn aggregate_rejects_revocable_consideration_before_selecting_coins() -> anyhow::Result<()> {
+    let mut alice = TestWallet::new(2).await?;
+    let bob = alice.next(1030).await?;
+    let carol = bob.next(0).await?;
+    let nft = mint_nft_with_royalty(&mut alice, ROYALTY_A, 300).await?;
+    let ask = make_signed_offer(
+        &alice,
+        Offered {
+            nfts: vec![nft.info.launcher_id],
+            ..Default::default()
+        },
+        Requested {
+            cats: indexmap! { Bytes32::new([17; 32]) => RequestedCat {
+                amount: 500,
+                hidden_puzzle_hash: Some(Bytes32::new([18; 32])),
+            }},
+            ..Default::default()
+        },
+    )
+    .await?;
+    let aggregate = combine_offers(&[ask, bid_xch(&bob, &nft, 1000).await?])?;
+    let result = carol.wallet.take_offer(aggregate, 0).await;
+    assert!(
+        matches!(result, Err(crate::WalletError::UnverifiedAggregatePayment)),
+        "{result:?}"
+    );
+    Ok(())
+}
+
 /// Alice sells an NFT that Bob bids more for, so the NFT only passes through settlement and Carol,
 /// who takes both offers, never owns it or needs any funds of her own.
 #[test(tokio::test)]

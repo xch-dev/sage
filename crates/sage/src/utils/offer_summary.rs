@@ -76,6 +76,7 @@ impl Sage {
         let mut ctx = SpendContext::new();
 
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        sage_wallet::check_aggregate_payment(&offer)?;
 
         // Get expiration information
         let status = offer_expiration(&mut ctx, &offer)?;

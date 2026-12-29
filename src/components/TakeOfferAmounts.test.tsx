@@ -3,8 +3,8 @@ import type { OfferAsset, OfferSummary } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TakeOfferAmounts, takeOfferAmounts } from './TakeOfferAmounts';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { TakeOfferAmounts, takeOfferAmounts, unverifiedTrade } from './TakeOfferAmounts';
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en', messages: {} });
@@ -94,6 +94,17 @@ describe('taking an aggregate offer', () => {
     const amounts = takeOfferAmounts(summary)!;
     expect(amounts.receiving).toContainEqual(token('1', 0, 'cat1'));
     expect(amounts.paying).toEqual([token('10', 0, 'cat2')]);
+  });
+
+  it('withholds a trade involving a revocable token on either side', () => {
+    for (const side of ['maker', 'taker'] as const) {
+      const summary = trade(500, 15);
+      const revocable = token(1, 0, 'cat');
+      revocable.asset.revocation_address = 'revoker';
+      summary[side].push(revocable);
+      expect(takeOfferAmounts(summary)).toBeNull();
+      expect(unverifiedTrade(summary)).toBe(true);
+    }
   });
 
   it('keeps a zero-net trade distinct from an ordinary offer', () => {

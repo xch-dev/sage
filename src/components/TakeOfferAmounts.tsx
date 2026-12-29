@@ -12,8 +12,7 @@ function royalties(assets: OfferAsset[]) {
     .map((entry) => ({ ...entry, amount: entry.royalty, royalty: 0 }));
 }
 
-/** What changes hands for the taker, before their separate network fee. */
-export function takeOfferAmounts(summary: OfferSummary) {
+function tradeDetails(summary: OfferSummary) {
   if (summary.partial) return null;
   const { maker, taker } = summary;
   const requestedNfts = new Set(
@@ -30,6 +29,34 @@ export function takeOfferAmounts(summary: OfferSummary) {
   const makerRoyalties = royalties(maker);
   if (!passThrough.length && !makerRoyalties.length) return null;
 
+  return { passThrough, makerRoyalties };
+}
+
+export function unverifiedTrade(summary: OfferSummary) {
+  return (
+    [...summary.maker, ...summary.taker].some(
+      ({ asset }) => asset.kind === 'token' && asset.revocation_address != null,
+    ) && tradeDetails(summary) !== null
+  );
+}
+
+export function UnverifiedTradeWarning() {
+  return (
+    <p role='alert'>
+      <Trans>
+        Sage cannot verify the payment for this NFT trade involving a revocable
+        token. You cannot take this offer.
+      </Trans>
+    </p>
+  );
+}
+
+/** What changes hands for the taker, before their separate network fee. */
+export function takeOfferAmounts(summary: OfferSummary) {
+  const details = tradeDetails(summary);
+  if (!details || unverifiedTrade(summary)) return null;
+  const { maker, taker } = summary;
+  const { passThrough, makerRoyalties } = details;
   const forwarded = new Set(passThrough.map(({ asset }) => asset.asset_id));
   const retained = ({ asset }: OfferAsset) =>
     asset.kind !== 'token' &&

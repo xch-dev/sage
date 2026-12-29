@@ -12,6 +12,29 @@ pub struct TakenOffer {
     pub spend_bundle: SpendBundle,
 }
 
+/// A revocable CAT settlement announcement does not establish that the
+/// normal payment was made. Check the parsed terms before quoting or taking
+/// a pass-through NFT or a trade that nets maker royalties.
+pub fn check_aggregate_payment(offer: &Offer) -> Result<(), WalletError> {
+    let info = offer.asset_info();
+    if !info.cats().any(|id| {
+        info.cat(*id)
+            .is_some_and(|cat| cat.hidden_puzzle_hash.is_some())
+    }) {
+        return Ok(());
+    }
+    let passes_through = offer
+        .offered_coins()
+        .nfts
+        .keys()
+        .any(|id| offer.requested_payments().nfts.contains_key(id));
+    let royalties = offer.offered_royalty_amounts()?;
+    if passes_through || royalties.xch > 0 || royalties.cats.values().any(|amount| *amount > 0) {
+        return Err(WalletError::UnverifiedAggregatePayment);
+    }
+    Ok(())
+}
+
 impl Wallet {
     pub async fn take_offer(
         &self,
@@ -20,6 +43,7 @@ impl Wallet {
     ) -> Result<TakenOffer, WalletError> {
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_aggregate_payment(&offer)?;
 
         self.take_parsed_offer(ctx, offer, vec![Action::fee(fee)])
             .await

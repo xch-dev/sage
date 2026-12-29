@@ -11,6 +11,7 @@ import Container from '@/components/Container';
 import Header from '@/components/Header';
 import { Loading } from '@/components/Loading';
 import { NumberFormat } from '@/components/NumberFormat';
+import { unverifiedTrade } from '@/components/TakeOfferAmounts';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
@@ -146,7 +147,7 @@ export function Offer() {
       : null;
 
   const take = async () => {
-    if (!resolvedOffer || !summary) return;
+    if (!resolvedOffer || !summary || unverifiedTrade(summary)) return;
 
     // Checked here as well as on the button, since Enter in an input also
     // takes the offer, and the button may not have updated yet. The wallet
@@ -313,6 +314,7 @@ export function Offer() {
                   requiresSigning
                   onClick={take}
                   disabled={
+                    unverifiedTrade(summary) ||
                     status === 'completed' ||
                     status === 'cancelled' ||
                     isExpired ||

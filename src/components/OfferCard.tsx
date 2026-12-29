@@ -5,6 +5,8 @@ import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
 import {
   TakeOfferAmounts,
+  UnverifiedTradeWarning,
+  unverifiedTrade,
   takeOfferAmounts,
 } from '@/components/TakeOfferAmounts';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
@@ -252,7 +254,9 @@ export function OfferCard({
         ]}
       />
 
-      {amounts ? (
+      {taking && unverifiedTrade(offerSummary) ? (
+        <UnverifiedTradeWarning />
+      ) : amounts ? (
         <>
           <TakeOfferAmounts amounts={amounts} catPresence={catPresence} />
           {content}

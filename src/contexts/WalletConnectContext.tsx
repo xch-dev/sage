@@ -9,6 +9,7 @@ import {
 } from '@/bindings';
 import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
 import { HandleResolution } from '@/components/HandleResolution';
+import { unverifiedTrade } from '@/components/TakeOfferAmounts';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
@@ -911,8 +912,8 @@ function TakeOfferDialog({
   const isExpired = status === 'expired' || reachedExpiry;
 
   useEffect(() => {
-    onReadyChange?.(isLoaded && !isExpired);
-  }, [isLoaded, isExpired, onReadyChange]);
+    onReadyChange?.(isLoaded && !isExpired && offer !== null && !unverifiedTrade(offer));
+  }, [isLoaded, isExpired, offer, onReadyChange]);
 
   useEffect(() => {
     // The offer can't be approved until it has been shown.

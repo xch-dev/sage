@@ -3,6 +3,8 @@ import { Assets, CatPresence } from '@/components/Assets';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import {
   TakeOfferAmounts,
+  UnverifiedTradeWarning,
+  unverifiedTrade,
   takeOfferAmounts,
 } from '@/components/TakeOfferAmounts';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
@@ -50,7 +52,9 @@ export function TakeOfferConfirmation({ offer }: TakeOfferConfirmationProps) {
 
       <MutableNftWarning labels={mutableNftLabels} />
 
-      {amounts ? (
+      {unverifiedTrade(summary) ? (
+        <UnverifiedTradeWarning />
+      ) : amounts ? (
         <TakeOfferAmounts amounts={amounts} catPresence={catPresence} />
       ) : (
         <div className='grid grid-cols-1 gap-2'>
