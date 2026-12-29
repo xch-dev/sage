@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use sage::{Error as SageError, MakeOfferRoyalties};
+use sage::{Error as SageError, MakeOfferRoyalties, Sage};
 use sage_api::{
     Amount, ErrorKind, GetNft, GetOption, GetToken, MakeOffer, MakeOfferResponse, OfferAmount,
 };
@@ -563,14 +563,12 @@ fn approval_asset_from_labels(
 }
 
 pub(super) async fn approval_asset(
-    tools: &BridgeTools<'_>,
+    app_state: &Sage,
     leg: ValidatedLeg,
     royalty: u64,
 ) -> Result<WalletCreateOfferApprovalAsset, BridgeMethodHandleError> {
     // Labels are best effort: a CAT, NFT or option the wallet has never seen has
     // no record, and the approval then shows its kind and id.
-    let app_state = tools.app_state.read().await;
-
     let (name, ticker, precision) = match leg.kind {
         WalletCreateOfferApprovalAssetKind::Xch | WalletCreateOfferApprovalAssetKind::Cat => {
             let token = app_state
@@ -612,8 +610,6 @@ pub(super) async fn approval_asset(
         }
     };
 
-    drop(app_state);
-
     approval_asset_from_labels(leg, royalty, name, ticker, precision)
 }
 
@@ -652,12 +648,13 @@ impl BridgeMethod for WalletCreateOffer {
         let mut offered = Vec::with_capacity(offer.offered.len());
         for leg in &offer.offered {
             let royalty = leg_royalty(leg, &royalties);
-            offered.push(approval_asset(&tools, leg.clone(), royalty).await?);
+            offered
+                .push(approval_asset(&*tools.app_state.read().await, leg.clone(), royalty).await?);
         }
 
         let mut requested = Vec::with_capacity(offer.requested.len());
         for leg in &offer.requested {
-            requested.push(approval_asset(&tools, leg.clone(), 0).await?);
+            requested.push(approval_asset(&*tools.app_state.read().await, leg.clone(), 0).await?);
         }
 
         Ok(Some(RustBridgeApprovalRequest {

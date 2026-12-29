@@ -69,6 +69,10 @@ impl From<MakePartialOfferResponse> for WalletCreatePartialOfferResult {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletCreatePartialOfferApprovalSummary {
+    // Retained with the pending request, never supplied by the app or the approval UI.
+    #[serde(skip_serializing)]
+    #[specta(skip)]
+    wallet: ApprovalWallet,
     pub offered: WalletCreateOfferApprovalAsset,
     pub requested: WalletCreateOfferApprovalAsset,
     /// The address that can take the requested CAT back, if the wallet knows it as revocable.
@@ -79,6 +83,27 @@ pub struct WalletCreatePartialOfferApprovalSummary {
     pub required_fee: Option<String>,
     pub fee: String,
     pub expires_at_second: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ApprovalWallet {
+    fingerprint: u32,
+    genesis_challenge: [u8; 32],
+}
+
+impl ApprovalWallet {
+    fn current(sage: &Sage) -> Result<Self, BridgeMethodHandleError> {
+        // A failed network change can leave the previous wallet loaded.
+        let wallet = sage
+            .wallet()
+            .ok()
+            .filter(|wallet| wallet.genesis_challenge == sage.network().genesis_challenge)
+            .ok_or_else(BridgeMethodHandleError::wallet_changed)?;
+        Ok(Self {
+            fingerprint: wallet.fingerprint,
+            genesis_challenge: wallet.genesis_challenge.into(),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -182,22 +207,40 @@ impl ValidatedPartialOffer {
             coin_ids: None,
         }
     }
-}
 
-fn approval_summary(
-    offer: &ValidatedPartialOffer,
-    offered: WalletCreateOfferApprovalAsset,
-    requested: WalletCreateOfferApprovalAsset,
-    requested_revocation_address: Option<String>,
-) -> WalletCreatePartialOfferApprovalSummary {
-    WalletCreatePartialOfferApprovalSummary {
-        offered,
-        requested,
-        requested_revocation_address,
-        smallest_fill: offer.smallest_fill().to_string(),
-        required_fee: offer.required_fee.map(|fee| fee.to_string()),
-        fee: offer.fee.to_string(),
-        expires_at_second: offer.expires_at_second,
+    async fn approval_summary(
+        &self,
+        sage: &Sage,
+    ) -> Result<WalletCreatePartialOfferApprovalSummary, BridgeMethodHandleError> {
+        Ok(WalletCreatePartialOfferApprovalSummary {
+            wallet: ApprovalWallet::current(sage)?,
+            offered: approval_asset(sage, self.offered.clone(), 0).await?,
+            requested: approval_asset(sage, self.requested.clone(), 0).await?,
+            requested_revocation_address: revocation_address(sage, &self.requested).await?,
+            smallest_fill: self.smallest_fill().to_string(),
+            required_fee: self.required_fee.map(|fee| fee.to_string()),
+            fee: self.fee.to_string(),
+            expires_at_second: self.expires_at_second,
+        })
+    }
+
+    async fn make_approved(
+        &self,
+        sage: &Sage,
+        summary: &WalletCreatePartialOfferApprovalSummary,
+    ) -> Result<WalletCreatePartialOfferResult, BridgeMethodHandleError> {
+        // The same key can hold funds on multiple networks. Keep the read guard
+        // from this check through signing so neither wallet nor network can change.
+        if ApprovalWallet::current(sage)? != summary.wallet {
+            return Err(BridgeMethodHandleError::wallet_changed());
+        }
+        sage.make_partial_offer_with_approval(
+            self.to_request(),
+            summary.requested_revocation_address.as_deref(),
+        )
+        .await
+        .map(Into::into)
+        .map_err(|err| make_offer_error(WalletCreatePartialOffer.name(), err))
     }
 }
 
@@ -243,26 +286,19 @@ impl BridgeMethod for WalletCreatePartialOffer {
 
     async fn prepare_approval(
         &self,
-        _ctx: BridgeContext<'_>,
+        ctx: BridgeContext<'_>,
         tools: BridgeTools<'_>,
         request: &RustBridgeRequest,
     ) -> BridgeApprovalRequestResult {
         let params: WalletCreatePartialOfferParams = parse_required_params(self, request)?;
         let offer = validate_params(&params, now_seconds())?;
 
-        let offered = approval_asset(&tools, offer.offered.clone(), 0).await?;
-        let requested = approval_asset(&tools, offer.requested.clone(), 0).await?;
-        let revocation_address =
-            revocation_address(&*tools.app_state.read().await, &offer.requested).await?;
-
+        let sage = tools.app_state.read().await;
+        super::require_scoped_fingerprint(&ctx, crate::active_wallet_fingerprint(&sage))?;
+        let summary = offer.approval_summary(&sage).await?;
         Ok(Some(RustBridgeApprovalRequest {
             body: RustBridgeApprovalBody::CreatePartialOffer {
-                summary: Box::new(approval_summary(
-                    &offer,
-                    offered,
-                    requested,
-                    revocation_address,
-                )),
+                summary: Box::new(summary),
             },
         }))
     }
@@ -295,15 +331,7 @@ impl BridgeMethod for WalletCreatePartialOffer {
 
         let sage = tools.lock_wallet().await?;
 
-        let response = sage
-            .make_partial_offer_with_approval(
-                offer.to_request(),
-                summary.requested_revocation_address.as_deref(),
-            )
-            .await
-            .map_err(|err| make_offer_error(self.name(), err))?;
-
-        Ok(Box::new(WalletCreatePartialOfferResult::from(response)))
+        Ok(Box::new(offer.make_approved(&sage, summary).await?))
     }
 
     async fn handle(
@@ -323,7 +351,11 @@ impl BridgeMethod for WalletCreatePartialOffer {
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt;
+    use rustls::crypto::aws_lc_rs::default_provider;
+    use sage_api::{ImportWallet, SetNetwork};
     use serde_json::{Value, json};
+    use tempfile::TempDir;
 
     use super::*;
 
@@ -347,6 +379,63 @@ mod tests {
     fn validate(changes: Value) -> Result<ValidatedPartialOffer, BridgeMethodHandleError> {
         let params = serde_json::from_value(request(changes)).expect("params should decode");
         validate_params(&params, NOW)
+    }
+
+    #[tokio::test]
+    async fn pending_partial_offer_cannot_sign_on_another_network() {
+        let _ = default_provider().install_default();
+        let dir = TempDir::new().unwrap();
+        let mut sage = Sage::new(dir.path(), true);
+        let _events = sage.initialize().await.unwrap();
+        sage.set_network(SetNetwork {
+            name: "testnet11".into(),
+        })
+        .await
+        .unwrap();
+        sage.import_wallet(ImportWallet {
+            name: "Test".into(),
+            key: format!("{}about", "abandon ".repeat(11)),
+            derivation_index: 0,
+            hardened: None,
+            unhardened: None,
+            save_secrets: true,
+            login: true,
+            emoji: None,
+        })
+        .await
+        .unwrap();
+
+        let offer = validate(json!({})).unwrap();
+        let approval = offer.approval_summary(&sage).await.unwrap();
+        assert!(
+            serde_json::to_value(&approval)
+                .unwrap()
+                .get("wallet")
+                .is_none()
+        );
+        sage.set_network(SetNetwork {
+            name: "mainnet".into(),
+        })
+        .await
+        .unwrap();
+        let wallet = sage.wallet().unwrap();
+        assert_eq!(wallet.fingerprint, approval.wallet.fingerprint);
+        assert_ne!(
+            wallet.genesis_challenge.to_bytes(),
+            approval.wallet.genesis_challenge
+        );
+
+        // A fresh approval reaches the spend lock. The stale one must fail
+        // immediately, before selecting coins or signing on mainnet.
+        let fresh = offer.approval_summary(&sage).await.unwrap();
+        let _spends = wallet.lock_spends().await;
+        assert!(offer.make_approved(&sage, &fresh).now_or_never().is_none());
+        let error = offer
+            .make_approved(&sage, &approval)
+            .now_or_never()
+            .expect("stale approval reached the spend lock")
+            .unwrap_err();
+        assert_eq!(error.code, "wallet_changed");
     }
 
     fn error_message(changes: Value) -> String {
