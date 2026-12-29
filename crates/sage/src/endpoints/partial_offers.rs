@@ -73,9 +73,9 @@ struct PartialOfferState {
     fills: Vec<PartialOfferFillRow>,
 }
 
-enum RevocationCheck<'a> {
-    Unchecked,
-    Approved(Option<&'a str>),
+enum PartialOfferSource {
+    Wallet,
+    App,
 }
 
 impl Sage {
@@ -83,25 +83,24 @@ impl Sage {
         &self,
         req: MakePartialOffer,
     ) -> Result<MakePartialOfferResponse> {
-        self.make_partial_offer_checked(req, RevocationCheck::Unchecked)
+        self.make_partial_offer_checked(req, PartialOfferSource::Wallet)
             .await
     }
 
-    /// Makes a partial offer only with the revocation address shown on the approval.
-    /// An absent address means the user approved a non-revocable asset.
-    pub async fn make_partial_offer_with_approval(
+    /// App approvals cannot authorize a revocable CAT as payment. A settlement
+    /// announcement for such a token does not prove that the maker was paid.
+    pub async fn make_app_partial_offer(
         &self,
         req: MakePartialOffer,
-        approved_revocation_address: Option<&str>,
     ) -> Result<MakePartialOfferResponse> {
-        self.make_partial_offer_checked(req, RevocationCheck::Approved(approved_revocation_address))
+        self.make_partial_offer_checked(req, PartialOfferSource::App)
             .await
     }
 
     async fn make_partial_offer_checked(
         &self,
         req: MakePartialOffer,
-        revocation: RevocationCheck<'_>,
+        source: PartialOfferSource,
     ) -> Result<MakePartialOfferResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
@@ -121,6 +120,12 @@ impl Sage {
                     wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?
                 };
 
+            // Sync may have learned revocation terms while waiting for the
+            // spend lock. Check the exact asset used to build the offer.
+            if matches!(source, PartialOfferSource::App) && hidden_puzzle_hash.is_some() {
+                return Err(Error::RevocableAppPayment);
+            }
+
             self.cache_cat(asset_id, hidden_puzzle_hash).await?;
 
             PartialOfferAsset::Cat {
@@ -130,22 +135,6 @@ impl Sage {
         } else {
             PartialOfferAsset::Xch
         };
-
-        // Sync can learn new CAT terms while we wait for the spend lock. Check the
-        // exact asset used to build the offer, without a second database lookup.
-        if let RevocationCheck::Approved(approved) = revocation {
-            let address = match requested_asset {
-                PartialOfferAsset::Xch => None,
-                PartialOfferAsset::Cat {
-                    hidden_puzzle_hash, ..
-                } => hidden_puzzle_hash
-                    .map(|hash| Address::new(hash, self.network().prefix()).encode())
-                    .transpose()?,
-            };
-            if address.as_deref() != approved {
-                return Err(Error::OfferRevocationChanged);
-            }
-        }
 
         let request = PartialOfferRequest {
             offered_asset_id,

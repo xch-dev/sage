@@ -6,8 +6,8 @@ use specta::Type;
 
 use super::create_offer::{
     ValidatedLeg, WalletCreateOfferAmount, WalletCreateOfferApprovalAsset,
-    WalletCreateOfferApprovalAssetKind, WalletCreateOfferAsset, approval_asset, make_offer_error,
-    now_seconds, validate_expiry, validate_legs,
+    WalletCreateOfferApprovalAssetKind, WalletCreateOfferAsset, approval_asset_from_labels,
+    make_offer_error, now_seconds, validate_expiry, validate_legs,
 };
 use crate::{
     BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
@@ -25,8 +25,7 @@ pub struct WalletCreatePartialOffer;
 pub struct WalletCreatePartialOfferParams {
     /// The XCH or CAT to lock in the offer.
     pub offer_asset: WalletCreateOfferAsset,
-    /// The XCH or CAT to be paid in, and the amount that fills the whole offer, which sets the
-    /// price.
+    /// The XCH or non-revocable CAT requested for the whole offer. This sets the price.
     pub request_asset: WalletCreateOfferAsset,
     /// Minimum payment in mojos, defaulting to 1. A fill must also release at least one mojo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +81,8 @@ pub struct WalletCreatePartialOfferApprovalSummary {
     /// The network fee that each fill must pay, in mojos.
     pub required_fee: Option<String>,
     pub fee: String,
+    pub fee_ticker: String,
+    pub fee_precision: u8,
     pub expires_at_second: Option<u64>,
 }
 
@@ -212,11 +213,17 @@ impl ValidatedPartialOffer {
         &self,
         sage: &Sage,
     ) -> Result<WalletCreatePartialOfferApprovalSummary, BridgeMethodHandleError> {
+        let wallet = ApprovalWallet::current(sage)?;
+        let (offered, _) = partial_asset(sage, &self.offered).await?;
+        let (requested, requested_revocation_address) =
+            partial_asset(sage, &self.requested).await?;
         Ok(WalletCreatePartialOfferApprovalSummary {
-            wallet: ApprovalWallet::current(sage)?,
-            offered: approval_asset(sage, self.offered.clone(), 0).await?,
-            requested: approval_asset(sage, self.requested.clone(), 0).await?,
-            requested_revocation_address: revocation_address(sage, &self.requested).await?,
+            wallet,
+            offered,
+            requested,
+            requested_revocation_address,
+            fee_ticker: sage.network().ticker.clone(),
+            fee_precision: sage.network().precision,
             smallest_fill: self.smallest_fill().to_string(),
             required_fee: self.required_fee.map(|fee| fee.to_string()),
             fee: self.fee.to_string(),
@@ -234,34 +241,45 @@ impl ValidatedPartialOffer {
         if ApprovalWallet::current(sage)? != summary.wallet {
             return Err(BridgeMethodHandleError::wallet_changed());
         }
-        sage.make_partial_offer_with_approval(
-            self.to_request(),
-            summary.requested_revocation_address.as_deref(),
-        )
-        .await
-        .map(Into::into)
-        .map_err(|err| make_offer_error(WalletCreatePartialOffer.name(), err))
+        if summary.requested_revocation_address.is_some() {
+            return Err(make_offer_error(
+                WalletCreatePartialOffer.name(),
+                sage::Error::RevocableAppPayment,
+            ));
+        }
+        sage.make_app_partial_offer(self.to_request())
+            .await
+            .map(Into::into)
+            .map_err(|err| make_offer_error(WalletCreatePartialOffer.name(), err))
     }
 }
 
-/// The address that can revoke the requested CAT, by the same record `make_partial_offer` uses to
-/// decide which CAT the offer asks for.
-async fn revocation_address(
+// Read the label and revocation terms from the same token record. An unknown
+// CAT can still be identified by id, but a failed lookup must stop approval.
+async fn partial_asset(
     sage: &Sage,
     leg: &ValidatedLeg,
-) -> Result<Option<String>, BridgeMethodHandleError> {
-    if leg.asset_id.is_none() {
-        return Ok(None);
-    }
-
-    let response = sage
+) -> Result<(WalletCreateOfferApprovalAsset, Option<String>), BridgeMethodHandleError> {
+    let token = sage
         .get_token(GetToken {
             asset_id: leg.asset_id.clone(),
         })
         .await
-        .map_err(|err| make_offer_error("wallet.createPartialOffer", err))?;
-
-    Ok(response.token.and_then(|token| token.revocation_address))
+        .map_err(|err| make_offer_error(WalletCreatePartialOffer.name(), err))?
+        .token;
+    let (name, ticker, precision, revocation) = match token {
+        Some(token) => (
+            token.name,
+            token.ticker,
+            Some(token.precision),
+            token.revocation_address,
+        ),
+        None => (None, None, None, None),
+    };
+    Ok((
+        approval_asset_from_labels(leg.clone(), 0, name, ticker, precision)?,
+        revocation,
+    ))
 }
 
 #[async_trait]
@@ -294,7 +312,8 @@ impl BridgeMethod for WalletCreatePartialOffer {
         let offer = validate_params(&params, now_seconds())?;
 
         let sage = tools.app_state.read().await;
-        super::require_scoped_fingerprint(&ctx, crate::active_wallet_fingerprint(&sage))?;
+        super::require_scoped_fingerprint(&ctx, crate::active_wallet_fingerprint(&sage))
+            .map_err(|_| BridgeMethodHandleError::wallet_changed())?;
         let summary = offer.approval_summary(&sage).await?;
         Ok(Some(RustBridgeApprovalRequest {
             body: RustBridgeApprovalBody::CreatePartialOffer {
@@ -392,18 +411,19 @@ mod tests {
         })
         .await
         .unwrap();
-        sage.import_wallet(ImportWallet {
+        let account = |key| ImportWallet {
             name: "Test".into(),
-            key: format!("{}about", "abandon ".repeat(11)),
+            key,
             derivation_index: 0,
             hardened: None,
             unhardened: None,
             save_secrets: true,
             login: true,
             emoji: None,
-        })
-        .await
-        .unwrap();
+        };
+        sage.import_wallet(account(format!("{}about", "abandon ".repeat(11))))
+            .await
+            .unwrap();
 
         let offer = validate(json!({})).unwrap();
         let approval = offer.approval_summary(&sage).await.unwrap();
@@ -412,6 +432,21 @@ mod tests {
                 .unwrap()
                 .get("wallet")
                 .is_none()
+        );
+        assert_eq!(approval.fee_ticker, sage.network().ticker);
+        // A failed switch can leave the configuration and wallet out of sync.
+        sage.config.network.default_network = "mainnet".into();
+        assert_eq!(
+            offer.approval_summary(&sage).await.unwrap_err().code,
+            "wallet_changed"
+        );
+        assert_eq!(
+            offer
+                .make_approved(&sage, &approval)
+                .await
+                .unwrap_err()
+                .code,
+            "wallet_changed"
         );
         sage.set_network(SetNetwork {
             name: "mainnet".into(),
@@ -428,7 +463,7 @@ mod tests {
         // A fresh approval reaches the spend lock. The stale one must fail
         // immediately, before selecting coins or signing on mainnet.
         let fresh = offer.approval_summary(&sage).await.unwrap();
-        let _spends = wallet.lock_spends().await;
+        let spends = wallet.lock_spends().await;
         assert!(offer.make_approved(&sage, &fresh).now_or_never().is_none());
         let error = offer
             .make_approved(&sage, &approval)
@@ -436,6 +471,35 @@ mod tests {
             .expect("stale approval reached the spend lock")
             .unwrap_err();
         assert_eq!(error.code, "wallet_changed");
+        let mut blocked = fresh.clone();
+        blocked.requested_revocation_address = Some("revocable".into());
+        assert_eq!(
+            offer
+                .make_approved(&sage, &blocked)
+                .now_or_never()
+                .unwrap()
+                .unwrap_err()
+                .code,
+            "invalid_request"
+        );
+        drop(spends);
+
+        sage.import_wallet(account(format!("{}wrong", "zoo ".repeat(11))))
+            .await
+            .unwrap();
+        let other = sage.wallet().unwrap();
+        assert_ne!(other.fingerprint, fresh.wallet.fingerprint);
+        assert_eq!(other.genesis_challenge, wallet.genesis_challenge);
+        let _guard = other.lock_spends().await;
+        assert_eq!(
+            offer
+                .make_approved(&sage, &fresh)
+                .now_or_never()
+                .unwrap()
+                .unwrap_err()
+                .code,
+            "wallet_changed"
+        );
     }
 
     fn error_message(changes: Value) -> String {

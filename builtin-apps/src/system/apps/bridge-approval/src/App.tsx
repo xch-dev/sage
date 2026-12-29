@@ -169,6 +169,9 @@ export function App() {
       : null;
   const handleChangeAcknowledged =
     !!activeApproval && handleAck === activeApproval.approvalId;
+  const partialOfferBlocked =
+    activeApproval?.approval.kind === 'createPartialOffer' &&
+    activeApproval.approval.summary.requestedRevocationAddress !== null;
   const handleBlocked =
     !!handle &&
     (!!handle.error || (!!handle.previousAddress && !handleChangeAcknowledged));
@@ -199,6 +202,8 @@ export function App() {
       setError('Enter a valid network fee before approving.');
       return;
     }
+
+    if (approved && partialOfferBlocked) return;
 
     if (approved && handleBlocked) {
       setError(
@@ -307,6 +312,7 @@ export function App() {
               disabled={
                 working ||
                 handleBlocked ||
+                partialOfferBlocked ||
                 (activeApproval.approval.kind === 'sendXch' &&
                   selectedFee === null)
               }

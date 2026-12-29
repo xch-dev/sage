@@ -5,7 +5,7 @@ import {
   assetAmount,
   formatExpiry,
 } from './CreateOfferApprovalCard';
-import { parseMojos } from './fee';
+import { formatMojos } from './fee';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
 
 interface Props {
@@ -13,12 +13,10 @@ interface Props {
   appName: string;
 }
 
-function formatFee(mojos: string) {
-  return `${parseMojos(mojos)?.xch ?? mojos} XCH`;
-}
-
 export function CreatePartialOfferApprovalCard({ approval, appName }: Props) {
   const { summary } = approval;
+  const formatFee = (mojos: string) =>
+    `${formatMojos(BigInt(mojos), summary.feePrecision)} ${summary.feeTicker}`;
 
   return (
     <div className='space-y-3'>
@@ -34,10 +32,10 @@ export function CreatePartialOfferApprovalCard({ approval, appName }: Props) {
           </div>
 
           <div className='mt-1 text-xs text-muted-foreground'>
-            {appName} wants your wallet to create a partial offer. The offered
-            amount is locked on chain as soon as you approve this. Anyone with
-            the offer can then take a part of it at the same price, until
-            nothing is left or you cancel it on the Offers page.
+            {appName} wants to create a partial offer. Approval submits a
+            transaction that locks your funds once confirmed. Anyone with the
+            offer can fill part of it. The requested amount sets the price.
+            Payment is not guaranteed.
           </div>
         </div>
       </div>
@@ -50,8 +48,9 @@ export function CreatePartialOfferApprovalCard({ approval, appName }: Props) {
 
       {summary.requestedRevocationAddress !== null ? (
         <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
-          The asset you request is revocable, so its issuer can take it back at
-          any time.
+          This token is revocable. Sage cannot verify payment, so you cannot
+          approve this offer. Whoever controls this address can take the tokens
+          back.
           <div className='mt-1 break-all font-mono'>
             {summary.requestedRevocationAddress}
           </div>
