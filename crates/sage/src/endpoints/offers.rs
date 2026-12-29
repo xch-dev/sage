@@ -315,7 +315,8 @@ impl Sage {
             let amount = parse_amount(raw_amount.clone())?;
 
             if let Some(asset_id) = asset_id {
-                if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
+                if parse_asset_id(asset_id.clone()).is_ok() {
+                    let asset_id = parse_token_id(wallet, asset_id).await?;
                     add_offer_amount(offered.cats.entry(asset_id).or_insert(0), amount)?;
                 } else if let Ok(nft_id) = parse_nft_id(asset_id.clone()) {
                     if amount != 1 {

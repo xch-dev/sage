@@ -328,6 +328,7 @@ impl_endpoints! {
                 refuse_owner_only(&self.sage, &self.subject, endpoint_string).await?;
                 let mut sage = self.sage.read_or_write().await;
                 let allowed = allow(&self.subject, self.approval, &sage, endpoint_string, &req).await?;
+                sage.check_wallet_support(endpoint_string).await?;
                 let response = sage.endpoint(req) maybe_await?;
                 finish(allowed, response)
             }
