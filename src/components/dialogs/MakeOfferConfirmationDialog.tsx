@@ -771,10 +771,17 @@ export function MakeOfferConfirmationDialog({
                       </span>
                       {enabledMarketplaces[marketplace.id] && (
                         <span className='text-xs text-muted-foreground'>
-                          <Trans>
-                            This will make your offer(s) immediately public and
-                            takeable on {marketplaceName}.
-                          </Trans>
+                          {preSplitFee === null ? (
+                            <Trans>
+                              This will make your offer(s) immediately public
+                              and takeable on {marketplaceName}.
+                            </Trans>
+                          ) : (
+                            <Trans>
+                              Your offer becomes public on {marketplaceName}{' '}
+                              after any required transaction confirms.
+                            </Trans>
+                          )}
                         </span>
                       )}
                     </Label>

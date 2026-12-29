@@ -30,7 +30,9 @@ vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => wallet }));
 vi.mock('theme-o-rama', () => ({
   useTheme: () => ({ currentTheme: null }),
 }));
-vi.mock('@/lib/marketplaces', () => ({ marketplaces: [] }));
+vi.mock('@/lib/marketplaces', () => ({
+  marketplaces: [{ id: 'market', name: 'Market', isSupported: () => true }],
+}));
 vi.mock('@/hooks/useFeeRates', () => ({
   useFeeRates: () => rates.current,
 }));
@@ -57,7 +59,11 @@ const offerState: OfferState = {
   preSplitFee: '',
 };
 
-function renderDialog(preSplitFee: string | null, state = offerState) {
+function renderDialog(
+  preSplitFee: string | null,
+  state = offerState,
+  upload = false,
+) {
   const onConfirm = vi.fn();
   render(
     <I18nProvider i18n={i18n}>
@@ -69,6 +75,7 @@ function renderDialog(preSplitFee: string | null, state = offerState) {
         splitNftOffers={false}
         fee='0'
         preSplitFee={preSplitFee}
+        enabledMarketplaces={upload ? { market: true } : undefined}
       />
     </I18nProvider>,
   );
@@ -180,6 +187,18 @@ it('only confirms the revocation terms shown for the requested token', async () 
 });
 
 describe('MakeOfferConfirmationDialog for a vault', () => {
+  it('waits for the reservation before making the offer public', () => {
+    wallet.isVault = true;
+    renderDialog('0.001', offerState, true);
+    expect(screen.getByText(/public on Market after/)).toBeTruthy();
+    expect(screen.queryByText(/immediately public/)).toBeNull();
+
+    cleanup();
+    renderDialog(null, offerState, true);
+    expect(screen.getByText(/immediately public/)).toBeTruthy();
+    expect(screen.queryByText(/public on Market after/)).toBeNull();
+  });
+
   it('warns about an offer that never expires, unless its coins are set aside', () => {
     wallet.isVault = true;
     renderDialog(null);
