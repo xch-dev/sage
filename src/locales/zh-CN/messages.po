@@ -244,7 +244,7 @@ msgstr "可部分成交的报价（{status}），已成交 {percent}%：用 {off
 
 #: src/components/OfferTileCard.tsx:254
 msgid "{summary}, expires {expiry}"
-msgstr "{summary}，到期时间为 {expiry}"
+msgstr "{summary}，{expiry}到期"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"

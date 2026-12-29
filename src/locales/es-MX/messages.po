@@ -244,7 +244,7 @@ msgstr "Oferta parcial ({status}), completada al {percent} %: {offeredAssets} po
 
 #: src/components/OfferTileCard.tsx:254
 msgid "{summary}, expires {expiry}"
-msgstr "{summary}, vence el {expiry}"
+msgstr "{summary}, vence {expiry}"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"
