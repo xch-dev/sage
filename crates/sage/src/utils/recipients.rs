@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use chia_wallet_sdk::{prelude::*, utils::Address};
 use futures_util::future::join_all;
 use indexmap::IndexSet;
-use sage_api::{HandleConfirmation, RecipientError, RecipientErrorKind};
+use sage_api::{HandleConfirmation, HandleRecord, RecipientError, RecipientErrorKind};
 use sage_wallet::{Handle, HandleResolution, XchandlesError};
 use tracing::warn;
 
@@ -128,6 +128,17 @@ impl Sage {
         confirmations: &[HandleConfirmation],
         info: &mut ConfirmationInfo,
     ) -> Result<Vec<Bytes32>> {
+        self.resolve_with_destinations(inputs, confirmations, info, &HashMap::new())
+            .await
+    }
+
+    async fn resolve_with_destinations(
+        &self,
+        inputs: &[&str],
+        confirmations: &[HandleConfirmation],
+        info: &mut ConfirmationInfo,
+        destinations: &HashMap<Handle, Bytes32>,
+    ) -> Result<Vec<Bytes32>> {
         // Surrounding whitespace is ignored, as it is when recipients are previewed.
         let inputs: Vec<&str> = inputs.iter().map(|input| input.trim()).collect();
         let inputs = inputs.as_slice();
@@ -169,7 +180,7 @@ impl Sage {
         let mut reported = HashSet::new();
 
         for &input in inputs {
-            match self.check_recipient(input, &confirmed, &resolutions)? {
+            match self.check_recipient(input, &confirmed, &resolutions, destinations)? {
                 Ok(puzzle_hash) => puzzle_hashes.push(puzzle_hash),
                 Err(error) => {
                     if reported.insert(input) {
@@ -262,6 +273,7 @@ impl Sage {
         input: &str,
         confirmed: &HashMap<Handle, Bytes32>,
         resolutions: &HashMap<Handle, std::result::Result<HandleResolution, XchandlesError>>,
+        destinations: &HashMap<Handle, Bytes32>,
     ) -> Result<std::result::Result<Bytes32, RecipientError>> {
         let invalid = |reason: String, handle: Option<&Handle>| RecipientError {
             recipient: input.to_string(),
@@ -304,7 +316,12 @@ impl Sage {
 
         let current = resolution.row.resolved_puzzle_hash;
 
-        let Some(previous) = unconfirmed_change(resolution, confirmed.get(&handle).copied()) else {
+        let previous = destinations
+            .get(&handle)
+            .copied()
+            .filter(|&address| address != current)
+            .or_else(|| unconfirmed_change(resolution, confirmed.get(&handle).copied()));
+        let Some(previous) = previous else {
             return Ok(Ok(current));
         };
 
@@ -391,6 +408,29 @@ impl Sage {
             .filter_map(|(send, row)| row.record_sent.then_some(send))
             .collect();
         Ok(Some(CheckedHandleSends { key, to_record }))
+    }
+
+    /// The addresses in the prepared mints are fixed, but another payment
+    /// may have changed the last address sent to while the files downloaded.
+    /// Check both the original destinations and the current confirmation rules.
+    pub(crate) async fn recheck_mint_recipients(
+        &self,
+        sends: &[HandleSend],
+        confirmations: &[HandleConfirmation],
+    ) -> Result<Vec<HandleRecord>> {
+        let names = sends
+            .iter()
+            .map(|send| send.handle.to_string())
+            .collect::<Vec<_>>();
+        let inputs = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let destinations = sends
+            .iter()
+            .map(|send| (send.handle.clone(), send.puzzle_hash))
+            .collect();
+        let mut info = ConfirmationInfo::default();
+        self.resolve_with_destinations(&inputs, confirmations, &mut info, &destinations)
+            .await?;
+        Ok(info.handles)
     }
 
     async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
