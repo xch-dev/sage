@@ -906,7 +906,7 @@ mod tests {
         f.sage.write().await.logout(Logout {}).await.unwrap();
         let (is_error, text) = call_text(&f, &auth, &session, "get_wallet").await;
         assert!(is_error);
-        assert_eq!(text, "no_wallet: no wallet is open");
+        assert_eq!(text, "no_wallet: no wallet is open on this network");
 
         login(&f.sage, a).await;
         let (is_error, text) = call_text(&f, &auth, &session, "get_wallet").await;
@@ -1120,7 +1120,7 @@ mod tests {
         assert_eq!(message["result"]["isError"], true);
         assert_eq!(
             message["result"]["content"][0]["text"],
-            "no_wallet: no wallet is open"
+            "no_wallet: no wallet is open on this network"
         );
     }
 
