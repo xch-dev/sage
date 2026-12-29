@@ -278,6 +278,8 @@ async fn the_same_call_joins_the_one_that_waits() {
     assert_eq!(first, id(second));
     assert_eq!(first, id(third));
     assert_ne!(first, f.ask("send_xch", &send("2")).await);
+    // The first dialog can still be preparing when the second is shown.
+    f.shown(first).await;
     assert_eq!(f.waiting().await.len(), 2);
     assert_eq!(f.arrived(), 2);
 }
