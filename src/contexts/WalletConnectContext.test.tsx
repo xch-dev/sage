@@ -8,12 +8,13 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { toAddress } from '@/lib/utils';
+import { defaultState, useWalletState } from '@/state';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LookupAddressContacts } from '@/bindings';
 import { addressContacts } from '@/lib/addressContacts';
-import { defaultState, useWalletState } from '@/state';
 import { bech32m } from 'bech32';
 import { WalletConnectProvider } from './WalletConnectContext';
 
@@ -62,9 +63,10 @@ const host = vi.hoisted(() => ({
   walletError: null as Error | null,
   promptIfEnabled: async () => true,
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
+  getToken: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
+  viewCoinSpends: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   wallet: { wallet: { name: 'Alice', fingerprint: 1 }, isReadOnly: false },
   offer: { maker: [], taker: [], partial: null } as unknown,
-  summary: null as unknown,
 }));
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -85,8 +87,8 @@ vi.mock('@/bindings', () => ({
     },
     getNetwork: async () => ({ kind: host.network }),
     viewOffer: (args: unknown) => host.viewOffer(args),
+    viewCoinSpends: (args: unknown) => host.viewCoinSpends(args),
     getOffer: async () => ({ offer: null }),
-    viewCoinSpends: async () => ({ summary: host.summary }),
     lookupAddressContacts: async ({ addresses }: LookupAddressContacts) => ({
       results: addresses.map((address) => ({
         address,
@@ -94,6 +96,7 @@ vi.mock('@/bindings', () => ({
       })),
     }),
     lookupAddressHandles: async () => ({ results: [] }),
+    getToken: (args: unknown) => host.getToken(args),
   },
 }));
 
@@ -335,6 +338,45 @@ describe('WalletConnectProvider requests', () => {
     ]);
   });
 
+  it("can't sign coin spends before showing what they do", async () => {
+    await renderProvider();
+    const isDisabled = async () =>
+      (
+        await screen.findByRole<HTMLButtonElement>('button', {
+          name: 'Approve',
+        })
+      ).disabled;
+
+    let show: (value: unknown) => void = () => undefined;
+    host.viewCoinSpends.mockReturnValueOnce(
+      new Promise((resolve) => {
+        show = resolve;
+      }),
+    );
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+    expect(await isDisabled()).toBe(true);
+
+    await act(async () =>
+      show({ summary: { fee: 0, declared_fee: 0, inputs: [] } }),
+    );
+    expect(screen.getByText('Network Fee')).toBeTruthy();
+    expect(await isDisabled()).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    host.viewCoinSpends.mockRejectedValueOnce(new Error('unreadable'));
+    await emit(
+      'session_request',
+      request('chip0002_signCoinSpends', { coinSpends: [] }),
+    );
+    await waitFor(() => expect(host.addError).toHaveBeenCalledTimes(1));
+    expect(await isDisabled()).toBe(true);
+  });
+
   it('ignores a rejection while an approval runs', async () => {
     let finish: (value: string) => void = () => undefined;
     host.handleCommand.mockImplementationOnce(
@@ -458,6 +500,54 @@ describe('WalletConnectProvider requests', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(responses()).toEqual([]);
+  });
+});
+
+describe('WalletConnectProvider create offer requests', () => {
+  const ISSUER = '07'.repeat(32);
+  const address = toAddress(ISSUER, 'txch');
+
+  beforeEach(() => {
+    const { sync } = useWalletState.getState();
+    useWalletState.setState({ sync: { ...sync, receive_address: address } });
+  });
+
+  async function requestOffer(assetId: string, hiddenPuzzleHash?: string) {
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 100 }],
+        requestAssets: [{ assetId, amount: 5, hiddenPuzzleHash }],
+      }),
+    );
+    const button = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(button).toHaveProperty('disabled', false));
+    return button;
+  }
+
+  it.each([undefined, ISSUER])(
+    'shows and signs the terms of a revocable token, given %s',
+    async (given) => {
+      host.getToken.mockResolvedValue({
+        token: { revocation_address: address },
+      });
+      const button = await requestOffer('01'.repeat(32), given);
+      await screen.findByText(/These assets can be taken back at any time/);
+      expect(screen.getByText(address)).toBeTruthy();
+
+      fireEvent.click(button);
+      await waitFor(() => expect(host.handleCommand).toHaveBeenCalledTimes(1));
+      expect(host.handleCommand.mock.calls[0][1]).toMatchObject({
+        requestAssets: [{ hiddenPuzzleHash: ISSUER }],
+      });
+    },
+  );
+
+  it("doesn't warn about a token that isn't revocable", async () => {
+    host.getToken.mockResolvedValue({ token: { revocation_address: null } });
+    await requestOffer('01'.repeat(32));
+    expect(screen.queryByText(/can be taken back/)).toBeNull();
   });
 });
 
@@ -672,7 +762,7 @@ describe('WalletConnectProvider transaction requests', () => {
   });
 
   it("lists the coins a site wants signed, without saying they're this wallet's", async () => {
-    host.summary = {
+    const summary = {
       fee: 0,
       declared_fee: 0,
       cost: null,
@@ -695,6 +785,7 @@ describe('WalletConnectProvider transaction requests', () => {
         },
       ],
     };
+    host.viewCoinSpends.mockResolvedValueOnce({ summary });
     await renderProvider();
     await emit(
       'session_request',

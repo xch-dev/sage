@@ -4,6 +4,10 @@ import { AssetIcon } from '@/components/AssetIcon';
 import { CopyButton } from '@/components/CopyButton';
 import { FiatAmount } from '@/components/FiatAmount';
 import { DetailLine, Disclosure } from '@/components/PageLayout';
+import {
+  RevocableWarning,
+  TakeBackWarning,
+} from '@/components/RevocableWarning';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { UndeclaredFeeAlert } from '@/components/UndeclaredFeeAlert';
@@ -310,8 +314,34 @@ function SentAsset({
             </li>
           ))}
         </ul>
+        <CoinWarnings
+          isRevocable={!!asset.revocation_address}
+          warnings={group.warnings}
+          className='mt-3'
+        />
       </div>
     </div>
+  );
+}
+
+function CoinWarnings({
+  isRevocable,
+  warnings,
+  className,
+}: {
+  isRevocable?: boolean;
+  warnings?: string[];
+  className?: string;
+}) {
+  return (
+    <>
+      {isRevocable && <RevocableWarning className={className} />}
+      {warnings?.map((warning) => (
+        <TakeBackWarning key={warning} className={className}>
+          {warning}
+        </TakeBackWarning>
+      ))}
+    </>
   );
 }
 
@@ -493,7 +523,12 @@ function TransactionCoins({
           </p>
         )}
         {spent.map((coin) => (
-          <CoinRow key={coin.coinId} badge={coin.badge} label={coin.label}>
+          <CoinRow
+            key={`${coin.coinId}-${coin.badge}`}
+            badge={coin.badge}
+            label={coin.label}
+            isRevocable={coin.isRevocable}
+          >
             <span className='min-w-0 flex-1 font-mono break-all'>
               {coin.coinId}
             </span>
@@ -514,7 +549,13 @@ function TransactionCoins({
           <CoinRow badge={<Trans>Fee</Trans>} label={formatXch(fee)} />
         )}
         {created.map((coin) => (
-          <CoinRow key={coin.coinId} badge={coin.badge} label={coin.label}>
+          <CoinRow
+            key={`${coin.coinId}-${coin.badge}`}
+            badge={coin.badge}
+            label={coin.label}
+            isRevocable={coin.isRevocable}
+            warnings={coin.warnings}
+          >
             <div className='min-w-0 flex-1'>
               <Recipient address={coin.address} />
             </div>
@@ -528,10 +569,14 @@ function TransactionCoins({
 function CoinRow({
   badge,
   label,
+  isRevocable,
+  warnings,
   children,
 }: {
   badge: ReactNode;
   label: ReactNode;
+  isRevocable?: boolean;
+  warnings?: string[];
   children?: ReactNode;
 }) {
   return (
@@ -547,6 +592,7 @@ function CoinRow({
           {label}
         </span>
       </div>
+      <CoinWarnings isRevocable={isRevocable} warnings={warnings} />
       {children && (
         <div className='flex items-start gap-1.5 text-xs text-muted-foreground'>
           {children}
