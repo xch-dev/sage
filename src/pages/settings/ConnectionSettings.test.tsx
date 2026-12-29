@@ -132,6 +132,30 @@ describe('RpcSettings', () => {
     expect(screen.getByText(/can't make transactions/)).toBeDefined();
   });
 
+  it('locks the selector through verification and saving', async () => {
+    let verify!: (allowed: boolean) => void;
+    let save!: () => void;
+    promptIfEnabled.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => (verify = resolve)),
+    );
+    commands.setRpcAccess.mockReturnValueOnce(
+      new Promise<void>((resolve) => (save = resolve)),
+    );
+    renderWith({ running: true, error: null });
+    const select = await choose('Read-only');
+    expect(select.hasAttribute('disabled')).toBe(true);
+    expect(commands.setRpcAccess).not.toHaveBeenCalled();
+
+    verify(true);
+    await vi.waitFor(() => expect(commands.setRpcAccess).toHaveBeenCalled());
+    expect(select.hasAttribute('disabled')).toBe(true);
+    expect(select.textContent).toBe('Full access');
+
+    save();
+    await waitFor(() => expect(select.textContent).toBe('Read-only'));
+    expect(select.hasAttribute('disabled')).toBe(false);
+  });
+
   it('keeps the access level when saving it fails', async () => {
     commands.setRpcAccess.mockRejectedValue({ kind: 'internal', reason: 'x' });
     renderWith({ running: true, error: null });
@@ -140,6 +164,7 @@ describe('RpcSettings', () => {
     // Nothing on the page changes, and waitFor can't poll while setInterval is mocked.
     await vi.waitFor(() => expect(addError).toHaveBeenCalled());
     expect(select.textContent).toBe('Full access');
+    expect(select.hasAttribute('disabled')).toBe(false);
   });
 
   it('keeps the access level when the user is not verified', async () => {
@@ -150,6 +175,7 @@ describe('RpcSettings', () => {
     await vi.waitFor(() => expect(promptIfEnabled).toHaveBeenCalled());
     expect(commands.setRpcAccess).not.toHaveBeenCalled();
     expect(select.textContent).toBe('Full access');
+    expect(select.hasAttribute('disabled')).toBe(false);
   });
 
   it('hides an old error while the server is running', async () => {
