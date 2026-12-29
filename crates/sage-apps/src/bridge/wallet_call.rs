@@ -825,6 +825,19 @@ mod tests {
             selected_fee: "5".to_string(),
             confirmed_address: Some(ADDRESS.to_string()),
         });
+        let call = pending.data.call.clone().unwrap();
+        let change = call.change("wallet.sendXch", Some(&response)).unwrap();
+        let now_ms = pending.created_at_ms();
+        let (approval, _) = pending.approve(change, now_ms).unwrap();
+        let WalletCall::SendXch(run) = call.approved(&approval.unwrap()).unwrap() else {
+            panic!("the send became something else");
+        };
+        assert_eq!(run.address, "@alice");
+        assert_eq!(run.confirmed_handles.len(), 1);
+        assert_eq!(run.confirmed_handles[0].handle, "@alice");
+        assert_eq!(run.confirmed_handles[0].address, ADDRESS);
+
+        let pending = bridge.ask("wallet.sendXch", &send_to("@alice")).await;
         // Nothing can look the handle up here, which is only tried once the gate lets it run.
         let error = bridge.approve(pending, Some(&response)).await.unwrap_err();
         assert_eq!(error.code, "recipient_unresolved", "{}", error.message);

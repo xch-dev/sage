@@ -15,8 +15,8 @@ use crate::{
     emit_system_runtime_event_to_listeners, ensure_app_is_enabled_for_scope,
     ensure_approval_expiry_loop, finish_wallet_call, get_system_capability_definition,
     get_user_capability_definition, list_pending_approvals, resolve_app, run_wallet_method,
-    start_bridge_approval_runtime, start_wallet_call, subscribe_bridge,
-    sync_bridge_approval_runtime, take_pending_approval, unix_timestamp_ms, write_pending_approval,
+    start_wallet_call, subscribe_bridge, sync_bridge_approval_runtime, take_pending_approval,
+    unix_timestamp_ms, write_pending_approval,
 };
 
 pub(crate) async fn process(
@@ -335,7 +335,6 @@ async fn request_approval(
     wallet_call: Option<(ApprovalRequest, WalletCall)>,
 ) -> Result<RustBridgeInvokeResult, String> {
     let apps_state = app_handle.state::<AppsHostState>();
-    let app_id = origin.app.id();
     let webview_label = origin.app.webview_label();
     let subscribed =
         bridge_subscription(&apps_state.bridge, &webview_label, registry_kind).is_some();
@@ -347,7 +346,7 @@ async fn request_approval(
     };
     let (needed, call) = wallet_call.unzip();
     let data = PendingAppApproval {
-        app_id: app_id.clone(),
+        app_id: origin.app.id(),
         registry_kind,
         approval,
         request: request.clone(),
@@ -383,9 +382,7 @@ async fn request_approval(
         BridgeApprovalsChangedEvent::new_from_list(list_pending_approvals(&apps_state).await);
     emit_system_runtime_event_to_listeners(app_handle, &apps_state, approvals_changed_event).await;
 
-    if let Err(err) =
-        start_bridge_approval_runtime(app_handle, &apps_state, Vec::from([app_id])).await
-    {
+    if let Err(err) = sync_bridge_approval_runtime(app_handle, &apps_state).await {
         // The app is told this failed, so the user mustn't be able to approve it later.
         take_pending_approval(&apps_state.bridge, &approval_id).await;
         let approvals_changed_event =

@@ -29,6 +29,7 @@ pub(crate) type WaitingRequest = oneshot::Sender<RustBridgeResponse>;
 #[derive(Debug, Default)]
 pub struct BridgeState {
     network_generation: AtomicU64,
+    approval_runtime: Mutex<()>,
     pending_approvals: Mutex<ApprovalQueue<PendingAppApproval>>,
     approval_expiry_task: Mutex<Option<JoinHandle<()>>>,
     /// The callback each app webview's SDK registered, keyed by webview label and bridge.
@@ -179,16 +180,24 @@ pub(crate) async fn cancel_approvals_on_network_change(
     emit_bridge_approvals_changed(app_handle, apps_state).await;
 }
 
-pub(crate) async fn pending_approval_app_ids(apps_state: &State<'_, AppsHostState>) -> Vec<String> {
+/// Hold the guard until the runtime matches this snapshot. A later cancellation or
+/// insertion can still update the queue, but will apply its own snapshot after this one.
+pub(crate) async fn approval_runtime_targets(
+    bridge: &BridgeState,
+) -> (tokio::sync::MutexGuard<'_, ()>, Vec<String>) {
     use std::collections::BTreeSet;
 
-    list_pending_approvals(apps_state)
+    let guard = bridge.approval_runtime.lock().await;
+    let targets = bridge
+        .pending_approvals
+        .lock()
         .await
-        .into_iter()
-        .map(|approval| approval.app_id)
+        .iter()
+        .map(|approval| approval.data.app_id.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .collect()
+        .collect();
+    (guard, targets)
 }
 
 pub async fn ensure_approval_expiry_loop(
@@ -465,6 +474,20 @@ mod tests {
             bridge_subscription(&bridge, "app-a", BridgeRegistryKind::User),
             Some(4)
         );
+    }
+
+    #[tokio::test]
+    async fn delayed_runtime_sync_only_shows_live_approvals() {
+        let bridge = BridgeState::default();
+        ask_wallet(&bridge, "old").await.unwrap();
+        let (guard, targets) = approval_runtime_targets(&bridge).await;
+        assert_eq!(targets, ["old"]);
+        assert!(bridge.approval_runtime.try_lock().is_err());
+        drain_for_network_change(&bridge).await;
+        drop(guard);
+        assert!(approval_runtime_targets(&bridge).await.1.is_empty());
+        ask_other(&bridge, "fresh").await.unwrap();
+        assert_eq!(approval_runtime_targets(&bridge).await.1, ["fresh"]);
     }
 
     #[tokio::test]
