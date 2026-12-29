@@ -1033,7 +1033,12 @@
         "type": "object",
         "properties": {
           "offer": { "type": "string" },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "amount": { "type": ["number", "string"] }
         },
         "required": ["offer"]
@@ -1051,7 +1056,12 @@
             "maximum": 253402300799
           },
           "expiresAtSecond": { "not": {} },
-          "fee": { "type": ["number", "string"] }
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          }
         },
         "required": ["offerAsset", "requestAsset"]
       },
@@ -1071,7 +1081,12 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/AssetAmount" }
           },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "expiresAt": {
             "type": "integer",
             "exclusiveMinimum": 0,
@@ -1092,7 +1107,12 @@
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "offChain": { "type": "boolean" }
         },
         "required": ["id"]
@@ -1152,7 +1172,12 @@
         "properties": {
           "assetId": { "type": "string" },
           "amount": { "type": ["number", "string"] },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "address": { "type": "string" },
           "memos": { "type": "array", "items": { "type": "string" } }
         },

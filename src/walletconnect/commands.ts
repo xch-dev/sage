@@ -8,6 +8,19 @@ import {
 
 const safeAmount = z.number().or(z.string());
 
+// Only whole mojos can be paid. Bound suggested fees before expanding them
+// into localized decimal amounts in an approval.
+const fixedFee = z
+  .number()
+  .int()
+  .nonnegative()
+  .or(
+    z
+      .string()
+      .regex(/^[0-9]{1,20}$/)
+      .refine((value) => value.length < 20 || value <= '18446744073709551615'),
+  );
+
 const coinType = z.object({
   parent_coin_info: z.string(),
   puzzle_hash: z.string(),
@@ -337,7 +350,7 @@ export const walletConnectCommands = {
   chia_takeOffer: {
     paramsType: z.object({
       offer: z.string(),
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       // How much of a partial offer's requested asset to pay, in mojos.
       // Leave it out to take everything that's left. A normal offer is
       // always taken whole, so this is an error for one.
@@ -363,7 +376,7 @@ export const walletConnectCommands = {
       // When the offer stops being fillable.
       expiresAt: expiresAt.optional(),
       expiresAtSecond: misspelledExpiresAt,
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
     }),
     returnType: z.object({
       id: z.string(),
@@ -387,7 +400,7 @@ export const walletConnectCommands = {
     paramsType: z.object({
       offerAssets: z.array(assetAmount),
       requestAssets: z.array(assetAmount),
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       // When the offer stops being takeable. Leave it out for an offer that
       // never expires.
       expiresAt: expiresAt.optional(),
@@ -398,19 +411,7 @@ export const walletConnectCommands = {
       // is pending until that transaction confirms, so it shouldn't be shared
       // before then. If the coins are already the exact amounts, nothing is
       // split.
-      preSplitFee: z
-        .number()
-        .int()
-        .nonnegative()
-        .or(
-          z
-            .string()
-            .regex(/^[0-9]{1,20}$/)
-            .refine(
-              (value) => value.length < 20 || value <= '18446744073709551615',
-            ),
-        )
-        .optional(),
+      preSplitFee: fixedFee.optional(),
       // Reject rates explicitly instead of silently dropping the field.
       preSplitFeePerCost: z
         .never({ error: 'Use a fixed split fee in preSplitFee' })
@@ -428,7 +429,7 @@ export const walletConnectCommands = {
   chia_cancelOffer: {
     paramsType: z.object({
       id: z.string(),
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       // Only removes the offer from the wallet, without spending its coins.
       // Anyone who already has the offer file can still take it. A partial
       // offer holds its funds on chain, so this is an error for one that's
@@ -508,7 +509,7 @@ export const walletConnectCommands = {
     paramsType: z.object({
       assetId: z.string().optional(),
       amount: safeAmount,
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       address: z.string(),
       memos: z.array(z.string()).optional(),
     }),

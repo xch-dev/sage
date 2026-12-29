@@ -722,6 +722,24 @@ describe('WalletConnectProvider fees', () => {
     },
   );
 
+  it.each(['1e-500000', '1e500000', '0.1', '18446744073709551616'])(
+    'rejects a malformed suggested fee of %s before opening an approval',
+    async (fee) => {
+      await renderProvider();
+      const req = request('chia_createOffer', {
+        ...offer,
+        preSplitFee: 0,
+        fee,
+      });
+      await emit('session_request', req);
+      expect(responses()).toMatchObject([
+        { id: req.id, error: { code: 4001 } },
+      ]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(host.handleCommand).not.toHaveBeenCalled();
+    },
+  );
+
   it('shows both fees in the same locale without losing a mojo', async () => {
     const language = vi
       .spyOn(navigator, 'language', 'get')
