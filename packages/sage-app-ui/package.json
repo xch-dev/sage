@@ -9,7 +9,8 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./color": "./src/color.ts"
   },
   "dependencies": {
     "@radix-ui/react-tooltip": "^1.5.1",
