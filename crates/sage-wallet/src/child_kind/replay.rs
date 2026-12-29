@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::Proof,
+    chia::puzzle_types::{LineageProof, Proof},
     clvm_traits::{clvm_list, clvm_quote},
     clvmr::ClvmFlags,
     driver::Clawback as ClawbackV1,
@@ -17,6 +17,9 @@ use tracing::warn;
 type CatChildren = Result<Option<HashMap<Coin, Cat>>, DriverError>;
 
 pub(super) struct ParentReplay {
+    pub coin: Coin,
+    pub puzzle: Puzzle,
+    pub solution: NodePtr,
     pub output: NodePtr,
     flags: ClvmFlags,
     cats: Option<CatChildren>,
@@ -24,25 +27,43 @@ pub(super) struct ParentReplay {
 }
 
 impl ParentReplay {
-    pub fn new(output: NodePtr, flags: ClvmFlags) -> Self {
-        Self {
-            output,
+    pub fn new(
+        allocator: &mut Allocator,
+        coin: Coin,
+        puzzle: &Program,
+        solution: &Program,
+        flags: ClvmFlags,
+    ) -> Result<(Self, Vec<Condition>), DriverError> {
+        let ptr = puzzle.to_clvm(allocator)?;
+        let puzzle = Puzzle::parse(allocator, ptr);
+        let solution = solution.to_clvm(allocator)?;
+        let output = run_puzzle_with_flags(
+            allocator,
+            ptr,
+            solution,
+            MAINNET_CONSTANTS.max_block_cost_clvm,
             flags,
-            cats: None,
-            clawbacks: None,
-        }
+        )?
+        .1;
+        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        Ok((
+            Self {
+                coin,
+                puzzle,
+                solution,
+                output,
+                flags,
+                cats: None,
+                clawbacks: None,
+            },
+            conditions,
+        ))
     }
 
-    pub fn cats(
-        &mut self,
-        allocator: &mut Allocator,
-        parent: Coin,
-        puzzle: Puzzle,
-        solution: NodePtr,
-    ) -> &CatChildren {
+    pub fn cats(&mut self, allocator: &mut Allocator) -> &CatChildren {
         self.cats.get_or_insert_with(|| {
             Ok(
-                parse_cat_children(allocator, parent, puzzle, solution, self.flags)?
+                parse_cat_children(allocator, self.coin, self.puzzle, self.solution, self.flags)?
                     .map(|cats| cats.into_iter().map(|cat| (cat.coin, cat)).collect()),
             )
         })
@@ -69,13 +90,8 @@ impl ParentReplay {
         })
     }
 
-    pub fn nft(
-        &self,
-        allocator: &mut Allocator,
-        parent: Coin,
-        puzzle: Puzzle,
-        solution: NodePtr,
-    ) -> Result<Option<Nft>, DriverError> {
+    pub fn nft(&self, allocator: &mut Allocator) -> Result<Option<Nft>, DriverError> {
+        let (parent, puzzle, solution) = (self.coin, self.puzzle, self.solution);
         if self.flags == default_clvm_flags() {
             return Nft::parse_child(allocator, parent, puzzle, solution);
         }
@@ -123,19 +139,17 @@ impl ParentReplay {
     pub fn did(
         &self,
         allocator: &mut Allocator,
-        parent: Coin,
-        puzzle: Puzzle,
-        solution: NodePtr,
         coin: Coin,
         memos: Memos<NodePtr>,
     ) -> Result<Option<Did>, DriverError> {
+        let (parent, puzzle, solution) = (self.coin, self.puzzle, self.solution);
         if self.flags == default_clvm_flags() {
             return Did::parse_child(allocator, parent, puzzle, solution, coin);
         }
         // The singleton preserves the odd child's memos, including on recovery.
         // Derive the candidate owner from them and keep the actual coin for
         // the caller's check against the hinted or clawback puzzle hash.
-        let Some((did, _)) = Did::parse(allocator, parent, puzzle, solution)? else {
+        let Some((info, _)) = DidInfo::parse(allocator, puzzle)? else {
             return Ok(None);
         };
         let Memos::Some(memos) = memos else {
@@ -144,21 +158,20 @@ impl ParentReplay {
         let (hint, _) = <(Bytes32, NodePtr)>::from_clvm(allocator, memos)?;
         Ok(Some(Did::new(
             coin,
-            Proof::Lineage(did.child_lineage_proof()),
+            Proof::Lineage(LineageProof {
+                parent_parent_coin_info: parent.parent_coin_info,
+                parent_inner_puzzle_hash: info.inner_puzzle_hash().into(),
+                parent_amount: parent.amount,
+            }),
             DidInfo {
                 p2_puzzle_hash: hint,
-                ..did.info
+                ..info
             },
         )))
     }
 
-    pub fn option(
-        &self,
-        allocator: &mut Allocator,
-        parent: Coin,
-        puzzle: Puzzle,
-        solution: NodePtr,
-    ) -> Result<Option<OptionContract>, DriverError> {
+    pub fn option(&self, allocator: &mut Allocator) -> Result<Option<OptionContract>, DriverError> {
+        let (parent, puzzle, solution) = (self.coin, self.puzzle, self.solution);
         if self.flags == default_clvm_flags() {
             return OptionContract::parse_child(allocator, parent, puzzle, solution);
         }

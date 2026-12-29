@@ -12,7 +12,8 @@ use sage_api::{
 use sage_database::{OfferStatus, PartialOfferFillRow, PartialOfferRow};
 use sage_wallet::{
     PartialOfferRequest, PartialOfferResolution, ResolvedPartialOffer, SpendGuard, TakenOffer,
-    Wallet, WalletError, encode_partial_offer_coin, resolve_partial_offer,
+    Wallet, WalletError, decode_partial_offer_hint, encode_partial_offer_coin,
+    resolve_partial_offer,
 };
 
 use crate::{
@@ -38,8 +39,11 @@ fn decode_bundle(offer: &str) -> Result<PartialOfferBundle> {
     let mut allocator = Allocator::new();
     let bundle = PartialOfferBundle::from_spend_bundle(&mut allocator, &spend_bundle)?;
 
-    let partial_offer = bundle.partial_offer();
+    check_partial_terms(bundle.partial_offer())?;
+    Ok(bundle)
+}
 
+fn check_partial_terms(partial_offer: &PartialOffer) -> Result<()> {
     if partial_offer.info.puzzle_hash() != partial_offer.coin.puzzle_hash {
         return Err(invalid("the terms don't match the offer coin"));
     }
@@ -54,7 +58,7 @@ fn decode_bundle(offer: &str) -> Result<PartialOfferBundle> {
         }
     }
 
-    Ok(bundle)
+    Ok(())
 }
 
 /// A new quote can include the maker's unconfirmed creation spends.
@@ -315,8 +319,8 @@ impl Sage {
     /// Summarizes a partial offer string, with what's left of the offer on chain.
     pub(crate) async fn view_partial_offer(&self, offer: &str) -> Result<ViewOfferResponse> {
         let wallet = self.wallet()?;
-        let bundle = decode_bundle(offer)?;
-        let partial_offer = *bundle.partial_offer();
+        let partial_offer = decode_partial_offer_hint(offer)?;
+        check_partial_terms(&partial_offer)?;
         let info = partial_offer.info;
 
         // The wallet's own offers are tracked in more detail than a peer can give.
@@ -326,6 +330,8 @@ impl Sage {
             .await?
             && row.info.is_none_or(|known| known == info)
             && row.maker_puzzle_hash == info.maker_puzzle_hash
+            && row.offered_asset == info.offered_asset
+            && row.requested_asset == info.requested_asset
         {
             let record = self.partial_offer_record(&wallet, row).await?;
 
@@ -336,7 +342,9 @@ impl Sage {
             });
         }
 
+        let bundle = decode_bundle(offer)?;
         check_creation(&bundle)?;
+        let partial_offer = *bundle.partial_offer();
         let peer = self.peer_state.lock().await.acquire_peer();
 
         let resolved = if let Some(peer) = peer {
@@ -394,8 +402,8 @@ impl Sage {
     /// be synced first.
     pub(crate) async fn import_partial_offer(&self, offer: &str) -> Result<ImportOfferResponse> {
         let wallet = self.wallet()?;
-        let bundle = decode_bundle(offer)?;
-        let partial_offer = *bundle.partial_offer();
+        let partial_offer = decode_partial_offer_hint(offer)?;
+        check_partial_terms(&partial_offer)?;
         let info = partial_offer.info;
 
         if !wallet

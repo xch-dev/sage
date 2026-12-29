@@ -135,6 +135,8 @@ pub struct WalletPeer {
     /// The timestamp of every block, since the simulator doesn't reply with block headers.
     #[cfg(test)]
     block_timestamp: Option<u64>,
+    #[cfg(test)]
+    non_transaction_height: Option<u32>,
 }
 
 impl WalletPeer {
@@ -156,6 +158,8 @@ impl WalletPeer {
             hidden_coins: Vec::new(),
             #[cfg(test)]
             block_timestamp: None,
+            #[cfg(test)]
+            non_transaction_height: None,
         }
     }
 
@@ -198,6 +202,8 @@ impl WalletPeer {
             hidden_coins: self.hidden_coins.clone(),
             #[cfg(test)]
             block_timestamp: self.block_timestamp,
+            #[cfg(test)]
+            non_transaction_height: self.non_transaction_height,
         }
     }
 
@@ -769,6 +775,10 @@ impl WalletPeer {
         height: u32,
     ) -> Result<(Bytes32, Option<u64>), WalletError> {
         #[cfg(test)]
+        if self.non_transaction_height == Some(height) {
+            return Ok((Bytes32::default(), None));
+        }
+        #[cfg(test)]
         if let Some(timestamp) = self.block_timestamp {
             return check_timestamp(Some(timestamp))
                 .map(|()| (Bytes32::default(), Some(timestamp)));
@@ -849,6 +859,12 @@ mod tests {
             assert_ne!(before, after);
             assert_eq!(peer.replay_flags(genesis, Some(height)).await?, before);
             assert_eq!(peer.replay_flags(genesis, Some(height + 1)).await?, after);
+            let mut skipped = peer.clone();
+            skipped.non_transaction_height = Some(height);
+            assert_eq!(
+                skipped.replay_flags(genesis, Some(height + 1)).await?,
+                before
+            );
             assert_eq!(
                 peer.replay_flags(genesis, None).await?,
                 default_clvm_flags()

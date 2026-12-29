@@ -14,7 +14,7 @@ use tracing::warn;
 
 use crate::{
     OfferSettlement, PeerState, PendingVaultSpend, SyncEvent, VaultStatus, WalletError,
-    decode_partial_offer_coin, is_vault_offer_over, parse_maker_spends, saved_offer_inputs,
+    decode_partial_offer_hint, is_vault_offer_over, parse_maker_spends, saved_offer_inputs,
 };
 
 #[derive(Debug)]
@@ -113,7 +113,7 @@ impl OfferQueue {
                 OfferSettlement::new(&offer, &movable_coin_ids),
             );
 
-            let input_coins = saved_offer_inputs(&offer)
+            let input_coins = saved_offer_inputs(offer.spend_bundle())
                 .filter(|coin| !movable_coin_ids.contains(&coin.coin_id()))
                 .collect::<Vec<_>>();
 
@@ -310,7 +310,7 @@ impl OfferQueue {
                 let parent_coin_id = row
                     .encoded_offer
                     .as_deref()
-                    .and_then(|offer| decode_partial_offer_coin(offer).ok())
+                    .and_then(|offer| decode_partial_offer_hint(offer).ok())
                     .filter(|partial_offer| partial_offer.coin.coin_id() == row.offer_id)
                     .map(|partial_offer| partial_offer.coin.parent_coin_info);
 

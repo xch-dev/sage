@@ -6,8 +6,8 @@ use std::{
 use chia_wallet_sdk::{
     clvm_utils::tree_hash_from_bytes,
     driver::{
-        PartialOffer, PartialOfferAsset, PartialOfferBundle, PartialOfferInfo, SpendKind,
-        decode_partial_offer, encode_partial_offer,
+        PARTIAL_OFFER_HINT_PUZZLE_HASH, PartialOffer, PartialOfferAsset, PartialOfferBundle,
+        PartialOfferInfo, SpendKind, decode_partial_offer, encode_partial_offer,
     },
     prelude::*,
 };
@@ -117,9 +117,14 @@ pub fn encode_partial_offer_coin(partial_offer: PartialOffer) -> Result<String, 
     Ok(encode_partial_offer(&spend_bundle)?)
 }
 
-/// Reads the coin and terms of a partial offer from its `partial1...` string.
-pub fn decode_partial_offer_coin(encoded_offer: &str) -> Result<PartialOffer, WalletError> {
-    let spend_bundle = decode_partial_offer(encoded_offer)?;
+/// Reads just the terms for recovery of an independently verified, synced
+/// coin. Never use this to quote a new offer or to sign any creation spends.
+/// Old backups can include a parent that cannot run under current rules.
+pub fn decode_partial_offer_hint(encoded_offer: &str) -> Result<PartialOffer, WalletError> {
+    let mut spend_bundle = decode_partial_offer(encoded_offer.trim())?;
+    spend_bundle
+        .coin_spends
+        .retain(|spend| spend.coin.puzzle_hash == PARTIAL_OFFER_HINT_PUZZLE_HASH);
     let mut allocator = Allocator::new();
     let bundle = PartialOfferBundle::from_spend_bundle(&mut allocator, &spend_bundle)?;
     Ok(*bundle.partial_offer())

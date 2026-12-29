@@ -774,6 +774,27 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
             .contains("old settlement payments puzzle"),
         "{trade_error}"
     );
+    // Also make the actual parent impossible to replay. The synced coin,
+    // not a supplied creation spend, is the authority for recovery.
+    let mut unreplayable = decode_partial_offer(&backup)?;
+    let spend = unreplayable
+        .coin_spends
+        .iter_mut()
+        .find(|spend| spend.coin.coin_id() == parent)
+        .expect("creation spend");
+    spend.solution = ctx.serialize(&NodePtr::NIL)?;
+    assert!(
+        chia_wallet_sdk::driver::PartialOfferBundle::from_spend_bundle(&mut ctx, &unreplayable)
+            .is_err()
+    );
+    let backup = encode_partial_offer(&unreplayable)?;
+    assert!(app.take_offer(take(&backup, None, false)).await.is_err());
+    let view = app
+        .view_offer(ViewOffer {
+            offer: backup.clone(),
+        })
+        .await?;
+    assert!(!view.offer.partial.expect("synced offer").is_verified);
     let imported = app.import_offer(ImportOffer { offer: backup }).await?;
     assert_eq!(imported.offer_id, offer_id);
 

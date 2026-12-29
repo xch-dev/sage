@@ -21,24 +21,16 @@ use crate::is_placeholder_spend;
 /// accepted some requests for singleton payments that the SDK now rejects.
 pub(crate) fn parse_maker_spends(
     ctx: &mut Allocator,
-    mut bundle: SpendBundle,
+    bundle: SpendBundle,
 ) -> Result<Offer, DriverError> {
-    bundle
-        .coin_spends
-        .retain(|spend| !is_placeholder_spend(spend));
+    let bundle = saved_maker_bundle(bundle)?;
     if let Ok(offer) = Offer::from_spend_bundle(ctx, &bundle) {
         return Ok(offer);
     }
 
     // Older versions stored maker spends whose assets the SDK now rejects.
-    // Do not infer any assets. Cancellation uses only the inputs, and tracking
-    // must match every maker solution in the same block. Neither operation can
-    // trust an unchecked reveal. Never pass this result to a trade or a quote.
-    for spend in &bundle.coin_spends {
-        if tree_hash_from_bytes(&spend.puzzle_reveal).ok() != Some(spend.coin.puzzle_hash.into()) {
-            return Err(DriverError::WrongPuzzleHash);
-        }
-    }
+    // Tracking must match every maker solution in the same block. Never pass
+    // this result to a trade or a quote.
     Ok(Offer::new(
         bundle,
         OfferCoins::new(),
@@ -47,11 +39,25 @@ pub(crate) fn parse_maker_spends(
     ))
 }
 
+/// Cancellation only needs verified input reveals, never a replay of every
+/// maker puzzle under today's rules.
+fn saved_maker_bundle(mut bundle: SpendBundle) -> Result<SpendBundle, DriverError> {
+    bundle
+        .coin_spends
+        .retain(|spend| !is_placeholder_spend(spend));
+    for spend in &bundle.coin_spends {
+        if tree_hash_from_bytes(&spend.puzzle_reveal).ok() != Some(spend.coin.puzzle_hash.into()) {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+    }
+    Ok(bundle)
+}
+
 /// An input whose parent is also spent in the offer is ephemeral. For saved
 /// offers, use the coin lineage directly. Executing old puzzles again under
 /// today's rules could prevent tracking or cancelling an existing offer.
-pub(crate) fn saved_offer_inputs(offer: &Offer) -> impl Iterator<Item = Coin> + '_ {
-    let spends = &offer.spend_bundle().coin_spends;
+pub(crate) fn saved_offer_inputs(bundle: &SpendBundle) -> impl Iterator<Item = Coin> + '_ {
+    let spends = &bundle.coin_spends;
     let spent = spends
         .iter()
         .map(|cs| cs.coin.coin_id())

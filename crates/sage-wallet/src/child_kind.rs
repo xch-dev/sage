@@ -12,7 +12,6 @@ use chia_wallet_sdk::{
     types::{
         default_clvm_flags,
         puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
-        run_puzzle_with_flags,
     },
 };
 use replay::ParentReplay;
@@ -123,19 +122,13 @@ impl ChildKind {
     ) -> Result<Self, WalletError> {
         let mut allocator = Allocator::new();
 
-        let parent_puzzle_ptr = parent_puzzle.to_clvm(&mut allocator)?;
-        let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle_ptr);
-        let parent_solution = parent_solution.to_clvm(&mut allocator)?;
-
-        let output = run_puzzle_with_flags(
+        let (mut replay, conditions) = ParentReplay::new(
             &mut allocator,
-            parent_puzzle.ptr(),
+            parent_coin,
+            parent_puzzle,
             parent_solution,
-            MAINNET_CONSTANTS.max_block_cost_clvm,
             flags,
-        )?
-        .1;
-        let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
+        )?;
 
         let Some(create_coin) = conditions
             .into_iter()
@@ -153,14 +146,7 @@ impl ChildKind {
             return Ok(Self::Unknown);
         };
 
-        Self::from_parent_cached(
-            &mut allocator,
-            parent_coin,
-            parent_puzzle,
-            parent_solution,
-            create_coin,
-            &mut ParentReplay::new(output, flags),
-        )
+        Self::from_parent_cached(&mut allocator, create_coin, &mut replay)
     }
 
     pub fn parse_children(
@@ -184,65 +170,40 @@ impl ChildKind {
     ) -> Result<Vec<(Coin, Self)>, WalletError> {
         let mut allocator = Allocator::new();
 
-        let parent_puzzle_ptr = parent_puzzle.to_clvm(&mut allocator)?;
-        let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle_ptr);
-        let parent_solution = parent_solution.to_clvm(&mut allocator)?;
-
-        let output = run_puzzle_with_flags(
+        let (mut replay, conditions) = ParentReplay::new(
             &mut allocator,
-            parent_puzzle.ptr(),
+            parent_coin,
+            parent_puzzle,
             parent_solution,
-            MAINNET_CONSTANTS.max_block_cost_clvm,
             flags,
-        )?
-        .1;
-        let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
-
-        let mut replay = ParentReplay::new(output, flags);
+        )?;
 
         Ok(conditions
             .into_iter()
             .filter_map(Condition::into_create_coin)
             .filter_map(|create_coin| {
-                Self::from_parent_cached(
-                    &mut allocator,
-                    parent_coin,
-                    parent_puzzle,
-                    parent_solution,
-                    create_coin,
-                    &mut replay,
-                )
-                .ok()
-                .map(|kind| {
-                    (
-                        Coin::new(
-                            parent_coin.coin_id(),
-                            create_coin.puzzle_hash,
-                            create_coin.amount,
-                        ),
-                        kind,
-                    )
-                })
+                Self::from_parent_cached(&mut allocator, create_coin, &mut replay)
+                    .ok()
+                    .map(|kind| {
+                        (
+                            Coin::new(
+                                parent_coin.coin_id(),
+                                create_coin.puzzle_hash,
+                                create_coin.amount,
+                            ),
+                            kind,
+                        )
+                    })
             })
             .collect())
     }
 
     fn from_parent_cached(
         allocator: &mut Allocator,
-        parent_coin: Coin,
-        parent_puzzle: Puzzle,
-        parent_solution: NodePtr,
         create_coin: CreateCoin<NodePtr>,
         replay: &mut ParentReplay,
     ) -> Result<Self, WalletError> {
-        let mut kind = Self::from_parent_puzzle(
-            allocator,
-            parent_coin,
-            parent_puzzle,
-            parent_solution,
-            create_coin,
-            replay,
-        )?;
+        let mut kind = Self::from_parent_puzzle(allocator, create_coin, replay)?;
 
         if let Self::PartialOffer {
             p2_puzzle_hash,
@@ -252,7 +213,7 @@ impl ChildKind {
             && let Some(info) =
                 find_published_partial_offer(allocator, replay.output, *p2_puzzle_hash)
             && let Some(authorizing_puzzle_hash) =
-                authorizing_puzzle_hash(allocator, parent_coin, parent_puzzle, parent_solution)
+                authorizing_puzzle_hash(allocator, replay.coin, replay.puzzle, replay.solution)
         {
             *published = Some(PublishedPartialOffer {
                 info,
@@ -271,9 +232,9 @@ impl ChildKind {
                 fixed_conditions,
                 authorizing_puzzle_hash: authorizing_puzzle_hash(
                     allocator,
-                    parent_coin,
-                    parent_puzzle,
-                    parent_solution,
+                    replay.coin,
+                    replay.puzzle,
+                    replay.solution,
                 ),
             });
         }
@@ -321,12 +282,10 @@ impl ChildKind {
 
     fn from_parent_puzzle(
         allocator: &mut Allocator,
-        parent_coin: Coin,
-        parent_puzzle: Puzzle,
-        parent_solution: NodePtr,
         create_coin: CreateCoin<NodePtr>,
         replay: &mut ParentReplay,
     ) -> Result<Self, WalletError> {
+        let parent_coin = replay.coin;
         let coin = Coin::new(
             parent_coin.coin_id(),
             create_coin.puzzle_hash,
@@ -344,7 +303,7 @@ impl ChildKind {
             return Ok(Self::Launcher);
         }
 
-        match replay.cats(allocator, parent_coin, parent_puzzle, parent_solution) {
+        match replay.cats(allocator) {
             // If there was an error parsing the CAT, we can exit early.
             Err(error) => {
                 warn!("Invalid CAT: {}", error);
@@ -391,7 +350,7 @@ impl ChildKind {
         }
 
         if coin.amount % 2 == 1 {
-            match replay.nft(allocator, parent_coin, parent_puzzle, parent_solution) {
+            match replay.nft(allocator) {
                 // If there was an error parsing the NFT, we can exit early.
                 Err(error) => {
                     warn!("Invalid NFT: {}", error);
@@ -434,14 +393,7 @@ impl ChildKind {
                 Ok(None) => {}
             }
 
-            match replay.did(
-                allocator,
-                parent_coin,
-                parent_puzzle,
-                parent_solution,
-                coin,
-                create_coin.memos,
-            ) {
+            match replay.did(allocator, coin, create_coin.memos) {
                 // If there was an error parsing the DID, we can exit early.
                 Err(error) => {
                     warn!("Invalid DID: {}", error);
@@ -504,7 +456,7 @@ impl ChildKind {
                 Ok(None) => {}
             }
 
-            match replay.option(allocator, parent_coin, parent_puzzle, parent_solution) {
+            match replay.option(allocator) {
                 // If there was an error parsing the option contract, we can exit early.
                 Err(error) => {
                     warn!("Invalid option contract: {}", error);
@@ -1068,13 +1020,45 @@ mod tests {
         let child = did.child(p2_puzzle_hash, did.info.metadata, 1);
 
         let spend = ctx.take().remove(0);
-
-        Ok(ChildKind::from_parent(
+        // A nonzero DID mode runs the p2 puzzle, even when today's typed
+        // solution decoder doesn't recognize the value as Spend.
+        use chia_wallet_sdk::{
+            chia::puzzle_types::singleton::SingletonSolution, types::consensus_flags,
+        };
+        let solution = spend.solution.to_clvm(&mut ctx)?;
+        let mut outer = SingletonSolution::<NodePtr>::from_clvm(&ctx, solution)?;
+        let (_, rest) = <(u8, NodePtr)>::from_clvm(&ctx, outer.inner_solution)?;
+        outer.inner_solution = ctx.alloc(&(2_u8, rest))?;
+        let historical = ChildKind::from_parent_with_flags(
+            spend.coin,
+            &spend.puzzle_reveal,
+            &ctx.serialize(&outer)?,
+            child.coin,
+            consensus_flags(&MAINNET_CONSTANTS, Some(1)).to_clvm_flags(),
+        )?;
+        let current = ChildKind::from_parent(
             spend.coin,
             &spend.puzzle_reveal,
             &spend.solution,
             child.coin,
-        )?)
+        )?;
+        match (&historical, &current) {
+            (
+                ChildKind::Did {
+                    info: a,
+                    lineage_proof: al,
+                    clawback: ac,
+                },
+                ChildKind::Did {
+                    info: b,
+                    lineage_proof: bl,
+                    clawback: bc,
+                },
+            ) => assert_eq!((a, al, ac), (b, bl, bc)),
+            (ChildKind::Unknown, ChildKind::Unknown) => (),
+            _ => panic!("inconsistent DID transfer"),
+        }
+        Ok(current)
     }
 
     #[test]
