@@ -28,11 +28,13 @@ import {
 import { LoadingButton } from '@/components/ui/loading-button';
 import { FeeAmountInput } from '@/components/ui/masked-input';
 import { Switch } from '@/components/ui/switch';
+import { usePromptTurn } from '@/contexts/PromptTurnContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
 import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
+import { requestAttention } from '@/lib/attention';
 import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import {
@@ -53,6 +55,7 @@ import {
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
+import { OFFERS_PAGE } from '@/walletconnect/limits';
 import { useRejectExpiredRequests } from '@/walletconnect/useRejectExpiredRequests';
 import {
   approveChiaNamespace,
@@ -69,8 +72,6 @@ import {
 } from '@/walletconnect/sessions';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
-import { platform } from '@tauri-apps/plugin-os';
 import SignClient from '@walletconnect/sign-client';
 import { SessionTypes, SignClientTypes } from '@walletconnect/types';
 import BigNumber from 'bignumber.js';
@@ -110,22 +111,6 @@ interface JsonRpcError {
   code: number;
   message: string;
   data?: string;
-}
-
-/**
- * Asks the desktop window for attention, for a prompt the user should see. It
- * isn't awaited, so that a failure can't become the answer to a prompt which
- * is already showing.
- */
-function requestAttention() {
-  const os = platform();
-  if (os === 'macos' || os === 'windows' || os === 'linux') {
-    getCurrentWindow()
-      .requestUserAttention(UserAttentionType.Critical)
-      .catch((error) =>
-        console.warn('Failed to request window attention:', error),
-      );
-  }
 }
 
 /** The account of the wallet and network active in Sage now, if any. */
@@ -599,12 +584,18 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const promptId = pendingProposal?.proposal.id ?? pendingRequests[0]?.id;
+  const hasTurn = usePromptTurn(
+    'walletconnect',
+    promptId === undefined ? null : String(promptId),
+  );
+
   return (
     <WalletConnectContext.Provider
       value={{ pair, sessions, disconnect, connecting }}
     >
       {children}
-      {pendingProposal ? (
+      {!hasTurn ? null : pendingProposal ? (
         <ProposalDialog
           pending={pendingProposal}
           approve={approveProposal}
@@ -1390,7 +1381,7 @@ function ShareOfferDataWarning() {
 function ShareOffersDialog({
   params,
 }: CommandDialogProps<'chia_getAllOffers'>) {
-  const limit = params?.limit ?? 50;
+  const limit = params?.limit ?? OFFERS_PAGE.default;
   const first = (params?.offset ?? 0) + 1;
   const statuses = {
     pending: t`Pending`,

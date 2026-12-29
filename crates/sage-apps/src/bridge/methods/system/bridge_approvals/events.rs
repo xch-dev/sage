@@ -1,9 +1,7 @@
 use serde::Serialize;
 use specta::Type;
 
-use crate::{
-    PendingBridgeApproval, PendingBridgeApprovalView, SystemBridgeCapability, SystemRuntimeEvent,
-};
+use crate::{PendingBridgeApprovalView, SystemBridgeCapability, SystemRuntimeEvent};
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -12,10 +10,8 @@ pub struct BridgeApprovalsChangedEvent {
 }
 
 impl BridgeApprovalsChangedEvent {
-    pub(crate) fn new_from_list(approvals: Vec<PendingBridgeApproval>) -> Self {
-        Self {
-            approvals: approvals.into_iter().map(Into::into).collect(),
-        }
+    pub(crate) fn new_from_list(approvals: Vec<PendingBridgeApprovalView>) -> Self {
+        Self { approvals }
     }
 }
 

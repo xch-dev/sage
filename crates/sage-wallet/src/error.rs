@@ -298,6 +298,20 @@ impl WalletError {
             | Self::TryFromInt(..) => false,
         }
     }
+
+    /// Whether the spendable coins can't cover the amount. Combining coins can fix
+    /// [`CoinSelectionError::ExceededMaxCoins`], so it doesn't count.
+    pub fn is_insufficient_funds(&self) -> bool {
+        matches!(
+            self,
+            Self::InsufficientFunds
+                | Self::InsufficientCoins {
+                    error: CoinSelectionError::NoSpendableCoins
+                        | CoinSelectionError::InsufficientBalance(_),
+                    ..
+                }
+        )
+    }
 }
 
 /// The asset that coin selection ran short of.

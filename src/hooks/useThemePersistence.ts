@@ -28,7 +28,8 @@ export function useThemePersistence() {
 
       const { theme } = await commands.getSelectedTheme({});
 
-      if (theme) {
+      // A selection made while the config was loading takes precedence.
+      if (theme && getStoredTheme() === null) {
         lastSaved.current = theme;
         setTheme(theme);
       }

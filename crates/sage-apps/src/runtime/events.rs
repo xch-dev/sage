@@ -1,11 +1,11 @@
 use tauri::{AppHandle, State};
 
 use crate::{
-    AppsHostState, BridgeApprovalsChangedEvent, PendingBridgeApproval,
+    AppsHostState, BridgeApprovalsChangedEvent, PendingAppApproval,
     RuntimeManagerActiveTaskbarRuntimeChangedEvent, RuntimeManagerRuntimesChangedEvent,
-    RustBridgeResponse, SageAppRuntimeRecordView, SharedRuntime, SharedSageApp, WaitingRequest,
-    comms_debug, emit_bridge_response_to_app, emit_system_runtime_event_to_listeners,
-    list_pending_approvals, list_runtimes, resolve_running_app,
+    RustBridgeResponse, SageAppRuntimeRecordView, SharedRuntime, SharedSageApp, comms_debug,
+    emit_bridge_response_to_app, emit_system_runtime_event_to_listeners, list_pending_approvals,
+    list_runtimes, resolve_running_app,
 };
 
 pub(crate) async fn emit_bridge_approvals_changed(
@@ -20,22 +20,17 @@ pub(crate) async fn emit_bridge_approvals_changed(
     emit_system_runtime_event_to_listeners(app_handle, apps_state, event).await;
 }
 
-pub(crate) async fn emit_timeout_for_pending_approval(
+/// Sends the app the answer to an approval that ended without the user deciding.
+pub(crate) async fn answer_pending_approval(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
-    pending: &PendingBridgeApproval,
-    waiting_request: Option<WaitingRequest>,
+    pending: PendingAppApproval,
+    response: &RustBridgeResponse,
 ) -> Result<(), String> {
-    let response = RustBridgeResponse::error(
-        &pending.request.id,
-        "approval_timeout",
-        "Approval request timed out",
-    );
-
     // An app that hasn't subscribed is still waiting for its request to return.
-    if let Some(waiting_request) = waiting_request {
+    if let Some(waiting_request) = pending.waiting_request {
         return waiting_request
-            .send(response)
+            .send(response.clone())
             .map_err(|_| "the request stopped waiting".to_string());
     }
 
@@ -45,7 +40,7 @@ pub(crate) async fn emit_timeout_for_pending_approval(
 
     let app = running_app.with_app(SharedSageApp::clone);
 
-    emit_bridge_response_to_app(app_handle, &app, pending.registry_kind, &response)
+    emit_bridge_response_to_app(app_handle, &app, pending.registry_kind, response)
 }
 
 pub(crate) async fn emit_runtime_manager_runtimes_changed(
