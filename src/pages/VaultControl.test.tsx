@@ -417,7 +417,7 @@ it.each(['change', 'replace'])(
     }
     await backUpWords();
     await waitForButton(submit);
-    const back = screen.getAllByRole('button', { name: 'Back' }).at(-1);
+    const back = screen.getAllByRole('button', { name: 'Back' }).pop();
     if (!back) throw new Error('Expected a Back button on the review step');
     fireEvent.click(back);
     if (!replacing) fireEvent.click(button('Continue'));
