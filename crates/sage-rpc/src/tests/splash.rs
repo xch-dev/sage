@@ -179,11 +179,8 @@ async fn refuses_offers_that_should_not_be_shared() -> Result<()> {
     let offer = app.make_offer(make_offer(vec![xch(100)])).await?.offer_id;
     let id = hex::decode(&offer)?.try_into()?;
 
-    for status in [
-        OfferStatus::Pending,
-        OfferStatus::Completed,
-        OfferStatus::Cancelled,
-    ] {
+    // The wallet would make a pending offer active again, since its coins are confirmed.
+    for status in [OfferStatus::Completed, OfferStatus::Cancelled] {
         let wallet = app.sage.read().await.wallet()?;
         wallet.db.update_offer_status(id, status).await?;
 

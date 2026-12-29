@@ -60,6 +60,11 @@ interface OpenDialogProps {
   skippedCount: number;
 }
 
+interface OfferPreview {
+  label: string;
+  summary: OfferSummary;
+}
+
 interface RefusedOffer {
   offerId: string;
   reason: string;
@@ -101,7 +106,7 @@ function PartialTerms({ taker, partial }: OfferSummary) {
       {requiredFee.gt(0) && (
         <>
           {' '}
-          <Trans>Required fee per fill: {fee}.</Trans>
+          <Trans>Taker fee per fill: {fee}.</Trans>
         </>
       )}
     </span>
@@ -120,10 +125,8 @@ function OpenDialog({
 
   const [nodeUrl, setNodeUrl] = useState<string | null>(null);
   const [offerIds, setOfferIds] = useState(currentOfferIds);
-  /** What each offer trades, by its id, for those that could be loaded. */
-  const [labels, setLabels] = useState<Record<string, string>>({});
-  /** The same offers' summaries, for those that are partial. */
-  const [partials, setPartials] = useState<Record<string, OfferSummary>>({});
+  /** The offers that could be loaded by their ids, with what each trades. */
+  const [previews, setPreviews] = useState<Record<string, OfferPreview>>({});
   const [loadState, setLoadState] = useState<'loading' | 'retrying' | 'done'>(
     'loading',
   );
@@ -151,7 +154,7 @@ function OpenDialog({
 
   // Nothing is sent until it says what all of the offers trade.
   const isPreviewComplete =
-    loadState === 'done' && offerIds.every((id) => id in labels);
+    loadState === 'done' && offerIds.every((id) => id in previews);
 
   const remaining = offerIds.filter(
     (id) =>
@@ -162,7 +165,7 @@ function OpenDialog({
   const submittedCount = submitted.length;
   const remainingCount = remaining.length;
   const isFinished = remainingCount === 0;
-  const hasPartial = offerIds.some((id) => id in partials);
+  const hasPartial = offerIds.some((id) => previews[id]?.summary.partial);
   // It's worked out from the address that the offers are sent to.
   const isUnencrypted = nodeUrl !== null && isUnencryptedRemote(nodeUrl);
 
@@ -190,7 +193,11 @@ function OpenDialog({
         const { maker, taker } = remainingTrade(summary);
         const offered = describeAssets(maker);
         const requested = describeAssets(taker, hasUnknownTerms(summary));
-        return { id: offer_id, trade: t`${offered} for ${requested}` };
+        return {
+          id: offer_id,
+          summary,
+          trade: t`${offered} for ${requested}`,
+        };
       });
       const counts = new Map<string, number>();
       for (const { trade } of trades) {
@@ -198,19 +205,15 @@ function OpenDialog({
       }
 
       // Offers can trade the same things, but each has its own result.
-      setLabels(
+      setPreviews(
         Object.fromEntries(
-          trades.map(({ id, trade }) => [
-            id,
-            counts.get(trade) === 1 ? trade : `${trade} (${formatAddress(id)})`,
-          ]),
-        ),
-      );
-      setPartials(
-        Object.fromEntries(
-          records
-            .filter(({ summary }) => summary.partial)
-            .map(({ offer_id, summary }) => [offer_id, summary]),
+          trades.map(({ id, trade, summary }) => {
+            const label =
+              counts.get(trade) === 1
+                ? trade
+                : `${trade} (${formatAddress(id)})`;
+            return [id, { label, summary }];
+          }),
         ),
       );
       setLoadError(reason);
@@ -261,7 +264,7 @@ function OpenDialog({
   };
 
   const offerLabel = (offerId: string) =>
-    labels[offerId] ?? formatAddress(offerId);
+    previews[offerId]?.label ?? formatAddress(offerId);
 
   const offerResult = (offerId: string) => {
     if (submitted.includes(offerId)) return <Trans>Submitted</Trans>;
@@ -344,13 +347,13 @@ function OpenDialog({
               <div className='text-muted-foreground'>
                 {isMultiple ? <Trans>Offers</Trans> : <Trans>Offer</Trans>}
               </div>
-              <ul className='max-h-32 space-y-1 overflow-y-auto wrap-anywhere'>
+              <ul className='space-y-1 wrap-anywhere'>
                 {offerIds.map((offerId) => (
                   <li key={offerId} className='flex justify-between gap-3'>
                     <span>
                       {offerLabel(offerId)}
-                      {offerId in partials && (
-                        <PartialTerms {...partials[offerId]} />
+                      {previews[offerId]?.summary.partial && (
+                        <PartialTerms {...previews[offerId].summary} />
                       )}
                     </span>
                     {isMultiple && (
@@ -385,8 +388,8 @@ function OpenDialog({
             <p>
               <Plural
                 value={skippedCount}
-                one='# selected offer was left out. Only active offers that request something can be submitted, once their terms are known.'
-                other='# selected offers were left out. Only active offers that request something can be submitted, once their terms are known.'
+                one='# selected offer was left out. Only active offers that request something can be submitted. A partial offer also needs known terms and enough left to fill.'
+                other='# selected offers were left out. Only active offers that request something can be submitted. A partial offer also needs known terms and enough left to fill.'
               />
             </p>
           )}

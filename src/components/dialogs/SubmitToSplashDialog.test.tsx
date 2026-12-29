@@ -655,7 +655,7 @@ describe('SubmitToSplashDialog', () => {
     await open(['a']);
 
     expect(rows()).toEqual([
-      "1.2 A for 1.8 XCHPartial offer, showing what's left (40% filled). Smallest fill: 0.5 XCH. Required fee per fill: 0.001 XCH.",
+      "1.2 A for 1.8 XCHPartial offer, showing what's left (40% filled). Smallest fill: 0.5 XCH. Taker fee per fill: 0.001 XCH.",
     ]);
   });
 

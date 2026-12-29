@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 
-use crate::{Deadline, Result, Sage, is_hidden};
+use crate::{Deadline, Result, Sage, is_hidden, parse_coin_id};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -73,7 +73,9 @@ pub enum SplashError {
     #[error("The Splash node refused the offer: {0}")]
     Refused(String),
 
-    #[error("The Splash node refused the partial offer, which needs Splash 0.3.0 or newer: {0}")]
+    #[error(
+        "The Splash node refused the partial offer: {0}. If it's older than Splash 0.3.0, update it and submit the offer again."
+    )]
     PartialRefused(String),
 }
 
@@ -147,13 +149,7 @@ impl Sage {
             .await?
             .offer;
 
-        match record.status {
-            OfferRecordStatus::Active => {}
-            OfferRecordStatus::Expired => return Err(SplashError::OfferExpired.into()),
-            OfferRecordStatus::Pending
-            | OfferRecordStatus::Completed
-            | OfferRecordStatus::Cancelled => return Err(SplashError::OfferNotActive.into()),
-        }
+        check_status(record.status)?;
 
         match &record.summary.partial {
             // One that was found on chain has no offer string to send, and may request something
@@ -161,19 +157,21 @@ impl Sage {
             Some(partial) if !partial.is_verified || record.offer.is_empty() => {
                 return Err(SplashError::UnknownTerms.into());
             }
-            // What's left can be too little for a fill, or in a coin that isn't synced again yet.
-            Some(partial)
-                if partial
-                    .remaining_requested_amount
-                    .as_ref()
-                    .is_none_or(|amount| *amount == Amount::u64(0)) =>
-            {
-                return Err(SplashError::NothingToFill.into());
-            }
             None if !record.summary.taker.iter().any(has_value) => {
                 return Err(SplashError::NothingRequested.into());
             }
             _ => {}
+        }
+
+        // What's left can be too little for a fill, or in a coin that isn't synced again yet.
+        if let Some(partial) = &record.summary.partial
+            && (partial
+                .remaining_requested_amount
+                .as_ref()
+                .is_none_or(|amount| *amount == Amount::u64(0))
+                || !self.is_unspent(partial.coin_id.as_deref()).await?)
+        {
+            return Err(SplashError::NothingToFill.into());
         }
 
         // The saved status is updated in the background, so it can still be active.
@@ -190,12 +188,37 @@ impl Sage {
             .await
             .map_err(|error| match error {
                 SplashError::Refused(reason) if record.kind == OfferKind::Partial => {
-                    SplashError::PartialRefused(reason)
+                    SplashError::PartialRefused(reason.trim_end_matches('.').to_string())
                 }
                 error => error,
             })?;
 
         Ok(SubmitOfferToSplashResponse {})
+    }
+
+    /// Whether the coin of a partial offer is on chain and unspent. While the wallet reads the
+    /// offer's spends again, such as in a resync, the offer goes back to a coin that's spent.
+    async fn is_unspent(&self, coin_id: Option<&str>) -> Result<bool> {
+        let Some(coin_id) = coin_id else {
+            return Ok(false);
+        };
+
+        let coin_id = parse_coin_id(coin_id.to_string())?;
+        let heights = self.wallet()?.db.coin_heights_by_ids(&[coin_id]).await?;
+
+        Ok(heights
+            .get(&coin_id)
+            .is_some_and(|coin| coin.created_height.is_some() && coin.spent_height.is_none()))
+    }
+}
+
+fn check_status(status: OfferRecordStatus) -> SplashResult<()> {
+    match status {
+        OfferRecordStatus::Active => Ok(()),
+        OfferRecordStatus::Expired => Err(SplashError::OfferExpired),
+        OfferRecordStatus::Pending
+        | OfferRecordStatus::Completed
+        | OfferRecordStatus::Cancelled => Err(SplashError::OfferNotActive),
     }
 }
 
@@ -408,6 +431,25 @@ mod tests {
 
         for url in ["http://192.168.1.20:4000", "https://localhost.example.com"] {
             assert!(!is_this_device(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn only_active_offers_can_be_submitted() {
+        for (status, expected) in [
+            (OfferRecordStatus::Active, Ok(())),
+            (OfferRecordStatus::Expired, Err(SplashError::OfferExpired)),
+            (OfferRecordStatus::Pending, Err(SplashError::OfferNotActive)),
+            (
+                OfferRecordStatus::Completed,
+                Err(SplashError::OfferNotActive),
+            ),
+            (
+                OfferRecordStatus::Cancelled,
+                Err(SplashError::OfferNotActive),
+            ),
+        ] {
+            assert_eq!(check_status(status), expected);
         }
     }
 

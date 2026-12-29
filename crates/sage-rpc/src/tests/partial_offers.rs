@@ -13,11 +13,11 @@ use sage::SplashError;
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
     GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
-    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync,
+    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, OfferSummary, Resync,
     SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
 };
 use sage_database::OfferStatus;
-use sage_wallet::{decode_partial_offer_coin, incremental_sync};
+use sage_wallet::{decode_partial_offer_coin, incremental_sync, rewind_partial_offer};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -665,6 +665,14 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     Ok(())
 }
 
+/// Whether the partial offer still holds this much of what it offers.
+fn has_left(summary: &OfferSummary, amount: u64) -> bool {
+    summary
+        .partial
+        .as_ref()
+        .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(amount))
+}
+
 /// Every offer that the Splash node received, in order.
 fn sent_offers(splash: &MockSplash) -> Vec<Value> {
     splash
@@ -687,10 +695,9 @@ async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
     let id = hex::decode(&offer_id)?.try_into()?;
     wait_for_offer(&app, &offer_id, is_active).await?;
 
-    // Its funds aren't locked on chain until it's confirmed, and it can't be filled once it ends.
+    // It can't be filled once it ends.
     let wallet = app.sage.read().await.wallet()?;
     for (status, error) in [
-        (OfferStatus::Pending, SplashError::OfferNotActive),
         (OfferStatus::Completed, SplashError::OfferNotActive),
         (OfferStatus::Cancelled, SplashError::OfferNotActive),
         (OfferStatus::Expired, SplashError::OfferExpired),
@@ -720,29 +727,18 @@ async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
         refused,
         SplashError::PartialRefused("Invalid offer format".to_string())
     );
-    assert!(refused.to_string().contains("0.3.0"));
+    assert!(refused.to_string().contains("older than Splash 0.3.0"));
     splash.respond(StatusCode::OK, r#"{"success":true}"#);
 
     app.login(Login { fingerprint: bob }).await?;
     app.wait_for_coins().await;
     app.take_offer(take(&encoded, Some(100), true)).await?;
-    wait_for_view(&app, &encoded, |view| {
-        view.offer
-            .partial
-            .as_ref()
-            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(400))
-    })
-    .await?;
+    wait_for_view(&app, &encoded, |view| has_left(&view.offer, 400)).await?;
 
     // What's sent after a fill describes the coin that holds what's left.
     app.login(Login { fingerprint: alice }).await?;
     let record = wait_for_offer(&app, &offer_id, |record| {
-        is_active(record)
-            && record
-                .summary
-                .partial
-                .as_ref()
-                .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(400))
+        is_active(record) && has_left(&record.summary, 400)
     })
     .await?;
     assert_ne!(record.offer, encoded);
@@ -754,6 +750,30 @@ async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
     );
     let sent = decode_partial_offer_coin(&record.offer)?;
     assert_eq!(sent.coin.amount, 400);
+
+    // Reading the fills again starts from the first coin, which looks like the whole offer until
+    // its spend is found. Without a peer, it stays that way.
+    {
+        let sage = app.sage.read().await;
+        let mut peers = sage.peer_state.lock().await;
+        for peer in peers.peers() {
+            peers.remove_peer(peer.socket_addr().ip());
+        }
+    }
+    let first_coin = decode_partial_offer_coin(&encoded)?.coin;
+    let wallet = app.sage.read().await.wallet()?;
+    let mut tx = wallet.db.tx().await?;
+    rewind_partial_offer(&mut tx, CoinState::new(first_coin, None, Some(1))).await?;
+    tx.commit().await?;
+
+    let record = offer(&app, &offer_id).await?;
+    assert!(is_active(&record));
+    assert_eq!(record.offer, encoded);
+    assert_eq!(
+        submit(&app, &offer_id, &splash.url).await,
+        Err(SplashError::NothingToFill)
+    );
+    assert_eq!(splash.requests().len(), 3);
 
     Ok(())
 }
@@ -816,22 +836,11 @@ async fn test_partial_offer_with_nothing_to_fill_is_not_submitted_to_splash() ->
     app.wait_for_coins().await;
     app.take_offer(take(&response.offer, Some(200), true))
         .await?;
-    wait_for_view(&app, &response.offer, |view| {
-        view.offer
-            .partial
-            .as_ref()
-            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(200))
-    })
-    .await?;
+    wait_for_view(&app, &response.offer, |view| has_left(&view.offer, 200)).await?;
 
     app.login(Login { fingerprint: alice }).await?;
     wait_for_offer(&app, &response.offer_id, |record| {
-        is_active(record)
-            && record
-                .summary
-                .partial
-                .as_ref()
-                .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(200))
+        is_active(record) && has_left(&record.summary, 200)
     })
     .await?;
 
@@ -876,13 +885,7 @@ async fn test_partial_offer_view_adds_up_its_fills() -> Result<()> {
     app.wait_for_coins().await;
 
     // The taker sees what the fill paid, not what the difference in what's left suggests.
-    let view = wait_for_view(&app, &encoded, |view| {
-        view.offer
-            .partial
-            .as_ref()
-            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(2))
-    })
-    .await?;
+    let view = wait_for_view(&app, &encoded, |view| has_left(&view.offer, 2)).await?;
     let partial = view.offer.partial.expect("partial offer details");
     assert_eq!(partial.filled_requested_amount, Amount::u64(5));
     assert_eq!(partial.filled_offered_amount, Amount::u64(1));
