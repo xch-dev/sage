@@ -337,21 +337,10 @@ async fn asset_balance_tracks_the_open_vaults_custody_key() -> Result<()> {
 #[tokio::test]
 async fn asset_balance_shows_nothing_spendable_for_a_closed_vault() -> Result<()> {
     let (app, _, _) = super::vault_offers::setup().await?;
-    super::vault_keys::disconnect(&app).await;
-    let wallet = app.sage.read().await.wallet()?;
-    let mut tx = wallet.db.tx().await?;
-    let history = tx.vault_history(wallet.launcher_id()?).await?;
-    let tip = history
-        .current()
-        .expect("the open vault has a current coin");
-    let height = tip.created_height.expect("confirmed");
-    tx.upsert_vault_coin(
-        chia_wallet_sdk::prelude::CoinState::new(tip.coin, Some(height + 1), Some(height)),
-        tip.inner_puzzle_hash,
-    )
-    .await?;
-    tx.set_vault_melted(tip.coin.coin_id(), true).await?;
-    tx.commit().await?;
+    assert_balance(&balance(&app, None, None).await?, 3_000, 3_000, 2);
+
+    // Close the vault on the simulated chain so a concurrent sync sees the same history.
+    super::vault_recovery::close_elsewhere(&app).await?;
     assert_balance(&balance(&app, None, None).await?, 3_000, 0, 0);
     Ok(())
 }

@@ -751,6 +751,20 @@ async fn replace_elsewhere(app: &TestApp, target: &VaultConfig) -> Result<()> {
     .await
 }
 
+pub(super) async fn close_elsewhere(app: &TestApp) -> Result<()> {
+    spend_elsewhere(app, 1, |ctx, vault, status| {
+        let delegated = ctx.delegated_spend(Conditions::new().melt_singleton(None))?;
+        let layout = status.layout.as_ref().expect("known");
+        let spend = spend_custody_side(ctx, layout, delegated, &[secret_key(1).public_key()])?;
+        vault.spend(ctx, &spend)?;
+        Ok(())
+    })
+    .await?;
+    refresh(app).await?;
+    wait_for(app, |info| info.state == VaultState::Closed).await?;
+    Ok(())
+}
+
 async fn refresh(app: &TestApp) -> Result<()> {
     update_peak(app).await;
     app.sage.write().await.switch_wallet().await?;
