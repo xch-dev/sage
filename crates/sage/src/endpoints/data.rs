@@ -28,6 +28,7 @@ use sage_api::{
 use sage_database::{
     AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftFilter, NftGroupSearch, NftRow,
     NftSortMode, OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
+    TransactionSearch,
 };
 use sage_wallet::WalletKind;
 
@@ -581,9 +582,15 @@ impl Sage {
 
         let mut transactions = Vec::new();
 
+        let search =
+            req.find_value
+                .map(|value| match self.parse_address(value.trim().to_string()) {
+                    Ok(hash) => TransactionSearch::Address(hash),
+                    Err(_) => TransactionSearch::Text(value),
+                });
         let (transaction_records, total) = wallet
             .db
-            .transactions(req.find_value, req.ascending, req.limit, req.offset)
+            .transactions(search, req.ascending, req.limit, req.offset)
             .await?;
 
         for row in transaction_records {

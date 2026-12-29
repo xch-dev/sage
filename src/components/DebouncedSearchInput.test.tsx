@@ -92,6 +92,30 @@ describe('DebouncedSearchInput', () => {
     expect(onChange).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the latest edit when the same query was submitted twice', () => {
+    const onChange = vi.fn();
+    const field = (value: string | null) => (
+      <DebouncedSearchInput
+        value={value}
+        onChange={onChange}
+        placeholder='Search'
+      />
+    );
+    const { rerender } = render(field(null));
+    for (const value of ['42', '', '42']) {
+      fireEvent.change(input(), { target: { value } });
+      act(() => vi.advanceTimersByTime(400));
+    }
+
+    fireEvent.change(input(), { target: { value: '423' } });
+    rerender(field('42'));
+    rerender(field(null));
+    rerender(field('42'));
+    act(() => vi.advanceTimersByTime(400));
+    expect(input()).toHaveProperty('value', '423');
+    expect(onChange.mock.calls).toEqual([['42'], [null], ['42'], ['423']]);
+  });
+
   it('external clear during pending debounce does not resurrect the old query', () => {
     const onChange = vi.fn();
     const { rerender } = render(
