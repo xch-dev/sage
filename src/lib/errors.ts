@@ -1,5 +1,16 @@
 import type { CustomError } from '@/contexts/ErrorContext';
-import { t } from '@lingui/core/macro';
+import { i18n } from '@lingui/core';
+import { msg } from '@lingui/core/macro';
+
+// Initialization can fail before the first catalog loads. Lingui can't translate
+// yet, and production builds may omit the source text from the descriptor.
+function missingDetails(): string {
+  const fallback = 'Something went wrong, but no details were given.';
+  if (!i18n.locale) return fallback;
+
+  const descriptor = msg`Something went wrong, but no details were given.`;
+  return i18n._({ ...descriptor, message: fallback });
+}
 
 /** The value if it has any visible text. */
 function text(value: unknown): string | null {
@@ -22,10 +33,7 @@ export function toCustomError(e: unknown): CustomError {
     ...error,
     kind: error.kind ?? 'internal',
     reason:
-      text(error.reason) ??
-      text(error.message) ??
-      text(e) ??
-      t`Something went wrong, but no details were given.`,
+      text(error.reason) ?? text(error.message) ?? text(e) ?? missingDetails(),
   };
 }
 

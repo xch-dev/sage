@@ -65,6 +65,17 @@ export interface ErrorDialogProps {
 }
 
 export default function ErrorDialog({ error, setError }: ErrorDialogProps) {
+  // Only replace the main message with details we can actually display.
+  const recipients = Array.isArray(error?.recipients)
+    ? error.recipients.filter(
+        (entry) =>
+          typeof entry?.recipient === 'string' &&
+          entry.recipient.trim() &&
+          typeof entry.reason === 'string' &&
+          entry.reason.trim(),
+      )
+    : [];
+
   let kind: string | null;
 
   switch (error?.kind) {
@@ -123,12 +134,12 @@ export default function ErrorDialog({ error, setError }: ErrorDialogProps) {
         <DialogHeader>
           <DialogTitle>{kind ? `${kind} ` : ''}Error</DialogTitle>
           <DialogDescription className='wrap-break-word hyphens-auto'>
-            {error?.recipients?.length ? null : error?.reason}
+            {recipients.length ? null : error?.reason}
           </DialogDescription>
         </DialogHeader>
-        {error?.recipients?.length ? (
+        {recipients.length ? (
           <div className='space-y-2 max-h-[50vh] overflow-auto text-sm'>
-            {error.recipients.map((recipient) => (
+            {recipients.map((recipient) => (
               <div
                 key={recipient.recipient}
                 className='rounded-md border p-2 space-y-1'

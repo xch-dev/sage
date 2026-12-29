@@ -107,6 +107,35 @@ describe('ErrorProvider', () => {
     expect(screen.queryByText('Some recipients are invalid')).toBeNull();
   });
 
+  it.each([
+    { recipients: 'invalid' },
+    { recipients: [null] },
+    { recipients: [{ recipient: ' ', reason: 'Bad address' }] },
+    { recipients: [{ recipient: '@alice', reason: {} }] },
+    { recipients: [{ recipient: '@alice', reason: '  ' }] },
+  ])(
+    'shows the reason when no recipient details are usable ($recipients)',
+    ({ recipients }) => {
+      report({ kind: 'recipient', reason: 'Check recipients', recipients });
+
+      expect(screen.getByText('Check recipients')).toBeTruthy();
+    },
+  );
+
+  it('keeps usable recipient details alongside malformed ones', () => {
+    report({
+      kind: 'recipient',
+      recipients: [
+        { recipient: {}, reason: 'Bad address' },
+        { recipient: '@alice', kind: 'invalid', reason: 'Handle not found' },
+      ],
+    });
+
+    expect(screen.getByText('@alice')).toBeTruthy();
+    expect(screen.getByText('Handle not found')).toBeTruthy();
+    expect(screen.queryByText('Bad address')).toBeNull();
+  });
+
   it('shows queued errors one at a time', () => {
     report('First');
     report(new Error('Second'));
