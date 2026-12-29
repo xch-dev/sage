@@ -620,20 +620,14 @@ impl SyncManager {
                 let message =
                     NewPeakWallet::from_bytes(&message.data).map_err(ClientError::from)?;
 
-                let previous_peak = {
-                    let mut state = self.state.lock().await;
-                    let previous_peak = state.peak_of(ip).map(|(height, _)| height);
-                    state.update_peak(ip, message.height, message.header_hash);
-                    previous_peak
-                };
+                let rolled_back_from = self.state.lock().await.record_peak(ip, &message);
 
                 // When the chain is extended, the fork point is the previous peak. A fork point
                 // below it means blocks were rolled back, so handle mappings verified against
                 // them must be verified again. The peer can only have rolled back blocks up to
                 // its previous peak, so a lagging peer doesn't affect anything verified above.
                 if let Some(wallet) = self.wallet.as_ref()
-                    && let Some(previous_peak) = previous_peak
-                    && message.fork_point_with_previous_peak < previous_peak
+                    && let Some(previous_peak) = rolled_back_from
                 {
                     let fork = message.fork_point_with_previous_peak;
                     if let Err(error) = wallet

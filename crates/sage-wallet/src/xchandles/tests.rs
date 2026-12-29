@@ -1,9 +1,12 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::{cell::Cell, collections::VecDeque, future::pending, sync::Mutex, time::Duration};
 
 use chia_wallet_sdk::{
-    chia::puzzle_types::{
-        EveProof, LineageProof, Proof,
-        singleton::{SingletonArgs, SingletonSolution},
+    chia::{
+        protocol::NewPeakWallet,
+        puzzle_types::{
+            EveProof, LineageProof, Proof,
+            singleton::{SingletonArgs, SingletonSolution},
+        },
     },
     clvm_utils::tree_hash_atom,
     driver::Slot,
@@ -13,15 +16,33 @@ use chia_wallet_sdk::{
         SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce, XchandlesUpdateSlotValue,
     },
 };
+use tokio::{
+    sync::Mutex as AsyncMutex,
+    time::{Instant, pause, resume, sleep, timeout},
+};
 
-use crate::WalletPeer;
+use crate::{HeaderInfo, PeerState, WalletError, WalletPeer, unresponsive_peer};
 
 use super::*;
 
 const FAR_FUTURE: u64 = 4_000_000_000;
 
+fn peer_state(peers: &[WalletPeer]) -> AsyncMutex<PeerState> {
+    let mut state = PeerState::default();
+    state.set_peers_at_peak(peers);
+    AsyncMutex::new(state)
+}
+
 fn genesis_challenge() -> Bytes32 {
     TESTNET11_CONSTANTS.genesis_challenge
+}
+
+fn header(timestamp: u64) -> HeaderInfo {
+    HeaderInfo {
+        hash: Bytes32::default(),
+        previous_hash: Bytes32::default(),
+        timestamp: Some(timestamp),
+    }
 }
 
 fn tip(timestamp: u64) -> ChainTip {
@@ -311,15 +332,23 @@ impl Setup {
     }
 }
 
-struct MockIndex(Mutex<VecDeque<HandleResponse>>);
+struct MockIndex {
+    responses: Mutex<VecDeque<HandleResponse>>,
+    calls: Cell<usize>,
+    delay: Duration,
+}
 
 impl MockIndex {
     fn new(responses: impl IntoIterator<Item = HandleResponse>) -> Self {
-        Self(Mutex::new(responses.into_iter().collect()))
+        Self {
+            responses: Mutex::new(responses.into_iter().collect()),
+            calls: Cell::new(0),
+            delay: Duration::ZERO,
+        }
     }
 
     fn remaining(&self) -> usize {
-        self.0.lock().unwrap().len()
+        self.responses.lock().unwrap().len()
     }
 }
 
@@ -328,13 +357,20 @@ impl XchandlesIndex for MockIndex {
         &self,
         _handle: &Handle,
     ) -> impl Future<Output = Result<HandleResponse, XchandlesApiError>> + Send {
+        self.calls.set(self.calls.get() + 1);
         let response = self
-            .0
+            .responses
             .lock()
             .unwrap()
             .pop_front()
             .ok_or(XchandlesApiError::IndexStale);
-        std::future::ready(response)
+        let delay = self.delay;
+        async move {
+            if !delay.is_zero() {
+                sleep(delay).await;
+            }
+            response
+        }
     }
 }
 
@@ -511,6 +547,381 @@ async fn test_expired_handle_is_rejected() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn retry_cannot_verify_a_coin_already_seen_spent() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let id = setup.nft.coin.coin_id();
+    let parent = setup.nft.coin.parent_coin_info;
+    let slot = setup.slot.coin.coin_id();
+    let old = setup.sim.lock().await.coin_state(id).unwrap();
+    let next = setup.sim.lock().await.bls(0);
+    let child = transfer_nft(&setup.sim, &setup.nft, &setup.owner, next.puzzle_hash).await?;
+    let child_id = child.coin.coin_id();
+    let old_child = setup.sim.lock().await.coin_state(child_id).unwrap();
+    let _ = transfer_nft(&setup.sim, &child, &next, Bytes32::new([5; 32])).await?;
+
+    let first = unresponsive_peer().await?;
+    let second = unresponsive_peer().await?;
+    let sim = setup.sim.lock().await;
+    let states = [slot, parent, id, child_id].map(|id| (id, sim.coin_state(id).unwrap()));
+    let spends = [parent, id].map(|id| (id, sim.coin_spend(id).unwrap()));
+    drop(sim);
+    pause();
+
+    // The first peer may stop answering when asked for the child, or after
+    // returning the spent child but before providing the spend that created it.
+    let indexed_child = response(
+        setup.registry.launcher_id,
+        &setup.handle,
+        &setup.slot,
+        &child,
+    );
+    for (stale, count, entry, fork) in [
+        (old, 3, setup.response(), false),
+        (old_child, 4, setup.response(), false),
+        (old, 3, indexed_child, false),
+        (old, 3, setup.response(), true),
+    ] {
+        let mut alternate = states;
+        alternate[count - 1].1 = stale;
+        let peers = [
+            first.with_pending(
+                states[..count].iter().copied().collect(),
+                [spends[0].clone()].into(),
+            ),
+            second.with_pending(
+                alternate[..count].iter().copied().collect(),
+                spends.clone().into(),
+            ),
+        ];
+        let state = peer_state(&peers);
+        let current = &state;
+        let backup = second.socket_addr();
+        let held = Cell::new(None);
+        let result = timeout(
+            RESOLVE_TIMEOUT,
+            resolve_handle(
+                &MockIndex::new([entry]),
+                current,
+                genesis_challenge(),
+                setup.registry.launcher_id,
+                &setup.handle,
+                async |peer, height| {
+                    // A change of fork cannot make conflicting spend evidence safe to cache.
+                    if fork && peer.socket_addr() == backup {
+                        let mut state = current.lock().await;
+                        let ip = state.ip_for_peer(peer);
+                        state.update_peak(ip, height, Bytes32::new([9; 32]));
+                        // A conflict must not wait for the peer-state lock.
+                        held.set(Some(state));
+                    }
+                    Ok(header(1000))
+                },
+            ),
+        )
+        .await?;
+        let Err(error) = result else {
+            anyhow::bail!("accepted a spent owner coin at step {count}")
+        };
+        assert!(
+            matches!(error, XchandlesError::ConflictingSpend(coin) if coin == stale.coin.coin_id()),
+            "{error:?}"
+        );
+        assert!(error.is_rejection());
+        assert!(!error.is_unavailable());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_must_follow_the_announced_headers() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let primary = unresponsive_peer().await?;
+    let state = peer_state(&[primary.clone(), setup.peer.clone()]);
+    let first = primary.socket_addr();
+    let peak = Bytes32::new([3; 32]);
+    {
+        let mut state = state.lock().await;
+        for peer in [&primary, &setup.peer] {
+            let ip = state.ip_for_peer(peer);
+            state.update_peak(ip, 10, peak);
+        }
+    }
+    // The peak announcement is unchanged, but the block reply can already
+    // reflect a reorg. Also check the link to a preceding transaction block.
+    let previous = Bytes32::new([2; 32]);
+    for mismatch in [Some(10), Some(9), None] {
+        let result = resolve_handle(
+            &MockIndex::new([setup.response()]),
+            &state,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            async |peer, height| {
+                if peer.socket_addr() == first {
+                    return Err(WalletError::PeerMisbehaved);
+                }
+                Ok(HeaderInfo {
+                    hash: if Some(height) == mismatch {
+                        Bytes32::new([1; 32])
+                    } else if height == 10 {
+                        peak
+                    } else {
+                        previous
+                    },
+                    previous_hash: previous,
+                    timestamp: (height == 9).then_some(1000),
+                })
+            },
+        )
+        .await;
+        if let Some(height) = mismatch {
+            assert!(
+                matches!(result, Err(XchandlesError::Wallet(WalletError::Reorg))),
+                "accepted a conflicting block at {height}"
+            );
+        } else {
+            let verified = result?;
+            assert_eq!(verified.tip.height, 9);
+            assert_eq!(verified.resolved_coin_id, setup.nft.coin.coin_id());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_cannot_verify_after_a_fork() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    for (height, fork, timestamp) in [
+        (10, 9, 1000),
+        (10, 9, FAR_FUTURE),
+        (11, 9, 1000),
+        (11, 9, FAR_FUTURE),
+        (11, 10, 1000),
+        (11, 10, FAR_FUTURE),
+    ] {
+        let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
+        let alternate = setup.peer.socket_addr();
+        let peers = &state;
+        let result = resolve_handle(
+            &MockIndex::new([setup.response()]),
+            peers,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            async |peer, _| {
+                if peer.socket_addr() != alternate {
+                    return Err(WalletError::PeerMisbehaved);
+                }
+                let mut state = peers.lock().await;
+                let ip = state.ip_for_peer(peer);
+                let peak = NewPeakWallet::new(Bytes32::new([9; 32]), height, 1, fork);
+                assert_eq!(state.record_peak(ip, &peak), (fork < 10).then_some(10));
+                Ok(header(timestamp))
+            },
+        )
+        .await;
+        if fork < 10 {
+            assert!(
+                matches!(result, Err(XchandlesError::Wallet(WalletError::Reorg))),
+                "{result:?}"
+            );
+        } else if timestamp == FAR_FUTURE {
+            assert!(matches!(result, Err(XchandlesError::Expired { .. })));
+        } else {
+            assert_eq!(result?.resolved_coin_id, setup.nft.coin.coin_id());
+        }
+        let state = peers.lock().await;
+        let ip = state.ip_for_peer(&setup.peer);
+        assert_eq!(state.peak_of(ip).unwrap().0, height);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disconnected_alternate_cannot_verify_or_reject() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    for (timestamp, mismatch) in [(1000, false), (FAR_FUTURE, false), (1000, true)] {
+        let state = peer_state(&[unresponsive_peer().await?, setup.peer.clone()]);
+        let result = resolve_handle(
+            &MockIndex::new([setup.response()]),
+            &state,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            async |peer, _| {
+                if !peer.same_connection(&setup.peer) {
+                    return Err(WalletError::PeerMisbehaved);
+                }
+                let mut state = state.lock().await;
+                let ip = state.ip_for_peer(peer);
+                state.remove_peer(ip);
+                let mut block = header(timestamp);
+                if mismatch {
+                    block.hash = Bytes32::new([9; 32]);
+                }
+                Ok(block)
+            },
+        )
+        .await;
+        if mismatch {
+            assert!(matches!(
+                result,
+                Err(XchandlesError::Wallet(WalletError::Reorg))
+            ));
+        } else {
+            assert!(matches!(result, Err(XchandlesError::NoPeers)));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retrying_a_missing_slot_fetches_a_fresh_tip() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let empty = PeerSimulator::new().await?;
+    let peers = [WalletPeer::new(empty.connect().await?), setup.peer.clone()];
+    let index = MockIndex::new([setup.response()]);
+    let verified = resolve_handle(
+        &index,
+        &peer_state(&peers),
+        genesis_challenge(),
+        setup.registry.launcher_id,
+        &setup.handle,
+        async |peer, _| {
+            Ok(if peer.socket_addr() == setup.peer.socket_addr() {
+                header(1001)
+            } else {
+                header(1000)
+            })
+        },
+    )
+    .await?;
+    assert_eq!(verified.tip, tip(1001));
+    assert_eq!(verified.resolved_puzzle_hash, setup.owner.puzzle_hash);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_handle_and_api_failures_are_not_retried() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let peers = [setup.peer.clone(), unresponsive_peer().await?];
+    let index = MockIndex::new([setup.response()]);
+    let state = peer_state(&peers);
+    let checked = Cell::new(false);
+    let lookup = || {
+        resolve_handle(
+            &index,
+            &state,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            async |peer, _| {
+                assert!(
+                    !checked.replace(true),
+                    "the API failure should skip verification"
+                );
+                assert_eq!(peer.socket_addr(), setup.peer.socket_addr());
+                Ok(header(FAR_FUTURE))
+            },
+        )
+    };
+    assert!(matches!(
+        lookup().await,
+        Err(XchandlesError::Expired { .. })
+    ));
+    assert!(matches!(
+        lookup().await,
+        Err(XchandlesError::Api(XchandlesApiError::IndexStale))
+    ));
+    assert_eq!(index.calls.get(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_verification_leaves_time_for_one_alternate() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let mut index = MockIndex::new([setup.response()]);
+    index.delay = Duration::from_secs(9);
+    let peers = [
+        unresponsive_peer().await?,
+        unresponsive_peer().await?,
+        setup.peer,
+    ];
+    pause();
+    let start = Instant::now();
+    let first = peers[0].socket_addr();
+    let second = peers[1].socket_addr();
+    let state = peer_state(&peers[2..]);
+    let lookup = timeout(
+        RESOLVE_TIMEOUT,
+        resolve_handle(
+            &index,
+            &state,
+            genesis_challenge(),
+            setup.registry.launcher_id,
+            &setup.handle,
+            async |peer, _| {
+                if peer.socket_addr() == first {
+                    pending().await
+                } else {
+                    assert_eq!(peer.socket_addr(), second);
+                    Err(WalletError::PeerMisbehaved)
+                }
+            },
+        ),
+    );
+    let (result, ()) = tokio::join!(lookup, async {
+        // The original peer disappears while the index answers. Another
+        // connection catches up while the replacement peer is still silent.
+        sleep(Duration::from_secs(2)).await;
+        state.lock().await.set_peers_at_peak(&peers[..1]);
+        sleep(Duration::from_secs(8)).await;
+        state.lock().await.set_peers_at_peak(&peers);
+    });
+    assert!(matches!(
+        result?,
+        Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
+    ));
+    // Nine seconds at the index, then half of the six seconds left.
+    assert!(start.elapsed().abs_diff(Duration::from_secs(12)) < Duration::from_millis(10));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_peer_keeps_the_full_lookup_budget() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let state = peer_state(&[setup.peer.clone(), unresponsive_peer().await?]);
+    let index = MockIndex::new([setup.response()]);
+    pause();
+    let start = Instant::now();
+    let first = setup.peer.socket_addr();
+    let checked = Cell::new(false);
+    let lookup = resolve_handle(
+        &index,
+        &state,
+        genesis_challenge(),
+        setup.registry.launcher_id,
+        &setup.handle,
+        async |peer, _| {
+            assert!(!checked.replace(true));
+            assert_eq!(peer.socket_addr(), first);
+            sleep(Duration::from_secs(8)).await;
+            Err(WalletError::PeerMisbehaved)
+        },
+    );
+    let (result, ()) = tokio::join!(lookup, async {
+        sleep(Duration::from_secs(2)).await;
+        state.lock().await.set_peers_at_peak(&[setup.peer]);
+    });
+    assert!(start.elapsed().abs_diff(Duration::from_secs(8)) < Duration::from_millis(10));
+    assert!(matches!(
+        result,
+        Err(XchandlesError::Wallet(WalletError::PeerMisbehaved))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
     let mut setup = Setup::new().await?;
     let stale = setup.response();
@@ -537,11 +948,11 @@ async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
     let index = MockIndex::new([stale, fresh]);
     let verified = resolve_handle(
         &index,
-        &setup.peer,
+        &peer_state(std::slice::from_ref(&setup.peer)),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        async { Ok(tip(1000)) },
+        async |_, _| Ok(header(1000)),
     )
     .await?;
 
@@ -549,6 +960,52 @@ async fn test_spent_slot_is_fetched_again() -> anyhow::Result<()> {
     assert_eq!(verified.slot_coin_id, setup.slot.coin.coin_id());
     assert_eq!(verified.resolved_puzzle_hash, setup.owner.puzzle_hash);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_remembers_spent_slots_across_index_refreshes() -> anyhow::Result<()> {
+    let setup = Setup::new().await?;
+    let registry = setup.registry.launcher_id;
+    let original = setup.slot.coin;
+    let mut replacement = setup.response();
+    replacement.slot.counter += 1;
+    let other = handle_slot(registry, &replacement)?.coin;
+
+    // The first peer reports A spent but cannot supply B. The alternate
+    // reports B spent and would accept the original A returned by the index.
+    let empty = PeerSimulator::new().await?;
+    let spent = |coin: Coin| [(coin.coin_id(), CoinState::new(coin, Some(10), Some(9)))].into();
+    let peers = [
+        WalletPeer::new(empty.connect().await?).with_pending(spent(original), [].into()),
+        setup.peer.with_pending(spent(other), [].into()),
+    ];
+    for (last, repeats_original) in [(setup.response(), true), (replacement.clone(), false)] {
+        let index = MockIndex::new([
+            setup.response(),
+            replacement.clone(),
+            last,
+            replacement.clone(),
+        ]);
+        let result = resolve_handle(
+            &index,
+            &peer_state(&peers),
+            genesis_challenge(),
+            registry,
+            &setup.handle,
+            async |_, _| Ok(header(1000)),
+        )
+        .await;
+        assert_eq!(index.calls.get(), MAX_RESOLVE_ATTEMPTS);
+        assert_eq!(index.remaining(), 1);
+        if repeats_original {
+            assert!(
+                matches!(result, Err(XchandlesError::ConflictingSpend(id)) if id == original.coin_id())
+            );
+        } else {
+            assert!(matches!(result, Err(XchandlesError::SlotSpent(id)) if id == other.coin_id()));
+        }
+    }
     Ok(())
 }
 
@@ -570,11 +1027,11 @@ async fn test_resolve_gives_up_on_persistently_spent_slot() -> anyhow::Result<()
     let index = MockIndex::new(std::iter::repeat_n(stale, MAX_RESOLVE_ATTEMPTS + 1));
     let error = resolve_handle(
         &index,
-        &setup.peer,
+        &peer_state(std::slice::from_ref(&setup.peer)),
         genesis_challenge(),
         setup.registry.launcher_id,
         &setup.handle,
-        async { Ok(tip(1000)) },
+        async |_, _| Ok(header(1000)),
     )
     .await
     .unwrap_err();
@@ -1036,6 +1493,171 @@ mod store {
     const C: Bytes32 = Bytes32::new([0x0c; 32]);
 
     #[tokio::test]
+    async fn retry_another_peer_before_using_a_cached_handle() -> anyhow::Result<()> {
+        let setup = Setup::new().await?;
+        let db = test_db().await?;
+        let registry = setup.registry.launcher_id;
+        let handle = &setup.handle;
+        let response = setup.response();
+        resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
+        let moved = transfer_nft(&setup.sim, &setup.nft, &setup.owner, B).await?;
+
+        let index = MockIndex::new([response]);
+        let peers = [unresponsive_peer().await?, setup.peer.clone()];
+        let healthy = setup.peer.socket_addr();
+        let state = peer_state(&peers);
+        let lookup = resolve_handle(
+            &index,
+            &state,
+            genesis_challenge(),
+            registry,
+            handle,
+            async |peer, height| {
+                if peer.socket_addr() == healthy {
+                    // The simulator answers coin requests but lacks block headers.
+                    Ok(header(NOW))
+                } else {
+                    pause();
+                    let result = peer.header_info(height).await;
+                    resume();
+                    result
+                }
+            },
+        );
+        let result = resolve_and_store(&db, registry, handle, NOW, lookup).await?;
+        assert_eq!(index.calls.get(), 1);
+        assert!(!result.cached);
+        assert_eq!(result.row.resolved_coin_id, moved.coin.coin_id());
+        assert_eq!(result.row.resolved_puzzle_hash, B);
+        assert_eq!(result.changed_from(), Some(setup.owner.puzzle_hash));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rollback_during_retry_cannot_return_the_discarded_mapping() -> anyhow::Result<()> {
+        let setup = Setup::new().await?;
+        let db = test_db().await?;
+        let registry = setup.registry.launcher_id;
+        let handle = &setup.handle;
+        let response = setup.response();
+        let stored =
+            resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
+        assert_eq!(stored.row.verified_height, 10);
+        let first = unresponsive_peer().await?;
+        for (source, during) in [
+            (&setup.peer, &setup.peer),
+            (&first, &setup.peer),
+            (&setup.peer, &first),
+        ] {
+            let state = peer_state(&[first.clone(), setup.peer.clone()]);
+            let index = MockIndex::new([response.clone()]);
+            let lookup = resolve_handle(
+                &index,
+                &state,
+                genesis_challenge(),
+                registry,
+                handle,
+                async |peer, _| {
+                    if !peer.same_connection(during) {
+                        return Err(WalletError::PeerMisbehaved);
+                    }
+                    // The sync manager records the rollback before it can await the
+                    // database update. Finish this lookup while that write is pending.
+                    let mut state = state.lock().await;
+                    let ip = state.ip_for_peer(source);
+                    let peak = NewPeakWallet::new(Bytes32::new([9; 32]), 11, 1, 9);
+                    assert_eq!(state.record_peak(ip, &peak), Some(10));
+                    drop(state);
+                    if peer.same_connection(&first) {
+                        return Err(WalletError::PeerMisbehaved);
+                    }
+                    if source.same_connection(peer) {
+                        pending().await
+                    } else {
+                        Ok(header(NOW))
+                    }
+                },
+            );
+            let lookup = async {
+                timeout(RESOLVE_TIMEOUT, lookup)
+                    .await
+                    .unwrap_or(Err(XchandlesError::Timeout))
+            };
+            pause();
+            let result = lookup.await;
+            resume();
+            let result = resolve_and_store(&db, registry, handle, NOW, async { result }).await;
+            assert!(
+                matches!(result, Err(XchandlesError::Wallet(WalletError::Reorg))),
+                "used a cached address from the discarded block"
+            );
+        }
+        db.invalidate_xchandles_between(9, 10).await?;
+        assert_eq!(
+            db.xchandle(registry, handle.as_str())
+                .await?
+                .unwrap()
+                .status,
+            XchandleStatus::Stale
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_unavailable_peers_allow_a_recent_cached_mapping() -> anyhow::Result<()> {
+        let setup = Setup::new().await?;
+        let db = test_db().await?;
+        let registry = setup.registry.launcher_id;
+        let handle = &setup.handle;
+        let response = setup.response();
+        let stored =
+            resolve_and_store(&db, registry, handle, NOW - 60, setup.verify(&response)).await?;
+        let peers = [unresponsive_peer().await?, setup.peer.clone()];
+        let state = peer_state(&peers);
+        for mismatch in [false, true] {
+            let index = MockIndex::new([response.clone()]);
+            let calls = Cell::new(0);
+            let lookup = resolve_handle(
+                &index,
+                &state,
+                genesis_challenge(),
+                registry,
+                handle,
+                async |peer, _| {
+                    assert!(peer.same_connection(&peers[calls.get()]));
+                    calls.set(calls.get() + 1);
+                    if mismatch && calls.get() == 1 {
+                        return Ok(HeaderInfo {
+                            hash: Bytes32::new([9; 32]),
+                            ..header(NOW)
+                        });
+                    }
+                    Err(WalletError::PeerMisbehaved)
+                },
+            );
+            let result = resolve_and_store(&db, registry, handle, NOW, lookup).await;
+            assert_eq!(index.calls.get(), 1);
+            if mismatch {
+                assert!(
+                    matches!(result, Err(XchandlesError::Wallet(WalletError::Reorg))),
+                    "lost the primary header mismatch"
+                );
+                assert_eq!(calls.get(), 1);
+            } else {
+                let result = result?;
+                assert!(result.cached);
+                assert_eq!(result.row, stored.row);
+                assert_eq!(calls.get(), 2);
+            }
+        }
+        assert_eq!(
+            db.xchandle(registry, handle.as_str()).await?,
+            Some(stored.row)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_stores_verified_mapping() -> anyhow::Result<()> {
         let db = test_db().await?;
 
@@ -1191,6 +1813,21 @@ mod store {
         let row = db.xchandle(registry(), "alice").await?.unwrap();
         assert_eq!(row.status, XchandleStatus::Verified);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn conflicting_reports_prevent_using_the_cache() -> anyhow::Result<()> {
+        let db = test_db().await?;
+        let previous = store(&db, NOW, Ok(verified(A))).await?;
+        let conflict = XchandlesError::ConflictingSpend(previous.row.resolved_coin_id);
+        assert!(matches!(
+            store(&db, NOW, Err(conflict)).await,
+            Err(XchandlesError::ConflictingSpend(_))
+        ));
+        let row = db.xchandle(registry(), "alice").await?.unwrap();
+        assert_eq!(row.status, XchandleStatus::Unverified);
+        assert!(store(&db, NOW, Err(unavailable())).await.is_err());
         Ok(())
     }
 

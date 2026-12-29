@@ -118,6 +118,39 @@ pub async fn verify_handle(
     response: &HandleResponse,
     tip: ChainTip,
 ) -> Result<VerifiedHandle, XchandlesError> {
+    verify_handle_with_spends(
+        peer,
+        genesis_challenge,
+        registry_launcher_id,
+        handle,
+        response,
+        tip,
+        &mut Vec::new(),
+    )
+    .await
+}
+
+/// Remember each spend before the next request can time out. Even a reply
+/// listing a coin's children can tell us a previous owner has moved on.
+fn observe(spent: &mut Vec<Bytes32>, state: CoinState) -> Result<(), XchandlesError> {
+    let id = state.coin.coin_id();
+    if state.spent_height.is_some() {
+        spent.push(id);
+    } else if spent.contains(&id) {
+        return Err(XchandlesError::ConflictingSpend(id));
+    }
+    Ok(())
+}
+
+pub(super) async fn verify_handle_with_spends(
+    peer: &WalletPeer,
+    genesis_challenge: Bytes32,
+    registry_launcher_id: Bytes32,
+    handle: &Handle,
+    response: &HandleResponse,
+    tip: ChainTip,
+    spent: &mut Vec<Bytes32>,
+) -> Result<VerifiedHandle, XchandlesError> {
     if response.registry_launcher_id != registry_launcher_id
         || response.handle != handle.as_str()
         || response.slot.handle_hash != handle.hash()
@@ -128,17 +161,20 @@ pub async fn verify_handle(
     let slot = handle_slot(registry_launcher_id, response)?;
     let slot_coin_id = slot.coin.coin_id();
 
-    let slot_state = peer
+    let Some(slot_state) = peer
         .fetch_optional_coin(slot_coin_id, genesis_challenge)
-        .await?;
-
-    let Some(slot_confirmation_height) = slot_state.and_then(|state| state.created_height) else {
+        .await?
+    else {
+        return Err(XchandlesError::SlotNotFound(slot_coin_id));
+    };
+    observe(spent, slot_state)?;
+    let Some(slot_confirmation_height) = slot_state.created_height else {
         return Err(XchandlesError::SlotNotFound(slot_coin_id));
     };
 
     // Slots are recreated whenever a neighboring handle changes, so a spent slot most
     // likely means the API is behind, not that the handle has changed.
-    if slot_state.is_some_and(|state| state.spent_height.is_some()) {
+    if slot_state.spent_height.is_some() {
         return Err(XchandlesError::SlotSpent(slot_coin_id));
     }
 
@@ -159,8 +195,14 @@ pub async fn verify_handle(
         .as_ref()
         .ok_or(XchandlesError::ResolutionUnavailable)?;
 
-    let resolved =
-        verify_resolved_singleton(peer, genesis_challenge, resolved_launcher_id, singleton).await?;
+    let resolved = verify_resolved_singleton(
+        peer,
+        genesis_challenge,
+        resolved_launcher_id,
+        singleton,
+        spent,
+    )
+    .await?;
 
     Ok(VerifiedHandle {
         handle: handle.clone(),
@@ -193,6 +235,7 @@ async fn verify_resolved_singleton(
     genesis_challenge: Bytes32,
     launcher_id: Bytes32,
     singleton: &SingletonResponse,
+    spent: &mut Vec<Bytes32>,
 ) -> Result<ResolvedSingleton, XchandlesError> {
     if singleton.launcher_id != launcher_id {
         return Err(XchandlesError::ResponseMismatch);
@@ -218,6 +261,7 @@ async fn verify_resolved_singleton(
                 return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
             };
 
+            observe(spent, coin_state)?;
             if coin_state.spent_height.is_none() {
                 return Err(XchandlesError::ResolvedSingletonUnspentEve(launcher_id));
             }
@@ -226,6 +270,7 @@ async fn verify_resolved_singleton(
                 return Err(XchandlesError::ResolvedSingletonMelted(launcher_id));
             };
 
+            observe(spent, child)?;
             coin = child.coin;
             continue;
         }
@@ -237,6 +282,7 @@ async fn verify_resolved_singleton(
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
 
+        observe(spent, parent_state)?;
         let Some(parent_spent_height) = parent_state.spent_height else {
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
@@ -270,6 +316,7 @@ async fn verify_resolved_singleton(
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
 
+        observe(spent, coin_state)?;
         let Some(confirmation_height) = coin_state.created_height else {
             return Err(XchandlesError::ResolvedSingletonNotFound(coin_id));
         };
@@ -289,6 +336,7 @@ async fn verify_resolved_singleton(
             return Err(XchandlesError::ResolvedSingletonMelted(launcher_id));
         };
 
+        observe(spent, child)?;
         coin = child.coin;
     }
 

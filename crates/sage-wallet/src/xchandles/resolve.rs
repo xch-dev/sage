@@ -1,11 +1,16 @@
-use std::{future::Future, time::Duration};
+use std::time::Duration;
 
 use chia_wallet_sdk::prelude::*;
+use tokio::{
+    sync::Mutex,
+    time::{Instant, sleep},
+};
 use tracing::debug;
 
+use super::verify::verify_handle_with_spends;
 use crate::{
-    ChainTip, Handle, VerifiedHandle, WalletError, WalletPeer, XchandlesError, XchandlesIndex,
-    verify_handle,
+    ChainTip, Handle, HeaderInfo, PeerState, VerificationPeer, VerifiedHandle, WalletError,
+    WalletPeer, XchandlesError, XchandlesIndex,
 };
 
 /// How many times to fetch a handle from the API when its slot has been spent in the
@@ -23,54 +28,163 @@ pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Finds the latest transaction block at or below the peak, whose timestamp is what
 /// on-chain time locks such as handle expiration are checked against.
-pub async fn chain_tip(peer: &WalletPeer, peak_height: u32) -> Result<ChainTip, WalletError> {
+async fn chain_tip(
+    selected: &VerificationPeer,
+    get_header: &impl AsyncFn(&WalletPeer, u32) -> Result<HeaderInfo, WalletError>,
+) -> Result<ChainTip, WalletError> {
+    let peak_height = selected.height;
+    let mut expected = selected.header_hash;
     for height in (peak_height.saturating_sub(MAX_TIP_LOOKBACK)..=peak_height).rev() {
-        if let Some(timestamp) = peer.block_timestamp_if_transaction_block(height).await? {
+        let header = get_header(&selected.peer, height).await?;
+        // A reorg can reach a header request before its peak announcement.
+        // Follow the actual links, including blocks without a timestamp.
+        if header.hash != expected {
+            return Err(WalletError::Reorg);
+        }
+        if let Some(timestamp) = header.timestamp {
             return Ok(ChainTip { height, timestamp });
         }
+        expected = header.previous_hash;
     }
 
     Err(WalletError::PeerMisbehaved)
 }
 
-/// Fetches a handle from the index and verifies it against the chain.
-///
-/// A spent slot causes the handle to be fetched again rather than rejected, since slots
-/// are recreated by unrelated activity on neighboring handles.
-///
-/// The chain tip is only fetched once the API has answered, so that peers aren't queried
-/// for a lookup which can't succeed, such as while the API is unavailable.
+/// Try a different connection at the preferred block if the first can't answer.
+/// The retry may advance to a newer peak, but must not go backwards or switch
+/// blocks at the original height. Only a spent slot triggers another index request.
 pub async fn resolve_handle(
     index: &impl XchandlesIndex,
-    peer: &WalletPeer,
+    state: &Mutex<PeerState>,
     genesis_challenge: Bytes32,
     registry_launcher_id: Bytes32,
     handle: &Handle,
-    tip: impl Future<Output = Result<ChainTip, XchandlesError>>,
+    get_header: impl AsyncFn(&WalletPeer, u32) -> Result<HeaderInfo, WalletError>,
 ) -> Result<VerifiedHandle, XchandlesError> {
-    let mut response = index.handle(handle).await?;
-    let tip = tip.await?;
-
-    let mut attempt = 1;
-
-    loop {
-        match verify_handle(
-            peer,
-            genesis_challenge,
-            registry_launcher_id,
-            handle,
-            &response,
-            tip,
-        )
-        .await
-        {
-            Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
-                debug!("Slot {coin_id} for {handle} was spent, fetching it again");
-            }
-            result => return result,
+    let deadline = Instant::now() + RESOLVE_TIMEOUT;
+    // Invalidation is shared across peers. Subscribe before the first lookup:
+    // even a peer we haven't selected yet can roll back a cached mapping.
+    let mut reorg = {
+        let state = state.lock().await;
+        if state.peer_count() == 0 {
+            return Err(XchandlesError::NoPeers);
         }
+        state.handle_reorgs()
+    };
+    let lookup = async {
+        let mut response = index.handle(handle).await?;
+        let mut selected = state
+            .lock()
+            .await
+            .verification_peer(None)
+            .ok_or(XchandlesError::NoPeers)?;
+        let mut retried = false;
+        let mut tip = None;
+        let mut spent = Vec::new();
+        let mut attempt = 1;
 
-        attempt += 1;
-        response = index.handle(handle).await?;
+        loop {
+            let check = async {
+                let tip = match tip {
+                    Some(tip) => tip,
+                    None => *tip.insert(chain_tip(&selected, &get_header).await?),
+                };
+                verify_handle_with_spends(
+                    &selected.peer,
+                    genesis_challenge,
+                    registry_launcher_id,
+                    handle,
+                    &response,
+                    tip,
+                    &mut spent,
+                )
+                .await
+            };
+
+            // A puzzle request can use the full deadline. Halfway through, switch
+            // only if another peer is eligible then. A None result leaves the
+            // original request running, even if an alternate was available before.
+            let alternate = async {
+                sleep(deadline.saturating_duration_since(Instant::now()) / 2).await;
+                state.lock().await.verification_peer(Some(&selected))
+            };
+            let next = tokio::select! {
+                biased;
+                result = check => match result {
+                    // Never wait on the peer-state lock with conflicting evidence.
+                    Err(XchandlesError::ConflictingSpend(_) | XchandlesError::Wallet(WalletError::Reorg)) => return result,
+                    _ if retried && !state.lock().await.still_at_peak(&selected) => {
+                        return Err(XchandlesError::NoPeers);
+                    }
+                    Err(XchandlesError::SlotSpent(coin_id)) if attempt < MAX_RESOLVE_ATTEMPTS => {
+                        debug!("Slot {coin_id} for {handle} was spent, fetching it again");
+                        attempt += 1;
+                        response = index.handle(handle).await?;
+                        continue;
+                    }
+                    Err(error) if !retried && retry_on_another_peer(&error) => {
+                        let Some(next) = state.lock().await.verification_peer(Some(&selected)) else {
+                            return Err(error);
+                        };
+                        next
+                    }
+                    result => return result,
+                },
+                Some(next) = alternate, if !retried => next,
+            };
+            selected = next;
+            retried = true;
+            tip = None;
+        }
+    };
+
+    // Stop even a stalled request before the deadline turns a rollback into a
+    // cacheable timeout. A response and the notification can be ready together.
+    tokio::select! {
+        biased;
+        result = Box::pin(lookup) => match result {
+            Err(XchandlesError::ConflictingSpend(_)) => result,
+            _ if reorg.has_changed().unwrap_or(true) => Err(WalletError::Reorg.into()),
+            _ => result,
+        },
+        _ = reorg.changed() => Err(WalletError::Reorg.into()),
+    }
+}
+
+/// A peer may be unable to supply the chain data. Never retry a rejected mapping,
+/// a rollback, an API error, or a slot already known to have been spent.
+fn retry_on_another_peer(error: &XchandlesError) -> bool {
+    match error {
+        XchandlesError::Wallet(WalletError::Reorg) => false,
+        XchandlesError::Wallet(error) => {
+            error.is_peer_fault()
+                || matches!(error, WalletError::MissingSpend(_) | WalletError::NoPeers)
+        }
+        XchandlesError::SlotNotFound(_) | XchandlesError::ResolvedSingletonNotFound(_) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_retry_missing_chain_data() {
+        let id = Bytes32::default();
+        for error in [
+            XchandlesError::Wallet(WalletError::MissingSpend(id)),
+            XchandlesError::ResolvedSingletonNotFound(id),
+        ] {
+            assert!(retry_on_another_peer(&error));
+        }
+        for error in [
+            XchandlesError::ResolutionUnavailable,
+            XchandlesError::Wallet(WalletError::Reorg),
+            XchandlesError::SlotSpent(id),
+            XchandlesError::ConflictingSpend(id),
+        ] {
+            assert!(!retry_on_another_peer(&error));
+        }
     }
 }

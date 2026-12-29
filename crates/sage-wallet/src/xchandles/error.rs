@@ -39,6 +39,9 @@ pub enum XchandlesError {
     #[error("The handle slot {0} has already been spent")]
     SlotSpent(Bytes32),
 
+    #[error("Peers disagree about whether coin {0} has been spent")]
+    ConflictingSpend(Bytes32),
+
     #[error("Handle expired at {expiration}, before the timestamp {timestamp}")]
     Expired { expiration: u64, timestamp: u64 },
 
@@ -93,6 +96,7 @@ impl XchandlesError {
             | Self::Database(..)
             | Self::UnsupportedNetwork
             | Self::ResponseMismatch
+            | Self::ConflictingSpend(..)
             | Self::InvalidLineage
             | Self::Expired { .. }
             | Self::ResolvedSingletonMelted(..)
@@ -111,6 +115,7 @@ impl XchandlesError {
         match self {
             Self::Api(error) => error.is_not_registered(),
             Self::ResponseMismatch
+            | Self::ConflictingSpend(..)
             | Self::InvalidLineage
             | Self::Expired { .. }
             | Self::ResolvedSingletonMelted(..)

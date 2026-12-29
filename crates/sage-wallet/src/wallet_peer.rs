@@ -77,6 +77,13 @@ struct Requests {
     peer_dropped: watch::Sender<()>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderInfo {
+    pub hash: Bytes32,
+    pub previous_hash: Bytes32,
+    pub timestamp: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WalletPeer {
     peer: Peer,
@@ -119,6 +126,10 @@ impl WalletPeer {
 
     pub fn socket_addr(&self) -> SocketAddr {
         self.peer.socket_addr()
+    }
+
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.requests, &other.requests)
     }
 
     /// Sends a request, and gives up waiting for the reply after `duration`.
@@ -542,8 +553,11 @@ impl WalletPeer {
     }
 
     pub async fn block_timestamp(&self, height: u32) -> Result<(Bytes32, u64), WalletError> {
-        let (header_hash, timestamp) = self.block_header_timestamp(height).await?;
-        Ok((header_hash, timestamp.ok_or(WalletError::PeerMisbehaved)?))
+        let header = self.header_info(height).await?;
+        Ok((
+            header.hash,
+            header.timestamp.ok_or(WalletError::PeerMisbehaved)?,
+        ))
     }
 
     /// Returns the timestamp of the block at the given height, or `None` if it isn't a
@@ -552,13 +566,10 @@ impl WalletPeer {
         &self,
         height: u32,
     ) -> Result<Option<u64>, WalletError> {
-        Ok(self.block_header_timestamp(height).await?.1)
+        Ok(self.header_info(height).await?.timestamp)
     }
 
-    async fn block_header_timestamp(
-        &self,
-        height: u32,
-    ) -> Result<(Bytes32, Option<u64>), WalletError> {
+    pub async fn header_info(&self, height: u32) -> Result<HeaderInfo, WalletError> {
         let header_block = self
             .request_infallible::<RespondBlockHeader, _>(
                 Duration::from_secs(5),
@@ -566,13 +577,25 @@ impl WalletPeer {
             )
             .await?
             .header_block;
+        // The caller supplies the height. Bind the timestamp to the foliage
+        // covered by the header hash. This doesn't require hashing a reward
+        // chain proof, which the SDK can't do for v2 proofs without pos2.
+        let transaction = header_block.foliage_transaction_block.as_ref();
+        if header_block.height() != height
+            || header_block.is_transaction_block() != transaction.is_some()
+            || header_block.foliage.foliage_transaction_block_hash
+                != transaction.map(|block| Bytes32::from(block.hash()))
+        {
+            return Err(WalletError::PeerMisbehaved);
+        }
 
-        let timestamp = header_block
-            .foliage_transaction_block
-            .as_ref()
-            .map(|block| block.timestamp);
+        let timestamp = transaction.map(|block| block.timestamp);
 
-        Ok((header_block.header_hash(), timestamp))
+        Ok(HeaderInfo {
+            hash: header_block.header_hash(),
+            previous_hash: header_block.prev_header_hash(),
+            timestamp,
+        })
     }
 }
 
@@ -582,7 +605,7 @@ mod tests {
 
     use anyhow::Context;
     use chia_wallet_sdk::{
-        chia::protocol::{ProtocolMessageTypes, PuzzleSolutionResponse},
+        chia::protocol::{HeaderBlock, ProtocolMessageTypes, PuzzleSolutionResponse},
         test::PeerSimulator,
     };
     use futures_util::{SinkExt, StreamExt, future::join_all};
@@ -639,6 +662,123 @@ mod tests {
     {
         let request = next_request(node).await?;
         reply(node, &request, body).await
+    }
+
+    fn transaction_header() -> HeaderBlock {
+        use chia_wallet_sdk::chia::protocol::{
+            ClassgroupElement, Foliage, FoliageBlockData, FoliageTransactionBlock, PoolTarget,
+            ProofOfSpace, RewardChainBlock, VDFInfo, VDFProof,
+        };
+        let zero = Bytes32::default();
+        let proof = VDFProof::new(0, Bytes::default(), false);
+        let vdf = VDFInfo::new(zero, 0, ClassgroupElement::default());
+        let pos = ProofOfSpace::new(
+            zero,
+            None,
+            Some(zero),
+            PublicKey::default(),
+            0,
+            0,
+            0,
+            0,
+            32,
+            Bytes::default(),
+        );
+        let reward = RewardChainBlock::new(
+            0,
+            10,
+            0,
+            0,
+            zero,
+            pos,
+            None,
+            Signature::default(),
+            vdf.clone(),
+            None,
+            Signature::default(),
+            vdf,
+            None,
+            None,
+            true,
+        );
+        let tx = FoliageTransactionBlock::new(zero, 1000, zero, zero, zero, zero);
+        let foliage = Foliage::new(
+            Bytes32::new([8; 32]),
+            reward.hash().into(),
+            FoliageBlockData::new(zero, PoolTarget::new(zero, 0), None, zero, zero),
+            Signature::default(),
+            Some(tx.hash().into()),
+            Some(Signature::default()),
+        );
+        HeaderBlock::new(
+            vec![],
+            reward,
+            None,
+            proof.clone(),
+            None,
+            proof,
+            None,
+            foliage,
+            Some(tx),
+            Bytes::default(),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn header_time_and_height_must_match_the_header() -> anyhow::Result<()> {
+        let mut header = transaction_header();
+        let (peer, mut node) = connect_to_test().await?;
+        let mut read = async |height, block| {
+            let response = RespondBlockHeader::new(block);
+            let (result, sent) =
+                tokio::join!(peer.header_info(height), answer_next(&mut node, &response));
+            sent.unwrap();
+            result
+        };
+        let info = read(10, header.clone()).await?;
+        assert_eq!(info.hash, header.header_hash());
+        assert_eq!(info.timestamp, Some(1000));
+        assert_eq!(info.previous_hash, Bytes32::new([8; 32]));
+
+        // Decoding a timestamp must also work with the v2 proof format.
+        let mut v2 = header.clone();
+        v2.reward_chain_block.proof_of_space.version = 1;
+        assert_eq!(read(10, v2).await?.timestamp, Some(1000));
+        assert!(matches!(
+            read(9, header.clone()).await,
+            Err(WalletError::PeerMisbehaved)
+        ));
+
+        let tx = header.foliage_transaction_block.take().unwrap();
+        assert!(matches!(
+            read(10, header.clone()).await,
+            Err(WalletError::PeerMisbehaved)
+        ));
+        header
+            .foliage_transaction_block
+            .insert(tx.clone())
+            .timestamp += 1;
+        assert!(matches!(
+            read(10, header.clone()).await,
+            Err(WalletError::PeerMisbehaved)
+        ));
+        header.foliage_transaction_block = Some(tx);
+        header.reward_chain_block.is_transaction_block = false;
+        header.foliage.reward_block_hash = header.reward_chain_block.hash().into();
+        assert!(matches!(
+            read(10, header.clone()).await,
+            Err(WalletError::PeerMisbehaved)
+        ));
+        header.foliage.foliage_transaction_block_hash = None;
+        header.foliage.foliage_transaction_block_signature = None;
+        assert!(matches!(
+            read(10, header.clone()).await,
+            Err(WalletError::PeerMisbehaved)
+        ));
+        header.foliage_transaction_block = None;
+        assert_eq!(read(10, header).await?.timestamp, None);
+        Ok(())
     }
 
     fn coin_state(parent_coin_info: Bytes32, amount: u64) -> CoinState {
