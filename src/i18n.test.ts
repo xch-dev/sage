@@ -42,11 +42,13 @@ describe('formatRelativeTime', () => {
 });
 
 describe('multi-recipient summary', () => {
+  // Keep the test itself out of Lingui's extracted message references.
+  const summaryId = 'sending_to_recipients';
   it.each(['en-US', 'de-DE', 'es-MX', 'zh-CN'])(
     'keeps the payment and recipient count in their own tags in %s',
     async (locale) => {
       await loadCatalog(locale);
-      const message = i18n._('sending_to_recipients', {
+      const message = i18n._(summaryId, {
         groupLabel: '2.51 TXCH',
         recipientCount: 3,
       });

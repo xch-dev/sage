@@ -15,13 +15,13 @@ it.each([
   ['zh-CN', '1 行', '2 行'],
 ])('localizes the default row count in %s', async (locale, one, two) => {
   await loadCatalog(locale);
-  const table = (data: string[]) => (
+  const table = (data: { id: string }[]) => (
     <I18nProvider i18n={i18n}>
-      <DataTable columns={[]} data={data} />
+      <DataTable columns={[{ accessorKey: 'id', header: 'ID' }]} data={data} />
     </I18nProvider>
   );
-  const view = render(table(['a']));
+  const view = render(table([{ id: 'a' }]));
   expect(view.container.textContent).toContain(one);
-  view.rerender(table(['a', 'b']));
+  view.rerender(table([{ id: 'a' }, { id: 'b' }]));
   expect(view.container.textContent).toContain(two);
 });
