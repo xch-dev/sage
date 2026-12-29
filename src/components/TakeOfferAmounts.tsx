@@ -27,7 +27,20 @@ function tradeDetails(summary: OfferSummary) {
       requestedNfts.has(asset.asset_id),
   );
   const makerRoyalties = royalties(maker);
-  if (!passThrough.length && !makerRoyalties.length) return null;
+  const requestedTokens = new Set(
+    taker
+      .filter(({ asset }) => asset.kind === 'token')
+      .map(({ asset }) => asset.asset_id),
+  );
+  const nftTrade =
+    requestedNfts.size > 0 || maker.some(({ asset }) => asset.kind === 'nft');
+  const overlap =
+    nftTrade &&
+    maker.some(
+      ({ asset }) =>
+        asset.kind === 'token' && requestedTokens.has(asset.asset_id),
+    );
+  if (!passThrough.length && !makerRoyalties.length && !overlap) return null;
 
   return { passThrough, makerRoyalties };
 }
@@ -115,7 +128,7 @@ export function TakeOfferAmounts({
           <h3 className='font-medium'>
             <Trans>You pay</Trans>
           </h3>
-          <Assets assets={paying} catPresence={catPresence} />
+          <Assets exactAmounts assets={paying} catPresence={catPresence} />
         </>
       )}
       {receiving.length > 0 && (
@@ -123,7 +136,7 @@ export function TakeOfferAmounts({
           <h3 className='font-medium'>
             <Trans>You receive</Trans>
           </h3>
-          <Assets assets={receiving} catPresence={catPresence} />
+          <Assets exactAmounts assets={receiving} catPresence={catPresence} />
         </>
       )}
       {!paying.length && !receiving.length && (
@@ -140,7 +153,7 @@ export function TakeOfferAmounts({
               send nor receive them.
             </Trans>
           </p>
-          <Assets assets={passThrough} catPresence={catPresence} />
+          <Assets exactAmounts assets={passThrough} catPresence={catPresence} />
         </div>
       )}
       {(makerRoyalties.length > 0 || takerRoyalties.length > 0) && (
@@ -151,13 +164,21 @@ export function TakeOfferAmounts({
           {takerRoyalties.length > 0 && (
             <>
               <Trans>Paid by you, already included above</Trans>
-              <Assets assets={takerRoyalties} catPresence={catPresence} />
+              <Assets
+                exactAmounts
+                assets={takerRoyalties}
+                catPresence={catPresence}
+              />
             </>
           )}
           {makerRoyalties.length > 0 && (
             <>
               <Trans>Paid by the maker to the creator</Trans>
-              <Assets assets={makerRoyalties} catPresence={catPresence} />
+              <Assets
+                exactAmounts
+                assets={makerRoyalties}
+                catPresence={catPresence}
+              />
             </>
           )}
         </details>

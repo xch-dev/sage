@@ -4,7 +4,11 @@ import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { TakeOfferAmounts, takeOfferAmounts, unverifiedTrade } from './TakeOfferAmounts';
+import {
+  TakeOfferAmounts,
+  takeOfferAmounts,
+  unverifiedTrade,
+} from './TakeOfferAmounts';
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en', messages: {} });
@@ -105,6 +109,47 @@ describe('taking an aggregate offer', () => {
       expect(takeOfferAmounts(summary)).toBeNull();
       expect(unverifiedTrade(summary)).toBe(true);
     }
+  });
+
+  it('nets the offered payment against a taker-only royalty without forwarding the NFT', () => {
+    const summary = trade(1000, 30);
+    summary.maker = [token(100, 0), nft];
+    summary.taker = [token(1000, 30)];
+    expect(takeOfferAmounts(summary)).toMatchObject({
+      paying: [token('930', 0)],
+      receiving: [nft],
+      passThrough: [],
+    });
+    summary.maker = [token(1, 0, 'cat'), nft];
+    summary.taker = [token(0, 300, 'cat')];
+    expect(takeOfferAmounts(summary)?.paying).toEqual([token('299', 0, 'cat')]);
+    summary.maker[0].asset.revocation_address = 'revoker';
+    expect(unverifiedTrade(summary)).toBe(true);
+    expect(takeOfferAmounts(summary)).toBeNull();
+  });
+
+  it('does not treat partial quotes as aggregate receipts', () => {
+    const summary = trade(500, 15);
+    summary.partial = { is_verified: true } as NonNullable<
+      OfferSummary['partial']
+    >;
+    expect(takeOfferAmounts(summary)).toBeNull();
+  });
+
+  it('preserves the last mojo on large payments', () => {
+    const summary = trade(500, 15);
+    summary.maker[0].amount = '100000000000000516';
+    render(
+      <I18nProvider i18n={i18n}>
+        <TakeOfferAmounts
+          amounts={takeOfferAmounts(summary)!}
+          catPresence={{}}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByText('100000.000000000001', { exact: false }),
+    ).toBeTruthy();
   });
 
   it('keeps a zero-net trade distinct from an ordinary offer', () => {

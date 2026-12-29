@@ -359,6 +359,26 @@ async fn test_aggregate_nft_sell_with_unrelated_cat_trade() -> anyhow::Result<()
     carol.transact(coin_spends).await?;
     carol.wait_for_coins().await;
 
+    let revocable = make_signed_offer(
+        &bob,
+        Offered {
+            xch: 5_000,
+            ..Default::default()
+        },
+        Requested {
+            cats: indexmap! { asset_id => RequestedCat { amount: 20_000, hidden_puzzle_hash: Some(Bytes32::new([17; 32])) } },
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let unverifiable =
+        combine_offers(&[sell_for_xch(&alice, &[&nft_a], 10_000).await?, revocable])?;
+    assert!(matches!(
+        carol.wallet.take_offer(unverifiable, 0).await,
+        Err(crate::WalletError::UnverifiedAggregatePayment)
+    ));
+
     let cat_offer = make_signed_offer(
         &bob,
         Offered {

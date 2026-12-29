@@ -451,6 +451,21 @@ describe('WalletConnectProvider take offer requests', () => {
 
   const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+  it('keeps approval disabled when the wallet cannot verify a trade', async () => {
+    host.viewOffer.mockRejectedValue({
+      kind: 'invalid',
+      reason: 'Unverified payment',
+    });
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+    await screen.findByText(/Sage could not verify this offer/);
+    expect(
+      screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled'),
+    ).toBe(true);
+    expect(screen.queryByText('Loading offer details...')).toBeNull();
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
   it('can approve an offer that has not expired', async () => {
     host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 60));
     await renderProvider();

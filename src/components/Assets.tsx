@@ -27,12 +27,15 @@ export interface AssetsProps {
   catPresence?: CatPresence;
   /** Shows the assets without amounts, for when the amounts aren't known. */
   unknownAmounts?: boolean;
+  /** Keep the last mojo of an approval amount, even above JS number precision. */
+  exactAmounts?: boolean;
 }
 
 export function Assets({
   assets,
   catPresence = {},
   unknownAmounts = false,
+  exactAmounts = false,
 }: AssetsProps) {
   return (
     <div className='flex flex-col gap-3'>
@@ -60,7 +63,13 @@ export function Assets({
               <div className='min-w-0 flex-1 font-medium'>
                 {!unknownAmounts &&
                   asset.kind !== 'nft' &&
-                  asset.kind !== 'option' && (
+                  asset.kind !== 'option' &&
+                  (exactAmounts ? (
+                    BigNumber(amount)
+                      .plus(royalty)
+                      .shiftedBy(-asset.precision)
+                      .toFixed()
+                  ) : (
                     <NumberFormat
                       value={fromMojos(
                         BigNumber(amount).plus(royalty),
@@ -69,7 +78,7 @@ export function Assets({
                       minimumFractionDigits={0}
                       maximumFractionDigits={asset.precision}
                     />
-                  )}{' '}
+                  ))}{' '}
                 <span className='text-sm font-medium wrap-break-word'>
                   {asset.name ?? asset.ticker ?? t`Unknown`}
                 </span>

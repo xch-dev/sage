@@ -14,7 +14,7 @@ pub struct TakenOffer {
 
 /// A revocable CAT settlement announcement does not establish that the
 /// normal payment was made. Check the parsed terms before quoting or taking
-/// a pass-through NFT or a trade that nets maker royalties.
+/// an NFT trade with a pass-through, a maker royalty or overlapping tokens.
 pub fn check_aggregate_payment(offer: &Offer) -> Result<(), WalletError> {
     let info = offer.asset_info();
     if !info.cats().any(|id| {
@@ -29,7 +29,21 @@ pub fn check_aggregate_payment(offer: &Offer) -> Result<(), WalletError> {
         .keys()
         .any(|id| offer.requested_payments().nfts.contains_key(id));
     let royalties = offer.offered_royalty_amounts()?;
-    if passes_through || royalties.xch > 0 || royalties.cats.values().any(|amount| *amount > 0) {
+    let offered = offer.offered_coins().amounts();
+    let requested = offer.requested_payments().amounts();
+    let taker_royalties = offer.requested_royalty_amounts()?;
+    let nft_trade =
+        !offer.offered_coins().nfts.is_empty() || !offer.requested_payments().nfts.is_empty();
+    let overlap = (offered.xch > 0 && (requested.xch > 0 || taker_royalties.xch > 0))
+        || offered
+            .cats
+            .keys()
+            .any(|id| requested.cats.contains_key(id) || taker_royalties.cats.contains_key(id));
+    if passes_through
+        || royalties.xch > 0
+        || royalties.cats.values().any(|amount| *amount > 0)
+        || (nft_trade && overlap)
+    {
         return Err(WalletError::UnverifiedAggregatePayment);
     }
     Ok(())
