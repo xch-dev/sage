@@ -1214,7 +1214,6 @@ fee_per_cost?: number | null;
  * Whether to automatically submit the transaction
  */
 auto_submit?: boolean }
-export type Capability = "wallet.get_wallet" | "wallet.get_wallets" | "wallet.get_address" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_are_coins_spendable" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.get_tokens" | "wallet.get_nfts" | "wallet.get_dids" | "wallet.get_options" | "wallet.get_offers" | "wallet.inspect" | "wallet.get_database_stats" | "wallet.get_node_info" | "wallet.send_xch" | "wallet.bulk_send_xch" | "wallet.send_cats" | "wallet.multi_send" | "wallet.transfer_nfts" | "wallet.transfer_dids" | "wallet.transfer_options" | "wallet.manage_clawbacks" | "wallet.manage_coins" | "wallet.normalize_dids" | "wallet.issue_cats" | "wallet.create_dids" | "wallet.mint_nfts" | "wallet.mint_options" | "wallet.edit_nfts" | "wallet.exercise_options" | "wallet.cancel_options" | "wallet.create_transaction" | "wallet.sign_coin_spends" | "wallet.submit_transaction" | "wallet.make_offers" | "wallet.take_offers" | "wallet.cancel_offers" | "wallet.edit_offers" | "wallet.edit_contacts" | "wallet.edit_cat_records" | "wallet.edit_did_records" | "wallet.edit_option_records" | "wallet.edit_nft_records" | "wallet.get_public_keys" | "wallet.get_asset_balance" | "wallet.get_asset_coins" | "wallet.filter_unlocked_coins" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_secret_key" | "wallet.send_xch_auto_submit" | "wallet.prepare_transactions"
 /**
  * Cancel what Sage is doing to a vault
  */
@@ -1242,6 +1241,7 @@ export type CancelVaultOperationResponse = {
  * The transaction fee
  */
 fee: Amount }
+export type Capability = "wallet.get_wallet" | "wallet.get_wallets" | "wallet.get_address" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_are_coins_spendable" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.get_tokens" | "wallet.get_nfts" | "wallet.get_dids" | "wallet.get_options" | "wallet.get_offers" | "wallet.inspect" | "wallet.get_database_stats" | "wallet.get_node_info" | "wallet.send_xch" | "wallet.bulk_send_xch" | "wallet.send_cats" | "wallet.multi_send" | "wallet.transfer_nfts" | "wallet.transfer_dids" | "wallet.transfer_options" | "wallet.manage_clawbacks" | "wallet.manage_coins" | "wallet.normalize_dids" | "wallet.issue_cats" | "wallet.create_dids" | "wallet.mint_nfts" | "wallet.mint_options" | "wallet.edit_nfts" | "wallet.exercise_options" | "wallet.cancel_options" | "wallet.create_transaction" | "wallet.sign_coin_spends" | "wallet.submit_transaction" | "wallet.make_offers" | "wallet.take_offers" | "wallet.cancel_offers" | "wallet.edit_offers" | "wallet.edit_contacts" | "wallet.edit_cat_records" | "wallet.edit_did_records" | "wallet.edit_option_records" | "wallet.edit_nft_records" | "wallet.get_public_keys" | "wallet.get_asset_balance" | "wallet.get_asset_coins" | "wallet.filter_unlocked_coins" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_secret_key" | "wallet.send_xch_auto_submit" | "wallet.prepare_transactions"
 /**
  * Change a vault's keys
  */
@@ -1582,7 +1582,6 @@ auto_submit?: boolean;
  * confirmed here before it can be used.
  */
 confirmed_handles?: HandleConfirmation[] }
-export type CreatedAgent = { agent: Agent; token: string }
 /**
  * Create a vault
  */
@@ -1660,6 +1659,7 @@ payer: VaultPayer;
  * Fingerprint assigned to the wallet. It's `null` if the vault wasn't created
  */
 fingerprint: number | null }
+export type CreatedAgent = { agent: Agent; token: string }
 /**
  * Delete a contact from the address book
  */
@@ -3643,6 +3643,10 @@ results: AddressHandlesRecord[] }
  */
 export type MakeOffer = { 
 /**
+ * Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+ */
+require_explicit_terms?: boolean; 
+/**
  * Assets requested in the offer
  */
 requested_assets: OfferAmount[]; 
@@ -3702,7 +3706,7 @@ pre_split_fee_per_cost?: number | null;
  * transaction paying `pre_split_fee`. Such an offer doesn't depend on the vault, so it can
  * still be taken after the vault's keys are changed. If this isn't set, coins are only set
  * aside if using the vault for something else would cancel the offer otherwise. A vault that
- * hasn't been used since its keys were set always does it.
+ * hasn't been used since its keys were set requires a reservation and refuses an explicit false.
  */
 reserve_coins?: boolean | null }
 /**
@@ -3730,6 +3734,10 @@ pre_split_transaction_id: string | null }
  * Create a new partial offer
  */
 export type MakePartialOffer = { 
+/**
+ * Refuse to infer a requested CAT's revocation terms when the caller approved no hidden puzzle hash.
+ */
+require_explicit_terms?: boolean; 
 /**
  * The asset and amount to lock in the offer
  */
@@ -4229,6 +4237,10 @@ export type PartialOfferSummary = {
  * The coin that holds what's left of the offer, unless it was used up or clawed back
  */
 coin_id: string | null; 
+/**
+ * The spent offer coin reclaimed on cancellation, when recorded in wallet history
+ */
+claw_back_coin_id?: string | null; 
 /**
  * Whether the terms are known and produce the coin's puzzle hash. An offer found on
  * chain is unverified until it's imported or first filled, since anyone can create a
@@ -5942,7 +5954,11 @@ export type Wallet =
 /**
  * The p2 puzzle hashes being watched. The first one is the wallet's receive address.
  */
-{ type: "watch"; p2_puzzle_hashes: string[] }) & { name: string; fingerprint: number; network?: string | null; delta_sync: boolean | null; emoji?: string | null; change_address?: string | null }
+{ type: "watch"; p2_puzzle_hashes: string[] } | 
+/**
+ * A vault only exists on one network, so its wallet's `network` is always set.
+ */
+{ type: "vault"; launcher_id: string; keys: VaultKey[] }) & { name: string; fingerprint: number; network?: string | null; delta_sync: boolean | null; emoji?: string | null; change_address?: string | null }
 /**
  * What the user is shown before approving a wallet call.
  */
@@ -5974,7 +5990,12 @@ royalty: string;
 /**
  * `amount` plus `royalty`: what the offer spends of this asset, in mojos.
  */
-total: string }
+total: string; 
+/**
+ * Who can take a requested CAT back at any time, if it's revocable. This comes from the
+ * wallet, since apps can't choose it.
+ */
+revocationAddress: string | null }
 export type WalletCreateOfferApprovalAssetKind = "xch" | "cat" | "nft" | "option"
 export type WalletCreateOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset[]; requested: WalletCreateOfferApprovalAsset[]; fee: string; 
 /**
@@ -5984,7 +6005,11 @@ feeTicker: string;
 /**
  * The fee for splitting the offered coins first, in mojos, if the offer splits them.
  */
-preSplitFee: string | null; expiresAtSecond: number | null }
+preSplitFee: string | null; 
+/**
+ * Whether the vault sets coins aside for this offer.
+ */
+reservesCoins: boolean; expiresAtSecond: number | null }
 export type WalletDefaults = { delta_sync: boolean; 
 /**
  * How many seconds after a transaction is created that it can no longer be confirmed, or 0
@@ -6008,7 +6033,24 @@ export type WalletKind =
 /**
  * The addresses being watched. The first one is the receive address
  */
-addresses: string[] } }
+addresses: string[] } } | 
+/**
+ * A vault, whose keys can be changed without changing its address. The keys that Sage has for
+ * it are separate entries in the keychain
+ */
+{ vault: { 
+/**
+ * The vault ID, which starts with `vault1`
+ */
+vault_id: string; 
+/**
+ * The hex encoded launcher ID, which is the same thing as the vault ID
+ */
+launcher_id: string; 
+/**
+ * The fingerprints of the keys that Sage has for the vault
+ */
+keys: number[] } }
 /**
  * Which wallets a caller may use. Matches the format Sage Apps already store.
  */
@@ -6044,14 +6086,34 @@ export type WalletSignCoinSpendsApprovalAsset = { assetId: string | null; name: 
 /**
  * Whether it isn't XCH but its name or ticker reads as if it were.
  */
-impersonatesXch: boolean }
+impersonatesXch: boolean; 
+/**
+ * Whether it's a CAT that its issuer can take back.
+ */
+isRevocable: boolean }
 export type WalletSignCoinSpendsApprovalAssetKind = "token" | "nft" | "did" | "option"
+/**
+ * A coin that its sender can take back until it's claimed.
+ */
+export type WalletSignCoinSpendsApprovalClawback = { senderAddress: string; receiverAddress: string }
 export type WalletSignCoinSpendsApprovalInput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; asset: WalletSignCoinSpendsApprovalAsset | null; outputs: WalletSignCoinSpendsApprovalOutput[] }
 export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; 
 /**
  * Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
  */
-receiving: boolean; burning: boolean }
+receiving: boolean; burning: boolean; 
+/**
+ * What the coin is for, if it isn't simply sent to the address.
+ */
+purpose: OutputPurpose | null; 
+/**
+ * Who can still take the coin back, if it's somebody other than this wallet.
+ */
+clawback: WalletSignCoinSpendsApprovalClawback | null; 
+/**
+ * Whether it's a profile that others are able to recover.
+ */
+isRecoverable: boolean }
 export type WalletSignCoinSpendsApprovalSummary = { 
 /**
  * The fee the transaction actually pays, including any that isn't declared.
@@ -6060,7 +6122,21 @@ fee: WalletSignCoinSpendsAmount;
 /**
  * The sum of the transaction's `RESERVE_FEE` conditions.
  */
-declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[] }
+declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[]; 
+/**
+ * The spends that seem to pay this wallet, although its signature doesn't insist on it.
+ */
+unguaranteedPayments: WalletSignCoinSpendsApprovalInput[]; 
+/**
+ * What this wallet would sign away without it being certain where that goes.
+ */
+unaccounted: WalletSignCoinSpendsApprovalUnaccounted[]; 
+/**
+ * The coins that could be worth more than the XCH in them, since Sage can't identify them.
+ */
+unidentified: WalletSignCoinSpendsApprovalUnidentified[] }
+export type WalletSignCoinSpendsApprovalUnaccounted = { asset: WalletSignCoinSpendsApprovalAsset | null; amount: WalletSignCoinSpendsAmount }
+export type WalletSignCoinSpendsApprovalUnidentified = { coinId: string; amount: WalletSignCoinSpendsAmount }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.
