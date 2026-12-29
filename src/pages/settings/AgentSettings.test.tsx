@@ -248,6 +248,10 @@ describe('AgentSettings', () => {
 
   it('lets a new agent ask for more', async () => {
     renderWith({ running: false, error: null });
+    const add = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add agent',
+    });
+    await waitFor(() => expect(add.disabled).toBe(false));
     fireEvent.click(await screen.findByRole('button', { name: 'Add agent' }));
     const ask = await screen.findByRole('switch', {
       name: 'Can ask for more permissions',
