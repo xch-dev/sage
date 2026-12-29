@@ -1318,23 +1318,41 @@ function CreateOfferDialog({
   );
 }
 
-function PreSplitNote({ fee }: { fee: string | number }) {
+function PreSplitNote({
+  fee,
+  reserveCoins,
+}: {
+  fee: string | number;
+  reserveCoins: boolean;
+}) {
   const { unit } = useWalletState().sync;
   return (
     <div className='mb-3 space-y-1 text-sm'>
       <div className='flex flex-wrap items-center gap-x-3'>
         <span className='font-medium'>
-          <Trans>Split fee, if needed</Trans>
+          {reserveCoins ? (
+            <Trans>Reservation fee</Trans>
+          ) : (
+            <Trans>Split fee, if needed</Trans>
+          )}
         </span>
         <span>
           {formatExactMojos(fee, unit.precision)} {unit.ticker}
         </span>
       </div>
       <p className='text-muted-foreground'>
-        <Trans>
-          Exact coins skip the split. Otherwise, you pay this fee even if nobody
-          takes the offer. The offer stays pending until the split confirms.
-        </Trans>
+        {reserveCoins ? (
+          <Trans>
+            This vault reserves coins even if the amounts match exactly. You pay
+            the reservation fee even if nobody takes the offer.
+          </Trans>
+        ) : (
+          <Trans>
+            Exact coins skip the split. Otherwise, you pay this fee even if
+            nobody takes the offer. The offer stays pending until the split
+            confirms.
+          </Trans>
+        )}
       </p>
     </div>
   );
@@ -1927,10 +1945,6 @@ function RequestDialog({
     method === 'chia_cancelOffer' &&
     (parsedParams as Params<'chia_cancelOffer'>).offChain === true;
 
-  const splitFee =
-    method === 'chia_createOffer'
-      ? (parsedParams as Params<'chia_createOffer'>).preSplitFee
-      : undefined;
   const hasFee = COMMANDS_WITH_FEE.has(method) && !isOffChainCancel;
 
   const metadata = (isOffChainCancel
@@ -1946,6 +1960,11 @@ function RequestDialog({
     method === 'chia_createOffer' &&
     !!vault?.offer_mode &&
     vault.offer_mode !== 'normal';
+  const splitFee =
+    method === 'chia_createOffer'
+      ? ((parsedParams as Params<'chia_createOffer'>).preSplitFee ??
+        (reserveCoins ? 0 : undefined))
+      : undefined;
   const approveWithFee = useCallback(async () => {
     const hasFeeOverride = feeOverride !== null && hasFee;
 
@@ -2015,7 +2034,9 @@ function RequestDialog({
 
         {hasFee && (
           <div className='border-t pt-3'>
-            {splitFee !== undefined && <PreSplitNote fee={splitFee} />}
+            {splitFee !== undefined && (
+              <PreSplitNote fee={splitFee} reserveCoins={reserveCoins} />
+            )}
             <EditableFee
               label={splitFee !== undefined ? t`Offer fee` : undefined}
               suggestedFeeMojos={

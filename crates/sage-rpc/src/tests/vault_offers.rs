@@ -282,6 +282,38 @@ async fn reviewed_reservations_are_never_silently_changed() -> Result<()> {
 }
 
 #[tokio::test]
+async fn exact_vault_coins_still_pay_the_fixed_reservation_fee() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    // One coin covers the offered 997 and the offer fee of 3 exactly. Reserving
+    // it still pays 5 before anyone takes the offer.
+    let made = app
+        .make_offer(MakeOffer {
+            require_explicit_terms: true,
+            confirmed_handles: Vec::new(),
+            requested_assets: vec![xch(200)],
+            offered_assets: vec![xch(997)],
+            fee: Amount::u64(3),
+            receive_address: None,
+            expires_at_second: None,
+            never_expires: None,
+            auto_import: true,
+            coin_ids: None,
+            pre_split_fee: Some(Amount::u64(5)),
+            pre_split_fee_per_cost: None,
+            reserve_coins: Some(true),
+        })
+        .await?;
+    assert!(made.reserved_coins);
+    assert!(made.pre_split_transaction_id.is_some());
+    wait_for_status(&app, &made.offer_id, OfferRecordStatus::Active).await?;
+    wait_until_confirmed(&app, 1_995).await?;
+    let coins = app.get_reserved_coins(GetReservedCoins {}).await?.coins;
+    assert_eq!(coins.len(), 1);
+    assert_eq!(coins[0].amount, Amount::u64(1_000));
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_reserved_vault_offer() -> Result<()> {
     let (app, vault, bob) = setup().await?;
 

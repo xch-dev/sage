@@ -960,12 +960,18 @@ describe('WalletConnectProvider with a vault', () => {
     await renderProvider();
     await emit(
       'session_request',
-      request('chia_createOffer', { offerAssets: [], requestAssets: [] }),
+      request('chia_createOffer', {
+        offerAssets: [],
+        requestAssets: [],
+        fee: 10,
+      }),
     );
 
     expect(
       await screen.findByText(/It can't be taken until that's confirmed/),
     ).toBeTruthy();
+    expect(screen.getByText('Reservation fee')).toBeTruthy();
+    expect(screen.getByText('0 XCH')).toBeTruthy();
   });
 
   it("warns about apps that don't support vaults before connecting", async () => {
@@ -1177,6 +1183,38 @@ describe('WalletConnectProvider fees', () => {
     requestAssets: [{ assetId: 'aa', amount: 50 }],
     fee: 10,
   };
+
+  it.each(['coin_signed', 'not_used_yet'])(
+    'shows the fixed reservation fee for a %s vault even with exact coins',
+    async (offer_mode) => {
+      host.wallet.isVault = true;
+      host.vault = { offer_mode };
+      await renderProvider();
+      await emit(
+        'session_request',
+        request('chia_createOffer', { ...offer, preSplitFee: '5000000' }),
+      );
+
+      await screen.findByText('Reservation fee');
+      expect(screen.queryByText(/Exact coins skip/)).toBeNull();
+      expect(screen.getByText(/even if nobody takes the offer/)).toBeTruthy();
+      expect(
+        screen.getByText(/It can't be taken until that's confirmed/),
+      ).toBeTruthy();
+      await editFee(EDITED_FEE);
+      expect(screen.getByText('Offer fee')).toBeTruthy();
+      expect(screen.getByText('0.000005 XCH')).toBeTruthy();
+      await approve();
+      expect(approvedParams()).toMatchObject({
+        fee: EDITED_FEE_MOJOS,
+        preSplitFee: '5000000',
+        expiresAt: expect.any(Number),
+      });
+      expect(host.handleCommand.mock.calls[0][2]).toMatchObject({
+        reserveCoins: true,
+      });
+    },
+  );
 
   it('keeps the fixed split fee and reviewed token terms when editing the offer fee', async () => {
     const issuer = '07'.repeat(32);

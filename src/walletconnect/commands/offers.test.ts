@@ -227,11 +227,18 @@ describe('chia_createOffer', () => {
         parseCommand('chia_createOffer', {
           offerAssets: [{ assetId: '', amount: 1000 }],
           requestAssets: [{ assetId: 'aa', amount: 50 }],
+          fee: 3,
+          preSplitFee: '5',
         }),
         { ...context, reserveCoins },
       );
       expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
-        expect.objectContaining({ reserve_coins: reserveCoins }),
+        expect.objectContaining({
+          reserve_coins: reserveCoins,
+          fee: 3,
+          pre_split_fee: '5',
+          pre_split_fee_per_cost: null,
+        }),
       );
     },
   );
