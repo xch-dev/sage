@@ -87,9 +87,9 @@ function assetAmount({ amount, royalty, asset }: OfferAsset): BigNumber {
 
 function assetName({ asset }: OfferAsset): string {
   const name = hasAmount(asset)
-    ? (asset.ticker ?? asset.name)
-    : (asset.name ?? asset.ticker);
-  return name ?? t`Unknown`;
+    ? asset.ticker || asset.name
+    : asset.name || asset.ticker;
+  return name || t`Unknown`;
 }
 
 interface TileSideProps {

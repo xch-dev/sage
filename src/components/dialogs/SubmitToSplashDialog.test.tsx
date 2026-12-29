@@ -456,18 +456,23 @@ describe('SubmitToSplashDialog', () => {
     expect(commands.submitOfferToSplash).not.toHaveBeenCalled();
   });
 
-  it('identifies assets that have no name', async () => {
-    const offer = record('a');
-    Object.assign(offer.summary.taker[0].asset, {
-      name: null,
-      ticker: null,
-      asset_id: 'c'.repeat(64),
-    });
-    commands.getOffer.mockResolvedValue({ offer });
-    await open(['a']);
+  it.each([
+    [null, null, 'Unknown (cccccccc...cccccccc)'],
+    ['', '', 'Unknown (cccccccc...cccccccc)'],
+    ['Token', '', 'Token'],
+  ])(
+    'identifies an asset with the name %j and ticker %j',
+    async (name, ticker, expected) => {
+      const offer = record('a');
+      const { asset } = offer.summary.taker[0];
+      const asset_id = 'c'.repeat(64);
+      Object.assign(asset, { name, ticker, asset_id });
+      commands.getOffer.mockResolvedValue({ offer });
+      await open(['a']);
 
-    expect(rows()).toEqual(['2 A for 3 Unknown (cccccccc...cccccccc)']);
-  });
+      expect(rows()).toEqual([`2 A for 3 ${expected}`]);
+    },
+  );
 
   it('includes offers that are added before it submits', async () => {
     const change = await openWith(['a']);
