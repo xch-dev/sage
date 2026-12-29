@@ -114,10 +114,11 @@ export function AgentApprovalDialog({
   const [error, setError] = useState<string | null>(null);
   const answering = useRef(false);
   const rejectButton = useRef<HTMLButtonElement>(null);
-  const body = toApprovalRequest(approval.body);
+  const requestBody = approval.body;
+  const body = toApprovalRequest(requestBody);
   const decision = useApprovalDecision(approval.id, body);
-  const granting = approval.body.kind === 'permissionGrants';
-  const asked = granting ? approval.body.capabilities : [];
+  const granting = requestBody.kind === 'permissionGrants';
+  const asked = granting ? requestBody.capabilities : [];
 
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 250);
@@ -180,13 +181,13 @@ export function AgentApprovalDialog({
           <DialogDescription>
             {granting ? (
               <Trans>
-                These permissions apply to every wallet and network this agent can use.
-                They last until you remove them in Settings.
+                These permissions apply to every wallet and network this agent
+                can use. They last until you remove them in Settings.
               </Trans>
             ) : (
               <Trans>
-                An AI agent is asking to do this with your wallet. Approve it only
-                if you expected it.
+                An AI agent is asking to do this with your wallet. Approve it
+                only if you expected it.
               </Trans>
             )}
           </DialogDescription>
@@ -202,13 +203,23 @@ export function AgentApprovalDialog({
               </span>
             )}
           </Row>
-          <Row label={granting ? <Trans>Current wallet</Trans> : <Trans>Wallet</Trans>}>
+          <Row
+            label={
+              granting ? <Trans>Current wallet</Trans> : <Trans>Wallet</Trans>
+            }
+          >
             {approval.walletName}{' '}
             <span className='text-muted-foreground'>
               ({approval.fingerprint})
             </span>
           </Row>
-          <Row label={granting ? <Trans>Current network</Trans> : <Trans>Network</Trans>}>{approval.network}</Row>
+          <Row
+            label={
+              granting ? <Trans>Current network</Trans> : <Trans>Network</Trans>
+            }
+          >
+            {approval.network}
+          </Row>
         </dl>
 
         {/* Keep the request readable even if a short window needs to scroll the whole dialog. */}
@@ -260,8 +271,8 @@ export function AgentApprovalDialog({
           {asked.some(({ group }) => group === 'actWithoutAsking') && (
             <Note>
               <Trans>
-                The agent could then broadcast signed transactions without asking
-                you.
+                The agent could then broadcast signed transactions without
+                asking you.
               </Trans>
             </Note>
           )}

@@ -125,22 +125,35 @@ describe('AgentSettings', () => {
     });
     const port = screen.getByLabelText<HTMLInputElement>('Port');
     fireEvent.change(port, { target: { value: '9261' } });
-    const apply = screen.getByRole<HTMLButtonElement>('button', { name: 'Apply' });
+    const apply = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Apply',
+    });
     const checkLocked = () => {
       expect(toggle.disabled && port.disabled && apply.disabled).toBe(true);
       fireEvent.click(apply);
-      expect(commands.agentsSetServerSettings).toHaveBeenCalledExactlyOnceWith(false, 9261);
+      expect(commands.agentsSetServerSettings).toHaveBeenCalledExactlyOnceWith(
+        false,
+        9261,
+      );
     };
     fireEvent.click(toggle);
     checkLocked();
     let recover!: () => void;
     commands.agentsGetServerStatus.mockReturnValueOnce(
       new Promise((resolve) => {
-        recover = () => resolve({ running: false, enabled: false, port: 9258, startError: null });
+        recover = () =>
+          resolve({
+            running: false,
+            enabled: false,
+            port: 9258,
+            startError: null,
+          });
       }),
     );
     fail();
-    await waitFor(() => expect(commands.agentsGetServerStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(commands.agentsGetServerStatus).toHaveBeenCalledTimes(2),
+    );
     checkLocked();
     recover();
     await screen.findByText('Stopped');
@@ -157,8 +170,12 @@ describe('AgentSettings', () => {
     );
     renderWith({ running: false, error: null });
     await screen.findByText('Trading bot');
-    const add = screen.getByRole<HTMLButtonElement>('button', { name: 'Add agent' });
-    const edit = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
+    const add = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add agent',
+    });
+    const edit = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Edit',
+    });
     expect(add.disabled && edit.disabled).toBe(true);
     finish();
     await waitFor(() => expect(add.disabled || edit.disabled).toBe(false));
@@ -186,9 +203,9 @@ describe('AgentSettings', () => {
       fireEvent.click(button);
     }
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.getByDisplayValue('Trading bot').hasAttribute('disabled')).toBe(
-      true,
-    );
+    expect(
+      screen.getByDisplayValue('Trading bot').hasAttribute('disabled'),
+    ).toBe(true);
 
     finish('sage_agent_new');
     await screen.findByRole('heading', { name: 'Connect Trading bot' });

@@ -85,7 +85,9 @@ export function AgentSettings() {
   const [portInput, setPortInput] = useState(String(DEFAULT_AGENT_PORT));
   const [rpcRunning, setRpcRunning] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [definitions, setDefinitions] = useState<AgentCapabilityView[] | null>(null);
+  const [definitions, setDefinitions] = useState<AgentCapabilityView[] | null>(
+    null,
+  );
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Agent | null>(null);

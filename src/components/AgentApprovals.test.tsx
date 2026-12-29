@@ -311,8 +311,12 @@ describe("an agent's request", () => {
     expect(dialog()?.textContent).toContain('Read address book');
     expect(dialog()?.textContent).toContain('Current wallet');
     expect(dialog()?.textContent).toContain('Current network');
-    expect(dialog()?.textContent).toContain('every wallet and network this agent can use');
-    expect(dialog()?.textContent).toContain('until you remove them in Settings');
+    expect(dialog()?.textContent).toContain(
+      'every wallet and network this agent can use',
+    );
+    expect(dialog()?.textContent).toContain(
+      'until you remove them in Settings',
+    );
     expect(dialog()?.textContent).toContain('the company that runs its AI');
     expect(dialog()?.textContent).not.toContain('without asking');
 
