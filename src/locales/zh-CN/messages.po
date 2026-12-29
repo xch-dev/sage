@@ -4988,7 +4988,6 @@ msgstr "发送中"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
-#: src/i18n.test.ts:49
 msgid "sending_to_recipients"
 msgstr "正在向 <1>{recipientCount}</1> 位收款人发送 <0>{groupLabel}</0>"
 

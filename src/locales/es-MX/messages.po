@@ -4988,7 +4988,6 @@ msgstr "Enviando"
 
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
-#: src/i18n.test.ts:49
 msgid "sending_to_recipients"
 msgstr "Enviando <0>{groupLabel}</0> a <1>{recipientCount}</1> destinatarios"
 
