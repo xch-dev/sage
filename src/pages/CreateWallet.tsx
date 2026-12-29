@@ -61,7 +61,7 @@ export default function CreateWallet() {
   const [use24Words, setUse24Words] = useState(true);
   const [saveMnemonic, setSaveMnemonic] = useState(true);
   const [mnemonic, setMnemonic] = useState('');
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [verifiedPhrase, setVerifiedPhrase] = useState<string | null>(null);
 
   const form = useForm<WalletNameValues>({
     defaultValues: { name: '', emoji: null },
@@ -71,6 +71,8 @@ export default function CreateWallet() {
 
   const loadMnemonic = useCallback(() => {
     const requestId = ++mnemonicRequestId.current;
+    setMnemonic('');
+    setVerifiedPhrase(null);
 
     commands
       .generateMnemonic({ use_24_words: use24Words })
@@ -99,13 +101,13 @@ export default function CreateWallet() {
     headingRef.current?.focus();
   }, [step]);
 
-  const create = () => {
+  const create = (phrase: string) => {
     const { name, emoji } = form.getValues();
 
     addWallet(
       commands.importWallet({
         name,
-        key: mnemonic,
+        key: phrase,
         // The initial sync status needs a receive address before background sync starts.
         derivation_index: 1,
         save_secrets: saveMnemonic,
@@ -200,13 +202,13 @@ export default function CreateWallet() {
               mnemonic={mnemonic}
               pending={pending}
               onBack={() => setStep(WORDS_STEP)}
-              onDone={() => (saveMnemonic ? create() : setIsConfirmOpen(true))}
+              onDone={() => (saveMnemonic ? create(mnemonic) : setVerifiedPhrase(mnemonic))}
             />
           )}
         </Column>
       </Container>
 
-      <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
+      <Dialog open={verifiedPhrase !== null} onOpenChange={(open) => { if (!open) setVerifiedPhrase(null); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -221,13 +223,13 @@ export default function CreateWallet() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant='outline' onClick={() => setIsConfirmOpen(false)}>
+            <Button variant='outline' onClick={() => setVerifiedPhrase(null)}>
               <Trans>Cancel</Trans>
             </Button>
             <Button
               onClick={() => {
-                setIsConfirmOpen(false);
-                create();
+                setVerifiedPhrase(null);
+                if (verifiedPhrase) create(verifiedPhrase);
               }}
             >
               <Trans>Create Wallet</Trans>

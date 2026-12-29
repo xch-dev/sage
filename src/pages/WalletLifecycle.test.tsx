@@ -175,6 +175,27 @@ it('catches one wrong word among the right ones', async () => {
   expect(importWallet).not.toHaveBeenCalled();
 });
 
+it('blocks cold wallet verification while replacement words are pending', async () => {
+  importWallet.mockResolvedValue({});
+  renderPage('/create');
+  const check = await createUpToCheck((number) => `other${number}`);
+  fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Save Seed Phrase' }));
+  let finish!: (value: { mnemonic: string }) => void;
+  generateMnemonic.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+  expect(screen.queryByText('word1')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Continue' }).hasAttribute('disabled')).toBe(true);
+  expect(importWallet).not.toHaveBeenCalled();
+  const other = words(24).replace(/word/g, 'other');
+  await act(async () => finish({ mnemonic: other }));
+  check();
+  const dialog = await screen.findByRole('dialog', { name: 'Create a cold wallet?' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Create Wallet' }));
+  await screen.findByText('Open wallet');
+  expect(importWallet).toHaveBeenCalledWith(expect.objectContaining({ key: other, save_secrets: false }));
+});
+
 it('makes the wallet from the words that replaced the first ones', async () => {
   importWallet.mockResolvedValue({});
   renderPage('/create');
