@@ -255,6 +255,33 @@ async fn allow_normal_offers(app: &TestApp) -> Result<()> {
 }
 
 #[tokio::test]
+async fn reviewed_reservations_are_never_silently_changed() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    // A review from before a key change did not authorize the first-use transaction.
+    assert_eq!(offer_mode(&app).await?, Some(VaultOfferMode::NotUsedYet));
+    let error = make(&app, None, Some(false)).await.unwrap_err();
+    assert!(
+        error.to_string().contains("reservation requirements"),
+        "{error}"
+    );
+    assert!(
+        app.get_reserved_coins(GetReservedCoins {})
+            .await?
+            .coins
+            .is_empty()
+    );
+
+    // A reservation approved before first use must still be made after it.
+    let approved = app.sage.read().await.reserves_offer_coins(None).await?;
+    assert!(approved);
+    allow_normal_offers(&app).await?;
+    let made = make(&app, None, Some(approved)).await?;
+    assert!(made.reserved_coins);
+    assert!(made.pre_split_transaction_id.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_reserved_vault_offer() -> Result<()> {
     let (app, vault, bob) = setup().await?;
 

@@ -173,7 +173,7 @@ export function CreateOfferApprovalCard({ approval, appName }: Props) {
           <>
             <ApprovalDetailRow
               label='Fee to set coins aside'
-              value={`${parseMojos(summary.preSplitFee ?? '0')?.xch ?? summary.preSplitFee} XCH`}
+              value={`${parseMojos(summary.preSplitFee ?? '0')?.xch ?? summary.preSplitFee} ${summary.feeTicker}`}
             />
             <div className='text-xs text-muted-foreground'>
               This vault first moves what you offer into coins that are set

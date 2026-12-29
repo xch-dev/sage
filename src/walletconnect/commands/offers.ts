@@ -58,6 +58,7 @@ export async function handleCreateOffer(
 
   const data = await commands.makeOffer({
     require_explicit_terms: true,
+    reserve_coins: context.reserveCoins ?? false,
     fee: params.fee ?? 0,
     offered_assets: params.offerAssets.map((asset) => ({
       asset_id: asset.assetId === '' ? null : asset.assetId,

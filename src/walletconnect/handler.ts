@@ -42,6 +42,8 @@ export interface HandlerContext {
   promptIfEnabled: () => Promise<boolean>;
   /** True when the active wallet has no signing keys (cold/watch-only). */
   isReadOnly: boolean;
+  /** Reservation reviewed by the user, independent of site inputs. */
+  reserveCoins?: boolean;
 }
 
 const SIGNING_COMMANDS = new Set<WalletConnectCommand>([

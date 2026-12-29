@@ -171,7 +171,12 @@ impl Sage {
             return Err(Error::OfferRoyaltiesChanged);
         }
 
-        let reserve_coins = wallet.reserves_offer_coins(reserve_coins).await?;
+        // If this vault now requires a separate transaction, get approval for it first.
+        let resolved = wallet.reserves_offer_coins(reserve_coins).await?;
+        if reserve_coins.is_some_and(|approved| approved != resolved) {
+            return Err(Error::OfferReservationChanged);
+        }
+        let reserve_coins = resolved;
         let agg_sig_constants = AggSigConstants::new(self.network().agg_sig_me());
 
         let PreSplitOffer {

@@ -411,7 +411,15 @@ impl Sage {
             return Ok(None);
         };
 
-        Ok(Some(match &wallet.kind {
+        // A vault's custody keys may have changed since login.
+        let current;
+        let kind = if matches!(wallet.kind, WalletKind::Vault { .. }) {
+            current = self.wallet_kind(wallet.fingerprint)?;
+            &current
+        } else {
+            &wallet.kind
+        };
+        Ok(Some(match kind {
             WalletKind::Bls { .. } if self.keychain.has_secret_key(wallet.fingerprint) => {
                 WalletAccess::SeedPhrase
             }

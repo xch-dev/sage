@@ -57,6 +57,32 @@ function createsXch(input: Input, output: Output) {
   );
 }
 
+function AssetDetails({ asset }: { asset: Asset | null }) {
+  return (
+    <>
+            {asset?.assetId ? (
+              <ApprovalDetailRow
+                label={asset.kind === 'token' ? 'Asset ID' : 'ID'}
+                value={asset.assetId}
+                mono
+                breakAll
+              />
+            ) : null}
+            {asset?.impersonatesXch ? (
+              <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
+                This is not XCH. Its name or ticker looks like XCH. Check the
+                asset ID before approving.
+              </div>
+            ) : null}
+            {asset?.isRevocable ? (
+              <Warning>
+                The issuer can take this token back at any time.
+              </Warning>
+            ) : null}
+    </>
+  );
+}
+
 function OutputDetails({
   input,
   output,
@@ -231,14 +257,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               value={assetAmount(asset, amount)}
               breakAll
             />
-            {asset?.assetId ? (
-              <ApprovalDetailRow
-                label='Asset ID'
-                value={asset.assetId}
-                mono
-                breakAll
-              />
-            ) : null}
+            <AssetDetails asset={asset} />
           </div>
         ))}
       </div>
@@ -259,25 +278,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               label='Amount'
               value={assetAmount(input.asset, input.amount)}
             />
-            {input.asset?.assetId ? (
-              <ApprovalDetailRow
-                label={input.asset.kind === 'token' ? 'Asset ID' : 'ID'}
-                value={input.asset.assetId}
-                mono
-                breakAll
-              />
-            ) : null}
-            {input.asset?.impersonatesXch ? (
-              <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
-                This is not XCH. Its name or ticker looks like XCH. Check the
-                asset ID before approving.
-              </div>
-            ) : null}
-            {input.asset?.isRevocable ? (
-              <Warning>
-                The issuer can take this token back at any time.
-              </Warning>
-            ) : null}
+            <AssetDetails asset={input.asset} />
             <ApprovalDetailRow
               label='From'
               value={input.address}
@@ -318,11 +319,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               This payment isn&apos;t guaranteed. You might not receive it, even
               after you sign.
             </Warning>
-            {input.asset?.isRevocable ? (
-              <Warning>
-                The issuer can take this token back at any time.
-              </Warning>
-            ) : null}
+            <AssetDetails asset={input.asset} />
             {input.outputs.map((output) => (
               <OutputDetails
                 key={output.coinId}

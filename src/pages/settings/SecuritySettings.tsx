@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
+import { useVault } from '@/contexts/VaultContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { vaultDetails } from '@/lib/walletKind';
@@ -77,6 +78,7 @@ function keyKindName(kind: KeyInfo['kind']) {
 /** The keys in the keychain. Wallets add and remove their own keys, so this is
  *  only needed for lower level access, such as keys that aren't wallets. */
 function KeySettings() {
+  const { refreshVault } = useVault();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
@@ -131,7 +133,10 @@ function KeySettings() {
         fingerprint: deleting.fingerprint,
         delete_vault_key: deletingFromVaults !== '',
       })
-      .then(refresh)
+      .then(() => {
+        refresh();
+        return refreshVault();
+      })
       .catch(addError)
       .finally(() => {
         setPendingDelete(false);

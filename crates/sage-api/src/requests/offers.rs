@@ -74,7 +74,7 @@ pub struct MakeOffer {
     /// transaction paying `pre_split_fee`. Such an offer doesn't depend on the vault, so it can
     /// still be taken after the vault's keys are changed. If this isn't set, coins are only set
     /// aside if using the vault for something else would cancel the offer otherwise. A vault that
-    /// hasn't been used since its keys were set always does it.
+    /// hasn't been used since its keys were set requires a reservation and refuses an explicit false.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = true))]
     pub reserve_coins: Option<bool>,

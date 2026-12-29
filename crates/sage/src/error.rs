@@ -338,6 +338,9 @@ pub enum Error {
     #[error("Sage cannot verify payment of a revocable token for an app partial offer")]
     RevocableAppPayment,
 
+    #[error("The vault's reservation requirements changed. Review the offer again.")]
+    OfferReservationChanged,
+
     #[error("The offer's expiration is in the past")]
     OfferExpirationInPast,
 
@@ -691,6 +694,7 @@ impl Error {
             | Self::InvalidCoinAmount(..)
             | Self::OfferRoyaltiesChanged
             | Self::RevocableAppPayment
+            | Self::OfferReservationChanged
             | Self::OfferExpirationInPast
             | Self::OfferExpired
             | Self::TransactionExpired

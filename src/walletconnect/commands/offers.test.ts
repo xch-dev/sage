@@ -220,6 +220,19 @@ describe('chia_createOffer', () => {
     });
   });
 
+  it.each([true, false])('keeps the reviewed reservation choice %s', async (reserveCoins) => {
+    await handleCreateOffer(
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 1000 }],
+        requestAssets: [{ assetId: 'aa', amount: 50 }],
+      }),
+      { ...context, reserveCoins },
+    );
+    expect(mocks.commands.makeOffer).toHaveBeenCalledWith(
+      expect.objectContaining({ reserve_coins: reserveCoins }),
+    );
+  });
+
   it('makes an offer that never expires by default', async () => {
     await expect(
       handleCreateOffer(
@@ -249,6 +262,7 @@ describe('chia_createOffer', () => {
 
     expect(mocks.commands.makeOffer).toHaveBeenCalledWith({
       require_explicit_terms: true,
+      reserve_coins: false,
       fee: 3,
       offered_assets: [
         { asset_id: null, hidden_puzzle_hash: undefined, amount: 1000 },

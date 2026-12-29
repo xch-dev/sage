@@ -223,7 +223,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   );
 
   const handleAndRespond = useCallback(
-    async (request: SessionRequest) => {
+    async (request: SessionRequest, reserveCoins?: boolean) => {
       if (!signClient) {
         console.error('Sign client not initialized');
         return;
@@ -237,6 +237,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         result = await handleCommand(method, request.params.request.params, {
           promptIfEnabled,
           isReadOnly,
+          reserveCoins,
         });
       } catch (error) {
         const response = requestError(error);
@@ -503,7 +504,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
   // Each request is answered once, even when the dialog's Reject and its close
   // both fire, or the user rejects while an approval runs.
-  const approveRequest = async (request: SessionRequest) => {
+  const approveRequest = async (request: SessionRequest, reserveCoins?: boolean) => {
     if (!isQueued(request) || answeringRef.current.has(request.id)) return;
 
     // The request stays queued while it runs, so its dialog stays open.
@@ -527,7 +528,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       }
 
       if (isActive) {
-        await handleAndRespond(request);
+        await handleAndRespond(request, reserveCoins);
       } else {
         addError({
           kind: 'walletconnect',
@@ -652,7 +653,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
 interface RequestDialogProps {
   request: SessionRequest;
-  approve: (request: SessionRequest) => void;
+  approve: (request: SessionRequest, reserveCoins?: boolean) => void;
   reject: (request: SessionRequest) => void;
   signClient: InstanceType<typeof SignClient> | null;
 }
@@ -1896,7 +1897,8 @@ function RequestDialog({
     unknown
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
-  const { wallet } = useWallet();
+  const { wallet, isVault } = useWallet();
+  const { vault } = useVault();
   const changeParams = useCallback(
     (overrides: Record<string, unknown>) =>
       setParamOverrides((previous) => ({ ...previous, ...overrides })),
@@ -1939,6 +1941,9 @@ function RequestDialog({
     description: `Would you like to authorize the "${method.split('_').slice(1).join(' ')}" request?`,
   };
 
+  // Keep this wallet decision outside the site's parameters. Capture it on click,
+  // before checking the session or asking for biometric authentication.
+  const reserveCoins = method === 'chia_createOffer' && !!vault?.offer_mode && vault.offer_mode !== 'normal';
   const approveWithFee = useCallback(async () => {
     const hasFeeOverride = feeOverride !== null && hasFee;
 
@@ -1957,11 +1962,11 @@ function RequestDialog({
           },
         },
       };
-      await approve(modifiedRequest);
+      await approve(modifiedRequest, reserveCoins);
     } else {
-      await approve(request);
+      await approve(request, reserveCoins);
     }
-  }, [request, approve, feeOverride, hasFee, paramOverrides]);
+  }, [request, approve, feeOverride, hasFee, paramOverrides, reserveCoins]);
 
   if (!requiresApproval(method, parsedParams)) {
     return null;
@@ -2028,7 +2033,7 @@ function RequestDialog({
           <LoadingButton
             loading={isApproving}
             loadingText={t`Approving`}
-            disabled={!isReady}
+            disabled={!isReady || (method === 'chia_createOffer' && isVault && !vault?.offer_mode)}
             onClick={async () => {
               setIsApproving(true);
               try {

@@ -146,6 +146,7 @@ it('only confirms the revocation terms shown for the requested token', async () 
   expect(onConfirm).not.toHaveBeenCalled();
   resolve({ token: { asset_id, name: 'Sample', ticker: 'TKN', precision: 3, revocation_address: toAddress(hash, 'txch') } });
   await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm & Create' }).hasAttribute('disabled')).toBe(false));
+  expect(screen.getByText(toAddress(hash, 'txch'))).toBeTruthy();
   confirm();
   expect(onConfirm.mock.calls[0][1].requested.tokens[0].hidden_puzzle_hash).toBe(hash);
   getToken.mockResolvedValue({ token: null });

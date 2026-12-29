@@ -765,7 +765,17 @@ async fn test_key_of_two_vaults() -> Result<()> {
     wait_until_linked(&app, key, &[first, second]).await?;
 
     // The same key can also be lost and added again.
+    {
+        let sage = app.sage.read().await;
+        sage.check_wallet_support("send_xch").await?;
+        sage.check_wallet_support("sign_coin_spends").await?;
+    }
     app.delete_key(delete(key)).await?;
+    {
+        let sage = app.sage.read().await;
+        assert!(sage.check_wallet_support("send_xch").await.is_err());
+        assert!(sage.check_wallet_support("sign_coin_spends").await.is_err());
+    }
     wait_until_linked(&app, key, &[]).await?;
     app.logout(Logout {}).await?;
     add().await?;
