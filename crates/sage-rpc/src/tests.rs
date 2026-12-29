@@ -4,9 +4,11 @@ mod fees;
 mod keys;
 mod locking;
 mod partial_offers;
+mod paths;
 mod recipients;
 mod rpc_server;
 mod spend_lock;
+mod spend_preview;
 mod wallet_connect;
 mod wallets;
 mod watch_wallets;
@@ -65,7 +67,7 @@ use sage_wallet::{SyncCommand, SyncEvent};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::TempDir;
 use tokio::{
-    sync::{RwLock, mpsc},
+    sync::{RwLock, mpsc, oneshot},
     time::timeout,
 };
 use tower::ServiceExt;
@@ -89,9 +91,17 @@ struct TestApp {
 #[derive(Debug, Clone, Default)]
 struct MockXchandles {
     responses: Arc<StdMutex<HashMap<String, (StatusCode, String)>>>,
+    /// Let a test change a cached mapping between two lookups, before the
+    /// mock answers and the resolver reads the cache.
+    before_reply: Arc<StdMutex<Option<mpsc::UnboundedSender<oneshot::Sender<()>>>>>,
 }
 
 impl MockXchandles {
+    fn pause_replies(&self) -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        *self.before_reply.lock().unwrap() = Some(tx);
+        rx
+    }
     async fn start(&self) -> Result<String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
@@ -113,6 +123,13 @@ impl MockXchandles {
 }
 
 async fn mock_xchandles_response(State(mock): State<MockXchandles>, uri: Uri) -> Response {
+    let before_reply = mock.before_reply.lock().unwrap().clone();
+    if let Some(tx) = before_reply {
+        let (resume, wait) = oneshot::channel();
+        if tx.send(resume).is_ok() {
+            let _ = wait.await;
+        }
+    }
     let response = mock
         .responses
         .lock()

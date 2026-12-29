@@ -62,9 +62,14 @@ pub struct Sage {
     pub http_client: reqwest::Client,
     /// The handle recipients of transactions which haven't been submitted yet.
     pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    /// Mint requests keep downloaded files in memory until the summary is
+    /// built. Keep one batch at a time and always take this before the spend lock.
+    pub(crate) mint_lock: Mutex<()>,
     /// Where fee estimates are fetched from in place of the network's Coinset API, such as the
     /// sandbox's stand-in for it. It's used in tests too, which otherwise never fetch them.
     pub fee_estimator: Option<CoinsetClient>,
+    /// Sent the fingerprint of each wallet that is deleted.
+    pub deleted_wallets: Option<mpsc::UnboundedSender<u32>>,
     /// Whether the config and keychain can be saved. This is only the case once initialization
     /// has started, and stops if it fails, since the state in memory may then be incomplete.
     writable: bool,
@@ -86,7 +91,9 @@ impl Sage {
             test,
             http_client: reqwest::Client::new(),
             pending_handle_sends: Arc::default(),
+            mint_lock: Mutex::default(),
             fee_estimator: None,
+            deleted_wallets: None,
             writable: false,
             data_dir_lock: None,
         }

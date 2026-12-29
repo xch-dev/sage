@@ -1,4 +1,7 @@
-use crate::{Result, Sage, write_atomic};
+use std::path::PathBuf;
+
+use crate::{Result, Sage, parse_nft_id, write_atomic};
+use chia_wallet_sdk::utils::Address;
 use sage_api::{
     DeleteUserTheme, DeleteUserThemeResponse, GetNftData, GetUserTheme, GetUserThemeResponse,
     GetUserThemes, GetUserThemesResponse, SaveUserTheme, SaveUserThemeResponse,
@@ -7,13 +10,19 @@ use serde_json::Value;
 use tokio::fs;
 
 impl Sage {
+    /// The folder a theme is saved in. Anything but an NFT ID is refused, since it could be a path.
+    fn theme_dir(&self, nft_id: &str) -> Result<PathBuf> {
+        let launcher_id = parse_nft_id(nft_id.to_string())?;
+        let nft_id = Address::new(launcher_id, "nft".to_string()).encode()?;
+        Ok(self.path.join("themes").join(nft_id))
+    }
+
     pub async fn delete_user_theme(&self, req: DeleteUserTheme) -> Result<DeleteUserThemeResponse> {
         if req.nft_id.is_empty() {
             return Ok(DeleteUserThemeResponse {});
         }
 
-        let themes_dir = self.path.join("themes");
-        let theme_dir = themes_dir.join(&req.nft_id);
+        let theme_dir = self.theme_dir(&req.nft_id)?;
 
         if !theme_dir.exists() {
             return Ok(DeleteUserThemeResponse {});
@@ -29,8 +38,7 @@ impl Sage {
             return Ok(GetUserThemeResponse { theme: None });
         }
 
-        let themes_dir = self.path.join("themes");
-        let theme_dir = themes_dir.join(&req.nft_id);
+        let theme_dir = self.theme_dir(&req.nft_id)?;
         let theme_json_path = theme_dir.join("theme.json");
 
         if !theme_json_path.exists() {
@@ -49,13 +57,7 @@ impl Sage {
             return Ok(SaveUserThemeResponse {});
         }
 
-        let themes_dir = self.path.join("themes");
-
-        if !themes_dir.exists() {
-            fs::create_dir_all(&themes_dir).await?;
-        }
-
-        let nft_theme_dir = themes_dir.join(&req.nft_id);
+        let nft_theme_dir = self.theme_dir(&req.nft_id)?;
 
         if !nft_theme_dir.exists() {
             fs::create_dir_all(&nft_theme_dir).await?;

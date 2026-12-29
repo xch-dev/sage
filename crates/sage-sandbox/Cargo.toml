@@ -38,6 +38,10 @@ rustls = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+sage-auth = { workspace = true }
+sage-mcp = { workspace = true }
+sage-wallet-methods = { workspace = true }
+reqwest = { workspace = true, features = ["json", "rustls-tls"] }
 tempfile = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["test-util"] }

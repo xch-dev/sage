@@ -434,16 +434,19 @@ impl WalletPeer {
     }
 
     pub async fn unsubscribe(&self) -> Result<(), WalletError> {
-        self.request_infallible::<RespondRemovePuzzleSubscriptions, _>(
-            Duration::from_secs(10),
-            RequestRemovePuzzleSubscriptions::new(None),
-        )
-        .await?;
-        self.request_infallible::<RespondRemoveCoinSubscriptions, _>(
-            Duration::from_secs(10),
-            RequestRemoveCoinSubscriptions::new(None),
-        )
-        .await?;
+        // A slow reply for either kind shouldn't prevent clearing the other.
+        let (puzzles, coins) = tokio::join!(
+            self.request_infallible::<RespondRemovePuzzleSubscriptions, _>(
+                Duration::from_secs(10),
+                RequestRemovePuzzleSubscriptions::new(None),
+            ),
+            self.request_infallible::<RespondRemoveCoinSubscriptions, _>(
+                Duration::from_secs(10),
+                RequestRemoveCoinSubscriptions::new(None),
+            ),
+        );
+        puzzles?;
+        coins?;
 
         Ok(())
     }
@@ -644,6 +647,52 @@ mod tests {
     fn coin_state(parent_coin_info: Bytes32, amount: u64) -> CoinState {
         let coin = Coin::new(parent_coin_info, Bytes32::default(), amount);
         CoinState::new(coin, None, Some(1))
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_requires_both_replies() -> anyhow::Result<()> {
+        for reply_to_coins in [true, false] {
+            let (peer, mut node) = connect_to_test().await?;
+            let task = tokio::spawn(async move { peer.unsubscribe().await });
+            // Both removals must be sent even if the first one isn't answered.
+            let (mut puzzles, mut coins) = timeout(ATTEMPT_TIMEOUT, async {
+                anyhow::Ok((
+                    next_request(&mut node).await?,
+                    next_request(&mut node).await?,
+                ))
+            })
+            .await??;
+            if puzzles.msg_type == ProtocolMessageTypes::RequestRemoveCoinSubscriptions {
+                std::mem::swap(&mut puzzles, &mut coins);
+            }
+            assert_eq!(
+                puzzles.msg_type,
+                ProtocolMessageTypes::RequestRemovePuzzleSubscriptions
+            );
+            assert_eq!(
+                coins.msg_type,
+                ProtocolMessageTypes::RequestRemoveCoinSubscriptions
+            );
+            if reply_to_coins {
+                reply(
+                    &mut node,
+                    &coins,
+                    &RespondRemoveCoinSubscriptions::new(vec![]),
+                )
+                .await?;
+            } else {
+                reply(
+                    &mut node,
+                    &puzzles,
+                    &RespondRemovePuzzleSubscriptions::new(vec![]),
+                )
+                .await?;
+            }
+            tokio::time::pause();
+            assert!(matches!(task.await?, Err(WalletError::Elapsed(..))));
+            tokio::time::resume();
+        }
+        Ok(())
     }
 
     /// Switching wallets stops everything that's still waiting for a reply. The replies still
