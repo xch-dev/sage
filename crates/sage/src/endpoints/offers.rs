@@ -2,6 +2,7 @@ use chia_wallet_sdk::{
     driver::{coin_amount, decode_offer, encode_offer},
     prelude::*,
 };
+use futures_util::TryStreamExt;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_api::{
@@ -27,7 +28,8 @@ use crate::{
     ConfirmationInfo, Deadline, Error, Result, Sage, amounts_with_royalty_cats, build_with_fee,
     decode_offer_status, encode_nft_updater_kind, encode_offer_status, is_partial_offer,
     json_bundle, offer_expiration, parse_amount, parse_asset_id, parse_coin_ids, parse_did_id,
-    parse_hash, parse_nft_id, parse_offer_id, parse_option_id, selectable_coin_ids, unix_time,
+    parse_hash, parse_nft_id, parse_offer_id, parse_option_id, parse_token_id, selectable_coin_ids,
+    unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by
@@ -241,7 +243,8 @@ impl Sage {
             let amount = parse_amount(raw_amount.clone())?;
 
             if let Some(asset_id) = asset_id {
-                if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
+                if parse_asset_id(asset_id.clone()).is_ok() {
+                    let asset_id = parse_token_id(wallet, asset_id).await?;
                     add_offer_amount(offered.cats.entry(asset_id).or_insert(0), amount)?;
                 } else if let Ok(nft_id) = parse_nft_id(asset_id.clone()) {
                     if amount != 1 {
@@ -577,14 +580,20 @@ impl Sage {
         let mut nft_rows = Vec::new();
         let mut option_rows = Vec::new();
 
-        for (asset_id, amount) in offered_amounts.cats {
-            cat_rows.push(AssetToOffer {
-                offer_id,
-                is_requested: false,
-                asset_id,
-                amount: coin_amount(amount)?,
-                royalty: coin_amount(offered_royalties.cats.get(&asset_id).copied().unwrap_or(0))?,
-            });
+        // Validate all CAT totals before a lookup can send any of their IDs to Dexie.
+        for (is_requested, amounts, royalties) in [
+            (false, &offered_amounts, &offered_royalties),
+            (true, &requested_amounts, &requested_royalties),
+        ] {
+            for (&asset_id, &amount) in &amounts.cats {
+                cat_rows.push(AssetToOffer {
+                    offer_id,
+                    is_requested,
+                    asset_id,
+                    amount: coin_amount(amount)?,
+                    royalty: coin_amount(royalties.cats.get(&asset_id).copied().unwrap_or(0))?,
+                });
+            }
         }
 
         for nft in offer.offered_coins().nfts.values() {
@@ -610,28 +619,9 @@ impl Sage {
             });
         }
 
-        for (asset_id, amount) in requested_amounts.cats {
-            let hidden_puzzle_hash = offer
-                .asset_info()
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
-            self.cache_cat(asset_id, hidden_puzzle_hash).await?;
-
-            cat_rows.push(AssetToOffer {
-                offer_id,
-                is_requested: true,
-                asset_id,
-                amount: coin_amount(amount)?,
-                royalty: coin_amount(
-                    requested_royalties
-                        .cats
-                        .get(&asset_id)
-                        .copied()
-                        .unwrap_or(0),
-                )?,
-            });
-        }
+        self.cache_offer_cats(&wallet.db, offer.asset_info(), requested_amounts.cats)
+            .try_for_each(|_| async { Ok(()) })
+            .await?;
 
         for &launcher_id in offer.requested_payments().nfts.keys() {
             let nft = offer

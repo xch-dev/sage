@@ -12,10 +12,10 @@ What the change is for:
 
 Read the change with `git diff <base>...HEAD` (and `git log <base>..HEAD` for the commit messages). Read the surrounding code as needed. <For round 2+: "Since the last round, these areas changed: <files/functions>. Look closely there, but review the whole diff.">
 
-Your focus this round: <Correctness | Tests | Simplification and reuse>. Other reviewers cover the other areas, so stay on yours.
-<Or, with a single reviewer: "You cover all three focuses: correctness, tests, and simplification and reuse.">
+Your focus this round: <Correctness | Tests | Simplification and reuse | Security | Usability>. Other reviewers cover the other areas, so stay on yours.
+<Or, with a single reviewer: "You cover all of these focuses: correctness, tests, simplification and reuse<, security><, usability>.">
 
-<the checklist for that focus, from below, or all three for a single reviewer>
+<the checklist for that focus, from below, or the one for each focus a single reviewer covers>
 
 Rules:
 - Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run tests to check a claim (`python3 scripts/agent-run.py cargo test -p <crate> <name>`, `python3 scripts/agent-run.py node_modules/.bin/vitest run --dir src <path>`). Check that the filter ran the intended tests. Leave routine full validation to the implementer. Expand your checks when a claim needs broader evidence. Don't launch the Sage app.
@@ -100,3 +100,23 @@ The accepted risks listed under Settled are not open; don't report them, but do 
 - Does the code follow the patterns of the neighbouring code, so it reads like the rest of the module?
 - Does it follow `.claude/rules/*.md`, such as the Rust import and module ordering in `imports.md`?
 - Dead code, unused parameters and dependencies, and comments that restate the code.
+
+## Checklist: security
+
+- Keys: can a secret key, mnemonic or password reach a log, an error, a response, the frontend or disk when it doesn't need to? Is it still removed when the wallet is deleted?
+- Signing: can anything be signed or submitted that the user didn't ask for or approve? Is what's signed exactly what was approved, or can it change in between?
+- Approvals: does the prompt show everything that will happen (amounts, assets, fees, recipients, and who is asking)? Can an app or dApp choose text that hides or disguises it?
+- Access: does a new command, endpoint or bridge method give Sage Apps, WalletConnect dApps or RPC clients something they couldn't do or see before? Is it checked on every path to it and refused by default: in the backend for Sage Apps, in `src/walletconnect` for dApps, and by the client certificate for RPC?
+- Privacy: does the change send addresses, balances, asset IDs or an IP address to a server or app that didn't have them? Can the user tell, and turn it off where Sage offers that?
+- The accepted risks listed under Settled are not open; don't report them, but do report problems next to them.
+- An app or dApp getting something signed or spent without the user's approval, an RPC client getting in without the certificate, or a leaked key is a blocker.
+
+## Checklist: usability
+
+- You can't launch the app, so follow the flow through the pages, dialogs and strings, and open any screenshots the Brief lists. Go through it from start to finish as someone who has never seen it: can they find it, tell what to do, and finish?
+- Before the user confirms, is it clear what will be sent, spent or locked, what it costs, and whether it can be undone?
+- Does each action show that it worked, is pending or failed, and is what it shows true, including while the wallet is still syncing?
+- Do errors say what went wrong and what to do next, in words a wallet user knows, and is what they entered kept?
+- Does it work with the keyboard, a screen reader and a phone-sized window?
+- `sage-cli`: are the help text, output, prompts and exit code clear?
+- Something that stops people finishing the task, or misleads them about their funds or what happened, is at least major.

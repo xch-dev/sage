@@ -80,9 +80,8 @@ impl BridgeMethod for WalletSignMessage {
     ) -> BridgeHandleResult {
         let params: WalletSignMessageParams = parse_required_params(self, request)?;
         let response = tools
-            .app_state
-            .read()
-            .await
+            .lock_wallet()
+            .await?
             .sign_message_with_public_key(params.into())
             .await
             .map_err(|err| {

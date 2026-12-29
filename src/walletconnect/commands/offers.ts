@@ -9,6 +9,7 @@ import { Params, Return } from '../commands';
 import { WalletConnectError } from '../errors';
 import { assertNotExpired } from '../expiry';
 import { HandlerContext } from '../handler';
+import { OFFERS_PAGE } from '../limits';
 
 export async function handleCreateOffer(
   params: Params<'chia_createOffer'>,
@@ -167,8 +168,6 @@ export async function handleCancelOffer(
   return {};
 }
 
-const OFFERS_PAGE_SIZE = 50;
-
 function toOfferAsset({ asset, amount, royalty, nft_royalty }: OfferAsset) {
   // For an NFT, the backend stores its royalty rate where other assets have a
   // payment, so the rate is passed on separately.
@@ -241,7 +240,7 @@ export async function handleGetAllOffers(
 ): Promise<Return<'chia_getAllOffers'>> {
   const data = await commands.getOffers({
     offset: params?.offset ?? 0,
-    limit: params?.limit ?? OFFERS_PAGE_SIZE,
+    limit: params?.limit ?? OFFERS_PAGE.default,
     status: params?.status ?? null,
     kind: params?.kind ?? null,
     sort_mode: params?.sortMode ?? null,
