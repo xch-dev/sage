@@ -583,3 +583,8 @@ select {
   backdrop-filter: var(--table-footer-backdrop-filter);
   -webkit-backdrop-filter: var(--table-footer-backdrop-filter-webkit);
 }
+
+/* The fee field of sage-app-ui's approval cards */
+.fee-input-frame:focus-within {
+  border-color: var(--ring);
+}

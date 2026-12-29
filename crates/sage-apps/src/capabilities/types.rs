@@ -36,6 +36,26 @@ impl CapabilityFlags {
         }
     }
 
+    /// The flags of a capability that the gate checks, which defines its security flags.
+    #[allow(clippy::fn_params_excessive_bools)]
+    pub fn wallet(
+        capability: UserBridgeCapability,
+        requestable_by_app: bool,
+        user_grantable: bool,
+        shared_with_app: bool,
+    ) -> Self {
+        let shared = capability
+            .shared_capability()
+            .expect("the gate has no such capability");
+        Self::new(
+            shared.externally_observable(),
+            shared.reveals_secrets(),
+            requestable_by_app,
+            user_grantable,
+            shared_with_app,
+        )
+    }
+
     pub fn union(self, other: Self) -> Self {
         Self {
             externally_observable: self.externally_observable || other.externally_observable,
