@@ -1,7 +1,7 @@
 use chia_wallet_sdk::prelude::*;
 use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
 
-use crate::{Deadline, Error, Result, Sage};
+use crate::{Deadline, Error, Result, Sage, pending_key};
 
 impl Sage {
     pub(crate) async fn sign(
@@ -54,17 +54,16 @@ impl Sage {
             return Err(Error::TransactionExpired);
         }
 
-        let handle_sends = self.recheck_handle_sends(&spend_bundle.coin_spends).await?;
+        let key = pending_key(&spend_bundle.coin_spends);
+        let handle_sends = self.recheck_handle_sends(key).await?;
 
         if handle_sends.is_empty() {
             return self.submit_unchecked(spend_bundle, spends).await;
         }
 
-        let coin_spends = spend_bundle.coin_spends.clone();
-
         if let Err(error) = self.submit_unchecked(spend_bundle, spends).await {
             // It may be submitted again, and has to be checked again then.
-            self.remember_handle_sends(&coin_spends, handle_sends);
+            self.remember_handle_sends(key, handle_sends);
             return Err(error);
         }
 
