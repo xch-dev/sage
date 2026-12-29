@@ -1669,10 +1669,14 @@ async fn test_token_rules() -> anyhow::Result<()> {
     // The token's puzzle goes by the opcode and the amount, whatever else there is.
     let with_more = ctx.alloc(&clvm_list!(51, (), -113, rules, payment, 1))?;
     let with_puzzle_hash = ctx.alloc(&clvm_list!(51, OTHER, -113, rules, payment))?;
+    let with_invalid_hash = ctx.alloc(&clvm_list!(51, 1, -113, rules, payment))?;
 
+    // The SDK recognizes a 32-byte puzzle hash as well as nil. Neither
+    // fixes the effects of custom rules. A malformed hash still fails parsing.
     for (run_rules, is_refused) in [
         (kept.clone().with(Condition::Other(with_more)), false),
-        (kept.clone().with(Condition::Other(with_puzzle_hash)), true),
+        (kept.clone().with(Condition::Other(with_puzzle_hash)), false),
+        (kept.clone().with(Condition::Other(with_invalid_hash)), true),
         (
             kept.run_cat_tail(None, known_rules, NodePtr::NIL)
                 .run_cat_tail(None, rules, payment),
@@ -1702,12 +1706,10 @@ async fn test_token_rules() -> anyhow::Result<()> {
             .wallet
             .find_signed_coins(&ctx.take(), &alice.agg_sig, None)
             .await;
-        match signed {
-            Ok(signed) => assert!(!is_refused && signed.open.contains(&token.coin_id())),
-            Err(error) => assert!(
-                is_refused && matches!(error, WalletError::UnfixedSpend(_)),
-                "{error}"
-            ),
+        if is_refused {
+            assert!(matches!(signed, Err(WalletError::UnfixedSpend(id)) if id == token.coin_id()));
+        } else {
+            assert!(signed?.open.contains(&token.coin_id()));
         }
     }
 
