@@ -1307,13 +1307,32 @@ async fn requested_cats_keep_their_amounts_and_metadata_when_viewed_and_imported
         (hash(1), Some(hash(8)), [30, 40]),
     ])?;
     let terms = app
-        .view_offer(ViewOffer { offer: different })
+        .view_offer(ViewOffer {
+            offer: different.clone(),
+        })
         .await?
         .offer
         .taker;
     assert_eq!(terms[0].asset.revocation_address, None);
     let address = terms[1].asset.revocation_address.as_deref().unwrap();
     assert_eq!(Address::decode(address)?.puzzle_hash, hash(8));
+
+    let offer_id = app
+        .import_offer(ImportOffer { offer: different })
+        .await?
+        .offer_id;
+    let saved = app.get_offer(GetOffer { offer_id }).await?.offer.summary;
+    for term in terms {
+        let stored = saved
+            .taker
+            .iter()
+            .find(|item| item.asset.asset_id == term.asset.asset_id)
+            .unwrap();
+        assert_eq!(
+            stored.asset.revocation_address,
+            term.asset.revocation_address
+        );
+    }
 
     let offer =
         offer_requesting_cats(cats.map(|(id, hash, amounts, _)| (id, Some(hash), amounts)))?;

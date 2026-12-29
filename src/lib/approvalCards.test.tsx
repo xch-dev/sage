@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { sampleRequest } from '@/sandbox/agentRequests';
+import { toApprovalRequest } from '@/lib/agentPermissions';
 import {
   act,
   cleanup,
@@ -111,6 +113,20 @@ describe('text from the caller', () => {
   });
 });
 
+it('renders the sandbox agent signing request', () => {
+  const request = sampleRequest('signCoinSpends', { name: 'Test', fingerprint: 1 });
+  show(toApprovalRequest(request.body));
+  expect(screen.getByText('Sign coin spends')).toBeTruthy();
+});
+
+it('shows the address that can take the requested token back', () => {
+  const { body } = sampleRequest('createOffer', { name: 'Test', fingerprint: 1 });
+  if (body.kind !== 'createOffer') throw new Error('Expected an offer');
+  body.summary.requested[0].revocationAddress = 'txch1revoker';
+  show(toApprovalRequest(body));
+  expect(screen.getByText('txch1revoker')).toBeTruthy();
+});
+
 describe('the coin spends card', () => {
   type SignCoinSpends = Extract<Approval, { kind: 'signCoinSpends' }>;
   type Asset = NonNullable<
@@ -181,6 +197,7 @@ describe('the coin spends card', () => {
     });
     expect(text).toContain('Spent again');
     expect(text).toContain('Not guaranteed');
+    expect(text).toContain('Asset IDab');
     expect(text).toContain('You might not receive it');
     expect(text).toContain('The issuer can take this token back');
   });

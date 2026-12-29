@@ -31,3 +31,13 @@ export function RevocableWarning({ className }: { className?: string }) {
     </TakeBackWarning>
   );
 }
+
+/** The authority on an offer may be someone other than the issuer. */
+export function OfferRevocationWarning({ address }: { address: string }) {
+  return (
+    <TakeBackWarning>
+      <Trans>Whoever controls this address can take the token back at any time.</Trans>
+      <span className='block break-all font-mono text-xs'>{address}</span>
+    </TakeBackWarning>
+  );
+}

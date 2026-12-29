@@ -1,7 +1,7 @@
 import { commands, NftRecord, OptionRecord, TokenRecord } from '@/bindings';
 import { AssetIcon } from '@/components/AssetIcon';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
-import { RevocableWarning } from '@/components/RevocableWarning';
+import { OfferRevocationWarning } from '@/components/RevocableWarning';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -234,7 +234,7 @@ function AssetDisplay({
                         ? token.displayName ||
                           `${token.asset_id.slice(0, 8)}...`
                         : t`Chia`}
-                      {token.revocationAddress && <RevocableWarning />}
+                      {token.revocationAddress && <OfferRevocationWarning address={token.revocationAddress} />}
                     </span>
                   </li>
                 ))}

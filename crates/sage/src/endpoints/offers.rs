@@ -326,6 +326,9 @@ impl Sage {
                         amount: 0,
                         hidden_puzzle_hash,
                     });
+                    if requested_cat.hidden_puzzle_hash != hidden_puzzle_hash {
+                        return Err(Error::OfferRevocationTerms);
+                    }
                     add_offer_amount(&mut requested_cat.amount, amount)?;
                 } else if let Ok(nft_id) = parse_nft_id(asset_id.clone()) {
                     if amount != 1 {
@@ -976,14 +979,34 @@ impl Sage {
         let mut maker = Vec::new();
         let mut taker = Vec::new();
 
+        // The wallet's current CAT metadata need not match the terms of a saved offer.
+        // Decode once, and only for offers containing a CAT.
+        let parsed = if assets
+            .iter()
+            .any(|row| row.asset.kind == AssetKind::Token && row.asset.hash != Bytes32::default())
+        {
+            let bundle = decode_offer(&offer.encoded_offer)?;
+            Some(Offer::from_spend_bundle(&mut SpendContext::new(), &bundle)?)
+        } else {
+            None
+        };
+
         for OfferedAsset {
-            asset,
+            mut asset,
             amount,
             royalty,
             is_requested,
             ..
         } in assets
         {
+            if let Some(parsed) = &parsed
+                && asset.kind == AssetKind::Token
+            {
+                asset.hidden_puzzle_hash = parsed
+                    .asset_info()
+                    .cat(asset.hash)
+                    .and_then(|cat| cat.hidden_puzzle_hash);
+            }
             let nft_info = if asset.kind == AssetKind::Nft {
                 wallet.db.offer_nft_info(asset.hash).await?
             } else {
