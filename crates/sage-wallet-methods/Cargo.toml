@@ -18,7 +18,6 @@ sage = { workspace = true }
 sage-api = { workspace = true, features = ["tauri", "openapi"] }
 sage-auth = { workspace = true }
 chia-wallet-sdk = { workspace = true }
-hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 specta = { workspace = true, features = ["derive"] }
