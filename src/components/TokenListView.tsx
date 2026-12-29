@@ -64,7 +64,7 @@ function TokenRow({
             <Tooltip delayDuration={200}>
               <TooltipTrigger
                 className='relative z-10 shrink-0'
-                aria-label={t`The issuer can take this token back at any time.`}
+                aria-label={t`This token can be taken back at any time.`}
               >
                 <CircleAlertIcon
                   className='h-4 w-4 text-yellow-600'
@@ -72,7 +72,7 @@ function TokenRow({
                 />
               </TooltipTrigger>
               <TooltipContent>
-                <Trans>The issuer can take this token back at any time.</Trans>
+                <Trans>This token can be taken back at any time.</Trans>
               </TooltipContent>
             </Tooltip>
           )}

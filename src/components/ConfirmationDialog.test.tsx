@@ -645,9 +645,7 @@ describe('TransactionReview', () => {
     const item = screen.getByRole('listitem');
     expect(within(item).getByText(CAT_ID)).toBeTruthy();
     expect(
-      within(item).getByText(
-        'The issuer can take this token back at any time.',
-      ),
+      within(item).getByText('This token can be taken back at any time.'),
     ).toBeTruthy();
   });
 
@@ -729,7 +727,7 @@ describe('TransactionReview', () => {
     ).toHaveLength(2);
     // The coin that's spent, too.
     expect(
-      screen.getAllByText('The issuer can take this token back at any time.'),
+      screen.getAllByText('This token can be taken back at any time.'),
     ).toHaveLength(3);
   });
 

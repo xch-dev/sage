@@ -16,7 +16,7 @@ export interface SpentCoin {
   badge: string;
   label: string;
   coinId: string;
-  /** Whether it's a CAT that its issuer can take back. */
+  /** Whether it's a CAT that can be taken back. */
   isRevocable?: boolean;
 }
 
@@ -33,7 +33,7 @@ export interface CreatedCoin {
   warnings: string[];
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
   assetKey: string;
-  /** Whether it's a CAT that its issuer can take back. */
+  /** Whether it's a CAT that can be taken back. */
   isRevocable?: boolean;
   /** Raw amount and display unit, for fungible assets (XCH and CATs) only. */
   fungible?: FungibleAmount;

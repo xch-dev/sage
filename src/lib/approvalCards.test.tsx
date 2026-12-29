@@ -218,7 +218,7 @@ describe('the coin spends card', () => {
     const asset = { ...xch, assetId: 'a2', ticker: 'TKN', isRevocable: true };
     const text = spends({ unaccounted: [{ asset, amount: '600' }] });
     expect(text).toContain('Asset IDa2');
-    expect(text).toContain('The issuer can take this token back');
+    expect(text).toContain('This token can be taken back');
   });
 
   it('shows unaccounted assets and flags unidentified inputs', () => {
