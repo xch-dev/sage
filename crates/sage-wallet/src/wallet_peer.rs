@@ -443,14 +443,28 @@ impl WalletPeer {
         coin_id: Bytes32,
         genesis_challenge: Bytes32,
     ) -> Result<CoinSpend, WalletError> {
+        Ok(self
+            .fetch_coin_spend_with_height(coin_id, genesis_challenge)
+            .await?
+            .0)
+    }
+
+    pub(crate) async fn fetch_coin_spend_with_height(
+        &self,
+        coin_id: Bytes32,
+        genesis_challenge: Bytes32,
+    ) -> Result<(CoinSpend, Option<u32>), WalletError> {
         if let Some(coin_spend) = self.pending_coin_spends.get(&coin_id) {
-            return Ok(coin_spend.clone());
+            return Ok((coin_spend.clone(), None));
         }
 
         let coin_state = self.fetch_coin(coin_id, genesis_challenge).await?;
         let spent_height = coin_state.spent_height.ok_or(WalletError::PeerMisbehaved)?;
         let (puzzle_reveal, solution) = self.fetch_puzzle_solution(coin_id, spent_height).await?;
-        Ok(CoinSpend::new(coin_state.coin, puzzle_reveal, solution))
+        Ok((
+            CoinSpend::new(coin_state.coin, puzzle_reveal, solution),
+            Some(spent_height),
+        ))
     }
 
     pub async fn fetch_optional_coin_spend(
@@ -820,6 +834,27 @@ mod tests {
         let (peer, _receiver) = Peer::from_websocket(client?.0, PeerOptions::default())?;
 
         Ok((WalletPeer::new(peer), node?))
+    }
+
+    #[tokio::test]
+    async fn replay_flags_use_the_previous_transaction_block() -> anyhow::Result<()> {
+        use chia_wallet_sdk::types::{consensus_flags, default_clvm_flags};
+
+        let peer = connect_to_test().await?.0.with_block_timestamp(5);
+        for network in [&*MAINNET_CONSTANTS, &*TESTNET11_CONSTANTS] {
+            let genesis = network.genesis_challenge;
+            let height = network.soft_fork8_height;
+            let before = consensus_flags(network, Some(height - 1)).to_clvm_flags();
+            let after = consensus_flags(network, Some(height)).to_clvm_flags();
+            assert_ne!(before, after);
+            assert_eq!(peer.replay_flags(genesis, Some(height)).await?, before);
+            assert_eq!(peer.replay_flags(genesis, Some(height + 1)).await?, after);
+            assert_eq!(
+                peer.replay_flags(genesis, None).await?,
+                default_clvm_flags()
+            );
+        }
+        Ok(())
     }
 
     async fn next_request(node: &mut WebSocketStream<TcpStream>) -> anyhow::Result<Message> {
