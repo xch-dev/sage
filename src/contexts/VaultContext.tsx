@@ -40,12 +40,13 @@ export function VaultProvider({ children }: PropsWithChildren) {
   } | null>(null);
 
   const latest = useRef(0);
+  const nextRequestId = useCallback(() => ++latest.current, []);
   const applied = useRef(0);
   const [failed, setFailed] = useState(0);
   const active = useRef(fingerprint);
   const refreshVault = useCallback(async () => {
     if (fingerprint === null || active.current !== fingerprint) return;
-    const request = ++latest.current;
+    const request = nextRequestId();
     try {
       const { vault } = await commands.getVault({});
       // Newer requests in flight must not starve the UI during a burst of sync events.
@@ -57,7 +58,7 @@ export function VaultProvider({ children }: PropsWithChildren) {
       setFailed((previous) => Math.max(previous, request));
       console.error('Failed to load the vault', error);
     }
-  }, [fingerprint]);
+  }, [fingerprint, nextRequestId]);
 
   const vault =
     fingerprint !== null && loaded?.fingerprint === fingerprint
@@ -83,10 +84,10 @@ export function VaultProvider({ children }: PropsWithChildren) {
 
     return () => {
       active.current = null;
-      applied.current = ++latest.current;
+      applied.current = nextRequestId();
       unlisten.then((stop) => stop());
     };
-  }, [fingerprint, refreshVault]);
+  }, [fingerprint, nextRequestId, refreshVault]);
 
   useEffect(() => {
     if (!shouldPoll) return;

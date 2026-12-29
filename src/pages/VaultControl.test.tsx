@@ -417,7 +417,9 @@ it.each(['change', 'replace'])(
     }
     await backUpWords();
     await waitForButton(submit);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Back' }).at(-1)!);
+    const back = screen.getAllByRole('button', { name: 'Back' }).at(-1);
+    if (!back) throw new Error('Expected a Back button on the review step');
+    fireEvent.click(back);
     if (!replacing) fireEvent.click(button('Continue'));
     fireEvent.click(
       screen.getByRole('switch', { name: 'Keep a Copy in Sage' }),
