@@ -15,7 +15,11 @@ use tokio::sync::{Mutex, RwLock};
 
 mod app_state;
 mod commands;
+#[cfg(target_os = "linux")]
+mod decorated_size;
 mod error;
+#[cfg(target_os = "linux")]
+mod linux_webview;
 
 #[cfg(not(mobile))]
 use sage_apps as apps;
@@ -176,6 +180,8 @@ macro_rules! sage_commands {
             commands::set_rpc_run_on_startup,
             commands::get_rpc_port,
             commands::set_rpc_port,
+            commands::get_rpc_access,
+            commands::set_rpc_access,
             commands::get_log_level,
             commands::set_log_level,
             commands::switch_wallet,
@@ -353,6 +359,13 @@ pub fn run() {
                 in_memory_webview_storage,
             )?;
 
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main")
+                && let Err(error) = decorated_size::restore(&window)
+            {
+                tracing::warn!("failed to correct the restored window size: {error}");
+            }
+
             let path = root_override.unwrap_or(default_root);
             let app_state = AppState::new(RwLock::new(Sage::new(&path, false)));
 
@@ -485,7 +498,13 @@ fn create_main_window(
         let _ = data_store_identifier;
     }
 
-    builder.build()?;
+    let window = builder.build()?;
+
+    #[cfg(target_os = "linux")]
+    linux_webview::fit_to_window(&window)?;
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
 
     Ok(())
 }

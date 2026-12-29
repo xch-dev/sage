@@ -4,6 +4,7 @@ import { xchandlesEnabled } from '@/lib/features';
 import { isHandleInput } from '@/lib/handles';
 import { t } from '@lingui/core/macro';
 import { Params, Return } from '../commands';
+import { CONTACTS_PAGE } from '../limits';
 import { toRecord } from './xchandles';
 
 type WalletConnectContact = Return<'chia_addContact'>;
@@ -31,7 +32,7 @@ export async function handleGetContacts(
     // what the user can see.
     kind: xchandlesEnabled ? null : 'address',
     offset: params?.offset ?? 0,
-    limit: params?.limit ?? 50,
+    limit: params?.limit ?? CONTACTS_PAGE.default,
   });
 
   return {

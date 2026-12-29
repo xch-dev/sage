@@ -33,6 +33,7 @@ The state file is the memory of the loop. Reviewers start with fresh context, an
 - Serves: <issue/PR link>
 - Base: <origin/main, the parent branch in a gh stack, or the commit a PR follow-up starts from>
 - Branch: <rigidity/...>
+- Special focuses: <security, usability, both or none, and why (section 3). For usability, also the screenshot paths>
 - Decisions: <each decision and why, noting who made it: the issue, the user, or the implementer. Mark choices that are the user's to confirm as "provisional, for the user: X, because Y; the alternative is Z". Include generated files that changed (`src/bindings.ts`, `.sqlx/`, `docs/generated/`) and why.>
 - Out of scope: <things deliberately left alone, and why>
 - Settled: <points the user or the issue decided; not open for review. Always include the accepted security risks: the keychain's empty password, biometric/password auth enforced only in the frontend, and unvalidated coin-state updates from peers.>
@@ -59,7 +60,7 @@ Work on a `rigidity/` branch (lowercase; never `Rigidity/`), unless you're conti
 - **Registering Tauri commands** (fails only at runtime if missed): add every new command to `src-tauri/src/lib.rs`, in `sage_commands!` for `commands::*` (shared with mobile) or in `specta_builder()`'s desktop-only list for `apps::*` Sage Apps host commands, and allow it in `src-tauri/permissions/main-host.toml` (or `bridge.toml` for app webviews). The `permissions_allow_every_command` test catches a registered command that isn't allowed, but not one that was never registered.
 - **Database**: queries in `crates/sage-database/src/tables/`. Schema changes go in a new file under `migrations/`; never edit an existing migration, since wallets in the field have already run it. Migration and backfill tests go in `crates/sage-database/src/tests.rs`. `cargo sqlx prepare` needs a `.env` in the worktree root with `DATABASE_URL=sqlite://./test.sqlite` and a fresh `sqlx db reset -y` (see the README); a new worktree has no `.env`.
 - **Wallet and sync**: `crates/sage-wallet` (`wallet/` for spends, `sync_manager/` and `queues/` for syncing). Tests use the peer simulator in `crates/sage-wallet/src/test.rs`; follow the neighbouring tests rather than building a new harness.
-- **Frontend**: pages in `src/pages`, shared pieces in `src/components`, `src/hooks` and `src/lib`, WalletConnect in `src/walletconnect`. Unit tests sit next to the file as `*.test.ts(x)` and run with Vitest. Wrap new strings with Lingui as `.claude/rules/translations.md` says. Run `pnpm install --frozen-lockfile` before the first frontend command; a new worktree's `node_modules` may be empty or stale.
+- **Frontend**: pages in `src/pages`, shared pieces in `src/components`, `src/hooks` and `src/lib`, WalletConnect in `src/walletconnect`. Unit tests sit next to the file as `*.test.ts(x)` and run with Vitest. Wrap new strings with Lingui as `.claude/rules/translations.md` says. Run `pnpm install --frozen-lockfile --prefer-offline` before the first frontend command; a new worktree's `node_modules` may be empty or stale.
 - **Sage Apps**: the bridge, manifests and permissions in `crates/sage-apps` (tests inline), the SDKs in `packages/` (the SDK CLI's tests are in `packages/sage-app-sdk/test/`, run with `pnpm --filter sage-app-sdk test`) and the built-in apps in `builtin-apps/`. `pnpm generate:types` refreshes the gitignored SDK types for local type checks; `pnpm build` regenerates them itself.
 
 Follow `.claude/rules/*.md` (imports, generated artifacts, translations, validation). Use what's already there before writing helpers: look for an existing query, endpoint, hook or component that does most of the job, and follow the neighbouring code. A feature that exists on several surfaces (the Tauri UI, RPC and `sage-cli`, WalletConnect, the Sage Apps bridge) usually needs the change on each.
@@ -78,8 +79,8 @@ Commit before the first review round, so each round's fixes are a separate diff.
 
 Keep the same worktree through the review rounds. Follow the concurrent build instructions in `AGENTS.md` for verification and final checks. The implementer owns the checks in section 6. Run those on the final tree even if every quick check passed.
 
-- **Frontend**. For repeated edits, keep `pnpm test:watch src/lib/fees.test.ts` running with the relevant test paths in one terminal. It caps workers at two and keeps Vitest's module graph warm. Check that a **new** run after the last save lists the intended tests and finishes. On a missed change, new test path, dependency or config change, restart with the updated paths or run `pnpm exec vitest run <paths>` once. Reinstall after dependency changes. Stop the watcher before final checks.
-- **Rust**. Start with `python3 scripts/agent-run.py cargo test -p <crate> <test_name>`. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. When alternating with `cargo test -p sage-sandbox`, use `pnpm sandbox --test-features` from the first launch so both builds share Tokio dependencies. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
+- **Frontend**. For repeated edits, keep `pnpm test:watch src/lib/fees.test.ts` running with the relevant test paths in one terminal. It caps workers at two and keeps Vitest's module graph warm. Check that a **new** run after the last save lists the intended tests and finishes. On a missed change, new test path, dependency or config change, restart with the updated paths or run `python3 scripts/agent-run.py node_modules/.bin/vitest run --dir src <paths>` once from the repo root on macOS or Linux. Keep isolation enabled. Reinstall after dependency changes. Stop the watcher before final checks.
+- **Rust**. Start with `python3 scripts/agent-run.py cargo test -p <crate> <test_name>`. Skip a preceding check of the same code. Keep this worktree’s own target directory warm. Check the count and test names, then widen to the affected module or crate for shared changes. Keep feature flags consistent between repeats. When alternating with `cargo test -p sage-sandbox`, use `pnpm sandbox --test-features` from the first launch so both builds share Tokio dependencies. Queue Cargo commands in the same worktree to avoid waiting on its build lock.
 - **UI**. Keep your own sandbox and preview open across frontend fixes. Read the URLs from `.sandbox/instance.json`, verify the current scenario and wait for the edited UI before taking a screenshot. Use Bob's bridge in `docs/sandbox.md` for setup. Restart for backend changes or a clean chain, and use a fresh browser context when browser state matters. Never take over another session's sandbox.
 
 ## 3. Review rounds
@@ -90,7 +91,14 @@ Each round, launch three reviewers **in parallel** with the Agent tool (`general
 2. **Tests**: whether the tests would catch a regression in each behaviour the change adds, and whether generated files changed as intended.
 3. **Simplification and reuse**: duplicated logic, existing helpers that should be used, needless work, structure that doesn't match the surrounding code.
 
-For a small diff (roughly under 100 changed lines), one reviewer covering all three focuses is enough; three reviewers on a ten-line change mostly produce nits.
+**Special focuses.** Some work needs more than those three. Before round 1, decide which of these it needs, record them in the Brief, and launch them alongside the others from the first round:
+
+- **Security**: the change touches permissions or privacy. Here that includes signing, keys and authentication, what the user approves, what Sage Apps, WalletConnect dApps and RPC clients are allowed to do, and what the wallet stores, logs or sends out.
+- **Usability**: the change adds or alters something people interact with, in the UI or in `sage-cli` output. For UI changes, before each round take sandbox screenshots of the affected states at the current commit, list their paths in the Brief, and note any state the sandbox can't show.
+
+They repeat in every later round, like the other three. If a need only becomes clear later, add the focus then. Work that needs neither gets just the three above.
+
+For a small diff (roughly under 100 changed lines), one reviewer covering all three focuses, plus any special ones, is enough; three reviewers on a ten-line change mostly produce nits.
 
 Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the Sage checklist for each focus, the severities, and which choices are for the user. Give reviewers the Brief section, the base ref, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base>...HEAD`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
 
@@ -111,7 +119,7 @@ Then run the quick checks for what you touched (section 2), regenerate generated
 
 ## 5. When to stop
 
-- **Clean**: a round with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
+- **Clean**: a round that covered every focus the work needs, special ones included, with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
 - **No progress**: the rounds are going in circles. Stop after fixing a round's findings if any of these holds:
 
   - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed, and that round's fix was a real attempt at it (not one the round knowingly left partial). A different bug in the same area doesn't count;

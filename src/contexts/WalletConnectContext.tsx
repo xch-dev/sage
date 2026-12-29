@@ -53,6 +53,7 @@ import {
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
+import { OFFERS_PAGE } from '@/walletconnect/limits';
 import { useRejectExpiredRequests } from '@/walletconnect/useRejectExpiredRequests';
 import {
   approveChiaNamespace,
@@ -1441,7 +1442,7 @@ function ShareOfferDataWarning() {
 function ShareOffersDialog({
   params,
 }: CommandDialogProps<'chia_getAllOffers'>) {
-  const limit = params?.limit ?? 50;
+  const limit = params?.limit ?? OFFERS_PAGE.default;
   const first = (params?.offset ?? 0) + 1;
   const statuses = {
     pending: t`Pending`,

@@ -121,9 +121,8 @@ async fn execute_send_xch(
     }
 
     let result = tools
-        .app_state
-        .read()
-        .await
+        .lock_wallet()
+        .await?
         .send_xch(request)
         .await
         .map_err(|err| {
