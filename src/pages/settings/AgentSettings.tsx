@@ -440,10 +440,9 @@ function AgentDialog({
   const walletSelected = hasSelectableWallet(walletScope, loadedWallets);
 
   const submit = async () => {
-    if (!(await promptIfEnabled())) return;
-
+    setPending(true);
     try {
-      setPending(true);
+      if (!(await promptIfEnabled())) return;
       const edit = {
         name: name.trim(),
         capabilities,
@@ -470,10 +469,9 @@ function AgentDialog({
 
   const rotate = async () => {
     if (!agent) return;
-    if (!(await promptIfEnabled())) return;
-
+    setPending(true);
     try {
-      setPending(true);
+      if (!(await promptIfEnabled())) return;
       setToken(await commands.agentsRotateAgentToken(agent.id));
       onChanged();
     } catch (error) {
@@ -487,8 +485,9 @@ function AgentDialog({
   const valid = agentName.length > 0 && walletSelected;
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={pending ? undefined : setOpen}>
       <DialogContent
+        closeDisabled={pending}
         className='max-h-[90vh] overflow-y-auto'
         // The token is shown once, so a stray Escape or outside click must not dismiss it.
         onEscapeKeyDown={(e) => token && e.preventDefault()}
@@ -538,6 +537,7 @@ function AgentDialog({
               </Label>
               <Input
                 id='agent-name'
+                disabled={pending}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -606,7 +606,11 @@ function AgentDialog({
                   <Trans>Rotate token</Trans>
                 </Button>
               )}
-              <Button variant='outline' onClick={() => setOpen(false)}>
+              <Button
+                variant='outline'
+                disabled={pending}
+                onClick={() => setOpen(false)}
+              >
                 <Trans>Cancel</Trans>
               </Button>
               <Button disabled={!valid || pending} onClick={submit}>

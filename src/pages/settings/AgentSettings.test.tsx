@@ -152,6 +152,36 @@ describe('AgentSettings', () => {
     expect(ask.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('keeps the same agent open until rotation finishes', async () => {
+    let finish!: (token: string) => void;
+    commands.agentsRotateAgentToken.mockReturnValueOnce(
+      new Promise<string>((resolve) => (finish = resolve)),
+    );
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    await waitFor(() =>
+      expect(commands.agentsRotateAgentToken).toHaveBeenCalledWith('a'),
+    );
+
+    for (const name of ['Close', 'Cancel']) {
+      const button = screen.getByRole<HTMLButtonElement>('button', { name });
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByDisplayValue('Trading bot').hasAttribute('disabled')).toBe(
+      true,
+    );
+
+    finish('sage_agent_new');
+    await screen.findByRole('heading', { name: 'Connect Trading bot' });
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('shows how to connect each client once an agent has a token', async () => {
     commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
     renderWith({ running: false, error: null });
