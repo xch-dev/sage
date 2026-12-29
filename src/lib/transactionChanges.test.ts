@@ -148,23 +148,26 @@ describe('partialOfferCoinIds', () => {
 
   it('has the first, filled and current coins of partial offers only', () => {
     expect(
-      partialOfferCoinIds(
-        [
-          offer('first', {
-            coin_id: 'current',
-            fills: [{ coin_id: 'filled' }],
-          }),
-          offer('cancelled', { coin_id: null, fills: [] }),
-          offer('normal', null),
-        ],
-      ),
+      partialOfferCoinIds([
+        offer('first', {
+          coin_id: 'current',
+          fills: [{ coin_id: 'filled' }],
+        }),
+        offer('cancelled', { coin_id: null, fills: [] }),
+        offer('normal', null),
+      ]),
     ).toEqual(new Set(['first', 'filled', 'current', 'cancelled']));
   });
 
   it('leaves out an offer that may not be real, and what comes from it', () => {
-    const ids = partialOfferCoinIds([offer('fake', {
-      is_verified: false, coin_id: null, claw_back_coin_id: 'other', fills: [],
-    })]);
+    const ids = partialOfferCoinIds([
+      offer('fake', {
+        is_verified: false,
+        coin_id: null,
+        claw_back_coin_id: 'other',
+        fills: [],
+      }),
+    ]);
     expect(ids.size).toBe(0);
   });
 
@@ -180,7 +183,10 @@ describe('partialOfferCoinIds', () => {
       spent: [last, { ...coin('cat', 100, 'external'), coin_id: 'unrelated' }],
       created: [coin('cat', 100)],
     };
-    expect(transactionChanges(cancel, ids)).toEqual({ changes: [], direction: 'moved' });
+    expect(transactionChanges(cancel, ids)).toEqual({
+      changes: [],
+      direction: 'moved',
+    });
     expect([...ids]).toEqual(['first', 'second', last.coin_id]);
   });
 });

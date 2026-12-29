@@ -3741,6 +3741,10 @@ export type PartialOfferSummary = {
  */
 coin_id: string | null; 
 /**
+ * The spent offer coin reclaimed on cancellation, when recorded in wallet history
+ */
+claw_back_coin_id?: string | null; 
+/**
  * Whether the terms are known and produce the coin's puzzle hash. An offer found on
  * chain is unverified until it's imported or first filled, since anyone can create a
  * coin that claims to be one. The amounts that depend on the terms are null until then.
@@ -5138,7 +5142,17 @@ declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInp
 /**
  * The spends that seem to pay this wallet, although its signature doesn't insist on it.
  */
-unguaranteedPayments: WalletSignCoinSpendsApprovalInput[] }
+unguaranteedPayments: WalletSignCoinSpendsApprovalInput[]; 
+/**
+ * What this wallet would sign away without it being certain where that goes.
+ */
+unaccounted: WalletSignCoinSpendsApprovalUnaccounted[]; 
+/**
+ * The coins that could be worth more than the XCH in them, since Sage can't identify them.
+ */
+unidentified: WalletSignCoinSpendsApprovalUnidentified[] }
+export type WalletSignCoinSpendsApprovalUnaccounted = { asset: WalletSignCoinSpendsApprovalAsset | null; amount: WalletSignCoinSpendsAmount }
+export type WalletSignCoinSpendsApprovalUnidentified = { coinId: string; amount: WalletSignCoinSpendsAmount }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.

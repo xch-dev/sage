@@ -1,8 +1,4 @@
-import {
-  Asset,
-  OfferRecord,
-  TransactionCoinRecord,
-} from '@/bindings';
+import { Asset, OfferRecord, TransactionCoinRecord } from '@/bindings';
 import BigNumber from 'bignumber.js';
 
 export interface AssetChange {
@@ -91,9 +87,7 @@ function isExternal(coin: TransactionCoinRecord) {
  * and the one that holds what's left. Unverified offers are left out, like in the wallet's balance,
  * since anyone can make a coin that claims to be one of its offers.
  */
-export function partialOfferCoinIds(
-  offers: OfferRecord[],
-): Set<string> {
+export function partialOfferCoinIds(offers: OfferRecord[]): Set<string> {
   const ids = new Set<string>();
 
   for (const { offer_id, summary } of offers) {

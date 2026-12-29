@@ -225,7 +225,10 @@ describe('the coin spends card', () => {
     const asset = { ...xch, assetId: 'a1', ticker: 'TKN', precision: 3 };
     const text = spends({
       inputs: [input, { ...input, asset, coinId: 'cat' }],
-      unidentified: [{ coinId: 'aa', amount: '7' }, { coinId: 'cat', amount: '3' }],
+      unidentified: [
+        { coinId: 'aa', amount: '7' },
+        { coinId: 'cat', amount: '3' },
+      ],
       unaccounted: [{ asset, amount: '600' }],
     });
     expect(text).toContain('worth more than the TXCH shown');
