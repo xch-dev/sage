@@ -1,5 +1,6 @@
 import { OfferAsset, OfferRecord } from '@/bindings';
 import { NumberFormat } from '@/components/NumberFormat';
+import { useAssetLabel } from '@/hooks/useAssetLabel';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { hasUnknownTerms } from '@/lib/partialOffers';
@@ -99,10 +100,16 @@ function AssetPreview({
   assets,
   unknownAmounts = false,
 }: AssetPreviewProps) {
+  // Unnamed CATs show a token index's suggested label, as on the token list.
+  const suggest = useAssetLabel();
+  const shown = assets.map((entry) => ({
+    ...entry,
+    asset: suggest(entry.asset),
+  }));
   return (
     <div className='flex flex-col gap-1 w-[125px] lg:w-[200px] xl:w-[300px]'>
       <div>{label}</div>
-      {assets.map(({ amount, royalty, asset, nft_metadata_updater_kind }) => (
+      {shown.map(({ amount, royalty, asset, nft_metadata_updater_kind }) => (
         <div className='flex items-center gap-2' key={asset.asset_id ?? 'xch'}>
           <AssetIcon asset={asset} size='md' />
           <div className='text-sm text-muted-foreground truncate'>

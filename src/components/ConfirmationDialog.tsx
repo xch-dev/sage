@@ -8,6 +8,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { LoadingButton } from '@/components/ui/loading-button';
+import { useAssetLabel } from '@/hooks/useAssetLabel';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { useFeeRates } from '@/hooks/useFeeRates';
@@ -74,6 +75,7 @@ export default function ConfirmationDialog({
 }: ConfirmationDialogProps) {
   const isMounted = useIsMounted();
   const walletState = useWalletState();
+  const label = useAssetLabel();
   const ticker = walletState.sync.unit.ticker;
 
   const { addError } = useErrors();
@@ -110,7 +112,7 @@ export default function ConfirmationDialog({
   };
 
   const { spent, created } = response
-    ? calculateTransaction(walletState.sync.unit, response.summary)
+    ? calculateTransaction(walletState.sync.unit, response.summary, label)
     : { spent: [], created: [] };
   const fee = BigNumber(response?.summary.fee || 0);
   const handles = response?.summary.handles ?? [];
