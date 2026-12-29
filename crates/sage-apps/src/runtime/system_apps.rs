@@ -6,7 +6,7 @@ use crate::{
     AppModalPresentation, AppPresentation, AppsHostState, CreateRuntimeArgs, RuntimeChangeSet,
     SYSTEM_APP_APP_INSTALL_ID, SYSTEM_APP_APP_UPDATE_ID, SYSTEM_APP_BRIDGE_APPROVAL_ID,
     SYSTEM_APP_DONATION_ID, SYSTEM_APP_SANDBOX_TESTS_ID, SageAppRuntimeMode, SageAppRuntimeRecord,
-    SharedRuntime, kill_runtime_inner, pending_approval_app_ids, start_system_app,
+    SharedRuntime, approval_runtime_targets, kill_runtime_inner, start_system_app,
     sync_modal_runtime_visibility,
 };
 
@@ -52,7 +52,7 @@ pub(crate) async fn start_app_update_runtime(
     .await
 }
 
-pub(crate) async fn start_bridge_approval_runtime(
+async fn start_bridge_approval_runtime(
     app: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
     target_app_ids: Vec<String>,
@@ -103,7 +103,7 @@ pub(crate) async fn sync_bridge_approval_runtime(
 ) -> Result<(), String> {
     let mut changes = RuntimeChangeSet::default();
 
-    let visible_over_app_ids = pending_approval_app_ids(apps_state).await;
+    let (_guard, visible_over_app_ids) = approval_runtime_targets(&apps_state.bridge).await;
     if visible_over_app_ids.is_empty() {
         let _ = kill_runtime_inner(
             app_handle,
