@@ -176,6 +176,7 @@ impl ValidatedPartialOffer {
 
     fn to_request(&self) -> MakePartialOffer {
         MakePartialOffer {
+            require_explicit_terms: true,
             offered_asset: offer_amount(&self.offered),
             requested_asset: offer_amount(&self.requested),
             min_requested_amount: self.min_request_amount.map(Amount::Number),
@@ -354,6 +355,7 @@ mod tests {
         .expect("params should be valid");
         let request = offer.to_request();
 
+        assert!(request.require_explicit_terms);
         assert_eq!(request.offered_asset.asset_id, None);
         assert_eq!(
             request.offered_asset.amount.to_u64(),
