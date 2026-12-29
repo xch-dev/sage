@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod singleton_tests;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -12,7 +15,9 @@ use tokio::{
 };
 use tracing::warn;
 
-use crate::{OfferSettlement, PeerState, SyncEvent, WalletError, decode_partial_offer_coin};
+use crate::{
+    OfferLookup, OfferSettlement, PeerState, SyncEvent, WalletError, decode_partial_offer_coin,
+};
 
 #[derive(Debug)]
 pub struct OfferQueue {
@@ -61,7 +66,6 @@ impl OfferQueue {
         }
 
         let mut settlements = HashMap::new();
-        let mut input_coin_ids = HashMap::new();
         let mut pending_offer_coins = HashMap::new();
 
         for row in &offers {
@@ -70,23 +74,18 @@ impl OfferQueue {
             let spend_bundle = decode_offer(&row.encoded_offer)?;
             let offer = Offer::from_spend_bundle(&mut allocator, &spend_bundle)?;
 
-            settlements.insert(row.offer_id, OfferSettlement::new(&offer));
-
-            let input_coins = offer
-                .cancellable_coin_spends()?
-                .into_iter()
-                .map(|coin_spend| coin_spend.coin)
-                .collect::<Vec<_>>();
-
-            for coin in &input_coins {
-                input_coin_ids
-                    .entry(coin.coin_id())
-                    .or_insert(HashSet::new())
-                    .insert(row.offer_id);
-            }
+            let inputs = offer.cancellable_coin_spends()?;
+            settlements.insert(
+                row.offer_id,
+                OfferSettlement::new(&offer, &inputs, self.genesis_challenge)?,
+            );
 
             if row.status == OfferStatus::Pending {
-                pending_offer_coins.insert(row.offer_id, input_coins);
+                let coins = inputs
+                    .into_iter()
+                    .map(|input| input.coin)
+                    .collect::<Vec<_>>();
+                pending_offer_coins.insert(row.offer_id, coins);
             }
         }
 
@@ -98,16 +97,22 @@ impl OfferQueue {
             .map(|coin| coin.parent_coin_info)
             .collect::<HashSet<_>>();
 
-        let Some(peer) = self.state.lock().await.acquire_peer() else {
-            return Ok(());
+        // A deadline crossed while looking up the spends needs another
+        // snapshot: the offer could have settled before that deadline.
+        let (peer, peak_height) = {
+            let state = self.state.lock().await;
+            let Some(peer) = state.acquire_peer() else {
+                return Ok(());
+            };
+            (peer, state.peak().map_or(0, |peak| peak.0))
         };
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
         let coin_states = match peer
             .fetch_coins(
                 settlements
                     .values()
                     .flat_map(OfferSettlement::coin_ids)
-                    .chain(input_coin_ids.keys().copied())
                     .chain(split_coin_ids.iter().copied())
                     .collect::<HashSet<_>>()
                     .into_iter()
@@ -139,12 +144,16 @@ impl OfferQueue {
         // rather than being considered cancelled or expired when they may have been taken.
         let mut unchecked_offer_ids = HashSet::new();
 
+        let mut lookup = OfferLookup::at_peak(peak_height);
         for (&offer_id, settlement) in &settlements {
-            match settlement.is_settled(&peer, &chain_coin_states).await {
-                Ok(true) => {
-                    new_offer_statuses.insert(offer_id, OfferStatus::Completed);
+            match settlement
+                .status(&peer, &chain_coin_states, &mut lookup)
+                .await
+            {
+                Ok(Some(status)) => {
+                    new_offer_statuses.insert(offer_id, status);
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(err) => {
                     warn!(
                         "Settlement lookup for offer {offer_id} failed for {}: {err}",
@@ -154,23 +163,6 @@ impl OfferQueue {
                 }
             }
         }
-
-        for coin_state in chain_coin_states.values() {
-            if coin_state.spent_height.is_none() {
-                continue;
-            }
-
-            if let Some(offer_ids) = input_coin_ids.get(&coin_state.coin.coin_id()) {
-                for &offer_id in offer_ids {
-                    new_offer_statuses
-                        .entry(offer_id)
-                        .or_insert(OfferStatus::Cancelled);
-                }
-            }
-        }
-
-        let peak_height = self.state.lock().await.peak().map_or(0, |peak| peak.0);
-        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
         for offer in &offers {
             if offer

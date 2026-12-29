@@ -117,6 +117,11 @@ impl WalletPeer {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_outstanding_request(&self) -> bool {
+        self.requests.peer_dropped.receiver_count() > 0
+    }
+
     pub fn socket_addr(&self) -> SocketAddr {
         self.peer.socket_addr()
     }
@@ -344,7 +349,7 @@ impl WalletPeer {
             .map_err(|_| WalletError::MissingSpend(coin_id))?
             .response;
 
-        if response.coin_name != coin_id {
+        if response.coin_name != coin_id || response.height != spent_height {
             return Err(WalletError::PeerMisbehaved);
         }
 
@@ -871,10 +876,12 @@ mod tests {
         }
 
         let program = Program::default();
-        for (coin_name, matches) in [(coin_id, true), (parent, false)] {
+        for (coin_name, height, matches) in
+            [(coin_id, 1, true), (parent, 1, false), (coin_id, 2, false)]
+        {
             let spend = RespondPuzzleSolution::new(PuzzleSolutionResponse::new(
                 coin_name,
-                1,
+                height,
                 program.clone(),
                 program.clone(),
             ));
