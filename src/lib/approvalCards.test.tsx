@@ -166,6 +166,8 @@ describe('the coin spends card', () => {
         declaredFee: '10000000',
         inputs: [],
         unguaranteedPayments: [],
+        unidentified: [],
+        unaccounted: [],
         ...summary,
       },
     }).container.textContent;
@@ -210,6 +212,30 @@ describe('the coin spends card', () => {
     expect(text).toContain('Asset IDab');
     expect(text).toContain('You might not receive it');
     expect(text).toContain('This token can be taken back');
+  });
+
+  it('shows unaccounted assets and flags unidentified inputs', () => {
+    const asset = { ...xch, assetId: 'a1', ticker: 'TKN', precision: 3 };
+    const text = spends({
+      inputs: [input, { ...input, asset, coinId: 'cat' }],
+      unidentified: [{ coinId: 'aa', amount: '7' }, { coinId: 'cat', amount: '3' }],
+      unaccounted: [{ asset, amount: '600' }],
+    });
+    expect(text).toContain('worth more than the TXCH shown');
+    expect(text).toContain('Input 1 · Unidentified');
+    expect(text).toContain('Input 2 · TKN');
+    expect(text).toContain('0.000000000007');
+    expect(text).toContain('If you approve this, you could lose');
+    expect(text).toContain('0.6 TKN');
+    expect(text).toContain('Asset IDa1');
+  });
+
+  it('counts unidentified coins when the list scrolls', () => {
+    const unidentified = [1, 2, 3, 4].map((n) => ({
+      coinId: String(n),
+      amount: String(n),
+    }));
+    expect(spends({ unidentified })).toContain('Unidentified coins4');
   });
 
   it('gives an asset posing as XCH no unit, and a warning', () => {
