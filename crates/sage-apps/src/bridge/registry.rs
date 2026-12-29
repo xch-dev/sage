@@ -51,44 +51,9 @@ fn build_user_methods() -> HashMap<&'static str, Box<dyn BridgeMethod>> {
     insert_method(&mut methods, AppLifecycleSetBeforeStopListener);
     insert_method(&mut methods, AppLifecycleReadyToStop);
 
-    // Wallet keys / secrets
-    insert_method(&mut methods, WalletGetWallet);
-    insert_method(&mut methods, WalletGetSecretKey);
-    insert_method(&mut methods, WalletGetPublicKeys);
-    insert_method(&mut methods, WalletFilterUnlockedCoins);
-    insert_method(&mut methods, WalletGetAssetCoins);
-    insert_method(&mut methods, WalletGetAssetBalance);
-    insert_method(&mut methods, WalletGetTokenNames);
-    insert_method(&mut methods, WalletSignCoinSpends);
-    insert_method(&mut methods, WalletSignMessage);
-    insert_method(&mut methods, WalletSendTransaction);
-    insert_method(&mut methods, WalletCreateOffer);
-
-    // Wallet XCH
-    insert_method(&mut methods, WalletSendXch);
-
-    // Wallet read/query
-    insert_method(&mut methods, WalletGetSyncStatus);
-    insert_method(&mut methods, WalletGetVersion);
-    insert_method(&mut methods, WalletGetPendingTransactions);
-    insert_method(&mut methods, WalletGetXchUsdPrice);
-    insert_method(&mut methods, WalletCheckAddress);
-    insert_method(&mut methods, WalletGetDerivations);
-    insert_method(&mut methods, WalletGetSpendableCoinCount);
-    insert_method(&mut methods, WalletGetCoinsByIds);
-    insert_method(&mut methods, WalletGetCoins);
-    insert_method(&mut methods, WalletGetTransaction);
-    insert_method(&mut methods, WalletGetTransactions);
-
-    // Wallet XCHandles
-    insert_method(&mut methods, WalletResolveHandle);
-    insert_method(&mut methods, WalletGetHandle);
-    insert_method(&mut methods, WalletGetHandles);
-    insert_method(&mut methods, WalletLookupAddressHandles);
-
-    // Wallet address book
-    insert_method(&mut methods, WalletGetContacts);
-    insert_method(&mut methods, WalletLookupAddressContacts);
+    for method in wallet_methods() {
+        insert_method(&mut methods, WalletBridgeMethod(*method));
+    }
 
     // Environment
     insert_method(&mut methods, EnvironmentThemeGetCurrent);

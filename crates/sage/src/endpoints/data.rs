@@ -279,6 +279,16 @@ impl Sage {
         Ok(GetCoinsResponse { coins, total })
     }
 
+    /// App-only lookup of saved labels. Keep names in request order and never
+    /// query a remote catalog or return balances.
+    pub async fn get_token_names(
+        &self,
+        ids: Vec<[u8; 32]>,
+    ) -> Result<Vec<(Option<String>, Option<String>)>> {
+        let hashes = ids.into_iter().map(Into::into).collect::<Vec<_>>();
+        Ok(self.wallet()?.db.token_names(&hashes).await?)
+    }
+
     pub async fn get_all_cats(&self, _req: GetAllCats) -> Result<GetAllCatsResponse> {
         let wallet = self.wallet()?;
 

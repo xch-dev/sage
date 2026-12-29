@@ -28,7 +28,7 @@ use tracing::{debug, info, warn};
 use crate::{SyncCommand, WalletError, WalletPeer};
 
 use super::{
-    MAX_PEER_LAG, PeerInfo, SyncManager, dns::lookup_all,
+    MAX_PEER_LAG, PeerInfo, SubscriptionCleanup, SyncManager, dns::lookup_all,
     mempool_updates::MEMPOOL_UPDATES_CAPABILITY,
 };
 
@@ -504,6 +504,7 @@ impl SyncManager {
             last_peak_at: Instant::now(),
             user_managed,
             sends_mempool_updates: false,
+            subscription_cleanup: SubscriptionCleanup::Ready,
             receive_message_task: tokio::spawn(async move {
                 while let Some(message) = receiver.recv().await {
                     debug!("Received message from peer {}: {:?}", ip, message.msg_type);

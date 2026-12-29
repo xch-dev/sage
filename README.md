@@ -135,9 +135,11 @@ And build the application with:
 pnpm tauri:build
 ```
 
-You can also run the app in the iOS or Android simulator, though it may take some prior setup:
+You can also run the app in the iOS or Android simulator, though it may take some prior setup.
+Run `pnpm dev:prepare` first, since its first build can take longer than Tauri waits for the dev server:
 
 ```bash
+pnpm dev:prepare
 pnpm tauri ios dev
 pnpm tauri android dev
 ```

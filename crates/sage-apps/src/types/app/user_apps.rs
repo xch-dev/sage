@@ -1,6 +1,3 @@
-#[cfg(test)]
-pub(crate) use tests::test_user_app;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,8 +9,8 @@ use crate::{
     BridgeCapability, SageAppCommon, SageAppCommonRaw, SageAppCompatibility, SageAppIconView,
     SageAppIdentity, SageAppManifestRecoveryHeaderV0, SageAppSnapshot, SageAppStorage, SageAppUrl,
     SageAppWalletScope, SageGrantedPermissions, SageGrantedSystemPermissions,
-    SageRequestedPermissions, SharedRuntime, SystemSageApp, UserSageAppPendingUpdate,
-    UserSageAppPendingUpdateView,
+    SageRequestedPermissions, SharedRuntime, SystemSageApp, UserBridgeCapability,
+    UserSageAppPendingUpdate, UserSageAppPendingUpdateView,
 };
 
 #[derive(Debug)]
@@ -176,6 +173,10 @@ impl SharedSageApp {
         })
     }
 
+    pub(crate) fn effective_capabilities(&self) -> Vec<UserBridgeCapability> {
+        self.with(SageApp::effective_capabilities)
+    }
+
     pub(crate) fn webview_label(&self) -> String {
         self.with(|app| {
             if app.is_system() {
@@ -327,6 +328,15 @@ impl UserSageApp {
 }
 
 impl SageApp {
+    /// What the user granted, and the required capabilities that can't be toggled.
+    pub(crate) fn effective_capabilities(&self) -> Vec<UserBridgeCapability> {
+        let common = self.common();
+        common
+            .requested_permissions()
+            .capabilities()
+            .resolve_effective_grants(common.granted_permissions().capabilities().copied())
+    }
+
     pub(crate) fn is_user(&self) -> bool {
         matches!(self, Self::User(_))
     }
@@ -676,25 +686,29 @@ mod tests {
         .unwrap()
     }
 
-    pub(crate) fn test_user_app(
-        wallet_scope: SageAppWalletScope,
-        requested: &[UserBridgeCapability],
-        granted: &[UserBridgeCapability],
-    ) -> (SharedSageApp, TempDir) {
+    fn test_app() -> (SharedSageApp, TempDir) {
         let dir = tempdir().unwrap();
-        let requested_permissions = SageRequestedPermissions::new(
-            SageRequestedNetworkPermissions::empty(),
-            SageRequestedCapabilities::new([], requested.iter().copied()),
-        )
+        fs::write(dir.path().join("index.html"), "x").unwrap();
+
+        let requested_permissions = SageRequestedPermissions::default();
+        let manifest = SageAppPackageManifest::try_from(SageAppPackageManifestParts {
+            manifest_version: SageAppManifestVersion(0),
+            name: "test app".to_string(),
+            icon: None,
+            sage_version: SageAppManifestSageVersion {
+                min: "0.0.0".to_string(),
+                tested_max: None,
+            },
+            version: "1.0.0".to_string(),
+            permissions: requested_permissions.clone(),
+            files: vec![SageAppManifestFile::new("index.html", "a".repeat(64), 1).unwrap()],
+            entry: Some("index.html".to_string()),
+            author: None,
+            donation: None,
+        })
         .unwrap();
-        let manifest = test_manifest(dir.path(), requested_permissions);
-        let granted_permissions = SageGrantedPermissions::new(
-            manifest.permissions(),
-            granted.iter().copied(),
-            [],
-            BTreeMap::new(),
-        )
-        .unwrap();
+        let granted_permissions =
+            SageGrantedPermissions::new(&requested_permissions, [], [], BTreeMap::new()).unwrap();
         let snapshot =
             SageAppSnapshot::new("hash", dir.path().to_string_lossy(), manifest).unwrap();
         let common = SageAppCommon::new(
@@ -702,7 +716,7 @@ mod tests {
             granted_permissions,
             SageAppStorage::Unmanaged,
             snapshot,
-            wallet_scope,
+            SageAppWalletScope::AllWallets,
         )
         .unwrap();
         let app = UserSageApp::new_installed(common, UserSageAppSource::Zip);
@@ -714,7 +728,7 @@ mod tests {
     async fn stopped_app_guard_can_be_held_after_extracting_app() {
         let lock = Arc::new(Mutex::new(()));
         let guard = lock.clone().lock_owned().await;
-        let (app, _dir) = test_user_app(SageAppWalletScope::AllWallets, &[], &[]);
+        let (app, _dir) = test_app();
         let resolved = ResolvedStoppedApp::new(app, guard);
 
         let (_app, guard) = resolved.into_app_and_guard();
