@@ -103,17 +103,18 @@ export default function Send() {
     currentMemo?: Memo;
     ticker: string;
   } | null>(null);
-  const { currentMemo, ticker } = review ?? {};
+  const { currentMemo, ticker = 'CAT' } = review ?? {};
 
   const [bulk, setBulk] = useState(false);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
 
+  const invalidateReview = useCallback(() => {
+    reviewId.current++;
+  }, []);
   useEffect(() => {
     setReview(null);
-    return () => {
-      reviewId.current++;
-    };
-  }, [assetId]);
+    return invalidateReview;
+  }, [assetId, invalidateReview]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -255,7 +256,7 @@ export default function Send() {
   const selectAsset = (selected: string | null) => {
     if (selected === assetId) return;
 
-    reviewId.current++;
+    invalidateReview();
     // An amount of one token means nothing for another.
     wholeBalance.reset();
     form.resetField('amount', { defaultValue: '' });
@@ -278,7 +279,7 @@ export default function Send() {
   };
 
   const changeBulk = (enabled: boolean) => {
-    reviewId.current++;
+    invalidateReview();
     setBulk(enabled);
     form.clearErrors('clawback');
   };
@@ -403,9 +404,7 @@ export default function Send() {
       <Container>
         <Form {...form}>
           <form
-            onChange={() => {
-              reviewId.current++;
-            }}
+            onChange={invalidateReview}
             onSubmit={(event) => {
               // Address validation can itself finish after another request.
               const id = ++reviewId.current;
