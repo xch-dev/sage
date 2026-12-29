@@ -63,6 +63,7 @@ async function choose(name: string) {
         <OfferRowCard
           record={{ offer: 'offer1abc', offer_id: 'id' } as OfferRecord}
           refresh={vi.fn()}
+          onSubmitToSplash={vi.fn()}
         />
       </MemoryRouter>
     </I18nProvider>,
