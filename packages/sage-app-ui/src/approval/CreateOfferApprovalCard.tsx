@@ -46,7 +46,13 @@ export function assetAmount(asset: OfferAsset, mojos = asset.amount) {
     : `${formatted} (precision unknown, assuming ${asset.precision} decimals)`;
 }
 
-export function AssetList({ title, assets }: { title: string; assets: OfferAsset[] }) {
+export function AssetList({
+  title,
+  assets,
+}: {
+  title: string;
+  assets: OfferAsset[];
+}) {
   return (
     <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
       <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>

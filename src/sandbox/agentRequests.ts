@@ -1,7 +1,10 @@
 import type { AgentApprovalBody, AgentApprovalView } from '@/bindings';
 
 export type WaitingRequest = AgentApprovalView;
-export type SampleRequest = Exclude<AgentApprovalBody['kind'], 'getSecretKey' | 'createPartialOffer'>;
+export type SampleRequest = Exclude<
+  AgentApprovalBody['kind'],
+  'getSecretKey' | 'createPartialOffer'
+>;
 
 const ADDRESS =
   'txch1sntd5k68tqrklyn2wzchwdguz8xtcj05c7clldc7fuh8xfemvqlqvfyqz5';

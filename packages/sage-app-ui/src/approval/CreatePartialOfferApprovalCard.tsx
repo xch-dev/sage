@@ -1,10 +1,6 @@
 import { Handshake } from 'lucide-react';
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
-import {
-  AssetList,
-  assetAmount,
-
-} from './CreateOfferApprovalCard';
+import { AssetList, assetAmount } from './CreateOfferApprovalCard';
 import { formatTimestamp } from './text';
 import { formatMojos } from './fee';
 import { ApprovalDetailRow, ApprovalMetaPill } from './shared';
