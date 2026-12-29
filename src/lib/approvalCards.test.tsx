@@ -214,6 +214,13 @@ describe('the coin spends card', () => {
     expect(text).toContain('This token can be taken back');
   });
 
+  it('identifies a revocable token even when it only appears as unaccounted', () => {
+    const asset = { ...xch, assetId: 'a2', ticker: 'TKN', isRevocable: true };
+    const text = spends({ unaccounted: [{ asset, amount: '600' }] });
+    expect(text).toContain('Asset IDa2');
+    expect(text).toContain('The issuer can take this token back');
+  });
+
   it('shows unaccounted assets and flags unidentified inputs', () => {
     const asset = { ...xch, assetId: 'a1', ticker: 'TKN', precision: 3 };
     const text = spends({

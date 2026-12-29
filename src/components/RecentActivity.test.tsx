@@ -174,6 +174,7 @@ it('knows the coins of an offer that was partly filled and cancelled', async () 
           partial: {
             is_verified: true,
             coin_id: null,
+            claw_back_coin_id: 'last',
             fills: [{ coin_id: 'first' }],
             total_offered_amount: 300,
             filled_offered_amount: 100,

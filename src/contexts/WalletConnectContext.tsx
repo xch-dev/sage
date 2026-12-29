@@ -21,6 +21,7 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
+import { OfferRevocationWarning } from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -1018,9 +1019,11 @@ function CreatePartialOfferDialog({
   // terms which are shown are the ones that are signed.
   const requestedAssetId = requestAsset?.assetId;
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
-  const [revocationAddress, setRevocationAddress] = useState<string | null>(
-    null,
-  );
+  const prefix = useAddressPrefix();
+  const [knownAddress, setRevocationAddress] = useState<string | null>(null);
+  const takeBackAddress = givenHiddenPuzzleHash
+    ? revocationAddress(givenHiddenPuzzleHash, prefix)
+    : knownAddress;
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1078,19 +1081,7 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </Alert>
-      {(requestAsset.hiddenPuzzleHash || revocationAddress) && (
-        <Alert variant='warning'>
-          <Trans>
-            The requested asset is revocable, so its issuer can take it back at
-            any time.
-          </Trans>
-          {revocationAddress && (
-            <div className='mt-1 break-all font-mono text-xs'>
-              {revocationAddress}
-            </div>
-          )}
-        </Alert>
-      )}
+      {takeBackAddress && <OfferRevocationWarning address={takeBackAddress} />}
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
