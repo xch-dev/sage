@@ -1,4 +1,4 @@
-import { commands } from '@/bindings';
+import { commands, OfferSummary } from '@/bindings';
 import { describeAssets } from '@/components/OfferTileCard';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -13,12 +13,20 @@ import {
 import { LoadingButton } from '@/components/ui/loading-button';
 import { useWallet } from '@/contexts/WalletContext';
 import { useNetwork } from '@/hooks/useNetwork';
+import { formatNumber } from '@/i18n';
 import { toCustomError } from '@/lib/errors';
 import { fetchOfferRecords } from '@/lib/offers';
+import {
+  hasUnknownTerms,
+  partialFillPercent,
+  remainingTrade,
+} from '@/lib/partialOffers';
 import { isUnencryptedRemote } from '@/lib/splash';
-import { formatAddress } from '@/lib/utils';
+import { formatAddress, fromMojos } from '@/lib/utils';
+import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
+import BigNumber from 'bignumber.js';
 import { useEffect, useId, useRef, useState } from 'react';
 
 interface SubmitToSplashDialogProps {
@@ -61,6 +69,45 @@ function isSameList(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
+/** What sets a partial offer apart from one that's taken whole. */
+function PartialTerms({ taker, partial }: OfferSummary) {
+  const { unit } = useWalletState().sync;
+
+  if (!partial) return null;
+
+  const percent = partialFillPercent(partial);
+  const smallestFill = describeAssets(
+    taker.map((asset) => ({
+      ...asset,
+      amount: partial.min_requested_amount ?? 0,
+    })),
+  );
+  const requiredFee = BigNumber(partial.required_fee ?? 0);
+  const fee = `${formatNumber({
+    value: fromMojos(requiredFee, unit.precision),
+    maximumFractionDigits: unit.precision,
+  })} ${unit.ticker}`;
+
+  return (
+    <span className='block text-muted-foreground'>
+      {BigNumber(partial.filled_offered_amount).gt(0) ? (
+        <Trans>
+          Partial offer, showing what&apos;s left ({percent}% filled).
+        </Trans>
+      ) : (
+        <Trans>Partial offer.</Trans>
+      )}{' '}
+      <Trans>Smallest fill: {smallestFill}.</Trans>
+      {requiredFee.gt(0) && (
+        <>
+          {' '}
+          <Trans>Required fee per fill: {fee}.</Trans>
+        </>
+      )}
+    </span>
+  );
+}
+
 function OpenDialog({
   onClose,
   offerIds: currentOfferIds,
@@ -75,6 +122,8 @@ function OpenDialog({
   const [offerIds, setOfferIds] = useState(currentOfferIds);
   /** What each offer trades, by its id, for those that could be loaded. */
   const [labels, setLabels] = useState<Record<string, string>>({});
+  /** The same offers' summaries, for those that are partial. */
+  const [partials, setPartials] = useState<Record<string, OfferSummary>>({});
   const [loadState, setLoadState] = useState<'loading' | 'retrying' | 'done'>(
     'loading',
   );
@@ -113,6 +162,7 @@ function OpenDialog({
   const submittedCount = submitted.length;
   const remainingCount = remaining.length;
   const isFinished = remainingCount === 0;
+  const hasPartial = offerIds.some((id) => id in partials);
   // It's worked out from the address that the offers are sent to.
   const isUnencrypted = nodeUrl !== null && isUnencryptedRemote(nodeUrl);
 
@@ -137,8 +187,9 @@ function OpenDialog({
       if (!isCurrent) return;
 
       const trades = records.map(({ offer_id, summary }) => {
-        const offered = describeAssets(summary.maker);
-        const requested = describeAssets(summary.taker);
+        const { maker, taker } = remainingTrade(summary);
+        const offered = describeAssets(maker);
+        const requested = describeAssets(taker, hasUnknownTerms(summary));
         return { id: offer_id, trade: t`${offered} for ${requested}` };
       });
       const counts = new Map<string, number>();
@@ -153,6 +204,13 @@ function OpenDialog({
             id,
             counts.get(trade) === 1 ? trade : `${trade} (${formatAddress(id)})`,
           ]),
+        ),
+      );
+      setPartials(
+        Object.fromEntries(
+          records
+            .filter(({ summary }) => summary.partial)
+            .map(({ offer_id, summary }) => [offer_id, summary]),
         ),
       );
       setLoadError(reason);
@@ -289,7 +347,12 @@ function OpenDialog({
               <ul className='max-h-32 space-y-1 overflow-y-auto wrap-anywhere'>
                 {offerIds.map((offerId) => (
                   <li key={offerId} className='flex justify-between gap-3'>
-                    <span>{offerLabel(offerId)}</span>
+                    <span>
+                      {offerLabel(offerId)}
+                      {offerId in partials && (
+                        <PartialTerms {...partials[offerId]} />
+                      )}
+                    </span>
                     {isMultiple && (
                       <span className='shrink-0 text-muted-foreground'>
                         {offerResult(offerId)}
@@ -322,9 +385,26 @@ function OpenDialog({
             <p>
               <Plural
                 value={skippedCount}
-                one="# selected offer was left out. Only active offers that request something can be submitted, and partial offers can't."
-                other="# selected offers were left out. Only active offers that request something can be submitted, and partial offers can't."
+                one='# selected offer was left out. Only active offers that request something can be submitted, once their terms are known.'
+                other='# selected offers were left out. Only active offers that request something can be submitted, once their terms are known.'
               />
+            </p>
+          )}
+
+          {!isFinished && hasPartial && (
+            <p className='text-muted-foreground'>
+              <Trans>
+                A partial offer can be taken a part at a time, and needs Splash
+                0.3.0 or newer.
+              </Trans>
+              {!isTransactionDisabled && (
+                <>
+                  {' '}
+                  <Trans>
+                    Cancelling it returns only what hasn&apos;t been taken.
+                  </Trans>
+                </>
+              )}
             </p>
           )}
 

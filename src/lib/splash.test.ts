@@ -31,8 +31,32 @@ describe('canSubmitToSplash', () => {
     }
   });
 
-  it('leaves out partial offers and offers that request nothing', () => {
-    expect(canSubmitToSplash(offer('active', { partial: {} }))).toBe(false);
+  it('only allows partial offers that can still be filled', () => {
+    const canSubmit = (
+      partial: object,
+      status: OfferRecord['status'] = 'active',
+    ) =>
+      canSubmitToSplash(
+        offer(status, {
+          partial: {
+            is_verified: true,
+            remaining_requested_amount: '1',
+            ...partial,
+          },
+        }),
+      );
+
+    expect(canSubmit({})).toBe(true);
+    expect(canSubmit({}, 'pending')).toBe(false);
+    expect(canSubmit({}, 'expired')).toBe(false);
+    expect(canSubmit({ remaining_requested_amount: '0' })).toBe(false);
+    expect(
+      canSubmit({ is_verified: false, remaining_requested_amount: null }),
+    ).toBe(false);
+    expect(canSubmit({ is_verified: false })).toBe(false);
+  });
+
+  it('leaves out offers that request nothing', () => {
     expect(canSubmitToSplash(offer('active', { taker: [] }))).toBe(false);
   });
 

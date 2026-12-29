@@ -568,7 +568,10 @@ mod tests {
         for error in [
             SplashError::OfferNotActive,
             SplashError::NothingRequested,
+            SplashError::UnknownTerms,
+            SplashError::NothingToFill,
             SplashError::Refused("too large".to_string()),
+            SplashError::PartialRefused("invalid".to_string()),
         ] {
             assert!(matches!(kind(error), ErrorKind::Api));
         }

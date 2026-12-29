@@ -2,6 +2,9 @@
 //! them to everyone on its network. The node's `--listen-offer-submission` API takes a POST of
 //! `{"offer":"offer1..."}`, and answers `{"success":true}` once it has queued the offer, or
 //! `{"success":false,"error":"..."}` if it refused it. Both have the status 200.
+//!
+//! Splash 0.3.0 and newer also take partial offers, which start with `partial1`. Older versions
+//! refuse anything that doesn't start with `offer1`.
 
 use std::{mem, net::IpAddr, time::Duration};
 
@@ -36,8 +39,11 @@ pub enum SplashError {
     )]
     UnsupportedNetwork,
 
-    #[error("Partial offers can't be submitted to Splash")]
-    PartialOffer,
+    #[error("The partial offer's terms aren't known yet. Import its offer string first.")]
+    UnknownTerms,
+
+    #[error("None of what's left of the partial offer can be taken right now")]
+    NothingToFill,
 
     #[error("The offer doesn't request anything, so anyone on Splash could take it for free")]
     NothingRequested,
@@ -66,6 +72,9 @@ pub enum SplashError {
 
     #[error("The Splash node refused the offer: {0}")]
     Refused(String),
+
+    #[error("The Splash node refused the partial offer, which needs Splash 0.3.0 or newer: {0}")]
+    PartialRefused(String),
 }
 
 impl SplashError {
@@ -79,11 +88,13 @@ impl SplashError {
             | Self::UnexpectedResponse(..) => true,
             Self::InvalidUrl(..)
             | Self::UnsupportedNetwork
-            | Self::PartialOffer
+            | Self::UnknownTerms
+            | Self::NothingToFill
             | Self::NothingRequested
             | Self::OfferNotActive
             | Self::OfferExpired
-            | Self::Refused(..) => false,
+            | Self::Refused(..)
+            | Self::PartialRefused(..) => false,
         }
     }
 }
@@ -136,20 +147,33 @@ impl Sage {
             .await?
             .offer;
 
-        if record.kind == OfferKind::Partial {
-            return Err(SplashError::PartialOffer.into());
-        }
-
-        if !record.summary.taker.iter().any(has_value) {
-            return Err(SplashError::NothingRequested.into());
-        }
-
         match record.status {
             OfferRecordStatus::Active => {}
             OfferRecordStatus::Expired => return Err(SplashError::OfferExpired.into()),
             OfferRecordStatus::Pending
             | OfferRecordStatus::Completed
             | OfferRecordStatus::Cancelled => return Err(SplashError::OfferNotActive.into()),
+        }
+
+        match &record.summary.partial {
+            // One that was found on chain has no offer string to send, and may request something
+            // else than its memos claim.
+            Some(partial) if !partial.is_verified || record.offer.is_empty() => {
+                return Err(SplashError::UnknownTerms.into());
+            }
+            // What's left can be too little for a fill, or in a coin that isn't synced again yet.
+            Some(partial)
+                if partial
+                    .remaining_requested_amount
+                    .as_ref()
+                    .is_none_or(|amount| *amount == Amount::u64(0)) =>
+            {
+                return Err(SplashError::NothingToFill.into());
+            }
+            None if !record.summary.taker.iter().any(has_value) => {
+                return Err(SplashError::NothingRequested.into());
+            }
+            _ => {}
         }
 
         // The saved status is updated in the background, so it can still be active.
@@ -162,7 +186,14 @@ impl Sage {
             return Err(SplashError::OfferExpired.into());
         }
 
-        post_offer(node_url, &record.offer, REQUEST_TIMEOUT).await?;
+        post_offer(node_url, &record.offer, REQUEST_TIMEOUT)
+            .await
+            .map_err(|error| match error {
+                SplashError::Refused(reason) if record.kind == OfferKind::Partial => {
+                    SplashError::PartialRefused(reason)
+                }
+                error => error,
+            })?;
 
         Ok(SubmitOfferToSplashResponse {})
     }

@@ -30,6 +30,9 @@ vi.mock('@/bindings', () => ({ commands }));
 const wallet = vi.hoisted(() => ({ isTransactionDisabled: false }));
 vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => wallet }));
 vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => network }));
+vi.mock('@/state', () => ({
+  useWalletState: () => ({ sync: { unit: { ticker: 'XCH', precision: 12 } } }),
+}));
 vi.mock('theme-o-rama', () => ({ useTheme: () => ({ currentTheme: null }) }));
 
 import { SubmitToSplashDialog } from './SubmitToSplashDialog';
@@ -64,6 +67,28 @@ function record(offerId: string) {
     summary: {
       maker: [token(offerId.toUpperCase(), 3, 2000)],
       taker: [token('XCH', 12, 3e12)],
+    },
+  };
+}
+
+/** A saved partial offer of 2 of a token for 3 XCH, or what's left of it. */
+function partialRecord(offerId: string, overrides: object = {}) {
+  const { summary } = record(offerId);
+  return {
+    offer_id: offerId,
+    summary: {
+      ...summary,
+      partial: {
+        is_verified: true,
+        total_offered_amount: 2000,
+        remaining_offered_amount: 2000,
+        filled_offered_amount: 0,
+        filled_requested_amount: 0,
+        remaining_requested_amount: 3e12,
+        min_requested_amount: 5e11,
+        required_fee: 0,
+        ...overrides,
+      },
     },
   };
 }
@@ -599,6 +624,76 @@ describe('SubmitToSplashDialog', () => {
     await click('Try Again');
     expect(submittedIds()).toEqual(['a', 'a', 'b']);
     expect(screen.getByText('Submitted to Splash')).toBeDefined();
+  });
+
+  it('shows the terms of a partial offer, and submits it', async () => {
+    commands.getOffer.mockResolvedValue({ offer: partialRecord('a') });
+    await open(['a']);
+
+    expect(rows()).toEqual([
+      '2 A for 3 XCHPartial offer. Smallest fill: 0.5 XCH.',
+    ]);
+    expect(screen.getByText(/needs Splash 0\.3\.0 or newer/).textContent).toBe(
+      "A partial offer can be taken a part at a time, and needs Splash 0.3.0 or newer. Cancelling it returns only what hasn't been taken.",
+    );
+
+    await click('Submit to Splash');
+    expect(submittedIds()).toEqual(['a']);
+    expect(screen.getByText('Submitted to Splash')).toBeDefined();
+    expect(screen.queryByText(/needs Splash 0\.3\.0/)).toBeNull();
+  });
+
+  it('shows what is left of a partial offer rather than what it started with', async () => {
+    commands.getOffer.mockResolvedValue({
+      offer: partialRecord('a', {
+        remaining_offered_amount: 1200,
+        filled_offered_amount: 800,
+        remaining_requested_amount: 1.8e12,
+        required_fee: 1e9,
+      }),
+    });
+    await open(['a']);
+
+    expect(rows()).toEqual([
+      "1.2 A for 1.8 XCHPartial offer, showing what's left (40% filled). Smallest fill: 0.5 XCH. Required fee per fill: 0.001 XCH.",
+    ]);
+  });
+
+  it('submits partial offers along with others, and goes on if one is refused', async () => {
+    commands.getOffer.mockImplementation(async ({ offer_id }) => ({
+      offer: offer_id === 'b' ? partialRecord('b') : record(offer_id),
+    }));
+    commands.submitOfferToSplash.mockImplementation(async ({ offer_id }) => {
+      if (offer_id === 'b') throw { kind: 'api', reason: 'Needs 0.3.0' };
+      return {};
+    });
+    await open(['a', 'b', 'c']);
+
+    expect(rows()).toEqual([
+      '2 A for 3 XCH',
+      '2 B for 3 XCHPartial offer. Smallest fill: 0.5 XCH.',
+      '2 C for 3 XCH',
+    ]);
+    await click('Submit to Splash');
+
+    expect(submittedIds()).toEqual(['a', 'b', 'c']);
+    expect(screen.getByText('Needs 0.3.0')).toBeDefined();
+    expect(screen.getByText('2 of 3 offers submitted')).toBeDefined();
+  });
+
+  it('says nothing about partial offers when there are none', async () => {
+    await open(['a', 'b']);
+
+    expect(screen.queryByText(/partial/i)).toBeNull();
+  });
+
+  it('does not say that a wallet that cannot cancel gets anything back', async () => {
+    wallet.isTransactionDisabled = true;
+    commands.getOffer.mockResolvedValue({ offer: partialRecord('a') });
+    await open(['a']);
+
+    expect(screen.getByText(/needs Splash 0\.3\.0 or newer/)).toBeDefined();
+    expect(screen.queryByText(/Cancelling it returns/)).toBeNull();
   });
 
   it('says how many selected offers were left out', async () => {

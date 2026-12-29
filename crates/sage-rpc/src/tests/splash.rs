@@ -29,18 +29,18 @@ use super::{TestApp, wait_until, xch};
 const DEFAULT_URL: &str = "http://localhost:4000";
 
 /// The method, path, content type and body of a request.
-type SplashRequest = (Method, String, String, Value);
+pub(super) type SplashRequest = (Method, String, String, Value);
 
 #[derive(Debug, Clone)]
-struct MockSplash {
-    url: String,
+pub(super) struct MockSplash {
+    pub(super) url: String,
     requests: Arc<Mutex<Vec<SplashRequest>>>,
     response: Arc<Mutex<(StatusCode, HeaderMap, String)>>,
 }
 
 impl MockSplash {
     /// Starts a node that accepts every offer, as Splash's `--listen-offer-submission` does.
-    async fn start() -> Result<Self> {
+    pub(super) async fn start() -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let mock = Self {
             url: format!("http://{}", listener.local_addr()?),
@@ -58,7 +58,7 @@ impl MockSplash {
         Ok(mock)
     }
 
-    fn respond(&self, status: StatusCode, body: &str) {
+    pub(super) fn respond(&self, status: StatusCode, body: &str) {
         *self.response.lock().unwrap() = (status, HeaderMap::new(), body.to_string());
     }
 
@@ -68,7 +68,7 @@ impl MockSplash {
         *self.response.lock().unwrap() = (StatusCode::TEMPORARY_REDIRECT, headers, String::new());
     }
 
-    fn requests(&self) -> Vec<SplashRequest> {
+    pub(super) fn requests(&self) -> Vec<SplashRequest> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -113,7 +113,7 @@ async fn setup() -> Result<TestApp> {
     Ok(app)
 }
 
-async fn submit(
+pub(super) async fn submit(
     app: &TestApp,
     offer_id: &str,
     node_url: &str,

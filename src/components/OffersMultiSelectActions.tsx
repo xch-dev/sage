@@ -85,7 +85,7 @@ export function OffersMultiSelectActions({
 
       if (offerIds.length === 0) {
         toast.info(
-          t`None of the selected offers can be submitted to Splash. Only active offers that request something can be, and partial offers can't.`,
+          t`None of the selected offers can be submitted to Splash. Only active offers that request something can be, once their terms are known.`,
         );
         return;
       }

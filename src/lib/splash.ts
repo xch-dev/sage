@@ -1,16 +1,20 @@
 import { OfferRecord } from '@/bindings';
 import { requestsValue } from '@/lib/offerUpload';
+import { canBeFilled } from '@/lib/partialOffers';
 
 /**
- * Whether an offer can be shared on the Splash network. Partial offers are left
- * out, since Splash's documentation doesn't cover them. The backend checks this
+ * Whether an offer can be shared on the Splash network. The backend checks this
  * again when the offer is submitted.
  */
 export function canSubmitToSplash({
   status,
   summary,
 }: Pick<OfferRecord, 'status' | 'summary'>): boolean {
-  return status === 'active' && !summary.partial && requestsValue(summary);
+  if (status !== 'active') return false;
+
+  return summary.partial
+    ? canBeFilled(summary.partial)
+    : requestsValue(summary);
 }
 
 /**

@@ -246,14 +246,30 @@ describe('OffersMultiSelectActions submit to Splash', () => {
         status: 'active',
         summary: { ...summary, taker: [] },
       },
+      {
+        offer_id: 'partial',
+        status: 'active',
+        summary: {
+          ...summary,
+          partial: { is_verified: true, remaining_requested_amount: 1 },
+        },
+      },
+      {
+        offer_id: 'unverified',
+        status: 'active',
+        summary: {
+          ...summary,
+          partial: { is_verified: false, remaining_requested_amount: null },
+        },
+      },
     ]);
-    renderComponent(['a', 'b', 'done', 'free']);
+    renderComponent(['a', 'b', 'done', 'free', 'partial', 'unverified']);
     await clickSubmit();
 
     expect(lastSplashProps).toMatchObject({
       open: true,
-      offerIds: ['a', 'b'],
-      skippedCount: 2,
+      offerIds: ['a', 'b', 'partial'],
+      skippedCount: 3,
     });
   });
 
