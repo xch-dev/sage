@@ -3,12 +3,16 @@ import type { OfferAsset, OfferSummary } from '@/bindings';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   TakeOfferAmounts,
   takeOfferAmounts,
   unverifiedTrade,
 } from './TakeOfferAmounts';
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async () => vi.fn()),
+}));
 
 beforeAll(() => {
   i18n.loadAndActivate({ locale: 'en', messages: {} });
