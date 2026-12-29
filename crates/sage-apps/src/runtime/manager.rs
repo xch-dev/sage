@@ -420,10 +420,9 @@ pub(crate) async fn set_covered_by_dialog(
     covered: bool,
 ) -> Result<(), String> {
     let mut current = apps_state.runtime.covered_by_dialog.write().await;
-    if *current == covered {
+    if !current.begin(covered) {
         return Ok(());
     }
-    *current = covered;
 
     let mut visible = Vec::new();
     for runtime in list_runtimes(apps_state).await? {
@@ -471,7 +470,9 @@ pub(crate) async fn set_covered_by_dialog(
         result = result.and(focused);
     }
 
-    result
+    result?;
+    current.finish();
+    Ok(())
 }
 
 fn show_webview(webview: &Webview) -> Result<(), String> {
@@ -500,7 +501,7 @@ async fn show_runtime_inner(
 
     // Held until it's shown, so that a dialog can't open in between.
     let covered = apps_state.runtime.covered_by_dialog.read().await;
-    if !*covered {
+    if !covered.covered() {
         show_webview(&webview)?;
     }
 
