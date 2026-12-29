@@ -564,23 +564,25 @@ fn test_requests_show_the_token_that_is_paid() -> anyhow::Result<()> {
     let paid = payment(3, address, 5000);
     let info = |hidden| CatInfo::new(asset_id, hidden, SETTLEMENT_PAYMENT_HASH.into());
 
-    let assertion = insist_on(&ctx, info(revocable).puzzle_hash().into(), &paid);
-    let approval = test.use_coin(
-        &mut ctx,
-        coin,
-        Conditions::new()
-            .create_coin(MERCHANT, 1000, Memos::None)
-            .with(assertion),
-    )?;
-    let coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
+    for (asked, hidden, is_allowed) in [
+        (None, None, true),
+        (revocable, revocable, false),
+        (revocable, None, false),
+    ] {
+        let assertion = insist_on(&ctx, info(asked).puzzle_hash().into(), &paid);
+        let approval = test.use_coin(
+            &mut ctx,
+            coin,
+            Conditions::new()
+                .create_coin(MERCHANT, 1000, Memos::None)
+                .with(assertion),
+        )?;
+        let mut coin_spends = test.custody(&mut ctx, &[test.recreate(), approval, expires()])?;
 
-    // The other payment is how it's known which token the vault asks for.
-    for (hidden, is_allowed) in [(revocable, true), (None, false)] {
-        let mut coin_spends = coin_spends.clone();
-
+        // The other payment is how it's known which token the vault asks for.
         for (hidden, payment, parent) in [
             (hidden, paid.clone(), 21),
-            (revocable, payment(4, MERCHANT, 1), 22),
+            (asked, payment(4, MERCHANT, 1), 22),
         ] {
             let amount = payment.payments[0].amount;
             let parent_inner_puzzle_hash = Bytes32::new([1; 32]);
@@ -608,6 +610,8 @@ fn test_requests_show_the_token_that_is_paid() -> anyhow::Result<()> {
             coin_spends.extend(ctx.take());
         }
 
+        let shown = split(&test, &coin_spends, &[address])?;
+        assert_eq!(shown.unguaranteed.len(), usize::from(!is_allowed));
         let result = request(&test, coin_spends);
 
         if is_allowed {

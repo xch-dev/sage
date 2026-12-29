@@ -414,6 +414,7 @@ pub(crate) fn split_request(
         // Each only has to be made once, no matter how many coins do.
         let mut paid: Vec<(Bytes32, u64)> = parse_payments(&input.coin_spend)?
             .iter()
+            .filter(|_| !input.kind.has_other_owner())
             .filter(|payment| insisted.remove(&payment.announcement))
             .flat_map(|payment| payment.recipients.iter().copied())
             .collect();
@@ -478,12 +479,26 @@ fn check_payments(
     inputs: &[OpenedInput],
     certain: &CertainSpends,
 ) -> Result<(), VaultSafetyError> {
-    let is_trade = is_trade(transaction, inputs, certain);
-
-    let mut certain_payments: Vec<_> = transaction
+    // A revoker can make the announcement without paying. Don't use it as the
+    // consideration for a trade or as proof of where the vault's money goes.
+    let payments = transaction
         .received_payments
         .iter()
-        .chain(&transaction.external_payments)
+        .chain(&transaction.external_payments);
+    if payments.clone().any(|asserted| {
+        matches!(
+            asserted.asset,
+            ClearSigningAsset::Cat {
+                hidden_puzzle_hash: Some(_),
+                ..
+            }
+        )
+    }) {
+        return Err(VaultSafetyError::UncertainPayment);
+    }
+
+    let is_trade = is_trade(transaction, inputs, certain);
+    let mut certain_payments: Vec<_> = payments
         .map(|asserted| {
             Payment::new(
                 &asserted.asset,
