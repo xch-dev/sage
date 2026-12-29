@@ -89,6 +89,7 @@ async fn make_for(
     reserve_coins: Option<bool>,
 ) -> Result<MakeOfferResponse> {
     app.make_offer(MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![requested],
         offered_assets: vec![xch(500)],
@@ -366,6 +367,7 @@ async fn test_normal_vault_offer_with_split_coins() -> Result<()> {
 
     let made = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![xch(200)],
             offered_assets: vec![xch(500)],
@@ -522,6 +524,7 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
     app.login(Login { fingerprint: bob }).await?;
     let sold = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![xch(100)],
             offered_assets: vec![OfferAmount {
@@ -583,6 +586,7 @@ async fn test_vault_offers_are_always_saved() -> Result<()> {
     let (app, _, _) = setup().await?;
     allow_normal_offers(&app).await?;
     app.make_offer(MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![xch(200)],
         offered_assets: vec![xch(500)],
@@ -610,6 +614,7 @@ async fn test_partial_vault_offer() -> Result<()> {
     app.login(Login { fingerprint: vault }).await?;
     let made = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: xch(400),
             requested_asset: OfferAmount {
                 asset_id: Some(asset_id.clone()),
@@ -662,6 +667,7 @@ async fn test_vault_fills_a_partial_offer_with_a_fee() -> Result<()> {
     app.login(Login { fingerprint: bob }).await?;
     let made = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: OfferAmount {
                 asset_id: Some(asset_id.clone()),
                 hidden_puzzle_hash: None,
@@ -699,6 +705,7 @@ async fn test_summary_of_a_swap_with_a_vault() -> Result<()> {
     let asset_id = issue(&mut app, bob).await?;
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![xch(100)],
             offered_assets: vec![OfferAmount {
@@ -826,6 +833,7 @@ async fn test_unsubmitted_taking_holds_its_coins() -> Result<()> {
     wait_until_confirmed(&app, 10_000).await?;
     let made = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![xch(500)],
             offered_assets: vec![xch(200)],
