@@ -1213,12 +1213,12 @@ function CreateOfferDialog({
             <AlertTriangleIcon className='h-5 w-5 text-amber-500 mt-0.5' />
             <div>
               <h4 className='font-medium text-amber-800 dark:text-amber-200'>
-                Warning: Revocable Assets
+                <Trans>Warning: Revocable Assets</Trans>
               </h4>
               <p className='text-sm text-amber-700 dark:text-amber-300 mt-1'>
-                These assets can be taken back at any time, even after you
+                <Trans>These assets can be taken back at any time, even after you
                 receive them. Usually only the issuer can do that, but check
-                that you trust whoever has the address for each one.
+                that you trust whoever has the address for each one.</Trans>
               </p>
               {revocableAssets.map((asset) => (
                 <div

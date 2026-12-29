@@ -41,6 +41,7 @@ fn offer(auto_import: bool) -> MakeOffer {
     };
 
     MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![xch(600)],
         offered_assets: vec![xch(300)],

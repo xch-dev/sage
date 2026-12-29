@@ -81,6 +81,23 @@ struct AssetToOffer {
     is_requested: bool,
 }
 
+/// An approval without a hidden puzzle hash must never pick up newly learned terms.
+pub(super) async fn requested_cat_terms(
+    wallet: &Wallet,
+    asset_id: Bytes32,
+    hidden_puzzle_hash: Option<String>,
+    require_explicit_terms: bool,
+) -> Result<Option<Bytes32>> {
+    if let Some(hash) = hidden_puzzle_hash {
+        return Ok(Some(parse_hash(hash)?));
+    }
+    let known = wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?;
+    if require_explicit_terms && known.is_some() {
+        return Err(Error::OfferRevocationTerms);
+    }
+    Ok(known)
+}
+
 impl Sage {
     pub async fn make_offer(&self, req: MakeOffer) -> Result<MakeOfferResponse> {
         self.make_offer_checked(req, None).await
@@ -289,11 +306,13 @@ impl Sage {
 
             if let Some(asset_id) = asset_id {
                 if let Ok(asset_id) = parse_asset_id(asset_id.clone()) {
-                    let hidden_puzzle_hash = if let Some(hidden_puzzle_hash) = hidden_puzzle_hash {
-                        Some(parse_hash(hidden_puzzle_hash)?)
-                    } else {
-                        wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?
-                    };
+                    let hidden_puzzle_hash = requested_cat_terms(
+                        wallet,
+                        asset_id,
+                        hidden_puzzle_hash,
+                        req.require_explicit_terms,
+                    )
+                    .await?;
 
                     if self
                         .has_other_revocation_terms(asset_id, hidden_puzzle_hash, true)

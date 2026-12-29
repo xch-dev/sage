@@ -175,6 +175,7 @@ pub(super) async fn take(app: &TestApp, offer: &str) -> Result<()> {
 async fn request(app: &TestApp, option: &OptionContract) -> Result<()> {
     let option_id = Address::new(option.info.launcher_id, "option".to_string()).encode()?;
     app.make_offer(MakeOffer {
+        require_explicit_terms: false,
         auto_import: false,
         ..trade(None, 100, Some(option_id), 1)
     })
@@ -201,6 +202,7 @@ fn trade(
     };
 
     MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![asset(requested, requested_amount)],
         offered_assets: vec![asset(offered, offered_amount)],

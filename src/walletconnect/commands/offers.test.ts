@@ -248,6 +248,7 @@ describe('chia_createOffer', () => {
     );
 
     expect(mocks.commands.makeOffer).toHaveBeenCalledWith({
+      require_explicit_terms: true,
       fee: 3,
       offered_assets: [
         { asset_id: null, hidden_puzzle_hash: undefined, amount: 1000 },
@@ -492,6 +493,7 @@ describe('partial offers', () => {
     });
 
     expect(mocks.commands.makePartialOffer).toHaveBeenCalledWith({
+      require_explicit_terms: true,
       offered_asset: {
         asset_id: null,
         hidden_puzzle_hash: undefined,

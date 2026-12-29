@@ -761,6 +761,7 @@ async fn test_offer_with_pending_handle_transfer() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             requested_assets: vec![OfferAmount {
                 asset_id: None,
                 hidden_puzzle_hash: None,
@@ -858,6 +859,7 @@ async fn test_offer_nft_named_like_a_handle_is_not_a_claim() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             requested_assets: vec![OfferAmount {
                 asset_id: None,
                 hidden_puzzle_hash: None,

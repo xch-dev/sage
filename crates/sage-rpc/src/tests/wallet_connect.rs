@@ -94,6 +94,7 @@ async fn asset_balance_leaves_offered_coins_out_of_spendable() -> Result<()> {
 
     // The wallet has a single CAT coin, so offering part of it locks all of it.
     app.make_offer(MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![OfferAmount {
             asset_id: None,

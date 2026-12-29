@@ -17,7 +17,7 @@ use sage_wallet::{
 
 use crate::{
     Deadline, Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount,
-    parse_asset_id, parse_hash, parse_token_id, selectable_coin_ids, unix_time,
+    parse_asset_id, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
@@ -105,10 +105,7 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
 
-        let offered_asset_id = match req.offered_asset.asset_id {
-            Some(asset_id) => Some(parse_token_id(&wallet, asset_id).await?),
-            None => None,
-        };
+        let offered_asset_id = req.offered_asset.asset_id.map(parse_asset_id).transpose()?;
 
         let requested_asset = if let Some(asset_id) = req.requested_asset.asset_id {
             let asset_id = parse_asset_id(asset_id)?;
@@ -129,10 +126,13 @@ impl Sage {
                     None
                 }
                 PartialOfferSource::Wallet => {
-                    let hash = match req.requested_asset.hidden_puzzle_hash {
-                        Some(hash) => Some(parse_hash(hash)?),
-                        None => wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?,
-                    };
+                    let hash = super::offers::requested_cat_terms(
+                        &wallet,
+                        asset_id,
+                        req.requested_asset.hidden_puzzle_hash,
+                        req.require_explicit_terms,
+                    )
+                    .await?;
                     if self.has_other_revocation_terms(asset_id, hash, true).await? {
                         return Err(Error::OfferRevocationTerms);
                     }

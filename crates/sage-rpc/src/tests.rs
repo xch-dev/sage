@@ -650,16 +650,29 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
             .map(|address| anyhow::Ok(Address::decode(&address)?.puzzle_hash))
             .transpose()?;
 
+        // An approval for an ordinary CAT must fail if the wallet now knows it is revocable.
+        if held.is_some() {
+            for partial in [false, true] {
+                let error = request_token(&app, asset_id, None, partial, true)
+                    .await
+                    .expect_err("unapproved revocation terms")
+                    .to_string();
+                assert!(error.contains("revocation terms"), "{error}");
+            }
+            request_token(&app, asset_id, held, false, true).await?;
+        }
+
         for hidden_puzzle_hash in [None, held, other] {
             // Receiving one that isn't revocable replaces the ones that are.
             let is_kept = hidden_puzzle_hash == held || hidden_puzzle_hash.is_none();
 
             // Asking for it in an offer. Without any terms, the ones that the wallet knows are used.
             if is_kept {
-                request_token(&app, asset_id, hidden_puzzle_hash, false).await?;
+                request_token(&app, asset_id, hidden_puzzle_hash, false, false).await?;
             } else {
                 for is_partial in [false, true] {
-                    let made = request_token(&app, asset_id, hidden_puzzle_hash, is_partial).await;
+                    let made =
+                        request_token(&app, asset_id, hidden_puzzle_hash, is_partial, false).await;
                     let error = made.expect_err("the offer was made").to_string();
                     assert!(error.contains("revocation terms"), "{error}");
                 }
@@ -746,6 +759,7 @@ async fn request_token(
     asset_id: Bytes32,
     hidden_puzzle_hash: Option<Bytes32>,
     is_partial: bool,
+    require_explicit_terms: bool,
 ) -> Result<()> {
     let offered = OfferAmount {
         asset_id: None,
@@ -760,6 +774,7 @@ async fn request_token(
 
     if is_partial {
         app.make_partial_offer(MakePartialOffer {
+            require_explicit_terms,
             offered_asset: offered,
             requested_asset: requested,
             min_requested_amount: None,
@@ -772,6 +787,7 @@ async fn request_token(
         .await?;
     } else {
         app.make_offer(MakeOffer {
+            require_explicit_terms,
             requested_assets: vec![requested],
             offered_assets: vec![offered],
             fee: Amount::u64(0),
@@ -882,6 +898,7 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(100)],
             offered_assets: vec![offer_amount(300)],
@@ -937,6 +954,7 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
     };
 
     let request = |expires_at_second| MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![offer_amount(100)],
         offered_assets: vec![offer_amount(300)],
@@ -1014,6 +1032,7 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(100)],
             offered_assets: vec![offer_amount(300)],
@@ -1118,6 +1137,7 @@ async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> 
     for _ in 0..2 {
         let offer = app
             .make_offer(MakeOffer {
+                require_explicit_terms: false,
                 confirmed_handles: Vec::new(),
                 requested_assets: vec![offer_amount(100)],
                 offered_assets: vec![offer_amount(300)],
@@ -1203,6 +1223,7 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
     // coin, and only differ in what they ask for. Neither is imported, so the coin isn't reserved.
     let make_offer = async |app: &TestApp, requested: u64| {
         app.make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(requested)],
             offered_assets: vec![offer_amount(300)],
@@ -1421,6 +1442,7 @@ async fn reused_cat_offers(
 
     let make_offer = async |app: &TestApp, requested: u64, xch_coin_id: Bytes32| {
         app.make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![OfferAmount {
                 asset_id: None,
@@ -1683,6 +1705,7 @@ async fn test_send_xch_with_coin_ids() -> Result<()> {
         .find(|coin| coin.amount == 600)
         .expect("600 coin");
     app.make_offer(MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
@@ -1732,6 +1755,7 @@ async fn test_pre_split_offer() -> Result<()> {
 
     let response = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(1)],
             offered_assets: vec![offer_amount(300)],
@@ -1841,6 +1865,7 @@ async fn test_pre_split_cat_offer() -> Result<()> {
 
     let response = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![OfferAmount {
                 asset_id: None,
@@ -2534,6 +2559,7 @@ async fn test_mutable_nft() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
@@ -2568,6 +2594,7 @@ async fn test_mutable_nft() -> Result<()> {
     // And on the taker side, when the NFT is requested.
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
@@ -2697,6 +2724,7 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
     let small_cat_id = cat_ids[1].clone();
 
     let request = MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets: vec![OfferAmount {
             asset_id: Some(nft_id.clone()),
@@ -3095,6 +3123,7 @@ async fn test_requested_mutable_nft() -> Result<()> {
 
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,

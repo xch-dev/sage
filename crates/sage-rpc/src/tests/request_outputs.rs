@@ -454,6 +454,7 @@ async fn payments_of_a_swap_are_guaranteed() -> Result<()> {
     };
     let offer = app
         .make_offer(MakeOffer {
+            require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![amount(None, 100)],
             offered_assets: vec![amount(asset_id, 300)],

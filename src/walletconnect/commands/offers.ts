@@ -57,6 +57,7 @@ export async function handleCreateOffer(
   await assertKnownTerms(params.requestAssets);
 
   const data = await commands.makeOffer({
+    require_explicit_terms: true,
     fee: params.fee ?? 0,
     offered_assets: params.offerAssets.map((asset) => ({
       asset_id: asset.assetId === '' ? null : asset.assetId,
@@ -98,6 +99,7 @@ export async function handleCreatePartialOffer(
   await assertKnownTerms([params.requestAsset]);
 
   const data = await commands.makePartialOffer({
+    require_explicit_terms: true,
     offered_asset: {
       asset_id:
         params.offerAsset.assetId === '' ? null : params.offerAsset.assetId,
