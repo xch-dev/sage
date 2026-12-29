@@ -1,4 +1,5 @@
 import { DataTable, DataTableRow } from '@/components/ui/data-table';
+import { useAssetLabel } from '@/hooks/useAssetLabel';
 import { getAssetDisplayName } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { SortingState } from '@tanstack/react-table';
@@ -23,6 +24,8 @@ export function TransactionListView({
   summarized?: boolean;
 }) {
   const [sorting, setSorting] = useState<SortingState>([]);
+  // An unnamed CAT shows a token index's suggested label here too, as on the token list.
+  const label = useAssetLabel();
 
   const flattenedPending: FlattenedTransaction[] = pendingTransactions.flatMap(
     (transaction) => {
@@ -30,14 +33,14 @@ export function TransactionListView({
         type: coin.asset.kind,
         address: coin.address,
         displayName: getAssetDisplayName(
-          coin.asset.name,
-          coin.asset.ticker,
+          label(coin.asset).name,
+          label(coin.asset).ticker,
           coin.asset.kind,
         ),
         itemId: coin.asset.asset_id ?? 'XCH',
         amount: coin.amount.toString(),
         transactionHeight: 0,
-        iconUrl: coin.asset.icon_url ?? '',
+        iconUrl: label(coin.asset).icon_url ?? '',
         timestamp: null,
         precision: coin.asset.precision,
         groupKey: transaction.transaction_id,
@@ -49,14 +52,14 @@ export function TransactionListView({
         type: coin.asset.kind,
         address: coin.address,
         displayName: getAssetDisplayName(
-          coin.asset.name,
-          coin.asset.ticker,
+          label(coin.asset).name,
+          label(coin.asset).ticker,
           coin.asset.kind,
         ),
         itemId: coin.asset.asset_id ?? 'XCH',
         amount: BigNumber(coin.amount).negated().toString(),
         transactionHeight: 0,
-        iconUrl: coin.asset.icon_url ?? '',
+        iconUrl: label(coin.asset).icon_url ?? '',
         timestamp: null,
         precision: coin.asset.precision,
         groupKey: transaction.transaction_id,
@@ -91,14 +94,14 @@ export function TransactionListView({
       type: coin.asset.kind,
       address: coin.address,
       displayName: getAssetDisplayName(
-        coin.asset.name,
-        coin.asset.ticker,
+        label(coin.asset).name,
+        label(coin.asset).ticker,
         coin.asset.kind,
       ),
       itemId: coin.asset.asset_id ?? 'XCH',
       amount: coin.amount.toString(),
       transactionHeight: transaction.height,
-      iconUrl: coin.asset.icon_url ?? '',
+      iconUrl: label(coin.asset).icon_url ?? '',
       timestamp: transaction.timestamp,
       precision: coin.asset.precision,
       groupKey: String(transaction.height),
@@ -108,14 +111,14 @@ export function TransactionListView({
       type: coin.asset.kind,
       address: coin.address,
       displayName: getAssetDisplayName(
-        coin.asset.name,
-        coin.asset.ticker,
+        label(coin.asset).name,
+        label(coin.asset).ticker,
         coin.asset.kind,
       ),
       itemId: coin.asset.asset_id ?? 'XCH',
       amount: BigNumber(coin.amount).negated().toString(),
       transactionHeight: transaction.height,
-      iconUrl: coin.asset.icon_url ?? '',
+      iconUrl: label(coin.asset).icon_url ?? '',
       timestamp: transaction.timestamp,
       precision: coin.asset.precision,
       groupKey: String(transaction.height),
