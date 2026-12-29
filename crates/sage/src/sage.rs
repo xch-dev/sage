@@ -401,6 +401,12 @@ impl Sage {
             .expect("pending handle sends lock poisoned")
             .clear();
 
+        self.reload_wallet().await
+    }
+
+    /// Reloads the open wallet after a change to its keys. A payment under review still
+    /// needs its handles rechecked. Use `switch_wallet` if the wallet or network changed.
+    pub(crate) async fn reload_wallet(&mut self) -> Result<()> {
         // Recovery keys that were only entered are for the vault that's open.
         if self.wallet.as_ref().map(|wallet| wallet.fingerprint) != self.config.global.fingerprint {
             self.forget_all_entered_keys();

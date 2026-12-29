@@ -321,8 +321,35 @@ async fn test_handle_changed_before_submission_is_not_submitted() -> Result<()> 
 
     let response = app.send_xch(send("@alice", vec![], false)).await?;
 
+    check_moved_handle(&app, response).await
+}
+
+#[tokio::test]
+async fn test_vault_key_refresh_rechecks_handle_before_submission() -> Result<()> {
+    use super::{
+        vault_keys::delete,
+        vault_transactions::setup,
+        vaults::{mnemonic, secret_key, wait_until_confirmed},
+    };
+
+    let (app, _, _) = setup().await?;
+    wait_until_confirmed(&app, 2_000).await?;
+    store_handle(&app, "alice", puzzle_hash(1), |_| {}).await?;
+    let response = app.send_xch(send("@alice", vec![], false)).await?;
+
+    // The vault can still sign the payment after adding and removing a recovery key.
+    app.add_vault_key(sage_api::AddVaultKey {
+        key: mnemonic(2).to_string(),
+    })
+    .await?;
+    app.delete_key(delete(secret_key(2).public_key().get_fingerprint()))
+        .await?;
+    check_moved_handle(&app, response).await
+}
+
+async fn check_moved_handle(app: &TestApp, response: TransactionResponse) -> Result<()> {
     // The handle changes hands between the transaction being reviewed and approved.
-    store_handle(&app, "alice", puzzle_hash(2), |row| {
+    store_handle(app, "alice", puzzle_hash(2), |row| {
         row.previous_resolved_launcher_id = Some(Bytes32::default());
         row.previous_resolved_puzzle_hash = Some(puzzle_hash(1));
     })
@@ -335,7 +362,7 @@ async fn test_handle_changed_before_submission_is_not_submitted() -> Result<()> 
     assert_changed_handle_rejected("alice", app.sign_coin_spends(sign()).await);
 
     assert_eq!(
-        stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+        stored_handle(app, "alice").await?.last_sent_puzzle_hash,
         None
     );
 

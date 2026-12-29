@@ -342,7 +342,7 @@ impl Sage {
 
         // The open wallet has to know the new keys.
         if !request.new_keys.is_empty() {
-            self.switch_wallet().await?;
+            self.reload_wallet().await?;
         }
 
         Ok(done)
