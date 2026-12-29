@@ -114,10 +114,11 @@ export function AgentApprovalDialog({
   const [error, setError] = useState<string | null>(null);
   const answering = useRef(false);
   const rejectButton = useRef<HTMLButtonElement>(null);
-  const body = toApprovalRequest(approval.body);
+  const requestBody = approval.body;
+  const body = toApprovalRequest(requestBody);
   const decision = useApprovalDecision(approval.id, body);
-  const asked =
-    approval.body.kind === 'permissionGrants' ? approval.body.capabilities : [];
+  const granting = requestBody.kind === 'permissionGrants';
+  const asked = granting ? requestBody.capabilities : [];
 
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 250);
@@ -163,7 +164,7 @@ export function AgentApprovalDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && void answer(reject)}>
       <DialogContent
-        className='flex flex-col overflow-hidden'
+        className='flex flex-col overflow-y-auto'
         closeDisabled={working}
         onInteractOutside={(event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
@@ -178,14 +179,21 @@ export function AgentApprovalDialog({
           </Badge>
           <DialogTitle>{approvalTitle(body.kind)}</DialogTitle>
           <DialogDescription>
-            <Trans>
-              An AI agent is asking to do this with your wallet. Approve it only
-              if you expected it.
-            </Trans>
+            {granting ? (
+              <Trans>
+                These permissions apply to every wallet and network this agent
+                can use. They last until you remove them in Settings.
+              </Trans>
+            ) : (
+              <Trans>
+                An AI agent is asking to do this with your wallet. Approve it
+                only if you expected it.
+              </Trans>
+            )}
           </DialogDescription>
         </DialogHeader>
 
-        <dl className='grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-sm'>
+        <dl className='grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm'>
           <Row label={<Trans>Agent</Trans>}>
             <span className='font-medium'>{approval.agentName}</span>
             {approval.agentNameShared && (
@@ -195,22 +203,32 @@ export function AgentApprovalDialog({
               </span>
             )}
           </Row>
-          <Row label={<Trans>Wallet</Trans>}>
+          <Row
+            label={
+              granting ? <Trans>Current wallet</Trans> : <Trans>Wallet</Trans>
+            }
+          >
             {approval.walletName}{' '}
             <span className='text-muted-foreground'>
               ({approval.fingerprint})
             </span>
           </Row>
-          <Row label={<Trans>Network</Trans>}>{approval.network}</Row>
+          <Row
+            label={
+              granting ? <Trans>Current network</Trans> : <Trans>Network</Trans>
+            }
+          >
+            {approval.network}
+          </Row>
         </dl>
 
-        {/* Only this scrolls, so who asks and the buttons stay in view. */}
+        {/* Keep the request readable even if a short window needs to scroll the whole dialog. */}
         <div
           ref={setRequest}
           role='region'
           aria-label={t`What it asks for`}
           tabIndex={0}
-          className='-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6'
+          className='-mx-6 min-h-24 flex-auto space-y-4 overflow-y-auto px-6'
         >
           {earlier && (
             <Note>
@@ -249,34 +267,34 @@ export function AgentApprovalDialog({
             callerTextLabel={t`Text from the agent`}
             {...decision.inputs}
           />
+
+          {asked.some(({ group }) => group === 'actWithoutAsking') && (
+            <Note>
+              <Trans>
+                The agent could then broadcast signed transactions without
+                asking you.
+              </Trans>
+            </Note>
+          )}
+          {asked.some(
+            ({ group }) => group === 'read' || group === 'lookUpOnline',
+          ) && (
+            <div className='text-sm text-muted-foreground'>
+              <Trans>
+                What an agent reads may be sent to the company that runs its AI.
+              </Trans>
+            </div>
+          )}
+
+          {error !== null && (
+            <div
+              role='alert'
+              className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive'
+            >
+              {error}
+            </div>
+          )}
         </div>
-
-        {asked.some(({ group }) => group === 'actWithoutAsking') && (
-          <Note>
-            <Trans>
-              The agent could then broadcast signed transactions without asking
-              you.
-            </Trans>
-          </Note>
-        )}
-        {asked.some(
-          ({ group }) => group === 'read' || group === 'lookUpOnline',
-        ) && (
-          <div className='text-sm text-muted-foreground'>
-            <Trans>
-              What an agent reads may be sent to the company that runs its AI.
-            </Trans>
-          </div>
-        )}
-
-        {error !== null && (
-          <div
-            role='alert'
-            className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive'
-          >
-            {error}
-          </div>
-        )}
 
         {!read && (
           <div className='text-center text-sm font-medium'>

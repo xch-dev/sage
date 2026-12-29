@@ -283,22 +283,23 @@ fn validate_legs(
         .collect()
 }
 
-fn validate_params(
-    params: &WalletCreateOfferParams,
-    now_seconds: u64,
-) -> Result<ValidatedOffer, MethodError> {
-    if params.offer_assets.is_empty() && params.request_assets.is_empty() {
-        return Err(MethodError::invalid_request(
-            "an offer must offer or request at least one asset",
-        ));
-    }
-
-    if let Some(expires_at_second) = params.expires_at_second
+fn validate_expiry(expiry: Option<u64>, now_seconds: u64) -> Result<(), MethodError> {
+    if let Some(expires_at_second) = expiry
         && expires_at_second <= now_seconds
     {
         return Err(MethodError::invalid_request(format!(
             "expiresAtSecond is in the past: {expires_at_second}"
         )));
+    }
+
+    Ok(())
+}
+
+fn validate_params(params: &WalletCreateOfferParams) -> Result<ValidatedOffer, MethodError> {
+    if params.offer_assets.is_empty() && params.request_assets.is_empty() {
+        return Err(MethodError::invalid_request(
+            "an offer must offer or request at least one asset",
+        ));
     }
 
     if let Some(expires_at_second) = params.expires_at_second
@@ -624,7 +625,7 @@ impl WalletMethod for WalletCreateOffer {
 impl WalletCallMethod for WalletCreateOffer {
     async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
         let params: WalletCreateOfferParams = params.required(self.name())?;
-        let offer = validate_params(&params, now_seconds())?.to_request();
+        let offer = validate_params(&params)?.to_request();
         let royalties = MakeOfferRoyalties::default();
         Ok(WalletCall::CreateOffer { offer, royalties })
     }
@@ -635,6 +636,7 @@ impl WalletCallMethod for WalletCreateOffer {
         let WalletCall::CreateOffer { offer, .. } = call else {
             return Ok(call);
         };
+        validate_expiry(offer.expires_at_second, now_seconds())?;
         let royalties = gate
             .lookups()
             .make_offer_royalties(offer.clone())
@@ -665,7 +667,9 @@ mod tests {
     }
 
     fn validate(value: serde_json::Value) -> Result<ValidatedOffer, MethodError> {
-        validate_params(&params(value), NOW)
+        let offer = validate_params(&params(value))?;
+        validate_expiry(offer.expires_at_second, NOW)?;
+        Ok(offer)
     }
 
     fn error_message(result: Result<ValidatedOffer, MethodError>) -> String {

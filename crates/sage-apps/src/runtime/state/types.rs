@@ -40,11 +40,38 @@ pub struct SharedRuntime {
     inner: Arc<RwLock<SageAppRuntimeRecord>>,
 }
 
+/// A failed change can leave some webviews hidden and others visible. The next
+/// request must visit them all again, even if it asks for the same state.
+#[derive(Default)]
+pub(crate) struct DialogCoverage {
+    covered: bool,
+    unfinished: bool,
+}
+
+impl DialogCoverage {
+    pub(crate) fn begin(&mut self, covered: bool) -> bool {
+        if self.covered == covered && !self.unfinished {
+            return false;
+        }
+        self.covered = covered;
+        self.unfinished = true;
+        true
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.unfinished = false;
+    }
+
+    pub(crate) fn covered(&self) -> bool {
+        self.covered
+    }
+}
+
 #[derive(Default)]
 pub struct AppRuntimeState {
     pub apps_workspace_active: tokio::sync::RwLock<bool>,
     /// Whether a dialog of the main window is open. App webviews are drawn above it, so none is shown.
-    pub covered_by_dialog: tokio::sync::RwLock<bool>,
+    pub(crate) covered_by_dialog: tokio::sync::RwLock<DialogCoverage>,
 
     pub runtime_by_runtime_id: Mutex<BTreeMap<String, SharedRuntime>>,
     pub runtime_id_by_app_id: Mutex<BTreeMap<String, String>>,
@@ -265,5 +292,28 @@ impl SharedRuntime {
 
     pub fn is_taskbar(&self) -> bool {
         self.with_runtime(|runtime| runtime.presentation() == AppPresentation::Taskbar)
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::DialogCoverage;
+
+    #[test]
+    fn a_partial_change_is_retried_even_if_the_dialog_closes() {
+        let mut coverage = DialogCoverage::default();
+        assert!(!coverage.begin(false));
+        assert!(coverage.begin(true));
+        assert!(coverage.covered());
+        // A failed hide is retried. Closing before it succeeds must also restore hidden apps.
+        assert!(coverage.begin(true));
+        assert!(coverage.begin(false));
+        assert!(!coverage.covered());
+        assert!(coverage.begin(false));
+        coverage.finish();
+        assert!(!coverage.begin(false));
+        assert!(coverage.begin(true));
+        coverage.finish();
+        assert!(!coverage.begin(true));
     }
 }

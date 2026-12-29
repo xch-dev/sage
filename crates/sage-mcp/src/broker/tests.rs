@@ -566,6 +566,68 @@ async fn a_lost_send_may_have_been_sent() {
 }
 
 #[tokio::test]
+async fn completed_calls_are_retrievable_after_their_deadline() {
+    let f = Fixture::new().await;
+    let mut send_args = send("1");
+    send_args["clawback"] = json!(1_700_000_000);
+    let offer_args = json!({
+        "offerAssets": [{ "amount": 1 }],
+        "requestAssets": [],
+        "expiresAtSecond": 1_700_000_000,
+    });
+    for (name, args) in [("send_xch", send_args), ("create_offer", offer_args)] {
+        let tool = find(name);
+        let source = f.broker.source(&f.me.token_hash);
+        let json = args.to_string();
+        let call = prepare_wallet_call(
+            &f.broker.0.gate,
+            &source,
+            tool.call_method().unwrap(),
+            MethodParams::new(Some(&json)),
+        )
+        .await
+        .unwrap();
+        let (wallet, network) = f.broker.open_wallet().await.unwrap();
+        let identity = Identity {
+            tool: tool.name,
+            fingerprint: wallet.unwrap(),
+            network,
+            call: comparable(name, &call).unwrap(),
+        };
+        // Seed a completed call without making this test wait for a real deadline.
+        let now = f.broker.now();
+        let id = f
+            .broker
+            .requests()
+            .place(&f.me.id, identity, tool.capability(), None, now)
+            .unwrap()
+            .id;
+        f.broker
+            .requests()
+            .finish(&id, Ok(json!("saved")), true, now);
+        assert_eq!(
+            f.call(name, &args, later()).await,
+            Ok(CallOutcome::Repeated {
+                request_id: id.clone(),
+                value: json!("saved"),
+            })
+        );
+        let fresh = f.call(name, &with_repeat(&args, &id), later()).await;
+        assert_eq!(fresh.unwrap_err().code, "invalid_request");
+    }
+    assert_eq!(f.arrived(), 0);
+}
+
+#[tokio::test]
+async fn padded_addresses_are_accepted_like_other_wallet_recipients() {
+    let f = Fixture::new().await;
+    let mut args = send("1");
+    args["address"] = json!(format!(" {ADDRESS}\n"));
+    let id = f.ask("send_xch", &args).await;
+    assert_eq!(f.ask("send_xch", &send("1")).await, id);
+}
+
+#[tokio::test]
 async fn a_clawback_that_has_passed_is_refused_without_asking() {
     let f = Fixture::new().await;
     for clawback in [0, 1_700_000_000] {

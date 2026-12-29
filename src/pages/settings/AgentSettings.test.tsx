@@ -15,6 +15,7 @@ import { AgentSettings } from './AgentSettings';
 
 const commands = vi.hoisted(() => ({
   agentsGetServerStatus: vi.fn(),
+  agentsSetServerSettings: vi.fn(),
   agentsListAgents: vi.fn(),
   agentsListCapabilities: vi.fn(),
   agentsRotateAgentToken: vi.fn(),
@@ -111,6 +112,108 @@ describe('AgentSettings', () => {
     expect(await screen.findByText(RPC_WARNING)).toBeDefined();
   });
 
+  it('locks port and server controls through a failed shutdown and recovery', async () => {
+    let fail!: () => void;
+    commands.agentsSetServerSettings.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = () => reject(new Error('Stop failed'));
+      }),
+    );
+    renderWith({ running: false, error: null });
+    await screen.findByText('Running');
+    const toggle = screen.getByRole<HTMLButtonElement>('switch', {
+      name: 'Enable agent server',
+    });
+    const port = screen.getByLabelText<HTMLInputElement>('Port');
+    fireEvent.change(port, { target: { value: '9261' } });
+    const apply = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Apply',
+    });
+    const checkLocked = () => {
+      expect(toggle.disabled && port.disabled && apply.disabled).toBe(true);
+      fireEvent.click(apply);
+      expect(commands.agentsSetServerSettings).toHaveBeenCalledExactlyOnceWith(
+        false,
+        9261,
+      );
+    };
+    fireEvent.click(toggle);
+    checkLocked();
+    let recover!: () => void;
+    commands.agentsGetServerStatus.mockReturnValueOnce(
+      new Promise((resolve) => {
+        recover = () =>
+          resolve({
+            running: false,
+            enabled: false,
+            port: 9258,
+            startError: null,
+          });
+      }),
+    );
+    fail();
+    await waitFor(() =>
+      expect(commands.agentsGetServerStatus).toHaveBeenCalledTimes(2),
+    );
+    checkLocked();
+    recover();
+    await screen.findByText('Stopped');
+    expect(toggle.disabled || port.disabled || apply.disabled).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('waits for permission defaults before allowing a new agent or edits', async () => {
+    let finish!: () => void;
+    commands.agentsListCapabilities.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      }),
+    );
+    renderWith({ running: false, error: null });
+    await screen.findByText('Trading bot');
+    const add = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add agent',
+    });
+    const edit = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Edit',
+    });
+    expect(add.disabled && edit.disabled).toBe(true);
+    finish();
+    await waitFor(() => expect(add.disabled || edit.disabled).toBe(false));
+  });
+
+  it('keeps the same agent open until rotation finishes', async () => {
+    let finish!: (token: string) => void;
+    commands.agentsRotateAgentToken.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    await waitFor(() =>
+      expect(commands.agentsRotateAgentToken).toHaveBeenCalledWith('a'),
+    );
+
+    for (const name of ['Close', 'Cancel']) {
+      const button = screen.getByRole<HTMLButtonElement>('button', { name });
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(
+      screen.getByDisplayValue('Trading bot').hasAttribute('disabled'),
+    ).toBe(true);
+
+    finish('sage_agent_new');
+    await screen.findByRole('heading', { name: 'Connect Trading bot' });
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('pauses and resumes an agent', async () => {
     renderWith({ running: false, error: null });
     fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
@@ -185,6 +288,10 @@ describe('AgentSettings', () => {
       capability('wallet.send_xch', 'Send XCH', ['transact']),
     ]);
     renderWith({ running: false, error: null });
+    const add = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add agent',
+    });
+    await waitFor(() => expect(add.disabled).toBe(false));
     fireEvent.click(await screen.findByRole('button', { name: 'Add agent' }));
     const level = await screen.findByRole<HTMLInputElement>('radio', {
       name: 'Read only',
