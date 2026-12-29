@@ -21,7 +21,7 @@ import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
 import { OfferExpiry } from '@/components/OfferExpiry';
 import { OfferHandleNftWarning } from '@/components/OfferHandleNftWarning';
 import { OfferSummaryCard } from '@/components/OfferSummaryCard';
-import { OfferRevocationWarning } from '@/components/RevocableWarning';
+import { OfferRevocationWarning, revocationAddress } from '@/components/RevocableWarning';
 import { PartialOfferFeeNote } from '@/components/PartialOfferFeeNote';
 import { Button } from '@/components/ui/button';
 import {
@@ -56,7 +56,6 @@ import {
   isHex,
   normalizeAssetId,
   puzzleHash,
-  toAddress,
 } from '@/lib/utils';
 import { useWalletState } from '@/state';
 import {
@@ -1046,9 +1045,6 @@ function CreatePartialOfferDialog({
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
   const prefix = useAddressPrefix();
   const [knownAddress, setRevocationAddress] = useState<string | null>(null);
-  const takeBackAddress = givenHiddenPuzzleHash
-    ? revocationAddress(givenHiddenPuzzleHash, prefix)
-    : knownAddress;
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1106,7 +1102,7 @@ function CreatePartialOfferDialog({
           until nothing is left or you cancel it.
         </Trans>
       </Alert>
-      {takeBackAddress && <OfferRevocationWarning address={takeBackAddress} />}
+      <OfferRevocationWarning address={knownAddress} hiddenPuzzleHash={givenHiddenPuzzleHash} prefix={prefix} />
       <div>
         <div className='font-medium mb-1'>
           <Trans>Offering</Trans>
@@ -1177,15 +1173,6 @@ function ImportOfferDialog({ params }: CommandDialogProps<'chia_importOffer'>) {
       )}
     </div>
   );
-}
-
-function revocationAddress(hiddenPuzzleHash: string, prefix: string | null) {
-  try {
-    return prefix ? toAddress(hiddenPuzzleHash, prefix) : hiddenPuzzleHash;
-  } catch {
-    // The site gave something else, which the wallet refuses.
-    return hiddenPuzzleHash;
-  }
 }
 
 function CreateOfferDialog({

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { GetFeeRateResponse } from '@/bindings';
+import { OfferRevocationWarning } from '@/components/RevocableWarning';
 import { toAddress } from '@/lib/utils';
 import type { OfferState } from '@/state';
 import { i18n } from '@lingui/core';
@@ -171,4 +172,14 @@ describe('MakeOfferConfirmationDialog for a vault', () => {
     expect(screen.queryByText('Expiration')).toBeNull();
     expect(screen.queryByText(/can hold up a recovery/)).toBeNull();
   });
+});
+
+it('shows the revoker specified by a site even without a wallet lookup', () => {
+  const hash = '04'.repeat(32);
+  render(
+    <I18nProvider i18n={i18n}>
+      <OfferRevocationWarning hiddenPuzzleHash={hash} prefix='txch' address={null} />
+    </I18nProvider>,
+  );
+  expect(screen.getByText(toAddress(hash, 'txch'))).toBeTruthy();
 });
