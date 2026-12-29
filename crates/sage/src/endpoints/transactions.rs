@@ -25,8 +25,8 @@ use tokio::time::timeout;
 use crate::{
     ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
     json_bundle, json_spend, parse_amount, parse_coin_ids, parse_did_id, parse_hash, parse_memos,
-    parse_nft_id, parse_option_id, parse_signature, parse_token_id, rust_bundle, rust_spend,
-    selectable_coin_ids,
+    parse_nft_id, parse_option_id, parse_signature, parse_token_id, pending_key, rust_bundle,
+    rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -364,7 +364,7 @@ impl Sage {
 
     pub async fn bulk_mint_nfts(&self, req: BulkMintNfts) -> Result<BulkMintNftsResponse> {
         let wallet = self.wallet()?;
-        let spends = wallet.lock_spends().await;
+        let _mint = self.mint_lock.lock().await;
         let fee = parse_amount(req.fee)?;
         let did_id = parse_did_id(req.did_id)?;
 
@@ -385,6 +385,9 @@ impl Sage {
             mints.push(self.convert_nft_mint(item, &recipients, &mut info).await?);
         }
 
+        // Once we start selecting coins, keep the lock through fee retries
+        // and submission. File downloads can run alongside other spends.
+        let spends = wallet.lock_spends().await;
         let (coin_spends, nfts) = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
             .bulk_mint_nfts(fee, did_id, mints.clone())
             .await?);
@@ -395,9 +398,34 @@ impl Sage {
             nft_ids.push(Address::new(nft.info.launcher_id, "nft".to_string()).encode()?);
         }
 
-        let response = self
-            .transact_with(coin_spends, req.auto_submit, info, &spends)
-            .await?;
+        if req.auto_submit {
+            info.handles = self
+                .recheck_mint_recipients(&info.handle_sends, &req.confirmed_handles)
+                .await?;
+            self.submit_created(&coin_spends, &mut info, &spends)
+                .await?;
+        }
+        // The summary can still download previews for caller-supplied hashes.
+        drop(spends);
+        let draft = std::mem::take(&mut info.handle_sends);
+        let key = (!draft.is_empty()).then(|| pending_key(&coin_spends));
+        let vault_draft = (!req.auto_submit && matches!(wallet.kind, WalletKind::Vault { .. }))
+            .then(|| coin_spends.clone());
+        let mut response = self.transaction_response(coin_spends, info).await?;
+
+        if let Some(key) = key {
+            // Another payment may have updated the last address sent to
+            // during the preview. Check and register the draft only now.
+            let _spends = wallet.lock_spends().await;
+            response.summary.handles = self
+                .recheck_mint_recipients(&draft, &req.confirmed_handles)
+                .await?;
+            self.remember_handle_sends(key, draft);
+        }
+
+        if let Some(draft) = vault_draft {
+            self.remember_vault_spends(&wallet, &draft);
+        }
 
         Ok(BulkMintNftsResponse {
             nft_ids,
@@ -762,21 +790,40 @@ impl Sage {
         mut info: ConfirmationInfo,
         spends: &SpendGuard<'_>,
     ) -> Result<TransactionResponse> {
-        let handle_sends = std::mem::take(&mut info.handle_sends);
-
         if auto_submit {
-            // The handles were resolved while the transaction was created, so there is
-            // nothing to check again.
-            let spend_bundle = self.sign(coin_spends.clone(), false).await?;
-            self.submit_unchecked(spend_bundle, true, spends).await?;
-            self.record_handle_sends(&handle_sends).await;
+            self.submit_created(&coin_spends, &mut info, spends).await?;
         } else {
             self.remember_vault_spends(&*self.wallet()?, &coin_spends);
-            self.remember_handle_sends(&coin_spends, handle_sends);
+            if !info.handle_sends.is_empty() {
+                self.remember_handle_sends(
+                    pending_key(&coin_spends),
+                    std::mem::take(&mut info.handle_sends),
+                );
+            }
         }
+        self.transaction_response(coin_spends, info).await
+    }
 
+    async fn submit_created(
+        &self,
+        coin_spends: &[CoinSpend],
+        info: &mut ConfirmationInfo,
+        spends: &SpendGuard<'_>,
+    ) -> Result<()> {
+        // The handles were verified while the transaction was created.
+        let spend_bundle = self.sign(coin_spends.to_vec(), false).await?;
+        self.submit_unchecked(spend_bundle, true, spends).await?;
+        self.record_handle_sends(&std::mem::take(&mut info.handle_sends))
+            .await;
+        Ok(())
+    }
+
+    async fn transaction_response(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+        info: ConfirmationInfo,
+    ) -> Result<TransactionResponse> {
         let json_spends = coin_spends.iter().map(json_spend).collect();
-
         Ok(TransactionResponse {
             summary: self.summarize(coin_spends, info).await?,
             coin_spends: json_spends,

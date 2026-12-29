@@ -68,6 +68,9 @@ pub struct Sage {
     pub http_client: reqwest::Client,
     /// The handle recipients of transactions which haven't been submitted yet.
     pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
+    /// Mint requests keep downloaded files in memory until the summary is
+    /// built. Keep one batch at a time and always take this before the spend lock.
+    pub(crate) mint_lock: Mutex<()>,
     pub prepared_vault_spends: Arc<std::sync::Mutex<PreparedVaultSpends>>,
     /// The vaults that were found most recently, by network and launcher, so that importing one
     /// doesn't look all of it up again.
@@ -107,6 +110,7 @@ impl Sage {
             test,
             http_client: reqwest::Client::new(),
             pending_handle_sends: Arc::default(),
+            mint_lock: Mutex::default(),
             prepared_vault_spends: Arc::default(),
             vault_previews: Arc::default(),
             entered_recovery_keys: Arc::default(),
