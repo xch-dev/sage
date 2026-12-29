@@ -13,9 +13,9 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
-#: src/components/Nav.tsx:138
-#~ msgid "(connecting...)"
-#~ msgstr "(connecting...)"
+#: src/components/AgentApprovalDialog.tsx:202
+msgid "(added {addedAt})"
+msgstr "(added {addedAt})"
 
 #: src/components/dialogs/ViewOfferDialog.tsx:36
 msgid "(Dexie, OfferCo.de, chia-offer.com URLs are supported)"
@@ -29,6 +29,10 @@ msgstr "(for each offer)"
 msgid "(Plus any blockchain royalties for offered assets)"
 msgstr "(Plus any blockchain royalties for offered assets)"
 
+#: src/pages/settings/AgentSettings.tsx:72
+msgid "{0, plural, one {# wallet} other {# wallets}}"
+msgstr "{0, plural, one {# wallet} other {# wallets}}"
+
 #: src/pages/DidList.tsx:98
 msgid "{0, plural, one {You do not currently have any DID profile. Would you like to create one?} other {You do not currently have any DID profiles. Would you like to create one?}}"
 msgstr "{0, plural, one {You do not currently have any DID profile. Would you like to create one?} other {You do not currently have any DID profiles. Would you like to create one?}}"
@@ -36,38 +40,6 @@ msgstr "{0, plural, one {You do not currently have any DID profile. Would you li
 #: src/pages/OptionList.tsx:185
 msgid "{0, plural, one {You do not currently have any option contracts. Would you like to mint one?} other {You do not currently have any option contracts. Would you like to mint one?}}"
 msgstr "{0, plural, one {You do not currently have any option contracts. Would you like to mint one?} other {You do not currently have any option contracts. Would you like to mint one?}}"
-
-#: src/pages/Nft.tsx:250
-#~ msgid "{0}"
-#~ msgstr "{0}"
-
-#: src/components/confirmations/TokenConfirmation.tsx:181
-#~ msgid "{0} {1} coin{2}"
-#~ msgstr "{0} {1} coin{2}"
-
-#: src/components/confirmations/TokenConfirmation.tsx:213
-#~ msgid "{0} clawed back coin {1} coin{2}"
-#~ msgstr "{0} clawed back coin {1} coin{2}"
-
-#: src/components/confirmations/TokenConfirmation.tsx:238
-#~ msgid "{0} clawed back coin{1}"
-#~ msgstr "{0} clawed back coin{1}"
-
-#: src/components/confirmations/TokenConfirmation.tsx:243
-#~ msgid "{0} finalized clawback{1}"
-#~ msgstr "{0} finalized clawback{1}"
-
-#: src/components/MarketplaceCard.tsx:105
-#~ msgid "{0} link"
-#~ msgstr "{0} link"
-
-#: src/components/NftCard.tsx:348
-#~ msgid "{0} of {1}"
-#~ msgstr "{0} of {1}"
-
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:287
-#~ msgid "{0} offers have been created and imported successfully{1}. You will now be redirected to the offers page where you can view the details of each offer."
-#~ msgstr "{0} offers have been created and imported successfully{1}. You will now be redirected to the offers page where you can view the details of each offer."
 
 #: src/components/NftCard.tsx:375
 msgid "{activeOfferCount} active offers"
@@ -117,7 +89,11 @@ msgstr "{coinCount, plural, one {Split # coin} other {Split # coins}}"
 msgid "{count, plural, one {@{name} ({label}) and # more handle. Show all handles for this address} other {@{name} ({label}) and # more handles. Show all handles for this address}}"
 msgstr "{count, plural, one {@{name} ({label}) and # more handle. Show all handles for this address} other {@{name} ({label}) and # more handles. Show all handles for this address}}"
 
-#: src/components/selectors/NftPicker.tsx:67
+#: src/pages/settings/AgentSettings.tsx:51
+msgid "{count, plural, one {# capability} other {# capabilities}}"
+msgstr "{count, plural, one {# capability} other {# capabilities}}"
+
+#: src/components/selectors/NftPicker.tsx:59
 msgid "{count, plural, one {# NFT added} other {# NFTs added}}"
 msgstr "{count, plural, one {# NFT added} other {# NFTs added}}"
 
@@ -149,10 +125,6 @@ msgstr "{createdOfferCount} offers have been created, and their coins are being 
 msgid "{days}d {hours}h {minutes}m from now"
 msgstr "{days}d {hours}h {minutes}m from now"
 
-#: src/pages/DidList.tsx:95
-#~ msgid "{didsCount, plural, one {You do not currently have any DID profile. Would you like to create one?} other {You do not currently have any DID profiles. Would you like to create one?}}"
-#~ msgstr "{didsCount, plural, one {You do not currently have any DID profile. Would you like to create one?} other {You do not currently have any DID profiles. Would you like to create one?}}"
-
 #: src/components/NftCard.tsx:338
 msgid "{editionNumber} of {editionTotal}"
 msgstr "{editionNumber} of {editionTotal}"
@@ -173,17 +145,9 @@ msgstr "{label} copied to clipboard"
 msgid "{label} section"
 msgstr "{label} section"
 
-#: src/components/LabeledItem.tsx:75
-#~ msgid "{label}: {0} (navigate within app)"
-#~ msgstr "{label}: {0} (navigate within app)"
-
 #: src/components/AddressItem.tsx:58
 msgid "{label}: {address} (click to copy)"
 msgstr "{label}: {address} (click to copy)"
-
-#: src/components/LabeledItem.tsx:75
-#~ msgid "{label}: {content} (navigate within app)"
-#~ msgstr "{label}: {content} (navigate within app)"
 
 #: src/components/LabeledItem.tsx:62
 msgid "{label}: {content} (opens in external application)"
@@ -197,6 +161,10 @@ msgstr "{label}: {contentText} (navigate within app)"
 msgid "{marketplaceName} link"
 msgstr "{marketplaceName} link"
 
+#: src/components/AgentApprovalDialog.tsx:44
+msgid "{minutes, plural, one {# minute ago} other {# minutes ago}}"
+msgstr "{minutes, plural, one {# minute ago} other {# minutes ago}}"
+
 #: src/components/confirmations/TokenConfirmation.tsx:307
 msgid "{outputCount} coins"
 msgstr "{outputCount} coins"
@@ -209,15 +177,6 @@ msgstr "{pageSize} items per page"
 #: src/components/Nav.tsx:162
 msgid "{peerCount, plural, one {# peer synced} other {# peers synced}}"
 msgstr "{peerCount, plural, one {# peer synced} other {# peers synced}}"
-
-#: src/components/Layout.tsx:83
-#: src/components/Header.tsx:131
-#~ msgid "{peerCount, plural, one {# peer} other {# peers}}"
-#~ msgstr "{peerCount, plural, one {# peer} other {# peers}}"
-
-#: src/components/Nav.tsx:175
-#~ msgid "{peerCount} peers synced"
-#~ msgstr "{peerCount} peers synced"
 
 #: src/pages/PeerList.tsx:653
 msgid "{peersToDeleteCount, plural, one {Ban peer temporarily} other {Ban peers temporarily}}"
@@ -239,6 +198,10 @@ msgstr "{peersToDeleteCount, plural, one {Will temporarily prevent the peer from
 msgid "{percent}% filled"
 msgstr "{percent}% filled"
 
+#: src/components/AgentApprovalDialog.tsx:310
+msgid "{queued, plural, one {# more waiting} other {# more waiting}}"
+msgstr "{queued, plural, one {# more waiting} other {# more waiting}}"
+
 #: src/components/ui/auto-fee-input.tsx:114
 msgid "{rate} mojos/cost"
 msgstr "{rate} mojos/cost"
@@ -246,10 +209,6 @@ msgstr "{rate} mojos/cost"
 #: src/components/ClawbackCoinsCard.tsx:405
 msgid "{selectedCoinCount} {selectedCoinLabel} selected"
 msgstr "{selectedCoinCount} {selectedCoinLabel} selected"
-
-#: src/components/OwnedCoinsCard.tsx:480
-#~ msgid "{selectedCoinCount} {selectedCoinLabel} selected ({selectedCoinsTotal} {0})"
-#~ msgstr "{selectedCoinCount} {selectedCoinLabel} selected ({selectedCoinsTotal} {0})"
 
 #: src/components/OwnedCoinsCard.tsx:529
 msgid "{selectedCoinCount} {selectedCoinLabel} selected ({selectedCoinsTotal} {ticker})"
@@ -286,22 +245,6 @@ msgstr "{status} partial offer, {percent}% filled: {offeredAssets} for {requeste
 #: src/components/OfferTileCard.tsx:254
 msgid "{summary}, expires {expiry}"
 msgstr "{summary}, expires {expiry}"
-
-#: src/components/Nav.tsx:137
-#~ msgid "{syncedCoins} / {totalCoins} coins synced"
-#~ msgstr "{syncedCoins} / {totalCoins} coins synced"
-
-#: src/pages/Transactions.tsx:190
-#~ msgid "{transactionCreatedCount} created"
-#~ msgstr "{transactionCreatedCount} created"
-
-#: src/pages/Transactions.tsx:189
-#~ msgid "{transactionSpentCount} coins spent,"
-#~ msgstr "{transactionSpentCount} coins spent,"
-
-#: src/pages/Transactions.tsx:197
-#~ msgid "{transactionSpentCount} inputs, {transactionCreatedCount} outputs"
-#~ msgstr "{transactionSpentCount} inputs, {transactionCreatedCount} outputs"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"
@@ -387,6 +330,19 @@ msgstr "About a minute"
 msgid "Accent"
 msgstr "Accent"
 
+#: src/pages/settings/ConnectionSettings.tsx:241
+#: src/pages/settings/ConnectionSettings.tsx:249
+msgid "Access"
+msgstr "Access"
+
+#: src/components/AgentPermissionsPanel.tsx:44
+msgid "Act without asking"
+msgstr "Act without asking"
+
+#: src/components/AgentPermissionsPanel.tsx:42
+msgid "Act, asks you each time"
+msgstr "Act, asks you each time"
+
 #: src/components/AddressList.tsx:46
 #: src/components/MultiSelectActionBar.tsx:106
 #: src/pages/PeerList.tsx:114
@@ -413,7 +369,7 @@ msgstr "Actions for selected NFTs"
 #: src/components/OfferStatusBadge.tsx:16
 #: src/components/OptionCard.tsx:225
 #: src/components/OptionColumns.tsx:164
-#: src/contexts/WalletConnectContext.tsx:1402
+#: src/contexts/WalletConnectContext.tsx:1388
 #: src/pages/Option.tsx:128
 msgid "Active"
 msgstr "Active"
@@ -422,10 +378,6 @@ msgstr "Active"
 #: src/pages/settings/SecuritySettings.tsx:147
 msgid "Add"
 msgstr "Add"
-
-#: src/components/OptionCard.tsx:133
-#~ msgid "Add {0} to offer"
-#~ msgstr "Add {0} to offer"
 
 #: src/components/NftCard.tsx:535
 msgid "Add {nftName} to offer"
@@ -442,6 +394,11 @@ msgstr "Add {selectedCount} selected NFTs to offer"
 #: src/components/dialogs/AddKeyDialog.tsx:62
 msgid "Add a key to the keychain without creating a wallet for it. A mnemonic or secret key is stored along with its public key. To use a key as a wallet, import it as a wallet instead."
 msgstr "Add a key to the keychain without creating a wallet for it. A mnemonic or secret key is stored along with its public key. To use a key as a wallet, import it as a wallet instead."
+
+#: src/pages/settings/AgentSettings.tsx:283
+#: src/pages/settings/AgentSettings.tsx:512
+msgid "Add agent"
+msgstr "Add agent"
 
 #: src/components/NftGroupCard.tsx:488
 #: src/components/NftGroupCard.tsx:491
@@ -462,10 +419,6 @@ msgstr "Add Contact"
 msgid "Add Key"
 msgstr "Add Key"
 
-#: src/pages/PeerList.tsx:333
-#~ msgid "Add new peer"
-#~ msgstr "Add new peer"
-
 #: src/pages/PeerList.tsx:467
 msgid "Add new peers"
 msgstr "Add new peers"
@@ -473,10 +426,6 @@ msgstr "Add new peers"
 #: src/components/NftCard.tsx:627
 msgid "Add NFT URL"
 msgstr "Add NFT URL"
-
-#: src/pages/PeerList.tsx:327
-#~ msgid "Add Peer"
-#~ msgstr "Add Peer"
 
 #: src/pages/PeerList.tsx:461
 msgid "Add Peers"
@@ -490,9 +439,9 @@ msgstr "Add the assets you are offering."
 msgid "Add the assets you are requesting, or leave this empty to give the offered assets away."
 msgstr "Add the assets you are requesting, or leave this empty to give the offered assets away."
 
-#: src/pages/MakeOffer.tsx:162
-#~ msgid "Add the assets you are requesting."
-#~ msgstr "Add the assets you are requesting."
+#: src/components/AgentTokenSetup.tsx:90
+msgid "Add this to the MCP settings of your client. Some clients use different names for these fields."
+msgstr "Add this to the MCP settings of your client. Some clients use different names for these fields."
 
 #: src/components/MultiSelectActions.tsx:281
 #: src/components/NftCard.tsx:539
@@ -523,10 +472,6 @@ msgstr "Added"
 msgid "Added {addedCount} {nfts} to offer"
 msgstr "Added {addedCount} {nfts} to offer"
 
-#: src/components/NftCard.tsx:384
-#~ msgid "Added NFT to offer"
-#~ msgstr "Added NFT to offer"
-
 #: src/components/AddressList.tsx:17
 #: src/components/AddressList.tsx:24
 #: src/components/AssetCoin.tsx:85
@@ -545,10 +490,6 @@ msgstr "Address"
 #: src/components/WatchedAddressesCard.tsx:97
 msgid "Address {position}"
 msgstr "Address {position}"
-
-#: src/pages/Settings.tsx:648
-#~ msgid "Address Batch Size"
-#~ msgstr "Address Batch Size"
 
 #: src/pages/Addresses.tsx:88
 msgid "Address belongs to your wallet"
@@ -610,10 +551,6 @@ msgstr "Addresses to watch"
 msgid "Addresses to watch, separated by spaces, commas or new lines"
 msgstr "Addresses to watch, separated by spaces, commas or new lines"
 
-#: src/pages/Settings.tsx:159
-#~ msgid "Advanced"
-#~ msgstr "Advanced"
-
 #: src/components/ConfirmationDialog.tsx:549
 msgid "Advanced Feature"
 msgstr "Advanced Feature"
@@ -621,6 +558,18 @@ msgstr "Advanced Feature"
 #: src/pages/ImportWallet.tsx:215
 msgid "Advanced options"
 msgstr "Advanced options"
+
+#: src/components/AgentApprovalDialog.tsx:197
+msgid "Agent"
+msgstr "Agent"
+
+#: src/pages/settings/AgentSettings.tsx:190
+msgid "Agents"
+msgstr "Agents"
+
+#: src/components/AgentApprovalDialog.tsx:178
+msgid "AI agent"
+msgstr "AI agent"
 
 #: src/pages/Addresses.tsx:232
 msgid "All Addresses"
@@ -650,6 +599,11 @@ msgstr "All Options"
 msgid "All Sources"
 msgstr "All Sources"
 
+#: src/components/AgentPermissionsPanel.tsx:127
+#: src/pages/settings/AgentSettings.tsx:65
+msgid "All wallets"
+msgstr "All wallets"
+
 #: src/pages/MakeOffer.tsx:278
 msgid "Allow partial fills"
 msgstr "Allow partial fills"
@@ -678,13 +632,17 @@ msgstr "Amount"
 msgid "Amount copied to clipboard"
 msgstr "Amount copied to clipboard"
 
-#: src/components/Assets.tsx:162
+#: src/components/Assets.tsx:165
 msgid "Amount includes"
 msgstr "Amount includes"
 
-#: src/pages/Offer.tsx:205
+#: src/pages/Offer.tsx:225
 msgid "Amount to pay"
 msgstr "Amount to pay"
+
+#: src/components/AgentApprovalDialog.tsx:188
+msgid "An AI agent is asking to do this with your wallet. Approve it only if you expected it."
+msgstr "An AI agent is asking to do this with your wallet. Approve it only if you expected it."
 
 #: src/components/StartupError.tsx:53
 msgid "An error occurred while loading your wallet data. Resolve the problem below, then reopen Sage."
@@ -710,7 +668,7 @@ msgstr "Another instance of Sage is already using this wallet data. Close this o
 msgid "Any side"
 msgstr "Any side"
 
-#: src/contexts/WalletConnectContext.tsx:1384
+#: src/contexts/WalletConnectContext.tsx:1370
 msgid "Anyone with a signed offer can take it, and the site could pass it on. Only approve if you trust this site with offers you meant for someone else."
 msgstr "Anyone with a signed offer can take it, and the site could pass it on. Only approve if you trust this site with offers you meant for someone else."
 
@@ -726,6 +684,11 @@ msgstr "Appearance"
 msgid "Application"
 msgstr "Application"
 
+#: src/pages/settings/AgentSettings.tsx:236
+msgid "Apply"
+msgstr "Apply"
+
+#: src/components/AgentApprovalDialog.tsx:338
 #: src/contexts/WalletConnectContext.tsx:1871
 msgid "Approve"
 msgstr "Approve"
@@ -738,10 +701,6 @@ msgstr "Approving"
 msgid "Apps"
 msgstr "Apps"
 
-#: src/components/ThemeCard.tsx:204
-#~ msgid "Are you sure you want to delete the theme \"{0}\"?"
-#~ msgstr "Are you sure you want to delete the theme \"{0}\"?"
-
 #: src/components/ThemeCard.tsx:205
 msgid "Are you sure you want to delete the theme \"{themeName}\"?"
 msgstr "Are you sure you want to delete the theme \"{themeName}\"?"
@@ -753,10 +712,6 @@ msgstr "Are you sure you want to delete this key? Its secret key will be removed
 #: src/pages/settings/SecuritySettings.tsx:242
 msgid "Are you sure you want to delete this key? This cannot be undone."
 msgstr "Are you sure you want to delete this key? This cannot be undone."
-
-#: src/components/WalletCard.tsx:385
-#~ msgid "Are you sure you want to delete this wallet? This cannot be undone, and all funds will be lost unless you have saved your mnemonic phrase."
-#~ msgstr "Are you sure you want to delete this wallet? This cannot be undone, and all funds will be lost unless you have saved your mnemonic phrase."
 
 #: src/pages/PeerList.tsx:638
 msgid "Are you sure you want to remove {peersToDeleteCount} peers?"
@@ -794,10 +749,6 @@ msgstr "Asset"
 msgid "Asset can be revoked by the issuer"
 msgstr "Asset can be revoked by the issuer"
 
-#: src/components/TransactionColumns.tsx:76
-#~ msgid "Asset Icon"
-#~ msgstr "Asset Icon"
-
 #: src/components/AssetCoin.tsx:107
 #: src/components/selectors/TokenSelector.tsx:124
 msgid "Asset ID"
@@ -831,11 +782,6 @@ msgstr "Assign Profile"
 msgid "Assign profile for {nftName}"
 msgstr "Assign profile for {nftName}"
 
-#: src/components/Layout.tsx:89
-#: src/components/Header.tsx:133
-#~ msgid "at peak {peerMaxHeight}"
-#~ msgstr "at peak {peerMaxHeight}"
-
 #: src/pages/CollectionMetaData.tsx:337
 #: src/pages/Nft.tsx:366
 msgid "Attributes"
@@ -844,10 +790,6 @@ msgstr "Attributes"
 #: src/pages/settings/SecuritySettings.tsx:53
 msgid "Authentication"
 msgstr "Authentication"
-
-#: src/components/OwnedCoinsCard.tsx:610
-#~ msgid "Auto Combine {0}"
-#~ msgstr "Auto Combine {0}"
 
 #: src/components/OwnedCoinsCard.tsx:661
 msgid "Auto Combine {ticker}"
@@ -876,11 +818,7 @@ msgstr "Automatic, {shownSplitFeeRate} mojos per cost"
 msgid "Automatically discover and connect to peers"
 msgstr "Automatically discover and connect to peers"
 
-#: src/pages/Settings.tsx:628
-#~ msgid "Automatically generate new addresses as needed"
-#~ msgstr "Automatically generate new addresses as needed"
-
-#: src/pages/settings/ConnectionSettings.tsx:182
+#: src/pages/settings/ConnectionSettings.tsx:187
 msgid "Automatically start the RPC server when the app launches"
 msgstr "Automatically start the RPC server when the app launches"
 
@@ -909,10 +847,6 @@ msgstr "Backend"
 #: src/components/TokenColumns.tsx:109
 msgid "Balance"
 msgstr "Balance"
-
-#: src/components/TokenColumns.tsx:119
-#~ msgid "Balance (USD)"
-#~ msgstr "Balance (USD)"
 
 #: src/components/TokenColumns.tsx:203
 #: src/components/TokenGridView.tsx:93
@@ -947,35 +881,15 @@ msgstr "Biometrics and keychain"
 msgid "Block {height}"
 msgstr "Block {height}"
 
-#: src/components/TransactionColumns.tsx:35
-#~ msgid "Block #"
-#~ msgstr "Block #"
-
-#: src/pages/Transactions.tsx:194
-#~ msgid "Block #{transactionHeight}"
-#~ msgstr "Block #{transactionHeight}"
-
 #: src/pages/Option.tsx:173
 #: src/pages/Transaction.tsx:100
 msgid "Block Height"
 msgstr "Block Height"
 
-#: src/components/OfferCard.tsx:222
-#~ msgid "Block:"
-#~ msgstr "Block:"
-
-#: src/pages/Themes.tsx:194
-#~ msgid "Body Font"
-#~ msgstr "Body Font"
-
 #: src/pages/Themes.tsx:185
 #: src/pages/Themes.tsx:189
 msgid "Border Radius"
 msgstr "Border Radius"
-
-#: src/components/MultiSelectActions.tsx:179
-#~ msgid "Bulk Assign Profile"
-#~ msgstr "Bulk Assign Profile"
 
 #: src/components/MultiSelectActions.tsx:314
 msgid "Bulk Burn NFTs"
@@ -984,10 +898,6 @@ msgstr "Bulk Burn NFTs"
 #: src/components/MultiSelectActions.tsx:289
 msgid "Bulk Transfer NFTs"
 msgstr "Bulk Transfer NFTs"
-
-#: src/components/MultiSelectActions.tsx:188
-#~ msgid "Bulk Unassign Profile"
-#~ msgstr "Bulk Unassign Profile"
 
 #: src/components/MultiSelectActions.tsx:233
 #: src/components/MultiSelectActions.tsx:318
@@ -1041,6 +951,10 @@ msgstr "By disabling this you are creating a cold wallet, with no ability to sig
 msgid "Calculate the fee automatically"
 msgstr "Calculate the fee automatically"
 
+#: src/pages/settings/AgentSettings.tsx:568
+msgid "Can ask for more permissions"
+msgstr "Can ask for more permissions"
+
 #: src/components/AssignNftDialog.tsx:143
 #: src/components/ConfirmationDialog.tsx:659
 #: src/components/contacts/ContactDialog.tsx:245
@@ -1074,6 +988,8 @@ msgstr "Calculate the fee automatically"
 #: src/pages/PeerList.tsx:439
 #: src/pages/PeerList.tsx:495
 #: src/pages/PeerList.tsx:685
+#: src/pages/settings/AgentSettings.tsx:378
+#: src/pages/settings/AgentSettings.tsx:623
 #: src/pages/settings/SecuritySettings.tsx:251
 #: src/pages/settings/WalletSettings.tsx:670
 msgid "Cancel"
@@ -1082,19 +998,6 @@ msgstr "Cancel"
 #: src/components/OffersMultiSelectActions.tsx:87
 msgid "Cancel {selectedCount} selected offers"
 msgstr "Cancel {selectedCount} selected offers"
-
-#: src/pages/Offers.tsx:389
-#~ msgid "Cancel All Active"
-#~ msgstr "Cancel All Active"
-
-#: src/pages/Offers.tsx:398
-#: src/pages/Offers.tsx:481
-#~ msgid "Cancel All Active Offers"
-#~ msgstr "Cancel All Active Offers"
-
-#: src/pages/Offers.tsx:461
-#~ msgid "Cancel all active offers?"
-#~ msgstr "Cancel all active offers?"
 
 #: src/components/confirmations/CancelOfferConfirmation.tsx:36
 #: src/components/confirmations/OptionConfirmation.tsx:72
@@ -1131,7 +1034,7 @@ msgstr "Cancel selected offers?"
 
 #: src/components/OfferOptions.tsx:71
 #: src/components/OfferStatusBadge.tsx:23
-#: src/contexts/WalletConnectContext.tsx:1404
+#: src/contexts/WalletConnectContext.tsx:1390
 msgid "Cancelled"
 msgstr "Cancelled"
 
@@ -1142,14 +1045,6 @@ msgstr "Cannot send change to external address. Setting not updated."
 #: src/pages/Themes.tsx:209
 msgid "Card Component"
 msgstr "Card Component"
-
-#: src/components/OfferCard.tsx:127
-#~ msgid "CAT"
-#~ msgstr "CAT"
-
-#: src/components/OfferCard.tsx:333
-#~ msgid "CAT icon"
-#~ msgstr "CAT icon"
 
 #: src/components/ConfirmationDialog.tsx:389
 #: src/components/ConfirmationDialog.tsx:523
@@ -1219,6 +1114,14 @@ msgstr "Choose the network to connect to"
 msgid "Choose token"
 msgstr "Choose token"
 
+#: src/pages/settings/AgentSettings.tsx:517
+msgid "Choose which wallets and capabilities this agent can use."
+msgstr "Choose which wallets and capabilities this agent can use."
+
+#: src/components/AgentPermissionsPanel.tsx:126
+msgid "Choose which wallets this agent can use."
+msgstr "Choose which wallets this agent can use."
+
 #: src/pages/settings/GeneralSettings.tsx:28
 msgid "Choose your preferred language"
 msgstr "Choose your preferred language"
@@ -1255,17 +1158,9 @@ msgstr "Claim Clawback Details"
 msgid "Claw Back"
 msgstr "Claw Back"
 
-#: src/components/ClawbackCoinsCard.tsx:363
-#~ msgid "Claw Back {0}"
-#~ msgstr "Claw Back {0}"
-
 #: src/components/ClawbackCoinsCard.tsx:414
 msgid "Claw Back {ticker}"
 msgstr "Claw Back {ticker}"
-
-#: src/components/ClawbackCoinsCard.tsx:222
-#~ msgid "Claw back Details"
-#~ msgstr "Claw back Details"
 
 #: src/components/ClawbackCoinsCard.tsx:419
 #: src/pages/Token.tsx:155
@@ -1322,24 +1217,37 @@ msgstr "Click here to go to offer."
 msgid "Click to view the release."
 msgstr "Click to view the release."
 
+#: src/components/AgentTokenSetup.tsx:52
+msgid "Client"
+msgstr "Client"
+
+#: src/pages/settings/ConnectionSettings.tsx:227
+msgid "Clients can do anything, including sending funds and reading secret keys."
+msgstr "Clients can do anything, including sending funds and reading secret keys."
+
+#: src/pages/settings/ConnectionSettings.tsx:231
+msgid "Clients can read your wallets and build unsigned transactions, but can't sign or submit them, switch wallets, or change settings."
+msgstr "Clients can read your wallets and build unsigned transactions, but can't sign or submit them, switch wallets, or change settings."
+
+#: src/pages/settings/ConnectionSettings.tsx:235
+msgid "Clients can read your wallets, but can't make transactions, switch wallets, or change settings."
+msgstr "Clients can read your wallets, but can't make transactions, switch wallets, or change settings."
+
+#: src/components/ui/dialog.tsx:83
+#: src/components/ui/sheet.tsx:78
 #: src/pages/settings/WalletSettings.tsx:765
 msgid "Close"
 msgstr "Close"
+
+#: src/components/AgentTokenSetup.tsx:79
+msgid "Codex reads the token from {AGENT_TOKEN_VARIABLE} each time it starts. To use it in other terminals, add the first line to your shell profile."
+msgstr "Codex reads the token from {AGENT_TOKEN_VARIABLE} each time it starts. To use it in other terminals, add the first line to your shell profile."
 
 #: src/components/ClawbackCoinsCard.tsx:325
 #: src/components/CoinList.tsx:628
 #: src/components/OwnedCoinsCard.tsx:446
 msgid "coin"
 msgstr "coin"
-
-#: src/components/CoinList.tsx:109
-#~ msgid "Coin"
-#~ msgstr "Coin"
-
-#: src/pages/Nft.tsx:382
-#: src/pages/Nft.tsx:385
-#~ msgid "Coin Id"
-#~ msgstr "Coin Id"
 
 #: src/components/AssetCoin.tsx:120
 #: src/components/CoinList.tsx:76
@@ -1353,19 +1261,11 @@ msgstr "Coin ID"
 msgid "Coin ID copied to clipboard"
 msgstr "Coin ID copied to clipboard"
 
-#: src/pages/Transaction.tsx:135
-#~ msgid "Coin with id {coinId}"
-#~ msgstr "Coin with id {coinId}"
-
 #: src/components/ClawbackCoinsCard.tsx:325
 #: src/components/CoinList.tsx:629
 #: src/components/OwnedCoinsCard.tsx:446
 msgid "coins"
 msgstr "coins"
-
-#: src/components/CoinsCard.tsx:361
-#~ msgid "Coins"
-#~ msgstr "Coins"
 
 #: src/components/WatchedAddressesCard.tsx:82
 msgid "Coins and assets at these addresses show up in this wallet. Adding or removing an address doesn't require a resync."
@@ -1375,17 +1275,9 @@ msgstr "Coins and assets at these addresses show up in this wallet. Adding or re
 msgid "Coins Synced"
 msgstr "Coins Synced"
 
-#: src/components/confirmations/TokenConfirmation.tsx:146
-#~ msgid "Coins to {0}"
-#~ msgstr "Coins to {0}"
-
 #: src/components/WalletCard.tsx:416
 msgid "Cold"
 msgstr "Cold"
-
-#: src/pages/Login.tsx:311
-#~ msgid "Cold Wallet"
-#~ msgstr "Cold Wallet"
 
 #: src/pages/settings/TransactionSettings.tsx:262
 msgid "Cold Wallets"
@@ -1426,10 +1318,6 @@ msgstr "Collection ID copied to clipboard"
 msgid "Collection Information"
 msgstr "Collection Information"
 
-#: src/pages/Nft.tsx:184
-#~ msgid "Collection Name"
-#~ msgstr "Collection Name"
-
 #: src/pages/CollectionMetaData.tsx:149
 msgid "Collection Not Found"
 msgstr "Collection Not Found"
@@ -1452,10 +1340,6 @@ msgstr "Colors"
 msgid "Combine"
 msgstr "Combine"
 
-#: src/components/OwnedCoinsCard.tsx:493
-#~ msgid "Combine {0}"
-#~ msgstr "Combine {0}"
-
 #: src/components/OwnedCoinsCard.tsx:542
 msgid "Combine {ticker}"
 msgstr "Combine {ticker}"
@@ -1470,10 +1354,6 @@ msgstr "Combine Coins"
 msgid "Combine Details"
 msgstr "Combine Details"
 
-#: src/pages/Swap.tsx:241
-#~ msgid "Combined Swap"
-#~ msgstr "Combined Swap"
-
 #: src/pages/settings/WalletSettings.tsx:556
 msgid "Compactable Pages"
 msgstr "Compactable Pages"
@@ -1484,7 +1364,7 @@ msgstr "Compactable Space"
 
 #: src/components/OfferOptions.tsx:70
 #: src/components/OfferStatusBadge.tsx:21
-#: src/contexts/WalletConnectContext.tsx:1403
+#: src/contexts/WalletConnectContext.tsx:1389
 msgid "Completed"
 msgstr "Completed"
 
@@ -1520,32 +1400,24 @@ msgstr "Confirm Offer Creation"
 msgid "Confirm Transaction"
 msgstr "Confirm Transaction"
 
-#: src/components/ConfirmationDialog.tsx:122
-#~ msgid "Confirm transaction?"
-#~ msgstr "Confirm transaction?"
-
 #: src/components/CoinList.tsx:200
 #: src/pages/Transaction.tsx:78
 msgid "Confirmed"
 msgstr "Confirmed"
 
-#: src/contexts/WalletConnectContext.tsx:1720
+#: src/contexts/WalletConnectContext.tsx:1706
 #: src/pages/PeerList.tsx:520
-#: src/pages/settings/ConnectionSettings.tsx:97
+#: src/pages/settings/ConnectionSettings.tsx:111
 msgid "Connect"
 msgstr "Connect"
 
-#: src/pages/Settings.tsx:187
-#~ msgid "Connect a wallet to manage its settings"
-#~ msgstr "Connect a wallet to manage its settings"
+#: src/pages/settings/AgentSettings.tsx:508
+msgid "Connect {agentName}"
+msgstr "Connect {agentName}"
 
-#: src/contexts/WalletConnectContext.tsx:1626
+#: src/contexts/WalletConnectContext.tsx:1612
 msgid "Connect to a site"
 msgstr "Connect to a site"
-
-#: src/pages/Settings.tsx:191
-#~ msgid "Connect Wallet"
-#~ msgstr "Connect Wallet"
 
 #: src/pages/Settings.tsx:100
 msgid "Connected Apps"
@@ -1554,10 +1426,6 @@ msgstr "Connected Apps"
 #: src/pages/settings/NetworkSettings.tsx:143
 msgid "Connected Peers"
 msgstr "Connected Peers"
-
-#: src/components/Layout.tsx:119
-#~ msgid "Connected to {peerCount}"
-#~ msgstr "Connected to {peerCount}"
 
 #: src/pages/PeerList.tsx:427
 msgid "Connected to {totalPeersCount} peers"
@@ -1568,7 +1436,7 @@ msgid "connecting..."
 msgstr "connecting..."
 
 #: src/components/Nav.tsx:168
-#: src/pages/settings/ConnectionSettings.tsx:95
+#: src/pages/settings/ConnectionSettings.tsx:109
 msgid "Connecting..."
 msgstr "Connecting..."
 
@@ -1607,14 +1475,7 @@ msgstr "Continue"
 msgid "Contract Details"
 msgstr "Contract Details"
 
-#: src/components/selectors/AssetSelector.tsx:154
-#~ msgid "Convert to {0} at current asking price"
-#~ msgstr "Convert to {0} at current asking price"
-
-#: src/components/selectors/AssetSelector.tsx:149
-#~ msgid "Convert to XCH at current asking price"
-#~ msgstr "Convert to XCH at current asking price"
-
+#: src/components/AgentTokenSetup.tsx:150
 #: src/components/ConfirmationDialog.tsx:611
 msgid "Copied"
 msgstr "Copied"
@@ -1630,10 +1491,6 @@ msgstr "Copied!"
 #: src/components/QRCodeDialog.tsx:65
 msgid "Copy"
 msgstr "Copy"
-
-#: src/components/CopyBox.tsx:121
-#~ msgid "Copy {0}"
-#~ msgstr "Copy {0}"
 
 #: src/components/NftGroupCard.tsx:392
 msgid "Copy {cardName} ID to clipboard"
@@ -1662,10 +1519,6 @@ msgstr "Copy address"
 msgid "Copy Address"
 msgstr "Copy Address"
 
-#: src/components/TransactionColumns.tsx:173
-#~ msgid "Copy amount"
-#~ msgstr "Copy amount"
-
 #: src/components/TransactionColumns.tsx:174
 msgid "Copy Amount"
 msgstr "Copy Amount"
@@ -1680,6 +1533,19 @@ msgstr "Copy Asset ID"
 msgid "Copy Balance"
 msgstr "Copy Balance"
 
+#: src/components/AgentTokenSetup.tsx:68
+msgid "Copy command"
+msgstr "Copy command"
+
+#: src/components/AgentTokenSetup.tsx:68
+#: src/components/AgentTokenSetup.tsx:77
+msgid "Copy commands"
+msgstr "Copy commands"
+
+#: src/components/AgentTokenSetup.tsx:96
+msgid "Copy config"
+msgstr "Copy config"
+
 #: src/components/NftCard.tsx:594
 #: src/components/NftGroupCard.tsx:396
 #: src/components/OfferRowCard.tsx:125
@@ -1688,10 +1554,6 @@ msgstr "Copy Balance"
 #: src/pages/DidList.tsx:301
 msgid "Copy ID"
 msgstr "Copy ID"
-
-#: src/components/NftGroupCard.tsx:300
-#~ msgid "Copy ID to clipboard"
-#~ msgstr "Copy ID to clipboard"
 
 #: src/components/ConfirmationDialog.tsx:616
 msgid "Copy JSON"
@@ -1705,9 +1567,13 @@ msgstr "Copy marketplace link"
 msgid "Copy NFT ID to clipboard"
 msgstr "Copy NFT ID to clipboard"
 
-#: src/components/OfferCard.tsx:112
+#: src/components/OfferCard.tsx:132
 msgid "Copy offer"
 msgstr "Copy offer"
+
+#: src/pages/settings/AgentSettings.tsx:526
+msgid "Copy the setup for your client now. It contains the agent's token, which Sage can't show again."
+msgstr "Copy the setup for your client now. It contains the agent's token, which Sage can't show again."
 
 #: src/pages/IssueToken.tsx:98
 msgid "Could not prepare the transaction. Check your connection and try again."
@@ -1722,6 +1588,7 @@ msgid "Couldn't reach GitHub to check for updates."
 msgstr "Couldn't reach GitHub to check for updates."
 
 #: src/pages/Login.tsx:154
+#: src/pages/settings/AgentSettings.tsx:626
 msgid "Create"
 msgstr "Create"
 
@@ -1736,10 +1603,6 @@ msgstr "Create a profile?"
 #: src/pages/OptionList.tsx:182
 msgid "Create an option?"
 msgstr "Create an option?"
-
-#: src/components/selectors/AssetSelector.tsx:316
-#~ msgid "Create individual offers for each NFT"
-#~ msgstr "Create individual offers for each NFT"
 
 #: src/pages/NftList.tsx:148
 msgid "Create new NFT"
@@ -1765,18 +1628,13 @@ msgstr "Create Profile"
 msgid "Create Wallet"
 msgstr "Create Wallet"
 
-#: src/components/OfferCard.tsx:161
+#: src/components/OfferCard.tsx:183
 #: src/components/OfferOptions.tsx:246
 #: src/pages/Nft.tsx:309
 #: src/pages/Option.tsx:147
 #: src/pages/Transaction.tsx:88
 msgid "Created"
 msgstr "Created"
-
-#: src/pages/Nft.tsx:575
-#: src/pages/Option.tsx:231
-#~ msgid "Created: {0}"
-#~ msgstr "Created: {0}"
 
 #: src/pages/Nft.tsx:600
 #: src/pages/Option.tsx:242
@@ -1786,10 +1644,6 @@ msgstr "Created: {createdAt}"
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:383
 msgid "Creating Offer"
 msgstr "Creating Offer"
-
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:217
-#~ msgid "Creating offer {0} of {totalOffers}..."
-#~ msgstr "Creating offer {0} of {totalOffers}..."
 
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:346
 msgid "Creating offer {offerNumber} of {totalOffers}..."
@@ -1812,21 +1666,21 @@ msgstr "Currency Symbol"
 msgid "Current database statistics and health information"
 msgstr "Current database statistics and health information"
 
+#: src/components/AgentApprovalDialog.tsx:218
+msgid "Current network"
+msgstr "Current network"
+
 #: src/components/Pagination.tsx:76
 msgid "Current page {page} of {totalPages}"
 msgstr "Current page {page} of {totalPages}"
 
-#: src/pages/Themes.tsx:104
-#~ msgid "Current Theme"
-#~ msgstr "Current Theme"
-
-#: src/pages/Themes.tsx:138
-#~ msgid "Current Theme: {0}"
-#~ msgstr "Current Theme: {0}"
-
 #: src/pages/Themes.tsx:139
 msgid "Current Theme: {currentThemeName}"
 msgstr "Current Theme: {currentThemeName}"
+
+#: src/components/AgentApprovalDialog.tsx:208
+msgid "Current wallet"
+msgstr "Current wallet"
 
 #: src/components/ui/auto-fee-input.tsx:99
 msgid "Custom"
@@ -1839,10 +1693,6 @@ msgstr "Custom rate"
 #: src/pages/settings/WalletSettings.tsx:584
 msgid "Danger Zone"
 msgstr "Danger Zone"
-
-#: src/pages/Settings.tsx:287
-#~ msgid "Dark Mode"
-#~ msgstr "Dark Mode"
 
 #: src/components/NftCard.tsx:677
 msgid "Data"
@@ -1971,17 +1821,9 @@ msgstr "Delete {selectedCount} selected offers"
 msgid "Delete {selectedPeersCount}"
 msgstr "Delete {selectedPeersCount}"
 
-#: src/pages/Offers.tsx:352
-#~ msgid "Delete All"
-#~ msgstr "Delete All"
-
 #: src/components/dialogs/ResyncDialog.tsx:83
 msgid "Delete all cached data"
 msgstr "Delete all cached data"
-
-#: src/pages/Offers.tsx:357
-#~ msgid "Delete All Filtered Offers"
-#~ msgstr "Delete All Filtered Offers"
 
 #: src/pages/settings/WalletSettings.tsx:587
 msgid "Delete and redownload coin data from the network"
@@ -1994,14 +1836,6 @@ msgstr "Delete coin data"
 #: src/components/contacts/ContactsView.tsx:423
 msgid "Delete Contact"
 msgstr "Delete Contact"
-
-#: src/pages/Login.tsx:689
-#~ msgid "Delete Data"
-#~ msgstr "Delete Data"
-
-#: src/pages/Login.tsx:543
-#~ msgid "Delete hardened addresses"
-#~ msgstr "Delete hardened addresses"
 
 #: src/pages/settings/SecuritySettings.tsx:232
 msgid "Delete Key"
@@ -2019,23 +1853,12 @@ msgstr "Delete saved offer files"
 msgid "Delete Theme"
 msgstr "Delete Theme"
 
-#: src/components/ThemeCard.tsx:104
-#: src/components/ThemeCard.tsx:105
-#: src/components/ThemeCard.tsx:163
-#: src/components/ThemeCard.tsx:164
-#~ msgid "Delete theme {0}"
-#~ msgstr "Delete theme {0}"
-
 #: src/components/ThemeCard.tsx:105
 #: src/components/ThemeCard.tsx:106
 #: src/components/ThemeCard.tsx:164
 #: src/components/ThemeCard.tsx:165
 msgid "Delete theme {themeName}"
 msgstr "Delete theme {themeName}"
-
-#: src/pages/Login.tsx:533
-#~ msgid "Delete unhardened addresses"
-#~ msgstr "Delete unhardened addresses"
 
 #: src/components/WalletCard.tsx:388
 #: src/components/WalletCard.tsx:448
@@ -2070,10 +1893,6 @@ msgstr "Derivation index"
 #: src/pages/settings/WalletSettings.tsx:622
 msgid "Derivation Index"
 msgstr "Derivation Index"
-
-#: src/pages/Addresses.tsx:238
-#~ msgid "Derivation index: {derivationIndex}"
-#~ msgstr "Derivation index: {derivationIndex}"
 
 #: src/components/OfferOptions.tsx:276
 #: src/components/OptionOptions.tsx:179
@@ -2115,15 +1934,6 @@ msgstr "Details"
 msgid "Dexie"
 msgstr "Dexie"
 
-#: src/pages/MakeOffer.tsx:380
-#~ msgid "Dexie Link"
-#~ msgstr "Dexie Link"
-
-#: src/pages/Offers.tsx:457
-#: src/pages/Offers.tsx:571
-#~ msgid "Dexie QR Code"
-#~ msgstr "Dexie QR Code"
-
 #: src/components/confirmations/DidConfirmation.tsx:94
 msgid "DID ID"
 msgstr "DID ID"
@@ -2137,17 +1947,9 @@ msgstr "DID ID copied to clipboard"
 msgid "Did you save your mnemonic?"
 msgstr "Did you save your mnemonic?"
 
-#: src/pages/Settings.tsx:157
-#~ msgid "Disconnect"
-#~ msgstr "Disconnect"
-
 #: src/pages/settings/NetworkSettings.tsx:101
 msgid "Discover Peers"
 msgstr "Discover Peers"
-
-#: src/pages/Settings.tsx:241
-#~ msgid "Discover peers automatically"
-#~ msgstr "Discover peers automatically"
 
 #: src/pages/CreateProfile.tsx:71
 #: src/pages/IssueToken.tsx:124
@@ -2157,7 +1959,8 @@ msgstr "Display name"
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:444
 #: src/components/dialogs/SignMessageDialog.tsx:217
 #: src/components/selectors/MultiAssetPicker.tsx:195
-#: src/components/WalletCard.tsx:633
+#: src/components/WalletCard.tsx:641
+#: src/pages/settings/AgentSettings.tsx:595
 msgid "Done"
 msgstr "Done"
 
@@ -2184,9 +1987,14 @@ msgstr "Economy"
 
 #: src/components/contacts/ContactsView.tsx:536
 #: src/components/TokenCard.tsx:173
-#: src/contexts/WalletConnectContext.tsx:704
+#: src/contexts/WalletConnectContext.tsx:699
+#: src/pages/settings/AgentSettings.tsx:335
 msgid "Edit"
 msgstr "Edit"
+
+#: src/pages/settings/AgentSettings.tsx:510
+msgid "Edit agent"
+msgstr "Edit agent"
 
 #: src/components/contacts/ContactDialog.tsx:148
 msgid "Edit Contact"
@@ -2227,10 +2035,6 @@ msgstr "Edited"
 msgid "Edition"
 msgstr "Edition"
 
-#: src/pages/Nft.tsx:163
-#~ msgid "Edition {0} of {1}"
-#~ msgstr "Edition {0} of {1}"
-
 #: src/pages/MintNft.tsx:352
 msgid "Edition Count"
 msgstr "Edition Count"
@@ -2247,13 +2051,13 @@ msgstr "Edition Total"
 msgid "Emoji"
 msgstr "Emoji"
 
+#: src/pages/settings/AgentSettings.tsx:205
+msgid "Enable agent server"
+msgstr "Enable agent server"
+
 #: src/pages/Send.tsx:552
 msgid "Enable clawback"
 msgstr "Enable clawback"
-
-#: src/pages/Settings.tsx:1226
-#~ msgid "Enable Delta Sync"
-#~ msgstr "Enable Delta Sync"
 
 #: src/components/ui/masked-input.tsx:384
 #: src/components/ui/masked-input.tsx:397
@@ -2284,16 +2088,12 @@ msgstr "Enter address"
 msgid "Enter address or @handle"
 msgstr "Enter address or @handle"
 
-#: src/components/selectors/AssetSelector.tsx:121
-#~ msgid "Enter amount"
-#~ msgstr "Enter amount"
-
 #: src/components/ui/masked-input.tsx:193
 #: src/components/ui/masked-input.tsx:199
 msgid "Enter an amount instead"
 msgstr "Enter an amount instead"
 
-#: src/pages/Offer.tsx:114
+#: src/pages/Offer.tsx:123
 msgid "Enter an amount to pay."
 msgstr "Enter an amount to pay."
 
@@ -2318,10 +2118,6 @@ msgstr "Enter count"
 #: src/pages/settings/WalletSettings.tsx:627
 msgid "Enter derivation index"
 msgstr "Enter derivation index"
-
-#: src/components/TransferDialog.tsx:101
-#~ msgid "Enter fee amount"
-#~ msgstr "Enter fee amount"
 
 #: src/pages/Send.tsx:528
 msgid "Enter memo"
@@ -2351,18 +2147,6 @@ msgstr "Enter multiple IP addresses (one per line or comma-separated)"
 msgid "Enter network fee"
 msgstr "Enter network fee"
 
-#: src/pages/Offers.tsx:195
-#~ msgid "Enter Offer String"
-#~ msgstr "Enter Offer String"
-
-#: src/pages/Offers.tsx:236
-#~ msgid "Enter Offer String or Dexie URL"
-#~ msgstr "Enter Offer String or Dexie URL"
-
-#: src/components/dialogs/ViewOfferDialog.tsx:33
-#~ msgid "Enter Offer String or Offer URL"
-#~ msgstr "Enter Offer String or Offer URL"
-
 #: src/components/dialogs/ViewOfferDialog.tsx:33
 msgid "Enter Offer String or URL"
 msgstr "Enter Offer String or URL"
@@ -2378,10 +2162,6 @@ msgstr "Enter percent"
 #: src/pages/MintNft.tsx:382
 msgid "Enter start"
 msgstr "Enter start"
-
-#: src/pages/PeerList.tsx:336
-#~ msgid "Enter the IP address of the peer you want to connect to."
-#~ msgstr "Enter the IP address of the peer you want to connect to."
 
 #: src/pages/PeerList.tsx:470
 msgid "Enter the IP addresses of the peers you want to connect to."
@@ -2410,14 +2190,6 @@ msgstr "Enter URL"
 #: src/pages/ImportWallet.tsx:201
 msgid "Enter your 12 or 24-word mnemonic seed phrase, private key, or public key. Words should be separated by spaces. If it's a public key, it will be imported as a read-only cold wallet."
 msgstr "Enter your 12 or 24-word mnemonic seed phrase, private key, or public key. Words should be separated by spaces. If it's a public key, it will be imported as a read-only cold wallet."
-
-#: src/pages/ImportWallet.tsx:185
-#~ msgid "Enter your mnemonic, private key, or public key above. If it's a public key, it will be imported as a read-only cold wallet."
-#~ msgstr "Enter your mnemonic, private key, or public key above. If it's a public key, it will be imported as a read-only cold wallet."
-
-#: src/pages/ImportWallet.tsx:94
-#~ msgid "Enter your mnemonic, private key, or public key below. If it's a public key, it will be imported as a read-only cold wallet."
-#~ msgstr "Enter your mnemonic, private key, or public key below. If it's a public key, it will be imported as a read-only cold wallet."
 
 #: src/pages/Themes.tsx:83
 msgid "Error loading themes"
@@ -2451,12 +2223,6 @@ msgstr "Exercise Option"
 msgid "Expand sidebar"
 msgstr "Expand sidebar"
 
-#: src/components/Layout.tsx:119
-#: src/components/Layout.tsx:128
-#: src/components/Layout.tsx:158
-#~ msgid "Expand sidebar - {0}"
-#~ msgstr "Expand sidebar - {0}"
-
 #: src/pages/MintOption.tsx:196
 #: src/pages/Send.tsx:589
 msgid "Experimental Feature"
@@ -2479,11 +2245,6 @@ msgstr "Expiration duration cannot be negative"
 msgid "Expiration is too far in the future"
 msgstr "Expiration is too far in the future"
 
-#: src/hooks/useOfferProcessor.ts:58
-#: src/pages/MakeOffer.tsx:48
-#~ msgid "Expiration must be at least 1 second in the future"
-#~ msgstr "Expiration must be at least 1 second in the future"
-
 #: src/lib/expiration.ts:78
 msgid "Expiration must be in the future"
 msgstr "Expiration must be in the future"
@@ -2493,16 +2254,16 @@ msgstr "Expiration must be in the future"
 #: src/components/OfferStatusBadge.tsx:25
 #: src/components/OptionCard.tsx:214
 #: src/components/OptionColumns.tsx:122
-#: src/contexts/WalletConnectContext.tsx:1405
+#: src/contexts/WalletConnectContext.tsx:1391
 #: src/pages/Option.tsx:130
 msgid "Expired"
 msgstr "Expired"
 
-#: src/components/Assets.tsx:239
+#: src/components/Assets.tsx:242
 msgid "Expired at:"
 msgstr "Expired at:"
 
-#: src/components/OfferCard.tsx:175
+#: src/components/OfferCard.tsx:197
 #: src/components/OfferExpiry.tsx:13
 #: src/pages/Option.tsx:163
 msgid "Expires"
@@ -2516,13 +2277,13 @@ msgstr "Expires {date}"
 msgid "Expires at block {height}"
 msgstr "Expires at block {height}"
 
-#: src/components/Assets.tsx:240
+#: src/components/AgentApprovalDialog.tsx:307
+msgid "Expires in {seconds}s"
+msgstr "Expires in {seconds}s"
+
+#: src/components/Assets.tsx:243
 msgid "Expires:"
 msgstr "Expires:"
-
-#: src/pages/MakeOffer.tsx:204
-#~ msgid "Expiring offer"
-#~ msgstr "Expiring offer"
 
 #: src/components/OptionCard.tsx:220
 #: src/components/OptionColumns.tsx:129
@@ -2563,10 +2324,6 @@ msgstr "External Links"
 msgid "Failed to add NFTs to offer"
 msgstr "Failed to add NFTs to offer"
 
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:115
-#~ msgid "Failed to auto-upload offer {0} to {1}. Stopping.: {error}"
-#~ msgstr "Failed to auto-upload offer {0} to {1}. Stopping.: {error}"
-
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:162
 msgid "Failed to auto-upload offer {offerNumber} to {marketplaceName}. Stopping.: {message}"
 msgstr "Failed to auto-upload offer {offerNumber} to {marketplaceName}. Stopping.: {message}"
@@ -2575,42 +2332,21 @@ msgstr "Failed to auto-upload offer {offerNumber} to {marketplaceName}. Stopping
 msgid "Failed to copy address to clipboard"
 msgstr "Failed to copy address to clipboard"
 
-#: src/lib/exportNfts.ts:120
-#~ msgid "Failed to export NFTs: {error}"
-#~ msgstr "Failed to export NFTs: {error}"
-
-#: src/lib/exportNfts.ts:121
+#: src/lib/exportNfts.ts:113
 msgid "Failed to export NFTs: {message}"
 msgstr "Failed to export NFTs: {message}"
-
-#: src/lib/exportOptions.ts:82
-#~ msgid "Failed to export options: {error}"
-#~ msgstr "Failed to export options: {error}"
 
 #: src/lib/exportOptions.ts:83
 msgid "Failed to export options: {message}"
 msgstr "Failed to export options: {message}"
 
-#: src/lib/exportTokens.ts:49
-#~ msgid "Failed to export tokens: {error}"
-#~ msgstr "Failed to export tokens: {error}"
-
 #: src/lib/exportTokens.ts:57
 msgid "Failed to export tokens: {message}"
 msgstr "Failed to export tokens: {message}"
 
-#: src/lib/exportTransactions.ts:123
-#~ msgid "Failed to export transactions: {error}"
-#~ msgstr "Failed to export transactions: {error}"
-
 #: src/lib/exportTransactions.ts:124
 msgid "Failed to export transactions: {message}"
 msgstr "Failed to export transactions: {message}"
-
-#: src/components/TokenColumns.tsx:190
-#: src/components/TokenCard.tsx:164
-#~ msgid "Failed to open dexie.space"
-#~ msgstr "Failed to open dexie.space"
 
 #: src/components/TokenCard.tsx:194
 #: src/components/TokenColumns.tsx:178
@@ -2620,10 +2356,6 @@ msgstr "Failed to open dexie.space: {error}"
 #: src/lib/pendingOfferUploads.ts:192
 msgid "Failed to upload offer to {marketplaceName}: {message}"
 msgstr "Failed to upload offer to {marketplaceName}: {message}"
-
-#: src/pages/Offers.tsx:424
-#~ msgid "Failed to upload to Dexie"
-#~ msgstr "Failed to upload to Dexie"
 
 #: src/lib/fees.ts:61
 msgid "Fast"
@@ -2635,8 +2367,8 @@ msgstr "Featured Themes"
 
 #: src/components/AdvancedTransactionSummary.tsx:107
 #: src/components/ConfirmationDialog.tsx:483
-#: src/contexts/WalletConnectContext.tsx:684
-#: src/contexts/WalletConnectContext.tsx:724
+#: src/contexts/WalletConnectContext.tsx:679
+#: src/contexts/WalletConnectContext.tsx:719
 msgid "Fee"
 msgstr "Fee"
 
@@ -2673,11 +2405,11 @@ msgstr "Fees subtracted when applicable"
 msgid "Fees, clawback, expiration and cold wallets"
 msgstr "Fees, clawback, expiration and cold wallets"
 
-#: src/lib/exportNfts.ts:51
+#: src/lib/exportNfts.ts:43
 msgid "Fetching NFTs..."
 msgstr "Fetching NFTs..."
 
-#: src/pages/Offer.tsx:62
+#: src/pages/Offer.tsx:65
 msgid "Fetching offer details..."
 msgstr "Fetching offer details..."
 
@@ -2710,10 +2442,6 @@ msgstr "Filter options"
 msgid "Finalize"
 msgstr "Finalize"
 
-#: src/components/ClawbackCoinsCard.tsx:410
-#~ msgid "Finalize {0} Clawback"
-#~ msgstr "Finalize {0} Clawback"
-
 #: src/components/ClawbackCoinsCard.tsx:429
 msgid "Finalize {ticker} Clawback"
 msgstr "Finalize {ticker} Clawback"
@@ -2731,6 +2459,10 @@ msgstr "Finalize Clawback Details"
 msgid "Fingerprint"
 msgstr "Fingerprint"
 
+#: src/components/AgentPermissionsPanel.tsx:130
+msgid "Fingerprint {fingerprint}"
+msgstr "Fingerprint {fingerprint}"
+
 #: src/pages/Addresses.tsx:143
 msgid "Fresh Address"
 msgstr "Fresh Address"
@@ -2738,6 +2470,10 @@ msgstr "Fresh Address"
 #: src/pages/settings/AboutSettings.tsx:442
 msgid "Frontend"
 msgstr "Frontend"
+
+#: src/pages/settings/ConnectionSettings.tsx:226
+msgid "Full access"
+msgstr "Full access"
 
 #: src/components/NftPageTitle.tsx:59
 msgid "Full title: {title}"
@@ -2751,14 +2487,6 @@ msgstr "General"
 msgid "Generate"
 msgstr "Generate"
 
-#: src/pages/Settings.tsx:627
-#~ msgid "Generate Addresses"
-#~ msgstr "Generate Addresses"
-
-#: src/pages/Settings.tsx:388
-#~ msgid "Generate addresses automatically"
-#~ msgstr "Generate addresses automatically"
-
 #: src/pages/settings/WalletSettings.tsx:680
 msgid "Generating"
 msgstr "Generating"
@@ -2771,17 +2499,9 @@ msgstr "Ghost"
 msgid "Give your wallet a memorable name"
 msgstr "Give your wallet a memorable name"
 
-#: src/pages/Settings.tsx:72
-#~ msgid "Global"
-#~ msgstr "Global"
-
 #: src/components/Pagination.tsx:115
 msgid "Go to next page"
 msgstr "Go to next page"
-
-#: src/components/Pagination.tsx:87
-#~ msgid "Go to page {0}"
-#~ msgstr "Go to page {0}"
 
 #: src/components/Pagination.tsx:89
 msgid "Go to page {page}"
@@ -2790,10 +2510,6 @@ msgstr "Go to page {page}"
 #: src/components/Pagination.tsx:60
 msgid "Go to previous page"
 msgstr "Go to previous page"
-
-#: src/components/Header.tsx:122
-#~ msgid "Go to wallet"
-#~ msgstr "Go to wallet"
 
 #: src/components/NftOptions.tsx:309
 #: src/components/NftOptions.tsx:313
@@ -2809,15 +2525,6 @@ msgstr "Group by Minters"
 #: src/components/NftOptions.tsx:331
 msgid "Group by Owners"
 msgstr "Group by Owners"
-
-#: src/components/NftOptions.tsx:179
-#~ msgid "Group Collections"
-#~ msgstr "Group Collections"
-
-#: src/components/NftOptions.tsx:206
-#: src/components/NftOptions.tsx:207
-#~ msgid "Group options"
-#~ msgstr "Group options"
 
 #: src/components/NftOptions.tsx:89
 msgid "Group options: currently grouped by {groupMode}"
@@ -2839,18 +2546,10 @@ msgstr "Handles are checked again before submitting. If any resolve to a differe
 msgid "Handles are not supported in this build"
 msgstr "Handles are not supported in this build"
 
-#: src/pages/Addresses.tsx:228
-#~ msgid "Hardened addresses"
-#~ msgstr "Hardened addresses"
-
 #: src/pages/ImportWallet.tsx:270
 #: src/pages/settings/WalletSettings.tsx:655
 msgid "Hardened Keys"
 msgstr "Hardened Keys"
-
-#: src/pages/Themes.tsx:182
-#~ msgid "Heading Font"
-#~ msgstr "Heading Font"
 
 #: src/pages/PeerList.tsx:148
 msgid "Height"
@@ -2884,10 +2583,6 @@ msgstr "Hex memo"
 msgid "Hide"
 msgstr "Hide"
 
-#: src/components/OptionCard.tsx:161
-#~ msgid "Hide {0}"
-#~ msgstr "Hide {0}"
-
 #: src/components/NftGroupCard.tsx:341
 msgid "Hide {cardName}"
 msgstr "Hide {cardName}"
@@ -2900,26 +2595,9 @@ msgstr "Hide {nftName}"
 msgid "Hide {optionName}"
 msgstr "Hide {optionName}"
 
-#: src/components/NftGroupCard.tsx:220
-#~ msgid "Hide collection"
-#~ msgstr "Hide collection"
-
 #: src/components/NftOptions.tsx:208
 msgid "Hide hidden items"
 msgstr "Hide hidden items"
-
-#: src/components/NftOptions.tsx:240
-#~ msgid "Hide Hidden Items"
-#~ msgstr "Hide Hidden Items"
-
-#: src/components/NftOptions.tsx:204
-#: src/components/NftOptions.tsx:207
-#~ msgid "Hide hidden NFTs"
-#~ msgstr "Hide hidden NFTs"
-
-#: src/pages/TokenList.tsx:250
-#~ msgid "Hide hidden tokens"
-#~ msgstr "Hide hidden tokens"
 
 #: src/components/CoinList.tsx:383
 msgid "Hide spent coins"
@@ -2929,11 +2607,6 @@ msgstr "Hide spent coins"
 msgid "Hide Zero Balance Tokens"
 msgstr "Hide Zero Balance Tokens"
 
-#: src/pages/TokenList.tsx:212
-#: src/pages/TokenList.tsx:215
-#~ msgid "Hide zero balances"
-#~ msgstr "Hide zero balances"
-
 #: src/components/ConfirmationDialog.tsx:222
 msgid "High Transaction Fee"
 msgstr "High Transaction Fee"
@@ -2941,10 +2614,6 @@ msgstr "High Transaction Fee"
 #: src/components/WalletCard.tsx:409
 msgid "Hot"
 msgstr "Hot"
-
-#: src/pages/Login.tsx:304
-#~ msgid "Hot Wallet"
-#~ msgstr "Hot Wallet"
 
 #: src/components/ExpirationInput.tsx:145
 #: src/pages/settings/TransactionSettings.tsx:128
@@ -2991,7 +2660,7 @@ msgstr "Import Contacts"
 msgid "Import Existing Wallet"
 msgstr "Import Existing Wallet"
 
-#: src/pages/Offer.tsx:286
+#: src/pages/Offer.tsx:308
 msgid "Import Offer"
 msgstr "Import Offer"
 
@@ -3022,10 +2691,6 @@ msgstr "In order to proceed with the update, the wallet will be fully resynced. 
 msgid "In order to proceed with the update, the wallet will be fully resynced. This means custom asset names will be removed, but you can manually add them again after if needed."
 msgstr "In order to proceed with the update, the wallet will be fully resynced. This means custom asset names will be removed, but you can manually add them again after if needed."
 
-#: src/pages/Swap.tsx:318
-#~ msgid "Includes a 1% swap fee"
-#~ msgstr "Includes a 1% swap fee"
-
 #: src/pages/settings/WalletSettings.tsx:479
 msgid "Increase"
 msgstr "Increase"
@@ -3046,7 +2711,7 @@ msgstr "Index"
 msgid "Initial Addresses"
 msgstr "Initial Addresses"
 
-#: src/pages/Offer.tsx:47
+#: src/pages/Offer.tsx:50
 msgid "Initializing..."
 msgstr "Initializing..."
 
@@ -3115,6 +2780,18 @@ msgstr "Issue Token"
 #: src/pages/IssueToken.tsx:246
 msgid "Issuing a token requires spendable {ticker} for the supply and network fee. Receive funds and wait for sync to finish."
 msgstr "Issuing a token requires spendable {ticker} for the supply and network fee. Receive funds and wait for sync to finish."
+
+#: src/components/OfferExpiredWarning.tsx:17
+msgid "It can no longer be taken, since the network would reject it."
+msgstr "It can no longer be taken, since the network would reject it."
+
+#: src/pages/Themes.tsx:255
+msgid "item"
+msgstr "item"
+
+#: src/pages/Themes.tsx:256
+msgid "items"
+msgstr "items"
 
 #: src/components/Pagination.tsx:125
 msgid "Items per page"
@@ -3209,6 +2886,10 @@ msgstr "Last sent to <0>{lastSent}</0>"
 msgid "Last updated at height {updatedHeight}"
 msgstr "Last updated at height {updatedHeight}"
 
+#: src/pages/settings/AgentSettings.tsx:61
+msgid "Last used {when}"
+msgstr "Last used {when}"
+
 #: src/components/contacts/ResolvedHandlesView.tsx:230
 msgid "Last verified {lastVerified}, at height {height}"
 msgstr "Last verified {lastVerified}, at height {height}"
@@ -3261,13 +2942,21 @@ msgstr "Launcher ID copied to clipboard"
 msgid "Learn more"
 msgstr "Learn more"
 
-#: src/pages/Offer.tsx:243
+#: src/pages/Offer.tsx:263
 msgid "Leave this empty to take everything that's left."
 msgstr "Leave this empty to take everything that's left."
+
+#: src/components/AgentApprovalDialog.tsx:43
+msgid "less than a minute ago"
+msgstr "less than a minute ago"
 
 #: src/pages/settings/TransactionSettings.tsx:265
 msgid "Let cold wallets build transactions and export the unsigned spend bundle to sign elsewhere"
 msgstr "Let cold wallets build transactions and export the unsigned spend bundle to sign elsewhere"
+
+#: src/pages/settings/AgentSettings.tsx:209
+msgid "Lets AI agents connect to this wallet over MCP on 127.0.0.1."
+msgstr "Lets AI agents connect to this wallet over MCP on 127.0.0.1."
 
 #: src/pages/MakeOffer.tsx:291
 msgid "Lets takers fill a part of the offer instead of all of it."
@@ -3307,10 +2996,6 @@ msgstr "Lists"
 msgid "Loading"
 msgstr "Loading"
 
-#: src/components/dialogs/MakeOfferConfirmationDialog.tsx:188
-#~ msgid "Loading {0} details..."
-#~ msgstr "Loading {0} details..."
-
 #: src/components/NftGroupCard.tsx:160
 msgid "Loading collection"
 msgstr "Loading collection"
@@ -3323,8 +3008,8 @@ msgstr "Loading Collection..."
 msgid "Loading NFT details..."
 msgstr "Loading NFT details..."
 
-#: src/contexts/WalletConnectContext.tsx:953
-#: src/contexts/WalletConnectContext.tsx:1122
+#: src/contexts/WalletConnectContext.tsx:960
+#: src/contexts/WalletConnectContext.tsx:1118
 msgid "Loading offer details..."
 msgstr "Loading offer details..."
 
@@ -3354,10 +3039,6 @@ msgstr "Loading token details..."
 #: src/pages/Transactions.tsx:222
 msgid "Loading transactions..."
 msgstr "Loading transactions..."
-
-#: src/components/dialogs/MakeOfferConfirmationDialog.tsx:188
-#~ msgid "Loading XCH details..."
-#~ msgstr "Loading XCH details..."
 
 #: src/pages/settings/WalletSettings.tsx:518
 msgid "Loading..."
@@ -3413,6 +3094,10 @@ msgstr "Login"
 msgid "Logout"
 msgstr "Logout"
 
+#: src/components/AgentPermissionsPanel.tsx:40
+msgid "Look up online"
+msgstr "Look up online"
+
 #: src/pages/settings/NetworkSettings.tsx:199
 msgid "Look up pending transactions with Coinset, so they show before they're confirmed, even after a resync."
 msgstr "Look up pending transactions with Coinset, so they show before they're confirmed, even after a resync."
@@ -3437,13 +3122,9 @@ msgstr "Main navigation"
 msgid "Make sure you have saved your mnemonic. You will not be able to access it later, since it will not be saved in the wallet. You will also not be able to make transactions with this wallet."
 msgstr "Make sure you have saved your mnemonic. You will not be able to access it later, since it will not be saved in the wallet. You will also not be able to make transactions with this wallet."
 
-#: src/components/OfferCard.tsx:193
+#: src/components/OfferCard.tsx:215
 msgid "Maker Fee"
 msgstr "Maker Fee"
-
-#: src/pages/Offers.tsx:241
-#~ msgid "Manage offers"
-#~ msgstr "Manage offers"
 
 #: src/pages/PeerList.tsx:104
 #: src/pages/PeerList.tsx:250
@@ -3451,7 +3132,7 @@ msgstr "Maker Fee"
 msgid "Manually added peer"
 msgstr "Manually added peer"
 
-#: src/components/OfferCard.tsx:269
+#: src/components/OfferCard.tsx:300
 msgid "Marketplaces"
 msgstr "Marketplaces"
 
@@ -3492,10 +3173,6 @@ msgstr "Metadata"
 #: src/pages/CollectionMetaData.tsx:390
 msgid "Metadata Collection ID"
 msgstr "Metadata Collection ID"
-
-#: src/pages/CollectionMetaData.tsx:367
-#~ msgid "Metadata Collection ID copied to clipboard"
-#~ msgstr "Metadata Collection ID copied to clipboard"
 
 #: src/pages/Nft.tsx:712
 msgid "Metadata Hash"
@@ -3545,11 +3222,6 @@ msgstr "Minter {cardName}"
 msgid "Minter DID"
 msgstr "Minter DID"
 
-#: src/pages/Nft.tsx:320
-#: src/pages/CollectionMetaData.tsx:379
-#~ msgid "Minter DID copied to clipboard"
-#~ msgstr "Minter DID copied to clipboard"
-
 #: src/components/NftGroupCard.tsx:389
 msgid "Minter ID copied to clipboard"
 msgstr "Minter ID copied to clipboard"
@@ -3557,10 +3229,6 @@ msgstr "Minter ID copied to clipboard"
 #: src/components/NftPageTitle.tsx:42
 msgid "Minters"
 msgstr "Minters"
-
-#: src/pages/MakeOffer.tsx:405
-#~ msgid "MintGarden Link"
-#~ msgstr "MintGarden Link"
 
 #: src/pages/MintNft.tsx:441
 msgid "Minting"
@@ -3573,8 +3241,8 @@ msgstr "Minting"
 msgid "Minutes"
 msgstr "Minutes"
 
-#: src/components/dialogs/KeyDetailsDialog.tsx:120
-#: src/components/WalletCard.tsx:619
+#: src/components/dialogs/KeyDetailsDialog.tsx:126
+#: src/components/WalletCard.tsx:623
 #: src/pages/CreateWallet.tsx:266
 msgid "Mnemonic"
 msgstr "Mnemonic"
@@ -3627,10 +3295,11 @@ msgstr "My wallets"
 #: src/components/OptionColumns.tsx:37
 #: src/components/TokenCard.tsx:247
 #: src/components/TokenColumns.tsx:59
-#: src/contexts/WalletConnectContext.tsx:1464
+#: src/contexts/WalletConnectContext.tsx:1450
 #: src/pages/CreateProfile.tsx:68
 #: src/pages/DidList.tsx:357
 #: src/pages/IssueToken.tsx:121
+#: src/pages/settings/AgentSettings.tsx:545
 msgid "Name"
 msgstr "Name"
 
@@ -3656,14 +3325,6 @@ msgstr "Name of your wallet"
 msgid "Name, emoji, network, change address and wallet deletion"
 msgstr "Name, emoji, network, change address and wallet deletion"
 
-#: src/components/LabeledItem.tsx:74
-#~ msgid "Navigate to: {0}"
-#~ msgstr "Navigate to: {0}"
-
-#: src/components/LabeledItem.tsx:74
-#~ msgid "Navigate to: {content}"
-#~ msgstr "Navigate to: {content}"
-
 #: src/components/LabeledItem.tsx:75
 msgid "Navigate to: {contentText}"
 msgstr "Navigate to: {contentText}"
@@ -3676,6 +3337,7 @@ msgstr "Navigation menu"
 msgid "Needs verification"
 msgstr "Needs verification"
 
+#: src/components/AgentApprovalDialog.tsx:218
 #: src/components/WalletCard.tsx:573
 #: src/pages/settings/NetworkSettings.tsx:57
 msgid "Network"
@@ -3698,7 +3360,7 @@ msgstr "Network & Sync"
 #: src/pages/MakeOffer.tsx:207
 #: src/pages/MintNft.tsx:425
 #: src/pages/MintOption.tsx:310
-#: src/pages/Offer.tsx:251
+#: src/pages/Offer.tsx:271
 #: src/pages/Send.tsx:478
 msgid "Network Fee"
 msgstr "Network Fee"
@@ -3715,15 +3377,6 @@ msgstr "Network fee amount"
 msgid "Network Fee:"
 msgstr "Network Fee:"
 
-#: src/pages/Settings.tsx:450
-#~ msgid "Network ID"
-#~ msgstr "Network ID"
-
-#: src/components/Layout.tsx:71
-#: src/components/Header.tsx:119
-#~ msgid "Network status"
-#~ msgstr "Network status"
-
 #: src/pages/Settings.tsx:93
 msgid "Network, peers and syncing"
 msgstr "Network, peers and syncing"
@@ -3731,6 +3384,10 @@ msgstr "Network, peers and syncing"
 #: src/components/OfferExpiry.tsx:17
 msgid "Never expires"
 msgstr "Never expires"
+
+#: src/pages/settings/AgentSettings.tsx:55
+msgid "Never used"
+msgstr "Never used"
 
 #: src/components/HandleChangeDialog.tsx:68
 msgid "New address"
@@ -3766,10 +3423,6 @@ msgstr "NFT"
 #: src/components/NftCard.tsx:322
 msgid "NFT artwork for {nftName}"
 msgstr "NFT artwork for {nftName}"
-
-#: src/components/NftCard.tsx:222
-#~ msgid "NFT artwork for unnamed NFT"
-#~ msgstr "NFT artwork for unnamed NFT"
 
 #: src/pages/NftList.tsx:200
 msgid "NFT Collection"
@@ -3811,14 +3464,6 @@ msgstr "NFT offers"
 msgid "NFT Offers"
 msgstr "NFT Offers"
 
-#: src/components/NftCard.tsx:274
-#~ msgid "NFT options"
-#~ msgstr "NFT options"
-
-#: src/components/OfferCard.tsx:379
-#~ msgid "NFT preview"
-#~ msgstr "NFT preview"
-
 #: src/pages/Nft.tsx:185
 msgid "NFT Preview"
 msgstr "NFT Preview"
@@ -3834,7 +3479,7 @@ msgstr "NFT view options"
 msgid "NFTs"
 msgstr "NFTs"
 
-#: src/lib/exportNfts.ts:115
+#: src/lib/exportNfts.ts:107
 msgid "NFTs exported successfully"
 msgstr "NFTs exported successfully"
 
@@ -3842,13 +3487,17 @@ msgstr "NFTs exported successfully"
 msgid "No"
 msgstr "No"
 
-#: src/pages/settings/ConnectionSettings.tsx:77
+#: src/pages/settings/ConnectionSettings.tsx:91
 msgid "No active sessions"
 msgstr "No active sessions"
 
 #: src/components/WalletCard.tsx:182
 msgid "No address found"
 msgstr "No address found"
+
+#: src/pages/settings/AgentSettings.tsx:288
+msgid "No agents yet."
+msgstr "No agents yet."
 
 #: src/components/ConfirmationDialog.tsx:410
 msgid "No assets being sent to external recipients."
@@ -3902,10 +3551,6 @@ msgstr "No Grouping"
 msgid "No handles have been resolved yet. Enter an @handle as a recipient to resolve it."
 msgstr "No handles have been resolved yet. Enter an @handle as a recipient to resolve it."
 
-#: src/pages/CollectionMetaData.tsx:298
-#~ msgid "No Icon"
-#~ msgstr "No Icon"
-
 #: src/components/selectors/SearchableSelect.tsx:113
 msgid "No items found."
 msgstr "No items found."
@@ -3914,7 +3559,7 @@ msgstr "No items found."
 msgid "No matching log entries found"
 msgstr "No matching log entries found"
 
-#: src/components/selectors/NftPicker.tsx:65
+#: src/components/selectors/NftPicker.tsx:57
 msgid "No NFTs found."
 msgstr "No NFTs found."
 
@@ -3930,7 +3575,7 @@ msgstr "No NFTs offered or details unavailable."
 msgid "No NFTs requested or details unavailable."
 msgstr "No NFTs requested or details unavailable."
 
-#: src/lib/exportNfts.ts:56
+#: src/lib/exportNfts.ts:48
 msgid "No NFTs to export"
 msgstr "No NFTs to export"
 
@@ -3950,6 +3595,10 @@ msgstr "No options found."
 #: src/lib/exportOptions.ts:10
 msgid "No options to export"
 msgstr "No options to export"
+
+#: src/components/AgentPermissionsPanel.tsx:92
+msgid "No permissions are available."
+msgstr "No permissions are available."
 
 #: src/hooks/useScannerOrClipboard.ts:42
 msgid "No QR code found in that image."
@@ -3976,13 +3625,17 @@ msgstr "No tokens match. Paste an asset ID to request any CAT."
 msgid "No tokens to export"
 msgstr "No tokens to export"
 
-#: src/pages/Settings.tsx:184
-#~ msgid "No Wallet Connected"
-#~ msgstr "No Wallet Connected"
+#: src/components/selectors/NftPicker.tsx:56
+msgid "No visible NFT matches this ID."
+msgstr "No visible NFT matches this ID."
+
+#: src/components/AgentPermissionsPanel.tsx:129
+msgid "No wallets found."
+msgstr "No wallets found."
 
 #: src/components/AssignNftDialog.tsx:99
-#: src/contexts/WalletConnectContext.tsx:1680
-#: src/contexts/WalletConnectContext.tsx:1709
+#: src/contexts/WalletConnectContext.tsx:1666
+#: src/contexts/WalletConnectContext.tsx:1695
 msgid "None"
 msgstr "None"
 
@@ -3991,7 +3644,7 @@ msgid "None of the selected offers are active"
 msgstr "None of the selected offers are active"
 
 #: src/components/OfferOptions.tsx:84
-#: src/contexts/WalletConnectContext.tsx:1407
+#: src/contexts/WalletConnectContext.tsx:1393
 msgid "Normal"
 msgstr "Normal"
 
@@ -4046,7 +3699,7 @@ msgid "Not verified yet"
 msgstr "Not verified yet"
 
 #: src/components/contacts/ContactDialog.tsx:227
-#: src/contexts/WalletConnectContext.tsx:1484
+#: src/contexts/WalletConnectContext.tsx:1470
 #: src/pages/Transactions.tsx:179
 msgid "Note"
 msgstr "Note"
@@ -4063,10 +3716,6 @@ msgstr "Nothing offered."
 msgid "Nothing requested."
 msgstr "Nothing requested."
 
-#: src/pages/Settings.tsx:649
-#~ msgid "Number of addresses to generate at once"
-#~ msgstr "Number of addresses to generate at once"
-
 #: src/pages/settings/NetworkSettings.tsx:117
 msgid "Number of peers to maintain connections with"
 msgstr "Number of peers to maintain connections with"
@@ -4075,19 +3724,15 @@ msgstr "Number of peers to maintain connections with"
 msgid "Off"
 msgstr "Off"
 
-#: src/components/OfferCard.tsx:65
+#: src/components/OfferCard.tsx:68
 msgid "Offer"
 msgstr "Offer"
-
-#: src/components/confirmations/CancelOfferConfirmation.tsx:69
-#~ msgid "Offer {0}"
-#~ msgstr "Offer {0}"
 
 #: src/components/confirmations/CancelOfferConfirmation.tsx:75
 msgid "Offer {offerNumber}"
 msgstr "Offer {offerNumber}"
 
-#: src/components/OfferCard.tsx:78
+#: src/components/OfferCard.tsx:81
 msgid "Offer copied to clipboard"
 msgstr "Offer copied to clipboard"
 
@@ -4096,7 +3741,7 @@ msgid "Offer Created"
 msgstr "Offer Created"
 
 #: src/components/confirmations/CancelOfferConfirmation.tsx:80
-#: src/components/OfferCard.tsx:103
+#: src/components/OfferCard.tsx:123
 msgid "Offer Details"
 msgstr "Offer Details"
 
@@ -4120,30 +3765,18 @@ msgstr "Offer Settings"
 msgid "Offer view options"
 msgstr "Offer view options"
 
-#: src/components/OfferCard.tsx:252
+#: src/components/OfferCard.tsx:281
 #: src/components/OfferOptions.tsx:125
 #: src/components/OfferTileCard.tsx:56
 msgid "Offered"
 msgstr "Offered"
 
-#: src/pages/MakeOffer.tsx:83
-#~ msgid "Offered {0} amount must be a positive number."
-#~ msgstr "Offered {0} amount must be a positive number."
-
 #: src/pages/Nft.tsx:473
 msgid "Offered in exchange:"
 msgstr "Offered in exchange:"
 
-#: src/pages/MakeOffer.tsx:83
-#~ msgid "Offered XCH amount must be a positive number."
-#~ msgstr "Offered XCH amount must be a positive number."
-
-#: src/components/CoinList.tsx:286
-#~ msgid "Offered..."
-#~ msgstr "Offered..."
-
 #: src/components/confirmations/CancelOfferConfirmation.tsx:106
-#: src/contexts/WalletConnectContext.tsx:1061
+#: src/contexts/WalletConnectContext.tsx:1058
 msgid "Offering"
 msgstr "Offering"
 
@@ -4160,10 +3793,6 @@ msgstr "Offers Created"
 #: src/pages/Nft.tsx:459
 msgid "Offers Requesting This NFT"
 msgstr "Offers Requesting This NFT"
-
-#: src/pages/MakeOffer.tsx:421
-#~ msgid "Ok"
-#~ msgstr "Ok"
 
 #: src/components/dialogs/MigrationDialog.tsx:66
 msgid "OK"
@@ -4189,7 +3818,7 @@ msgstr "One offer"
 msgid "One offer per NFT"
 msgstr "One offer per NFT"
 
-#: src/contexts/WalletConnectContext.tsx:1629
+#: src/contexts/WalletConnectContext.tsx:1615
 msgid "Only connect if you trust this site and opened the connection yourself."
 msgstr "Only connect if you trust this site and opened the connection yourself."
 
@@ -4202,7 +3831,7 @@ msgstr "Only handles you've looked up, or that this wallet owns, are shown. Hand
 msgid "Only issue a revocable CAT if you understand the risks. Sage cannot revoke it; revocation currently requires external tools."
 msgstr "Only issue a revocable CAT if you understand the risks. Sage cannot revoke it; revocation currently requires external tools."
 
-#: src/contexts/WalletConnectContext.tsx:1420
+#: src/contexts/WalletConnectContext.tsx:1406
 msgid "Only offers that are:"
 msgstr "Only offers that are:"
 
@@ -4271,10 +3900,6 @@ msgstr "Option contract not found"
 msgid "Option Contracts"
 msgstr "Option Contracts"
 
-#: src/pages/MintOption.tsx:145
-#~ msgid "Option Contracts are an experimental feature that will lock up your underlying assets until expiration or exercise. Support in other apps is limited at this time."
-#~ msgstr "Option Contracts are an experimental feature that will lock up your underlying assets until expiration or exercise. Support in other apps is limited at this time."
-
 #: src/pages/MintOption.tsx:199
 msgid "Option Contracts are experimental and support in other apps is limited."
 msgstr "Option Contracts are experimental and support in other apps is limited."
@@ -4342,6 +3967,10 @@ msgstr "Options for {nftName}"
 msgid "or paste an offer with"
 msgstr "or paste an offer with"
 
+#: src/components/AgentTokenSetup.tsx:58
+msgid "Other"
+msgstr "Other"
+
 #: src/components/contacts/ContactStatusBadge.tsx:32
 msgid "Outdated"
 msgstr "Outdated"
@@ -4355,10 +3984,6 @@ msgstr "Outline"
 msgid "Output Count"
 msgstr "Output Count"
 
-#: src/pages/Settings.tsx:1209
-#~ msgid "Override Delta Sync"
-#~ msgstr "Override Delta Sync"
-
 #: src/pages/settings/WalletSettings.tsx:224
 msgid "Override Network"
 msgstr "Override Network"
@@ -4366,10 +3991,6 @@ msgstr "Override Network"
 #: src/pages/settings/WalletSettings.tsx:227
 msgid "Override the default network for this wallet"
 msgstr "Override the default network for this wallet"
-
-#: src/pages/Settings.tsx:1210
-#~ msgid "Override the default of whether to sync old blocks"
-#~ msgstr "Override the default of whether to sync old blocks"
 
 #: src/pages/OptionList.tsx:139
 msgid "Owned"
@@ -4383,10 +4004,6 @@ msgstr "Owned Coins"
 msgid "Owner DID"
 msgstr "Owner DID"
 
-#: src/pages/Nft.tsx:348
-#~ msgid "Owner DID copied to clipboard"
-#~ msgstr "Owner DID copied to clipboard"
-
 #: src/components/NftPageTitle.tsx:40
 msgid "Owner Profiles"
 msgstr "Owner Profiles"
@@ -4395,26 +4012,13 @@ msgstr "Owner Profiles"
 msgid "Ownership"
 msgstr "Ownership"
 
-#: src/components/Pagination.tsx:51
-#: src/components/Pagination.tsx:52
-#~ msgid "Page"
-#~ msgstr "Page"
-
 #: src/components/Pagination.tsx:103
 msgid "Page {page}"
 msgstr "Page {page}"
 
-#: src/pages/OptionList.tsx:165
-#~ msgid "Page {page} of {0}"
-#~ msgstr "Page {page} of {0}"
-
 #: src/pages/OptionList.tsx:227
 msgid "Page {page} of {pageCount}"
 msgstr "Page {page} of {pageCount}"
-
-#: src/components/Pagination.tsx:84
-#~ msgid "Page size"
-#~ msgstr "Page size"
 
 #: src/pages/settings/WalletSettings.tsx:564
 msgid "Page Size"
@@ -4438,7 +4042,7 @@ msgstr "Paid by you when the offer is taken. Required if you are only requesting
 
 #: src/components/OfferOptions.tsx:85
 #: src/components/PartialOfferProgress.tsx:22
-#: src/contexts/WalletConnectContext.tsx:1407
+#: src/contexts/WalletConnectContext.tsx:1393
 msgid "Partial"
 msgstr "Partial"
 
@@ -4459,33 +4063,21 @@ msgstr "Paste from clipboard"
 msgid "Paste spend bundle JSON"
 msgstr "Paste spend bundle JSON"
 
-#: src/pages/Settings.tsx:172
-#~ msgid "Paste WalletConnect URI"
-#~ msgstr "Paste WalletConnect URI"
-
-#: src/pages/Offers.tsx:200
-#~ msgid "Paste your offer string here..."
-#~ msgstr "Paste your offer string here..."
-
-#: src/pages/Offers.tsx:241
-#~ msgid "Paste your offer string or Dexie URL here..."
-#~ msgstr "Paste your offer string or Dexie URL here..."
-
-#: src/components/dialogs/ViewOfferDialog.tsx:43
-#~ msgid "Paste your offer string or offer URL here..."
-#~ msgstr "Paste your offer string or offer URL here..."
-
 #: src/components/dialogs/ViewOfferDialog.tsx:43
 msgid "Paste your offer string or URL here..."
 msgstr "Paste your offer string or URL here..."
 
+#: src/pages/settings/AgentSettings.tsx:323
+msgid "Pause"
+msgstr "Pause"
+
+#: src/pages/settings/AgentSettings.tsx:302
+msgid "Paused"
+msgstr "Paused"
+
 #: src/components/confirmations/TakeOfferConfirmation.tsx:53
 msgid "Paying"
 msgstr "Paying"
-
-#: src/pages/PeerList.tsx:211
-#~ msgid "Peak Height"
-#~ msgstr "Peak Height"
 
 #: src/components/Nav.tsx:183
 msgid "peer"
@@ -4506,7 +4098,7 @@ msgstr "Peers"
 #: src/components/CoinList.tsx:314
 #: src/components/OptionColumns.tsx:160
 #: src/components/TransactionColumns.tsx:60
-#: src/contexts/WalletConnectContext.tsx:1401
+#: src/contexts/WalletConnectContext.tsx:1387
 #: src/pages/Option.tsx:126
 msgid "Pending"
 msgstr "Pending"
@@ -4526,13 +4118,13 @@ msgstr "Pending..."
 msgid "Permanently Burned"
 msgstr "Permanently Burned"
 
-#: src/components/WalletCard.tsx:382
-#~ msgid "Permanently Delete"
-#~ msgstr "Permanently Delete"
-
 #: src/components/WalletCard.tsx:451
 msgid "Permanently delete {name} ({fingerprint}) and its local wallet databases for all networks from this device? This cannot be undone. Shared contacts and backups remain. Deletion does not change blockchain records or unlock funds."
 msgstr "Permanently delete {name} ({fingerprint}) and its local wallet databases for all networks from this device? This cannot be undone. Shared contacts and backups remain. Deletion does not change blockchain records or unlock funds."
+
+#: src/components/AgentPermissionsPanel.tsx:75
+msgid "Permissions"
+msgstr "Permissions"
 
 #: src/components/ExpirationInput.tsx:161
 msgid "Pick expiration date and time"
@@ -4549,10 +4141,6 @@ msgstr "Please review the details of your offer(s) before proceeding."
 #: src/components/ConfirmationDialog.tsx:164
 msgid "Please review the transaction details before submitting."
 msgstr "Please review the transaction details before submitting."
-
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:271
-#~ msgid "Please wait while {0} being{1}{2}..."
-#~ msgstr "Please wait while {0} being{1}{2}..."
 
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:277
 msgid "Please wait while your offer is being created and uploaded..."
@@ -4579,9 +4167,14 @@ msgid "Please wait while your offers are being uploaded..."
 msgstr "Please wait while your offers are being uploaded..."
 
 #: src/pages/PeerList.tsx:142
-#: src/pages/settings/ConnectionSettings.tsx:229
+#: src/pages/settings/AgentSettings.tsx:216
+#: src/pages/settings/ConnectionSettings.tsx:307
 msgid "Port"
 msgstr "Port"
+
+#: src/pages/settings/AgentSettings.tsx:242
+msgid "Port must be between {MIN_AGENT_PORT} and {MAX_AGENT_PORT}."
+msgstr "Port must be between {MIN_AGENT_PORT} and {MAX_AGENT_PORT}."
 
 #: src/pages/PeerList.tsx:277
 msgid "Port:"
@@ -4595,9 +4188,9 @@ msgstr "Position the QR code within the frame"
 msgid "Pre-split Coins"
 msgstr "Pre-split Coins"
 
-#: src/pages/Settings.tsx:289
-#~ msgid "Preferences"
-#~ msgstr "Preferences"
+#: src/pages/settings/ConnectionSettings.tsx:230
+msgid "Prepare only"
+msgstr "Prepare only"
 
 #: src/pages/IssueToken.tsx:262
 msgid "Preparing transaction…"
@@ -4606,10 +4199,6 @@ msgstr "Preparing transaction…"
 #: src/pages/Addresses.tsx:221
 msgid "Press Enter to check the address after typing"
 msgstr "Press Enter to check the address after typing"
-
-#: src/pages/PeerList.tsx:396
-#~ msgid "Prevents the peer from being banned."
-#~ msgstr "Prevents the peer from being banned."
 
 #: src/pages/Themes.tsx:142
 msgid "Preview of the current theme's color palette and styling."
@@ -4633,10 +4222,6 @@ msgstr "Previous page"
 msgid "Price"
 msgstr "Price"
 
-#: src/components/TokenColumns.tsx:138
-#~ msgid "Price (USD)"
-#~ msgstr "Price (USD)"
-
 #: src/pages/settings/GeneralSettings.tsx:47
 msgid "Price Lookups"
 msgstr "Price Lookups"
@@ -4654,7 +4239,7 @@ msgstr "Prices"
 msgid "Primary"
 msgstr "Primary"
 
-#: src/pages/Offer.tsx:72
+#: src/pages/Offer.tsx:75
 msgid "Processing offer data..."
 msgstr "Processing offer data..."
 
@@ -4695,10 +4280,6 @@ msgstr "Profile is required"
 msgid "Profile name"
 msgstr "Profile name"
 
-#: src/pages/DidNfts.tsx:80
-#~ msgid "Profile NFTs"
-#~ msgstr "Profile NFTs"
-
 #: src/components/Nav.tsx:70
 #: src/pages/DidList.tsx:69
 msgid "Profiles"
@@ -4723,10 +4304,6 @@ msgstr "Public key"
 msgid "Public Key"
 msgstr "Public Key"
 
-#: src/components/AddressList.tsx:54
-#~ msgid "Public key copied to clipboard"
-#~ msgstr "Public key copied to clipboard"
-
 #: src/components/StyledQrCode.tsx:135
 msgid "QR Code"
 msgstr "QR Code"
@@ -4738,6 +4315,14 @@ msgstr "Quit Sage"
 #: src/components/NftCard.tsx:553
 msgid "Re-downloading NFT data"
 msgstr "Re-downloading NFT data"
+
+#: src/components/AgentPermissionsPanel.tsx:38
+msgid "Read"
+msgstr "Read"
+
+#: src/pages/settings/ConnectionSettings.tsx:234
+msgid "Read-only"
+msgstr "Read-only"
 
 #: src/components/Layout.tsx:60
 msgid "Read-only wallet"
@@ -4751,17 +4336,9 @@ msgstr "Read-only wallet — transactions require private keys"
 msgid "Read-only wallets cannot sign"
 msgstr "Read-only wallets cannot sign"
 
-#: src/components/NftCard.tsx:268
-#~ msgid "Reassign Profile"
-#~ msgstr "Reassign Profile"
-
 #: src/components/TokenCard.tsx:157
 msgid "Receive"
 msgstr "Receive"
-
-#: src/pages/Token.tsx:137
-#~ msgid "Receive {0}"
-#~ msgstr "Receive {0}"
 
 #: src/components/QRCodeDialog.tsx:99
 #: src/pages/Addresses.tsx:103
@@ -4782,11 +4359,7 @@ msgstr "Received"
 msgid "Receiving"
 msgstr "Receiving"
 
-#: src/components/NftOptions.tsx:258
-#~ msgid "Recent"
-#~ msgstr "Recent"
-
-#: src/contexts/WalletConnectContext.tsx:1472
+#: src/contexts/WalletConnectContext.tsx:1458
 msgid "Recipient"
 msgstr "Recipient"
 
@@ -4817,10 +4390,6 @@ msgstr "Redownload"
 msgid "Redownload {nftName}"
 msgstr "Redownload {nftName}"
 
-#: src/components/NftCard.tsx:382
-#~ msgid "Redownloading NFT data"
-#~ msgstr "Redownloading NFT data"
-
 #: src/pages/settings/WalletSettings.tsx:520
 msgid "Refresh"
 msgstr "Refresh"
@@ -4835,9 +4404,14 @@ msgstr "Refresh Info"
 msgid "Refreshing token info..."
 msgstr "Refreshing token info..."
 
-#: src/contexts/WalletConnectContext.tsx:1717
+#: src/components/AgentApprovalDialog.tsx:332
+#: src/contexts/WalletConnectContext.tsx:1703
 msgid "Reject"
 msgstr "Reject"
+
+#: src/components/AgentApprovalDialog.tsx:324
+msgid "Reject and pause agent"
+msgstr "Reject and pause agent"
 
 #: src/components/PartialOfferDetails.tsx:68
 msgid "Remaining"
@@ -4885,22 +4459,14 @@ msgstr "Reopen your wallet and try again."
 msgid "Request this asset ID"
 msgstr "Request this asset ID"
 
-#: src/components/OfferCard.tsx:230
+#: src/components/OfferCard.tsx:257
 #: src/components/OfferOptions.tsx:128
 #: src/components/OfferTileCard.tsx:60
 msgid "Requested"
 msgstr "Requested"
 
-#: src/pages/MakeOffer.tsx:91
-#~ msgid "Requested {0} amount must be a positive number."
-#~ msgstr "Requested {0} amount must be a positive number."
-
-#: src/pages/MakeOffer.tsx:91
-#~ msgid "Requested XCH amount must be a positive number."
-#~ msgstr "Requested XCH amount must be a positive number."
-
 #: src/components/confirmations/CancelOfferConfirmation.tsx:119
-#: src/contexts/WalletConnectContext.tsx:1067
+#: src/contexts/WalletConnectContext.tsx:1064
 msgid "Requesting"
 msgstr "Requesting"
 
@@ -4908,7 +4474,7 @@ msgstr "Requesting"
 msgid "Requesting in exchange:"
 msgstr "Requesting in exchange:"
 
-#: src/contexts/WalletConnectContext.tsx:1692
+#: src/contexts/WalletConnectContext.tsx:1678
 msgid "Requests it may make"
 msgstr "Requests it may make"
 
@@ -4917,11 +4483,11 @@ msgid "Require biometrics for sensitive actions"
 msgstr "Require biometrics for sensitive actions"
 
 #: src/components/PartialOfferDetails.tsx:100
-#: src/contexts/WalletConnectContext.tsx:1087
+#: src/contexts/WalletConnectContext.tsx:1084
 msgid "Required Fee Per Fill"
 msgstr "Required Fee Per Fill"
 
-#: src/contexts/WalletConnectContext.tsx:746
+#: src/contexts/WalletConnectContext.tsx:741
 #: src/pages/settings/AppearanceSettings.tsx:40
 msgid "Reset"
 msgstr "Reset"
@@ -4955,6 +4521,10 @@ msgstr "Restart Sage for the new log level to apply."
 msgid "Result"
 msgstr "Result"
 
+#: src/pages/settings/AgentSettings.tsx:321
+msgid "Resume"
+msgstr "Resume"
+
 #: src/components/dialogs/ResyncDialog.tsx:47
 #: src/components/dialogs/ResyncDialog.tsx:120
 #: src/pages/settings/WalletSettings.tsx:586
@@ -4962,17 +4532,9 @@ msgstr "Result"
 msgid "Resync"
 msgstr "Resync"
 
-#: src/pages/Login.tsx:418
-#~ msgid "Resync ({network})"
-#~ msgstr "Resync ({network})"
-
 #: src/components/WalletCard.tsx:375
 msgid "Resync ({networkId})"
 msgstr "Resync ({networkId})"
-
-#: src/pages/Login.tsx:466
-#~ msgid "Resync on {network}"
-#~ msgstr "Resync on {network}"
 
 #: src/components/dialogs/ResyncDialog.tsx:45
 msgid "Resync on {networkId}"
@@ -5007,7 +4569,7 @@ msgstr "Review the spend bundle below. You can add this wallet's signature, copy
 msgid "Revocable"
 msgstr "Revocable"
 
-#: src/components/Assets.tsx:145
+#: src/components/Assets.tsx:148
 msgid "Revocable by"
 msgstr "Revocable by"
 
@@ -5021,11 +4583,36 @@ msgstr "Revocable CAT"
 msgid "Revocable CAT Warning"
 msgstr "Revocable CAT Warning"
 
+#: src/pages/settings/AgentSettings.tsx:342
+#: src/pages/settings/AgentSettings.tsx:381
+msgid "Revoke"
+msgstr "Revoke"
+
+#: src/pages/settings/AgentSettings.tsx:371
+msgid "Revoke {revokingName}? Its token will stop working immediately."
+msgstr "Revoke {revokingName}? Its token will stop working immediately."
+
+#: src/pages/settings/AgentSettings.tsx:368
+msgid "Revoke agent"
+msgstr "Revoke agent"
+
+#: src/pages/settings/AgentSettings.tsx:615
+msgid "Rotate token"
+msgstr "Rotate token"
+
+#: src/components/ui/data-table.tsx:98
+msgid "row"
+msgstr "row"
+
+#: src/components/ui/data-table.tsx:99
+msgid "rows"
+msgstr "rows"
+
 #: src/pages/Nft.tsx:451
 msgid "Royalties {royaltyPercentage}%"
 msgstr "Royalties {royaltyPercentage}%"
 
-#: src/components/Assets.tsx:169
+#: src/components/Assets.tsx:172
 msgid "royalty"
 msgstr "royalty"
 
@@ -5033,27 +4620,31 @@ msgstr "royalty"
 msgid "Royalty Address"
 msgstr "Royalty Address"
 
-#: src/pages/Nft.tsx:399
-#~ msgid "Royalty address copied to clipboard"
-#~ msgstr "Royalty address copied to clipboard"
-
 #: src/pages/MintNft.tsx:318
 msgid "Royalty Percent"
 msgstr "Royalty Percent"
 
-#: src/components/Assets.tsx:181
+#: src/components/Assets.tsx:184
 msgid "royalty to"
 msgstr "royalty to"
 
-#: src/pages/settings/ConnectionSettings.tsx:154
+#: src/pages/settings/ConnectionSettings.tsx:168
 msgid "RPC Server"
 msgstr "RPC Server"
 
-#: src/pages/settings/ConnectionSettings.tsx:181
+#: src/pages/settings/ConnectionSettings.tsx:186
 msgid "Run on startup"
 msgstr "Run on startup"
 
-#: src/pages/settings/ConnectionSettings.tsx:164
+#: src/components/AgentTokenSetup.tsx:65
+msgid "Run this in the folder where you use Claude Code."
+msgstr "Run this in the folder where you use Claude Code."
+
+#: src/components/AgentTokenSetup.tsx:74
+msgid "Run this, then start Codex in the same terminal."
+msgstr "Run this, then start Codex in the same terminal."
+
+#: src/pages/settings/SettingsSection.tsx:51
 msgid "Running"
 msgstr "Running"
 
@@ -5080,6 +4671,7 @@ msgid "Sage is up to date."
 msgstr "Sage is up to date."
 
 #: src/components/contacts/ContactDialog.tsx:248
+#: src/pages/settings/AgentSettings.tsx:626
 msgid "Save"
 msgstr "Save"
 
@@ -5099,9 +4691,9 @@ msgstr "Save as Contact"
 msgid "Save mnemonic"
 msgstr "Save mnemonic"
 
-#: src/pages/ViewOffer.tsx:114
-#~ msgid "Save Offer"
-#~ msgstr "Save Offer"
+#: src/pages/settings/AgentSettings.tsx:612
+msgid "Save or cancel your changes before rotating the token."
+msgstr "Save or cancel your changes before rotating the token."
 
 #: src/pages/Nft.tsx:260
 msgid "Save Theme"
@@ -5155,23 +4747,11 @@ msgstr "Scan QR code from an image"
 msgid "Scan QR code with the camera"
 msgstr "Scan QR code with the camera"
 
-#: src/pages/Offers.tsx:572
-#~ msgid "Scan this QR code to view the offer"
-#~ msgstr "Scan this QR code to view the offer"
-
 #: src/components/OfferOptions.tsx:106
 msgid "Search by asset, ticker, or ID"
 msgstr "Search by asset, ticker, or ID"
 
-#: src/components/selectors/NftSelector.tsx:209
-#~ msgid "Search by name or enter NFT ID"
-#~ msgstr "Search by name or enter NFT ID"
-
-#: src/components/selectors/OptionSelector.tsx:199
-#~ msgid "Search by name or enter Option ID"
-#~ msgstr "Search by name or enter Option ID"
-
-#: src/components/selectors/NftPicker.tsx:62
+#: src/components/selectors/NftPicker.tsx:54
 msgid "Search by name or paste an NFT ID"
 msgstr "Search by name or paste an NFT ID"
 
@@ -5188,25 +4768,9 @@ msgstr "Search by name, note, handle or address"
 msgid "Search contacts"
 msgstr "Search contacts"
 
-#: src/pages/TokenList.tsx:162
-#: src/pages/TokenList.tsx:163
-#~ msgid "Search for a token"
-#~ msgstr "Search for a token"
-
 #: src/pages/settings/AboutSettings.tsx:389
 msgid "Search logs..."
 msgstr "Search logs..."
-
-#: src/components/NftOptions.tsx:61
-#: src/components/NftOptions.tsx:62
-#~ msgid "Search NFTs"
-#~ msgstr "Search NFTs"
-
-#: src/components/NftOptions.tsx:106
-#: src/components/NftOptions.tsx:107
-#: src/components/NftOptions.tsx:108
-#~ msgid "Search NFTs by name..."
-#~ msgstr "Search NFTs by name..."
 
 #: src/components/NftOptions.tsx:103
 msgid "Search NFTs..."
@@ -5302,6 +4866,10 @@ msgstr "Select all offers on this page"
 msgid "Select asset"
 msgstr "Select asset"
 
+#: src/pages/settings/AgentSettings.tsx:584
+msgid "Select at least one wallet, or choose All wallets."
+msgstr "Select at least one wallet, or choose All wallets."
+
 #: src/components/CoinList.tsx:45
 msgid "Select coin row"
 msgstr "Select coin row"
@@ -5337,14 +4905,6 @@ msgstr "Select NFT"
 msgid "Select offer"
 msgstr "Select offer"
 
-#: src/components/selectors/OptionSelector.tsx:198
-#~ msgid "Select option"
-#~ msgstr "Select option"
-
-#: src/components/selectors/OptionSelector.tsx:170
-#~ msgid "Select Option"
-#~ msgstr "Select Option"
-
 #: src/components/Pagination.tsx:72
 msgid "Select page number"
 msgstr "Select page number"
@@ -5360,33 +4920,13 @@ msgstr "Select profile"
 msgid "Select row"
 msgstr "Select row"
 
-#: src/pages/MintOption.tsx:163
-#~ msgid "Select the asset that you want to lock up in the option."
-#~ msgstr "Select the asset that you want to lock up in the option."
-
 #: src/pages/MintOption.tsx:216
 msgid "Select the asset that you want to lock up."
 msgstr "Select the asset that you want to lock up."
 
-#: src/pages/Swap.tsx:254
-#~ msgid "Select the asset that you want to pay."
-#~ msgstr "Select the asset that you want to pay."
-
-#: src/pages/Swap.tsx:332
-#~ msgid "Select the asset that you want to receive."
-#~ msgstr "Select the asset that you want to receive."
-
-#: src/pages/MintOption.tsx:201
-#~ msgid "Select the asset that you want to request as the strike price."
-#~ msgstr "Select the asset that you want to request as the strike price."
-
 #: src/pages/MintOption.tsx:267
 msgid "Select the asset that you want to request."
 msgstr "Select the asset that you want to request."
-
-#: src/components/selectors/TokenSelector.tsx:171
-#~ msgid "Select Token"
-#~ msgstr "Select Token"
 
 #: src/components/selectors/TokenPicker.tsx:223
 msgid "Selected"
@@ -5412,6 +4952,10 @@ msgstr "Selected offers actions"
 #: src/components/confirmations/NftConfirmation.tsx:97
 msgid "Selected Profile"
 msgstr "Selected Profile"
+
+#: src/components/AgentPermissionsPanel.tsx:128
+msgid "Selected wallets only"
+msgstr "Selected wallets only"
 
 #: src/components/MultiSelectActionBar.tsx:57
 msgid "Selection options"
@@ -5447,16 +4991,12 @@ msgstr "Sending"
 #. js-lingui-explicit-id
 #: src/components/ConfirmationDialog.tsx:358
 msgid "sending_to_recipients"
-msgstr "Sending <0>{0}</0> to <1>{1}</1> recipients"
+msgstr "Sending <0>{groupLabel}</0> to <1>{recipientCount}</1> recipients"
 
 #: src/components/AmountCell.tsx:35
 #: src/pages/Transaction.tsx:113
 msgid "Sent"
 msgstr "Sent"
-
-#: src/pages/Settings.tsx:1268
-#~ msgid "Set a custom address to send change to"
-#~ msgstr "Set a custom address to send change to"
 
 #: src/pages/settings/TransactionSettings.tsx:107
 msgid "Set a default clawback time for transactions"
@@ -5486,11 +5026,11 @@ msgstr "Settings sections"
 msgid "Share marketplace link"
 msgstr "Share marketplace link"
 
-#: src/components/OfferCard.tsx:122
+#: src/components/OfferCard.tsx:142
 msgid "Share offer"
 msgstr "Share offer"
 
-#: src/components/OfferCard.tsx:272
+#: src/components/OfferCard.tsx:303
 msgid "Share your offer on these marketplaces."
 msgstr "Share your offer on these marketplaces."
 
@@ -5504,10 +5044,6 @@ msgstr "Share your offer on these marketplaces."
 #: src/pages/DidList.tsx:330
 msgid "Show"
 msgstr "Show"
-
-#: src/components/OptionCard.tsx:162
-#~ msgid "Show {0}"
-#~ msgstr "Show {0}"
 
 #: src/components/NftGroupCard.tsx:341
 msgid "Show {cardName}"
@@ -5526,14 +5062,6 @@ msgstr "Show {optionName}"
 msgid "Show {size} items per page"
 msgstr "Show {size} items per page"
 
-#: src/components/CoinList.tsx:267
-#~ msgid "Show all coins"
-#~ msgstr "Show all coins"
-
-#: src/components/NftGroupCard.tsx:220
-#~ msgid "Show collection"
-#~ msgstr "Show collection"
-
 #: src/pages/Addresses.tsx:238
 msgid "Show hardened addresses"
 msgstr "Show hardened addresses"
@@ -5541,19 +5069,6 @@ msgstr "Show hardened addresses"
 #: src/components/NftOptions.tsx:208
 msgid "Show hidden items"
 msgstr "Show hidden items"
-
-#: src/components/NftOptions.tsx:242
-#~ msgid "Show Hidden Items"
-#~ msgstr "Show Hidden Items"
-
-#: src/components/NftOptions.tsx:204
-#: src/components/NftOptions.tsx:207
-#~ msgid "Show hidden NFTs"
-#~ msgstr "Show hidden NFTs"
-
-#: src/pages/TokenList.tsx:250
-#~ msgid "Show hidden tokens"
-#~ msgstr "Show hidden tokens"
 
 #: src/components/selectors/MultiAssetPicker.tsx:180
 #: src/components/selectors/TokenPicker.tsx:240
@@ -5564,42 +5079,17 @@ msgstr "Show more"
 msgid "Show spent coins"
 msgstr "Show spent coins"
 
-#: src/components/CoinList.tsx:267
-#~ msgid "Show unspent coins only"
-#~ msgstr "Show unspent coins only"
-
 #: src/components/TokenOptions.tsx:151
 msgid "Show Zero Balance Tokens"
 msgstr "Show Zero Balance Tokens"
-
-#: src/pages/TokenList.tsx:212
-#: src/pages/TokenList.tsx:215
-#~ msgid "Show zero balances"
-#~ msgstr "Show zero balances"
-
-#: src/components/AddressList.tsx:100
-#~ msgid "Showing {0} of {totalDerivations} addresses"
-#~ msgstr "Showing {0} of {totalDerivations} addresses"
-
-#: src/components/ui/data-table.tsx:79
-#~ msgid "Showing {length} {0}"
-#~ msgstr "Showing {length} {0}"
 
 #: src/components/ui/data-table.tsx:117
 msgid "Showing {length} {rowLabelText}"
 msgstr "Showing {length} {rowLabelText}"
 
-#: src/components/ui/data-table.tsx:78
-#~ msgid "Showing {length} of {0} {rowLabelPlural}"
-#~ msgstr "Showing {length} of {0} {rowLabelPlural}"
-
 #: src/components/ui/data-table.tsx:116
-msgid "Showing {length} of {maxRows} {rowLabelPlural}"
-msgstr "Showing {length} of {maxRows} {rowLabelPlural}"
-
-#: src/components/ui/data-table.tsx:125
-#~ msgid "Showing {length} rows"
-#~ msgstr "Showing {length} rows"
+msgid "Showing {length} of {maxRows} {rowLabelText}"
+msgstr "Showing {length} of {maxRows} {rowLabelText}"
 
 #: src/components/AddressList.tsx:127
 msgid "Showing {shownDerivations} of {totalDerivations} addresses"
@@ -5662,7 +5152,7 @@ msgstr "Signed as UTF-8 text"
 msgid "Signing"
 msgstr "Signing"
 
-#: src/contexts/WalletConnectContext.tsx:1653
+#: src/contexts/WalletConnectContext.tsx:1639
 msgid "Site"
 msgstr "Site"
 
@@ -5676,7 +5166,7 @@ msgid "Smallest fill"
 msgstr "Smallest fill"
 
 #: src/components/PartialOfferDetails.tsx:84
-#: src/contexts/WalletConnectContext.tsx:1074
+#: src/contexts/WalletConnectContext.tsx:1071
 msgid "Smallest Fill"
 msgstr "Smallest Fill"
 
@@ -5684,13 +5174,9 @@ msgstr "Smallest Fill"
 msgid "Smallest fill (optional)"
 msgstr "Smallest fill (optional)"
 
-#: src/contexts/WalletConnectContext.tsx:1695
+#: src/contexts/WalletConnectContext.tsx:1681
 msgid "Some, such as reading your addresses, balances, coins and NFTs, are answered without asking you. Signing, sending and offers always ask."
 msgstr "Some, such as reading your addresses, balances, coins and NFTs, are answered without asking you. Signing, sending and offers always ask."
-
-#: src/pages/TokenList.tsx:330
-#~ msgid "Sort Alphabetically"
-#~ msgstr "Sort Alphabetically"
 
 #: src/components/TransactionOptions.tsx:143
 msgid "Sort Ascending"
@@ -5712,27 +5198,15 @@ msgstr "Sort by Balance"
 msgid "Sort by Balance ({fiatCurrency})"
 msgstr "Sort by Balance ({fiatCurrency})"
 
-#: src/components/TokenOptions.tsx:181
-#~ msgid "Sort by Balance (USD)"
-#~ msgstr "Sort by Balance (USD)"
-
 #: src/components/OptionOptions.tsx:168
 msgid "Sort by Expiration"
 msgstr "Sort by Expiration"
-
-#: src/components/NftOptions.tsx:242
-#~ msgid "Sort by name"
-#~ msgstr "Sort by name"
 
 #: src/components/NftOptions.tsx:251
 #: src/components/OptionOptions.tsx:154
 #: src/components/TokenOptions.tsx:186
 msgid "Sort by Name"
 msgstr "Sort by Name"
-
-#: src/components/NftOptions.tsx:254
-#~ msgid "Sort by recent"
-#~ msgstr "Sort by recent"
 
 #: src/components/NftOptions.tsx:249
 #: src/components/OptionOptions.tsx:161
@@ -5742,18 +5216,6 @@ msgstr "Sort by Recent"
 #: src/components/TransactionOptions.tsx:143
 msgid "Sort Descending"
 msgstr "Sort Descending"
-
-#: src/pages/TokenList.tsx:310
-#~ msgid "Sort options"
-#~ msgstr "Sort options"
-
-#: src/components/NftOptions.tsx:74
-#~ msgid "Sort options: currently sorted by {sortMode}"
-#~ msgstr "Sort options: currently sorted by {sortMode}"
-
-#: src/components/NftOptions.tsx:177
-#~ msgid "Sort Recent"
-#~ msgstr "Sort Recent"
 
 #: src/pages/settings/AboutSettings.tsx:432
 msgid "Source"
@@ -5792,10 +5254,6 @@ msgstr "Spent Coins"
 #: src/components/OwnedCoinsCard.tsx:649
 msgid "Split"
 msgstr "Split"
-
-#: src/components/OwnedCoinsCard.tsx:542
-#~ msgid "Split {0}"
-#~ msgstr "Split {0}"
 
 #: src/components/OwnedCoinsCard.tsx:591
 msgid "Split {ticker}"
@@ -5840,7 +5298,7 @@ msgstr "Splitting Coins"
 msgid "Standard"
 msgstr "Standard"
 
-#: src/pages/settings/ConnectionSettings.tsx:172
+#: src/pages/settings/ConnectionSettings.tsx:177
 msgid "Start"
 msgstr "Start"
 
@@ -5850,17 +5308,12 @@ msgstr "Start"
 msgid "Status"
 msgstr "Status"
 
-#: src/pages/Nft.tsx:569
-#: src/pages/Option.tsx:225
-#~ msgid "Status: {0}"
-#~ msgstr "Status: {0}"
-
 #: src/pages/Nft.tsx:596
 #: src/pages/Option.tsx:238
 msgid "Status: {offerStatus}"
 msgstr "Status: {offerStatus}"
 
-#: src/pages/settings/ConnectionSettings.tsx:172
+#: src/pages/settings/ConnectionSettings.tsx:177
 msgid "Stop"
 msgstr "Stop"
 
@@ -5872,11 +5325,11 @@ msgstr "Stop watching {address}"
 msgid "Stop watching this address"
 msgstr "Stop watching this address"
 
-#: src/pages/settings/ConnectionSettings.tsx:164
+#: src/pages/settings/SettingsSection.tsx:51
 msgid "Stopped"
 msgstr "Stopped"
 
-#: src/components/Assets.tsx:219
+#: src/components/Assets.tsx:222
 #: src/components/confirmations/MintOptionConfirmation.tsx.tsx:107
 #: src/components/OptionColumns.tsx:82
 #: src/pages/MintOption.tsx:262
@@ -5910,7 +5363,7 @@ msgstr "Submit unsigned spend bundle?"
 msgid "Submitting"
 msgstr "Submitting"
 
-#: src/contexts/WalletConnectContext.tsx:686
+#: src/contexts/WalletConnectContext.tsx:681
 msgid "suggested by dApp"
 msgstr "suggested by dApp"
 
@@ -5927,18 +5380,9 @@ msgstr "Summary"
 msgid "Support for Clawback v2 is limited at this time. Please make sure the recipient supports it before submitting this transaction."
 msgstr "Support for Clawback v2 is limited at this time. Please make sure the recipient supports it before submitting this transaction."
 
-#: src/components/Nav.tsx:98
-#: src/pages/Swap.tsx:413
-#~ msgid "Swap"
-#~ msgstr "Swap"
-
 #: src/components/OwnedCoinsCard.tsx:513
 msgid "Sweep"
 msgstr "Sweep"
-
-#: src/pages/Settings.tsx:288
-#~ msgid "Switch between light and dark theme"
-#~ msgstr "Switch between light and dark theme"
 
 #: src/components/ViewToggle.tsx:18
 msgid "Switch to grid view"
@@ -5998,30 +5442,22 @@ msgstr "Syncing"
 msgid "Syncing {syncedCoins} / {totalCoins}"
 msgstr "Syncing {syncedCoins} / {totalCoins}"
 
-#: src/pages/Settings.tsx:429
-#~ msgid "Syncing Defaults"
-#~ msgstr "Syncing Defaults"
-
 #: src/pages/TokenList.tsx:220
 msgid "Syncing in progress..."
 msgstr "Syncing in progress..."
+
+#: src/components/ui/table.tsx:12
+msgid "Table"
+msgstr "Table"
 
 #: src/pages/Themes.tsx:250
 msgid "Tables"
 msgstr "Tables"
 
-#: src/pages/Offer.tsx:300
-#: src/pages/Offer.tsx:314
+#: src/pages/Offer.tsx:322
+#: src/pages/Offer.tsx:336
 msgid "Take Offer"
 msgstr "Take Offer"
-
-#: src/pages/ViewOffer.tsx:105
-#~ msgid "Take Offer "
-#~ msgstr "Take Offer "
-
-#: src/components/OfferCard.tsx:142
-#~ msgid "Taken"
-#~ msgstr "Taken"
 
 #: src/pages/MakeOffer.tsx:332
 msgid "Taker fee per fill"
@@ -6052,6 +5488,10 @@ msgstr "Technical Information"
 msgid "Terms not known yet"
 msgstr "Terms not known yet"
 
+#: src/components/AgentApprovalDialog.tsx:267
+msgid "Text from the agent"
+msgstr "Text from the agent"
+
 #: src/hooks/useScannerOrClipboard.ts:45
 msgid "That file could not be read as an image."
 msgstr "That file could not be read as an image."
@@ -6060,19 +5500,27 @@ msgstr "That file could not be read as an image."
 msgid "That image is too large to scan."
 msgstr "That image is too large to scan."
 
-#: src/components/OfferCard.tsx:255
+#: src/components/AgentApprovalDialog.tsx:273
+msgid "The agent could then broadcast signed transactions without asking you."
+msgstr "The agent could then broadcast signed transactions without asking you."
+
+#: src/pages/settings/AgentSettings.tsx:255
+msgid "The agent server couldn't start: {startError}."
+msgstr "The agent server couldn't start: {startError}."
+
+#: src/pages/settings/AgentSettings.tsx:250
+msgid "The agent server couldn't start: {startError}. Turn it off and on again to retry."
+msgstr "The agent server couldn't start: {startError}. Turn it off and on again to retry."
+
+#: src/components/OfferCard.tsx:285
 msgid "The assets being given to the taker in the offer."
 msgstr "The assets being given to the taker in the offer."
-
-#: src/components/OfferCard.tsx:206
-#~ msgid "The assets being given to you in the offer."
-#~ msgstr "The assets being given to you in the offer."
 
 #: src/components/confirmations/CancelOfferConfirmation.tsx:123
 msgid "The assets being requested."
 msgstr "The assets being requested."
 
-#: src/components/OfferCard.tsx:233
+#: src/components/OfferCard.tsx:261
 msgid "The assets the taker will have to pay to fulfill the offer."
 msgstr "The assets the taker will have to pay to fulfill the offer."
 
@@ -6084,25 +5532,17 @@ msgstr "The assets you are offering."
 msgid "The assets you are paying."
 msgstr "The assets you are paying."
 
-#: src/components/OfferCard.tsx:190
-#~ msgid "The assets you have to pay to fulfill the offer."
-#~ msgstr "The assets you have to pay to fulfill the offer."
-
 #: src/components/confirmations/TakeOfferConfirmation.tsx:70
 msgid "The assets you will receive."
 msgstr "The assets you will receive."
 
-#: src/components/OfferCard.tsx:278
+#: src/components/OfferCard.tsx:309
 msgid "The coins for this offer are still being split, so marketplaces won't accept it yet. If you chose to upload it when you made it, that will happen once the split is confirmed."
 msgstr "The coins for this offer are still being split, so marketplaces won't accept it yet. If you chose to upload it when you made it, that will happen once the split is confirmed."
 
 #: src/pages/settings/GeneralSettings.tsx:58
 msgid "The currency that values and prices are shown in"
 msgstr "The currency that values and prices are shown in"
-
-#: src/pages/Settings.tsx:344
-#~ msgid "The default fee to use for transactions"
-#~ msgstr "The default fee to use for transactions"
 
 #: src/pages/settings/TransactionSettings.tsx:245
 msgid "The expiration must be at least 5 minutes"
@@ -6144,10 +5584,6 @@ msgstr "The maximum royalty percent is 655.36%"
 msgid "The network fee each taker must pay, which keeps small fills from being replaced for free."
 msgstr "The network fee each taker must pay, which keeps small fills from being replaced for free."
 
-#: src/pages/Settings.tsx:772
-#~ msgid "The network which this wallet will use"
-#~ msgstr "The network which this wallet will use"
-
 #: src/pages/settings/WalletSettings.tsx:470
 msgid "The number of addresses managed by this wallet"
 msgstr "The number of addresses managed by this wallet"
@@ -6156,19 +5592,11 @@ msgstr "The number of addresses managed by this wallet"
 msgid "The offer closes automatically once the time runs out."
 msgstr "The offer closes automatically once the time runs out."
 
-#: src/pages/MakeOffer.tsx:351
-#~ msgid "The offer has been created and imported successfully. You can copy the offer file below and send it to the intended recipient or make it public to be accepted by anyone."
-#~ msgstr "The offer has been created and imported successfully. You can copy the offer file below and send it to the intended recipient or make it public to be accepted by anyone."
-
 #: src/pages/MakeOffer.tsx:245
 msgid "The offer stays open until it's taken or you cancel it."
 msgstr "The offer stays open until it's taken or you cancel it."
 
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:330
-#~ msgid "The offer to fulfill the swap has been created successfully. It will now be executed on Dexie and imported on the offers page."
-#~ msgstr "The offer to fulfill the swap has been created successfully. It will now be executed on Dexie and imported on the offers page."
-
-#: src/contexts/WalletConnectContext.tsx:1040
+#: src/contexts/WalletConnectContext.tsx:1037
 msgid "The offered amount is locked on chain as soon as you approve this. Anyone with the offer can then take a part of it at the same price, until nothing is left or you cancel it."
 msgstr "The offered amount is locked on chain as soon as you approve this. Anyone with the offer can then take a part of it at the same price, until nothing is left or you cancel it."
 
@@ -6180,6 +5608,10 @@ msgstr "The offered amount is locked on chain now, with a transaction that pays 
 msgid "The offered amount is locked on chain when you create the offer, and can be taken a part at a time at the same price."
 msgstr "The offered amount is locked on chain when you create the offer, and can be taken a part at a time at the same price."
 
+#: src/pages/settings/AgentSettings.tsx:521
+msgid "The old token no longer works. Copy the new one now, because Sage can't show it again."
+msgstr "The old token no longer works. Copy the new one now, because Sage can't show it again."
+
 #: src/components/MutableNftWarning.tsx:35
 msgid "The owner of a mutable NFT can replace its metadata, including its name and image, at any time. Don't rely on the name or image to identify it; verify the NFT ID instead."
 msgstr "The owner of a mutable NFT can replace its metadata, including its name and image, at any time. Don't rely on the name or image to identify it; verify the NFT ID instead."
@@ -6188,51 +5620,55 @@ msgstr "The owner of a mutable NFT can replace its metadata, including its name 
 msgid "The owner of this NFT can change or replace all of its metadata, including its name and image, at any time."
 msgstr "The owner of this NFT can change or replace all of its metadata, including its name and image, at any time."
 
-#: src/pages/settings/ConnectionSettings.tsx:246
+#: src/pages/settings/ConnectionSettings.tsx:324
 msgid "The port must be between 1 and 65535"
 msgstr "The port must be between 1 and 65535"
 
-#: src/pages/settings/ConnectionSettings.tsx:230
+#: src/pages/settings/ConnectionSettings.tsx:308
 msgid "The port the RPC server listens on. A change applies the next time the server starts."
 msgstr "The port the RPC server listens on. A change applies the next time the server starts."
 
-#: src/contexts/WalletConnectContext.tsx:263
+#: src/contexts/WalletConnectContext.tsx:251
 msgid "The request was completed, but the site could not be told, for example because it disconnected."
 msgstr "The request was completed, but the site could not be told, for example because it disconnected."
 
-#: src/contexts/WalletConnectContext.tsx:1048
+#: src/contexts/WalletConnectContext.tsx:1045
 msgid "The requested asset is revocable, so its issuer can take it back at any time."
 msgstr "The requested asset is revocable, so its issuer can take it back at any time."
 
-#: src/contexts/WalletConnectContext.tsx:1683
+#: src/pages/settings/AgentSettings.tsx:262
+msgid "The RPC server is also running. Its certificate on disk bypasses agent permissions and approvals, and gives whatever access is chosen under RPC Server. With full access, an agent that can read your files can send without asking you."
+msgstr "The RPC server is also running. Its certificate on disk bypasses agent permissions and approvals, and gives whatever access is chosen under RPC Server. With full access, an agent that can read your files can send without asking you."
+
+#: src/contexts/WalletConnectContext.tsx:1669
 msgid "The site can only use this wallet. If you switch wallets or networks, it can't reach the other one."
 msgstr "The site can only use this wallet. If you switch wallets or networks, it can't reach the other one."
 
-#: src/contexts/WalletConnectContext.tsx:1454
+#: src/contexts/WalletConnectContext.tsx:1440
 msgid "The site chose this name. Only save it if you know this recipient belongs to who the name says, since the contact will be offered when you pick a recipient."
 msgstr "The site chose this name. Only save it if you know this recipient belongs to who the name says, since the contact will be offered when you pick a recipient."
 
-#: src/contexts/WalletConnectContext.tsx:512
+#: src/contexts/WalletConnectContext.tsx:500
 msgid "The site connected to another wallet or network, so its request was refused."
 msgstr "The site connected to another wallet or network, so its request was refused."
 
-#: src/contexts/WalletConnectContext.tsx:1440
+#: src/contexts/WalletConnectContext.tsx:1426
 msgid "The site wants the signed offer with this ID:"
 msgstr "The site wants the signed offer with this ID:"
 
-#: src/contexts/WalletConnectContext.tsx:1413
+#: src/contexts/WalletConnectContext.tsx:1399
 msgid "The site wants the signed offers of up to {limit} of your offers, starting from offer {first}."
 msgstr "The site wants the signed offers of up to {limit} of your offers, starting from offer {first}."
 
-#: src/contexts/WalletConnectContext.tsx:1360
+#: src/contexts/WalletConnectContext.tsx:1346
 msgid "The site wants to read the contacts in your address book matching <0>{search}</0>, including their names, notes, addresses and handles. Your address book is shared by all of your wallets on this network."
 msgstr "The site wants to read the contacts in your address book matching <0>{search}</0>, including their names, notes, addresses and handles. Your address book is shared by all of your wallets on this network."
 
-#: src/contexts/WalletConnectContext.tsx:1367
+#: src/contexts/WalletConnectContext.tsx:1353
 msgid "The site wants to read the contacts in your address book, including their names, notes, addresses and handles. Your address book is shared by all of your wallets on this network."
 msgstr "The site wants to read the contacts in your address book, including their names, notes, addresses and handles. Your address book is shared by all of your wallets on this network."
 
-#: src/contexts/WalletConnectContext.tsx:1643
+#: src/contexts/WalletConnectContext.tsx:1629
 msgid "The site's address doesn't match the domain it claims to be. It was opened from <0>{origin}</0>."
 msgstr "The site's address doesn't match the domain it claims to be. It was opened from <0>{origin}</0>."
 
@@ -6277,9 +5713,9 @@ msgstr "Theme selected"
 msgid "Themes"
 msgstr "Themes"
 
-#: src/pages/Login.tsx:209
-#~ msgid "There aren't any wallets to log into yet. To get started, create a new wallet or import an existing one."
-#~ msgstr "There aren't any wallets to log into yet. To get started, create a new wallet or import an existing one."
+#: src/components/AgentApprovalDialog.tsx:301
+msgid "There is more to read. Scroll to the end to approve."
+msgstr "There is more to read. Scroll to the end to approve."
 
 #: src/components/HandleChangeDialog.tsx:43
 msgid "These handles resolve to a different address than when you last used them. They may have changed hands. Only continue if you trust the new addresses."
@@ -6313,6 +5749,10 @@ msgstr "These options will be permanently deleted by sending them to the burn ad
 msgid "These options will be transferred to the address below. Please note that only Sage supports option contracts at this time."
 msgstr "These options will be transferred to the address below. Please note that only Sage supports option contracts at this time."
 
+#: src/components/AgentApprovalDialog.tsx:183
+msgid "These permissions apply to every wallet and network this agent can use. They last until you remove them in Settings."
+msgstr "These permissions apply to every wallet and network this agent can use. They last until you remove them in Settings."
+
 #: src/components/confirmations/DidConfirmation.tsx:55
 msgid "These profiles will be normalized to ensure they are in a consistent state."
 msgstr "These profiles will be normalized to ensure they are in a consistent state."
@@ -6344,10 +5784,6 @@ msgstr "This CAT is not in your wallet yet"
 #: src/pages/CollectionMetaData.tsx:156
 msgid "This collection ID does not exist."
 msgstr "This collection ID does not exist."
-
-#: src/pages/ViewOffer.tsx:90
-#~ msgid "This does not include a fee of {makerFee} which was already added by the maker."
-#~ msgstr "This does not include a fee of {makerFee} which was already added by the maker."
 
 #: src/components/contacts/ContactsView.tsx:227
 #: src/components/contacts/ContactsView.tsx:269
@@ -6403,15 +5839,11 @@ msgstr "This is an estimate only and does not account for liquidity"
 msgid "This is how a card component looks with the current theme."
 msgstr "This is how a card component looks with the current theme."
 
-#: src/pages/Themes.tsx:107
-#~ msgid "This is how your selected theme looks across different components"
-#~ msgstr "This is how your selected theme looks across different components"
-
-#: src/pages/Offer.tsx:119
+#: src/pages/Offer.tsx:128
 msgid "This is less than the offer's smallest fill."
 msgstr "This is less than the offer's smallest fill."
 
-#: src/pages/Offer.tsx:116
+#: src/pages/Offer.tsx:125
 msgid "This is more than the offer has left."
 msgstr "This is more than the offer has left."
 
@@ -6434,10 +5866,6 @@ msgstr "This NFT is not currently offered for sale on Dexie"
 #: src/components/selectors/AssetSelector.tsx:485
 msgid "This NFT is part of an open offer"
 msgstr "This NFT is part of an open offer"
-
-#: src/components/selectors/NftPicker.tsx:64
-msgid "This NFT isn't in your wallet."
-msgstr "This NFT isn't in your wallet."
 
 #: src/pages/Nft.tsx:521
 msgid "This NFT Offered For Sale"
@@ -6463,7 +5891,7 @@ msgstr "This offer can't be taken"
 msgid "This offer contains a mutable NFT"
 msgstr "This offer contains a mutable NFT"
 
-#: src/pages/Offer.tsx:170
+#: src/pages/Offer.tsx:190
 msgid "This offer contains expired options and cannot be taken."
 msgstr "This offer contains expired options and cannot be taken."
 
@@ -6471,9 +5899,17 @@ msgstr "This offer contains expired options and cannot be taken."
 msgid "This offer contains mutable NFTs"
 msgstr "This offer contains mutable NFTs"
 
+#: src/components/OfferExpiredWarning.tsx:14
+msgid "This offer has expired"
+msgstr "This offer has expired"
+
 #: src/components/PartialOfferProgress.tsx:106
 msgid "This offer has expired, but still holds what wasn't taken. Reclaiming it returns those funds to your wallet with a transaction."
 msgstr "This offer has expired, but still holds what wasn't taken. Reclaiming it returns those funds to your wallet with a transaction."
+
+#: src/pages/Offer.tsx:157
+msgid "This offer has expired, so it can no longer be taken."
+msgstr "This offer has expired, so it can no longer be taken."
 
 #: src/components/PartialOfferFeeNote.tsx:43
 msgid "This offer requires a fee of {requiredText} for each fill, which is added to the network fee."
@@ -6491,21 +5927,17 @@ msgstr "This offer was found on chain, and its terms aren't known until it's imp
 msgid "This offer was found on chain, so what it requests can't be checked until you import its offer string or it's first filled. It can't be copied or cancelled until then."
 msgstr "This offer was found on chain, so what it requests can't be checked until you import its offer string or it's first filled. It can't be copied or cancelled until then."
 
-#: src/pages/Offer.tsx:145
+#: src/pages/Offer.tsx:165
 msgid "This offer's terms aren't known."
 msgstr "This offer's terms aren't known."
 
-#: src/contexts/WalletConnectContext.tsx:1223
+#: src/contexts/WalletConnectContext.tsx:1212
 msgid "This only deletes the offer from your wallet. It stays valid, so anyone who already has it can still take it, and you will not be able to cancel it on-chain unless you import it again."
 msgstr "This only deletes the offer from your wallet. It stays valid, so anyone who already has it can still take it, and you will not be able to cancel it on-chain unless you import it again."
 
 #: src/components/confirmations/MintOptionConfirmation.tsx.tsx:160
 msgid "This option contract will be created on the blockchain."
 msgstr "This option contract will be created on the blockchain."
-
-#: src/components/confirmations/MintOptionConfirmation.tsx.tsx:142
-#~ msgid "This option expires in {0}"
-#~ msgstr "This option expires in {0}"
 
 #: src/components/confirmations/MintOptionConfirmation.tsx.tsx:148
 msgid "This option expires in {expiration}"
@@ -6563,7 +5995,7 @@ msgstr "This removes the contact from your address book, for all of your wallets
 msgid "This removes the contact from your address book, for all of your wallets on this network. Sage keeps what it verified about the handle, so any change since you last sent to it is still flagged."
 msgstr "This removes the contact from your address book, for all of your wallets on this network. Sage keeps what it verified about the handle, so any change since you last sent to it is still flagged."
 
-#: src/contexts/WalletConnectContext.tsx:1114
+#: src/contexts/WalletConnectContext.tsx:1110
 msgid "This saves the offer in your wallet. Nothing is signed or spent."
 msgstr "This saves the offer in your wallet. Nothing is signed or spent."
 
@@ -6571,17 +6003,21 @@ msgstr "This saves the offer in your wallet. Nothing is signed or spent."
 msgid "This spend bundle has no signature. It will be rejected unless none of its coin spends require one."
 msgstr "This spend bundle has no signature. It will be rejected unless none of its coin spends require one."
 
-#: src/contexts/WalletConnectContext.tsx:891
+#: src/contexts/WalletConnectContext.tsx:886
 msgid "This takes a part of the partial offer: you pay {paysText} and receive {receivesText}."
 msgstr "This takes a part of the partial offer: you pay {paysText} and receive {receivesText}."
 
-#: src/contexts/WalletConnectContext.tsx:886
+#: src/contexts/WalletConnectContext.tsx:881
 msgid "This takes everything that's left of the partial offer: you pay {paysText} and receive {receivesText}."
 msgstr "This takes everything that's left of the partial offer: you pay {paysText} and receive {receivesText}."
 
 #: src/components/UndeclaredFeeAlert.tsx:46
 msgid "This transaction pays a fee of {formattedFee} {ticker}, which differs from the fee it declares."
 msgstr "This transaction pays a fee of {formattedFee} {ticker}, which differs from the fee it declares."
+
+#: src/pages/settings/AgentSettings.tsx:70
+msgid "This wallet"
+msgstr "This wallet"
 
 #: src/components/dialogs/ImportSpendBundleDialog.tsx:154
 msgid "This wallet has no signatures to add to this bundle"
@@ -6590,10 +6026,6 @@ msgstr "This wallet has no signatures to add to this bundle"
 #: src/walletconnect/handler.ts:113
 msgid "This wallet is read-only and cannot sign, so {command} is not available"
 msgstr "This wallet is read-only and cannot sign, so {command} is not available"
-
-#: src/pages/Login.tsx:655
-#~ msgid "This wallet requires a database migration to continue. Would you like to delete the wallet's data or cancel the login? The keys will not be affected."
-#~ msgstr "This wallet requires a database migration to continue. Would you like to delete the wallet's data or cancel the login? The keys will not be affected."
 
 #: src/components/confirmations/TokenConfirmation.tsx:90
 msgid "This wallet's change address will be used as the revocation address."
@@ -6618,22 +6050,6 @@ msgstr "This will bulk burn {selectedCount} NFTs. This cannot be undone. Are you
 #: src/components/MultiSelectActions.tsx:296
 msgid "This will bulk transfer {selectedCount} NFTs to another wallet. Are you sure you want to proceed?"
 msgstr "This will bulk transfer {selectedCount} NFTs to another wallet. Are you sure you want to proceed?"
-
-#: src/components/MultiSelectActions.tsx:193
-#~ msgid "This will bulk unassign the NFTs from their profiles."
-#~ msgstr "This will bulk unassign the NFTs from their profiles."
-
-#: src/pages/Offers.tsx:394
-#~ msgid "This will cancel all {0} active offers on-chain with transactions, preventing them from being taken even if someone has the original offer files."
-#~ msgstr "This will cancel all {0} active offers on-chain with transactions, preventing them from being taken even if someone has the original offer files."
-
-#: src/pages/Offers.tsx:463
-#~ msgid "This will cancel all {activeOfferCount} active offers on-chain with transactions, preventing them from being taken even if someone has the original offer files."
-#~ msgstr "This will cancel all {activeOfferCount} active offers on-chain with transactions, preventing them from being taken even if someone has the original offer files."
-
-#: src/components/OffersMultiSelectActions.tsx:93
-#~ msgid "This will cancel the {activeSelectedCount} active offers in your selection on-chain with a transaction, preventing them from being taken even if someone has the original offer files."
-#~ msgstr "This will cancel the {activeSelectedCount} active offers in your selection on-chain with a transaction, preventing them from being taken even if someone has the original offer files."
 
 #: src/components/OffersMultiSelectActions.tsx:119
 msgid "This will cancel the {cancelOffersCount} active offers in your selection on-chain with a transaction, preventing them from being taken even if someone has the original offer files."
@@ -6683,10 +6099,6 @@ msgstr "This will delete the offer from the wallet, but if it's shared externall
 msgid "This will exercise the option contract by paying its strike price and unlocking the underlying asset."
 msgstr "This will exercise the option contract by paying its strike price and unlocking the underlying asset."
 
-#: src/components/dialogs/MakeOfferConfirmationDialog.tsx:595
-#~ msgid "This will make your offer(s) immediately public and takeable on {0}."
-#~ msgstr "This will make your offer(s) immediately public and takeable on {0}."
-
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:738
 msgid "This will make your offer(s) immediately public and takeable on {marketplaceName}."
 msgstr "This will make your offer(s) immediately public and takeable on {marketplaceName}."
@@ -6731,10 +6143,6 @@ msgstr "This will send the profile to the provided address."
 msgid "This will split all of the selected coins."
 msgstr "This will split all of the selected coins."
 
-#: src/components/NftCard.tsx:379
-#~ msgid "This will unassign the NFT from its profile."
-#~ msgstr "This will unassign the NFT from its profile."
-
 #: src/components/confirmations/TokenConfirmation.tsx:198
 #: src/components/TokenCard.tsx:266
 #: src/pages/IssueToken.tsx:137
@@ -6756,11 +6164,6 @@ msgstr "Time"
 #: src/components/ConfirmationDialog.tsx:355
 msgid "To:"
 msgstr "To:"
-
-#: src/components/NftOptions.tsx:190
-#: src/components/NftOptions.tsx:191
-#~ msgid "Toggle hidden NFTs"
-#~ msgstr "Toggle hidden NFTs"
 
 #: src/components/MultiSelectToggle.tsx:19
 msgid "Toggle multi-select"
@@ -6802,15 +6205,10 @@ msgstr "Token list"
 msgid "Token List"
 msgstr "Token List"
 
-#: src/components/TokenGridView.tsx:123
-#: src/components/TokenGridView.tsx:198
-#: src/components/TokenColumns.tsx:49
-#~ msgid "Token logo"
-#~ msgstr "Token logo"
-
-#: src/pages/TokenList.tsx:165
-#~ msgid "Token search and filters"
-#~ msgstr "Token search and filters"
+#: src/components/AgentTokenSetup.tsx:103
+#: src/components/AgentTokenSetup.tsx:105
+msgid "Token only"
+msgstr "Token only"
 
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:251
 msgid "Tokens"
@@ -6824,7 +6222,7 @@ msgstr "Tokens exported successfully"
 msgid "Tokens must have a positive amount."
 msgstr "Tokens must have a positive amount."
 
-#: src/walletconnect/commands/xchandles.ts:27
+#: src/walletconnect/commands/xchandles.ts:30
 msgid "Too many handle lookups, try again in a minute"
 msgstr "Too many handle lookups, try again in a minute"
 
@@ -6864,21 +6262,9 @@ msgstr "Total: {total}"
 msgid "Transaction"
 msgstr "Transaction"
 
-#: src/pages/Transaction.tsx:62
-#~ msgid "Transaction #{0}"
-#~ msgstr "Transaction #{0}"
-
-#: src/pages/Transaction.tsx:62
-#~ msgid "Transaction #{height}"
-#~ msgstr "Transaction #{height}"
-
 #: src/pages/Transaction.tsx:64
 msgid "Transaction #{heightLabel}"
 msgstr "Transaction #{heightLabel}"
-
-#: src/pages/Settings.tsx:341
-#~ msgid "Transaction Defaults"
-#~ msgstr "Transaction Defaults"
 
 #: src/pages/Transaction.tsx:70
 msgid "Transaction Details"
@@ -6887,10 +6273,6 @@ msgstr "Transaction Details"
 #: src/pages/settings/TransactionSettings.tsx:192
 msgid "Transaction Expiration"
 msgstr "Transaction Expiration"
-
-#: src/hooks/useTransactionFailures.ts:26
-#~ msgid "Transaction failed: {0}..."
-#~ msgstr "Transaction failed: {0}..."
 
 #: src/hooks/useTransactionFailures.ts:26
 msgid "Transaction failed: {error}"
@@ -6917,10 +6299,6 @@ msgstr "Transaction history table"
 msgid "Transaction Output"
 msgstr "Transaction Output"
 
-#: src/components/ConfirmationDialog.tsx:223
-#~ msgid "Transaction Signed"
-#~ msgstr "Transaction Signed"
-
 #: src/components/ConfirmationDialog.tsx:579
 msgid "Transaction signed successfully"
 msgstr "Transaction signed successfully"
@@ -6929,10 +6307,6 @@ msgstr "Transaction signed successfully"
 #: src/components/dialogs/ImportSpendBundleDialog.tsx:200
 msgid "Transaction submitted successfully"
 msgstr "Transaction submitted successfully"
-
-#: src/pages/Transaction.tsx:74
-#~ msgid "Transaction Time"
-#~ msgstr "Transaction Time"
 
 #: src/components/Nav.tsx:105
 #: src/pages/Settings.tsx:84
@@ -7002,37 +6376,15 @@ msgstr "Transfer Profile"
 msgid "Transferred"
 msgstr "Transferred"
 
-#: src/pages/PeerList.tsx:217
-#~ msgid "Trusted"
-#~ msgstr "Trusted"
-
-#: src/pages/PeerList.tsx:389
-#~ msgid "Trusted peer"
-#~ msgstr "Trusted peer"
-
 #: src/pages/PeerList.tsx:85
 msgid "Type"
 msgstr "Type"
-
-#: src/pages/Themes.tsx:178
-#~ msgid "Typography"
-#~ msgstr "Typography"
-
-#: src/components/NftCard.tsx:284
-#: src/components/NftCard.tsx:374
-#: src/components/MultiSelectActions.tsx:145
-#~ msgid "Unassign Profile"
-#~ msgstr "Unassign Profile"
-
-#: src/components/NftCardList.tsx:140
-#~ msgid "Unassigned NFTs"
-#~ msgstr "Unassigned NFTs"
 
 #: src/components/UndeclaredFeeAlert.tsx:43
 msgid "Undeclared Fee"
 msgstr "Undeclared Fee"
 
-#: src/components/Assets.tsx:208
+#: src/components/Assets.tsx:211
 #: src/components/OptionCard.tsx:272
 #: src/components/OptionColumns.tsx:53
 #: src/pages/MintOption.tsx:211
@@ -7070,18 +6422,10 @@ msgstr "Unknown"
 msgid "Unknown amount"
 msgstr "Unknown amount"
 
-#: src/pages/settings/ConnectionSettings.tsx:59
-#: src/pages/settings/ConnectionSettings.tsx:63
+#: src/pages/settings/ConnectionSettings.tsx:73
+#: src/pages/settings/ConnectionSettings.tsx:77
 msgid "Unknown App"
 msgstr "Unknown App"
-
-#: src/pages/Send.tsx:48
-#~ msgid "unknown asset"
-#~ msgstr "unknown asset"
-
-#: src/pages/Token.tsx:109
-#~ msgid "Unknown asset"
-#~ msgstr "Unknown asset"
 
 #: src/lib/utils.ts:81
 msgid "Unknown CAT"
@@ -7129,7 +6473,7 @@ msgstr "Unnamed Collection"
 #: src/components/confirmations/AddUrlConfirmation.tsx:25
 #: src/components/confirmations/NftConfirmation.tsx:108
 #: src/components/NftCard.tsx:296
-#: src/components/selectors/NftPicker.tsx:111
+#: src/components/selectors/NftPicker.tsx:103
 msgid "Unnamed NFT"
 msgstr "Unnamed NFT"
 
@@ -7142,11 +6486,7 @@ msgstr "Unnamed option"
 msgid "Unnamed Option"
 msgstr "Unnamed Option"
 
-#: src/pages/NftList.tsx:314
-#~ msgid "Unnamed Profile"
-#~ msgstr "Unnamed Profile"
-
-#: src/contexts/WalletConnectContext.tsx:1656
+#: src/contexts/WalletConnectContext.tsx:1642
 msgid "Unnamed site"
 msgstr "Unnamed site"
 
@@ -7154,28 +6494,14 @@ msgstr "Unnamed site"
 msgid "Unsigned"
 msgstr "Unsigned"
 
-#: src/components/CoinList.tsx:223
-#: src/components/CoinList.tsx:246
-#: src/components/CoinList.tsx:286
-#~ msgid "Unspent"
-#~ msgstr "Unspent"
-
 #: src/components/AdvancedTransactionSummary.tsx:300
 #: src/components/AdvancedTransactionSummary.tsx:314
 msgid "Untitled"
 msgstr "Untitled"
 
-#: src/lib/utils.ts:88
-#~ msgid "Untitled {0}"
-#~ msgstr "Untitled {0}"
-
 #: src/lib/utils.ts:84
 msgid "Untitled {upperKind}"
 msgstr "Untitled {upperKind}"
-
-#: src/components/selectors/OptionSelector.tsx:169
-#~ msgid "Untitled Option"
-#~ msgstr "Untitled Option"
 
 #: src/components/NftGroupCard.tsx:128
 #: src/components/NftPageTitle.tsx:29
@@ -7196,48 +6522,22 @@ msgstr "Update Available"
 msgid "Updates"
 msgstr "Updates"
 
-#: src/components/dialogs/MakeOfferConfirmationDialog.tsx:591
-#: src/components/MarketplaceCard.tsx:150
-#~ msgid "Upload to {0}"
-#~ msgstr "Upload to {0}"
-
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:734
 #: src/components/MarketplaceCard.tsx:151
 msgid "Upload to {marketplaceName}"
 msgstr "Upload to {marketplaceName}"
 
-#: src/pages/Offers.tsx:443
-#: src/pages/MakeOffer.tsx:380
-#~ msgid "Upload to Dexie"
-#~ msgstr "Upload to Dexie"
-
-#: src/pages/MakeOffer.tsx:406
-#~ msgid "Upload to MintGarden"
-#~ msgstr "Upload to MintGarden"
-
 #: src/lib/pendingOfferUploads.ts:163
 msgid "Uploaded offer to {marketplaceName}"
 msgstr "Uploaded offer to {marketplaceName}"
-
-#: src/components/MarketplaceCard.tsx:79
-#~ msgid "Uploaded to {0}!"
-#~ msgstr "Uploaded to {0}!"
 
 #: src/components/MarketplaceCard.tsx:80
 msgid "Uploaded to {marketplaceName}!"
 msgstr "Uploaded to {marketplaceName}!"
 
-#: src/pages/Offers.tsx:414
-#~ msgid "Uploaded to Dexie!"
-#~ msgstr "Uploaded to Dexie!"
-
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:388
 msgid "Uploading Offer"
 msgstr "Uploading Offer"
-
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:228
-#~ msgid "Uploading offer {0} of {totalOffers} to {1}..."
-#~ msgstr "Uploading offer {0} of {totalOffers} to {1}..."
 
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:358
 msgid "Uploading offer {offerNumber} of {totalOffers} to {marketplaceName}..."
@@ -7247,17 +6547,9 @@ msgstr "Uploading offer {offerNumber} of {totalOffers} to {marketplaceName}..."
 msgid "Uploading Offers"
 msgstr "Uploading Offers"
 
-#: src/components/MarketplaceCard.tsx:75
-#~ msgid "Uploading to {0}..."
-#~ msgstr "Uploading to {0}..."
-
 #: src/components/MarketplaceCard.tsx:76
 msgid "Uploading to {marketplaceName}..."
 msgstr "Uploading to {marketplaceName}..."
-
-#: src/pages/Offers.tsx:409
-#~ msgid "Uploading to Dexie..."
-#~ msgstr "Uploading to Dexie..."
 
 #: src/components/confirmations/AddUrlConfirmation.tsx:63
 #: src/components/NftCard.tsx:648
@@ -7276,23 +6568,13 @@ msgstr "URL Details"
 msgid "URL is required"
 msgstr "URL is required"
 
-#: src/components/TokenColumns.tsx:128
-#~ msgid "USD Value: "
-#~ msgstr "USD Value: "
-
 #: src/pages/CreateWallet.tsx:213
 msgid "Use 24 words"
 msgstr "Use 24 words"
 
-#: src/contexts/WalletConnectContext.tsx:713
+#: src/contexts/WalletConnectContext.tsx:708
 msgid "Use default"
 msgstr "Use default"
-
-#: src/components/selectors/AssetSelector.tsx:283
-#: src/pages/Send.tsx:335
-#: src/pages/Swap.tsx:248
-#~ msgid "Use maximum balance"
-#~ msgstr "Use maximum balance"
 
 #: src/components/selectors/AssetSelector.tsx:349
 #: src/components/selectors/AssetSelector.tsx:350
@@ -7300,10 +6582,6 @@ msgstr "Use default"
 #: src/components/ui/masked-input.tsx:246
 msgid "Use maximum spendable balance"
 msgstr "Use maximum spendable balance"
-
-#: src/pages/Token.tsx:140
-#~ msgid "Use this address to receive {0}"
-#~ msgstr "Use this address to receive {0}"
 
 #: src/components/QRCodeDialog.tsx:101
 msgid "Use this address to receive {name}"
@@ -7371,17 +6649,9 @@ msgstr "Verify Now"
 msgid "Version"
 msgstr "Version"
 
-#: src/pages/Settings.tsx:116
-#~ msgid "Version {version}"
-#~ msgstr "Version {version}"
-
 #: src/pages/Settings.tsx:131
 msgid "Version, updates, log level and logs"
 msgstr "Version, updates, log level and logs"
-
-#: src/components/TokenColumns.tsx:71
-#~ msgid "View {0} token details"
-#~ msgstr "View {0} token details"
 
 #: src/components/NftGroupCard.tsx:311
 msgid "View {cardName} Metadata"
@@ -7399,14 +6669,6 @@ msgstr "View {name} token details"
 #: src/pages/settings/NetworkSettings.tsx:144
 msgid "View and manage the peers you're connected to"
 msgstr "View and manage the peers you're connected to"
-
-#: src/components/TokenColumns.tsx:70
-#~ msgid "View Chia token details"
-#~ msgstr "View Chia token details"
-
-#: src/components/AssetCoin.tsx:29
-#~ msgid "View coin {0} on Spacescan.io"
-#~ msgstr "View coin {0} on Spacescan.io"
 
 #: src/components/CoinList.tsx:105
 msgid "View coin {coinId} on Spacescan.io"
@@ -7434,10 +6696,6 @@ msgstr "View Metadata"
 #: src/pages/Offers.tsx:213
 msgid "View Offer"
 msgstr "View Offer"
-
-#: src/components/MarketplaceCard.tsx:148
-#~ msgid "View on {0}"
-#~ msgstr "View on {0}"
 
 #: src/components/MarketplaceCard.tsx:149
 msgid "View on {marketplaceName}"
@@ -7489,10 +6747,6 @@ msgstr "View preferences reset"
 msgid "View Release"
 msgstr "View Release"
 
-#: src/components/TokenColumns.tsx:72
-#~ msgid "View Unknown CAT token details"
-#~ msgstr "View Unknown CAT token details"
-
 #: src/pages/settings/WalletSettings.tsx:738
 msgid "WAL Checkpoint Duration"
 msgstr "WAL Checkpoint Duration"
@@ -7505,18 +6759,27 @@ msgstr "WAL Pages"
 msgid "WAL Pages Checkpointed"
 msgstr "WAL Pages Checkpointed"
 
+#: src/components/AgentApprovalDialog.tsx:208
 #: src/components/dialogs/KeyDetailsDialog.tsx:81
 #: src/components/Nav.tsx:53
 #: src/components/WalletSwitcher.tsx:217
 #: src/components/WalletSwitcher.tsx:261
 #: src/components/WalletSwitcher.tsx:336
 #: src/components/WalletSwitcher.tsx:371
-#: src/contexts/WalletConnectContext.tsx:1677
+#: src/contexts/WalletConnectContext.tsx:1663
 #: src/pages/Login.tsx:241
 #: src/pages/Settings.tsx:110
 #: src/pages/Settings.tsx:159
 msgid "Wallet"
 msgstr "Wallet"
+
+#: src/components/AgentPermissionsPanel.tsx:131
+msgid "Wallet {fingerprint}"
+msgstr "Wallet {fingerprint}"
+
+#: src/components/AgentPermissionsPanel.tsx:125
+msgid "Wallet access"
+msgstr "Wallet access"
 
 #: src/components/WalletCard.tsx:129
 msgid "Wallet deleted from this device"
@@ -7529,10 +6792,6 @@ msgstr "Wallet deleted, but some local offer or handle data could not be cleared
 #: src/components/WalletCard.tsx:567
 msgid "Wallet Details"
 msgstr "Wallet Details"
-
-#: src/components/Layout.tsx:122
-#~ msgid "Wallet emoji"
-#~ msgstr "Wallet emoji"
 
 #: src/components/ImportWatchWalletForm.tsx:92
 #: src/pages/CreateWallet.tsx:183
@@ -7564,30 +6823,31 @@ msgid "Wallet options for {name}"
 msgstr "Wallet options for {name}"
 
 #: src/pages/Settings.tsx:102
-#: src/pages/settings/ConnectionSettings.tsx:49
+#: src/pages/settings/ConnectionSettings.tsx:63
 msgid "WalletConnect"
 msgstr "WalletConnect"
 
-#: src/pages/Settings.tsx:103
-msgid "WalletConnect and RPC server"
-msgstr "WalletConnect and RPC server"
-
-#: src/contexts/WalletConnectContext.tsx:1667
+#: src/contexts/WalletConnectContext.tsx:1653
 msgid "WalletConnect couldn't verify this address, so the site may not be what it says."
 msgstr "WalletConnect couldn't verify this address, so the site may not be what it says."
 
-#: src/contexts/WalletConnectContext.tsx:1639
+#: src/contexts/WalletConnectContext.tsx:1625
 msgid "WalletConnect reports this site as a scam."
 msgstr "WalletConnect reports this site as a scam."
 
-#: src/pages/settings/ConnectionSettings.tsx:86
+#: src/pages/settings/ConnectionSettings.tsx:100
 msgid "WalletConnect URI"
 msgstr "WalletConnect URI"
 
-#: src/contexts/WalletConnectContext.tsx:1663
+#: src/contexts/WalletConnectContext.tsx:1649
 msgid "WalletConnect verified this address."
 msgstr "WalletConnect verified this address."
 
+#: src/pages/Settings.tsx:103
+msgid "WalletConnect, RPC server and agents"
+msgstr "WalletConnect, RPC server and agents"
+
+#: src/components/AgentPermissionsPanel.tsx:78
 #: src/pages/Login.tsx:126
 msgid "Wallets"
 msgstr "Wallets"
@@ -7623,13 +6883,21 @@ msgstr "Watch-only wallet — these addresses can't be spent from here"
 msgid "Watched Addresses"
 msgstr "Watched Addresses"
 
-#: src/pages/Settings.tsx:1058
-#~ msgid "When enabled, cold wallets can build transactions and export the unsigned spend bundle for external signing, instead of being blocked from transacting entirely."
-#~ msgstr "When enabled, cold wallets can build transactions and export the unsigned spend bundle for external signing, instead of being blocked from transacting entirely."
+#: src/components/AgentApprovalDialog.tsx:283
+msgid "What an agent reads may be sent to the company that runs its AI."
+msgstr "What an agent reads may be sent to the company that runs its AI."
 
-#: src/pages/Settings.tsx:411
-#~ msgid "Whether to skip syncing older blocks"
-#~ msgstr "Whether to skip syncing older blocks"
+#: src/components/AgentApprovalDialog.tsx:229
+msgid "What it asks for"
+msgstr "What it asks for"
+
+#: src/pages/settings/ConnectionSettings.tsx:242
+msgid "What RPC clients can do, including the sage command line tool. A change applies right away."
+msgstr "What RPC clients can do, including the sage command line tool. A change applies right away."
+
+#: src/components/AgentPermissionsPanel.tsx:85
+msgid "Whatever an agent reads may be sent to the company that runs its AI model."
+msgstr "Whatever an agent reads may be sent to the company that runs its AI model."
 
 #: src/pages/CreateWallet.tsx:216
 msgid "While 12 word mnemonics are sufficiently hard to crack, you can choose to use 24 instead to increase security."
@@ -7647,17 +6915,8 @@ msgstr "Within an hour"
 msgid "Without a split, the offer may lock up more of your balance than it needs."
 msgstr "Without a split, the offer may lock up more of your balance than it needs."
 
-#: src/pages/Transaction.tsx:153
-#: src/components/OfferSummaryCard.tsx:73
-#~ msgid "XCH"
-#~ msgstr "XCH"
-
-#: src/components/TokenListView.tsx:56
-#~ msgid "XCH logo"
-#~ msgstr "XCH logo"
-
-#: src/walletconnect/commands/contacts.ts:47
-#: src/walletconnect/commands/xchandles.ts:43
+#: src/walletconnect/commands/contacts.ts:48
+#: src/walletconnect/commands/xchandles.ts:46
 msgid "XCHandles is not enabled in this build of Sage"
 msgstr "XCHandles is not enabled in this build of Sage"
 
@@ -7674,6 +6933,34 @@ msgstr "Yes"
 #: src/components/ConfirmationDialog.tsx:522
 msgid "You"
 msgstr "You"
+
+#: src/pages/settings/AgentSettings.tsx:571
+msgid "You approve each request in Sage."
+msgstr "You approve each request in Sage."
+
+#: src/components/AgentApprovalDialog.tsx:55
+msgid "You approved another offer for this agent {ago}."
+msgstr "You approved another offer for this agent {ago}."
+
+#: src/components/AgentApprovalDialog.tsx:57
+msgid "You approved another request like this for this agent {ago}."
+msgstr "You approved another request like this for this agent {ago}."
+
+#: src/components/AgentApprovalDialog.tsx:53
+msgid "You approved another send for this agent {ago}."
+msgstr "You approved another send for this agent {ago}."
+
+#: src/components/AgentApprovalDialog.tsx:241
+msgid "You approved the same request {earlierAgo}, and it failed. The error: {earlierError}"
+msgstr "You approved the same request {earlierAgo}, and it failed. The error: {earlierError}"
+
+#: src/components/AgentApprovalDialog.tsx:246
+msgid "You approved the same request {earlierAgo}, and it reported an error, but it may still have gone through. Check your transactions first. The error: {earlierError}"
+msgstr "You approved the same request {earlierAgo}, and it reported an error, but it may still have gone through. Check your transactions first. The error: {earlierError}"
+
+#: src/components/AgentApprovalDialog.tsx:236
+msgid "You approved the same request {earlierAgo}, and it was done. The agent asks to do it again."
+msgstr "You approved the same request {earlierAgo}, and it was done. The agent asks to do it again."
 
 #: src/components/confirmations/TokenConfirmation.tsx:132
 msgid "You are about to claim coins from a v1 clawback. This will send the funds to your wallet, and the original sender will no longer be able to claw it back."
@@ -7702,10 +6989,6 @@ msgstr "You are adding a URL to this NFT. This will be stored on-chain and can b
 #: src/components/confirmations/CancelOfferConfirmation.tsx:41
 msgid "You are canceling {offerCount} offers on-chain. This will prevent them from being taken even if someone has the original offer files."
 msgstr "You are canceling {offerCount} offers on-chain. This will prevent them from being taken even if someone has the original offer files."
-
-#: src/components/confirmations/CancelOfferConfirmation.tsx:40
-#~ msgid "You are canceling {offerCount} offers on-chain. This will prevent them from being taken even if someone has the original offer files.{0}"
-#~ msgstr "You are canceling {offerCount} offers on-chain. This will prevent them from being taken even if someone has the original offer files.{0}"
 
 #: src/components/confirmations/CancelOfferConfirmation.tsx:57
 msgid "You are canceling this offer on-chain. This will prevent it from being taken even if someone has the original offer file."
@@ -7775,17 +7058,9 @@ msgstr "You haven't saved any contacts yet. Contacts can be picked as recipients
 msgid "You offer"
 msgstr "You offer"
 
-#: src/pages/Swap.tsx:249
-#~ msgid "You Pay"
-#~ msgstr "You Pay"
-
-#: src/pages/Offer.tsx:229
+#: src/pages/Offer.tsx:249
 msgid "You receive"
 msgstr "You receive"
-
-#: src/pages/Swap.tsx:327
-#~ msgid "You Receive"
-#~ msgstr "You Receive"
 
 #: src/pages/MakeOffer.tsx:182
 msgid "You request"
@@ -7807,10 +7082,6 @@ msgstr "Your offer has been created and imported successfully and uploaded to th
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:429
 msgid "Your offer has been created and imported successfully. You will now be redirected to the offers page where you can view its details."
 msgstr "Your offer has been created and imported successfully. You will now be redirected to the offers page where you can view its details."
-
-#: src/components/dialogs/OfferCreationProgressDialog.tsx:302
-#~ msgid "Your offer has been created and imported successfully{0}. You will now be redirected to the offers page where you can view its details."
-#~ msgstr "Your offer has been created and imported successfully{0}. You will now be redirected to the offers page where you can view its details."
 
 #: src/components/dialogs/OfferCreationProgressDialog.tsx:334
 msgid "Your offer has been created, and its coins are being split to the exact amounts it offers. It shouldn't be shared until that is confirmed."

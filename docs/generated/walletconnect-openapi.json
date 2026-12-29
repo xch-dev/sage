@@ -397,7 +397,7 @@
         "operationId": "chia_createOffer",
         "tags": ["Offers"],
         "summary": "Create a signed offer",
-        "description": "Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nNFT royalties can add to the XCH or CAT payment when the offer is taken. A request-only offer needs a positive network fee. For NFTs and options, use the Bech32m ID and an amount of 1 on either side.\n\nSage asks the user to approve each request.",
+        "description": "Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nSet `preSplitFee` to a fixed number of mojos, including zero, to split coins before creating the offer. Sage rejects `preSplitFeePerCost`. Exact coins skip the split. Otherwise the split pays this fee even if nobody takes the offer. When the result includes `preSplitTransactionId`, wait for that transaction to confirm before sharing the offer.\n\nNFT royalties can add to the XCH or CAT payment when the offer is taken. A request-only offer needs a positive network fee. For NFTs and options, use the Bech32m ID and an amount of 1 on either side.\n\nSage asks the user to approve each request.",
         "x-sage-approval": "required",
         "requestBody": {
           "required": true,
@@ -413,7 +413,8 @@
                     "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "amount": "1000"
                   }
-                ]
+                ],
+                "preSplitFee": "1000"
               }
             }
           }
@@ -1032,7 +1033,12 @@
         "type": "object",
         "properties": {
           "offer": { "type": "string" },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "amount": { "type": ["number", "string"] }
         },
         "required": ["offer"]
@@ -1050,7 +1056,12 @@
             "maximum": 253402300799
           },
           "expiresAtSecond": { "not": {} },
-          "fee": { "type": ["number", "string"] }
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          }
         },
         "required": ["offerAsset", "requestAsset"]
       },
@@ -1070,13 +1081,25 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/AssetAmount" }
           },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "expiresAt": {
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 253402300799
           },
-          "expiresAtSecond": { "not": {} }
+          "expiresAtSecond": { "not": {} },
+          "preSplitFee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
+          "preSplitFeePerCost": { "not": {} }
         },
         "required": ["offerAssets", "requestAssets"]
       },
@@ -1084,7 +1107,12 @@
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "offChain": { "type": "boolean" }
         },
         "required": ["id"]
@@ -1144,7 +1172,12 @@
         "properties": {
           "assetId": { "type": "string" },
           "amount": { "type": ["number", "string"] },
-          "fee": { "type": ["number", "string"] },
+          "fee": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "string", "pattern": "^[0-9]{1,20}$" }
+            ]
+          },
           "address": { "type": "string" },
           "memos": { "type": "array", "items": { "type": "string" } }
         },
@@ -1637,7 +1670,8 @@
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "offer": { "type": "string" }
+          "offer": { "type": "string" },
+          "preSplitTransactionId": { "type": "string" }
         },
         "required": ["id", "offer"],
         "additionalProperties": false

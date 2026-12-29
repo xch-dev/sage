@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    future::ready,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,15 +15,15 @@ use sage_api::{
 };
 use sage_config::XchandlesConfig;
 use sage_database::{
-    NftUpdaterKindExt, ParsedNftMetadata, XchandleFilter, XchandleQuery, XchandleRow,
-    XchandleStatus,
+    NftUpdaterKindExt, ParsedNftMetadata, SharedDatabase, XchandleFilter, XchandleQuery,
+    XchandleRow, XchandleStatus,
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store, resolve_handle,
-    verify_pending_transfer,
+    VerifiedHandle, WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store,
+    resolve_handle, verify_pending_transfer,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
 
 use crate::{Error, Result, Sage, parse_hash, unconfirmed_change};
@@ -57,14 +58,99 @@ fn parse_handle(input: &str) -> Result<Handle> {
     Ok(Handle::parse(input).map_err(XchandlesError::from)?)
 }
 
+/// A peer selected for the original handle lookup. No network or database requests
+/// are made until the caller runs the lookup.
+#[derive(Debug)]
+pub struct HandleLookup {
+    shared_db: SharedDatabase,
+    genesis_challenge: Bytes32,
+    handle: Handle,
+    prefix: String,
+    registry: Bytes32,
+    peer: LookupResult<(WalletPeer, u32)>,
+    client: LookupResult<XchandlesClient>,
+    now: u64,
+    deadline: Instant,
+}
+
+/// The completed network check, before it has read or changed the shared mapping.
+#[derive(Debug)]
+pub struct HandleLookupOutcome {
+    shared_db: SharedDatabase,
+    handle: Handle,
+    prefix: String,
+    registry: Bytes32,
+    now: u64,
+    result: LookupResult<VerifiedHandle>,
+}
+
+impl HandleLookup {
+    pub async fn verify(self) -> HandleLookupOutcome {
+        let lookup = async {
+            let (peer, peak_height) = self.peer?;
+            let client = self.client?;
+            resolve_handle(
+                &client,
+                &peer,
+                self.genesis_challenge,
+                self.registry,
+                &self.handle,
+                async { Ok(chain_tip(&peer, peak_height).await?) },
+            )
+            .await
+        };
+        let result = timeout_at(self.deadline, Box::pin(lookup))
+            .await
+            .unwrap_or(Err(XchandlesError::Timeout));
+        HandleLookupOutcome {
+            shared_db: self.shared_db,
+            handle: self.handle,
+            prefix: self.prefix,
+            registry: self.registry,
+            now: self.now,
+            result,
+        }
+    }
+}
+
+impl HandleLookupOutcome {
+    pub async fn resolve(self) -> Result<ResolveHandleResponse> {
+        let prefix = self.prefix.clone();
+        let resolution = Box::pin(self.resolve_mapping()).await?;
+        Ok(ResolveHandleResponse {
+            handle: Sage::encode_handle_record(prefix, &resolution, unix_now())?,
+        })
+    }
+
+    async fn resolve_mapping(self) -> Result<HandleResolution> {
+        Ok(resolve_and_store(
+            &self.shared_db,
+            self.registry,
+            &self.handle,
+            self.now,
+            ready(self.result),
+        )
+        .await?)
+    }
+}
+
 impl Sage {
     pub async fn resolve_handle(&self, req: ResolveHandle) -> Result<ResolveHandleResponse> {
-        let handle = parse_handle(&req.handle)?;
-        let resolution = self.resolve_handle_mapping(&handle).await?;
+        let lookup = self.prepare_handle_lookup(req).await?;
+        lookup.verify().await.resolve().await
+    }
 
-        Ok(ResolveHandleResponse {
-            handle: self.handle_record(&resolution)?,
-        })
+    /// Callers releasing the Sage lock must recheck the active wallet and network
+    /// before verification and again when applying the outcome to the shared cache.
+    pub fn prepare_handle_lookup(
+        &self,
+        req: ResolveHandle,
+    ) -> impl Future<Output = Result<HandleLookup>> + use<> {
+        let lookup = parse_handle(&req.handle).and_then(|handle| {
+            let config = self.xchandles_config()?;
+            Ok(self.prepare_verified(&config, &handle, unix_now()))
+        });
+        async move { lookup?.await }
     }
 
     /// Verifies a handle and records the outcome in the store, falling back to a recently
@@ -270,13 +356,16 @@ impl Sage {
             .ok_or(XchandlesError::UnsupportedNetwork)?)
     }
 
-    async fn verification_peer(&self) -> LookupResult<(WalletPeer, u32)> {
-        let state = self.peer_state.lock().await;
-        let peer = state.acquire_peer().ok_or(XchandlesError::NoPeers)?;
-        let (peak_height, _) = state
-            .peak_of(peer.socket_addr().ip())
-            .ok_or(XchandlesError::NoPeers)?;
-        Ok((peer, peak_height))
+    fn verification_peer(&self) -> impl Future<Output = LookupResult<(WalletPeer, u32)>> + use<> {
+        let peers = self.peer_state.clone();
+        async move {
+            let state = peers.lock().await;
+            let peer = state.acquire_peer().ok_or(XchandlesError::NoPeers)?;
+            let (peak_height, _) = state
+                .peak_of(peer.socket_addr().ip())
+                .ok_or(XchandlesError::NoPeers)?;
+            Ok((peer, peak_height))
+        }
     }
 
     fn xchandles_client(&self, config: &XchandlesConfig) -> LookupResult<XchandlesClient> {
@@ -295,37 +384,44 @@ impl Sage {
         handle: &Handle,
         now: u64,
     ) -> Result<HandleResolution> {
-        let wallet = self.wallet()?;
+        let lookup = self.prepare_verified(config, handle, now).await?;
+        Box::pin(lookup.verify().await.resolve_mapping()).await
+    }
 
-        let lookup = async {
-            let (peer, peak_height) = self.verification_peer().await?;
-            let client = self.xchandles_client(config)?;
+    fn prepare_verified(
+        &self,
+        config: &XchandlesConfig,
+        handle: &Handle,
+        now: u64,
+    ) -> impl Future<Output = Result<HandleLookup>> + use<> {
+        let context = self
+            .wallet()
+            .map(|wallet| (wallet.shared_db.clone(), wallet.genesis_challenge));
+        let peer = self.verification_peer();
+        let client = self.xchandles_client(config);
+        let registry = config.registry_launcher_id;
+        let prefix = self.network().prefix();
+        let handle = handle.clone();
 
-            resolve_handle(
-                &client,
-                &peer,
-                wallet.genesis_challenge,
-                config.registry_launcher_id,
-                handle,
-                async { Ok(chain_tip(&peer, peak_height).await?) },
-            )
-            .await
-        };
-
-        let lookup = async {
-            timeout(RESOLVE_TIMEOUT, Box::pin(lookup))
+        async move {
+            let (shared_db, genesis_challenge) = context?;
+            // Selecting a peer and querying the network share one timeout.
+            let deadline = Instant::now() + RESOLVE_TIMEOUT;
+            let peer = timeout_at(deadline, peer)
                 .await
-                .unwrap_or(Err(XchandlesError::Timeout))
-        };
-
-        Ok(resolve_and_store(
-            &wallet.shared_db,
-            config.registry_launcher_id,
-            handle,
-            now,
-            lookup,
-        )
-        .await?)
+                .unwrap_or(Err(XchandlesError::Timeout));
+            Ok(HandleLookup {
+                shared_db,
+                genesis_challenge,
+                handle,
+                prefix,
+                registry,
+                peer,
+                client,
+                now,
+                deadline,
+            })
+        }
     }
 
     /// Fetches the pending transfer the API reports for a handle, if any, along with the
@@ -429,8 +525,15 @@ impl Sage {
         resolution: &HandleResolution,
         now: u64,
     ) -> Result<HandleRecord> {
+        Self::encode_handle_record(self.network().prefix(), resolution, now)
+    }
+
+    fn encode_handle_record(
+        prefix: String,
+        resolution: &HandleResolution,
+        now: u64,
+    ) -> Result<HandleRecord> {
         let row = &resolution.row;
-        let prefix = self.network().prefix();
         let encode = |puzzle_hash| Address::new(puzzle_hash, prefix.clone()).encode();
 
         Ok(HandleRecord {

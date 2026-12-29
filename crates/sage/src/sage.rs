@@ -42,7 +42,7 @@ use tracing_subscriber::{
     EnvFilter, Layer, Registry, filter::filter_fn, fmt, layer::SubscriberExt,
 };
 
-use crate::{DataDirLock, Error, PendingHandleSends, Result, peers::Peers};
+use crate::{DataDirLock, Error, Result, peers::Peers};
 
 static LOGGING_SETUP: Once = Once::new();
 
@@ -60,8 +60,6 @@ pub struct Sage {
     pub test: bool,
     /// Shared between requests so that connections are reused.
     pub http_client: reqwest::Client,
-    /// The handle recipients of transactions which haven't been submitted yet.
-    pub pending_handle_sends: Arc<std::sync::Mutex<PendingHandleSends>>,
     /// Mint requests keep downloaded files in memory until the summary is
     /// built. Keep one batch at a time and always take this before the spend lock.
     pub(crate) mint_lock: Mutex<()>,
@@ -90,7 +88,6 @@ impl Sage {
             unit: XCH.clone(),
             test,
             http_client: reqwest::Client::new(),
-            pending_handle_sends: Arc::default(),
             mint_lock: Mutex::default(),
             fee_estimator: None,
             deleted_wallets: None,
@@ -370,11 +367,6 @@ impl Sage {
     }
 
     pub async fn switch_wallet(&mut self) -> Result<()> {
-        self.pending_handle_sends
-            .lock()
-            .expect("pending handle sends lock poisoned")
-            .clear();
-
         let Some(fingerprint) = self.config.global.fingerprint else {
             self.wallet = None;
             self.switch_network().await?;

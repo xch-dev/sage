@@ -1,7 +1,8 @@
 use chia_wallet_sdk::prelude::*;
 use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
+use tracing::warn;
 
-use crate::{Deadline, Error, Result, Sage, pending_key};
+use crate::{CheckedHandleSends, Error, Result, Sage, SubmissionMode};
 
 impl Sage {
     pub(crate) async fn sign(
@@ -45,29 +46,28 @@ impl Sage {
         spend_bundle: SpendBundle,
         spends: &SpendGuard<'_>,
     ) -> Result<()> {
-        // A transaction past its deadline can't be included in a block, which is how a taken
-        // offer that expired while it waited to be submitted would fail.
-        if self
-            .deadline_has_passed(Deadline::of_spends(&spend_bundle.coin_spends))
-            .await
-        {
-            return Err(Error::TransactionExpired);
+        let checked = self
+            .check_submission(&spend_bundle.coin_spends, SubmissionMode::Queued)
+            .await?;
+        self.submit_rechecked(spend_bundle, spends, checked).await
+    }
+
+    pub(crate) async fn submit_rechecked(
+        &self,
+        spend_bundle: SpendBundle,
+        spends: &SpendGuard<'_>,
+        checked: Option<CheckedHandleSends>,
+    ) -> Result<()> {
+        let wallet = self.wallet()?;
+        self.submit_unchecked(spend_bundle, spends).await?;
+
+        if let Some(checked) = checked {
+            self.record_handle_sends(&checked.to_record).await;
+            // The transaction is already queued. A cleanup error must not report it as failed.
+            if let Err(error) = wallet.db.remove_pending_handle_sends(checked.key).await {
+                warn!("Failed to remove submitted handle recipients: {error}");
+            }
         }
-
-        let key = pending_key(&spend_bundle.coin_spends);
-        let handle_sends = self.recheck_handle_sends(key).await?;
-
-        if handle_sends.is_empty() {
-            return self.submit_unchecked(spend_bundle, spends).await;
-        }
-
-        if let Err(error) = self.submit_unchecked(spend_bundle, spends).await {
-            // It may be submitted again, and has to be checked again then.
-            self.remember_handle_sends(key, handle_sends);
-            return Err(error);
-        }
-
-        self.record_handle_sends(&handle_sends).await;
         Ok(())
     }
 

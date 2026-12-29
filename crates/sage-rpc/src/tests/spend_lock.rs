@@ -263,7 +263,7 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         assert_eq!(pending_transactions(&app).await?, before);
     }
 
-    // Allow the draft with explicit confirmation. Fill the cache while the
+    // Allow the draft with explicit confirmation. Save other drafts while the
     // final check is in flight, before the caller receives the preview.
     let request = serde_json::from_value(serde_json::json!({
         "mints": [{"address": "@alice"}],
@@ -273,19 +273,22 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
     }))?;
     let response = {
         let sage = app.sage.read().await;
-        let fill_cache = async {
+        let save_drafts = async {
             lookups.recv().await.unwrap().send(()).unwrap();
             let resume = lookups.recv().await.unwrap();
-            let mut pending = sage.pending_handle_sends.lock().unwrap();
             for key in 0..64 {
-                pending.insert(puzzle_hash(key), Vec::new());
+                wallet
+                    .db
+                    .save_pending_handle_sends(puzzle_hash(key), &[("bob", puzzle_hash(3))])
+                    .await
+                    .unwrap();
             }
             resume
         };
         let mut preview = Box::pin(sage.bulk_mint_nfts(request));
         let resume = tokio::select! {
             result = &mut preview => panic!("expected a pending preview: {result:?}"),
-            result = timeout(Duration::from_secs(5), fill_cache) => result?,
+            result = timeout(Duration::from_secs(5), save_drafts) => result?,
         };
         // summarize needs the peak. It must already be done by the final
         // handle check, so holding the peak lock must not stall this draft.
@@ -314,6 +317,57 @@ async fn bulk_mint_rechecks_handle_destinations_and_last_sent_addresses() -> Res
         "changed"
     );
     assert_eq!(pending_transactions(&app).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn matching_address_only_mint_preserves_the_handle_warning() -> Result<()> {
+    use super::recipients::{address, confirm, puzzle_hash, store_handle, stored_handle};
+
+    let mut app = TestApp::new().await?;
+    let (_, did_id) = wallet_with_did(&mut app).await?;
+    app.set_transaction_expiration(sage_api::SetTransactionExpiration { seconds: 0 })
+        .await?;
+    store_handle(&app, "alice", puzzle_hash(1), |row| {
+        row.last_sent_puzzle_hash = Some(puzzle_hash(2));
+    })
+    .await?;
+    let draft = app
+        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
+            "mints": [{"address": "@alice"}],
+            "did_id": did_id,
+            "fee": 0,
+            "confirmed_handles": [confirm("alice", address(1))]
+        }))?)
+        .await?;
+    let direct = app
+        .bulk_mint_nfts(serde_json::from_value(serde_json::json!({
+            "mints": [{"address": address(1)}],
+            "did_id": did_id,
+            "fee": 0
+        }))?)
+        .await?;
+    // Matching spends need not be returned in the same order.
+    let sorted = |spends: &[sage_api::CoinSpendJson]| {
+        let mut encoded = spends
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        encoded.sort_unstable();
+        anyhow::Ok(encoded)
+    };
+    assert_eq!(sorted(&draft.coin_spends)?, sorted(&direct.coin_spends)?);
+    app.sign_coin_spends(SignCoinSpends {
+        coin_spends: direct.coin_spends,
+        auto_submit: true,
+        partial: false,
+        aggregated_signature: None,
+    })
+    .await?;
+    assert_eq!(
+        stored_handle(&app, "alice").await?.last_sent_puzzle_hash,
+        Some(puzzle_hash(2))
+    );
     Ok(())
 }
 
