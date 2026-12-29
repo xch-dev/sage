@@ -90,9 +90,10 @@ async fn test_view_coin_spends_never_shows_a_token_as_another_asset() -> Result<
 async fn test_view_coin_spends_uses_the_tokens_own_revocation_address() -> Result<()> {
     let app = funded_app().await?;
     let wallet = app.sage.read().await.wallet()?;
+    let token_id = Bytes32::new([5; 32]);
     for (hash, kind) in [
         (Bytes32::new([4; 32]), AssetKind::Nft),
-        (Bytes32::new([5; 32]), AssetKind::Token),
+        (token_id, AssetKind::Token),
     ] {
         wallet
             .db
@@ -121,5 +122,12 @@ async fn test_view_coin_spends_uses_the_tokens_own_revocation_address() -> Resul
         );
         assert_eq!(asset.revocation_address, Some(address(8)));
     }
+
+    // A plain coin of the saved token has no revoker.
+    let coin_spends = cat_spend(token_id)?;
+    let preview = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+    let asset = preview.summary.inputs[0].asset.as_ref().expect("no asset");
+    assert_eq!(asset.name.as_deref(), Some("Saved"));
+    assert_eq!(asset.revocation_address, None);
     Ok(())
 }
