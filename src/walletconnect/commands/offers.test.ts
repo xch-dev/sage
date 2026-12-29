@@ -243,7 +243,6 @@ describe('chia_createOffer', () => {
           requestAssets: [{ assetId: '', amount: 50 }],
           fee: 3,
           preSplitFee: 1000,
-          preSplitFeePerCost: 5,
         }),
         context,
       ),
@@ -257,7 +256,7 @@ describe('chia_createOffer', () => {
       expect.objectContaining({
         fee: 3,
         pre_split_fee: 1000,
-        pre_split_fee_per_cost: 5,
+        pre_split_fee_per_cost: null,
       }),
     );
   });
@@ -286,7 +285,6 @@ describe('chia_createOffer', () => {
         parseCommand('chia_createOffer', {
           offerAssets: [{ assetId: 'aa', amount: 100 }],
           requestAssets: [{ assetId: '', amount: 50 }],
-          preSplitFeePerCost: 5,
         }),
         context,
       ),
@@ -297,7 +295,35 @@ describe('chia_createOffer', () => {
     expect(request).not.toHaveProperty('pre_split_fee_per_cost');
   });
 
+  it('rejects a split rate even without a fixed fee', () => {
+    expect(() =>
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 1000 }],
+        requestAssets: [{ assetId: 'aa', amount: 50 }],
+        preSplitFeePerCost: 5,
+      }),
+    ).toThrow(/fixed split fee/);
+  });
+
   it.each([
+    -1,
+    0.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    '1e3',
+    '18446744073709551616',
+  ])('rejects an invalid split fee of %s', (preSplitFee) => {
+    expect(() =>
+      parseCommand('chia_createOffer', {
+        offerAssets: [{ assetId: '', amount: 1000 }],
+        requestAssets: [{ assetId: 'aa', amount: 50 }],
+        preSplitFee,
+      }),
+    ).toThrow();
+  });
+
+  it.each([
+    ['positive', 5],
+    ['zero', 0],
     ['negative', -1],
     ['not finite', Number.POSITIVE_INFINITY],
   ])('rejects a split fee rate that is %s', (_, preSplitFeePerCost) => {

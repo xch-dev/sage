@@ -689,6 +689,48 @@ describe('WalletConnectProvider fees', () => {
     });
   });
 
+  const offer = {
+    offerAssets: [{ assetId: '', amount: 1000 }],
+    requestAssets: [{ assetId: 'aa', amount: 50 }],
+    fee: 10,
+  };
+
+  it.each([
+    [0, '0 XCH'],
+    ['5000000', '0.000005 XCH'],
+    ['18446744073709551615', '18446744.073709551615 XCH'],
+  ] as const)(
+    'keeps a fixed split fee of %s when editing the offer fee',
+    async (preSplitFee, display) => {
+      await renderProvider();
+      await emit(
+        'session_request',
+        request('chia_createOffer', { ...offer, preSplitFee }),
+      );
+      await screen.findByText('Split fee, if needed');
+      expect(screen.getByText(display)).toBeTruthy();
+      expect(screen.getByText(/even if nobody takes the offer/)).toBeTruthy();
+      await editFee(EDITED_FEE);
+      expect(screen.getByText('Offer fee')).toBeTruthy();
+      expect(screen.getByText(display)).toBeTruthy();
+      await approve();
+      expect(approvedParams()).toEqual({
+        ...offer,
+        fee: EDITED_FEE_MOJOS,
+        preSplitFee,
+      });
+    },
+  );
+
+  it('omits the split fee when no split was requested', async () => {
+    await renderProvider();
+    await emit('session_request', request('chia_createOffer', offer));
+    await screen.findByRole('button', { name: 'Approve' });
+    expect(screen.queryByText('Split fee, if needed')).toBeNull();
+    await approve();
+    expect(approvedParams()).toEqual(offer);
+  });
+
   it('takes an offer with the fee edited in the dialog', async () => {
     await renderProvider();
     await emit(

@@ -37,7 +37,7 @@ export async function handleCreateOffer(
     expires_at_second: params.expiresAt ?? null,
     ...(params.preSplitFee !== undefined && {
       pre_split_fee: params.preSplitFee,
-      pre_split_fee_per_cost: params.preSplitFeePerCost ?? null,
+      pre_split_fee_per_cost: null,
     }),
   });
 

@@ -398,11 +398,23 @@ export const walletConnectCommands = {
       // is pending until that transaction confirms, so it shouldn't be shared
       // before then. If the coins are already the exact amounts, nothing is
       // split.
-      preSplitFee: safeAmount.optional(),
-      // Fee rate for the split, in mojos per cost: its fee is raised until it
-      // covers the split's cost at this rate, and `preSplitFee` is the least it
-      // pays. Only used with `preSplitFee`.
-      preSplitFeePerCost: z.number().finite().nonnegative().optional(),
+      preSplitFee: z
+        .number()
+        .int()
+        .nonnegative()
+        .or(
+          z
+            .string()
+            .regex(/^[0-9]{1,20}$/)
+            .refine(
+              (value) => value.length < 20 || value <= '18446744073709551615',
+            ),
+        )
+        .optional(),
+      // Reject rates explicitly instead of silently dropping the field.
+      preSplitFeePerCost: z
+        .never({ error: 'Use a fixed split fee in preSplitFee' })
+        .optional(),
     }),
     returnType: z.object({
       id: z.string(),
