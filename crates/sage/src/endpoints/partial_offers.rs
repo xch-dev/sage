@@ -73,10 +73,35 @@ struct PartialOfferState {
     fills: Vec<PartialOfferFillRow>,
 }
 
+enum RevocationCheck<'a> {
+    Unchecked,
+    Approved(Option<&'a str>),
+}
+
 impl Sage {
     pub async fn make_partial_offer(
         &self,
         req: MakePartialOffer,
+    ) -> Result<MakePartialOfferResponse> {
+        self.make_partial_offer_checked(req, RevocationCheck::Unchecked)
+            .await
+    }
+
+    /// Makes a partial offer only with the revocation address shown on the approval.
+    /// An absent address means the user approved a non-revocable asset.
+    pub async fn make_partial_offer_with_approval(
+        &self,
+        req: MakePartialOffer,
+        approved_revocation_address: Option<&str>,
+    ) -> Result<MakePartialOfferResponse> {
+        self.make_partial_offer_checked(req, RevocationCheck::Approved(approved_revocation_address))
+            .await
+    }
+
+    async fn make_partial_offer_checked(
+        &self,
+        req: MakePartialOffer,
+        revocation: RevocationCheck<'_>,
     ) -> Result<MakePartialOfferResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
@@ -102,6 +127,22 @@ impl Sage {
         } else {
             PartialOfferAsset::Xch
         };
+
+        // Sync can learn new CAT terms while we wait for the spend lock. Check the
+        // exact asset used to build the offer, without a second database lookup.
+        if let RevocationCheck::Approved(approved) = revocation {
+            let address = match requested_asset {
+                PartialOfferAsset::Xch => None,
+                PartialOfferAsset::Cat {
+                    hidden_puzzle_hash, ..
+                } => hidden_puzzle_hash
+                    .map(|hash| Address::new(hash, self.network().prefix()).encode())
+                    .transpose()?,
+            };
+            if address.as_deref() != approved {
+                return Err(Error::OfferRevocationChanged);
+            }
+        }
 
         let request = PartialOfferRequest {
             offered_asset_id,

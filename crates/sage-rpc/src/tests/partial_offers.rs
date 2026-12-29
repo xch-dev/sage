@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::Result;
-use chia_wallet_sdk::prelude::*;
+use chia_wallet_sdk::{
+    driver::{PartialOfferAsset, PartialOfferBundle, decode_partial_offer},
+    prelude::*,
+};
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
     GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
@@ -161,6 +164,86 @@ async fn make(app: &mut TestApp, cat_id: &str) -> Result<(String, String)> {
     assert!(response.offer.starts_with("partial1"));
 
     Ok((response.offer, response.offer_id))
+}
+
+#[tokio::test]
+async fn test_partial_offer_checks_revocation_after_waiting_for_the_spend_lock() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_, _, cat_id) = setup(&mut app).await?;
+    let sage = app.sage.read().await;
+    let wallet = sage.wallet()?;
+    let req = MakePartialOffer {
+        offered_asset: amount(None, 600),
+        requested_asset: amount(Some(&cat_id), 300),
+        min_requested_amount: None,
+        required_fee: None,
+        expires_at_second: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        coin_ids: None,
+    };
+
+    // The wallet currently knows no revocation address. Let the approved
+    // request reach the spend lock, then simulate sync learning one.
+    let asset_id: Bytes32 = hex::decode(&cat_id)?.try_into()?;
+    let hash = Bytes32::new([7; 32]);
+    let different = Address::new([8; 32].into(), sage.network().prefix()).encode()?;
+    assert!(matches!(
+        sage.make_partial_offer_with_approval(req.clone(), Some(&different))
+            .await,
+        Err(sage::Error::OfferRevocationChanged)
+    ));
+    let guard = wallet.lock_spends().await;
+    let pending = sage.make_partial_offer_with_approval(req.clone(), None);
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("the spend lock is held"),
+        () = std::future::ready(()) => {}
+    }
+    let mut tx = wallet.db.tx().await?;
+    tx.update_hidden_puzzle_hash(asset_id, Some(hash)).await?;
+    tx.commit().await?;
+    drop(guard);
+    assert!(matches!(
+        pending.await,
+        Err(sage::Error::OfferRevocationChanged)
+    ));
+
+    assert!(matches!(
+        sage.make_partial_offer_with_approval(req.clone(), Some(&different))
+            .await,
+        Err(sage::Error::OfferRevocationChanged)
+    ));
+    assert!(
+        sage.get_offers(GetOffers::default())
+            .await?
+            .offers
+            .is_empty()
+    );
+    let token = sage
+        .get_token(GetToken {
+            asset_id: Some(cat_id),
+        })
+        .await?
+        .token
+        .unwrap();
+    let address = token.revocation_address.unwrap();
+    let made = sage
+        .make_partial_offer_with_approval(req, Some(&address))
+        .await?;
+    let bundle = PartialOfferBundle::from_spend_bundle(
+        &mut Allocator::new(),
+        &decode_partial_offer(&made.offer)?,
+    )?;
+    assert_eq!(
+        bundle.partial_offer().info.requested_asset,
+        PartialOfferAsset::Cat {
+            asset_id,
+            hidden_puzzle_hash: Some(hash)
+        }
+    );
+    Ok(())
 }
 
 #[tokio::test]

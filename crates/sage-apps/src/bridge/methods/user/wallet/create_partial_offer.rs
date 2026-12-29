@@ -28,7 +28,7 @@ pub struct WalletCreatePartialOfferParams {
     /// The XCH or CAT to be paid in, and the amount that fills the whole offer, which sets the
     /// price.
     pub request_asset: WalletCreateOfferAsset,
-    /// The least of the requested asset that each fill must pay, in mojos. 1 mojo when omitted.
+    /// Minimum payment in mojos, defaulting to 1. A fill must also release at least one mojo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_request_amount: Option<WalletCreateOfferAmount>,
     /// The network fee that each fill must pay, in mojos.
@@ -73,8 +73,8 @@ pub struct WalletCreatePartialOfferApprovalSummary {
     pub requested: WalletCreateOfferApprovalAsset,
     /// The address that can take the requested CAT back, if the wallet knows it as revocable.
     pub requested_revocation_address: Option<String>,
-    /// The least of the requested asset that each fill must pay, in mojos.
-    pub min_request_amount: Option<String>,
+    /// Smallest payment in mojos that can fill the offer when it is created.
+    pub smallest_fill: String,
     /// The network fee that each fill must pay, in mojos.
     pub required_fee: Option<String>,
     pub fee: String,
@@ -161,6 +161,14 @@ fn offer_amount(leg: &ValidatedLeg) -> OfferAmount {
 }
 
 impl ValidatedPartialOffer {
+    fn smallest_fill(&self) -> u64 {
+        // Payouts round down. Both amounts were validated as positive.
+        self.requested
+            .amount
+            .div_ceil(self.offered.amount)
+            .max(self.min_request_amount.unwrap_or(1))
+    }
+
     fn to_request(&self) -> MakePartialOffer {
         MakePartialOffer {
             offered_asset: offer_amount(&self.offered),
@@ -186,7 +194,7 @@ fn approval_summary(
         offered,
         requested,
         requested_revocation_address,
-        min_request_amount: offer.min_request_amount.map(|amount| amount.to_string()),
+        smallest_fill: offer.smallest_fill().to_string(),
         required_fee: offer.required_fee.map(|fee| fee.to_string()),
         fee: offer.fee.to_string(),
         expires_at_second: offer.expires_at_second,
@@ -211,22 +219,6 @@ async fn revocation_address(
         .map_err(|err| make_offer_error("wallet.createPartialOffer", err))?;
 
     Ok(response.token.and_then(|token| token.revocation_address))
-}
-
-/// Refuses an offer whose requested CAT isn't what the user approved: one that has since become
-/// revocable, or that another address can now revoke.
-fn check_approved_revocation(
-    approved: Option<&str>,
-    current: Option<&str>,
-) -> Result<(), BridgeMethodHandleError> {
-    if approved == current {
-        Ok(())
-    } else {
-        Err(BridgeMethodHandleError::invalid_request(
-            "whether the requested asset is revocable changed after the offer was approved; \
-             request it again",
-        ))
-    }
 }
 
 #[async_trait]
@@ -303,15 +295,11 @@ impl BridgeMethod for WalletCreatePartialOffer {
 
         let sage = tools.lock_wallet().await?;
 
-        check_approved_revocation(
-            summary.requested_revocation_address.as_deref(),
-            revocation_address(&sage, &offer.requested)
-                .await?
-                .as_deref(),
-        )?;
-
         let response = sage
-            .make_partial_offer(offer.to_request())
+            .make_partial_offer_with_approval(
+                offer.to_request(),
+                summary.requested_revocation_address.as_deref(),
+            )
             .await
             .map_err(|err| make_offer_error(self.name(), err))?;
 
@@ -477,12 +465,30 @@ mod tests {
     }
 
     #[test]
-    fn the_requested_cat_must_be_as_revocable_as_approved() {
-        assert!(check_approved_revocation(None, None).is_ok());
-        assert!(check_approved_revocation(Some("xch1a"), Some("xch1a")).is_ok());
-        assert!(check_approved_revocation(None, Some("xch1a")).is_err());
-        assert!(check_approved_revocation(Some("xch1a"), None).is_err());
-        assert!(check_approved_revocation(Some("xch1a"), Some("xch1b")).is_err());
+    fn smallest_fill_must_release_at_least_one_mojo() {
+        for (offered, requested, minimum, expected) in [
+            (3, 10, None, 4),
+            (3, 10, Some(2_u64), 4),
+            (3, 10, Some(5), 5),
+            (5, 10, None, 2),
+            (10, 3, None, 1),
+            (2, u64::MAX, None, 1_u64 << 63),
+        ] {
+            let offer = validate(json!({
+                "offerAsset": { "amount": offered },
+                "requestAsset": { "assetId": CAT_ID, "amount": requested.to_string() },
+                "minRequestAmount": minimum,
+            }))
+            .unwrap();
+            assert_eq!(offer.smallest_fill(), expected);
+            assert_eq!(
+                offer
+                    .to_request()
+                    .min_requested_amount
+                    .and_then(|amount| amount.to_u64()),
+                minimum,
+            );
+        }
     }
 
     #[test]

@@ -61,10 +61,7 @@ export function CreatePartialOfferApprovalCard({ approval, appName }: Props) {
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
         <ApprovalDetailRow
           label='Smallest fill'
-          value={assetAmount(
-            summary.requested,
-            summary.minRequestAmount ?? '1',
-          )}
+          value={assetAmount(summary.requested, summary.smallestFill)}
         />
         {summary.requiredFee !== null ? (
           <ApprovalDetailRow
