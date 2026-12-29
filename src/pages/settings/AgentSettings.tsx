@@ -81,10 +81,11 @@ export function AgentSettings() {
   const { wallet } = useWallet();
 
   const [status, setStatus] = useState<AgentServerStatus | null>(null);
+  const [savingServer, setSavingServer] = useState(false);
   const [portInput, setPortInput] = useState(String(DEFAULT_AGENT_PORT));
   const [rpcRunning, setRpcRunning] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [definitions, setDefinitions] = useState<AgentCapabilityView[]>([]);
+  const [definitions, setDefinitions] = useState<AgentCapabilityView[] | null>(null);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Agent | null>(null);
@@ -141,13 +142,15 @@ export function AgentSettings() {
   const portValid = isValidAgentPort(portInput);
 
   const applySettings = async (enabled: boolean, port: number) => {
-    if (enabled && !(await promptIfEnabled())) return;
-
+    setSavingServer(true);
     try {
+      if (enabled && !(await promptIfEnabled())) return;
       setStatus(await commands.agentsSetServerSettings(enabled, port));
     } catch (error) {
       addError(error as CustomError);
-      commands.agentsGetServerStatus().then(setStatus).catch(addError);
+      await commands.agentsGetServerStatus().then(setStatus).catch(addError);
+    } finally {
+      setSavingServer(false);
     }
   };
 
@@ -189,6 +192,7 @@ export function AgentSettings() {
           <Switch
             checked={status?.enabled ?? false}
             disabled={
+              savingServer ||
               status === null ||
               storeUnavailable ||
               (!status.enabled && !portValid)
@@ -211,6 +215,7 @@ export function AgentSettings() {
             </Label>
             <Input
               id='agent-port'
+              disabled={savingServer || status === null}
               className='w-32'
               inputMode='numeric'
               value={portInput}
@@ -221,6 +226,7 @@ export function AgentSettings() {
           {portChanged && (
             <Button
               size='sm'
+              disabled={savingServer}
               onClick={() =>
                 applySettings(status?.enabled ?? false, Number(portInput))
               }
@@ -266,7 +272,7 @@ export function AgentSettings() {
         <div className='flex items-center justify-end'>
           <Button
             size='sm'
-            disabled={storeUnavailable}
+            disabled={storeUnavailable || definitions === null}
             onClick={() => {
               setEditing(null);
               setDialogOpen(true);
@@ -318,6 +324,7 @@ export function AgentSettings() {
                   <Button
                     variant='outline'
                     size='sm'
+                    disabled={definitions === null}
                     onClick={() => {
                       setEditing(agent);
                       setDialogOpen(true);
@@ -343,7 +350,7 @@ export function AgentSettings() {
         open={dialogOpen}
         setOpen={setDialogOpen}
         agent={editing}
-        definitions={definitions}
+        definitions={definitions ?? []}
         port={port}
         currentFingerprint={wallet?.fingerprint}
         onChanged={refreshAgents}
@@ -490,8 +497,8 @@ function AgentDialog({
         closeDisabled={pending}
         className='max-h-[90vh] overflow-y-auto'
         // The token is shown once, so a stray Escape or outside click must not dismiss it.
-        onEscapeKeyDown={(e) => token && e.preventDefault()}
-        onInteractOutside={(e) => token && e.preventDefault()}
+        onEscapeKeyDown={(e) => (pending || token) && e.preventDefault()}
+        onInteractOutside={(e) => (pending || token) && e.preventDefault()}
       >
         <DialogHeader>
           <DialogTitle>
