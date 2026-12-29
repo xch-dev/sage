@@ -36,19 +36,25 @@ export function VaultProvider({ children }: PropsWithChildren) {
   const [loaded, setLoaded] = useState<{
     fingerprint: number;
     vault: VaultInfo;
+    request: number;
   } | null>(null);
 
   const latest = useRef(0);
+  const applied = useRef(0);
+  const [failed, setFailed] = useState(0);
   const active = useRef(fingerprint);
   const refreshVault = useCallback(async () => {
     if (fingerprint === null || active.current !== fingerprint) return;
     const request = ++latest.current;
     try {
       const { vault } = await commands.getVault({});
-      // An older active reply must not clear a newer recovery warning or stop polling.
-      if (request === latest.current) setLoaded({ fingerprint, vault });
+      // Newer requests in flight must not starve the UI during a burst of sync events.
+      if (request <= applied.current) return;
+      applied.current = request;
+      setLoaded({ fingerprint, vault, request });
     } catch (error) {
-      // Another wallet may have been opened in the meantime.
+      if (request <= applied.current) return;
+      setFailed((previous) => Math.max(previous, request));
       console.error('Failed to load the vault', error);
     }
   }, [fingerprint]);
@@ -58,6 +64,7 @@ export function VaultProvider({ children }: PropsWithChildren) {
       ? loaded.vault
       : null;
   const isBusy = Boolean(vault?.operation ?? vault?.recovery);
+  const shouldPoll = fingerprint !== null && (isBusy || failed > (loaded?.request ?? 0));
 
   useEffect(() => {
     if (fingerprint === null) return;
@@ -75,16 +82,16 @@ export function VaultProvider({ children }: PropsWithChildren) {
 
     return () => {
       active.current = null;
-      latest.current++;
+      applied.current = ++latest.current;
       unlisten.then((stop) => stop());
     };
   }, [fingerprint, refreshVault]);
 
   useEffect(() => {
-    if (!isBusy) return;
+    if (!shouldPoll) return;
     const interval = setInterval(() => void refreshVault(), REFRESH_INTERVAL);
     return () => clearInterval(interval);
-  }, [isBusy, refreshVault]);
+  }, [shouldPoll, refreshVault]);
 
   const vaultContext = useMemo(
     () => ({ vault, refreshVault }),
