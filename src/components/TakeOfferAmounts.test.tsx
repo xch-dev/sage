@@ -148,7 +148,7 @@ describe('taking an aggregate offer', () => {
       </I18nProvider>,
     );
     expect(
-      screen.getByText('100000.000000000001', { exact: false }),
+      screen.getByText('100,000.000000000001', { exact: false }),
     ).toBeTruthy();
   });
 

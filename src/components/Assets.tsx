@@ -1,5 +1,6 @@
 import { OfferAsset } from '@/bindings';
 import { NumberFormat } from '@/components/NumberFormat';
+import { formatExactMojos } from '@/lib/formatExactMojos';
 import { formatTimestamp, fromMojos } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -65,10 +66,10 @@ export function Assets({
                   asset.kind !== 'nft' &&
                   asset.kind !== 'option' &&
                   (exactAmounts ? (
-                    BigNumber(amount)
-                      .plus(royalty)
-                      .shiftedBy(-asset.precision)
-                      .toFixed()
+                    formatExactMojos(
+                      BigNumber(amount).plus(royalty),
+                      asset.precision,
+                    )
                   ) : (
                     <NumberFormat
                       value={fromMojos(
