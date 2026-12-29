@@ -17,6 +17,8 @@ pub struct PartialOfferRow {
     pub offer_id: Bytes32,
     /// The coin that currently holds the offered funds, until the offer is completed or cancelled.
     pub coin_id: Option<Bytes32>,
+    /// The spent coin whose funds the maker reclaimed on cancellation.
+    pub claw_back_coin_id: Option<Bytes32>,
     pub offered_asset: PartialOfferAsset,
     pub requested_asset: PartialOfferAsset,
     pub maker_puzzle_hash: Bytes32,
@@ -56,7 +58,7 @@ pub struct PartialOfferP2 {
 }
 
 const PARTIAL_OFFER_COLUMNS: &str = "
-    partial_offers.hash, partial_offers.coin_hash, offered_asset_hash,
+    partial_offers.hash, partial_offers.coin_hash, partial_offers.claw_back_coin_hash, offered_asset_hash,
     offered_hidden_puzzle_hash, requested_asset_hash, requested_hidden_puzzle_hash,
     maker_puzzle_hash, initial_amount, price_numerator, price_denominator,
     min_requested_amount, expiration_timestamp, required_fee, status, encoded_offer,
@@ -720,6 +722,9 @@ pub(crate) fn partial_offer_row(row: &SqliteRow) -> Result<PartialOfferRow> {
     Ok(PartialOfferRow {
         offer_id: row.get::<Vec<u8>, _>("hash").convert()?,
         coin_id: row.get::<Option<Vec<u8>>, _>("coin_hash").convert()?,
+        claw_back_coin_id: row
+            .get::<Option<Vec<u8>>, _>("claw_back_coin_hash")
+            .convert()?,
         offered_asset,
         requested_asset,
         maker_puzzle_hash,
@@ -862,16 +867,17 @@ async fn insert_partial_offer(conn: impl SqliteExecutor<'_>, row: &PartialOfferR
     sqlx::query(
         "
         INSERT OR IGNORE INTO partial_offers (
-            hash, coin_hash, offered_asset_hash, offered_hidden_puzzle_hash,
+            hash, coin_hash, claw_back_coin_hash, offered_asset_hash, offered_hidden_puzzle_hash,
             requested_asset_hash, requested_hidden_puzzle_hash, maker_puzzle_hash,
             initial_amount, price_numerator, price_denominator, min_requested_amount,
             expiration_timestamp, required_fee, status, encoded_offer, inserted_timestamp
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ",
     )
     .bind(row.offer_id.as_ref())
     .bind(row.coin_id.as_deref())
+    .bind(row.claw_back_coin_id.as_deref())
     .bind(offered_asset_hash.as_ref())
     .bind(offered_hidden_puzzle_hash.as_deref())
     .bind(requested_asset_hash.as_ref())

@@ -386,6 +386,7 @@ async fn insert_partial_offer_coin(
         // offer. Saving it as an asset would let the memos decide whether this wallet treats
         // the CAT as revocable in the offers it makes later.
         tx.insert_partial_offer(&PartialOfferRow {
+            claw_back_coin_id: None,
             offer_id: coin_id,
             coin_id: Some(coin_id),
             offered_asset,

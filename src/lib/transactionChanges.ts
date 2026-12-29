@@ -1,7 +1,6 @@
 import {
   Asset,
   OfferRecord,
-  PartialOfferSummary,
   TransactionCoinRecord,
 } from '@/bindings';
 import BigNumber from 'bignumber.js';
@@ -94,7 +93,6 @@ function isExternal(coin: TransactionCoinRecord) {
  */
 export function partialOfferCoinIds(
   offers: OfferRecord[],
-  transactions: TransactionCoins[],
 ): Set<string> {
   const ids = new Set<string>();
 
@@ -106,37 +104,9 @@ export function partialOfferCoinIds(
     ids.add(offer_id);
     for (const fill of partial.fills) ids.add(fill.coin_id);
 
-    const last = partial.coin_id ?? cancelledCoinId(partial, transactions);
+    const last = partial.coin_id ?? partial.claw_back_coin_id;
     if (last) ids.add(last);
   }
 
   return ids;
-}
-
-/**
- * The last coin of an offer that was partly filled and then cancelled. It isn't in the offer's
- * record, but the last fill made it with exactly what was left.
- */
-function cancelledCoinId(
-  { fills, total_offered_amount, filled_offered_amount }: PartialOfferSummary,
-  transactions: TransactionCoins[],
-): string | undefined {
-  const left = BigNumber(total_offered_amount).minus(filled_offered_amount);
-  if (fills.length === 0 || left.isZero()) return undefined;
-
-  const filledId = fills[fills.length - 1].coin_id;
-
-  for (const { spent, created } of transactions) {
-    const filled = spent.find((coin) => coin.coin_id === filledId);
-    if (!filled) continue;
-
-    return created.find(
-      (coin) =>
-        isExternal(coin) &&
-        coin.asset.asset_id === filled.asset.asset_id &&
-        left.eq(coin.amount),
-    )?.coin_id;
-  }
-
-  return undefined;
 }

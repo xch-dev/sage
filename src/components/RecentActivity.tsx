@@ -59,7 +59,7 @@ export function RecentActivity() {
       setActivity({
         pending,
         confirmed,
-        offerCoinIds: partialOfferCoinIds(offers, transactions),
+        offerCoinIds: partialOfferCoinIds(offers),
       });
     };
 
