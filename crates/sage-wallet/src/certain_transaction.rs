@@ -625,7 +625,12 @@ impl OpenedInput {
 
         // Somebody else made this, so it could look like something that it isn't.
         let p2_spend = p2_spend(&allocator, coin, puzzle, solution).ok().flatten();
-        let notarized_payments = parse_payments(&allocator, spend, puzzle, p2_spend);
+        // Another owner, such as a CAT issuer, can announce without running settlement.
+        let notarized_payments = if input.kind.has_other_owner() {
+            Vec::new()
+        } else {
+            parse_payments(&allocator, spend, puzzle, p2_spend)
+        };
 
         let is_real = !is_placeholder_spend(spend);
         let mut is_fixed = is_real

@@ -1334,12 +1334,16 @@ async fn test_payment_with_other_memos() -> anyhow::Result<()> {
     let alice = TestWallet::new(0).await?;
     let coin = wallet_coin(&alice, 1);
     let mut ctx = SpendContext::new();
-    let mut cat = wallet_cat(&alice, 6000, None);
-    cat.info.p2_puzzle_hash = settlement_puzzle_hash();
-    cat.coin.puzzle_hash = cat.info.puzzle_hash().into();
     let memos = ctx.memos(&(OTHER, PartialOfferAsset::Xch))?;
 
-    for (nonce, is_shown) in [(OTHER, false), (coin.coin_id(), true)] {
+    for (hidden, nonce, is_shown) in [
+        (None, OTHER, false),
+        (None, coin.coin_id(), true),
+        (Some(OTHER), coin.coin_id(), false),
+    ] {
+        let mut cat = wallet_cat(&alice, 6000, hidden);
+        cat.info.p2_puzzle_hash = settlement_puzzle_hash();
+        cat.coin.puzzle_hash = cat.info.puzzle_hash().into();
         let payments = vec![Payment::new(alice.puzzle_hash, 6000, memos)];
         let payment = NotarizedPayment::new(nonce, payments);
         let hash = tree_hash_notarized_payment(&ctx, &payment);
@@ -1350,8 +1354,9 @@ async fn test_payment_with_other_memos() -> anyhow::Result<()> {
         let mut coin_spends = ctx.take();
         coin_spends.push(spend(&alice, coin, Conditions::new().with(assertion))?);
 
-        let transaction = certain(&alice, coin_spends).await?;
-        assert_eq!(transaction.inputs.len() == 2, is_shown);
+        let result = requested(&alice, coin_spends).await?;
+        assert_eq!(result.certain.inputs.len() == 2, is_shown);
+        assert_eq!(result.unguaranteed.len(), usize::from(!is_shown));
     }
 
     Ok(())
