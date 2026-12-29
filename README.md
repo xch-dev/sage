@@ -11,7 +11,7 @@ Sage is a fast, open source light wallet for [Chia](https://www.chia.net). It sy
 - **DIDs** - Create and manage Decentralized Identifiers.
 - **Offers** - Make, take, and manage Chia offer files for trustless peer-to-peer trading.
 - **Options** - Mint and exercise option contracts.
-- **WalletConnect** - Connect to dApps and DeFi services.
+- **WalletConnect** - Connect to dApps and DeFi services. See the [method reference](#walletconnect-reference).
 - **Apps** - Run sandboxed apps inside the wallet, built with the Sage App SDK.
 - **RPC and CLI** - Run Sage headless and automate it via its RPC server, with an OpenAPI spec.
 - **Multiple wallets** - Manage several keys, including watch-only wallets, with custom themes and many languages.
@@ -41,6 +41,21 @@ Sage waits for a peer that has reached the latest creation or spend height recor
 the wallet. If the wallet recorded an incorrect height above the network tip, an unchecked
 resync keeps that height. Once you have confirmed the stored height is wrong, **Resync**
 with **Delete coin data** selected clears the local coin records and rebuilds them from peers.
+
+## WalletConnect reference
+
+Open the [WalletConnect specification](docs/generated/walletconnect-openapi.json) in an OpenAPI 3.1 viewer. Each POST path represents a WalletConnect method for documentation only. In an approved session, use the operation ID as `method`, send the request body as `params` and read the response as `result`.
+
+For example, to get the wallet's XCH balance, send this request through WalletConnect.
+
+```json
+{
+  "method": "chip0002_getAssetBalance",
+  "params": { "type": null, "assetId": null }
+}
+```
+
+Each operation's `x-sage-approval` tells you when Sage prompts the user. The values are `required`, `none` and `includeOfferData`. The last applies only when you request signed offer data with `includeOfferData: true`.
 
 ## Contributing
 
@@ -171,15 +186,18 @@ The `sqlx=off` portion gets rid of noisy log spam from SQLx.
 
 Most of the tests for the underlying coin spend implementations live in the Wallet SDK repo.
 
+After changing the [WalletConnect schemas](src/walletconnect/commands.ts) or [method descriptions](src/walletconnect/openapi.ts), run `pnpm generate:walletconnect-openapi` and commit the updated file. CI compares it with the current schemas in [the reference tests](src/walletconnect/openapi.test.ts).
+
 ### Before Release
 
 The following things have to be done before a new release is published:
 
 1. Bump the version of all crates
 2. Bump the versions in `src-tauri/gen/apple/sage-tauri_iOS/Info.plist`
-3. Run `pnpm prettier` to format the code
-4. Run `pnpm extract` to extract new translations
-5. Create a new tagged release
-6. Upload to TestFlight and the Google Play Store
-7. Generate the OpenAPI specification `cargo run --bin sage rpc generate_openapi -o dist/openapi.json`
-8. Upload to docusaurus
+3. Run `pnpm generate:walletconnect-openapi` after updating the version in `src-tauri/tauri.conf.json`
+4. Run `pnpm prettier` to format the code
+5. Run `pnpm extract` to extract new translations
+6. Create a new tagged release
+7. Upload to TestFlight and the Google Play Store
+8. Generate the RPC OpenAPI specification `cargo run --bin sage rpc generate_openapi -o dist/openapi.json`
+9. Upload to docusaurus

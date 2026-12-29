@@ -11,6 +11,7 @@
     "generate:bindings": "node scripts/agent-run.mjs cargo run -p sage-tauri --features dev-tools --bin generate-bindings",
     "generate:bridge-types": "node scripts/generate-bridge-types.mjs",
     "generate:app-docs": "node scripts/agent-run.mjs cargo run -p sage-apps --bin generate_docs",
+    "generate:walletconnect-openapi": "node scripts/generate-walletconnect-openapi.mjs",
     "generate:sdk-types": "pnpm --silent --filter sage-app-sdk run generate:types && pnpm --silent --filter sage-system-app-sdk run generate:types",
     "generate:types": "pnpm run generate:bridge-types && pnpm run generate:sdk-types",
     "build:packages": "pnpm --filter sage-app-sdk build && pnpm --filter sage-system-app-sdk build && pnpm --filter sage-app-ui build",
