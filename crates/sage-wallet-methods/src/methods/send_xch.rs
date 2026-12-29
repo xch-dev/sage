@@ -11,7 +11,7 @@ use crate::{
     WalletApprovalResponse, WalletCall, WalletCallMethod, WalletMethod, WalletSendXchHandle,
     network::xch_ticker, now_seconds,
 };
-use sage_auth::{ApprovalChange, Gate};
+use sage_auth::{ApprovalChange, ApprovalRequest, Gate};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSendXch;
@@ -69,13 +69,20 @@ pub(crate) fn approve_send_xch(
 }
 
 /// Shows the send, and what a handle recipient resolves to now.
-pub(crate) async fn send_xch_approval(gate: &Gate, request: &SendXch) -> WalletApprovalBody {
+pub(crate) async fn send_xch_approval(
+    gate: &Gate,
+    needed: &ApprovalRequest,
+    request: &SendXch,
+) -> WalletApprovalBody {
     let handle = if is_handle_recipient(request) {
         let resolved = gate
             .lookups()
-            .resolve_handle(ResolveHandle {
-                handle: request.address.trim().to_string(),
-            })
+            .resolve_handle(
+                needed,
+                ResolveHandle {
+                    handle: request.address.trim().to_string(),
+                },
+            )
             .await;
 
         Some(Box::new(match resolved {

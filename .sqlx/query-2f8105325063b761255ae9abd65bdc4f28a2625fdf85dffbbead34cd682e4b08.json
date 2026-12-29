@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(SELECT 1 FROM pending_handle_sends\n                 WHERE spend_key = ? AND record_sent) AS \"matching!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "matching!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2f8105325063b761255ae9abd65bdc4f28a2625fdf85dffbbead34cd682e4b08"
+}

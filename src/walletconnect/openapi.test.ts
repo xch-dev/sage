@@ -92,6 +92,15 @@ describe('WalletConnect OpenAPI', () => {
     ).toBeDefined();
   });
 
+  it('documents a fixed split fee and when to wait for confirmation', () => {
+    const { post } = spec.paths['/chia_createOffer'];
+    const { example } = post.requestBody.content['application/json'];
+    expect(example).toHaveProperty('preSplitFee', '1000');
+    expect(example).not.toHaveProperty('preSplitFeePerCost');
+    expect(post.description).toMatch(/rejects `preSplitFeePerCost`/);
+    expect(post.description).toMatch(/preSplitTransactionId.*confirm/);
+  });
+
   it('uses a partial offer example with a fillable minimum', () => {
     const { example } =
       spec.paths['/chia_createPartialOffer'].post.requestBody.content[

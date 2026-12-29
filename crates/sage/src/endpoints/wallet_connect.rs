@@ -23,8 +23,8 @@ use sage_wallet::{Status, WalletError, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
-    Error, Result, Sage, parse_asset_id, parse_coin_id, parse_did_id, parse_hash, parse_nft_id,
-    parse_program, parse_public_key, parse_signature, parse_signature_message,
+    Error, Result, Sage, SubmissionMode, parse_asset_id, parse_coin_id, parse_did_id, parse_hash,
+    parse_nft_id, parse_program, parse_public_key, parse_signature, parse_signature_message,
 };
 
 impl Sage {
@@ -273,6 +273,17 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
         let spend_bundle = rust_bundle(req.spend_bundle)?;
+        // This endpoint broadcasts before queueing. Check the draft first and keep
+        // the wallet's handle history out of the response to the requesting app.
+        let Ok(checked) = self
+            .check_submission(&spend_bundle.coin_spends, SubmissionMode::Immediate)
+            .await
+        else {
+            return Ok(SendTransactionImmediatelyResponse {
+                status: 3,
+                error: Some("Could not verify transaction recipients".to_string()),
+            });
+        };
         let peers = self.peer_state.lock().await.peers();
 
         debug!("{spend_bundle:?}");
@@ -281,7 +292,8 @@ impl Sage {
 
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
-                self.submit_unchecked(spend_bundle, &spends).await?;
+                self.submit_rechecked(spend_bundle, &spends, checked)
+                    .await?;
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");
 

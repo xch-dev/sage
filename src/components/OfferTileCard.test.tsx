@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { Asset, OfferAsset, OfferRecord } from '@/bindings';
+import { loadCatalog } from '@/i18n';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { OfferTileCard, offerSummaryLabel } from './OfferTileCard';
 
 beforeAll(() => {
@@ -230,5 +231,26 @@ describe('offerSummaryLabel', () => {
     expect(screen.getByText('Progress unknown')).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.queryByText('0')).toBeNull();
+  });
+
+  it.each([
+    ['de-DE', 'läuft', ' ab'],
+    ['es-MX', 'vence', ''],
+  ])('uses relative expiry wording in %s', async (locale, verb, suffix) => {
+    const language = vi
+      .spyOn(navigator, 'language', 'get')
+      .mockReturnValue(locale);
+    try {
+      await loadCatalog(locale);
+      const expiry = new Intl.RelativeTimeFormat(locale, {
+        style: 'narrow',
+      }).format(3, 'day');
+      expect(offerSummaryLabel(record(), NOW)).toContain(
+        `${verb} ${expiry}${suffix}`,
+      );
+    } finally {
+      language.mockRestore();
+      i18n.activate('en');
+    }
   });
 });

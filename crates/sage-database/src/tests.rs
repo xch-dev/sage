@@ -6,7 +6,7 @@ use chia_wallet_sdk::{
 };
 use sqlx::{SqlitePool, migrate, raw_sql};
 
-use crate::{AssetKind, Database, NftUpdaterKind};
+use crate::{AssetKind, Database, NftUpdaterKind, PendingHandleSend};
 
 fn encode<T: ToClvm<Allocator>>(value: &T) -> Vec<u8> {
     let mut allocator = Allocator::new();
@@ -104,6 +104,62 @@ async fn latest_coin_height_includes_creations_and_spends_without_checkpoints() 
     tx.insert_coin(CoinState::new(child, None, Some(3))).await?;
     tx.commit().await?;
     assert_eq!(db.latest_coin_height().await?, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_handle_sends_are_scoped_to_the_draft_after_migration() -> anyhow::Result<()> {
+    let pool = SqlitePool::connect("sqlite::memory:").await?;
+    let migrator = migrate!("../../migrations");
+    for migration in migrator.iter().filter(|m| m.version < 14) {
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
+    }
+    let db = Database::new(pool.clone());
+    let mut tx = db.tx().await?;
+    tx.insert_height(1).await?;
+    tx.commit().await?;
+    for migration in migrator.iter().filter(|m| m.version >= 14) {
+        raw_sql(migration.sql.clone()).execute(&pool).await?;
+    }
+
+    let height: i64 = sqlx::query_scalar("SELECT height FROM blocks WHERE height = 1")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(height, 1);
+
+    let key = Bytes32::new([1; 32]);
+    let other = Bytes32::new([2; 32]);
+    let address = Bytes32::new([3; 32]);
+    db.save_pending_handle_sends(key, &[]).await?;
+    assert!(db.pending_handle_sends(key).await?.is_empty());
+    db.save_pending_handle_sends(key, &[("alice", address), ("bob", address)])
+        .await?;
+    db.save_pending_handle_sends(key, &[("bob", address), ("carol", address)])
+        .await?;
+    // Rebuilding an earlier draft cannot make its unique aliases unambiguous again.
+    db.save_pending_handle_sends(key, &[("alice", address), ("bob", address)])
+        .await?;
+    db.save_pending_handle_sends(other, &[("alice", address)])
+        .await?;
+    let send = |handle: &str, record_sent| PendingHandleSend {
+        handle: handle.to_string(),
+        puzzle_hash: address,
+        record_sent,
+    };
+    assert_eq!(
+        db.pending_handle_sends(key).await?,
+        vec![
+            send("alice", false),
+            send("bob", true),
+            send("carol", false)
+        ]
+    );
+    db.remove_pending_handle_sends(key).await?;
+    assert!(db.pending_handle_sends(key).await?.is_empty());
+    assert_eq!(
+        db.pending_handle_sends(other).await?,
+        vec![send("alice", true)]
+    );
     Ok(())
 }
 
