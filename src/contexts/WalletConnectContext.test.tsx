@@ -216,6 +216,7 @@ beforeEach(() => {
   });
   host.fingerprint = 1;
   host.network = 'testnet';
+  host.getToken.mockResolvedValue({ token: null });
   host.walletError = null;
   host.offer = { maker: [], taker: [], partial: null };
   host.viewOffer.mockImplementation(async () => ({
@@ -825,6 +826,37 @@ describe('WalletConnectProvider fees', () => {
     requestAssets: [{ assetId: 'aa', amount: 50 }],
     fee: 10,
   };
+
+  it('keeps the fixed split fee and reviewed token terms when editing the offer fee', async () => {
+    const issuer = '07'.repeat(32);
+    const address = toAddress(issuer, 'txch');
+    const { sync } = useWalletState.getState();
+    useWalletState.setState({ sync: { ...sync, receive_address: address } });
+    host.getToken.mockResolvedValue({ token: { revocation_address: address } });
+    const asset = { assetId: '01'.repeat(32), amount: 50 };
+    await renderProvider();
+    await emit(
+      'session_request',
+      request('chia_createOffer', {
+        ...offer,
+        requestAssets: [asset],
+        preSplitFee: '5000000',
+      }),
+    );
+
+    await screen.findByText(/These assets can be taken back at any time/);
+    expect(screen.getByText(address)).toBeTruthy();
+    expect(screen.getByText(/Exact coins skip the split/)).toBeTruthy();
+    await editFee(EDITED_FEE);
+    expect(screen.getByText('0.000005 XCH')).toBeTruthy();
+    await approve();
+    expect(approvedParams()).toEqual({
+      ...offer,
+      requestAssets: [{ ...asset, hiddenPuzzleHash: issuer }],
+      preSplitFee: '5000000',
+      fee: EDITED_FEE_MOJOS,
+    });
+  });
 
   it.each([
     [0, '0 XCH'],
