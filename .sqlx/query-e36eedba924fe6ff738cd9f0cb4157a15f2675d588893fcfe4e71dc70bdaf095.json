@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                (SELECT hash FROM coins WHERE coins.id = underlying_coin_id) AS 'underlying_coin_hash!',\n                underlying_delegated_puzzle_hash\n            FROM options\n            INNER JOIN assets ON assets.id = options.asset_id\n            WHERE hash = ? AND is_verified\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "underlying_coin_hash!",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "name": "underlying_delegated_puzzle_hash",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "options",
+            "name": "underlying_delegated_puzzle_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "e36eedba924fe6ff738cd9f0cb4157a15f2675d588893fcfe4e71dc70bdaf095"
+}

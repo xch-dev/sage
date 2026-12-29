@@ -213,8 +213,8 @@ impl Database {
             "
             SELECT
                 creator_puzzle_hash, expiration_seconds,
-                (SELECT amount FROM coins WHERE coins.id = underlying_coin_id) AS underlying_amount,
-                (SELECT hash FROM assets WHERE id = strike_asset_id) AS strike_asset_hash,
+                (SELECT amount FROM coins WHERE coins.id = underlying_coin_id) AS 'underlying_amount!',
+                (SELECT hash FROM assets WHERE id = strike_asset_id) AS 'strike_asset_hash!',
                 strike_amount, strike_hidden_puzzle_hash
             FROM p2_options
             INNER JOIN options ON options.asset_id = p2_options.option_asset_id
@@ -261,7 +261,7 @@ impl Database {
         query!(
             "
             SELECT
-                (SELECT hash FROM coins WHERE coins.id = underlying_coin_id) AS underlying_coin_hash,
+                (SELECT hash FROM coins WHERE coins.id = underlying_coin_id) AS 'underlying_coin_hash!',
                 underlying_delegated_puzzle_hash
             FROM options
             INNER JOIN assets ON assets.id = options.asset_id

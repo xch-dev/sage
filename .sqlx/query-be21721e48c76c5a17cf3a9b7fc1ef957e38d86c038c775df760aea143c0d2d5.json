@@ -6,47 +6,101 @@
       {
         "name": "parent_coin_hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "parent_coin_hash"
+          }
+        }
       },
       {
         "name": "puzzle_hash",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "puzzle_hash"
+          }
+        }
       },
       {
         "name": "amount",
         "ordinal": 2,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "coins",
+            "name": "amount"
+          }
+        }
       },
       {
         "name": "asset_hidden_puzzle_hash",
         "ordinal": 3,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hidden_puzzle_hash"
+          }
+        }
       },
       {
         "name": "p2_puzzle_hash",
         "ordinal": 4,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "p2_puzzles",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "parent_parent_coin_hash",
         "ordinal": 5,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "lineage_proofs",
+            "name": "parent_parent_coin_hash"
+          }
+        }
       },
       {
         "name": "parent_inner_puzzle_hash",
         "ordinal": 6,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "lineage_proofs",
+            "name": "parent_inner_puzzle_hash"
+          }
+        }
       },
       {
         "name": "parent_amount",
         "ordinal": 7,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "lineage_proofs",
+            "name": "parent_amount"
+          }
+        }
       },
       {
         "name": "asset_id",
         "ordinal": 8,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "hash"
+          }
+        }
       }
     ],
     "parameters": {

@@ -6,137 +6,299 @@
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "id"
+          }
+        }
       },
       {
         "name": "registry_launcher_id",
         "ordinal": 1,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "registry_launcher_id"
+          }
+        }
       },
       {
         "name": "handle",
         "ordinal": 2,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "handle"
+          }
+        }
       },
       {
         "name": "handle_hash",
         "ordinal": 3,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "handle_hash"
+          }
+        }
       },
       {
         "name": "owner_launcher_id",
         "ordinal": 4,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "owner_launcher_id"
+          }
+        }
       },
       {
         "name": "resolved_launcher_id",
         "ordinal": 5,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "resolved_launcher_id"
+          }
+        }
       },
       {
         "name": "resolved_puzzle_hash",
         "ordinal": 6,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "resolved_puzzle_hash"
+          }
+        }
       },
       {
         "name": "expiration",
         "ordinal": 7,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "expiration"
+          }
+        }
       },
       {
         "name": "slot_coin_id",
         "ordinal": 8,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_coin_id"
+          }
+        }
       },
       {
         "name": "slot_counter",
         "ordinal": 9,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_counter"
+          }
+        }
       },
       {
         "name": "slot_left_handle_hash",
         "ordinal": 10,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_left_handle_hash"
+          }
+        }
       },
       {
         "name": "slot_right_handle_hash",
         "ordinal": 11,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_right_handle_hash"
+          }
+        }
       },
       {
         "name": "slot_parent_id",
         "ordinal": 12,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_parent_id"
+          }
+        }
       },
       {
         "name": "slot_parent_parent_id",
         "ordinal": 13,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_parent_parent_id"
+          }
+        }
       },
       {
         "name": "slot_parent_inner_puzzle_hash",
         "ordinal": 14,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_parent_inner_puzzle_hash"
+          }
+        }
       },
       {
         "name": "slot_confirmation_height",
         "ordinal": 15,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "slot_confirmation_height"
+          }
+        }
       },
       {
         "name": "resolved_coin_id",
         "ordinal": 16,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "resolved_coin_id"
+          }
+        }
       },
       {
         "name": "resolved_confirmation_height",
         "ordinal": 17,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "resolved_confirmation_height"
+          }
+        }
       },
       {
         "name": "indexed_height",
         "ordinal": 18,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "indexed_height"
+          }
+        }
       },
       {
         "name": "verified_height",
         "ordinal": 19,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "verified_height"
+          }
+        }
       },
       {
         "name": "verified_timestamp",
         "ordinal": 20,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "verified_timestamp"
+          }
+        }
       },
       {
         "name": "last_verified_at",
         "ordinal": 21,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "last_verified_at"
+          }
+        }
       },
       {
         "name": "status",
         "ordinal": 22,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "status"
+          }
+        }
       },
       {
         "name": "status_reason",
         "ordinal": 23,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "status_reason"
+          }
+        }
       },
       {
         "name": "previous_resolved_launcher_id",
         "ordinal": 24,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "previous_resolved_launcher_id"
+          }
+        }
       },
       {
         "name": "previous_resolved_puzzle_hash",
         "ordinal": 25,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "previous_resolved_puzzle_hash"
+          }
+        }
       },
       {
         "name": "last_sent_puzzle_hash",
         "ordinal": 26,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "xchandles",
+            "name": "last_sent_puzzle_hash"
+          }
+        }
       }
     ],
     "parameters": {

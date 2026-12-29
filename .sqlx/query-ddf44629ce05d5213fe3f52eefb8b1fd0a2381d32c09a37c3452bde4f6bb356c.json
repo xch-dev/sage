@@ -6,27 +6,52 @@
       {
         "name": "p2_puzzle_hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "p2_puzzles",
+            "name": "hash"
+          }
+        }
       },
       {
         "name": "derivation_index",
         "ordinal": 1,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "public_keys",
+            "name": "derivation_index"
+          }
+        }
       },
       {
         "name": "is_hardened",
         "ordinal": 2,
-        "type_info": "Bool"
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "public_keys",
+            "name": "is_hardened"
+          }
+        }
       },
       {
         "name": "synthetic_key",
         "ordinal": 3,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "public_keys",
+            "name": "key"
+          }
+        }
       },
       {
         "name": "total",
         "ordinal": 4,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {

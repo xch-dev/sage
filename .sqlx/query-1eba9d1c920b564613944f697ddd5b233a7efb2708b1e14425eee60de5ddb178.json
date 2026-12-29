@@ -6,7 +6,13 @@
       {
         "name": "minter_hash",
         "ordinal": 0,
-        "type_info": "Blob"
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "nfts",
+            "name": "minter_hash"
+          }
+        }
       }
     ],
     "parameters": {
