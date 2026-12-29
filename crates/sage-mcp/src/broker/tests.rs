@@ -716,6 +716,19 @@ async fn a_withheld_send_may_have_been_sent() {
 }
 
 #[tokio::test]
+async fn reopening_the_wallet_does_not_join_a_stale_handle_approval() {
+    let f = Fixture::new().await;
+    let mut args = send("1");
+    args["address"] = json!("@alice");
+    let first = f.ask("send_xch", &args).await;
+    f.sage.write().await.switch_wallet().await.unwrap();
+    let second = f.ask("send_xch", &args).await;
+    assert_ne!(first, second);
+    assert_eq!(f.code(&first).await, "wallet_changed");
+    assert_eq!(f.waiting().await, [second]);
+}
+
+#[tokio::test]
 async fn switching_wallet_or_logging_out_closes_the_dialog() {
     let f = Fixture::new().await;
     let id = f.ask("send_xch", &send("1")).await;

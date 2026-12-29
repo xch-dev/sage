@@ -1,13 +1,14 @@
-use chia_wallet_sdk::test::PeerSimulator;
+use std::{
+    pin::pin,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use chia_wallet_sdk::{test::PeerSimulator, utils::Address};
 use futures_util::poll;
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage_api::ImportWallet;
 use sage_database::{XchandleRow, XchandleStatus};
 use sage_wallet::{Handle, SyncCommand};
-use std::{
-    pin::pin,
-    time::{SystemTime, UNIX_EPOCH},
-};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -218,7 +219,8 @@ async fn logout_during_handle_lookup_does_not_rebind_the_approval() {
 #[tokio::test]
 async fn same_wallet_reopened_after_preview_cannot_use_the_approval() {
     for_each_kind(async |make_id| {
-        let (_dir, state) = test_wallet().await;
+        let (state, fingerprint, _, _dir) = two_wallets().await;
+        login(&state, fingerprint).await;
         let caller = grantee(make_id, &[Capability::WalletSendXch]);
         let request = approval_request(session(&state, caller.clone()).send_xch(payment()).await);
         let gate = Gate::new(state.clone());
@@ -235,6 +237,12 @@ async fn same_wallet_reopened_after_preview_cannot_use_the_approval() {
             .unwrap();
         assert!(preview.handle.cached);
         assert_eq!(preview.handle.handle, mapping.handle);
+        assert_eq!(
+            preview.handle.address,
+            Address::new(mapping.resolved_puzzle_hash, "txch".to_string())
+                .encode()
+                .unwrap()
+        );
         gate.lookups()
             .check_approval_wallet(&request)
             .await
@@ -255,25 +263,16 @@ async fn same_wallet_reopened_after_preview_cannot_use_the_approval() {
 
 #[tokio::test]
 async fn failed_switch_invalidates_the_preview_even_if_the_wallet_is_retained() {
-    let (_dir, state) = test_wallet().await;
+    let (state, fingerprint, _, _dir) = two_wallets().await;
+    login(&state, fingerprint).await;
     let needed = approval_request(
         session(&state, caller(&[Capability::WalletSendXch]))
             .send_xch(payment())
             .await,
     );
-    let mut sage = state.write().await;
-    let wallet = sage.wallet().unwrap();
-    sage.command_sender = mpsc::channel(1).0;
-    assert!(
-        sage.set_network(SetNetwork {
-            name: "testnet11".to_owned()
-        })
-        .await
-        .is_err()
-    );
-    assert!(Arc::ptr_eq(&wallet, &sage.wallet().unwrap()));
-    assert_ne!(wallet.genesis_challenge, sage.network().genesis_challenge);
-    drop(sage);
+    let wallet = state.read().await.wallet().unwrap();
+    fail_to_switch_network(&state, fingerprint).await;
+    assert!(Arc::ptr_eq(&wallet, &state.read().await.wallet().unwrap()));
     assert_eq!(
         Gate::new(state)
             .lookups()
@@ -281,4 +280,40 @@ async fn failed_switch_invalidates_the_preview_even_if_the_wallet_is_retained() 
             .await,
         Err(Refusal::WalletChanged)
     );
+}
+
+#[tokio::test]
+async fn stale_peer_selection_never_contacts_the_handle_api() {
+    let (_dir, state) = test_wallet().await;
+    let api = local_api(&state).await;
+    let _sim = connect_peer(&state).await;
+    let peers = state.read().await.peer_state.clone();
+    let paused = peers.lock().await;
+    assert_eq!(paused.peer_count(), 1);
+    let mut lookup = pin!(handle_approval(&state));
+    assert!(poll!(&mut lookup).is_pending());
+    {
+        // Fail before sync resets the peer set, leaving a usable peer for
+        // the stale lookup. The check before verification must stop it.
+        let mut sage = state
+            .try_write()
+            .expect("writer blocked during peer selection");
+        sage.command_sender = mpsc::channel(1).0;
+        assert!(
+            sage.set_network(SetNetwork {
+                name: "testnet11".to_string()
+            })
+            .await
+            .is_err()
+        );
+        assert_ne!(
+            sage.wallet().unwrap().genesis_challenge,
+            sage.network().genesis_challenge
+        );
+    }
+    drop(paused);
+    tokio::select! {
+        _ = api.accept() => panic!("stale approval contacted the handle API"),
+        result = timeout(Duration::from_secs(5), lookup) => assert_eq!(refusal(result.unwrap()), Refusal::WalletChanged),
+    }
 }
