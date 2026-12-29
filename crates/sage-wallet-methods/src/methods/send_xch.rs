@@ -136,7 +136,7 @@ fn validate_clawback(clawback: Option<u64>, now: u64) -> Result<(), MethodError>
 /// a suggestion, and a handle is resolved for the user to review.
 async fn validate(gate: &Gate, request: &SendXch) -> Result<(), MethodError> {
     if !is_handle_recipient(request) {
-        let address = Address::decode(&request.address)
+        let address = Address::decode(request.address.trim())
             .map_err(|err| MethodError::invalid_request(format!("Invalid address: {err}")))?;
         let network = gate.lookups().get_network(GetNetwork {}).await;
         let network = network.map_err(|err| MethodError::internal_error(err.to_string()))?;
@@ -153,7 +153,6 @@ async fn validate(gate: &Gate, request: &SendXch) -> Result<(), MethodError> {
             "The amount must be an integer number of mojos",
         ));
     }
-    validate_clawback(request.clawback, now_seconds())?;
     parse_memos(request.memos.clone())
         .map_err(|err| MethodError::invalid_request(format!("Memos must be hex: {err}")))?;
     Ok(())
@@ -205,6 +204,14 @@ impl WalletCallMethod for WalletSendXch {
         let request = params.into();
         validate(gate, &request).await?;
         Ok(WalletCall::SendXch(request))
+    }
+
+    // Only a new execution needs a future deadline. An agent may be collecting an old result.
+    async fn complete(&self, _gate: &Gate, call: WalletCall) -> Result<WalletCall, CallError> {
+        if let WalletCall::SendXch(request) = &call {
+            validate_clawback(request.clawback, now_seconds())?;
+        }
+        Ok(call)
     }
 
     /// Apps can tell a handle which changed hands, which the user has to confirm in Sage, from one
