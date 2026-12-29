@@ -193,6 +193,7 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         | "get_cats"
         | "get_all_cats"
         | "get_token"
+        | "get_token_names"
         | "get_dids"
         | "get_minter_did_ids"
         | "get_options"
