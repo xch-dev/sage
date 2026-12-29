@@ -197,9 +197,9 @@ async fn test_send_between_wallets() -> Result<()> {
     let (status, body) = bridge.send_xch("bob", &alice, 5).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // The simulator confirms the spend as soon as it's submitted, and alice syncs it shortly after.
+    // Alice can see the payment before Bob syncs the change from his 10 XCH coin.
     bridge.wait_for_balance("alice", 105).await?;
-    assert_eq!(bridge.balance("bob").await, 95 * MOJOS_PER_XCH);
+    bridge.wait_for_balance("bob", 95).await?;
 
     Ok(())
 }
@@ -439,6 +439,26 @@ async fn test_errors_match_the_desktop_app() -> Result<()> {
         body["reason"],
         "`no_such_command` isn't available in the sandbox"
     );
+
+    // Like Tauri, parse a known command's arguments before checking the wallet kind.
+    let (status, body) = bridge
+        .invoke("alice", "get_vault", json!({ "req": 1 }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["kind"], "api", "{body}");
+    assert!(
+        body["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("Invalid request")),
+        "{body}"
+    );
+
+    let (status, body) = bridge
+        .invoke("alice", "get_vault", json!({ "req": {} }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["kind"], "wallet", "{body}");
+    assert_eq!(body["reason"], "Wallet error: This wallet isn't a vault");
 
     // An error from Sage itself keeps its kind and reason.
     let (status, body) = bridge

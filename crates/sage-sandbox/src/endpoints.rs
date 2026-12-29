@@ -17,10 +17,10 @@ impl_endpoints_tauri! {
     pub async fn call_endpoint(sage: &mut Sage, command: &str, req: Value) -> Option<Result<Value, BridgeError>> {
         let result = match command {
             (repeat endpoint_string => boxed(move || async move {
-                match serde_json::from_value::<Endpoint>(req) {
-                    Ok(req) => sage.endpoint(req) maybe_await .map_err(BridgeError::from).and_then(BridgeError::to_value),
-                    Err(error) => Err(BridgeError::invalid_request(&error)),
-                }
+                let req = serde_json::from_value::<Endpoint>(req)
+                    .map_err(|error| BridgeError::invalid_request(&error))?;
+                sage.check_wallet_support(endpoint_string).await?;
+                BridgeError::to_value(sage.endpoint(req) maybe_await?)
             }).await,)
             _ => return None,
         };
