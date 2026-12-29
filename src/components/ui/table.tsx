@@ -9,7 +9,7 @@ const Table = React.forwardRef<
   <div
     className='relative w-full overflow-auto'
     role='region'
-    aria-label='Table'
+    aria-label={t`Table`}
     tabIndex={0}
   >
     <table

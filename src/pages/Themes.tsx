@@ -252,8 +252,8 @@ export default function Themes() {
                       <DataTable
                         columns={demoColumns}
                         data={demoTableData}
-                        rowLabel='item'
-                        rowLabelPlural='items'
+                        rowLabel={t`item`}
+                        rowLabelPlural={t`items`}
                       />
                     </div>
                   </div>

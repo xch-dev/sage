@@ -31,6 +31,9 @@ tokio = { workspace = true, features = ["sync"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+chia-wallet-sdk = { workspace = true }
+futures-util = { workspace = true }
+sage-database = { workspace = true }
 specta-typescript = { workspace = true }
 rustls = { workspace = true }
 tempfile = { workspace = true }

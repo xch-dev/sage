@@ -7,6 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { toCustomError } from '@/lib/errors';
 import { createContext, ReactNode, useCallback, useState } from 'react';
 import { ErrorKind, RecipientError } from '../bindings';
 
@@ -18,7 +19,8 @@ export interface CustomError {
 
 export interface ErrorContextType {
   errors: CustomError[];
-  addError: (error: CustomError) => void;
+  /** Shows an error dialog. Accepts anything that was thrown. */
+  addError: (error: unknown) => void;
 }
 
 export const ErrorContext = createContext<ErrorContextType | undefined>(
@@ -28,7 +30,9 @@ export const ErrorContext = createContext<ErrorContextType | undefined>(
 export function ErrorProvider({ children }: { children: ReactNode }) {
   const [errors, setErrors] = useState<CustomError[]>([]);
 
-  const addError = useCallback((error: CustomError) => {
+  const addError = useCallback((thrown: unknown) => {
+    const error = toCustomError(thrown);
+
     // Skip unauthorized errors - they're expected during wallet transitions
     // and redundant when not logged in (user already knows they need to log in)
     if (error.kind === 'unauthorized') {
@@ -61,6 +65,17 @@ export interface ErrorDialogProps {
 }
 
 export default function ErrorDialog({ error, setError }: ErrorDialogProps) {
+  // Only replace the main message with details we can actually display.
+  const recipients = Array.isArray(error?.recipients)
+    ? error.recipients.filter(
+        (entry) =>
+          typeof entry?.recipient === 'string' &&
+          entry.recipient.trim() &&
+          typeof entry.reason === 'string' &&
+          entry.reason.trim(),
+      )
+    : [];
+
   let kind: string | null;
 
   switch (error?.kind) {
@@ -119,12 +134,12 @@ export default function ErrorDialog({ error, setError }: ErrorDialogProps) {
         <DialogHeader>
           <DialogTitle>{kind ? `${kind} ` : ''}Error</DialogTitle>
           <DialogDescription className='wrap-break-word hyphens-auto'>
-            {error?.recipients?.length ? null : error?.reason}
+            {recipients.length ? null : error?.reason}
           </DialogDescription>
         </DialogHeader>
-        {error?.recipients?.length ? (
+        {recipients.length ? (
           <div className='space-y-2 max-h-[50vh] overflow-auto text-sm'>
-            {error.recipients.map((recipient) => (
+            {recipients.map((recipient) => (
               <div
                 key={recipient.recipient}
                 className='rounded-md border p-2 space-y-1'

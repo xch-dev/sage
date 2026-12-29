@@ -1131,6 +1131,7 @@ mod tests {
         assert_eq!(failed.message, "get_coins failed: why");
 
         let request = ApprovalRequest {
+            handle_wallet: None,
             caller: CallerId::Agent("a".to_string()),
             operation: "get_coins",
             request: json!({}),

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_handle_sends (spend_key, handle, puzzle_hash, record_sent)\n                 VALUES (?, ?, ?, ?) ON CONFLICT (spend_key, handle, puzzle_hash)\n                 DO UPDATE SET record_sent = excluded.record_sent",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ff324ed475068e5744457570ddac09ac3c68d21da0c23301275ffcb40ca71430"
+}
