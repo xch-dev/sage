@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppsProvider } from '@/contexts/AppsContext';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
@@ -55,7 +56,9 @@ async function renderLaunchpad() {
   render(
     <I18nProvider i18n={i18n}>
       <AppsProvider>
-        <AppsLaunchpad />
+        <TooltipProvider>
+          <AppsLaunchpad />
+        </TooltipProvider>
       </AppsProvider>
     </I18nProvider>,
   );
