@@ -20,9 +20,8 @@ import { IDENTITY_SIGNATURE, stringifySpendBundle } from '@/lib/spendBundle';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { AlertCircleIcon, CheckCircleIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
-import { useIsMounted } from 'usehooks-ts';
 import { commands, TakeOfferResponse, TransactionResponse } from '../bindings';
 import { ReadOnlyButton } from './ReadOnlyButton';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
@@ -45,7 +44,6 @@ export default function ConfirmationDialog({
   additionalData,
   showRecipientDetails = true,
 }: ConfirmationDialogProps) {
-  const isMounted = useIsMounted();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
   const { isReadOnly, allowUnsigned } = useWallet();
@@ -57,13 +55,25 @@ export default function ConfirmationDialog({
   const submitting = pending === 'submitting';
   const [signature, setSignature] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (response !== null && 'spend_bundle' in response) {
-      setSignature(response.spend_bundle.aggregated_signature);
-    }
+  // This component stays mounted when the dialog closes. A late signature
+  // belongs only to the review that requested it, even if the same data reopens.
+  const currentReview = useRef<{ active: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const review = { active: response !== null };
+    currentReview.current = review;
+    setPending(null);
+    setSignature(
+      response && 'spend_bundle' in response
+        ? response.spend_bundle.aggregated_signature
+        : null,
+    );
+    return () => {
+      review.active = false;
+    };
   }, [response]);
 
   const reset = () => {
+    if (currentReview.current) currentReview.current.active = false;
     setPending(null);
     setSignature(null);
     close();
@@ -81,23 +91,46 @@ export default function ConfirmationDialog({
             : response.spend_bundle,
         );
 
-  const sign = async () => {
-    if ((await promptIfEnabled()) && isMounted()) {
-      commands
-        .signCoinSpends({
-          coin_spends:
-            response === null
-              ? []
-              : 'coin_spends' in response
-                ? response.coin_spends
-                : response.spend_bundle.coin_spends,
-        })
-        .then((data) => {
-          if (!isMounted()) return;
-          setSignature(data.spend_bundle.aggregated_signature);
+  const approve = async (action: 'sign' | 'submit') => {
+    const review = currentReview.current;
+    if (!response || !review?.active || pending) return;
+    const coin_spends =
+      'coin_spends' in response
+        ? response.coin_spends
+        : response.spend_bundle.coin_spends;
+    let finalSignature = signature;
+    try {
+      if (!finalSignature && 'coin_spends' in response) {
+        setPending('signing');
+        if (!(await promptIfEnabled()) || !review.active) return;
+        const data = await commands.signCoinSpends({ coin_spends });
+        if (!review.active) return;
+        finalSignature = data.spend_bundle.aggregated_signature;
+        if (action === 'sign') {
+          setSignature(finalSignature);
           toast.success(t`Transaction signed successfully`);
-        })
-        .catch(addError);
+          return;
+        }
+      }
+      if (action !== 'submit') return;
+      setPending('submitting');
+      await commands.submitTransaction({
+        spend_bundle: {
+          coin_spends,
+          aggregated_signature: finalSignature ?? '',
+        },
+      });
+      // Once sent, report success even if the user left the dialog.
+      toast.success(t`Transaction submitted successfully`);
+      if (!review.active) return;
+      onConfirm?.();
+      reset();
+    } catch (error) {
+      if (!review.active) return;
+      addError(error);
+      if (action === 'submit') reset();
+    } finally {
+      if (review.active) setPending(null);
     }
   };
 
@@ -105,7 +138,7 @@ export default function ConfirmationDialog({
     <RawTransaction
       json={json}
       signed={!!signature}
-      onSign={sign}
+      onSign={() => void approve('sign')}
       signDisabled={!!pending || !!signature || isReadOnly}
     />
   );
@@ -174,56 +207,7 @@ export default function ConfirmationDialog({
             <LoadingButton
               loading={pending !== null}
               loadingText={t`Submitting`}
-              onClick={() => {
-                setPending('signing');
-
-                (async () => {
-                  let finalSignature: string | null = signature;
-
-                  if (
-                    !finalSignature &&
-                    response !== null &&
-                    'coin_spends' in response
-                  ) {
-                    if (!(await promptIfEnabled()) || !isMounted()) return;
-
-                    const data = await commands
-                      .signCoinSpends({
-                        coin_spends: response.coin_spends,
-                      })
-                      .catch(addError);
-
-                    if (!isMounted()) return;
-                    if (!data) return reset();
-
-                    finalSignature = data.spend_bundle.aggregated_signature;
-                  }
-
-                  setPending('submitting');
-                  const data = await commands
-                    .submitTransaction({
-                      spend_bundle: {
-                        coin_spends:
-                          response === null
-                            ? []
-                            : 'coin_spends' in response
-                              ? response.coin_spends
-                              : response.spend_bundle.coin_spends,
-                        aggregated_signature: finalSignature ?? '',
-                      },
-                    })
-                    .catch(addError);
-
-                  // Once sent, report success even if the user left the dialog.
-                  if (data)
-                    toast.success(t`Transaction submitted successfully`);
-                  if (!isMounted()) return;
-                  if (!data) return reset();
-
-                  onConfirm?.();
-                  reset();
-                })().finally(() => setPending(null));
-              }}
+              onClick={() => void approve('submit')}
             >
               {showRecipientDetails ? (
                 <Trans>Send</Trans>

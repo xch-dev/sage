@@ -94,7 +94,15 @@ vi.mock('@/components/HandleResolution', () => ({
   HandleResolutionList: () => null,
 }));
 vi.mock('@/components/WalletAddressPicker', () => ({
-  WalletAddressPicker: () => null,
+  WalletAddressPicker: ({
+    onSelect,
+  }: {
+    onSelect: (address: string) => void;
+  }) => (
+    <button type='button' onClick={() => onSelect('txch1another')}>
+      Pick another wallet
+    </button>
+  ),
 }));
 vi.mock('@/components/contacts/ContactPicker', () => ({
   ContactPicker: () => null,
@@ -230,6 +238,28 @@ it("says so when the wallet doesn't have the token", async () => {
     await screen.findByText(/^This wallet doesn.t have that token/),
   ).toBeTruthy();
   expect(review().hasAttribute('disabled')).toBe(true);
+});
+
+it('drops the pending review when a wallet picker replaces the recipient', async () => {
+  let finish!: (value: unknown) => void;
+  host.sendXch.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network Fee', '0');
+  fireEvent.click(review());
+  await waitFor(() => expect(host.sendXch).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'Pick another wallet' }));
+  await act(async () => finish({ summary: 'old address' }));
+  expect(screen.queryByRole('region', { name: 'Confirmation' })).toBeNull();
+  fireEvent.click(review());
+  await screen.findByRole('region', { name: 'Confirmation' });
+  expect(host.sendXch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ address: 'txch1another' }),
+  );
 });
 
 it('ignores a late XCH response while reviewing a CAT and its memo', async () => {

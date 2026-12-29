@@ -231,6 +231,15 @@ export default function Send() {
       memoMode: MemoMode.Text,
     },
   });
+  // Pickers and the scanner update fields without firing a DOM change event.
+  useEffect(
+    () =>
+      form.subscribe({
+        formState: { values: true },
+        callback: invalidateReview,
+      }),
+    [form, invalidateReview],
+  );
   const memoMode = form.watch('memoMode') || MemoMode.Text;
 
   const setAmount = useCallback(
@@ -404,7 +413,6 @@ export default function Send() {
       <Container>
         <Form {...form}>
           <form
-            onChange={invalidateReview}
             onSubmit={(event) => {
               // Address validation can itself finish after another request.
               const id = ++reviewId.current;

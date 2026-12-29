@@ -375,6 +375,47 @@ describe('ConfirmationDialog', () => {
     expect(host.writeText).toHaveBeenCalledWith(json);
   });
 
+  it.each(['Send', 'Sign Transaction'])(
+    'discards a late %s signature after Cancel and reopening',
+    async (action) => {
+      let finish!: (value: unknown) => void;
+      host.signCoinSpends.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const response = {
+        summary: summary(),
+        coin_spends: COIN_SPENDS,
+      } as TransactionResponse;
+      const close = vi.fn();
+      const dialog = (value: TransactionResponse | null) => (
+        <I18nProvider i18n={i18n}>
+          <ConfirmationDialog response={value} close={close} />
+        </I18nProvider>
+      );
+      const { rerender } = render(dialog(response));
+      if (action !== 'Send')
+        fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
+      fireEvent.click(screen.getByRole('button', { name: action }));
+      await waitFor(() => expect(host.signCoinSpends).toHaveBeenCalledOnce());
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(close).toHaveBeenCalledOnce();
+      rerender(dialog(null));
+      rerender(dialog({ ...response }));
+      await act(async () =>
+        finish({ spend_bundle: { aggregated_signature: 'cancelled' } }),
+      );
+      expect(host.submitTransaction).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+      if (!screen.queryByRole('button', { name: 'Sign Transaction' }))
+        fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
+      expect(
+        screen.getByRole('button', { name: 'Sign Transaction' }),
+      ).toBeTruthy();
+    },
+  );
+
   it('signs and submits only once confirmed', async () => {
     host.signCoinSpends.mockResolvedValue({
       spend_bundle: { aggregated_signature: 'signed' },
