@@ -32,20 +32,11 @@ fn bool_cell(value: bool) -> &'static str {
     if value { "`true`" } else { "`false`" }
 }
 
-fn bridge_capability_key(capability: BridgeCapability) -> &'static str {
-    match capability {
-        BridgeCapability::User(capability) => capability.key(),
-        BridgeCapability::System(capability) => capability.key(),
-    }
-}
-
 fn method_capability_cell(capability: BridgeMethodCapability) -> String {
-    match capability {
-        BridgeMethodCapability::Ungated => "`ungated`".to_string(),
-        BridgeMethodCapability::Required(cap) => {
-            format!("`{}`", bridge_capability_key(cap))
-        }
-    }
+    let key = capability
+        .required()
+        .map_or("ungated", BridgeCapability::key);
+    format!("`{key}`")
 }
 
 fn push_markdown_table(out: &mut String, headers: (&str, &str), rows: &[(&str, String)]) {

@@ -1,9 +1,11 @@
 use async_trait::async_trait;
+use sage_api::GetWallet;
+use sage_auth::Session;
 use serde::Deserialize;
 
 use crate::{
-    BridgeContext, BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeTools,
-    RustBridgeRequest, UserBridgeCapability, current_scoped_wallet, parse_optional_params,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, RustBridgeRequest,
+    parse_optional_params, wallet_method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -20,19 +22,20 @@ impl BridgeMethod for WalletGetWallet {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletGetWallet)
+        BridgeMethodCapability::Wallet("get_wallet")
     }
 
-    async fn handle(
+    async fn handle_wallet(
         &self,
-        ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let _params: WalletGetWalletParams = parse_optional_params(self, request)?;
 
-        let sage = tools.app_state.read().await;
-        let (result, _) = current_scoped_wallet(&ctx, &sage)?;
+        let result = session
+            .get_wallet(GetWallet { fingerprint: None })
+            .await
+            .map_err(|err| wallet_method_error(self, err))?;
 
         Ok(Box::new(result))
     }

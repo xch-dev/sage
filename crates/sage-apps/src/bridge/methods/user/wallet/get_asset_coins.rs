@@ -3,13 +3,13 @@ use sage_api::Amount;
 use sage_api::wallet_connect::{
     AssetCoinType, GetAssetCoins, GetAssetCoinsResponse, LineageProof, SpendableCoin,
 };
+use sage_auth::Session;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeRequest,
-    UserBridgeCapability, parse_required_params,
+    BridgeHandleResult, BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError,
+    RustBridgeRequest, parse_required_params, wallet_method_error,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -169,37 +169,21 @@ impl BridgeMethod for WalletGetAssetCoins {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletGetAssetCoins)
+        BridgeMethodCapability::Wallet("get_asset_coins")
     }
 
-    fn approval_request(
+    async fn handle_wallet(
         &self,
-        _ctx: BridgeContext<'_>,
-        request: &RustBridgeRequest,
-    ) -> BridgeApprovalRequestResult {
-        let params: WalletGetAssetCoinsParams = parse_required_params(self, request)?;
-        validate_params(&params)?;
-        Ok(None)
-    }
-
-    async fn handle(
-        &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
+        session: Session,
         request: &RustBridgeRequest,
     ) -> BridgeHandleResult {
         let params: WalletGetAssetCoinsParams = parse_required_params(self, request)?;
         validate_params(&params)?;
 
-        let response = tools
-            .app_state
-            .read()
-            .await
+        let response = session
             .get_asset_coins(params.into())
             .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
+            .map_err(|err| wallet_method_error(self, err))?;
 
         Ok(Box::new(WalletGetAssetCoinsResult::from(response)))
     }

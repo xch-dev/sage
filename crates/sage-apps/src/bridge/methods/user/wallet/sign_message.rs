@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeApprovalBody,
-    RustBridgeApprovalRequest, RustBridgeRequest, UserBridgeCapability, parse_required_params,
+    BridgeMethod, BridgeMethodCapability, BridgeMethodHandleError, RustBridgeRequest, WalletCall,
+    WalletCallMethod, parse_required_params,
 };
+use sage_auth::Gate;
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSignMessage;
@@ -46,48 +46,22 @@ impl BridgeMethod for WalletSignMessage {
     }
 
     fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletSignMessage)
+        BridgeMethodCapability::Wallet("sign_message_with_public_key")
     }
 
-    fn binds_approval_to_wallet(&self) -> bool {
-        true
+    fn wallet_call(&self) -> Option<&dyn WalletCallMethod> {
+        Some(self)
     }
+}
 
-    fn requires_signing(&self) -> bool {
-        true
-    }
-
-    fn approval_request(
+#[async_trait]
+impl WalletCallMethod for WalletSignMessage {
+    async fn call(
         &self,
-        _ctx: BridgeContext<'_>,
+        _gate: &Gate,
         request: &RustBridgeRequest,
-    ) -> BridgeApprovalRequestResult {
+    ) -> Result<WalletCall, BridgeMethodHandleError> {
         let params: WalletSignMessageParams = parse_required_params(self, request)?;
-
-        Ok(Some(RustBridgeApprovalRequest {
-            body: RustBridgeApprovalBody::SignMessage {
-                message: params.message,
-                public_key: params.public_key,
-            },
-        }))
-    }
-
-    async fn handle(
-        &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletSignMessageParams = parse_required_params(self, request)?;
-        let response = tools
-            .lock_wallet()
-            .await?
-            .sign_message_with_public_key(params.into())
-            .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
-
-        Ok(Box::new(WalletSignMessageResult::from(response)))
+        Ok(WalletCall::SignMessage(params.into()))
     }
 }

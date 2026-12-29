@@ -30,47 +30,15 @@ pub(crate) use send_xch::*;
 pub(crate) use sign_coin_spends::*;
 pub(crate) use sign_message::*;
 
-use sage::Sage;
-use sage_api::{GetWallet, GetWalletResponse};
+use sage_auth::GateError;
 
-use crate::{BridgeContext, BridgeMethodHandleError};
+use crate::{BridgeMethod, BridgeMethodHandleError, gate_error};
 
-pub(crate) fn current_scoped_wallet(
-    ctx: &BridgeContext<'_>,
-    sage: &Sage,
-) -> Result<(GetWalletResponse, u32), BridgeMethodHandleError> {
-    let response = sage
-        .get_wallet(GetWallet { fingerprint: None })
-        .map_err(|err| {
-            BridgeMethodHandleError::internal_error(format!("failed to get current wallet: {err}"))
-        })?;
-
-    let fingerprint = response
-        .wallet
-        .as_ref()
-        .map(|wallet| wallet.fingerprint)
-        .ok_or_else(|| {
-            BridgeMethodHandleError::invalid_request("no wallet is currently selected")
-        })?;
-
-    require_scoped_fingerprint(ctx, Some(fingerprint))?;
-
-    Ok((response, fingerprint))
-}
-
-pub(crate) fn require_scoped_fingerprint(
-    ctx: &BridgeContext<'_>,
-    fingerprint: Option<u32>,
-) -> Result<u32, BridgeMethodHandleError> {
-    let fingerprint = fingerprint.ok_or_else(|| {
-        BridgeMethodHandleError::invalid_request("wallet fingerprint is required for apps")
-    })?;
-
-    if !ctx.app.is_wallet_in_scope(fingerprint) {
-        return Err(BridgeMethodHandleError::invalid_request(format!(
-            "wallet fingerprint not in app wallet scope: {fingerprint}"
-        )));
-    }
-
-    Ok(fingerprint)
+pub(crate) fn wallet_method_error(
+    method: &dyn BridgeMethod,
+    error: GateError,
+) -> BridgeMethodHandleError {
+    gate_error(method, error, false, |err| {
+        BridgeMethodHandleError::internal_error(format!("{} failed: {err}", method.name()))
+    })
 }
