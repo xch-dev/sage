@@ -154,11 +154,14 @@ impl Sage {
                         .await?;
 
                     // What the wallet has saved for the CAT can differ from this coin.
-                    let mut asset = self
-                        .cache_cat(info.asset_id, info.hidden_puzzle_hash)
-                        .await?;
-                    asset.hidden_puzzle_hash = info.hidden_puzzle_hash;
-                    Some(asset)
+                    match self.cache_cat(info.asset_id, info.hidden_puzzle_hash).await {
+                        Ok(mut asset) => {
+                            asset.hidden_puzzle_hash = info.hidden_puzzle_hash;
+                            Some(asset)
+                        }
+                        Err(Error::MissingCat(_)) => None,
+                        Err(err) => return Err(err),
+                    }
                 }
                 CoinKind::Nft { info, .. } => {
                     let mut allocator = Allocator::new();
@@ -182,7 +185,7 @@ impl Sage {
 
             // The spend chooses its asset ID, so it could name XCH or another kind of asset.
             let asset = match unnamed {
-                None => asset,
+                None => asset.or_else(|| default_asset.clone()),
                 Some(unnamed) if unnamed.hash == Bytes32::default() => None,
                 Some(unnamed) => Some(
                     asset
@@ -253,10 +256,7 @@ impl Sage {
                 coin_id: hex::encode(coin.coin_id()),
                 amount: Amount::u64(coin.amount),
                 address,
-                asset: asset
-                    .or_else(|| default_asset.clone())
-                    .map(|asset| self.encode_asset(asset))
-                    .transpose()?,
+                asset: asset.map(|asset| self.encode_asset(asset)).transpose()?,
                 outputs,
             });
         }

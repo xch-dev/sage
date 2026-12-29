@@ -6,17 +6,18 @@ use sage_api::{
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use crate::{
-    BridgeApprovalRequestResult, BridgeContext, BridgeHandleResult, BridgeMethod,
-    BridgeMethodCapability, BridgeMethodHandleError, BridgeTools, RustBridgeApprovalBody,
-    RustBridgeApprovalRequest, RustBridgeRequest, UserBridgeCapability, parse_required_params,
+    CallError, MethodError, MethodParams, WalletApprovalBody, WalletCall, WalletCallMethod,
+    WalletMethod, is_xch_label, xch_ticker,
 };
+use sage_auth::Gate;
 
 #[derive(Debug, Clone, Copy)]
 pub struct WalletSignCoinSpends;
 
-#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Deserialize, Serialize, Type, ToSchema)]
 #[serde(untagged)]
 pub enum WalletSignCoinSpendsAmount {
     String(String),
@@ -41,7 +42,7 @@ impl From<Amount> for WalletSignCoinSpendsAmount {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSignCoinSpendsCoin {
     pub parent_coin_info: String,
@@ -59,7 +60,7 @@ impl From<WalletSignCoinSpendsCoin> for CoinJson {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletSignCoinSpend {
     pub coin: WalletSignCoinSpendsCoin,
@@ -77,7 +78,7 @@ impl From<WalletSignCoinSpend> for CoinSpendJson {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletSignCoinSpendsParams {
@@ -93,17 +94,6 @@ impl WalletSignCoinSpendsParams {
             auto_submit: false,
             partial: self.partial_sign.unwrap_or(false),
             aggregated_signature: None,
-        }
-    }
-
-    fn preview_request(&self) -> ViewCoinSpends {
-        ViewCoinSpends {
-            coin_spends: self
-                .coin_spends
-                .clone()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
         }
     }
 }
@@ -146,13 +136,18 @@ pub struct WalletSignCoinSpendsApprovalAsset {
     pub ticker: Option<String>,
     pub precision: u8,
     pub kind: WalletSignCoinSpendsApprovalAssetKind,
+    /// Whether it isn't XCH but its name or ticker reads as if it were.
+    pub impersonates_xch: bool,
     /// Whether it's a CAT that its issuer can take back.
     pub is_revocable: bool,
 }
 
 impl From<Asset> for WalletSignCoinSpendsApprovalAsset {
     fn from(asset: Asset) -> Self {
+        let impersonates_xch = asset.asset_id.is_some()
+            && (is_xch_label(asset.name.as_deref()) || is_xch_label(asset.ticker.as_deref()));
         Self {
+            impersonates_xch,
             asset_id: asset.asset_id,
             name: asset.name,
             ticker: asset.ticker,
@@ -186,6 +181,7 @@ pub struct WalletSignCoinSpendsApprovalOutput {
     pub coin_id: String,
     pub amount: WalletSignCoinSpendsAmount,
     pub address: String,
+    /// Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
     pub receiving: bool,
     pub burning: bool,
     /// What the coin is for, if it isn't simply sent to the address.
@@ -260,9 +256,9 @@ impl From<TransactionSummary> for WalletSignCoinSpendsApprovalSummary {
     }
 }
 
-fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), BridgeMethodHandleError> {
+fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), MethodError> {
     if params.coin_spends.is_empty() {
-        return Err(BridgeMethodHandleError::invalid_request(
+        return Err(MethodError::invalid_request(
             "coinSpends must contain at least one coin spend",
         ));
     }
@@ -271,72 +267,48 @@ fn validate_params(params: &WalletSignCoinSpendsParams) -> Result<(), BridgeMeth
 }
 
 #[async_trait]
-impl BridgeMethod for WalletSignCoinSpends {
+impl WalletMethod for WalletSignCoinSpends {
     fn name(&self) -> &'static str {
         "wallet.signCoinSpends"
     }
 
-    fn capability(&self) -> BridgeMethodCapability {
-        BridgeMethodCapability::user(UserBridgeCapability::WalletSignCoinSpends)
+    fn operation(&self) -> &'static str {
+        "sign_coin_spends"
     }
 
-    fn binds_approval_to_wallet(&self) -> bool {
-        true
+    fn call_method(&self) -> Option<&dyn WalletCallMethod> {
+        Some(self)
     }
+}
 
-    fn requires_signing(&self) -> bool {
-        true
-    }
-
-    async fn prepare_approval(
-        &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
-        request: &RustBridgeRequest,
-    ) -> BridgeApprovalRequestResult {
-        let params: WalletSignCoinSpendsParams = parse_required_params(self, request)?;
+#[async_trait]
+impl WalletCallMethod for WalletSignCoinSpends {
+    async fn call(&self, _gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
+        let params: WalletSignCoinSpendsParams = params.required(self.name())?;
         validate_params(&params)?;
-
-        let summary = tools
-            .app_state
-            .read()
-            .await
-            .view_coin_spends(params.preview_request())
-            .await
-            .map_err(|err| {
-                BridgeMethodHandleError::invalid_request(format!(
-                    "failed to preview coin spends: {err}"
-                ))
-            })?
-            .summary
-            .into();
-
-        Ok(Some(RustBridgeApprovalRequest {
-            body: RustBridgeApprovalBody::SignCoinSpends {
-                summary,
-                partial_sign: params.partial_sign.unwrap_or(false),
-            },
-        }))
+        Ok(WalletCall::SignCoinSpends(params.into_request()))
     }
+}
 
-    async fn handle(
-        &self,
-        _ctx: BridgeContext<'_>,
-        tools: BridgeTools<'_>,
-        request: &RustBridgeRequest,
-    ) -> BridgeHandleResult {
-        let params: WalletSignCoinSpendsParams = parse_required_params(self, request)?;
-        validate_params(&params)?;
+/// Previews the coin spends that will be signed.
+pub(crate) async fn sign_coin_spends_approval(
+    gate: &Gate,
+    request: &SignCoinSpends,
+) -> Result<WalletApprovalBody, MethodError> {
+    let summary = gate
+        .lookups()
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends: request.coin_spends.clone(),
+        })
+        .await
+        .map_err(|err| {
+            MethodError::invalid_request(format!("failed to preview coin spends: {err}"))
+        })?
+        .summary;
 
-        let response = tools
-            .lock_wallet()
-            .await?
-            .sign_coin_spends(params.into_request())
-            .await
-            .map_err(|err| {
-                BridgeMethodHandleError::internal_error(format!("{} failed: {err}", self.name()))
-            })?;
-
-        Ok(Box::new(WalletSignCoinSpendsResult::from(response)))
-    }
+    Ok(WalletApprovalBody::SignCoinSpends {
+        summary: summary.into(),
+        ticker: xch_ticker(gate).await,
+        partial_sign: request.partial,
+    })
 }

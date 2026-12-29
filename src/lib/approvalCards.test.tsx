@@ -123,12 +123,16 @@ describe('the coin spends card', () => {
     precision: 12,
     kind: 'token',
     impersonatesXch: false,
+    isRevocable: false,
   };
   const output = {
     coinId: 'cc',
     address: 'txch1them',
     receiving: false,
     burning: false,
+    purpose: null,
+    clawback: null,
+    isRecoverable: false,
   };
   const spends = (summary: Partial<SignCoinSpends['summary']>) =>
     show({
@@ -139,6 +143,7 @@ describe('the coin spends card', () => {
         fee: '10000000',
         declaredFee: '10000000',
         inputs: [],
+        unguaranteedPayments: [],
         ...summary,
       },
     }).container.textContent;
@@ -167,6 +172,19 @@ describe('the coin spends card', () => {
     expect(text).not.toContain('Receiving');
   });
 
+  it('separates uncertain payments and marks outputs spent again', () => {
+    const text = spends({
+      inputs: [input, { ...input, coinId: 'cc', outputs: [] }],
+      unguaranteedPayments: [
+        { ...input, coinId: 'gift', asset: { ...xch, assetId: 'ab', isRevocable: true } },
+      ],
+    });
+    expect(text).toContain('Spent again');
+    expect(text).toContain('Not guaranteed');
+    expect(text).toContain('You might not receive it');
+    expect(text).toContain('The issuer can take this token back');
+  });
+
   it('gives an asset posing as XCH no unit, and a warning', () => {
     const asset = {
       ...xch,
@@ -188,6 +206,7 @@ describe('the coin spends card', () => {
       precision: 1,
       kind: 'nft',
       impersonatesXch: false,
+    isRevocable: false,
     };
     const text = spends({ inputs: [{ ...input, asset, amount: '1' }] });
     expect(text).toContain('Input 1 · NFT “1000 XCH”');
