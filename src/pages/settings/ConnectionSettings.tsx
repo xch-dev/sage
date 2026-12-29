@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import type { CustomError } from '@/contexts/ErrorContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
 import { useScannerOrClipboard } from '@/hooks/useScannerOrClipboard';
@@ -204,18 +205,23 @@ function RpcAccessSetting() {
   const { promptIfEnabled } = useBiometric();
 
   const [access, setAccess] = useState<RpcAccess | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     commands.getRpcAccess().then(setAccess).catch(addError);
   }, [addError]);
 
   const change = async (value: RpcAccess) => {
-    if (!(await promptIfEnabled())) return;
-
-    commands
-      .setRpcAccess(value)
-      .then(() => setAccess(value))
-      .catch(addError);
+    setSaving(true);
+    try {
+      if (!(await promptIfEnabled())) return;
+      await commands.setRpcAccess(value);
+      setAccess(value);
+    } catch (error) {
+      addError(error as CustomError);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const levels: Record<RpcAccess, { label: string; description: string }> = {
@@ -240,7 +246,7 @@ function RpcAccessSetting() {
       control={
         <Select
           value={access ?? ''}
-          disabled={access === null}
+          disabled={access === null || saving}
           onValueChange={(value) => change(value as RpcAccess)}
         >
           <SelectTrigger className='w-[160px]' aria-label={t`Access`}>
