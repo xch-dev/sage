@@ -89,4 +89,34 @@ describe.each(['preview', 'confirmation'])('offer %s', (view) => {
       'Collectible (nft1abcdef...abcd), Collectible (nft1abcdef...abcd)',
     );
   });
+
+  it.each([
+    ['XCH', 12, '210,000.000000000022', '10,000.000000000001'],
+    ['CAT', 3, '210,000,000,000,000.022', '10,000,000,000,000.001'],
+  ] as const)(
+    'includes the taker royalty once and preserves every mojo of %s',
+    async (ticker, precision, total, royalty) => {
+      const payment: OfferAsset = {
+        asset: {
+          ...nft.asset,
+          kind: 'token',
+          asset_id: ticker === 'XCH' ? null : 'a'.repeat(64),
+          name: null,
+          ticker,
+          precision,
+        },
+        nft_royalty: null,
+        nft_metadata_updater_kind: null,
+        option_assets: null,
+        // The 5% royalty is rounded down to whole mojos by the wallet.
+        amount: '200000000000000021',
+        royalty: '10000000000000001',
+      };
+      await show([nft], [payment]);
+      expect(document.body.textContent).toContain(`${total} ${ticker}`);
+      expect(document.body.textContent).toContain(
+        `Amount includes ${royalty} ${ticker} royalty`,
+      );
+    },
+  );
 });

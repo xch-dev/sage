@@ -1,6 +1,6 @@
 import { OfferAsset } from '@/bindings';
-import { NumberFormat } from '@/components/NumberFormat';
-import { formatTimestamp, fromMojos } from '@/lib/utils';
+import { formatExactMojos } from '@/lib/formatExactMojos';
+import { formatTimestamp } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
@@ -60,15 +60,10 @@ export function Assets({
               <div className='min-w-0 flex-1 font-medium'>
                 {!unknownAmounts &&
                   asset.kind !== 'nft' &&
-                  asset.kind !== 'option' && (
-                    <NumberFormat
-                      value={fromMojos(
-                        BigNumber(amount).plus(royalty),
-                        asset.precision,
-                      )}
-                      minimumFractionDigits={0}
-                      maximumFractionDigits={asset.precision}
-                    />
+                  asset.kind !== 'option' &&
+                  formatExactMojos(
+                    BigNumber(amount).plus(royalty),
+                    asset.precision,
                   )}{' '}
                 <span className='text-sm font-medium wrap-break-word'>
                   {asset.name ?? asset.ticker ?? t`Unknown`}
@@ -163,11 +158,7 @@ export function Assets({
             {!nft_royalty && BigNumber(royalty).isGreaterThan(0) && (
               <div className='text-sm text-muted-foreground'>
                 <Trans>Amount includes</Trans>{' '}
-                <NumberFormat
-                  value={fromMojos(royalty, asset.precision)}
-                  minimumFractionDigits={0}
-                  maximumFractionDigits={asset.precision}
-                />{' '}
+                {formatExactMojos(royalty, asset.precision)}{' '}
                 <span className='truncate'>{asset.ticker ?? 'CAT'}</span>{' '}
                 <Trans>royalty</Trans>
               </div>
