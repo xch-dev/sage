@@ -1,3 +1,4 @@
+import { Trans } from '@lingui/react/macro';
 import * as SheetPrimitive from '@radix-ui/react-dialog';
 import { Cross2Icon } from '@radix-ui/react-icons';
 import { cva, type VariantProps } from 'class-variance-authority';
@@ -74,7 +75,9 @@ const SheetContent = React.forwardRef<
           aria-label='Close'
         >
           <Cross2Icon className='h-4 w-4' aria-hidden='true' />
-          <span className='sr-only'>Close</span>
+          <span className='sr-only'>
+            <Trans>Close</Trans>
+          </span>
         </SheetPrimitive.Close>
       )}
       {children}

@@ -55,15 +55,15 @@ msgstr "{added, plural, one {Se importó # contacto} other {Se importaron # cont
 
 #: src/components/confirmations/TokenConfirmation.tsx:323
 msgid "{coinCount, plural, one {# claimed coin} other {# claimed coins}}"
-msgstr "{coinCount, plural, one {# moneda reclamada} other {# monedas reclamadas}}"
+msgstr "{coinCount, plural, one {Reclamar # moneda} other {Reclamar # monedas}}"
 
 #: src/components/confirmations/TokenConfirmation.tsx:311
 msgid "{coinCount, plural, one {# clawed back coin} other {# clawed back coins}}"
-msgstr "{coinCount, plural, one {# moneda recuperada} other {# monedas recuperadas}}"
+msgstr "{coinCount, plural, one {Recuperar # moneda} other {Recuperar # monedas}}"
 
 #: src/components/confirmations/TokenConfirmation.tsx:317
 msgid "{coinCount, plural, one {# finalized clawback} other {# finalized clawbacks}}"
-msgstr "{coinCount, plural, one {# transferencia recuperable finalizada} other {# transferencias recuperables finalizadas}}"
+msgstr "{coinCount, plural, one {Finalizar # transferencia recuperable} other {Finalizar # transferencias recuperables}}"
 
 #: src/components/confirmations/TokenConfirmation.tsx:258
 msgid "{coinCount, plural, one {Claim clawback # coin} other {Claim clawback # coins}}"
@@ -248,7 +248,7 @@ msgstr "{summary}, vence el {expiry}"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"
-msgstr "{underlying} por {strike}, vence el {expires}"
+msgstr "Recibes {underlying} a cambio de {strike}, vence el {expires}"
 
 #: src/components/OfferHandleNftWarning.tsx:57
 msgid "@{handle} couldn't be checked for a pending transfer. Try again later."
@@ -1233,6 +1233,8 @@ msgstr "Los clientes pueden leer tus billeteras y preparar transacciones sin fir
 msgid "Clients can read your wallets, but can't make transactions, switch wallets, or change settings."
 msgstr "Los clientes pueden leer tus billeteras, pero no pueden realizar transacciones, cambiar de billetera ni modificar la configuración."
 
+#: src/components/ui/dialog.tsx:83
+#: src/components/ui/sheet.tsx:79
 #: src/pages/settings/WalletSettings.tsx:765
 msgid "Close"
 msgstr "Cerrar"
@@ -5467,7 +5469,7 @@ msgstr "Comisión de quien acepta por cada ejecución (opcional)"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:37
 msgid "Taking Offer"
-msgstr "Aceptando Oferta"
+msgstr "Aceptar oferta"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:40
 msgid "Taking this offer will send the assets you are paying to the recipient."
@@ -6392,7 +6394,7 @@ msgstr "Activo subyacente"
 
 #: src/components/confirmations/MintOptionConfirmation.tsx.tsx:69
 msgid "Underlying Asset (Locked)"
-msgstr "Activo subyacente (bloqueado)"
+msgstr "Activo subyacente (se bloqueará)"
 
 #: src/pages/ImportWallet.tsx:256
 #: src/pages/settings/WalletSettings.tsx:641

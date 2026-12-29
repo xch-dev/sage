@@ -55,15 +55,15 @@ msgstr "{added, plural, one {# Kontakt importiert} other {# Kontakte importiert}
 
 #: src/components/confirmations/TokenConfirmation.tsx:323
 msgid "{coinCount, plural, one {# claimed coin} other {# claimed coins}}"
-msgstr "{coinCount, plural, one {# Coin eingelöst} other {# Coins eingelöst}}"
+msgstr "{coinCount, plural, one {# Coin einlösen} other {# Coins einlösen}}"
 
 #: src/components/confirmations/TokenConfirmation.tsx:311
 msgid "{coinCount, plural, one {# clawed back coin} other {# clawed back coins}}"
-msgstr "{coinCount, plural, one {# Coin zurückgeholt} other {# Coins zurückgeholt}}"
+msgstr "{coinCount, plural, one {# Coin zurückholen} other {# Coins zurückholen}}"
 
 #: src/components/confirmations/TokenConfirmation.tsx:317
 msgid "{coinCount, plural, one {# finalized clawback} other {# finalized clawbacks}}"
-msgstr "{coinCount, plural, one {# rückholbare Überweisung abgeschlossen} other {# rückholbare Überweisungen abgeschlossen}}"
+msgstr "{coinCount, plural, one {# rückholbare Überweisung abschließen} other {# rückholbare Überweisungen abschließen}}"
 
 #: src/components/confirmations/TokenConfirmation.tsx:258
 msgid "{coinCount, plural, one {Claim clawback # coin} other {Claim clawback # coins}}"
@@ -248,7 +248,7 @@ msgstr "{summary}, läuft ab am {expiry}"
 
 #: src/components/selectors/OptionPicker.tsx:96
 msgid "{underlying} for {strike}, expires {expires}"
-msgstr "{underlying} gegen {strike}, läuft ab am {expires}"
+msgstr "{underlying} für {strike} erhalten, Ablauf am {expires}"
 
 #: src/components/OfferHandleNftWarning.tsx:57
 msgid "@{handle} couldn't be checked for a pending transfer. Try again later."
@@ -1233,6 +1233,8 @@ msgstr "Clients dürfen Ihre Wallets lesen und unsignierte Transaktionen erstell
 msgid "Clients can read your wallets, but can't make transactions, switch wallets, or change settings."
 msgstr "Clients dürfen Ihre Wallets lesen, aber keine Transaktionen durchführen, die Wallet wechseln oder Einstellungen ändern."
 
+#: src/components/ui/dialog.tsx:83
+#: src/components/ui/sheet.tsx:79
 #: src/pages/settings/WalletSettings.tsx:765
 msgid "Close"
 msgstr "Schließen"
@@ -4042,7 +4044,7 @@ msgstr "Sie zahlen diese Gebühr bei Annahme des Angebots. Sie ist erforderlich,
 #: src/components/PartialOfferProgress.tsx:22
 #: src/contexts/WalletConnectContext.tsx:1393
 msgid "Partial"
-msgstr "Teilausführung möglich"
+msgstr "Teilangebot"
 
 #: src/components/dialogs/MakeOfferConfirmationDialog.tsx:640
 #: src/components/PartialOfferDetails.tsx:38
@@ -5467,7 +5469,7 @@ msgstr "Gebühr des Abnehmers pro Teilausführung (optional)"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:37
 msgid "Taking Offer"
-msgstr "Angebot wird angenommen"
+msgstr "Angebot annehmen"
 
 #: src/components/confirmations/TakeOfferConfirmation.tsx:40
 msgid "Taking this offer will send the assets you are paying to the recipient."
@@ -6392,7 +6394,7 @@ msgstr "Basiswert"
 
 #: src/components/confirmations/MintOptionConfirmation.tsx.tsx:69
 msgid "Underlying Asset (Locked)"
-msgstr "Basiswert (gesperrt)"
+msgstr "Basiswert (wird gesperrt)"
 
 #: src/pages/ImportWallet.tsx:256
 #: src/pages/settings/WalletSettings.tsx:641

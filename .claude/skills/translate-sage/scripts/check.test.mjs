@@ -21,12 +21,14 @@ test('release check compares compiled placeholders and catches fallback before s
     [
       ['WalletConnect', 'WalletConnect'],
       ['Send', 'Enviar'],
+      ['wallet_label', 'Billetera'],
       [count, '{n, plural, one {# moneda} other {# monedas}}'],
       ['summary', 'A <1>{name}</1> enviar <0>{amount}</0>'],
     ]
       .map(([id, translation]) => {
-        const explicit = id === 'summary';
-        const english = explicit ? summary : id;
+        const explicit = id === 'summary' || id === 'wallet_label';
+        const english =
+          id === 'summary' ? summary : id === 'wallet_label' ? 'Wallet' : id;
         return (
           (explicit ? '#. js-lingui-explicit-id\n' : '') +
           `msgid "${id}"\nmsgstr "${source ? english : translation}"\n`
@@ -60,6 +62,17 @@ test('release check compares compiled placeholders and catches fallback before s
   const swapped = check();
   assert.equal(swapped.status, 1);
   assert.match(swapped.stderr, /Send <0>.*different arguments/);
+
+  writeFileSync(
+    spanish,
+    catalog(false)
+      .replace('msgid "Send"\nmsgstr "Enviar"\n', '')
+      .replace('Billetera', 'wallet_label'),
+  );
+  const fallback = check();
+  assert.equal(fallback.status, 1);
+  assert.match(fallback.stderr, /missing or extra message/);
+  assert.match(fallback.stderr, /explicit ID used as text/);
 
   writeFileSync(
     spanish,
@@ -117,5 +130,27 @@ test('wallet types and payment preview labels stay distinct', () => {
       labels.get('Read-only wallet'),
       locale,
     );
+  }
+});
+
+test('Chinese option terms show the strike as payment for the underlying', () => {
+  const terms = translations('zh-CN').find(
+    ({ message }) => message === '{underlying} for {strike}, expires {expires}',
+  );
+  assert.match(terms.translation, /支付 \{strike\}，获得 \{underlying\}/);
+});
+
+test('Chinese pre-signing summaries do not report a completed transaction', () => {
+  const previews = translations('zh-CN').filter(
+    ({ message }) =>
+      message === 'Underlying Asset (Locked)' ||
+      /one \{# (claimed coin|clawed back coin|finalized clawback)\}/.test(
+        message,
+      ),
+  );
+  assert.equal(previews.length, 4);
+  for (const { translation } of previews) {
+    assert.doesNotMatch(translation, /已/);
+    assert.match(translation, /将/);
   }
 });
