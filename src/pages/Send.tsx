@@ -63,7 +63,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
 import { AlertCircleIcon } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import * as z from 'zod';
@@ -97,13 +97,23 @@ export default function Send() {
   // Never the token that was picked before, whose balance and precision are different.
   const asset = loaded?.assetId === assetId ? loaded.token : null;
   const isMissing = loaded?.assetId === assetId && loaded.token === null;
-  const [response, setResponse] = useState<TransactionResponse | null>(null);
-  const [currentMemo, setCurrentMemo] = useState<Memo | undefined>(undefined);
+  const reviewId = useRef(0);
+  const [review, setReview] = useState<{
+    response: TransactionResponse;
+    currentMemo?: Memo;
+    ticker: string;
+  } | null>(null);
+  const { currentMemo, ticker } = review ?? {};
 
   const [bulk, setBulk] = useState(false);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
 
-  const ticker = asset?.ticker || 'CAT';
+  useEffect(() => {
+    setReview(null);
+    return () => {
+      reviewId.current++;
+    };
+  }, [assetId]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -245,6 +255,7 @@ export default function Send() {
   const selectAsset = (selected: string | null) => {
     if (selected === assetId) return;
 
+    reviewId.current++;
     // An amount of one token means nothing for another.
     wholeBalance.reset();
     form.resetField('amount', { defaultValue: '' });
@@ -267,14 +278,13 @@ export default function Send() {
   };
 
   const changeBulk = (enabled: boolean) => {
+    reviewId.current++;
     setBulk(enabled);
     form.clearErrors('clawback');
   };
 
-  const onSubmit = () => {
-    if (!asset) return;
-
-    const values = form.getValues();
+  const onSubmit = (values: z.infer<typeof formSchema>, id: number) => {
+    if (!asset || id !== reviewId.current) return;
 
     let memos: string[] = [];
 
@@ -287,9 +297,9 @@ export default function Send() {
       memos = [toHex(memoBytes)];
     }
 
-    setCurrentMemo(
-      values.memo ? { mode: values.memoMode, value: values.memo } : undefined,
-    );
+    const currentMemo = values.memo
+      ? { mode: values.memoMode, value: values.memo }
+      : undefined;
 
     let clawback: number | null = null;
 
@@ -361,7 +371,15 @@ export default function Send() {
       }
     }
 
-    result.then((confirmation) => setResponse(confirmation)).catch(addError);
+    result
+      .then((response) => {
+        if (id === reviewId.current) {
+          setReview({ response, currentMemo, ticker: asset.ticker || 'CAT' });
+        }
+      })
+      .catch((error) => {
+        if (id === reviewId.current) addError(error);
+      });
   };
 
   const spendable = asset
@@ -385,9 +403,19 @@ export default function Send() {
       <Container>
         <Form {...form}>
           <form
-            onSubmit={form.handleSubmit(onSubmit, (errors) => {
-              if (errors.memo || errors.clawback) setIsMoreOpen(true);
-            })}
+            onChange={() => {
+              reviewId.current++;
+            }}
+            onSubmit={(event) => {
+              // Address validation can itself finish after another request.
+              const id = ++reviewId.current;
+              void form.handleSubmit(
+                (values) => onSubmit(values, id),
+                (errors) => {
+                  if (errors.memo || errors.clawback) setIsMoreOpen(true);
+                },
+              )(event);
+            }}
           >
             <Column>
               <Panel>
@@ -696,8 +724,8 @@ export default function Send() {
       </Container>
 
       <ConfirmationDialog
-        response={response}
-        close={() => setResponse(null)}
+        response={review?.response ?? null}
+        close={() => setReview(null)}
         onConfirm={() => navigate(-1)}
         additionalData={
           currentMemo

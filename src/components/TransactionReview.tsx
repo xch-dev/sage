@@ -209,12 +209,13 @@ function TransactionWarnings({
               certain where it goes.
             </Trans>
             <ul className='mt-2 space-y-1'>
-              {unaccounted.map(({ label, assetId }) => (
+              {unaccounted.map(({ label, assetId, isRevocable }) => (
                 <li key={assetId ?? 'xch'}>
                   <div className='font-medium'>{label}</div>
                   {assetId && (
                     <div className='font-mono text-xs'>{assetId}</div>
                   )}
+                  {isRevocable && <RevocableWarning />}
                 </li>
               ))}
             </ul>

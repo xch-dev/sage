@@ -3,6 +3,7 @@
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -229,6 +230,40 @@ it("says so when the wallet doesn't have the token", async () => {
     await screen.findByText(/^This wallet doesn.t have that token/),
   ).toBeTruthy();
   expect(review().hasAttribute('disabled')).toBe(true);
+});
+
+it('ignores a late XCH response while reviewing a CAT and its memo', async () => {
+  let finish!: (value: unknown) => void;
+  host.sendXch.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  host.sendCat.mockResolvedValueOnce({ summary: 'second' });
+  await open(`/wallet/send/xch?to=${ADDRESS}`);
+  type('Amount', '1');
+  type('Network Fee', '0');
+  showMore();
+  type('Memo (optional)', 'first memo');
+  fireEvent.click(review());
+  await waitFor(() => expect(host.sendXch).toHaveBeenCalledOnce());
+
+  fireEvent.click(screen.getByRole('button', { name: 'Pick the CAT' }));
+  await screen.findByText(/DUSD available/);
+  type('Amount', '2');
+  type('Memo (optional)', 'second memo');
+  fireEvent.click(review());
+  const confirmation = await screen.findByRole('region', {
+    name: 'Confirmation',
+  });
+  expect(confirmation.textContent).toContain('{"summary":"second"}Send DUSD');
+  expect(confirmation.textContent).toContain('second memo');
+  const reviewed = confirmation.textContent;
+
+  await act(async () => finish({ summary: 'first' }));
+  expect(screen.getByRole('region', { name: 'Confirmation' }).textContent).toBe(
+    reviewed,
+  );
 });
 
 it("sends another token's own amount after switching to it", async () => {

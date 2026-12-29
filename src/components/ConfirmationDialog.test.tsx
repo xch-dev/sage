@@ -629,6 +629,53 @@ describe('TransactionReview', () => {
     expect(screen.getByText('4 coins:')).toBeTruthy();
   });
 
+  it('warns about a revocable token even if it only appears as unaccounted', () => {
+    show(
+      <TransactionReview
+        summary={summary({
+          inputs: [],
+          unaccounted: [
+            { asset: { ...cat, revocation_address: BOB }, amount: 1000 },
+          ],
+        })}
+        source='external'
+      />,
+    );
+
+    const item = screen.getByRole('listitem');
+    expect(within(item).getByText(CAT_ID)).toBeTruthy();
+    expect(
+      within(item).getByText(
+        'The issuer can take this token back at any time.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('keeps the last mojo of large amounts in approval warnings', () => {
+    const language = vi
+      .spyOn(navigator, 'language', 'get')
+      .mockReturnValue('en-US');
+    try {
+      const amount = '100000000000000001';
+      show(
+        <TransactionReview
+          summary={summary({
+            inputs: [],
+            unaccounted: [
+              { asset: xch, amount },
+              { asset: { ...cat, ticker: 'TKN' }, amount },
+            ],
+          })}
+          source='external'
+        />,
+      );
+      expect(screen.getByText('100,000.000000000001 TXCH')).toBeTruthy();
+      expect(screen.getByText('100,000,000,000,000.001 TKN')).toBeTruthy();
+    } finally {
+      language.mockRestore();
+    }
+  });
+
   it("warns about what isn't certain to go anywhere", () => {
     const unaccounted = [
       { asset: xch, amount: 5e11 },
