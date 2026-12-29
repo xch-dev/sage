@@ -99,6 +99,7 @@ export default function ConfirmationDialog({
         ? response.coin_spends
         : response.spend_bundle.coin_spends;
     let finalSignature = signature;
+    let dispatched = false;
     try {
       if (!finalSignature && 'coin_spends' in response) {
         setPending('signing');
@@ -114,6 +115,7 @@ export default function ConfirmationDialog({
       }
       if (action !== 'submit') return;
       setPending('submitting');
+      dispatched = true;
       await commands.submitTransaction({
         spend_bundle: {
           coin_spends,
@@ -126,9 +128,8 @@ export default function ConfirmationDialog({
       onConfirm?.();
       reset();
     } catch (error) {
-      if (!review.active) return;
-      addError(error);
-      if (action === 'submit') reset();
+      if (dispatched || review.active) addError(error);
+      if (review.active && action === 'submit') reset();
     } finally {
       if (review.active) setPending(null);
     }
@@ -206,7 +207,7 @@ export default function ConfirmationDialog({
           ) : (
             <LoadingButton
               loading={pending !== null}
-              loadingText={t`Submitting`}
+              loadingText={pending === 'signing' ? t`Signing` : t`Submitting`}
               onClick={() => void approve('submit')}
             >
               {showRecipientDetails ? (

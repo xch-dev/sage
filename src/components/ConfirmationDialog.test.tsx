@@ -399,6 +399,7 @@ describe('ConfirmationDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
       fireEvent.click(screen.getByRole('button', { name: action }));
       await waitFor(() => expect(host.signCoinSpends).toHaveBeenCalledOnce());
+      expect(screen.getByRole('button', { name: 'Signing' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(close).toHaveBeenCalledOnce();
       rerender(dialog(null));
@@ -415,6 +416,28 @@ describe('ConfirmationDialog', () => {
       ).toBeTruthy();
     },
   );
+
+  it('reports a failed submission even after leaving the page', async () => {
+    let reject!: (reason: Error) => void;
+    host.signCoinSpends.mockResolvedValue({
+      spend_bundle: { aggregated_signature: 'signed' },
+    });
+    host.submitTransaction.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    const { close, onConfirm } = confirm();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(host.submitTransaction).toHaveBeenCalledOnce());
+    expect(screen.getByRole('button', { name: 'Submitting' })).toBeTruthy();
+    cleanup();
+    const error = new Error('Submission failed');
+    await act(async () => reject(error));
+    expect(host.addError).toHaveBeenCalledWith(error);
+    expect(close).not.toHaveBeenCalled();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
 
   it('signs and submits only once confirmed', async () => {
     host.signCoinSpends.mockResolvedValue({
