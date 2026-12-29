@@ -158,7 +158,9 @@ pub const HOST_OPERATIONS: &[&str] = &[
     "get_asset_balance",
     "get_asset_coins",
     "filter_unlocked_coins",
+    "make_offer_royalties",
     "make_offer_with_royalties",
+    "make_app_partial_offer",
     "sign_message_with_public_key",
     "send_transaction_immediately",
 ];
@@ -361,7 +363,7 @@ static TABLE: &[(&[&str], Access)] = &[
     ),
     // Its own capability, so making offers doesn't grant signing arbitrary coin spends.
     (
-        &["make_offer_with_royalties"],
+        &["make_offer_with_royalties", "make_app_partial_offer"],
         write(WalletCreateOffer, true),
     ),
     (
@@ -408,6 +410,7 @@ static TABLE: &[(&[&str], Access)] = &[
             "set_transaction_expiration",
             "save_user_theme",
             "delete_user_theme",
+            "make_offer_royalties",
         ],
         Access::OwnerOnly,
     ),
@@ -524,6 +527,7 @@ mod tests {
             "set_transaction_expiration",
             "save_user_theme",
             "delete_user_theme",
+            "make_offer_royalties",
         ]
         .into();
         let actual: BTreeSet<&str> = operations()
@@ -579,7 +583,10 @@ mod tests {
             (WalletGetAssetCoins, vec!["get_asset_coins"]),
             (WalletGetAssetBalance, vec!["get_asset_balance"]),
             (WalletSignCoinSpends, vec!["sign_coin_spends"]),
-            (WalletCreateOffer, vec!["make_offer_with_royalties"]),
+            (
+                WalletCreateOffer,
+                vec!["make_offer_with_royalties", "make_app_partial_offer"],
+            ),
             (WalletSignMessage, vec!["sign_message_with_public_key"]),
             (WalletSendTransaction, vec!["send_transaction_immediately"]),
             (WalletGetPublicKeys, vec!["get_public_keys"]),
@@ -1009,7 +1016,7 @@ mod tests {
             Active,
             Always,
             true,
-            &["make_offer_with_royalties"],
+            &["make_offer_with_royalties", "make_app_partial_offer"],
         ),
         (
             WalletSignMessage,

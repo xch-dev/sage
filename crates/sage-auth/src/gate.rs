@@ -7,7 +7,10 @@ use std::{
 
 use sage::{MakeOfferRoyalties, Sage};
 use sage_api::{
-    GetDerivations, MakeOffer, MakeOfferResponse,
+    GetDerivations, GetNetwork, GetNetworkResponse, GetNft, GetNftResponse, GetOption,
+    GetOptionResponse, GetToken, GetTokenResponse, GetWallet, GetWalletResponse, MakeOffer,
+    MakeOfferResponse, ResolveHandle, ResolveHandleResponse, ViewCoinSpends,
+    ViewCoinSpendsResponse,
     wallet_connect::{
         FilterUnlockedCoins, FilterUnlockedCoinsResponse, GetAssetBalance, GetAssetBalanceResponse,
         GetAssetCoins, GetAssetCoinsResponse, SendTransactionImmediately,
@@ -36,8 +39,8 @@ impl Gate {
         Self { sage }
     }
 
-    /// A session that may do anything.
-    pub fn owner(&self) -> Session {
+    /// A session that may do anything. Code that serves grantees gets [`Gate::lookups`] instead.
+    pub(crate) fn owner(&self) -> Session {
         self.start(Subject::Owner)
     }
 
@@ -45,6 +48,11 @@ impl Gate {
     /// that the operation runs under, so a change applies to requests that are already waiting.
     pub fn rpc(&self) -> Session {
         self.start(Subject::Rpc)
+    }
+
+    /// What Sage reads for itself while serving a grantee, such as for an approval dialog.
+    pub fn lookups(&self) -> Lookups {
+        Lookups(self.owner())
     }
 
     /// A session that may do what `source`'s caller has been granted.
@@ -236,6 +244,9 @@ fn permission_denied(operation: &str) -> Refusal {
 /// The operation's policy, if the caller holds a capability that can allow it. Preparing a
 /// transaction also depends on the request, which [`authorize`] checks.
 fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusal> {
+    if operation == "make_app_partial_offer" && !matches!(caller.id, CallerId::App(_)) {
+        return Err(permission_denied(operation));
+    }
     match policy_for(operation) {
         Some(Access::Grant(policy))
             if caller.holds(policy.capability)
@@ -332,11 +343,78 @@ macro_rules! host_operations {
 }
 
 host_operations! {
+    make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
     get_asset_balance(GetAssetBalance) -> GetAssetBalanceResponse;
     get_asset_coins(GetAssetCoins) -> GetAssetCoinsResponse;
     filter_unlocked_coins(FilterUnlockedCoins) -> FilterUnlockedCoinsResponse;
     sign_message_with_public_key(SignMessageWithPublicKey) -> SignMessageWithPublicKeyResponse;
     send_transaction_immediately(SendTransactionImmediately) -> SendTransactionImmediatelyResponse;
+}
+
+/// The only operations that code serving a grantee may run without the grantee's permissions. None
+/// of them signs, sends or returns secrets, and the answers are for the user, not the grantee.
+#[derive(Debug)]
+pub struct Lookups(Session);
+
+macro_rules! lookups {
+    ($($name:ident($req:ty) -> $res:ty;)*) => {
+        impl Lookups {
+            $(pub async fn $name(self, req: $req) -> Result<$res, GateError> {
+                self.0.$name(req).await
+            })*
+        }
+    };
+}
+
+lookups! {
+    get_wallet(GetWallet) -> GetWalletResponse;
+    get_network(GetNetwork) -> GetNetworkResponse;
+    get_token(GetToken) -> GetTokenResponse;
+    get_nft(GetNft) -> GetNftResponse;
+    get_option(GetOption) -> GetOptionResponse;
+    resolve_handle(ResolveHandle) -> ResolveHandleResponse;
+    make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
+    view_coin_spends(ViewCoinSpends) -> ViewCoinSpendsResponse;
+}
+
+/// A weak reference distinguishes closing and reopening the same wallet
+/// without keeping it alive while an approval waits.
+#[derive(Debug, Clone)]
+pub struct PartialOfferWallet(std::sync::Weak<sage_wallet::Wallet>);
+
+impl Lookups {
+    pub async fn partial_offer_wallet(self) -> Result<PartialOfferWallet, GateError> {
+        let sage = self.0.sage.read().await;
+        Ok(PartialOfferWallet(Arc::downgrade(&sage.wallet()?)))
+    }
+}
+
+impl Session {
+    pub async fn make_app_partial_offer(
+        self,
+        request: sage_api::MakePartialOffer,
+        wallet: &PartialOfferWallet,
+        revocable: bool,
+    ) -> Result<sage_api::MakePartialOfferResponse, GateError> {
+        let sage = self.sage.read().await;
+        let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
+        if !wallet.0.ptr_eq(&Arc::downgrade(&current)) {
+            return Err(Refusal::WalletChanged.into());
+        }
+        let allowed = allow(
+            &self.subject,
+            self.approval,
+            &sage,
+            "make_app_partial_offer",
+            &request,
+        )
+        .await?;
+        if revocable {
+            return Err(sage::Error::RevocableAppPayment.into());
+        }
+        let response = sage.make_app_partial_offer(request).await?;
+        finish(allowed, response)
+    }
 }
 
 /// What `make_offer_with_royalties` is checked and approved as.
@@ -359,6 +437,14 @@ impl<C: Serialize> GateRequest for OfferWithRoyalties<'_, C> {
 }
 
 impl Session {
+    /// The network in use. Any known caller may ask, unlike the `get_network` operation, whose
+    /// capability also covers the user's peers and network list.
+    pub async fn current_network(self) -> Result<GetNetworkResponse, GateError> {
+        let sage = self.sage.read().await;
+        self.subject.resolve(&sage).await?;
+        Ok(sage.get_network(GetNetwork {})?)
+    }
+
     pub async fn get_public_keys(self, req: GetDerivations) -> Result<Vec<String>, GateError> {
         let sage = self.sage.read().await;
         let allowed = allow(&self.subject, self.approval, &sage, "get_public_keys", &req).await?;
@@ -1051,6 +1137,15 @@ mod tests {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
         let agent = grantee(CallerId::Agent, Capability::ALL);
+        assert_eq!(
+            refusal(
+                session(&sage, agent.clone())
+                    .precheck("make_app_partial_offer")
+                    .await
+            )
+            .code(),
+            "permission_denied"
+        );
 
         let submit = SendXch {
             auto_submit: true,
@@ -1615,6 +1710,14 @@ mod tests {
             ),
             "make_offer_with_royalties",
         );
+        for_each_kind(async |make_id| {
+            let everything = session(&sage, grantee(make_id, Capability::ALL));
+            assert_denied(
+                refusal(everything.make_offer_royalties(make_offer()).await),
+                "make_offer_royalties",
+            );
+        })
+        .await;
         let message: SignMessageWithPublicKey = parse(json!({"message": "", "publicKey": ""}));
         assert_denied(
             refusal(denied().sign_message_with_public_key(message).await),

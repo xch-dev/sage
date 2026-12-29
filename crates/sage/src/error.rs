@@ -370,6 +370,12 @@ impl Error {
         }
     }
 
+    /// Whether the wallet's spendable coins can't cover the request. Nothing was sent, since coins are
+    /// picked before anything is signed.
+    pub fn is_insufficient_funds(&self) -> bool {
+        matches!(self, Self::Wallet(error) if error.is_insufficient_funds())
+    }
+
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Recipients(..) => ErrorKind::Recipient,

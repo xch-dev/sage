@@ -22,6 +22,7 @@ impl CallerId {
 
 /// Which wallets a caller may use. Matches the format Sage Apps already store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum WalletScope {
     AllWallets,
@@ -74,6 +75,8 @@ pub trait CallerSource: Send + Sync {
 pub enum CallerLookupError {
     #[error("caller has been revoked")]
     Revoked,
+    #[error("the user has paused this caller")]
+    Paused,
     #[error("caller is unavailable: {0}")]
     Unavailable(String),
 }
