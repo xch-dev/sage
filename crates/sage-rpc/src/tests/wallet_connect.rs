@@ -313,3 +313,23 @@ async fn asset_balance_shows_nothing_spendable_for_watch_wallets() -> Result<()>
 
     Ok(())
 }
+
+#[tokio::test]
+async fn asset_balance_tracks_the_open_vaults_custody_key() -> Result<()> {
+    let (app, _, _) = super::vault_offers::setup().await?;
+    assert_balance(&balance(&app, None, None).await?, 3_000, 3_000, 2);
+    {
+        let sage = app.sage.read().await;
+        assert!(!sage.is_watch_only());
+        sage.check_wallet_support("sign_coin_spends").await?;
+    }
+
+    // Removing the only custody key changes signing access without changing wallets.
+    let key = super::vaults::secret_key(1).public_key().get_fingerprint();
+    app.delete_key(super::vault_keys::delete(key)).await?;
+    assert_balance(&balance(&app, None, None).await?, 3_000, 0, 0);
+    let sage = app.sage.read().await;
+    assert!(!sage.is_watch_only());
+    assert!(sage.check_wallet_support("sign_coin_spends").await.is_err());
+    Ok(())
+}
