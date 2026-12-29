@@ -316,6 +316,7 @@ mod tests {
     /// Asks for approval of a wallet operation.
     async fn ask_wallet(bridge: &BridgeState, app_id: &str) -> Result<String, QueueError> {
         let needed = ApprovalRequest {
+            handle_wallet: None,
             caller: CallerId::App(app_id.to_string()),
             operation: "get_secret_key",
             request: json!({ "fingerprint": 1 }),
