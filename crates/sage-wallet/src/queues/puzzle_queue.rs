@@ -1192,7 +1192,7 @@ mod tests {
         .execute(&alice.pool)
         .await?;
         sqlx::raw_sql(include_str!(
-            "../../../../migrations/0013_verified_options.sql"
+            "../../../../migrations/0015_verified_options.sql"
         ))
         .execute(&alice.pool)
         .await?;
