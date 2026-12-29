@@ -908,6 +908,7 @@ async fn test_partial_offer_with_nothing_to_fill_is_not_submitted_to_splash() ->
     // Each fill must pay more than half, so nothing can be filled after the first.
     let response = app
         .make_partial_offer(MakePartialOffer {
+            require_explicit_terms: false,
             offered_asset: amount(None, 600),
             requested_asset: amount(Some(&cat_id), 300),
             min_requested_amount: Some(Amount::u64(200)),
