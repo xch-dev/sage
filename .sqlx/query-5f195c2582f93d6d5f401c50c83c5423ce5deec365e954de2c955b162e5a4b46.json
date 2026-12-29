@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT handle, puzzle_hash, record_sent FROM pending_handle_sends\n         WHERE spend_key = ? ORDER BY rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "handle",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_handle_sends",
+            "name": "handle"
+          }
+        }
+      },
+      {
+        "name": "puzzle_hash",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "pending_handle_sends",
+            "name": "puzzle_hash"
+          }
+        }
+      },
+      {
+        "name": "record_sent",
+        "ordinal": 2,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pending_handle_sends",
+            "name": "record_sent"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5f195c2582f93d6d5f401c50c83c5423ce5deec365e954de2c955b162e5a4b46"
+}

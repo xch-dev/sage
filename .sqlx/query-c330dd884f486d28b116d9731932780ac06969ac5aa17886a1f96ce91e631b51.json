@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pending_handle_sends WHERE spend_key = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "c330dd884f486d28b116d9731932780ac06969ac5aa17886a1f96ce91e631b51"
+}

@@ -21,10 +21,10 @@ use sage_wallet::{MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletNftMint, Wa
 use tokio::time::timeout;
 
 use crate::{
-    ConfirmationInfo, Error, ResolvedRecipients, Result, Sage, amount_after_fee, build_with_fee,
-    json_bundle, json_spend, parse_amount, parse_coin_ids, parse_did_id, parse_hash, parse_memos,
-    parse_nft_id, parse_option_id, parse_signature, parse_token_id, pending_key, rust_bundle,
-    rust_spend, selectable_coin_ids,
+    CheckedHandleSends, ConfirmationInfo, Error, ResolvedRecipients, Result, Sage,
+    amount_after_fee, build_with_fee, json_bundle, json_spend, parse_amount, parse_coin_ids,
+    parse_did_id, parse_hash, parse_memos, parse_nft_id, parse_option_id, parse_signature,
+    parse_token_id, pending_key, rust_bundle, rust_spend, selectable_coin_ids,
 };
 
 impl Sage {
@@ -406,17 +406,20 @@ impl Sage {
         // The summary can still download previews for caller-supplied hashes.
         drop(spends);
         let draft = std::mem::take(&mut info.handle_sends);
-        let key = (!draft.is_empty()).then(|| pending_key(&coin_spends));
+        let key = (!req.auto_submit).then(|| pending_key(&coin_spends));
         let mut response = self.transaction_response(coin_spends, info).await?;
 
         if let Some(key) = key {
             // Another payment may have updated the last address sent to
             // during the preview. Check and register the draft only now.
             let _spends = wallet.lock_spends().await;
-            response.summary.handles = self
-                .recheck_mint_recipients(&draft, &req.confirmed_handles)
-                .await?;
-            self.remember_handle_sends(key, draft);
+            if !draft.is_empty() {
+                response.summary.handles = self
+                    .recheck_mint_recipients(&draft, &req.confirmed_handles)
+                    .await?;
+            }
+            // An address-only draft can share spends with an earlier handle draft.
+            self.remember_handle_sends(key, &draft).await?;
         }
 
         Ok(BulkMintNftsResponse {
@@ -769,13 +772,13 @@ impl Sage {
     ) -> Result<TransactionResponse> {
         if auto_submit {
             self.submit_created(&coin_spends, &mut info, spends).await?;
-        } else if !info.handle_sends.is_empty() {
-            self.remember_handle_sends(
-                pending_key(&coin_spends),
-                std::mem::take(&mut info.handle_sends),
-            );
+            return self.transaction_response(coin_spends, info).await;
         }
-        self.transaction_response(coin_spends, info).await
+        let key = pending_key(&coin_spends);
+        let draft = std::mem::take(&mut info.handle_sends);
+        let response = self.transaction_response(coin_spends, info).await?;
+        self.remember_handle_sends(key, &draft).await?;
+        Ok(response)
     }
 
     async fn submit_created(
@@ -786,10 +789,12 @@ impl Sage {
     ) -> Result<()> {
         // The handles were verified while the transaction was created.
         let spend_bundle = self.sign(coin_spends.to_vec(), false).await?;
-        self.submit_unchecked(spend_bundle, spends).await?;
-        self.record_handle_sends(&std::mem::take(&mut info.handle_sends))
-            .await;
-        Ok(())
+        let checked = CheckedHandleSends {
+            key: pending_key(coin_spends),
+            to_record: std::mem::take(&mut info.handle_sends),
+        };
+        self.submit_rechecked(spend_bundle, spends, Some(checked))
+            .await
     }
 
     async fn transaction_response(
@@ -798,8 +803,9 @@ impl Sage {
         info: ConfirmationInfo,
     ) -> Result<TransactionResponse> {
         let json_spends = coin_spends.iter().map(json_spend).collect();
+        let summary = self.summarize(coin_spends, info).await?;
         Ok(TransactionResponse {
-            summary: self.summarize(coin_spends, info).await?,
+            summary,
             coin_spends: json_spends,
         })
     }
