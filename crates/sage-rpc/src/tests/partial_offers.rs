@@ -764,6 +764,16 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
         })
         .await?;
     assert!(!view.offer.partial.expect("synced offer").is_verified);
+    let trade_error = app
+        .take_offer(take(&backup, None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        trade_error
+            .to_string()
+            .contains("old settlement payments puzzle"),
+        "{trade_error}"
+    );
     let imported = app.import_offer(ImportOffer { offer: backup }).await?;
     assert_eq!(imported.offer_id, offer_id);
 

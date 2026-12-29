@@ -449,11 +449,16 @@ async fn fetch_puzzles(
         };
 
         if let Some(parent_spend) = parent_spend {
-            let kind = ChildKind::from_parent(
+            let height = unsynced_coin
+                .coin_state
+                .created_height
+                .filter(|_| !peer.is_pending_spend(coin.parent_coin_info));
+            let kind = ChildKind::from_parent_with_flags(
                 parent_spend.coin,
                 &parent_spend.puzzle_reveal,
                 &parent_spend.solution,
                 coin,
+                peer.replay_flags(genesis_challenge, height).await?,
             )?;
 
             let context = PuzzleContext::fetch(peer, genesis_challenge, &kind).await?;
@@ -489,7 +494,13 @@ async fn fetch_puzzles(
             .fetch_puzzle_solution(coin.coin_id(), spent_height)
             .await?;
 
-        let mut children = ChildKind::parse_children(coin, &puzzle_reveal, &solution)?;
+        let height = (!peer.is_pending_spend(coin.coin_id())).then_some(spent_height);
+        let mut children = ChildKind::parse_children_with_flags(
+            coin,
+            &puzzle_reveal,
+            &solution,
+            peer.replay_flags(genesis_challenge, height).await?,
+        )?;
 
         if let Some(row) = partial_offer {
             let spend = parse_partial_offer_spend(coin, &puzzle_reveal, &solution, &row)?;

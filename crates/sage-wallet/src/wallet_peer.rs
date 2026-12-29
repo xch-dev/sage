@@ -723,6 +723,33 @@ impl WalletPeer {
         Err(WalletError::PeerMisbehaved)
     }
 
+    /// Use the rules in effect at the preceding transaction block. Only
+    /// look up headers when the gap could straddle an activation height.
+    pub(crate) async fn replay_flags(
+        &self,
+        genesis: Bytes32,
+        height: Option<u32>,
+    ) -> Result<chia_wallet_sdk::clvmr::ClvmFlags, WalletError> {
+        use chia_wallet_sdk::types::{consensus_flags, default_clvm_flags};
+        let Some(height) = height else {
+            return Ok(default_clvm_flags());
+        };
+        let network = if genesis == MAINNET_CONSTANTS.genesis_challenge {
+            &*MAINNET_CONSTANTS
+        } else if genesis == TESTNET11_CONSTANTS.genesis_challenge {
+            &*TESTNET11_CONSTANTS
+        } else {
+            return Ok(default_clvm_flags());
+        };
+        let flags = |h| consensus_flags(network, Some(h)).to_clvm_flags();
+        let previous = height.saturating_sub(1);
+        let latest = flags(previous);
+        if latest == flags(previous.saturating_sub(MAX_TIP_LOOKBACK)) {
+            return Ok(latest);
+        }
+        Ok(flags(self.latest_transaction_block(previous).await?.height))
+    }
+
     async fn block_header_timestamp(
         &self,
         height: u32,

@@ -899,6 +899,28 @@ fn quoted_spend_with(
     )))
 }
 
+fn transfer_metadata_singleton(
+    ctx: &mut SpendContext,
+    maker: &chia_wallet_sdk::test::BlsPairWithCoin,
+    destination: Bytes32,
+) -> Result<MetadataSingleton> {
+    let metadata = ctx.alloc_hashed(&())?;
+    let (_, eve) = Launcher::new(maker.coin.coin_id(), 1).create_eve_metadata_singleton(
+        ctx,
+        metadata,
+        ANY_METADATA_UPDATER_HASH.into(),
+        maker.puzzle_hash,
+    )?;
+    ctx.take();
+    let _ = eve.transfer(
+        ctx,
+        &StandardLayer::new(maker.pk),
+        destination,
+        Conditions::new(),
+    )?;
+    Ok(eve)
+}
+
 /// The SDK can trade metadata singletons, but Sage has no way to show them in an offer.
 #[tokio::test]
 async fn test_unsupported_singleton_on_either_side_of_an_offer() -> Result<()> {
@@ -907,20 +929,8 @@ async fn test_unsupported_singleton_on_either_side_of_an_offer() -> Result<()> {
 
     let mut ctx = SpendContext::new();
     let maker = Simulator::new().bls(1);
-    let metadata = ctx.alloc_hashed(&())?;
-    let (_, eve) = Launcher::new(maker.coin.coin_id(), 1).create_eve_metadata_singleton(
-        &mut ctx,
-        metadata,
-        ANY_METADATA_UPDATER_HASH.into(),
-        maker.puzzle_hash,
-    )?;
-    ctx.take();
-    let _ = eve.transfer(
-        &mut ctx,
-        &StandardLayer::new(maker.pk),
-        SETTLEMENT_PAYMENT_HASH.into(),
-        Conditions::new(),
-    )?;
+    let eve = transfer_metadata_singleton(&mut ctx, &maker, SETTLEMENT_PAYMENT_HASH.into())?;
+    let metadata = eve.info.metadata;
     let offered = SpendBundle::new(ctx.take(), Signature::default());
 
     let mut payments = RequestedPayments::new();
@@ -1473,20 +1483,7 @@ async fn saved_cat_terms_survive_legacy_singletons() -> Result<()> {
     // The old parser ignored the retired settlement puzzle inside a metadata singleton.
     let mut maker = decode_offer(&requested)?;
     let owner = Simulator::new().bls(1);
-    let metadata = ctx.alloc_hashed(&())?;
-    let (_, eve) = Launcher::new(owner.coin.coin_id(), 1).create_eve_metadata_singleton(
-        &mut ctx,
-        metadata,
-        ANY_METADATA_UPDATER_HASH.into(),
-        owner.puzzle_hash,
-    )?;
-    ctx.take();
-    let _ = eve.transfer(
-        &mut ctx,
-        &StandardLayer::new(owner.pk),
-        OLD_SETTLEMENT_PAYMENT_HASH.into(),
-        Conditions::new(),
-    )?;
+    let _ = transfer_metadata_singleton(&mut ctx, &owner, OLD_SETTLEMENT_PAYMENT_HASH.into())?;
     maker.coin_spends.extend(ctx.take());
     assert!(matches!(
         Offer::from_spend_bundle(&mut ctx, &maker),

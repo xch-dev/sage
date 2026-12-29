@@ -1,12 +1,17 @@
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
+    clvmr::ClvmFlags,
     driver::{
         Clawback as ClawbackV1, ClawbackV2, Layer, P2OneOfManyLayer, PartialOfferAsset,
         PartialOfferInfo,
     },
     prelude::*,
     puzzles::{AUGMENTED_CONDITION_HASH, SINGLETON_LAUNCHER_HASH},
-    types::puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
+    types::{
+        default_clvm_flags,
+        puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
+        run_puzzle_with_flags,
+    },
 };
 use sage_database::{
     NftUpdaterKindExt, ParsedNftMetadata, SerializePrimitive, SerializedDidInfo, SerializedNftInfo,
@@ -97,13 +102,36 @@ impl ChildKind {
         parent_solution: &Program,
         coin: Coin,
     ) -> Result<Self, WalletError> {
+        Self::from_parent_with_flags(
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            coin,
+            default_clvm_flags(),
+        )
+    }
+
+    pub(crate) fn from_parent_with_flags(
+        parent_coin: Coin,
+        parent_puzzle: &Program,
+        parent_solution: &Program,
+        coin: Coin,
+        flags: ClvmFlags,
+    ) -> Result<Self, WalletError> {
         let mut allocator = Allocator::new();
 
         let parent_puzzle_ptr = parent_puzzle.to_clvm(&mut allocator)?;
         let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle_ptr);
         let parent_solution = parent_solution.to_clvm(&mut allocator)?;
 
-        let output = run_puzzle(&mut allocator, parent_puzzle.ptr(), parent_solution)?;
+        let output = run_puzzle_with_flags(
+            &mut allocator,
+            parent_puzzle.ptr(),
+            parent_solution,
+            MAINNET_CONSTANTS.max_block_cost_clvm,
+            flags,
+        )?
+        .1;
         let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
 
         let Some(create_coin) = conditions
@@ -129,6 +157,7 @@ impl ChildKind {
             parent_solution,
             create_coin,
             &mut None,
+            flags,
         )
     }
 
@@ -137,13 +166,34 @@ impl ChildKind {
         parent_puzzle: &Program,
         parent_solution: &Program,
     ) -> Result<Vec<(Coin, Self)>, WalletError> {
+        Self::parse_children_with_flags(
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            default_clvm_flags(),
+        )
+    }
+
+    pub(crate) fn parse_children_with_flags(
+        parent_coin: Coin,
+        parent_puzzle: &Program,
+        parent_solution: &Program,
+        flags: ClvmFlags,
+    ) -> Result<Vec<(Coin, Self)>, WalletError> {
         let mut allocator = Allocator::new();
 
         let parent_puzzle_ptr = parent_puzzle.to_clvm(&mut allocator)?;
         let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle_ptr);
         let parent_solution = parent_solution.to_clvm(&mut allocator)?;
 
-        let output = run_puzzle(&mut allocator, parent_puzzle.ptr(), parent_solution)?;
+        let output = run_puzzle_with_flags(
+            &mut allocator,
+            parent_puzzle.ptr(),
+            parent_solution,
+            MAINNET_CONSTANTS.max_block_cost_clvm,
+            flags,
+        )?
+        .1;
         let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
 
         let mut clawbacks_v1 = None;
@@ -159,6 +209,7 @@ impl ChildKind {
                     parent_solution,
                     create_coin,
                     &mut clawbacks_v1,
+                    flags,
                 )
                 .ok()
                 .map(|kind| {
@@ -182,6 +233,7 @@ impl ChildKind {
         parent_solution: NodePtr,
         create_coin: CreateCoin<NodePtr>,
         clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
+        flags: ClvmFlags,
     ) -> Result<Self, WalletError> {
         let mut kind = Self::from_parent_puzzle(
             allocator,
@@ -190,6 +242,7 @@ impl ChildKind {
             parent_solution,
             create_coin,
             clawbacks_v1,
+            flags,
         )?;
 
         if let Self::PartialOffer {
@@ -278,6 +331,7 @@ impl ChildKind {
         parent_solution: NodePtr,
         create_coin: CreateCoin<NodePtr>,
         clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
+        flags: ClvmFlags,
     ) -> Result<Self, WalletError> {
         let coin = Coin::new(
             parent_coin.coin_id(),
@@ -296,7 +350,13 @@ impl ChildKind {
             return Ok(Self::Launcher);
         }
 
-        match Cat::parse_children(allocator, parent_coin, parent_puzzle, parent_solution) {
+        match parse_cat_children(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            flags,
+        ) {
             // If there was an error parsing the CAT, we can exit early.
             Err(error) => {
                 warn!("Invalid CAT: {}", error);
@@ -668,6 +728,42 @@ impl ChildKind {
     }
 }
 
+/// The SDK's default CAT parser executes the p2 spend under current rules.
+/// Historical CAT transfers need the same dialect for both puzzle layers.
+fn parse_cat_children(
+    allocator: &mut Allocator,
+    parent: Coin,
+    puzzle: Puzzle,
+    solution: NodePtr,
+    flags: ClvmFlags,
+) -> Result<Option<Vec<Cat>>, DriverError> {
+    if flags == default_clvm_flags() {
+        return Cat::parse_children(allocator, parent, puzzle, solution);
+    }
+    let Some(parsed) = Cat::parse(allocator, parent, puzzle, solution)? else {
+        return Ok(None);
+    };
+    let output = run_puzzle_with_flags(
+        allocator,
+        parsed.p2_puzzle.ptr(),
+        parsed.p2_solution,
+        MAINNET_CONSTANTS.max_block_cost_clvm,
+        flags,
+    )?
+    .1;
+    Ok(Some(
+        Vec::<Condition>::from_clvm(allocator, output)?
+            .into_iter()
+            .filter_map(Condition::into_create_coin)
+            .map(|create| {
+                parsed
+                    .cat
+                    .child_from_p2_create_coin(allocator, create, parsed.revoked)
+            })
+            .collect(),
+    ))
+}
+
 /// Parses the memos that hint the first coin of a partial offer to its maker. A coin which is
 /// sent directly to the hinted puzzle hash is an ordinary payment, whatever its memos are.
 fn parse_partial_offer_memos(
@@ -844,6 +940,75 @@ mod tests {
     use chia_wallet_sdk::test::Simulator;
 
     use super::*;
+
+    #[test]
+    fn historical_cat_recovers_the_hinted_coin_under_its_original_rules() -> anyhow::Result<()> {
+        use chia_wallet_sdk::{
+            clvm_traits::{clvm_list, clvm_quote},
+            driver::SingleCatSpend,
+            types::consensus_flags,
+        };
+        let mut ctx = SpendContext::new();
+        let receiver = Bytes32::new([7; 32]);
+        let conditions = Conditions::new().create_coin(receiver, 30, ctx.hint(receiver)?);
+        // This inner puzzle uses modpow, disabled by soft fork 8.
+        let puzzle = ctx.alloc(&clvm_list!(
+            3,
+            clvm_list!(60, clvm_quote!(2), clvm_quote!(3), clvm_quote!(5)),
+            clvm_quote!(conditions),
+            ()
+        ))?;
+        let info = CatInfo::new(Bytes32::new([2; 32]), None, ctx.tree_hash(puzzle).into());
+        let grandparent = Cat::new(
+            Coin::new(Bytes32::new([3; 32]), info.puzzle_hash().into(), 30),
+            None,
+            info,
+        );
+        let parent = grandparent.child(info.p2_puzzle_hash, 30);
+        let child = parent.child(receiver, 30);
+        parent.spend(
+            &mut ctx,
+            SingleCatSpend::eve(
+                parent.coin,
+                info.inner_puzzle_hash().into(),
+                Spend::new(puzzle, NodePtr::NIL),
+            ),
+        )?;
+        let spend = ctx.take().remove(0);
+        let args = (&spend.puzzle_reveal, &spend.solution);
+        assert!(ChildKind::from_parent(parent.coin, args.0, args.1, child.coin).is_err());
+        for network in [&*MAINNET_CONSTANTS, &*TESTNET11_CONSTANTS] {
+            let historical =
+                consensus_flags(network, Some(network.soft_fork8_height - 1)).to_clvm_flags();
+            let kind = ChildKind::from_parent_with_flags(
+                parent.coin,
+                args.0,
+                args.1,
+                child.coin,
+                historical,
+            )?;
+            let ChildKind::Cat {
+                info,
+                lineage_proof,
+                ..
+            } = kind
+            else {
+                panic!("expected the hinted CAT")
+            };
+            assert_eq!(info, child.info);
+            assert_eq!(Some(lineage_proof), child.lineage_proof);
+            let children =
+                ChildKind::parse_children_with_flags(parent.coin, args.0, args.1, historical)?;
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].0, child.coin);
+            assert_eq!(children[0].1.cat_info(), Some(&child.info));
+            let current = consensus_flags(network, Some(network.soft_fork8_height)).to_clvm_flags();
+            assert!(
+                ChildKind::parse_children_with_flags(parent.coin, args.0, args.1, current).is_err()
+            );
+        }
+        Ok(())
+    }
 
     /// Sends a DID to the given p2 puzzle hash, with memos that hint the given puzzle hash
     /// and always claim a clawback, whether or not the DID is actually sent to one.
