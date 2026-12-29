@@ -48,6 +48,9 @@ pub async fn process_sage_network_change(
     app_handle: &AppHandle,
     apps_state: &State<'_, AppsHostState>,
 ) {
+    // Reloaded pages can immediately request a new approval. Drain the old queue first.
+    cancel_approvals_on_network_change(app_handle, apps_state).await;
+
     // Possible infinite loop is intentional here since failing to reload runtimes may cause a security issue
     // If this gets stuck, Sage main thread freezes and the user will kill it manually. Problem solved
     // It should never happen. But if it does, it won't be silent.
@@ -72,8 +75,6 @@ pub async fn process_sage_network_change(
             }
         }
     }
-
-    cancel_approvals_on_network_change(app_handle, apps_state).await;
 }
 
 pub(crate) async fn focus_taskbar_runtime(
