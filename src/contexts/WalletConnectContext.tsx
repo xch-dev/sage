@@ -1022,7 +1022,7 @@ function CreatePartialOfferDialog({
   const requestedAssetId = requestAsset?.assetId;
   const givenHiddenPuzzleHash = requestAsset?.hiddenPuzzleHash;
   const prefix = useAddressPrefix();
-  const [knownAddress, setRevocationAddress] = useState<string | null>(null);
+  const [knownAddress, setKnownAddress] = useState<string | null>(null);
 
   useEffect(() => {
     if (!requestAsset || !requestedAssetId || givenHiddenPuzzleHash) return;
@@ -1034,7 +1034,7 @@ function CreatePartialOfferDialog({
       .then(({ token }) => {
         const address = token?.revocation_address ?? null;
 
-        setRevocationAddress(address);
+        setKnownAddress(address);
 
         if (address) {
           onParamsChange?.({
