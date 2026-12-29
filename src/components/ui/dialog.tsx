@@ -1,4 +1,6 @@
-import { Trans } from '@lingui/react/macro';
+import { i18n } from '@lingui/core';
+import { msg } from '@lingui/core/macro';
+import { LinguiContext } from '@lingui/react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Cross2Icon } from '@radix-ui/react-icons';
 import * as React from 'react';
@@ -6,6 +8,13 @@ import * as React from 'react';
 import { useInsets } from '@/contexts/SafeAreaContext';
 import { cn } from '@/lib/utils';
 import { useTheme } from 'theme-o-rama';
+
+// Startup errors can open outside the app's provider, before any catalog loads.
+function CloseLabel() {
+  const instance = React.useContext(LinguiContext)?.i18n ?? i18n;
+  if (!instance.locale) return 'Close';
+  return instance._({ ...msg`Close`, message: 'Close' });
+}
 
 const Dialog = DialogPrimitive.Root;
 
@@ -105,7 +114,7 @@ const DialogContent = React.forwardRef<
           >
             <Cross2Icon className='h-4 w-4' />
             <span className='sr-only'>
-              <Trans>Close</Trans>
+              <CloseLabel />
             </span>
           </DialogPrimitive.Close>
         </DialogPrimitive.Content>

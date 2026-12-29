@@ -5,6 +5,7 @@ import {
   TransactionResponse,
   TransactionSummary,
 } from '@/bindings';
+import { loadCatalog } from '@/i18n';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import {
@@ -739,3 +740,30 @@ describe('TransactionReview', () => {
     expect(host.getToken).not.toHaveBeenCalled();
   });
 });
+
+it.each(['en-US', 'de-DE', 'es-MX', 'zh-CN'])(
+  'keeps the amount and recipient count separate in the %s review',
+  async (locale) => {
+    await loadCatalog(locale);
+    show(
+      <TransactionReview
+        summary={summary({
+          inputs: [
+            spend(
+              'coin',
+              xch,
+              [output(ALICE, 2e12), output(BOB, 5e11)],
+              2.5e12,
+            ),
+          ],
+        })}
+        source='wallet'
+      />,
+    );
+    expect(screen.getByText('2.5 TXCH')).toBeTruthy();
+    expect(screen.getByText(/^[^0-9]*2[^0-9]*$/)).toBeTruthy();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getByText(ALICE)).toBeTruthy();
+    expect(screen.getByText(BOB)).toBeTruthy();
+  },
+);
