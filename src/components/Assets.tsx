@@ -1,6 +1,6 @@
 import { OfferAsset } from '@/bindings';
 import { formatExactMojos } from '@/lib/formatExactMojos';
-import { formatTimestamp } from '@/lib/utils';
+import { cn, formatTimestamp } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import BigNumber from 'bignumber.js';
@@ -47,9 +47,9 @@ export function Assets({
         }) => (
           <div
             key={asset.asset_id ?? 'xch'}
-            className='flex flex-col gap-2 rounded-lg border p-3'
+            className='@container flex flex-col gap-2 rounded-lg border p-3'
           >
-            <div className='flex items-center gap-2'>
+            <div className='flex flex-wrap items-center gap-2'>
               <Badge className='max-w-32 shrink-0 px-2 py-0.5 bg-blue-600 text-white'>
                 <span className='truncate'>
                   {asset.ticker ??
@@ -57,7 +57,13 @@ export function Assets({
                 </span>
               </Badge>
 
-              <div className='min-w-0 flex-1 font-medium'>
+              <div
+                className={cn(
+                  'min-w-0 flex-1 font-medium wrap-break-word',
+                  asset.kind === 'token' &&
+                    '@max-2xs:order-last @max-2xs:basis-full',
+                )}
+              >
                 {!unknownAmounts &&
                   asset.kind !== 'nft' &&
                   asset.kind !== 'option' &&
@@ -79,7 +85,7 @@ export function Assets({
               <MutableNftBadge kind={nft_metadata_updater_kind} />
 
               {catPresence && asset.kind === 'token' && asset.asset_id && (
-                <div className='flex shrink-0 items-center gap-1'>
+                <div className='ml-auto flex shrink-0 items-center gap-1'>
                   {asset.revocation_address && (
                     <p className='text-sm text-amber-500'>
                       <Trans>Revocable</Trans>
@@ -156,7 +162,7 @@ export function Assets({
             )}
 
             {!nft_royalty && BigNumber(royalty).isGreaterThan(0) && (
-              <div className='text-sm text-muted-foreground'>
+              <div className='text-sm text-muted-foreground wrap-break-word'>
                 <Trans>Amount includes</Trans>{' '}
                 {formatExactMojos(royalty, asset.precision)}{' '}
                 <span className='truncate'>{asset.ticker ?? 'CAT'}</span>{' '}

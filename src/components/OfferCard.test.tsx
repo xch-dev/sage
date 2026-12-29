@@ -45,6 +45,25 @@ const nft: OfferAsset = {
   nft_metadata_updater_kind: 'any',
 };
 
+function payment(ticker: string, precision: number): OfferAsset {
+  return {
+    asset: {
+      ...nft.asset,
+      kind: 'token',
+      asset_id: ticker === 'XCH' ? null : 'a'.repeat(64),
+      name: null,
+      ticker,
+      precision,
+    },
+    nft_royalty: null,
+    nft_metadata_updater_kind: null,
+    option_assets: null,
+    // The 5% royalty is rounded down to whole mojos by the wallet.
+    amount: '200000000000000021',
+    royalty: '10000000000000001',
+  };
+}
+
 describe.each(['preview', 'confirmation'])('offer %s', (view) => {
   async function show(maker: OfferAsset[], taker: OfferAsset[]) {
     const summary: OfferSummary = {
@@ -66,6 +85,14 @@ describe.each(['preview', 'confirmation'])('offer %s', (view) => {
       );
     });
   }
+
+  it('shows no warning for a standard NFT and a token', async () => {
+    await show(
+      [{ ...nft, nft_metadata_updater_kind: 'default' }],
+      [payment('XCH', 12)],
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 
   it('warns once for the same mutable NFT on both sides even if renamed', async () => {
     await show([{ ...nft, asset: { ...nft.asset, name: 'Renamed' } }], [nft]);
@@ -96,23 +123,7 @@ describe.each(['preview', 'confirmation'])('offer %s', (view) => {
   ] as const)(
     'includes the taker royalty once and preserves every mojo of %s',
     async (ticker, precision, total, royalty) => {
-      const payment: OfferAsset = {
-        asset: {
-          ...nft.asset,
-          kind: 'token',
-          asset_id: ticker === 'XCH' ? null : 'a'.repeat(64),
-          name: null,
-          ticker,
-          precision,
-        },
-        nft_royalty: null,
-        nft_metadata_updater_kind: null,
-        option_assets: null,
-        // The 5% royalty is rounded down to whole mojos by the wallet.
-        amount: '200000000000000021',
-        royalty: '10000000000000001',
-      };
-      await show([nft], [payment]);
+      await show([nft], [payment(ticker, precision)]);
       expect(document.body.textContent).toContain(`${total} ${ticker}`);
       expect(document.body.textContent).toContain(
         `Amount includes ${royalty} ${ticker} royalty`,
