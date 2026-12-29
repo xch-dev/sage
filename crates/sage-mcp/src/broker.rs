@@ -710,6 +710,7 @@ impl AgentBroker {
                 Some((pending.data.record_id.clone(), request.clone()))
             })
             .collect();
+        let mut stale = Vec::new();
         for (id, request) in handles {
             if self
                 .0
@@ -717,22 +718,28 @@ impl AgentBroker {
                 .lookups()
                 .check_approval_wallet(&request)
                 .await
-                .is_ok()
+                .is_err()
             {
-                continue;
+                stale.push(id);
             }
-            let closed = {
-                let mut requests = self.requests();
+        }
+        if stale.is_empty() {
+            return;
+        }
+        let now_ms = self.now();
+        let closed = {
+            let mut requests = self.requests();
+            for id in stale {
                 if let Some(record) = requests.record(&id)
                     && matches!(record.progress, Progress::Waiting)
                 {
-                    record.finish(Err(wallet_changed()), false, self.now());
+                    record.finish(Err(wallet_changed()), false, now_ms);
                 }
-                requests.drop_finished_asks()
-            };
-            if closed {
-                self.0.host.approvals_changed(false);
             }
+            requests.drop_finished_asks()
+        };
+        if closed {
+            self.0.host.approvals_changed(false);
         }
     }
 
