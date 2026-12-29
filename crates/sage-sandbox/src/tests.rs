@@ -1,3 +1,5 @@
+mod agent_send;
+
 use std::{net::SocketAddr, time::Duration};
 
 use anyhow::Result;
@@ -246,6 +248,13 @@ async fn test_hand_written_commands() -> Result<()> {
         .invoke("alice", "set_rpc_port", json!({ "port": 0 }))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = bridge
+        .invoke("alice", "set_rpc_access", json!({ "access": "read_only" }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = bridge.invoke("alice", "get_rpc_access", json!({})).await;
+    assert_eq!(body, json!("read_only"));
 
     let (status, _) = bridge
         .invoke("alice", "set_log_level", json!({ "level": "debug" }))

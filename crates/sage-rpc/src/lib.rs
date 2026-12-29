@@ -20,6 +20,7 @@ use axum::{
 use sage::Sage;
 use sage_api::{ErrorKind, RecipientError, RecipientErrorKind};
 use sage_api_macro::impl_endpoints;
+use sage_auth::{Gate, GateError, Refusal};
 use serde::Serialize;
 use tokio::sync::RwLock;
 
@@ -29,17 +30,40 @@ pub use server::*;
 
 #[derive(Debug, Clone)]
 struct AppState {
-    sage: Arc<RwLock<Sage>>,
+    gate: Gate,
 }
 
 impl_endpoints! {
     (repeat async fn endpoint(State(state): State<AppState>, Json(req): Json<sage_api::Endpoint>) -> Response {
-        handle(state.sage.read_or_write().await.endpoint(req) maybe_await)
+        respond(Box::pin(state.gate.rpc().endpoint(req)).await)
     })
 
     fn api_router() -> Router<AppState> {
         Router::new()
             (repeat .route(&format!("/{}", endpoint_string), post(endpoint)))
+    }
+}
+
+/// Turns a refusal into `403 Forbidden`, saying which setting to change if that's the cause.
+fn respond<T>(value: Result<T, GateError>) -> Response
+where
+    T: Serialize,
+{
+    match value {
+        Ok(data) => handle(Ok(data)),
+        Err(GateError::Wallet(error)) => handle::<T>(Err(error)),
+        Err(GateError::Refused(
+            error @ (Refusal::PermissionDenied { .. }
+            | Refusal::InvalidRequest(_)
+            | Refusal::WalletNotInScope),
+        )) => (
+            StatusCode::FORBIDDEN,
+            format!("{error}: the RPC access setting in Sage doesn't allow it"),
+        )
+            .into_response(),
+        Err(error @ (GateError::Refused(_) | GateError::NeedsApproval(_))) => {
+            (StatusCode::FORBIDDEN, error.to_string()).into_response()
+        }
     }
 }
 
@@ -106,5 +130,7 @@ pub async fn start_rpc(sage: Arc<RwLock<Sage>>) -> Result<()> {
 }
 
 pub fn make_router(sage: Arc<RwLock<Sage>>) -> Router {
-    api_router().with_state(AppState { sage })
+    api_router().with_state(AppState {
+        gate: Gate::new(sage),
+    })
 }

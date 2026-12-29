@@ -262,6 +262,17 @@ impl Sage {
     }
 
     pub async fn delete_database(&mut self, req: DeleteDatabase) -> Result<DeleteDatabaseResponse> {
+        // The network becomes a file name, so it can't be just any text. Databases are named after
+        // either the name or the ID of a network.
+        if !self
+            .network_list
+            .networks
+            .iter()
+            .any(|network| network.name == req.network || network.network_id() == req.network)
+        {
+            return Err(Error::UnknownNetwork);
+        }
+
         let path = self.path.join("wallets").join(req.fingerprint.to_string());
 
         if path.try_exists()? {
@@ -325,6 +336,9 @@ impl Sage {
         }
         if remove_key {
             self.keychain.remove(req.fingerprint);
+        }
+        if let Some(deleted_wallets) = &self.deleted_wallets {
+            let _ = deleted_wallets.send(req.fingerprint);
         }
         Ok(DeleteWalletResponse {})
     }

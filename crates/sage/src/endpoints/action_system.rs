@@ -17,6 +17,15 @@ use crate::{
 impl Sage {
     pub async fn create_transaction(&self, req: CreateTransaction) -> Result<TransactionResponse> {
         let wallet = self.wallet()?;
+        let _mint = if req
+            .actions
+            .iter()
+            .any(|action| matches!(action, sage_api::Action::MintNft(_)))
+        {
+            Some(self.mint_lock.lock().await)
+        } else {
+            None
+        };
         let spends = wallet.lock_spends().await;
 
         let sender_puzzle_hash = wallet.change_p2_puzzle_hash().await?;

@@ -6,16 +6,24 @@ use std::{
 };
 
 use chia_wallet_sdk::prelude::*;
+use futures_util::FutureExt;
 use itertools::Itertools;
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::debug;
 
-use crate::WalletPeer;
+use crate::{WalletError, WalletPeer};
 
 /// How many blocks a peer's claimed peak can be from the peak the peers agree on. A new peer
 /// further behind than this isn't added, an existing one is disconnected, and only peers within
 /// this of it (in either direction) are preferred for syncing and requests.
 pub(super) const MAX_PEER_LAG: u32 = 3;
+
+#[derive(Debug)]
+pub(super) enum SubscriptionCleanup {
+    Ready,
+    Clearing(JoinHandle<Result<(), WalletError>>),
+    Failed,
+}
 
 #[derive(Debug)]
 pub struct PeerInfo {
@@ -29,11 +37,16 @@ pub struct PeerInfo {
     /// Whether the peer announces the wallet's mempool transactions (CHIP-26). Nodes older than
     /// that don't, so the wallet would only see its transactions once they're confirmed.
     pub sends_mempool_updates: bool,
+    /// Don't subscribe again on this connection until its old subscriptions are cleared.
+    pub(super) subscription_cleanup: SubscriptionCleanup,
 }
 
 impl Drop for PeerInfo {
     fn drop(&mut self) {
         self.receive_message_task.abort();
+        if let SubscriptionCleanup::Clearing(task) = &self.subscription_cleanup {
+            task.abort();
+        }
     }
 }
 
@@ -178,11 +191,24 @@ impl PeerState {
     }
 
     pub(super) fn sync_peer_at_least(&self, height: u32) -> Option<WalletPeer> {
+        self.select_sync_peer(height, false).cloned()
+    }
+
+    /// A working subscription should only move for a capability it lacks.
+    pub(super) fn mempool_upgrade(&self, ip: IpAddr, height: u32) -> Option<&WalletPeer> {
+        if self.peer(ip)?.sends_mempool_updates {
+            return None;
+        }
+        self.select_sync_peer(height, true)
+    }
+
+    fn select_sync_peer(&self, height: u32, upgrade: bool) -> Option<&WalletPeer> {
         let agreed_peak = self.agreed_peak();
 
         self.peers
             .values()
             .filter(|info| info.claimed_peak >= height)
+            .filter(|info| matches!(info.subscription_cleanup, SubscriptionCleanup::Ready))
             .max_by_key(|info| {
                 (
                     is_near(info.claimed_peak, agreed_peak),
@@ -190,7 +216,43 @@ impl PeerState {
                     info.claimed_peak,
                 )
             })
-            .map(|info| info.peer.clone())
+            // Outlying peaks are a fallback only for wallets without a subscription.
+            .filter(|info| {
+                !upgrade || (info.sends_mempool_updates && is_near(info.claimed_peak, agreed_peak))
+            })
+            .map(|info| &info.peer)
+    }
+
+    pub(super) fn clear_peer_subscriptions(&mut self, ip: IpAddr) {
+        if let Some(info) = self.peers.get_mut(&ip) {
+            let peer = info.peer.clone();
+            info.subscription_cleanup =
+                SubscriptionCleanup::Clearing(tokio::spawn(
+                    async move { peer.unsubscribe().await },
+                ));
+        }
+    }
+
+    /// A timed-out request can still reach the peer and clear fresh subscriptions.
+    /// Only reuse this connection once both removal requests have succeeded.
+    pub(super) fn poll_subscription_cleanups(&mut self) {
+        self.peers.retain(|ip, info| {
+            let SubscriptionCleanup::Clearing(task) = &mut info.subscription_cleanup else {
+                return true;
+            };
+            let Some(result) = task.now_or_never() else {
+                return true;
+            };
+            if matches!(result, Ok(Ok(()))) {
+                info.subscription_cleanup = SubscriptionCleanup::Ready;
+                return true;
+            }
+            debug!("Failed to clear subscriptions from {ip}: {result:?}");
+            // Drop automatic connections without banning the peer. Manual connections
+            // are saved by address, so keep them listed until the user reconnects.
+            info.subscription_cleanup = SubscriptionCleanup::Failed;
+            info.user_managed
+        });
     }
 
     pub(super) fn set_sends_mempool_updates(&mut self, ip: IpAddr) {
@@ -280,6 +342,7 @@ impl PeerState {
                 receive_message_task: tokio::spawn(async {}),
                 user_managed: false,
                 sends_mempool_updates: false,
+                subscription_cleanup: SubscriptionCleanup::Ready,
             },
         );
     }
@@ -349,6 +412,7 @@ mod tests {
                 receive_message_task: tokio::spawn(async {}),
                 user_managed,
                 sends_mempool_updates: false,
+                subscription_cleanup: SubscriptionCleanup::Ready,
             },
         );
         Ok(ip)
@@ -416,16 +480,20 @@ mod tests {
         // One that's too far behind isn't preferred.
         state.set_sends_mempool_updates(older);
         assert_eq!(sync_addr(&state), addr(&state, old));
+        assert!(state.mempool_upgrade(old, 0).is_none());
 
         // One a few blocks behind is.
         let new = add_peer(&mut state, 6, 30 - MAX_PEER_LAG, now, false).await?;
         state.set_sends_mempool_updates(new);
         assert_eq!(sync_addr(&state), addr(&state, new));
+        assert!(state.mempool_upgrade(old, 27).is_some());
+        assert!(state.mempool_upgrade(old, 28).is_none());
 
         // Among those, the highest peak wins.
         let newer = add_peer(&mut state, 7, 29, now, false).await?;
         state.set_sends_mempool_updates(newer);
         assert_eq!(sync_addr(&state), addr(&state, newer));
+        assert!(state.mempool_upgrade(new, 0).is_none());
 
         Ok(())
     }
@@ -516,11 +584,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timed_out_cleanup_does_not_make_a_connection_reusable() -> anyhow::Result<()> {
+        let mut state = PeerState::default();
+        let old = add_peer(&mut state, 2, 100, Instant::now(), false).await?;
+        let manual = add_peer(&mut state, 3, 100, Instant::now(), true).await?;
+        state.clear_peer_subscriptions(old);
+        state.clear_peer_subscriptions(manual);
+        assert!(state.acquire_sync_peer().is_none());
+
+        // The node never answers. Losing interest in a reply after 10s doesn't
+        // mean the removal has finished on that connection.
+        tokio::time::pause();
+        sleep(Duration::from_secs(11)).await;
+        state.poll_subscription_cleanups();
+        assert!(state.acquire_sync_peer().is_none());
+        assert!(!state.is_connected(old));
+        assert!(!state.is_banned(old));
+        // Sage saves the configured addresses from the connected manual peers.
+        assert_eq!(state.user_managed_peers().len(), 1);
+        state.poll_subscription_cleanups();
+        assert!(state.acquire_sync_peer().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn high_claims_are_not_preferred_for_syncing_or_requests() -> anyhow::Result<()> {
         let now = Instant::now();
         let mut state = PeerState::default();
         let honest = add_peer(&mut state, 2, 100, now, false).await?;
-        add_peer(&mut state, 3, 99, now, false).await?;
+        let near = add_peer(&mut state, 3, 99, now, false).await?;
         let liar = add_peer(&mut state, 4, 100, now, false).await?;
 
         // A peer that joined honestly and later claims a high peak isn't trusted either.
@@ -538,6 +630,11 @@ mod tests {
             state.peers_by_peak().last().map(WalletPeer::socket_addr),
             addr(liar)
         );
+
+        state.set_sends_mempool_updates(near);
+        assert!(state.mempool_upgrade(honest, 0).is_some());
+        assert!(state.sync_peer_at_least(101).is_some());
+        assert!(state.mempool_upgrade(honest, 101).is_none());
 
         Ok(())
     }

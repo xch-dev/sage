@@ -61,6 +61,15 @@ pub enum BridgeCapability {
     System(SystemBridgeCapability),
 }
 
+impl BridgeCapability {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::User(capability) => capability.key(),
+            Self::System(capability) => capability.key(),
+        }
+    }
+}
+
 define_bridge_capabilities! {
     pub enum UserBridgeCapability {
         BridgeSend => "bridge.send",
