@@ -29,3 +29,18 @@ export function useNewWords(use24Words: boolean) {
 
   return { mnemonic, regenerate };
 }
+
+/** Preview and submit the same recovery key that passed the backup check. */
+export function useRecoveryWords() {
+  const { mnemonic, regenerate } = useNewWords(true);
+  const [verifiedWords, setVerifiedWords] = useState('');
+  return {
+    mnemonic,
+    verifiedWords,
+    regenerate: () => {
+      setVerifiedWords('');
+      regenerate();
+    },
+    confirmWords: () => setVerifiedWords(mnemonic),
+  };
+}

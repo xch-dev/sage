@@ -7,7 +7,7 @@ import { VaultPage } from '@/components/vaults/VaultPage';
 import { VaultPaymentPanel } from '@/components/vaults/VaultPaymentPanel';
 import { useVault } from '@/contexts/VaultContext';
 import { useErrors } from '@/hooks/useErrors';
-import { useNewWords } from '@/hooks/useNewWords';
+import { useRecoveryWords } from '@/hooks/useNewWords';
 import { useStepFocus } from '@/hooks/useStepFocus';
 import { useVaultPayment, VaultPaymentParams } from '@/hooks/useVaultPayment';
 import { useVaultSubmit } from '@/hooks/useVaultSubmit';
@@ -33,14 +33,14 @@ export function ReplaceRecoveryKey() {
   const navigate = useNavigate();
   const { vault, refreshVault } = useVault();
   const { addError } = useErrors();
-  const { mnemonic, regenerate } = useNewWords(true);
+  const { mnemonic, regenerate, verifiedWords, confirmWords } = useRecoveryWords();
   const [step, setStep] = useState(WORDS_STEP);
   const [saveWords, setSaveWords] = useState(true);
   const { pending, submit } = useVaultSubmit(addError);
   const headingRef = useStepFocus(step);
 
   const request = (params: VaultPaymentParams): StopVaultRecovery => ({
-    recovery_keys: [mnemonic],
+    recovery_keys: [verifiedWords],
     recovery_threshold: 1,
     save_recovery_keys: saveWords,
     ...params,
@@ -48,7 +48,7 @@ export function ReplaceRecoveryKey() {
 
   const payment = useVaultPayment({
     canVaultPay: true,
-    key: step === REVIEW_STEP ? mnemonic : null,
+    key: step === REVIEW_STEP && verifiedWords ? 'review' : null,
     request: (params) => commands.stopVaultRecovery(request(params)),
   });
 
@@ -134,7 +134,7 @@ export function ReplaceRecoveryKey() {
           isSaved={saveWords}
           onSavedChange={setSaveWords}
           onBack={leave}
-          onDone={() => setStep(REVIEW_STEP)}
+          onDone={() => { confirmWords(); setStep(REVIEW_STEP); }}
         />
       )}
     </VaultPage>

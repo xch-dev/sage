@@ -27,7 +27,7 @@ import { VaultPage } from '@/components/vaults/VaultPage';
 import { VaultPaymentPanel } from '@/components/vaults/VaultPaymentPanel';
 import { useVault } from '@/contexts/VaultContext';
 import { useErrors } from '@/hooks/useErrors';
-import { useNewWords } from '@/hooks/useNewWords';
+import { useRecoveryWords } from '@/hooks/useNewWords';
 import { useOpenVaultOffers } from '@/hooks/useOpenVaultOffers';
 import { useStepFocus } from '@/hooks/useStepFocus';
 import { useVaultCost } from '@/hooks/useVaultCost';
@@ -100,7 +100,7 @@ function ChangeForm({
   const navigate = useNavigate();
   const { refreshVault } = useVault();
   const headingRef = useStepFocus(step);
-  const { mnemonic, regenerate } = useNewWords(true);
+  const { mnemonic, regenerate, verifiedWords, confirmWords } = useRecoveryWords();
   const offers = useOpenVaultOffers();
 
   const [changesCustody, setChangesCustody] = useState(true);
@@ -124,7 +124,7 @@ function ChangeForm({
   const request = (params: VaultPaymentParams): ChangeVaultKeysRequest => ({
     custody_keys: changesCustody ? custody.keys : null,
     custody_threshold: changesCustody ? custody.threshold : null,
-    recovery_keys: changesRecovery ? [mnemonic] : null,
+    recovery_keys: changesRecovery ? [verifiedWords] : null,
     recovery_threshold: changesRecovery ? 1 : null,
     save_recovery_keys: changesRecovery && saveWords,
     recovery_wait: isNewWait ? newWait : null,
@@ -133,7 +133,7 @@ function ChangeForm({
 
   const payment = useVaultPayment({
     canVaultPay: true,
-    key: isReview ? 'review' : null,
+    key: isReview && (!changesRecovery || verifiedWords) ? 'review' : null,
     request: (params) => commands.changeVaultKeys(request(params)),
   });
 
@@ -255,7 +255,7 @@ function ChangeForm({
           isSaved={saveWords}
           onSavedChange={setSaveWords}
           onBack={() => setStep(CHOOSE_STEP)}
-          onDone={() => setStep(REVIEW_STEP)}
+          onDone={() => { confirmWords(); setStep(REVIEW_STEP); }}
         />
       )}
       {isReview && (

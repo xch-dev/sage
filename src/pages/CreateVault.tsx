@@ -29,7 +29,7 @@ import {
 import { useAddWallet } from '@/hooks/useAddWallet';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
-import { useNewWords } from '@/hooks/useNewWords';
+import { useRecoveryWords } from '@/hooks/useNewWords';
 import { useStepFocus } from '@/hooks/useStepFocus';
 import { useVaultCost } from '@/hooks/useVaultCost';
 import { useVaultPayers } from '@/hooks/useVaultPayers';
@@ -67,7 +67,7 @@ export default function CreateVault() {
   const [saveWords, setSaveWords] = useState(true);
   const [payer, setPayer] = useState<number | null>(null);
   const [fee, setFee] = useState(defaultFee);
-  const { mnemonic, regenerate } = useNewWords(true);
+  const { mnemonic, regenerate, verifiedWords, confirmWords } = useRecoveryWords();
   const headingRef = useStepFocus(step);
 
   const form = useForm<WalletNameValues>({
@@ -86,7 +86,7 @@ export default function CreateVault() {
     name: name.trim(),
     custody_keys: custody.keys,
     custody_threshold: custody.threshold,
-    recovery_keys: [mnemonic],
+    recovery_keys: [verifiedWords],
     recovery_threshold: 1,
     save_recovery_keys: saveWords,
     recovery_wait: wait ?? undefined,
@@ -98,7 +98,7 @@ export default function CreateVault() {
 
   const cost = useVaultCost(
     fee,
-    step === REVIEW_STEP ? String(payer) : null,
+    step === REVIEW_STEP && verifiedWords ? String(payer) : null,
     (fee) => commands.createVault(request(payer, fee, false)),
   );
 
@@ -214,7 +214,7 @@ export default function CreateVault() {
           isSaved={saveWords}
           onSavedChange={setSaveWords}
           onBack={() => setStep(NAME_STEP)}
-          onDone={() => setStep(REVIEW_STEP)}
+          onDone={() => { confirmWords(); setStep(REVIEW_STEP); }}
         />
       )}
       {step === REVIEW_STEP && (
