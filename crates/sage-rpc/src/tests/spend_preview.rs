@@ -55,14 +55,24 @@ async fn test_view_coin_spends_never_shows_a_token_as_another_asset() -> Result<
 
     // XCH is saved under the zero hash.
     let coin_spends = cat_spend(Bytes32::default())?;
-    let summary = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+    let summary = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
+        .await?;
     let input = &summary.summary.inputs[0];
     assert!(input.asset.is_none());
     assert_eq!(input.outputs.len(), 1);
 
     // A token that names a DID stays a token, without the DID's name.
     let coin_spends = cat_spend(did_hash)?;
-    let mut summary = app.view_coin_spends(ViewCoinSpends { coin_spends }).await?;
+    let mut summary = app
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
+        .await?;
     let asset = summary.summary.inputs.remove(0).asset.expect("no asset");
     assert!(matches!(asset.kind, sage_api::AssetKind::Token));
     assert_eq!(asset.asset_id, Some(hex::encode(did_hash)));

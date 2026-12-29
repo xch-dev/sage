@@ -16,7 +16,7 @@ pub use endpoints::{
 pub use error::*;
 pub use sage::*;
 pub use sync_events::*;
-pub use utils::{json_spend, rust_bundle, rust_spend};
+pub use utils::{json_spend, parse_memos, parse_public_key, rust_bundle, rust_spend};
 pub use wallet_support::*;
 
 pub(crate) use data_dir_lock::*;

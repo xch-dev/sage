@@ -9,25 +9,35 @@ interface Props {
   appName: string;
 }
 
+type Asset = NonNullable<
+  Props['approval']['summary']['inputs'][number]['asset']
+>;
+
+function assetLabel(asset: Asset | null) {
+  if (!asset) return 'Unknown coin';
+  if (asset.impersonatesXch) return 'Not XCH';
+  const label = asset.ticker ?? asset.name;
+  if (asset.kind === 'token') return label ?? 'Unnamed token';
+  const kind = asset.kind === 'option' ? 'Option' : asset.kind.toUpperCase();
+  return label ? `${kind} “${label}”` : kind;
+}
+
+/** An amount with its unit, or in mojos if what the coin holds isn't known. */
+function assetAmount(asset: Asset | null, amount: string | number) {
+  if (!asset) return `${amount} mojos`;
+  if (asset.kind !== 'token') return String(amount);
+
+  const formatted = formatMojos(BigInt(amount), asset.precision);
+  // An asset posing as XCH gets no unit, so its amount cannot read as "1 XCH".
+  const unit = asset.impersonatesXch ? null : asset.ticker;
+  return unit ? `${formatted} ${unit}` : formatted;
+}
+
 type Input = Props['approval']['summary']['inputs'][number];
 type Output = Input['outputs'][number];
 
 function isXch(asset: Input['asset']) {
-  return !asset || (asset.kind === 'token' && !asset.assetId);
-}
-
-function assetLabel(asset: Input['asset']) {
-  if (!asset || isXch(asset)) return asset?.ticker ?? 'XCH';
-
-  // The name can be anything, such as that of another asset.
-  const kind = asset.kind === 'token' ? 'CAT' : asset.kind.toUpperCase();
-  return `${kind} ${asset.ticker ?? asset.name ?? asset.assetId ?? ''}`;
-}
-
-function assetAmount(asset: Input['asset'], amount: string | number) {
-  if (!asset || isXch(asset)) return formatXch(amount);
-  if (asset.kind !== 'token') return String(amount);
-  return formatMojos(BigInt(amount), asset.precision);
+  return asset?.kind === 'token' && !asset.assetId;
 }
 
 function Warning({ children }: { children: ReactNode }) {
@@ -51,11 +61,13 @@ function OutputDetails({
   input,
   output,
   title,
+  ticker,
   isSpent = false,
 }: {
   input: Input;
   output: Output;
   title: string;
+  ticker: string;
   /** Whether the transaction spends it again, so nobody keeps it. */
   isSpent?: boolean;
 }) {
@@ -71,10 +83,17 @@ function OutputDetails({
             : output.purpose === 'vault_marker'
               ? ' · Lets your recovery key find this vault'
               : output.receiving
-                ? ' · Receiving'
+                ? ' · Your address'
                 : ''}
       </div>
-      <ApprovalDetailRow label='Amount' value={String(output.amount)} />
+      <ApprovalDetailRow
+        label='Amount'
+        value={
+          createsXch(input, output)
+            ? `${formatMojos(BigInt(output.amount), 12)} ${ticker}`
+            : assetAmount(input.asset, output.amount)
+        }
+      />
       {output.purpose === 'trade' ? (
         <ApprovalDetailRow label='To' value='Whoever completes the trade' />
       ) : (
@@ -109,15 +128,13 @@ function OutputDetails({
 
 export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
   const { summary } = approval;
+  const xchAmount = (mojos: string | number) =>
+    `${formatMojos(BigInt(mojos), 12)} ${approval.ticker}`;
   const spentCoinIds = new Set(summary.inputs.map((input) => input.coinId));
   const unidentifiedCoinIds = new Set(
     summary.unidentified.map((coin) => coin.coinId),
   );
-  const xchTicker = assetLabel(
-    [...summary.inputs, ...summary.unaccounted].find(({ asset }) =>
-      isXch(asset),
-    )?.asset ?? null,
-  );
+  const xchTicker = approval.ticker;
   const isFeeUndeclared = String(summary.fee) !== String(summary.declaredFee);
 
   return (
@@ -143,14 +160,22 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
         </div>
       </div>
 
+      <div className='rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300'>
+        Coins shown coming to you may not exist. Payments marked as not
+        guaranteed can be left out. Sage can&apos;t total what leaves your wallet
+        or show every way a token can be spent.
+        The transaction can also set conditions that aren&apos;t shown. Approve
+        it only if you trust {appName} and know what this transaction is for.
+      </div>
+
       <div className='space-y-2 rounded-xl border bg-background/70 p-3'>
         <ApprovalDetailRow label='Inputs' value={summary.inputs.length} />
-        <ApprovalDetailRow label='Fee' value={String(summary.fee)} />
+        <ApprovalDetailRow label='Fee' value={xchAmount(summary.fee)} />
         {isFeeUndeclared ? (
           <>
             <ApprovalDetailRow
               label='Declared fee'
-              value={String(summary.declaredFee)}
+              value={xchAmount(summary.declaredFee)}
             />
             <Warning>
               The fee this transaction actually pays differs from the fee it
@@ -230,12 +255,29 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                 ? 'Unidentified'
                 : assetLabel(input.asset)}
             </div>
+            <ApprovalDetailRow
+              label='Amount'
+              value={assetAmount(input.asset, input.amount)}
+            />
+            {input.asset?.assetId ? (
+              <ApprovalDetailRow
+                label={input.asset.kind === 'token' ? 'Asset ID' : 'ID'}
+                value={input.asset.assetId}
+                mono
+                breakAll
+              />
+            ) : null}
+            {input.asset?.impersonatesXch ? (
+              <div className='rounded-lg border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive'>
+                This is not XCH. Its name or ticker looks like XCH. Check the
+                asset ID before approving.
+              </div>
+            ) : null}
             {input.asset?.isRevocable ? (
               <Warning>
                 The issuer can take this token back at any time.
               </Warning>
             ) : null}
-            <ApprovalDetailRow label='Amount' value={String(input.amount)} />
             <ApprovalDetailRow
               label='From'
               value={input.address}
@@ -254,6 +296,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
                 <OutputDetails
                   key={output.coinId}
                   input={input}
+                  ticker={approval.ticker}
                   output={output}
                   title={`Output ${outputIndex + 1}`}
                   isSpent={spentCoinIds.has(output.coinId)}
@@ -284,6 +327,7 @@ export function SignCoinSpendsApprovalCard({ approval, appName }: Props) {
               <OutputDetails
                 key={output.coinId}
                 input={input}
+                  ticker={approval.ticker}
                 output={output}
                 title='Payment'
               />

@@ -14,8 +14,8 @@ offers, mint, and so on. For automated coverage of backend behavior, use the tes
 pnpm sandbox
 ```
 
-The first run builds the `sage-sandbox` binary, which takes a while. After that a start takes a few
-seconds. When everything is ready it prints:
+The first run builds the `sage-sandbox` binary and the workspace packages the UI imports (through
+`pnpm dev:prepare`, which caches them), which takes a while. After that a start takes a few seconds. When everything is ready it prints:
 
 ```
   alice  http://alice.localhost:<port>  (bridge http://127.0.0.1:<port>/alice)
@@ -175,12 +175,22 @@ To see a recovery that somebody else started, import the vault into bob's wallet
 
 `window.__SAGE_SANDBOX__` has:
 
-| Field         | Contents                                                                    |
-| ------------- | --------------------------------------------------------------------------- |
-| `wallet`      | The wallet this tab talks to                                                |
-| `clipboard`   | The last text the app copied, since a browser clipboard may not be readable |
-| `openedUrls`  | URLs the app asked to open externally                                       |
-| `unsupported` | Commands that failed because the sandbox has no stand-in for them           |
+| Field            | Contents                                                                    |
+| ---------------- | --------------------------------------------------------------------------- |
+| `wallet`         | The wallet this tab talks to                                                |
+| `clipboard`      | The last text the app copied, since a browser clipboard may not be readable |
+| `openedUrls`     | URLs the app asked to open externally                                       |
+| `unsupported`    | Commands that failed because the sandbox has no stand-in for them           |
+| `askAsAgent`     | Shows a sample request from an AI agent. See below                          |
+| `agentDecisions` | What the user decided about those requests                                  |
+
+`askAsAgent(kind, overrides)` shows the dialog that an agent's request opens. The kind is `sendXch`,
+`signMessage`, `signCoinSpends`, `createOffer` or `permissionGrants`. The overrides replace parts of the request, such as
+`{ agentNameShared: true }`. Nothing is sent or signed when it's approved.
+
+```js
+await __SAGE_SANDBOX__.askAsAgent('sendXch');
+```
 
 ## What doesn't work
 
@@ -191,8 +201,11 @@ To see a recovery that somebody else started, import the vault into bob's wallet
   in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
   certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
   the settings show a server that fails to start.
-- CAT names from the token registry, and NFT metadata and images from their URIs. The backends run in
-  Sage's test mode, which turns these background lookups off.
+- The agent (MCP) server settings, since starting it would bind a real port. Settings shows it
+  stopped with no agents, and changing anything there fails. Agents' requests can be shown with
+  `askAsAgent`.
+- CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
+  The backends run in Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never
   shows as pending.
 - Fiat prices still come from the real price APIs.

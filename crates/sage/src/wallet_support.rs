@@ -208,6 +208,7 @@ pub fn endpoint_support(endpoint: &str) -> Option<EndpointSupport> {
         | "get_nft_thumbnail"
         | "get_nft_metadata_updater"
         | "get_nft_data"
+        | "make_offer_royalties"
         | "view_coin_spends"
         | "submit_transaction"
         | "send_transaction_immediately"

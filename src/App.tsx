@@ -24,6 +24,7 @@ import {
 } from './contexts/LanguageContext';
 import { PeerProvider } from './contexts/PeerContext';
 import { PriceProvider } from './contexts/PriceContext';
+import { PromptTurnProvider } from './contexts/PromptTurnContext';
 import { SafeAreaProvider } from './contexts/SafeAreaContext';
 import { UpdateProvider } from './contexts/UpdateContext';
 import { WalletConnectProvider } from './contexts/WalletConnectContext';
@@ -72,6 +73,7 @@ import { Transactions } from './pages/Transactions';
 import { VaultKeys } from './pages/VaultKeys';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
+import { AgentApprovals } from '@/components/AgentApprovals';
 import { Announcer } from '@/components/Announcer';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
@@ -248,9 +250,10 @@ function AppInner() {
         <HandleChangeDialog />
         <WalletProvider>
           <VaultProvider>
-            <RustThemeSync />
-            <PeerProvider>
-              <AppsProvider>
+          <RustThemeSync />
+          <PeerProvider>
+            <AppsProvider>
+              <PromptTurnProvider>
                 {/* Outside WalletConnect, whose requests show what they're worth. */}
                 <PriceProvider>
                   <WalletConnectProvider>
@@ -259,8 +262,10 @@ function AppInner() {
                     </UpdateProvider>
                   </WalletConnectProvider>
                 </PriceProvider>
-              </AppsProvider>
-            </PeerProvider>
+                {supportsSageApps && <AgentApprovals />}
+              </PromptTurnProvider>
+            </AppsProvider>
+          </PeerProvider>
           </VaultProvider>
         </WalletProvider>
       </I18nProvider>
