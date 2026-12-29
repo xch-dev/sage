@@ -24,6 +24,7 @@ import {
 } from './contexts/LanguageContext';
 import { PeerProvider } from './contexts/PeerContext';
 import { PriceProvider } from './contexts/PriceContext';
+import { PromptTurnProvider } from './contexts/PromptTurnContext';
 import { SafeAreaProvider } from './contexts/SafeAreaContext';
 import { UpdateProvider } from './contexts/UpdateContext';
 import { WalletConnectProvider } from './contexts/WalletConnectContext';
@@ -61,6 +62,7 @@ import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
+import { AgentApprovals } from '@/components/AgentApprovals';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
 import { Apps } from '@/pages/Apps.tsx';
@@ -225,13 +227,16 @@ function AppInner() {
           <RustThemeSync />
           <PeerProvider>
             <AppsProvider>
-              <WalletConnectProvider>
-                <PriceProvider>
-                  <UpdateProvider>
-                    <RouterProvider router={router} />
-                  </UpdateProvider>
-                </PriceProvider>
-              </WalletConnectProvider>
+              <PromptTurnProvider>
+                <WalletConnectProvider>
+                  <PriceProvider>
+                    <UpdateProvider>
+                      <RouterProvider router={router} />
+                    </UpdateProvider>
+                  </PriceProvider>
+                </WalletConnectProvider>
+                {supportsSageApps && <AgentApprovals />}
+              </PromptTurnProvider>
             </AppsProvider>
           </PeerProvider>
         </WalletProvider>

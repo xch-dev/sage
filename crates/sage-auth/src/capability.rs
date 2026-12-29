@@ -5,8 +5,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 macro_rules! capabilities {
     ($($variant:ident, $key:literal, $label:literal, $desc:literal, $secrets:literal, $external:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[cfg_attr(feature = "tauri", derive(specta::Type))]
         pub enum Capability {
-            $($variant,)*
+            $(
+                #[cfg_attr(feature = "tauri", specta(rename = $key))]
+                $variant,
+            )*
         }
 
         impl Capability {
@@ -74,7 +78,7 @@ capabilities! {
     WalletGetPendingTransactions, "wallet.get_pending_transactions", "Read pending transactions", "Read pending wallet transactions.", false, false;
     WalletGetTransaction, "wallet.get_transaction", "Read transaction", "Read a wallet transaction by height.", false, false;
     WalletGetTransactions, "wallet.get_transactions", "Read transactions", "List wallet transactions.", false, false;
-    WalletGetTokens, "wallet.get_tokens", "Read tokens", "Read the wallet's CAT tokens and whether it owns an asset.", false, false;
+    WalletGetTokens, "wallet.get_tokens", "Read tokens", "Read the wallet's token balances, including XCH, and whether it owns an asset.", false, false;
     WalletGetNfts, "wallet.get_nfts", "Read NFTs", "Read the wallet's NFTs and collections.", false, false;
     WalletGetDids, "wallet.get_dids", "Read DIDs", "Read the wallet's DIDs.", false, false;
     WalletGetOptions, "wallet.get_options", "Read options", "Read the wallet's option contracts.", false, false;
@@ -300,5 +304,15 @@ mod tests {
             assert_eq!(serde_json::to_value(c).unwrap(), json!(c.key()));
             assert!(!c.label().is_empty() && !c.description().is_empty());
         }
+    }
+
+    #[cfg(feature = "tauri")]
+    #[test]
+    fn specta_names_match_the_keys() {
+        let exported =
+            specta_typescript::export::<Capability>(&specta_typescript::Typescript::default())
+                .unwrap();
+        let keys: BTreeSet<_> = exported.split('"').skip(1).step_by(2).collect();
+        assert_eq!(keys, Capability::ALL.iter().map(|c| c.key()).collect());
     }
 }

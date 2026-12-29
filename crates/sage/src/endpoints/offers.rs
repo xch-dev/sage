@@ -2,6 +2,7 @@ use chia_wallet_sdk::{
     driver::{coin_amount, decode_offer, encode_offer},
     prelude::*,
 };
+use futures_util::TryStreamExt;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use sage_api::{
@@ -576,14 +577,20 @@ impl Sage {
         let mut nft_rows = Vec::new();
         let mut option_rows = Vec::new();
 
-        for (asset_id, amount) in offered_amounts.cats {
-            cat_rows.push(AssetToOffer {
-                offer_id,
-                is_requested: false,
-                asset_id,
-                amount: coin_amount(amount)?,
-                royalty: coin_amount(offered_royalties.cats.get(&asset_id).copied().unwrap_or(0))?,
-            });
+        // Validate all CAT totals before a lookup can send any of their IDs to Dexie.
+        for (is_requested, amounts, royalties) in [
+            (false, &offered_amounts, &offered_royalties),
+            (true, &requested_amounts, &requested_royalties),
+        ] {
+            for (&asset_id, &amount) in &amounts.cats {
+                cat_rows.push(AssetToOffer {
+                    offer_id,
+                    is_requested,
+                    asset_id,
+                    amount: coin_amount(amount)?,
+                    royalty: coin_amount(royalties.cats.get(&asset_id).copied().unwrap_or(0))?,
+                });
+            }
         }
 
         for nft in offer.offered_coins().nfts.values() {
@@ -609,28 +616,9 @@ impl Sage {
             });
         }
 
-        for (asset_id, amount) in requested_amounts.cats {
-            let hidden_puzzle_hash = offer
-                .asset_info()
-                .cat(asset_id)
-                .and_then(|cat| cat.hidden_puzzle_hash);
-
-            self.cache_cat(asset_id, hidden_puzzle_hash).await?;
-
-            cat_rows.push(AssetToOffer {
-                offer_id,
-                is_requested: true,
-                asset_id,
-                amount: coin_amount(amount)?,
-                royalty: coin_amount(
-                    requested_royalties
-                        .cats
-                        .get(&asset_id)
-                        .copied()
-                        .unwrap_or(0),
-                )?,
-            });
-        }
+        self.cache_offer_cats(&wallet.db, offer.asset_info(), requested_amounts.cats)
+            .try_for_each(|_| async { Ok(()) })
+            .await?;
 
         for &launcher_id in offer.requested_payments().nfts.keys() {
             let nft = offer

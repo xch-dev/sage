@@ -172,6 +172,7 @@ const appSdkHash = await runCachedTask({
     'Cargo.lock',
     'crates/sage-apps/Cargo.toml',
     'crates/sage-apps/src',
+    'crates/sage-wallet-methods/src',
     'packages/sage-app-sdk/cli',
     'packages/sage-app-sdk/package.json',
     'packages/sage-app-sdk/scripts',

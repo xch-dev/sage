@@ -373,8 +373,12 @@ impl SyncManager {
     /// Stops syncing, and syncs again from the last peak once [`LOCAL_ERROR_RETRY_DELAY`] has
     /// passed, after an error that wasn't the peer's fault.
     async fn retry_sync_later(&mut self) {
-        self.retry_sync_at = Some(Instant::now() + LOCAL_ERROR_RETRY_DELAY);
+        self.delay_sync();
         self.stop_sync().await;
+    }
+
+    fn delay_sync(&mut self) {
+        self.retry_sync_at = Some(Instant::now() + LOCAL_ERROR_RETRY_DELAY);
     }
 
     /// Stops the initial sync or subscription, if there is one, so the wallet syncs again.
@@ -801,21 +805,32 @@ impl SyncManager {
     }
 
     async fn update_tasks(&mut self) {
+        // A capable peer can arrive after the wallet has subscribed. Finish any
+        // initial sync first, and avoid polling the database for a settled wallet.
+        let choose_peer = match self.initial_wallet_sync {
+            InitialWalletSync::Idle => self.state.lock().await.peer_count() > 0,
+            InitialWalletSync::Syncing { .. } => false,
+            InitialWalletSync::Subscribed(ip) => {
+                self.active_mempool_source().is_some()
+                    && self.state.lock().await.mempool_upgrade(ip, 0).is_some()
+            }
+        };
+
         // A peer below a known spend returns that coin as unspent on replay. A checkpoint
         // alone isn't a reliable floor: it may be a bogus claim, or absent after a resync.
         // Read before locking peer state, only when about to choose a sync peer.
-        let minimum_height = if matches!(self.initial_wallet_sync, InitialWalletSync::Idle)
+        let minimum_height = if choose_peer
             && self
                 .retry_sync_at
                 .is_none_or(|retry| Instant::now() >= retry)
             && let Some(wallet) = &self.wallet
-            && self.state.lock().await.peer_count() > 0
         {
             match wallet.db.latest_coin_height().await {
                 Ok(height) => Some(height),
                 Err(error) => {
                     warn!("Failed to read the latest coin height: {error}");
-                    self.retry_sync_later().await;
+                    // Delay another attempt without tearing down a working subscription.
+                    self.delay_sync();
                     None
                 }
             }
@@ -823,44 +838,56 @@ impl SyncManager {
             None
         };
         let mut state = self.state.lock().await;
-        if self.options.discover_peers
-            && let Some(height) = minimum_height
-        {
-            // Leave room for discovery even when every slot is occupied by stale nodes.
-            state.drop_lagging_peers(height, self.options.target_peers);
-        }
+        state.poll_subscription_cleanups();
+        let selected = match (minimum_height, &self.initial_wallet_sync) {
+            (Some(height), InitialWalletSync::Idle) => {
+                if self.options.discover_peers {
+                    // Leave room for discovery even when every slot is occupied by stale nodes.
+                    state.drop_lagging_peers(height, self.options.target_peers);
+                }
+                state.sync_peer_at_least(height)
+            }
+            (Some(height), InitialWalletSync::Subscribed(ip)) => {
+                // Recheck the wallet's floor after the database read. Only the
+                // previous connection needs to wait for its cleanup to finish.
+                let peer = state.mempool_upgrade(*ip, height).cloned();
+                if peer.is_some() {
+                    state.clear_peer_subscriptions(*ip);
+                    self.event_sender.send(SyncEvent::Stop).await.ok();
+                }
+                peer
+            }
+            _ => None,
+        };
 
         match &mut self.initial_wallet_sync {
-            sync @ InitialWalletSync::Idle => {
-                if let Some(height) = minimum_height
-                    && let Some(wallet) = self.wallet.clone()
-                    && let Some(peer) = state.sync_peer_at_least(height)
+            sync if let Some(peer) = selected
+                && let Some(wallet) = self.wallet.clone() =>
+            {
+                self.retry_sync_at = None;
+                let ip = peer.socket_addr().ip();
+
+                if self.options.mempool_discovery
+                    && !state
+                        .peer(ip)
+                        .is_some_and(|info| info.sends_mempool_updates)
                 {
-                    self.retry_sync_at = None;
-                    let ip = peer.socket_addr().ip();
-
-                    if self.options.mempool_discovery
-                        && !state
-                            .peer(ip)
-                            .is_some_and(|info| info.sends_mempool_updates)
-                    {
-                        info!(
-                            "Peer {ip} doesn't send mempool updates, so pending transactions will \
+                    info!(
+                        "Peer {ip} doesn't send mempool updates, so pending transactions will \
                              only show up once they're confirmed"
-                        );
-                    }
-
-                    let task = tokio::spawn(sync_wallet(
-                        wallet.clone(),
-                        peer,
-                        self.state.clone(),
-                        self.event_sender.clone(),
-                        self.command_sender.clone(),
-                        self.options.delta_sync,
-                    ));
-                    *sync = InitialWalletSync::Syncing { ip, task };
-                    self.event_sender.send(SyncEvent::Start(ip)).await.ok();
+                    );
                 }
+
+                let task = tokio::spawn(sync_wallet(
+                    wallet,
+                    peer,
+                    self.state.clone(),
+                    self.event_sender.clone(),
+                    self.command_sender.clone(),
+                    self.options.delta_sync,
+                ));
+                *sync = InitialWalletSync::Syncing { ip, task };
+                self.event_sender.send(SyncEvent::Start(ip)).await.ok();
             }
             InitialWalletSync::Syncing { ip, task }
                 if !state.is_connected(*ip) || self.wallet.is_none() =>
@@ -1130,7 +1157,7 @@ mod tests {
             puzzle_types::DeriveSynthetic,
         },
         client::Connector,
-        test::PeerSimulator,
+        test::{PeerSimulator, to_program, to_puzzle},
     };
     use sage_config::TESTNET11;
 
@@ -1139,7 +1166,7 @@ mod tests {
         unresponsive_peer,
     };
 
-    use super::{wallet_sync::MAX_PEAK_FALLBACKS, *};
+    use super::{mempool_updates::MEMPOOL_UPDATES_CAPABILITY, wallet_sync::MAX_PEAK_FALLBACKS, *};
 
     #[tokio::test]
     async fn switching_wallets_drops_pending_subscriptions() -> anyhow::Result<()> {
@@ -1752,6 +1779,217 @@ mod tests {
         }
         manager.initial_wallet_sync = InitialWalletSync::Subscribed(ip);
         Ok((manager, sender, events))
+    }
+
+    #[tokio::test]
+    async fn a_silent_old_peer_does_not_delay_pending_payments() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let sim = PeerSimulator::with_mempool().await?;
+        let (mut manager, _sender) = bare_manager(Some(test.wallet.clone()));
+        manager.options.target_peers = 2;
+        let old = IpAddr::from([10, 0, 0, 1]);
+        manager
+            .state
+            .lock()
+            .await
+            .add_peer_at(old, unresponsive_peer().await?);
+        manager.initial_wallet_sync = InitialWalletSync::Subscribed(old);
+
+        // The payment is already pending when the capable peer connects. Its
+        // subscription should replay the announcement without a block being farmed.
+        let (puzzle_hash, puzzle) = to_puzzle(1)?;
+        let coin = sim.lock().await.new_coin(puzzle_hash, 1000);
+        let payment = CreateCoin::<Vec<Bytes32>>::new(test.puzzle_hash, 1000, Memos::None);
+        let spend = CoinSpend::new(coin, puzzle, to_program(vec![payment])?);
+        let bundle = SpendBundle::new(vec![spend], Signature::default());
+        let transaction_id = bundle.name();
+        assert_eq!(
+            sim.connect()
+                .await?
+                .send_transaction(bundle.clone())
+                .await?
+                .status,
+            1
+        );
+        let source = Arc::new(FakeMempool::default());
+        source.add(bundle);
+        manager.set_mempool_source(Some(source));
+
+        let (peer, receiver) = sim
+            .connect_raw_with_capabilities(vec![(MEMPOOL_UPDATES_CAPABILITY, "1".into())])
+            .await?;
+        let ip = peer.socket_addr().ip();
+        assert!(manager.try_add_peer(peer, receiver, false, false).await);
+        manager.state.lock().await.set_sends_mempool_updates(ip);
+        timeout(Duration::from_secs(4), async {
+            loop {
+                manager.process_commands().await;
+                manager.update().await;
+                manager.subscribe().await;
+                manager.start_mempool_discovery();
+                if !test.wallet.db.mempool_items().await?.is_empty() {
+                    return anyhow::Ok(());
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        let items = test.wallet.db.mempool_items_with_coins().await?;
+        assert_eq!(items[0].hash, transaction_id);
+        assert_eq!(items[0].created[0].coin.puzzle_hash, test.puzzle_hash);
+
+        // Losing the new peer must not race new subscriptions against pending removals.
+        let mut state = manager.state.lock().await;
+        state.remove_peer(ip);
+        assert!(state.is_connected(old));
+        assert!(state.acquire_sync_peer().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_late_mempool_peer_gets_the_wallet_subscriptions() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let (mut manager, _sender, mut events) = manager_with_events(Some(test.wallet.clone()));
+        manager.options.target_peers = 2;
+
+        // Both simulator connections use loopback, so give the older peer a distinct IP.
+        let old_ip = IpAddr::from([10, 0, 0, 1]);
+        let (old, _receiver) = test.sim.connect_raw().await?;
+        manager
+            .state
+            .lock()
+            .await
+            .add_peer_at(old_ip, WalletPeer::new(old.clone()));
+        manager.initial_wallet_sync = InitialWalletSync::Subscribed(old_ip);
+        manager.pending_coin_subscriptions.push(id(40));
+        manager.pending_puzzle_subscriptions.push(test.puzzle_hash);
+        manager.subscribe().await;
+        assert!(manager.pending_coin_subscriptions.is_empty());
+        assert!(manager.pending_puzzle_subscriptions.is_empty());
+
+        let (new, receiver) = test.sim.connect_raw().await?;
+        let new_ip = new.socket_addr().ip();
+        assert!(
+            manager
+                .try_add_peer(new.clone(), receiver, false, false)
+                .await
+        );
+        manager.state.lock().await.set_sends_mempool_updates(new_ip);
+
+        // Subscriptions queued during the handoff must reach the new peer too.
+        manager.pending_coin_subscriptions.push(id(41));
+        manager.pending_puzzle_subscriptions.push(id(42));
+        manager.update().await;
+        wait_for_initial_sync(&mut manager).await?;
+        manager.subscribe().await;
+        manager.update().await;
+
+        let subscribed = new.remove_puzzle_subscriptions(None).await?.puzzle_hashes;
+        assert!(subscribed.contains(&test.puzzle_hash));
+        assert!(subscribed.contains(&id(42)));
+        assert_eq!(
+            new.remove_coin_subscriptions(None).await?.coin_ids,
+            [id(41)]
+        );
+        assert_eq!(manager.sync_peer_ip(), Some(new_ip));
+        assert_eq!(events.try_recv()?, SyncEvent::Stop);
+        assert_eq!(events.try_recv()?, SyncEvent::Start(new_ip));
+        assert_eq!(events.try_recv()?, SyncEvent::Subscribed);
+        assert!(events.try_recv().is_err());
+
+        // Drive the normal cleanup poll before the former peer can be used again.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                manager.update_tasks().await;
+                let state = manager.state.lock().await;
+                if matches!(
+                    state.peer(old_ip).unwrap().subscription_cleanup,
+                    SubscriptionCleanup::Ready
+                ) {
+                    break;
+                }
+                drop(state);
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        manager.state.lock().await.remove_peer(new_ip);
+        assert!(manager.state.lock().await.acquire_sync_peer().is_some());
+        assert!(
+            old.remove_coin_subscriptions(None)
+                .await?
+                .coin_ids
+                .is_empty()
+        );
+        assert!(
+            old.remove_puzzle_subscriptions(None)
+                .await?
+                .puzzle_hashes
+                .is_empty()
+        );
+        assert!(manager.state.lock().await.is_connected(old_ip));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_mempool_peer_must_have_reached_known_spends() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let coin = Coin::new(id(1), test.puzzle_hash, 10);
+        let mut tx = test.wallet.db.tx().await?;
+        tx.insert_height(1).await?;
+        tx.insert_height(2).await?;
+        tx.insert_coin(CoinState::new(coin, Some(2), Some(1)))
+            .await?;
+        tx.commit().await?;
+
+        let old = IpAddr::from([10, 0, 0, 1]);
+        let new = IpAddr::from([10, 0, 0, 2]);
+        let (mut manager, _sender, mut events) =
+            subscribed_manager(test.wallet.clone(), old, new).await?;
+        {
+            let mut state = manager.state.lock().await;
+            state.update_peak(old, 2, id(2));
+            state.update_peak(new, 1, id(1));
+            state.set_sends_mempool_updates(new);
+        }
+        manager.update().await;
+        assert_eq!(manager.sync_peer_ip(), Some(old));
+        assert!(events.try_recv().is_err());
+
+        // A database error should delay rechecking without losing a working subscription.
+        test.pool.close().await;
+        manager.update_tasks().await;
+        assert!(manager.retry_sync_at.is_some());
+        assert_eq!(manager.sync_peer_ip(), Some(old));
+        assert!(events.try_recv().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_mempool_peer_needs_active_discovery_and_a_finished_sync() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let old = IpAddr::from([10, 0, 0, 1]);
+        let new = IpAddr::from([10, 0, 0, 2]);
+        let (mut manager, _sender, mut events) =
+            subscribed_manager(test.wallet.clone(), old, new).await?;
+        manager.state.lock().await.set_sends_mempool_updates(new);
+        manager.set_mempool_discovery(false);
+        manager.update().await;
+        assert_eq!(manager.sync_peer_ip(), Some(old));
+        manager.set_mempool_source(None);
+        manager.set_mempool_discovery(true);
+        manager.update().await;
+        assert_eq!(manager.sync_peer_ip(), Some(old));
+
+        manager.set_mempool_source(Some(Arc::new(FakeMempool::default())));
+        manager.initial_wallet_sync = InitialWalletSync::Syncing {
+            ip: old,
+            task: tokio::spawn(std::future::pending()),
+        };
+        manager.update().await;
+        assert_eq!(manager.sync_peer_ip(), Some(old));
+        assert!(events.try_recv().is_err());
+        Ok(())
     }
 
     #[tokio::test]
