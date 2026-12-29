@@ -1,22 +1,39 @@
-import { CustomError } from '@/contexts/ErrorContext';
+import type { CustomError } from '@/contexts/ErrorContext';
+import { i18n } from '@lingui/core';
+import { msg } from '@lingui/core/macro';
+
+// Initialization can fail before the first catalog loads. Lingui can't translate
+// yet, and production builds may omit the source text from the descriptor.
+function missingDetails(): string {
+  const fallback = 'Something went wrong, but no details were given.';
+  if (!i18n.locale) return fallback;
+
+  const descriptor = msg`Something went wrong, but no details were given.`;
+  return i18n._({ ...descriptor, message: fallback });
+}
+
+/** The value if it has any visible text. */
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
 
 // Tauri IPC rejects with a plain string (e.g. a missing-permission error)
 // instead of the usual { kind, reason } shape when the command itself is
-// unreachable, so callers can't assume `e` is already a CustomError.
+// unreachable, and other code throws an `Error`, so callers can't assume `e`
+// is already a CustomError. The result always has a reason to show.
 export function toCustomError(e: unknown): CustomError {
-  if (
-    typeof e === 'object' &&
-    e !== null &&
-    'kind' in e &&
-    'reason' in e &&
-    typeof (e as CustomError).reason === 'string'
-  ) {
+  const error: Partial<CustomError> & { message?: unknown } =
+    typeof e === 'object' && e !== null ? e : {};
+
+  if (error.kind && text(error.reason)) {
     return e as CustomError;
   }
 
   return {
-    kind: 'internal',
-    reason: e instanceof Error ? e.message : String(e),
+    ...error,
+    kind: error.kind ?? 'internal',
+    reason:
+      text(error.reason) ?? text(error.message) ?? text(e) ?? missingDetails(),
   };
 }
 
