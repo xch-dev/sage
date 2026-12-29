@@ -99,6 +99,8 @@ fn make_offer(requested_assets: Vec<OfferAmount>) -> MakeOffer {
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second: None,
+        never_expires: None,
+        reserve_coins: None,
         auto_import: true,
         coin_ids: None,
         pre_split_fee: None,
