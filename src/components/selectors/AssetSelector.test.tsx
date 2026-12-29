@@ -469,7 +469,12 @@ describe('AssetSelector pickers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Option' }));
     const option = await screen.findByRole('option', { name: /Live option/ });
-    expect(screen.getByText('1 CAT for 1 XCH', { exact: false })).toBeTruthy();
+    const expiry = new Date(4102444800 * 1000).toLocaleDateString(undefined, {
+      dateStyle: 'medium',
+    });
+    const terms = screen.getByText(`1 CAT for 1 XCH, expires ${expiry}`);
+    // Otherwise same-pair contracts can look identical in a narrow picker.
+    expect(terms.closest('.truncate')).toBeNull();
     expect(screen.queryByRole('option', { name: /Expired option/ })).toBeNull();
 
     fireEvent.click(option);

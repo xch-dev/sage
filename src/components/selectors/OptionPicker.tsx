@@ -72,7 +72,7 @@ export function OptionSummary({ option }: { option: OptionRecord | null }) {
           {option?.name ?? t`Unnamed option`}
         </span>
         {option && (
-          <span className='truncate text-xs text-muted-foreground'>
+          <span className='whitespace-normal wrap-anywhere text-xs text-muted-foreground'>
             <OptionTerms option={option} />
           </span>
         )}
