@@ -188,6 +188,16 @@ describe('UpdateReviewBody', () => {
       true,
     ],
     [
+      'a website that a damaged app keeps, and something it could read before',
+      {
+        damaged: true,
+        required: 'storage.persistent_webview',
+        reads: ['wallet.get_contacts'],
+        has: { ...nowhere, whitelist: [site] },
+      },
+      true,
+    ],
+    [
       'a website that a damaged app keeps, but nothing from the level',
       {
         damaged: true,
@@ -220,6 +230,17 @@ describe('UpdateReviewBody', () => {
         network: nowhere,
       },
     });
+  });
+
+  it('warns a damaged app that needs a new level about a website it keeps', () => {
+    show({
+      damaged: true,
+      required: 'wallet.send_xch',
+      has: { ...nowhere, whitelist: [site] },
+    });
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Transact' }));
+    expect(screen.queryByText(warning)).not.toBeNull();
   });
 
   it('says what choosing individually keeps', async () => {
