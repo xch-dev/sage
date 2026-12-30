@@ -49,6 +49,13 @@ export interface OfferPriceInput {
   value: string;
   /** The price is in requested units per offered unit, rather than the reverse. */
   quoteIsRequested: boolean;
+  /** The amounts `value` was worked out from, since it's rounded. Unset once a price is typed. */
+  amounts?: PriceAmounts;
+}
+
+export interface PriceAmounts {
+  offered: string;
+  requested: string;
 }
 
 export interface Assets {

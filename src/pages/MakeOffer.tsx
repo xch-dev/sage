@@ -35,7 +35,8 @@ export function MakeOffer() {
   // A swap made by price keeps its requested amount in step with the price.
   const setState = (newState: Partial<OfferState> | null) =>
     setStoredState(
-      newState && ((current) => applyOfferPrice({ ...current, ...newState })),
+      newState &&
+        ((current) => applyOfferPrice({ ...current, ...newState }, current)),
     );
   const isPriced = !!state.price && stateSwapTokens(state) !== null;
   const priceControl = useOfferPriceControl(state, setState);

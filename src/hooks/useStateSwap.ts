@@ -36,7 +36,7 @@ export function useStateSwap(
       commands
         .getToken({ asset_id: assetId })
         .then(({ token }) => {
-          const unit = token?.ticker ?? token?.name;
+          const unit = token?.ticker || token?.name;
           if (!cancelled && unit) {
             setUnits((units) => ({ ...units, [unitKey(assetId)]: unit }));
           }

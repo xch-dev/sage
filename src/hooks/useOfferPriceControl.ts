@@ -2,14 +2,15 @@ import { useStateSwap } from '@/hooks/useStateSwap';
 import { formatNumber } from '@/i18n';
 import {
   defaultQuoteIsRequested,
+  flippedPrice,
   formatQuote,
-  invertedPrice,
   positive,
+  priceAmounts,
   priceFromAmounts,
   quoteFor,
   stateSwapTokens,
 } from '@/lib/offerPrice';
-import { OfferState } from '@/state';
+import { OfferPriceInput, OfferState } from '@/state';
 import BigNumber from 'bignumber.js';
 
 /** Lets the requested token of a swap be entered as a price. */
@@ -43,15 +44,21 @@ export function useOfferPriceControl(
   const offeredAmount = tokens.offered.amount.toString();
   const requestedAmount = tokens.requested.amount.toString();
 
-  const quotePriceIn = (quoteIsRequested: boolean) =>
-    setState({
-      price: {
-        value:
-          priceFromAmounts(offeredAmount, requestedAmount, quoteIsRequested) ||
-          invertedPrice(price?.value),
-        quoteIsRequested,
-      },
-    });
+  // The price the amounts give, or an empty one until both are entered.
+  const priceOfAmounts = (quoteIsRequested: boolean): OfferPriceInput => {
+    const value = priceFromAmounts(
+      offeredAmount,
+      requestedAmount,
+      quoteIsRequested,
+    );
+    return value
+      ? {
+          value,
+          quoteIsRequested,
+          amounts: { offered: offeredAmount, requested: requestedAmount },
+        }
+      : { value, quoteIsRequested };
+  };
 
   const [base, quote] = price?.quoteIsRequested
     ? [offeredUnit, requestedUnit]
@@ -77,7 +84,9 @@ export function useOfferPriceControl(
         : null,
     setByPrice: (byPrice) =>
       byPrice
-        ? quotePriceIn(defaultQuoteIsRequested(offeredAssetId))
+        ? setState({
+            price: priceOfAmounts(defaultQuoteIsRequested(offeredAssetId)),
+          })
         : setState({ price: null }),
     setValue: (value) =>
       setState({
@@ -87,6 +96,12 @@ export function useOfferPriceControl(
             price?.quoteIsRequested ?? defaultQuoteIsRequested(offeredAssetId),
         },
       }),
-    flip: () => quotePriceIn(!price?.quoteIsRequested),
+    flip: () =>
+      price &&
+      setState({
+        price: priceAmounts(price)
+          ? flippedPrice(price)
+          : priceOfAmounts(!price.quoteIsRequested),
+      }),
   };
 }

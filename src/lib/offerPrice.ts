@@ -2,7 +2,7 @@ import { OfferAsset, OfferSummary } from '@/bindings';
 import { formatNumber } from '@/i18n';
 import { offerSwapTokens } from '@/lib/partialOffers';
 import { formatAddress, fromMojos } from '@/lib/utils';
-import { OfferState } from '@/state';
+import { OfferPriceInput, OfferState, PriceAmounts } from '@/state';
 import BigNumber from 'bignumber.js';
 
 /** One side of a token swap, in whole units. */
@@ -114,24 +114,31 @@ export function positive(value: string | number | null | undefined) {
   return number.isFinite() && number.gt(0) ? number : null;
 }
 
+/** The amounts a price stands for: those it was worked out from, or else one unit at it. */
+export function priceAmounts(price: OfferPriceInput): PriceAmounts | null {
+  if (price.amounts) return price.amounts;
+  if (!positive(price.value)) return null;
+  return price.quoteIsRequested
+    ? { offered: '1', requested: price.value }
+    : { offered: price.value, requested: '1' };
+}
+
 /**
  * The amount to request for an offered amount at a price, rounded up to what
  * the requested token can hold so the offer is never under the price.
  */
 export function requestedAmountAtPrice(
   offeredAmount: string | number,
-  price: string,
-  quoteIsRequested: boolean,
+  price: OfferPriceInput,
   requestedPrecision: number,
 ): string {
   const offered = positive(offeredAmount);
-  const value = positive(price);
-  if (!offered || !value) return '';
+  const amounts = priceAmounts(price);
+  if (!offered || !amounts) return '';
 
-  const requested = quoteIsRequested
-    ? offered.times(value)
-    : offered.div(value);
-  return requested
+  return offered
+    .times(amounts.requested)
+    .div(amounts.offered)
     .decimalPlaces(requestedPrecision, BigNumber.ROUND_UP)
     .toFixed();
 }
@@ -152,44 +159,51 @@ export function priceFromAmounts(
   return value.decimalPlaces(12, BigNumber.ROUND_HALF_UP).toFixed();
 }
 
-/** One over a price, or an empty string if it isn't above zero. */
-export function invertedPrice(price: string | null | undefined): string {
-  const value = positive(price);
-  if (!value) return '';
-  return BigNumber(1)
-    .div(value)
-    .decimalPlaces(12, BigNumber.ROUND_HALF_UP)
-    .toFixed();
+/** The other way round of a price, which keeps standing for the same amounts. */
+export function flippedPrice(price: OfferPriceInput): OfferPriceInput {
+  const quoteIsRequested = !price.quoteIsRequested;
+  const amounts = priceAmounts(price);
+  if (!amounts) return { value: '', quoteIsRequested };
+  return {
+    value: priceFromAmounts(
+      amounts.offered,
+      amounts.requested,
+      quoteIsRequested,
+    ),
+    quoteIsRequested,
+    amounts,
+  };
 }
 
 /**
  * Sets the requested amount of a swap from its price, when the offer is being
- * made by price. Anything else is returned as it is, as are amounts that
- * already give the price, so turning the price round doesn't change them, and
- * amounts while there's no price above zero.
+ * made by price. A price only lasts for the tokens it was entered for, so it
+ * ends once `previous` was a different swap or the offer is no longer one.
  */
-export function applyOfferPrice(state: OfferState): OfferState {
+export function applyOfferPrice(
+  state: OfferState,
+  previous: OfferState = state,
+): OfferState {
   const { price } = state;
   if (!price) return state;
-  // Removing the requested token ends pricing, rather than keeping it for the next one.
-  if (state.requested.tokens.length === 0) return { ...state, price: null };
 
   const swap = stateSwapTokens(state);
+  const before = stateSwapTokens(previous);
+  if (
+    !swap ||
+    swap.offered.asset_id !== before?.offered.asset_id ||
+    swap.requested.asset_id !== before.requested.asset_id
+  ) {
+    return { ...state, price: null };
+  }
+
   // Without a price there's nothing for the amount to follow, so switching to
   // a price, or clearing it, keeps the amount that was entered.
-  if (!swap || !positive(price.value)) return state;
-
-  const current = priceFromAmounts(
-    swap.offered.amount.toString(),
-    swap.requested.amount.toString(),
-    price.quoteIsRequested,
-  );
-  if (current !== '' && BigNumber(current).eq(price.value || NaN)) return state;
+  if (!positive(price.value)) return state;
 
   const amount = requestedAmountAtPrice(
     swap.offered.amount.toString(),
-    price.value,
-    price.quoteIsRequested,
+    price,
     tokenInputPrecision(swap.requested.asset_id),
   );
   if (amount === swap.requested.amount.toString()) return state;

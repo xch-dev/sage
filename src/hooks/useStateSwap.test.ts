@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 const CAT = 'ab12'.repeat(16);
 const NAMELESS = 'cd34'.repeat(16);
+const NO_TICKER = 'ab34'.repeat(16);
 
 vi.mock('@/bindings', () => ({
   commands: {
@@ -16,9 +17,11 @@ vi.mock('@/bindings', () => ({
             ? { asset_id: null, ticker: 'XCH', name: 'Chia' }
             : asset_id === CAT
               ? { asset_id: CAT, ticker: 'USDC', name: null }
-              : asset_id === NAMELESS
-                ? { asset_id: NAMELESS, ticker: null, name: null }
-                : null,
+              : asset_id === NO_TICKER
+                ? { asset_id: NO_TICKER, ticker: '', name: 'Dollar' }
+                : asset_id === NAMELESS
+                  ? { asset_id: NAMELESS, ticker: null, name: null }
+                  : null,
       }),
     ),
   },
@@ -52,6 +55,13 @@ describe('useStateSwap', () => {
     await waitFor(() => expect(result.current.offeredUnit).toBe('USDC'));
     expect(result.current.requestedUnit).toBe('XCH');
     expect(result.current.swap?.requested.amount.toString()).toBe('33.6');
+  });
+
+  it('names a token with an empty ticker by its name', async () => {
+    const { result } = renderHook(() =>
+      useStateSwap(swapState(NO_TICKER, null)),
+    );
+    await waitFor(() => expect(result.current.offeredUnit).toBe('Dollar'));
   });
 
   it('falls back to a shortened asset ID for a token without a name', async () => {

@@ -100,13 +100,23 @@ vi.mock('@/bindings', () => ({
 }));
 vi.mock('@/components/ui/masked-input', () => ({
   TokenAmountInput: (props: {
+    'aria-label': string;
     value: string;
-    onValueChange: (values: { value: string }) => void;
+    onValueChange: (
+      values: { value: string },
+      sourceInfo: { source: 'prop' | 'event' },
+    ) => void;
   }) => (
     <input
-      aria-label='Amount'
+      aria-label={props['aria-label']}
       value={props.value}
-      onChange={(e) => props.onValueChange({ value: e.target.value })}
+      onChange={(e) =>
+        props.onValueChange({ value: e.target.value }, { source: 'event' })
+      }
+      // Stands in for the input reporting a value it was given.
+      onBlur={() =>
+        props.onValueChange({ value: props.value }, { source: 'prop' })
+      }
     />
   ),
 }));
@@ -670,8 +680,12 @@ describe('AssetSelector price', () => {
     });
 
     expect(screen.getByText('= 33.6 XCH')).toBeTruthy();
-    const input = screen.getByLabelText('Amount');
+    expect(screen.queryByLabelText('Amount')).toBeNull();
+    const input = screen.getByLabelText('Price');
     expect(input).toHaveProperty('value', '1.2');
+
+    fireEvent.blur(input);
+    expect(priceControl.setValue).not.toHaveBeenCalled();
 
     fireEvent.change(input, { target: { value: '1.3' } });
     expect(priceControl.setValue).toHaveBeenCalledWith('1.3');

@@ -1,9 +1,11 @@
 import { Asset, OfferAsset, PartialOfferSummary } from '@/bindings';
 import { OfferState } from '@/state';
+import BigNumber from 'bignumber.js';
 import { describe, expect, it } from 'vitest';
 import {
   applyOfferPrice,
-  invertedPrice,
+  flippedPrice,
+  formatQuote,
   priceFromAmounts,
   quoteFor,
   requestedAmountAtPrice,
@@ -126,30 +128,78 @@ describe('summarySwap units', () => {
 });
 
 describe('requestedAmountAtPrice', () => {
+  const price = (value: string, quoteIsRequested: boolean) => ({
+    value,
+    quoteIsRequested,
+  });
+
   it('multiplies by a price in requested units', () => {
-    expect(requestedAmountAtPrice('28', '1.2', true, 12)).toBe('33.6');
+    expect(requestedAmountAtPrice('28', price('1.2', true), 12)).toBe('33.6');
   });
 
   it('divides by a price in offered units', () => {
-    expect(requestedAmountAtPrice('10', '2', false, 3)).toBe('5');
+    expect(requestedAmountAtPrice('10', price('2', false), 3)).toBe('5');
   });
 
   it('rounds up to the requested precision', () => {
-    expect(requestedAmountAtPrice('10', '3', false, 3)).toBe('3.334');
+    expect(requestedAmountAtPrice('10', price('3', false), 3)).toBe('3.334');
   });
 
   it('is empty without an amount or price', () => {
-    expect(requestedAmountAtPrice('', '1.2', true, 12)).toBe('');
-    expect(requestedAmountAtPrice('28', '0', true, 12)).toBe('');
+    expect(requestedAmountAtPrice('', price('1.2', true), 12)).toBe('');
+    expect(requestedAmountAtPrice('28', price('0', true), 12)).toBe('');
+  });
+
+  it('uses the amounts a rounded price came from', () => {
+    const thirds = {
+      value: '0.333333333333',
+      quoteIsRequested: false,
+      amounts: { offered: '1', requested: '3' },
+    };
+    expect(requestedAmountAtPrice('2', thirds, 3)).toBe('6');
+    expect(requestedAmountAtPrice('1000', thirds, 3)).toBe('3000');
   });
 });
 
-describe('priceFromAmounts and invertedPrice', () => {
+describe('priceFromAmounts', () => {
   it('works out the price either way round', () => {
     expect(priceFromAmounts('28', '33.6', true)).toBe('1.2');
     expect(priceFromAmounts('28', '33.6', false)).toBe('0.833333333333');
-    expect(invertedPrice('1.2')).toBe('0.833333333333');
-    expect(invertedPrice('')).toBe('');
+  });
+});
+
+describe('flippedPrice', () => {
+  it('returns to the same price without changing the amount', () => {
+    const typed = { value: '3', quoteIsRequested: false };
+    const once = flippedPrice(typed);
+    expect(once).toMatchObject({
+      value: '0.333333333333',
+      quoteIsRequested: true,
+    });
+    const twice = flippedPrice(once);
+    expect(twice).toMatchObject(typed);
+    for (const price of [typed, once, twice]) {
+      expect(requestedAmountAtPrice('20', price, 3)).toBe('6.667');
+    }
+  });
+
+  it('stays empty without a price', () => {
+    expect(flippedPrice({ value: '', quoteIsRequested: true })).toEqual({
+      value: '',
+      quoteIsRequested: false,
+    });
+  });
+});
+
+describe('formatQuote', () => {
+  it.each([
+    ['0.00000000123456', '0.000000001235 XCH/USDC'],
+    ['0.0123456789', '0.0123457 XCH/USDC'],
+    ['1234567.891', '1,234,567.89 XCH/USDC'],
+  ])('shows %s as %s', (value, shown) => {
+    expect(
+      formatQuote({ value: BigNumber(value), base: 'USDC', quote: 'XCH' }),
+    ).toBe(shown);
   });
 });
 
@@ -165,6 +215,7 @@ describe('applyOfferPrice', () => {
     const current = state('28', '33.6', {
       value: '0.833333333333',
       quoteIsRequested: false,
+      amounts: { offered: '28', requested: '33.6' },
     });
     expect(applyOfferPrice(current)).toBe(current);
   });
@@ -181,7 +232,7 @@ describe('applyOfferPrice', () => {
     expect(next.price).toBeNull();
   });
 
-  it('keeps pricing while the offer briefly has a second token', () => {
+  it('stops pricing once there is a second token', () => {
     const current = state('28', '33.6', {
       value: '1.2',
       quoteIsRequested: true,
@@ -193,7 +244,29 @@ describe('applyOfferPrice', () => {
         tokens: [...current.requested.tokens, { asset_id: USDC, amount: '' }],
       },
     });
-    expect(next.price).toEqual(current.price);
+    expect(next.price).toBeNull();
+    expect(next.requested.tokens[0].amount).toBe('33.6');
+  });
+
+  it("doesn't carry a price over to another token", () => {
+    const current = state('28', '33.6', {
+      value: '1.2',
+      quoteIsRequested: true,
+    });
+    const other = [{ asset_id: 'b'.repeat(64), amount: '' }];
+    const requested = applyOfferPrice(
+      { ...current, requested: { ...current.requested, tokens: other } },
+      current,
+    );
+    expect(requested.price).toBeNull();
+    expect(requested.requested.tokens[0].amount).toBe('');
+
+    const offered = applyOfferPrice(
+      { ...current, offered: { ...current.offered, tokens: other } },
+      current,
+    );
+    expect(offered.price).toBeNull();
+    expect(offered.requested.tokens[0].amount).toBe('33.6');
   });
 
   it('keeps the entered amounts while there is no price', () => {

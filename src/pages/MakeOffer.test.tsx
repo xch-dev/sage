@@ -484,6 +484,68 @@ describe('MakeOffer price', () => {
     expect(stored()?.price).toBeNull();
   });
 
+  it('keeps an amount typed while a second token hid the price', () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    const second = { asset_id: 'b'.repeat(64), amount: '' };
+    const request = (...rows: Assets['tokens']) =>
+      act(() =>
+        selectors.requested?.setAssets({ tokens: rows, nfts: [], options: [] }),
+      );
+    request({ asset_id: null, amount: '33.6' }, second);
+    request({ asset_id: null, amount: '50' }, second);
+    request({ asset_id: null, amount: '50' });
+
+    expect(requestedAmount()).toBe('50');
+    expect(priceControl()?.byPrice).toBe(false);
+  });
+
+  it("doesn't refill the amount when the requested token changes", () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    act(() => selectors.requested?.setAssets(tokens('b'.repeat(64), '')));
+    expect(requestedAmount()).toBe('');
+    expect(stored()?.price).toBeNull();
+  });
+
+  it('follows the exact amounts a price came from', () => {
+    renderSwap('3', '1');
+    act(() => priceControl()?.setByPrice(true));
+    expect(priceControl()?.value).toBe('0.333333333333');
+    act(() => selectors.offer?.setAssets(tokens(USDC, '6')));
+    expect(requestedAmount()).toBe('2');
+  });
+
+  it('turns the price round without changing the amounts', () => {
+    renderSwap('28', '33.6');
+    act(() => priceControl()?.setByPrice(true));
+    expect(priceControl()).toMatchObject({
+      value: '1.2',
+      unit: 'XCH/aaaa...aaaa',
+    });
+    act(() => priceControl()?.flip());
+    expect(priceControl()).toMatchObject({
+      value: '0.833333333333',
+      unit: 'aaaa...aaaa/XCH',
+    });
+    expect(requestedAmount()).toBe('33.6');
+    act(() => priceControl()?.flip());
+    expect(priceControl()?.value).toBe('1.2');
+    expect(requestedAmount()).toBe('33.6');
+  });
+
+  it('prices an XCH offer in XCH', () => {
+    renderSwap('', '');
+    act(() => {
+      selectors.offer?.setAssets(tokens(null, '10'));
+      selectors.requested?.setAssets(tokens(USDC, ''));
+    });
+    act(() => priceControl()?.setByPrice(true));
+    expect(priceControl()?.unit).toBe('XCH/aaaa...aaaa');
+
+    // 10 XCH at 2 XCH each asks for 5.
+    act(() => priceControl()?.setValue('2'));
+    expect(requestedAmount()).toBe('5');
+  });
+
   it('applies every change made in one event', () => {
     renderSwap('28', '', { value: '1.2', quoteIsRequested: true });
     act(() => {
