@@ -412,7 +412,7 @@ The deep link configuration is located in `src-tauri/tauri.conf.json`:
 
 The following capabilities are required:
 
-### Desktop (`src-tauri/capabilities/desktop.json`)
+### Desktop (`src-tauri/capabilities/sage-desktop.json`)
 
 ```json
 {
@@ -420,7 +420,7 @@ The following capabilities are required:
 }
 ```
 
-### Mobile (`src-tauri/capabilities/mobile.json`)
+### Mobile (`src-tauri/capabilities/sage-mobile.json`)
 
 ```json
 {

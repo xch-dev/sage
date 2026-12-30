@@ -25,6 +25,7 @@ const host = vi.hoisted(() => ({
   viewOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   takeOffer: vi.fn(async (_args: unknown): Promise<unknown> => undefined),
   addError: vi.fn(),
+  promptIfEnabled: vi.fn(async () => true),
 }));
 
 vi.mock('@/bindings', () => ({
@@ -35,6 +36,9 @@ vi.mock('@/bindings', () => ({
 }));
 vi.mock('@/hooks/useErrors', () => ({
   useErrors: () => ({ addError: host.addError }),
+}));
+vi.mock('@/hooks/useBiometric', () => ({
+  useBiometric: () => ({ promptIfEnabled: host.promptIfEnabled }),
 }));
 vi.mock('@/contexts/WalletContext', () => ({
   useWallet: () => ({ isReadOnly: false }),
@@ -166,6 +170,18 @@ describe('Offer', () => {
       fireEvent.click(takeButton());
     });
     expect(host.takeOffer).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't take an offer when the biometric prompt is refused", async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', null));
+    host.promptIfEnabled.mockResolvedValueOnce(false);
+    await renderOffer();
+
+    await act(async () => {
+      fireEvent.click(takeButton());
+    });
+    expect(host.promptIfEnabled).toHaveBeenCalledTimes(1);
+    expect(host.takeOffer).not.toHaveBeenCalled();
   });
 
   it("can't take an offer that was expired when it was loaded", async () => {
