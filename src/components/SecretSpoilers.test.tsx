@@ -62,6 +62,7 @@ const key: KeyInfo = {
   kind: 'bls',
   public_key: '',
   has_secrets: true,
+  used_by: [],
 };
 const wallet: WalletInfo = {
   name: 'Disposable',
@@ -93,7 +94,11 @@ async function expectCanvasSpoilers() {
 it('covers the secrets in Key Details without the paint worklet', async () => {
   render(
     <I18nProvider i18n={i18n}>
-      <KeyDetailsDialog keyInfo={key} wallet={wallet} onClose={vi.fn()} />
+      <KeyDetailsDialog
+        keyInfo={key}
+        walletNames={[wallet.name]}
+        onClose={vi.fn()}
+      />
     </I18nProvider>,
   );
   await expectCanvasSpoilers();

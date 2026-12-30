@@ -336,6 +336,7 @@ pub(crate) async fn sign_coin_spends_approval(
     let summary = gate
         .lookups()
         .view_coin_spends(ViewCoinSpends {
+            for_signing: true,
             coin_spends: request.coin_spends.clone(),
         })
         .await

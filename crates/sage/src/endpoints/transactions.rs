@@ -17,7 +17,10 @@ use sage_api::{
 };
 use sage_assets::fetch_uris_without_hash;
 use sage_database::{Asset, AssetKind};
-use sage_wallet::{MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletNftMint, WalletOptionMint};
+use sage_wallet::{
+    MultiSendPayment, OPTION_AMOUNT, SpendGuard, WalletKind, WalletNftMint, WalletOptionMint,
+    vault_transaction_hash,
+};
 use tokio::time::timeout;
 
 use crate::{
@@ -407,6 +410,8 @@ impl Sage {
         drop(spends);
         let draft = std::mem::take(&mut info.handle_sends);
         let key = (!req.auto_submit).then(|| pending_key(&coin_spends));
+        let vault_draft = (!req.auto_submit && matches!(wallet.kind, WalletKind::Vault { .. }))
+            .then(|| vault_transaction_hash(&coin_spends));
         let mut response = self.transaction_response(coin_spends, info).await?;
 
         if let Some(key) = key {
@@ -420,6 +425,10 @@ impl Sage {
             }
             // An address-only draft can share spends with an earlier handle draft.
             self.remember_handle_sends(key, &draft).await?;
+        }
+
+        if let Some(draft) = vault_draft {
+            self.remember_vault_spends(draft);
         }
 
         Ok(BulkMintNftsResponse {
@@ -693,7 +702,11 @@ impl Sage {
             .into_iter()
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
-        let mut spend_bundle = self.sign(coin_spends, req.partial).await?;
+        let wallet = self.wallet()?;
+        let spends = wallet.lock_spends().await;
+        let origin = self.spend_origin(&coin_spends);
+        let mut spend_bundle = self.sign_from(coin_spends, req.partial, origin).await?;
+        let is_signed = spend_bundle.aggregated_signature != Signature::default();
 
         if let Some(signature) = req.aggregated_signature {
             let existing = parse_signature(signature)?;
@@ -711,10 +724,13 @@ impl Sage {
 
         let json_bundle = json_bundle(&spend_bundle);
 
+        // Whoever gets the signature can submit it, now or later.
+        if is_signed && (req.partial || !req.auto_submit) {
+            wallet.hold_signed_transaction(&spend_bundle).await?;
+        }
+
         if req.auto_submit {
-            let wallet = self.wallet()?;
-            let spends = wallet.lock_spends().await;
-            self.submit(spend_bundle, &spends).await?;
+            self.submit(spend_bundle, is_signed, &spends).await?;
         }
 
         Ok(SignCoinSpendsResponse {
@@ -729,6 +745,16 @@ impl Sage {
             .map(rust_spend)
             .collect::<Result<Vec<_>>>()?;
 
+        if req.for_signing {
+            let wallet = self.wallet()?;
+
+            if matches!(wallet.kind, WalletKind::Vault { .. }) {
+                let origin = self.spend_origin(&coin_spends);
+                self.check_vault_transaction(&wallet, coin_spends.clone(), origin, &[])
+                    .await?;
+            }
+        }
+
         Ok(ViewCoinSpendsResponse {
             summary: self.summarize_request(coin_spends).await?,
         })
@@ -741,7 +767,7 @@ impl Sage {
         let spend_bundle = rust_bundle(req.spend_bundle)?;
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
-        self.submit(spend_bundle, &spends).await?;
+        self.submit(spend_bundle, false, &spends).await?;
 
         Ok(SubmitTransactionResponse {})
     }
@@ -773,9 +799,14 @@ impl Sage {
             return self.transaction_response(coin_spends, info).await;
         }
         let key = pending_key(&coin_spends);
+        let vault_draft = matches!(self.wallet()?.kind, WalletKind::Vault { .. })
+            .then(|| vault_transaction_hash(&coin_spends));
         let draft = std::mem::take(&mut info.handle_sends);
         let response = self.transaction_response(coin_spends, info).await?;
         self.remember_handle_sends(key, &draft).await?;
+        if let Some(hash) = vault_draft {
+            self.remember_vault_spends(hash);
+        }
         Ok(response)
     }
 
@@ -791,7 +822,7 @@ impl Sage {
             key: pending_key(coin_spends),
             to_record: std::mem::take(&mut info.handle_sends),
         };
-        self.submit_rechecked(spend_bundle, spends, Some(checked))
+        self.submit_rechecked(spend_bundle, true, spends, Some(checked))
             .await
     }
 

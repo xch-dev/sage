@@ -1,16 +1,33 @@
 use chia_wallet_sdk::prelude::*;
-use sage_wallet::{SpendGuard, SyncCommand, Transaction, insert_transaction, is_fully_signed};
+use sage_wallet::{SpendGuard, SyncCommand, WalletKind, is_fully_signed};
 use tracing::warn;
 
-use crate::{CheckedHandleSends, Error, Result, Sage, SubmissionMode};
+use crate::{CheckedHandleSends, Error, Result, Sage, SpendOrigin, SubmissionMode};
 
 impl Sage {
+    /// Signs a transaction that Sage has just made.
     pub(crate) async fn sign(
         &self,
         coin_spends: Vec<CoinSpend>,
         partial: bool,
     ) -> Result<SpendBundle> {
+        self.sign_from(coin_spends, partial, SpendOrigin::Sage)
+            .await
+    }
+
+    pub(crate) async fn sign_from(
+        &self,
+        coin_spends: Vec<CoinSpend>,
+        partial: bool,
+        origin: SpendOrigin,
+    ) -> Result<SpendBundle> {
         let wallet = self.wallet()?;
+
+        if matches!(wallet.kind, WalletKind::Vault { .. }) {
+            return self
+                .sign_vault_transaction(&wallet, coin_spends, partial, origin, &[])
+                .await;
+        }
 
         let master_sk = self.master_secret_key(&wallet)?;
 
@@ -44,22 +61,25 @@ impl Sage {
     pub(crate) async fn submit(
         &self,
         spend_bundle: SpendBundle,
+        is_own: bool,
         spends: &SpendGuard<'_>,
     ) -> Result<()> {
         let checked = self
             .check_submission(&spend_bundle.coin_spends, SubmissionMode::Queued)
             .await?;
-        self.submit_rechecked(spend_bundle, spends, checked).await
+        self.submit_rechecked(spend_bundle, is_own, spends, checked)
+            .await
     }
 
     pub(crate) async fn submit_rechecked(
         &self,
         spend_bundle: SpendBundle,
+        is_own: bool,
         spends: &SpendGuard<'_>,
         checked: Option<CheckedHandleSends>,
     ) -> Result<()> {
         let wallet = self.wallet()?;
-        self.submit_unchecked(spend_bundle, spends).await?;
+        self.submit_unchecked(spend_bundle, is_own, spends).await?;
 
         if let Some(checked) = checked {
             self.record_handle_sends(&checked.to_record).await;
@@ -72,10 +92,11 @@ impl Sage {
     }
 
     /// Saves a transaction to be submitted by the transaction queue, which marks its coins as
-    /// spent so that they aren't selected again.
+    /// spent so that they aren't selected again. `is_own` is whether this wallet just signed it.
     pub(crate) async fn submit_unchecked(
         &self,
         spend_bundle: SpendBundle,
+        is_own: bool,
         _spends: &SpendGuard<'_>,
     ) -> Result<()> {
         let wallet = self.wallet()?;
@@ -86,15 +107,9 @@ impl Sage {
             .acquire_peer()
             .ok_or(Error::NoPeers)?;
 
-        let subscriptions = insert_transaction(
-            &wallet.db,
-            &peer,
-            wallet.genesis_challenge,
-            spend_bundle.name(),
-            Transaction::from_coin_spends(spend_bundle.coin_spends)?,
-            spend_bundle.aggregated_signature,
-        )
-        .await?;
+        let subscriptions = wallet
+            .insert_submitted_transaction(&peer, spend_bundle, is_own)
+            .await?;
 
         self.command_sender
             .send(SyncCommand::SubscribeCoins {

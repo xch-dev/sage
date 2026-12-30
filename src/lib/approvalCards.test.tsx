@@ -128,9 +128,12 @@ it('shows the address that can take the requested token back', () => {
     fingerprint: 1,
   });
   if (body.kind !== 'createOffer') throw new Error('Expected an offer');
+  body.summary.reservesCoins = true;
+  body.summary.preSplitFee = '100000000000';
   body.summary.requested[0].revocationAddress = 'txch1revoker';
   show(toApprovalRequest(body));
   expect(screen.getByText('txch1revoker')).toBeTruthy();
+  expect(screen.getByText('0.1 TXCH')).toBeTruthy();
 });
 
 describe('the coin spends card', () => {

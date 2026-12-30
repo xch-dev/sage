@@ -12,7 +12,7 @@ use tokio::time::sleep;
 
 use super::TestApp;
 
-async fn balance(
+pub(super) async fn balance(
     app: &TestApp,
     kind: Option<AssetCoinType>,
     asset_id: Option<String>,
@@ -23,7 +23,7 @@ async fn balance(
         .await?)
 }
 
-fn assert_balance(
+pub(super) fn assert_balance(
     balance: &GetAssetBalanceResponse,
     confirmed: u64,
     spendable: u64,
@@ -113,6 +113,8 @@ async fn asset_balance_leaves_offered_coins_out_of_spendable() -> Result<()> {
         coin_ids: None,
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
+        never_expires: None,
+        reserve_coins: None,
     })
     .await?;
 
@@ -309,5 +311,47 @@ async fn asset_balance_shows_nothing_spendable_for_watch_wallets() -> Result<()>
 
     assert_balance(&balance(&app, None, None).await?, 1_000, 0, 0);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn asset_balance_tracks_the_open_vaults_custody_key() -> Result<()> {
+    let (app, _, _) = super::vault_offers::setup().await?;
+    assert_balance(&balance(&app, None, None).await?, 3_000, 3_000, 2);
+    {
+        let sage = app.sage.read().await;
+        assert!(!sage.is_watch_only());
+        sage.check_wallet_support("sign_coin_spends").await?;
+    }
+
+    // Removing the only custody key changes signing access without changing wallets.
+    let key = super::vaults::secret_key(1).public_key().get_fingerprint();
+    app.delete_key(super::vault_keys::delete(key)).await?;
+    assert_balance(&balance(&app, None, None).await?, 3_000, 0, 0);
+    let sage = app.sage.read().await;
+    assert!(!sage.is_watch_only());
+    assert!(sage.check_wallet_support("sign_coin_spends").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn asset_balance_shows_nothing_spendable_for_a_closed_vault() -> Result<()> {
+    let (app, _, _) = super::vault_offers::setup().await?;
+    super::vault_keys::disconnect(&app).await;
+    let wallet = app.sage.read().await.wallet()?;
+    let mut tx = wallet.db.tx().await?;
+    let history = tx.vault_history(wallet.launcher_id()?).await?;
+    let tip = history
+        .current()
+        .expect("the open vault has a current coin");
+    let height = tip.created_height.expect("confirmed");
+    tx.upsert_vault_coin(
+        chia_wallet_sdk::prelude::CoinState::new(tip.coin, Some(height + 1), Some(height)),
+        tip.inner_puzzle_hash,
+    )
+    .await?;
+    tx.set_vault_melted(tip.coin.coin_id(), true).await?;
+    tx.commit().await?;
+    assert_balance(&balance(&app, None, None).await?, 3_000, 0, 0);
     Ok(())
 }

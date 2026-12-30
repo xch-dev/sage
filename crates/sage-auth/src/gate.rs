@@ -185,7 +185,14 @@ async fn allow(
         };
         match approval {
             Some(approval) => approval.check(&current, unix_time_ms())?,
-            None => return Err(GateError::NeedsApproval(Box::new(current))),
+            None => {
+                // Don't ask for a signature this wallet cannot give. The operation
+                // checks again under its own lock after the user approves.
+                if policy.signs {
+                    sage.check_wallet_support(operation).await?;
+                }
+                return Err(GateError::NeedsApproval(Box::new(current)));
+            }
         }
     }
     Ok(Some((caller, policy)))
@@ -328,6 +335,7 @@ impl_endpoints! {
                 refuse_owner_only(&self.sage, &self.subject, endpoint_string).await?;
                 let mut sage = self.sage.read_or_write().await;
                 let allowed = allow(&self.subject, self.approval, &sage, endpoint_string, &req).await?;
+                sage.check_wallet_support(endpoint_string).await?;
                 let response = sage.endpoint(req) maybe_await?;
                 finish(allowed, response)
             }
@@ -343,6 +351,7 @@ macro_rules! host_operations {
                 let sage = self.sage.read().await;
                 let allowed =
                     allow(&self.subject, self.approval, &sage, stringify!($name), &req).await?;
+                sage.check_wallet_support(stringify!($name)).await?;
                 let response = sage.$name(req).await?;
                 finish(allowed, response)
             })*
@@ -436,6 +445,18 @@ impl Lookups {
         needed.check_wallet(&sage)?;
         Ok(outcome.resolve().await?)
     }
+
+    /// Resolve the vault defaults before the gate binds approval to a specific offer.
+    pub async fn offer_defaults(
+        self,
+        expires: Option<u64>,
+    ) -> Result<(Option<u64>, bool), GateError> {
+        let sage = self.0.sage.read().await;
+        Ok((
+            sage.offer_expiration(expires, false)?,
+            sage.reserves_offer_coins(None).await?,
+        ))
+    }
 }
 
 /// A weak reference distinguishes closing and reopening the same wallet
@@ -473,6 +494,7 @@ impl Session {
         if revocable {
             return Err(sage::Error::RevocableAppPayment.into());
         }
+        sage.check_wallet_support("make_app_partial_offer").await?;
         let response = sage.make_app_partial_offer(request).await?;
         finish(allowed, response)
     }
@@ -509,8 +531,12 @@ impl Session {
     pub async fn get_public_keys(self, req: GetDerivations) -> Result<Vec<String>, GateError> {
         let sage = self.sage.read().await;
         let allowed = allow(&self.subject, self.approval, &sage, "get_public_keys", &req).await?;
+        sage.check_wallet_support("get_public_keys").await?;
         let response = sage.get_derivations(req).await?;
-        let public_keys = response.derivations.into_iter().map(|d| d.public_key);
+        let public_keys = response
+            .derivations
+            .into_iter()
+            .filter_map(|d| d.public_key);
         finish(allowed, public_keys.collect())
     }
 
@@ -527,6 +553,7 @@ impl Session {
         };
         let operation = "make_offer_with_royalties";
         let allowed = allow(&self.subject, self.approval, &sage, operation, &request).await?;
+        sage.check_wallet_support(operation).await?;
         let response = sage.make_offer_with_royalties(req, expected).await?;
         finish(allowed, response)
     }
@@ -952,6 +979,51 @@ mod tests {
                 .unwrap();
             let left: Vec<_> = response.wallets.iter().map(|w| w.fingerprint).collect();
             assert_eq!(left, [a]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_sees_vault_key_fingerprints() {
+        use sage_api::{GetWalletsResponse, WalletInfo, WalletKind};
+
+        let kind = |keys| WalletKind::Vault {
+            vault_id: "vault1".into(),
+            launcher_id: "01".into(),
+            keys,
+        };
+        let vault = WalletInfo {
+            name: "Savings".into(),
+            fingerprint: 1,
+            kind: kind(vec![2]),
+            network_id: "mainnet".into(),
+            emoji: None,
+        };
+        let single = || GetWalletResponse {
+            wallet: Some(vault.clone()),
+        };
+        let list = || GetWalletsResponse {
+            wallets: vec![vault.clone()],
+        };
+        assert_eq!(
+            finish(None, single()).unwrap().wallet.unwrap().kind,
+            vault.kind
+        );
+        assert_eq!(finish(None, list()).unwrap().wallets[0].kind, vault.kind);
+        for_each_kind(async |make_id| {
+            let mut caller = grantee(
+                make_id,
+                &[Capability::WalletGetWallet, Capability::WalletGetWallets],
+            );
+            caller.wallet_scope = only(1);
+            let allowed = |op| Some((caller.clone(), grant_for(&caller, op).unwrap()));
+            let wallet = finish(allowed("get_wallet"), single())
+                .unwrap()
+                .wallet
+                .unwrap();
+            assert_eq!(wallet.kind, kind(vec![]));
+            let wallets = finish(allowed("get_wallets"), list()).unwrap().wallets;
+            assert_eq!(wallets[0].kind, kind(vec![]));
         })
         .await;
     }
@@ -1812,7 +1884,7 @@ mod tests {
         let expected: Vec<_> = expected
             .derivations
             .into_iter()
-            .map(|d| d.public_key)
+            .filter_map(|d| d.public_key)
             .collect();
         assert_eq!(expected.len(), 2);
 

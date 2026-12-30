@@ -138,6 +138,8 @@ pub enum OutputPurpose {
     /// It's offered in a trade, or goes through a coin that others can spend differently. Whoever
     /// completes that decides where it goes, even if the transaction already has an address for it
     Trade,
+    /// It's worth nothing, and lets one of the vault's recovery keys find the vault
+    VaultMarker,
 }
 
 /// A coin that its sender can take back until it's claimed

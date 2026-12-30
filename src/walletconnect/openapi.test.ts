@@ -98,6 +98,7 @@ describe('WalletConnect OpenAPI', () => {
     expect(example).toHaveProperty('preSplitFee', '1000');
     expect(example).not.toHaveProperty('preSplitFeePerCost');
     expect(post.description).toMatch(/rejects `preSplitFeePerCost`/);
+    expect(post.description).toMatch(/reservation even with exact coins/);
     expect(post.description).toMatch(/preSplitTransactionId.*confirm/);
   });
 

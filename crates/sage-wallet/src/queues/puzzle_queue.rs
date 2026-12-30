@@ -509,6 +509,7 @@ async fn fetch_puzzles(
                     maker_puzzle_hash: info.maker_puzzle_hash,
                     requested_asset: info.requested_asset,
                     info: Some(*info),
+                    published: None,
                 };
 
                 children.retain(|(coin, _)| *coin != child.coin);
@@ -1185,16 +1186,18 @@ mod tests {
 
     /// Updates a wallet that was last used before options were checked.
     async fn update_wallet(alice: &TestWallet) -> anyhow::Result<()> {
+        // Another connection might not know yet that the columns are gone.
+        let mut connection = alice.pool.acquire().await?;
         sqlx::raw_sql(
             "ALTER TABLE options DROP COLUMN strike_hidden_puzzle_hash;
             ALTER TABLE options DROP COLUMN is_verified;",
         )
-        .execute(&alice.pool)
+        .execute(&mut *connection)
         .await?;
         sqlx::raw_sql(include_str!(
             "../../../../migrations/0015_verified_options.sql"
         ))
-        .execute(&alice.pool)
+        .execute(&mut *connection)
         .await?;
         Ok(())
     }

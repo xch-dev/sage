@@ -64,6 +64,7 @@ export function TransactionReview({
       <TransactionWarnings
         summary={summary}
         unaccounted={transaction.unaccounted}
+        changesVault={source === 'external' && transaction.changesVault}
         unidentified={transaction.unidentified}
       />
 
@@ -111,10 +112,12 @@ function feePerCost({ fee, cost }: TransactionSummary): BigNumber | null {
 function TransactionWarnings({
   summary,
   unaccounted,
+  changesVault,
   unidentified,
 }: {
   summary: TransactionSummary;
   unaccounted: CalculatedTransaction['unaccounted'];
+  changesVault: boolean;
   unidentified: CalculatedTransaction['unidentified'];
 }) {
   const { unit } = useWalletState().sync;
@@ -160,6 +163,21 @@ function TransactionWarnings({
         declaredFee={summary.declared_fee}
         unit={unit}
       />
+
+      {changesVault && (
+        <Alert variant='warning'>
+          <AlertCircleIcon className='h-4 w-4' aria-hidden='true' />
+          <AlertTitle>
+            <Trans>This changes the vault</Trans>
+          </AlertTitle>
+          <AlertDescription>
+            <Trans>
+              It does something to the vault itself, such as changing its keys,
+              which isn&apos;t shown here.
+            </Trans>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {unidentified.length > 0 && (
         <Alert variant='warning'>

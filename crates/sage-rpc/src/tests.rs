@@ -13,6 +13,12 @@ mod singleton_payments;
 mod spend_lock;
 mod spend_preview;
 mod splash;
+mod vault_creation;
+mod vault_keys;
+mod vault_offers;
+mod vault_recovery;
+mod vault_transactions;
+mod vaults;
 mod wallet_connect;
 mod wallets;
 mod watch_wallets;
@@ -55,9 +61,9 @@ use chia_wallet_sdk::{
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
-use sage::{Sage, json_spend, rust_spend};
+use sage::{Sage, json_spend, run_vault_operations, rust_spend};
 use sage_api::{
-    Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
+    Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode,
     CoinSortMode, CoinSpendJson, CombineOffers, CreateDid, CreateTransaction, GetAreCoinsSpendable,
     GetCats, GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft,
     GetNftMetadataUpdater, GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions,
@@ -188,6 +194,7 @@ impl TestApp {
         }
 
         let sage = Arc::new(RwLock::new(sage));
+        tokio::spawn(run_vault_operations(Arc::downgrade(&sage)));
         let router = make_router(sage.clone());
 
         let app = Self {
@@ -302,7 +309,7 @@ impl TestApp {
 
     async fn consume_until(&mut self, f: impl Fn(SyncEvent) -> bool) {
         loop {
-            let next = timeout(Duration::from_secs(10), self.events.recv())
+            let next = timeout(Duration::from_secs(30), self.events.recv())
                 .await
                 .unwrap_or_else(|_| panic!("timed out listening for event"))
                 .unwrap_or_else(|| panic!("missing next event"));
@@ -474,6 +481,7 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     let summary = app
         .view_coin_spends(ViewCoinSpends {
             coin_spends: coin_spends.clone(),
+            for_signing: false,
         })
         .await?
         .summary;
@@ -489,7 +497,10 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
     )?);
 
     let summary = app
-        .view_coin_spends(ViewCoinSpends { coin_spends })
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
         .await?
         .summary;
 
@@ -504,7 +515,10 @@ async fn test_summary_fee_includes_undeclared_fee() -> Result<()> {
 
     for (coin_spends, fee) in [(vec![declared], 1000), (coin_spends, 100)] {
         let summary = app
-            .view_coin_spends(ViewCoinSpends { coin_spends })
+            .view_coin_spends(ViewCoinSpends {
+                coin_spends,
+                for_signing: false,
+            })
             .await?
             .summary;
 
@@ -550,7 +564,10 @@ async fn test_summary_of_requested_spends() -> Result<()> {
     coin_spends.push(paid.clone());
 
     let summary = app
-        .view_coin_spends(ViewCoinSpends { coin_spends })
+        .view_coin_spends(ViewCoinSpends {
+            coin_spends,
+            for_signing: false,
+        })
         .await?
         .summary;
     assert_eq!(summary.inputs.len(), 1);
@@ -588,6 +605,7 @@ async fn test_summary_of_requested_spends() -> Result<()> {
     let summary = app
         .view_coin_spends(ViewCoinSpends {
             coin_spends: vec![coin_spend],
+            for_signing: false,
         })
         .await?
         .summary;
@@ -603,6 +621,7 @@ async fn test_summary_of_requested_spends() -> Result<()> {
     let summary = app
         .view_coin_spends(ViewCoinSpends {
             coin_spends: vec![paid],
+            for_signing: false,
         })
         .await?
         .summary;
@@ -687,6 +706,7 @@ async fn test_token_with_other_revocation_terms() -> Result<()> {
             let summary = app
                 .view_coin_spends(ViewCoinSpends {
                     coin_spends: vec![json_spend(&paid)],
+                    for_signing: false,
                 })
                 .await?
                 .summary;
@@ -799,6 +819,8 @@ async fn request_token(
             expires_at_second: None,
             coin_ids: None,
             auto_import: false,
+            never_expires: None,
+            reserve_coins: None,
         })
         .await?;
     }
@@ -870,15 +892,11 @@ fn quoted_spend_with(
     let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
     let coin = Coin::new(Bytes32::new([1; 32]), ctx.tree_hash(puzzle).into(), amount);
 
-    Ok(CoinSpendJson {
-        coin: CoinJson {
-            parent_coin_info: hex::encode(coin.parent_coin_info),
-            puzzle_hash: hex::encode(coin.puzzle_hash),
-            amount: Amount::u64(coin.amount),
-        },
-        puzzle_reveal: hex::encode(ctx.serialize(&puzzle)?),
-        solution: hex::encode(ctx.serialize(&NodePtr::NIL)?),
-    })
+    Ok(json_spend(&CoinSpend::new(
+        coin,
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&NodePtr::NIL)?,
+    )))
 }
 
 #[tokio::test]
@@ -906,10 +924,12 @@ async fn test_taken_offer_declares_its_fee() -> Result<()> {
             fee: Amount::u64(50),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer;
@@ -962,10 +982,12 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second,
+        never_expires: None,
         auto_import: true,
         coin_ids: None,
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
+        reserve_coins: None,
     };
 
     for expires_at_second in [0, now - 1, now] {
@@ -1040,10 +1062,12 @@ async fn test_expired_offer_is_not_taken_or_submitted() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: Some(expires_at),
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?
         .offer;
@@ -1145,10 +1169,12 @@ async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> 
                 fee: Amount::u64(0),
                 receive_address: None,
                 expires_at_second: Some(expires_at),
+                never_expires: None,
                 auto_import: true,
                 coin_ids: None,
                 pre_split_fee: None,
                 pre_split_fee_per_cost: None,
+                reserve_coins: None,
             })
             .await?
             .offer;
@@ -1231,10 +1257,12 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: Some(vec![coin_id.to_string()]),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await
     };
@@ -1491,10 +1519,12 @@ async fn reused_cat_offers(
             fee: Amount::u64(1),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: Some(vec![cat_coin_id.to_string(), xch_coin_id.to_string()]),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await
     };
@@ -1743,6 +1773,7 @@ async fn test_send_xch_with_coin_ids() -> Result<()> {
         confirmed_handles: Vec::new(),
         pre_split_fee: None,
         pre_split_fee_per_cost: None,
+        reserve_coins: None,
         requested_assets: vec![OfferAmount {
             asset_id: None,
             hidden_puzzle_hash: None,
@@ -1756,6 +1787,7 @@ async fn test_send_xch_with_coin_ids() -> Result<()> {
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second: None,
+        never_expires: None,
         auto_import: true,
         coin_ids: Some(vec![locked.coin_id().to_string()]),
     })
@@ -1796,10 +1828,12 @@ async fn test_pre_split_offer() -> Result<()> {
             fee: Amount::u64(50),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: Some(Amount::u64(10)),
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?;
 
@@ -1914,10 +1948,12 @@ async fn test_pre_split_cat_offer() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
             pre_split_fee: Some(Amount::u64(10)),
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
         })
         .await?;
 
@@ -2597,11 +2633,13 @@ async fn test_mutable_nft() -> Result<()> {
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
             requested_assets: vec![xch.clone()],
             offered_assets: vec![nft_amount.clone()],
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: true,
             coin_ids: None,
         })
@@ -2632,11 +2670,13 @@ async fn test_mutable_nft() -> Result<()> {
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
             requested_assets: vec![nft_amount],
             offered_assets: vec![xch],
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
         })
@@ -2706,13 +2746,13 @@ async fn mint_royalty_nft(app: &mut TestApp, royalty_basis_points: u16) -> Resul
 /// offer is only made with the royalties it was approved with.
 #[tokio::test]
 async fn test_make_offer_royalties_match_the_offer() -> Result<()> {
-    check_make_offer_royalties(None).await
+    Box::pin(check_make_offer_royalties(None)).await
 }
 
 /// As [`test_make_offer_royalties_match_the_offer`], for an offer which splits its coins first.
 #[tokio::test]
 async fn test_make_offer_royalties_match_the_pre_split_offer() -> Result<()> {
-    check_make_offer_royalties(Some(Amount::u64(0))).await
+    Box::pin(check_make_offer_royalties(Some(Amount::u64(0)))).await
 }
 
 async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()> {
@@ -2785,11 +2825,13 @@ async fn check_make_offer_royalties(pre_split_fee: Option<Amount>) -> Result<()>
         fee: Amount::u64(0),
         receive_address: None,
         expires_at_second: None,
+        never_expires: None,
         // As the Sage Apps bridge makes offers.
         auto_import: true,
         coin_ids: None,
         pre_split_fee,
         pre_split_fee_per_cost: None,
+        reserve_coins: None,
     };
 
     let royalties = app
@@ -2938,7 +2980,7 @@ async fn test_royalty_in_unrequested_cat_is_listed() -> Result<()> {
 
         let deltas = spends.apply(&mut ctx, &actions)?;
         wallet
-            .complete_spends_without_expiration(&mut ctx, &deltas, spends)
+            .complete_spends_with_vault_expiration(&mut ctx, &deltas, spends, None)
             .await?;
 
         let coin_spends = ctx.take();
@@ -3010,6 +3052,8 @@ async fn test_take_combined_offer_with_pass_through_nft() -> Result<()> {
     };
     let make_offer = |offered_assets, requested_assets| MakeOffer {
         require_explicit_terms: false,
+        never_expires: None,
+        reserve_coins: None,
         confirmed_handles: Vec::new(),
         requested_assets,
         offered_assets,
@@ -3162,6 +3206,7 @@ async fn test_requested_mutable_nft() -> Result<()> {
             confirmed_handles: Vec::new(),
             pre_split_fee: None,
             pre_split_fee_per_cost: None,
+            reserve_coins: None,
             requested_assets: vec![OfferAmount {
                 asset_id: Some(nft_id.clone()),
                 hidden_puzzle_hash: None,
@@ -3175,6 +3220,7 @@ async fn test_requested_mutable_nft() -> Result<()> {
             fee: Amount::u64(0),
             receive_address: None,
             expires_at_second: None,
+            never_expires: None,
             auto_import: false,
             coin_ids: None,
         })

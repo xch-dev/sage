@@ -1,5 +1,5 @@
 use chia_wallet_sdk::prelude::*;
-use sqlx::{Row, SqliteExecutor, query};
+use sqlx::{AssertSqlSafe, Row, SqliteExecutor, query};
 
 use crate::{
     Asset, AssetKind, CoinKind, CoinRow, Convert, Database, DatabaseTx, Result, is_valid_asset_id,
@@ -103,7 +103,7 @@ impl Database {
                 p2_options.expiration_seconds AS option_expiration_seconds,
                 EXISTS (
                     SELECT 1 FROM p2_puzzles
-                    WHERE p2_puzzles.hash = p2_options.creator_puzzle_hash AND p2_puzzles.kind IN (0, 3, 4)
+                    WHERE p2_puzzles.hash = p2_options.creator_puzzle_hash AND p2_puzzles.kind IN (0, 3, 4, 6)
                 ) AS 'is_creator!: bool',
 
                 strike_asset.hash AS strike_asset_hash, strike_asset.name AS strike_asset_name,
@@ -254,6 +254,32 @@ impl Database {
         )))
     }
 
+    /// The options that this wallet created, no matter who has them, and when they expire. Without the
+    /// ones that were exercised or cancelled up to a height.
+    pub async fn exercisable_options(&self, height: Option<u32>) -> Result<Vec<(Bytes32, u64)>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "
+            SELECT assets.hash, p2_options.expiration_seconds
+            FROM p2_options
+            INNER JOIN options ON options.asset_id = p2_options.option_asset_id
+            INNER JOIN assets ON assets.id = options.asset_id
+            INNER JOIN coins ON coins.id = options.underlying_coin_id
+            WHERE {IS_CREATED} AND (coins.spent_height IS NULL OR coins.spent_height > ?)
+            "
+        )))
+        .bind(height.map_or(-1, i64::from))
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.get::<Vec<u8>, _>("hash").convert()?,
+                row.get::<i64, _>("expiration_seconds").convert()?,
+            ))
+        })
+        .collect()
+    }
+
     /// What the contract of an option says, if it has been checked on-chain.
     pub async fn offer_option_info(&self, hash: Bytes32) -> Result<Option<OptionOfferInfo>> {
         let hash = hash.as_ref();
@@ -399,7 +425,7 @@ impl DatabaseTx<'_> {
 // This has to match the condition in `wallet_option`, since `query!` can't share it
 const IS_CREATED: &str = "EXISTS (
     SELECT 1 FROM p2_puzzles
-    WHERE p2_puzzles.hash = p2_options.creator_puzzle_hash AND p2_puzzles.kind IN (0, 3, 4)
+    WHERE p2_puzzles.hash = p2_options.creator_puzzle_hash AND p2_puzzles.kind IN (0, 3, 4, 6)
 )";
 
 #[allow(clippy::too_many_arguments)]

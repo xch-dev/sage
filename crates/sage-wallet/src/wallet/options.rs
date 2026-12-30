@@ -2,7 +2,7 @@ use std::mem;
 
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::{ArbitrageSide, Delta, FungibleSpend},
+    driver::{ArbitrageSide, Delta, FungibleSpend, OptionInfo, SpendableAsset},
     prelude::*,
     puzzles::SETTLEMENT_PAYMENT_HASH,
     utils::CoinSelectionError,
@@ -68,6 +68,38 @@ impl OptionExercise {
 
         for cat in &self.settlement_cats {
             *received.cats.entry(cat.info.asset_id).or_default() += u128::from(cat.coin.amount);
+        }
+
+        received
+    }
+
+    /// What's left of the settlement coins once they've paid the strike prices in the same asset.
+    fn received_after_strike(&self) -> ArbitrageSide {
+        let mut received = ArbitrageSide::default();
+
+        for coin in &self.settlement_coins {
+            received.xch += u128::from(coin.amount);
+        }
+
+        for cat in &self.settlement_cats {
+            *received.cats.entry(cat.info.asset_id).or_default() += u128::from(cat.coin.amount);
+        }
+
+        for underlying in &self.underlyings {
+            match underlying.strike_type {
+                OptionType::Xch { amount } => {
+                    received.xch = received.xch.saturating_sub(amount.into());
+                }
+                OptionType::Cat { asset_id, amount }
+                | OptionType::RevocableCat {
+                    asset_id, amount, ..
+                } => {
+                    if let Some(received) = received.cats.get_mut(&asset_id) {
+                        *received = received.saturating_sub(amount.into());
+                    }
+                }
+                OptionType::Nft { .. } => {}
+            }
         }
 
         received
@@ -192,13 +224,26 @@ impl Wallet {
 
         exercise.add_settlements(&mut spends);
 
-        let receive = receive_actions(&mut ctx, &spends, &actions, &exercise.received())?;
+        let coin_ids = self.source_coin_ids(&mut ctx, &spends).await?;
+        let received = self.received_from(&exercise);
+        let receive = receive_actions(&mut ctx, &spends, coin_ids, &actions, &received)?;
         actions.extend(receive);
 
         let deltas = spends.apply(&mut ctx, &actions)?;
         self.complete_spends(&mut ctx, &deltas, spends).await?;
 
         Ok(ctx.take())
+    }
+
+    /// What the wallet asks for when it exercises options. A vault only counts on what it insists on
+    /// itself, which the strike price isn't. So that has to come out of what the settlement coins hold,
+    /// rather than out of the vault's own coins.
+    fn received_from(&self, exercise: &OptionExercise) -> ArbitrageSide {
+        if self.kind.launcher_id().is_some() {
+            exercise.received_after_strike()
+        } else {
+            exercise.received()
+        }
     }
 
     /// Exercises options that the wallet both minted and owns, returning the underlying assets.
@@ -231,7 +276,20 @@ impl Wallet {
         let mut spends = self.prepare_spends_for_selection(&mut ctx, &[]).await?;
 
         for &option in &exercise.options {
-            spends.add(option);
+            self.add_to_spends(&mut spends, &SpendableAsset::Option(option))
+                .await?;
+        }
+
+        // A vault has to get the melted option's value from a coin of its own if somebody else could
+        // spend the option. The settlement coins aren't, so they can't make up for it.
+        if self.kind.launcher_id().is_some() && !exercise.strike_ids.contains(&Id::Xch) {
+            match self
+                .select_any_coin(&mut ctx, &mut spends, Id::Xch, WalletError::MissingMeltCoin)
+                .await
+            {
+                Ok(()) | Err(WalletError::MissingMeltCoin) => {}
+                Err(error) => return Err(error),
+            }
         }
 
         exercise.add_settlements(&mut spends);
@@ -256,11 +314,13 @@ impl Wallet {
         } else {
             fee
         };
+        let coin_ids = self.source_coin_ids(&mut ctx, &spends).await?;
         let receive = receive_actions(
             &mut ctx,
             &spends,
+            coin_ids,
             &exercise.actions(received_fee),
-            &exercise.received(),
+            &self.received_from(&exercise),
         )?;
         let actions = [exercise.actions(fee), receive].concat();
 
@@ -320,6 +380,7 @@ impl Wallet {
         option_ids: Vec<Bytes32>,
     ) -> Result<OptionExercise, WalletError> {
         let mut exercise = OptionExercise::default();
+        let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // An option can only be spent once, so repeated ids are ignored
         let option_ids: IndexSet<Bytes32> = option_ids.into_iter().collect();
@@ -337,9 +398,16 @@ impl Wallet {
                 .await?
                 .ok_or(WalletError::MissingOption(option_id))?;
 
+            let used = self
+                .usable_asset(&SpendableAsset::Option(option), change_puzzle_hash)
+                .await?;
+            let used = OptionInfo {
+                p2_puzzle_hash: used.p2_puzzle_hash(),
+                ..option.info
+            };
             let underlying_spend = underlying.exercise_spend(
                 ctx,
-                option.info.inner_puzzle_hash().into(),
+                used.inner_puzzle_hash().into(),
                 option.coin.amount,
             )?;
 
@@ -433,7 +501,7 @@ mod tests {
     use chia_wallet_sdk::{driver::OptionType, prelude::Bytes32};
     use sage_database::{OptionFilter, OptionSortMode};
     use test_log::test;
-    use tokio::time::sleep;
+    use tokio::time::{sleep, timeout};
 
     #[test(tokio::test)]
     async fn test_mint_option() -> anyhow::Result<()> {
@@ -476,6 +544,39 @@ mod tests {
         }
 
         assert_ne!(test.wallet.db.option(option.info.launcher_id).await?, None);
+
+        Ok(())
+    }
+
+    /// The database can't store when this one expires, which can't get in the way of other coins.
+    #[test(tokio::test)]
+    async fn test_option_that_expires_too_late() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+
+        let (coin_spends, option) = alice
+            .wallet
+            .mint_option(
+                WalletOptionMint {
+                    expiration_seconds: u64::MAX,
+                    underlying_type: OptionType::Xch { amount: 500 },
+                    strike_type: OptionType::Xch { amount: 5 },
+                },
+                0,
+            )
+            .await?;
+        alice.transact(coin_spends).await?;
+        alice.wait_for_coins().await;
+
+        timeout(Duration::from_secs(10), async {
+            while !alice.wallet.db.unsynced_coins(10).await?.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+
+        let option_id = option.info.launcher_id;
+        assert!(alice.wallet.db.option(option_id).await?.is_none());
 
         Ok(())
     }

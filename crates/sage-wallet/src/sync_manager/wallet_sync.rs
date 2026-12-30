@@ -12,7 +12,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::{SyncCommand, Wallet, WalletError, WalletKind, WalletPeer, rewind_partial_offer};
+use crate::{SyncCommand, Wallet, WalletError, WalletPeer, rewind_partial_offer};
 
 use super::{PeerState, SyncEvent};
 
@@ -245,8 +245,8 @@ pub async fn sync_wallet(
 
     loop {
         let mut tx = wallet.db.tx().await?;
-        let derivations = auto_insert_unhardened_derivations(&wallet, &mut tx).await?;
-        let next_index = tx.derivation_index(false).await?;
+        let derivations = wallet.insert_next_addresses(&mut tx).await?;
+        let next_index = wallet.next_address_index(&mut tx).await?;
         tx.commit().await?;
 
         if derivations.is_empty() {
@@ -288,6 +288,12 @@ pub async fn sync_wallet(
             &command_sender,
         )
         .await?;
+    }
+
+    // Only once this is done can the vault be shown as synced, since a peer could leave out the
+    // coin that the vault moved to.
+    if wallet.follow_vault(&peer, Some(0)).await? {
+        sync_sender.send(SyncEvent::VaultUpdated).await.ok();
     }
 
     if delta_sync {
@@ -603,6 +609,14 @@ async fn incremental_sync_in_tx(
     let mut offer_updates = Vec::new();
 
     for &coin_state in &coin_states {
+        // The vault itself is followed separately, and isn't one of the wallet's coins.
+        if let Some(launcher_id) = wallet.kind.launcher_id()
+            && (coin_state.coin.coin_id() == launcher_id
+                || tx.is_vault_coin(coin_state.coin).await?)
+        {
+            continue;
+        }
+
         if coin_state.created_height.is_none() {
             let id = coin_state.coin.coin_id();
             // A late or repeated removal must never recreate an orphan as an
@@ -669,10 +683,10 @@ async fn incremental_sync_in_tx(
     let mut new_derivations = Vec::new();
 
     if derive_automatically {
-        new_derivations = auto_insert_unhardened_derivations(wallet, &mut tx).await?;
+        new_derivations = wallet.insert_next_addresses(&mut tx).await?;
     }
 
-    let next_index = tx.derivation_index(false).await?;
+    let next_index = wallet.next_address_index(&mut tx).await?;
 
     tx.commit().await?;
 
@@ -713,33 +727,6 @@ async fn incremental_sync_in_tx(
     }
 
     Ok(())
-}
-
-async fn auto_insert_unhardened_derivations(
-    wallet: &Wallet,
-    tx: &mut DatabaseTx<'_>,
-) -> Result<Vec<Bytes32>, WalletError> {
-    // Only BLS wallets derive addresses. Watch wallets sync just their external p2 puzzles.
-    if !matches!(wallet.kind, WalletKind::Bls { .. }) {
-        return Ok(Vec::new());
-    }
-
-    let mut derivations = Vec::new();
-    let mut next_index = tx.derivation_index(false).await?;
-
-    let max_index = tx.unused_derivation_index(false).await?;
-
-    while max_index + 500 >= next_index {
-        derivations.extend(
-            wallet
-                .insert_unhardened_derivations(tx, next_index..next_index + 500)
-                .await?,
-        );
-
-        next_index += 500;
-    }
-
-    Ok(derivations)
 }
 
 pub async fn add_new_subscriptions(
@@ -786,6 +773,8 @@ mod tests {
     use sage_database::{Database, SharedDatabase};
     use sqlx::{SqlitePool, migrate};
     use tokio::time::timeout;
+
+    use crate::WalletKind;
 
     use super::*;
 

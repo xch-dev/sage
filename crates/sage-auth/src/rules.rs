@@ -2,8 +2,9 @@ use std::any::Any;
 
 use sage_api::{
     AddContactResponse, ContactRecord, GetContactResponse, GetContactsResponse, GetHandleResponse,
-    GetWalletsResponse, HandleRecord, ImportContactsResponse, LookupAddressContactsResponse,
-    ResolveHandleResponse, UpdateContactResponse,
+    GetWalletResponse, GetWalletsResponse, HandleRecord, ImportContactsResponse,
+    LookupAddressContactsResponse, ResolveHandleResponse, UpdateContactResponse, WalletInfo,
+    WalletKind,
 };
 
 use crate::Caller;
@@ -17,6 +18,13 @@ fn hide_history(record: &mut HandleRecord) {
 fn hide_in_contact(contact: &mut ContactRecord) {
     if let Some(resolution) = &mut contact.resolution {
         hide_history(resolution);
+    }
+}
+
+// A vault can use keys belonging to other wallets outside the caller's grant.
+fn hide_vault_keys(wallet: &mut WalletInfo) {
+    if let WalletKind::Vault { keys, .. } = &mut wallet.kind {
+        keys.clear();
     }
 }
 
@@ -40,8 +48,14 @@ response_filters! {
     hide_handle_history_add(AddContactResponse) => |_, r| hide_in_contact(&mut r.contact);
     hide_handle_history_update(UpdateContactResponse) => |_, r| hide_in_contact(&mut r.contact);
     hide_handle_history_import(ImportContactsResponse) => |_, r| r.added.iter_mut().for_each(hide_in_contact);
+    filter_wallet(GetWalletResponse) => |_, r| {
+        if let Some(wallet) = &mut r.wallet {
+            hide_vault_keys(wallet);
+        }
+    };
     filter_wallets(GetWalletsResponse) => |caller, r| {
         r.wallets.retain(|wallet| caller.wallet_scope.allows(wallet.fingerprint));
+        r.wallets.iter_mut().for_each(hide_vault_keys);
     };
 }
 
@@ -52,7 +66,6 @@ mod tests {
 
     use sage_api::{
         AddressContactsRecord, ContactKind, HandleSlotRecord, HandleStatus, PendingTransferStatus,
-        WalletInfo, WalletKind,
     };
     use serde_json::json;
 
@@ -99,6 +112,7 @@ mod tests {
             "add_contact",
             "update_contact",
             "import_contacts",
+            "get_wallet",
             "get_wallets",
         ]
         .into();
@@ -243,6 +257,7 @@ mod tests {
             "add_contact",
             "update_contact",
             "import_contacts",
+            "get_wallet",
             "get_wallets",
         ] {
             assert!(!filter_for(op)(&c, &mut ()), "{op}");

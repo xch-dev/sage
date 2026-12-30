@@ -44,19 +44,23 @@ impl Sage {
         coin_spends: Vec<CoinSpend>,
     ) -> Result<TransactionSummary> {
         let wallet = self.wallet()?;
-        let master_pk = self.keychain.extract_public_key(wallet.fingerprint)?;
-        let signed = wallet
-            .find_signed_coins(&coin_spends, &wallet.agg_sig_constants, master_pk)
-            .await?;
-
         let cost = self.cost_rules().await?.cost(&coin_spends);
+
         let RequestedTransaction {
             certain,
             unguaranteed,
             unaccounted,
             exercised,
             unidentified,
-        } = wallet.requested_transaction(coin_spends, &signed).await?;
+        } = if wallet.kind.launcher_id().is_some() {
+            wallet.requested_vault_transaction(coin_spends).await?
+        } else {
+            let master_pk = self.keychain.extract_public_key(wallet.fingerprint)?;
+            let signed = wallet
+                .find_signed_coins(&coin_spends, &wallet.agg_sig_constants, master_pk)
+                .await?;
+            wallet.requested_transaction(coin_spends, &signed).await?
+        };
 
         let mut cache = ConfirmationInfo::default();
         let mut summary = self
@@ -157,10 +161,29 @@ impl Sage {
             })
             .collect();
 
+        let marker_puzzle_hashes = wallet.vault_marker_puzzle_hashes().await?;
+        let is_marker =
+            |coin: Coin| coin.amount == 0 && marker_puzzle_hashes.contains(&coin.puzzle_hash);
+
         let mut inputs = Vec::with_capacity(transaction_inputs.len());
 
         for input in transaction_inputs {
             let coin = input.coin_spend.coin;
+
+            // The vault itself is spent whenever something of it is. That's only worth showing if
+            // it does more than that, which a different vault coin or another output would be.
+            let is_vault_coin = wallet.is_vault_coin(coin).await?;
+
+            if is_vault_coin
+                && input
+                    .outputs
+                    .iter()
+                    .filter(|output| !is_marker(output.coin))
+                    .map(|output| (output.coin.puzzle_hash, output.coin.amount))
+                    .eq([(coin.puzzle_hash, coin.amount)])
+            {
+                continue;
+            }
 
             let mut p2_puzzle_hash = coin.puzzle_hash;
             let mut has_other_revocation_terms = false;
@@ -227,7 +250,7 @@ impl Sage {
 
             // The spend chooses its asset ID, so it could name XCH or another kind of asset.
             let asset = match unnamed {
-                None => asset.or_else(|| default_asset.clone()),
+                None => asset.or_else(|| default_asset.clone().filter(|_| !is_vault_coin)),
                 Some(unnamed) if unnamed.hash == Bytes32::default() => None,
                 Some(unnamed) => Some(
                     asset
@@ -278,6 +301,11 @@ impl Sage {
                 let is_traded = output.is_shared
                     || own_p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
                         && !input_coins.contains_key(&coin_id);
+                let purpose = if is_marker(output.coin) {
+                    Some(OutputPurpose::VaultMarker)
+                } else {
+                    is_traded.then_some(OutputPurpose::Trade)
+                };
                 let is_recoverable = output.kind.is_recoverable();
                 let is_own = wallet.db.is_custody_p2_puzzle_hash(p2_puzzle_hash).await?;
 
@@ -288,7 +316,7 @@ impl Sage {
                     // Sage doesn't add anything to a profile, so it only holds more after a request.
                     receiving: is_own && !(is_request && is_recoverable),
                     burning: p2_puzzle_hash == BURN_PUZZLE_HASH,
-                    purpose: is_traded.then_some(OutputPurpose::Trade),
+                    purpose,
                     clawback,
                     is_recoverable,
                 });

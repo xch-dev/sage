@@ -201,7 +201,7 @@ impl Sage {
         // terms were lost could never be clawed back.
         let encoded_offer = wallet.save_partial_offer(partial_offer).await?;
 
-        if let Err(error) = self.submit_unchecked(spend_bundle, &spends).await {
+        if let Err(error) = self.submit_unchecked(spend_bundle, true, &spends).await {
             // The transaction may have been saved before the failure, in which case it can
             // still create the coin, and the offer has to stay.
             if wallet
@@ -524,6 +524,7 @@ impl Sage {
             status: encode_offer_status(row.status),
             creation_timestamp: row.inserted_timestamp,
             summary,
+            reserved_coins: false,
         })
     }
 

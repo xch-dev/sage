@@ -40,6 +40,7 @@ import { LoadingButton } from '@/components/ui/loading-button';
 import { FeeAmountInput } from '@/components/ui/masked-input';
 import { Switch } from '@/components/ui/switch';
 import { usePromptTurn } from '@/contexts/PromptTurnContext';
+import { useVault } from '@/contexts/VaultContext';
 import { useWallet } from '@/contexts/WalletContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useDefaultFee } from '@/hooks/useDefaultFee';
@@ -47,6 +48,7 @@ import { useAddressPrefix } from '@/hooks/useAddressHandles';
 import { useErrors } from '@/hooks/useErrors';
 import { useOfferExpired } from '@/hooks/useOfferExpired';
 import { requestAttention } from '@/lib/attention';
+import { useVaultOfferExpiry } from '@/hooks/useVaultOfferExpiry';
 import { xchandlesEnabled } from '@/lib/features';
 import { partialOfferedAmount } from '@/lib/partialOffers';
 import { formatFungibleAmount } from '@/lib/transactionSummary';
@@ -65,12 +67,14 @@ import {
   WalletConnectCommand,
   walletConnectCommands,
 } from '@/walletconnect/commands';
+import { signedCoinSpends } from '@/walletconnect/commands/chip0002';
 import { hasUnknownTerms } from '@/walletconnect/commands/offers';
 import { requestError } from '@/walletconnect/errors';
 import { expiredOfferError, isExpiredRequest } from '@/walletconnect/expiry';
 import { handleCommand, shouldShowRequestError } from '@/walletconnect/handler';
 import { OFFERS_PAGE } from '@/walletconnect/limits';
 import { useRejectExpiredRequests } from '@/walletconnect/useRejectExpiredRequests';
+import { assertVaultCanAnswer } from '@/walletconnect/vaultRequests';
 import {
   approveChiaNamespace,
   ChiaNamespaceApproval,
@@ -137,7 +141,7 @@ async function activeAccount(): Promise<string | null> {
 }
 
 export function WalletConnectProvider({ children }: { children: ReactNode }) {
-  const { isReadOnly } = useWallet();
+  const { isReadOnly, isVault } = useWallet();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
@@ -221,7 +225,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   );
 
   const handleAndRespond = useCallback(
-    async (request: SessionRequest) => {
+    async (request: SessionRequest, reserveCoins?: boolean) => {
       if (!signClient) {
         console.error('Sign client not initialized');
         return;
@@ -235,6 +239,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
         result = await handleCommand(method, request.params.request.params, {
           promptIfEnabled,
           isReadOnly,
+          reserveCoins,
         });
       } catch (error) {
         const response = requestError(error);
@@ -376,6 +381,24 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
             return;
           }
 
+          if (isVault) {
+            try {
+              await assertVaultCanAnswer(method, parsedParams);
+            } catch (error) {
+              // Nothing else tells the user why nothing happened.
+              const response = requestError(error);
+              addError({ kind: 'walletconnect', reason: response.message });
+              await respondWithError(request, response);
+              return;
+            }
+
+            // Others could have been queued in the meantime.
+            if (!canQueueRequest(pendingRef.current, request.topic)) {
+              await respondWithError(request, TOO_MANY_PENDING_REQUESTS_ERROR);
+              return;
+            }
+          }
+
           const wasEmpty = pendingRef.current.length === 0;
           updatePending((pending) => [...pending, request]);
 
@@ -425,6 +448,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
   }, [
     signClient,
     handleAndRespond,
+    isVault,
     isForActiveWallet,
     respondWithError,
     updatePending,
@@ -482,7 +506,10 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
   // Each request is answered once, even when the dialog's Reject and its close
   // both fire, or the user rejects while an approval runs.
-  const approveRequest = async (request: SessionRequest) => {
+  const approveRequest = async (
+    request: SessionRequest,
+    reserveCoins?: boolean,
+  ) => {
     if (!isQueued(request) || answeringRef.current.has(request.id)) return;
 
     // The request stays queued while it runs, so its dialog stays open.
@@ -506,7 +533,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
       }
 
       if (isActive) {
-        await handleAndRespond(request);
+        await handleAndRespond(request, reserveCoins);
       } else {
         addError({
           kind: 'walletconnect',
@@ -631,7 +658,7 @@ export function WalletConnectProvider({ children }: { children: ReactNode }) {
 
 interface RequestDialogProps {
   request: SessionRequest;
-  approve: (request: SessionRequest) => void;
+  approve: (request: SessionRequest, reserveCoins?: boolean) => void;
   reject: (request: SessionRequest) => void;
   signClient: InstanceType<typeof SignClient> | null;
 }
@@ -759,6 +786,7 @@ function SignCoinSpendsDialog({
   onReadyChange,
 }: CommandDialogProps<'chip0002_signCoinSpends'>) {
   const [summary, setSummary] = useState<TransactionSummary | null>(null);
+  const { isVault } = useWallet();
   const { addError } = useErrors();
 
   const isLoaded = summary !== null;
@@ -768,25 +796,28 @@ function SignCoinSpendsDialog({
   }, [isLoaded, onReadyChange]);
 
   useEffect(() => {
-    const coinSpends =
-      params.coinSpends?.map((coinSpend) => ({
-        coin: {
-          parent_coin_info: coinSpend.coin.parent_coin_info,
-          puzzle_hash: coinSpend.coin.puzzle_hash,
-          amount: coinSpend.coin.amount.toString(),
-        },
-        puzzle_reveal: coinSpend.puzzle_reveal,
-        solution: coinSpend.solution,
-      })) ?? [];
-
     commands
-      .viewCoinSpends({ coin_spends: coinSpends })
+      .viewCoinSpends({
+        coin_spends: signedCoinSpends({ coinSpends: params.coinSpends ?? [] }),
+        for_signing: true,
+      })
       .then((data) => setSummary(data.summary))
       .catch(addError);
   }, [params, addError]);
 
   return summary ? (
-    <TransactionReview summary={summary} source='external' />
+    <div className='space-y-4'>
+      <TransactionReview summary={summary} source='external' />
+      {isVault && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>
+            The site decides when to submit this. Until it&apos;s confirmed or
+            expires, the vault&apos;s coins in it can&apos;t be used for
+            anything else.
+          </Trans>
+        </p>
+      )}
+    </div>
   ) : (
     <div className='p-4 text-center'>Loading transaction summary...</div>
   );
@@ -1010,6 +1041,7 @@ function CreatePartialOfferDialog({
   const xchPrecision = walletState.sync.unit.precision;
   const { offerAsset, requestAsset } = params;
   const { addError } = useErrors();
+  const expiry = useVaultOfferExpiry(params.expiresAt, onParamsChange);
 
   // When the site doesn't say whether the requested CAT is revocable, the
   // wallet uses what it knows about the CAT. That's looked up before the
@@ -1116,7 +1148,10 @@ function CreatePartialOfferDialog({
           </div>
         </div>
       )}
-      <OfferExpiry expiresAt={params.expiresAt} />
+      <OfferExpiry
+        expiresAt={expiry.expiresAt}
+        isVaultDefault={expiry.isDefault}
+      />
     </div>
   );
 }
@@ -1156,6 +1191,8 @@ function CreateOfferDialog({
   onReadyChange,
 }: CommandDialogProps<'chia_createOffer'>) {
   const walletState = useWalletState();
+  const { vault } = useVault();
+  const expiry = useVaultOfferExpiry(params.expiresAt, onParamsChange);
   const prefix = useAddressPrefix();
   const { addError } = useErrors();
   const { requestAssets } = params;
@@ -1265,28 +1302,57 @@ function CreateOfferDialog({
           ))}
         </ul>
       </div>
-      <OfferExpiry expiresAt={params.expiresAt} />
+      {vault?.offer_mode && vault.offer_mode !== 'normal' && (
+        <p className='text-sm text-muted-foreground'>
+          <Trans>
+            This vault first moves what you offer into coins that are only for
+            this offer. It can&apos;t be taken until that&apos;s confirmed.
+          </Trans>
+        </p>
+      )}
+      <OfferExpiry
+        expiresAt={expiry.expiresAt}
+        isVaultDefault={expiry.isDefault}
+      />
     </div>
   );
 }
 
-function PreSplitNote({ fee }: { fee: string | number }) {
+function PreSplitNote({
+  fee,
+  reserveCoins,
+}: {
+  fee: string | number;
+  reserveCoins: boolean;
+}) {
   const { unit } = useWalletState().sync;
   return (
     <div className='mb-3 space-y-1 text-sm'>
       <div className='flex flex-wrap items-center gap-x-3'>
         <span className='font-medium'>
-          <Trans>Split fee, if needed</Trans>
+          {reserveCoins ? (
+            <Trans>Reservation fee</Trans>
+          ) : (
+            <Trans>Split fee, if needed</Trans>
+          )}
         </span>
         <span>
           {formatExactMojos(fee, unit.precision)} {unit.ticker}
         </span>
       </div>
       <p className='text-muted-foreground'>
-        <Trans>
-          Exact coins skip the split. Otherwise, you pay this fee even if nobody
-          takes the offer. The offer stays pending until the split confirms.
-        </Trans>
+        {reserveCoins ? (
+          <Trans>
+            This vault reserves coins even if the amounts match exactly. You pay
+            the reservation fee even if nobody takes the offer.
+          </Trans>
+        ) : (
+          <Trans>
+            Exact coins skip the split. Otherwise, you pay this fee even if
+            nobody takes the offer. The offer stays pending until the split
+            confirms.
+          </Trans>
+        )}
       </p>
     </div>
   );
@@ -1706,7 +1772,7 @@ interface ProposalDialogProps {
  * will connect to and the methods it asked for.
  */
 function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
-  const { wallet } = useWallet();
+  const { wallet, isVault } = useWallet();
   const { proposal, approval } = pending;
   const metadata = proposal.params.proposer.metadata;
   const verified = proposal.verifyContext?.verified;
@@ -1779,6 +1845,11 @@ function ProposalDialog({ pending, approve, reject }: ProposalDialogProps) {
                 networks, it can&apos;t reach the other one.
               </Trans>
             </div>
+            {isVault && (
+              <p className='tone-warning mt-2 rounded-md border px-3 py-2 text-sm'>
+                <Trans>Some apps don&apos;t support vaults yet.</Trans>
+              </p>
+            )}
           </div>
 
           <div>
@@ -1843,7 +1914,13 @@ function RequestDialog({
     unknown
   > | null>(null);
   const [isReady, setIsReady] = useState(true);
-  const { wallet } = useWallet();
+  const { wallet, isVault } = useWallet();
+  const { vault } = useVault();
+  const changeParams = useCallback(
+    (overrides: Record<string, unknown>) =>
+      setParamOverrides((previous) => ({ ...previous, ...overrides })),
+    [],
+  );
   const method = request.params.request.method as WalletConnectCommand;
   const params = request.params.request.params;
   const commandInfo = walletConnectCommands[method];
@@ -1868,10 +1945,6 @@ function RequestDialog({
     method === 'chia_cancelOffer' &&
     (parsedParams as Params<'chia_cancelOffer'>).offChain === true;
 
-  const splitFee =
-    method === 'chia_createOffer'
-      ? (parsedParams as Params<'chia_createOffer'>).preSplitFee
-      : undefined;
   const hasFee = COMMANDS_WITH_FEE.has(method) && !isOffChainCancel;
 
   const metadata = (isOffChainCancel
@@ -1881,6 +1954,17 @@ function RequestDialog({
     description: `Would you like to authorize the "${method.split('_').slice(1).join(' ')}" request?`,
   };
 
+  // Keep this wallet decision outside the site's parameters. Capture it on click,
+  // before checking the session or asking for biometric authentication.
+  const reserveCoins =
+    method === 'chia_createOffer' &&
+    !!vault?.offer_mode &&
+    vault.offer_mode !== 'normal';
+  const splitFee =
+    method === 'chia_createOffer'
+      ? ((parsedParams as Params<'chia_createOffer'>).preSplitFee ??
+        (reserveCoins ? 0 : undefined))
+      : undefined;
   const approveWithFee = useCallback(async () => {
     const hasFeeOverride = feeOverride !== null && hasFee;
 
@@ -1899,11 +1983,11 @@ function RequestDialog({
           },
         },
       };
-      await approve(modifiedRequest);
+      await approve(modifiedRequest, reserveCoins);
     } else {
-      await approve(request);
+      await approve(request, reserveCoins);
     }
-  }, [request, approve, feeOverride, hasFee, paramOverrides]);
+  }, [request, approve, feeOverride, hasFee, paramOverrides, reserveCoins]);
 
   if (!requiresApproval(method, parsedParams)) {
     return null;
@@ -1942,7 +2026,7 @@ function RequestDialog({
             <CommandComponent
               params={parsedParams ?? {}}
               feeMojos={hasFee ? feeOverride : undefined}
-              onParamsChange={setParamOverrides}
+              onParamsChange={changeParams}
               onReadyChange={setIsReady}
             />
           )}
@@ -1950,7 +2034,9 @@ function RequestDialog({
 
         {hasFee && (
           <div className='border-t pt-3'>
-            {splitFee !== undefined && <PreSplitNote fee={splitFee} />}
+            {splitFee !== undefined && (
+              <PreSplitNote fee={splitFee} reserveCoins={reserveCoins} />
+            )}
             <EditableFee
               label={splitFee !== undefined ? t`Offer fee` : undefined}
               suggestedFeeMojos={
@@ -1970,7 +2056,10 @@ function RequestDialog({
           <LoadingButton
             loading={isApproving}
             loadingText={t`Approving`}
-            disabled={!isReady}
+            disabled={
+              !isReady ||
+              (method === 'chia_createOffer' && isVault && !vault?.offer_mode)
+            }
             onClick={async () => {
               setIsApproving(true);
               try {

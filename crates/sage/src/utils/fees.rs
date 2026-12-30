@@ -10,16 +10,19 @@ use chia_wallet_sdk::{
 };
 use sage_api::{FeeTier, FeeTierName};
 use sage_config::InheritedNetwork;
-use sage_wallet::{MadePartialOffer, PreSplitOffer, TakenOffer, coinset_client};
+use sage_wallet::{MadePartialOffer, PreSplitOffer, TakenOffer, VaultCreation, coinset_client};
 use tokio::time::timeout;
 use tracing::warn;
 
-use crate::{Error, Result, Sage};
+use crate::{Error, MadeVaultOperation, Result, Sage};
 
 /// The most times a transaction is rebuilt to find a fee that covers its cost. Each rebuild
 /// raises the fee by what the previous attempt was missing, and the fee never goes down, so it
 /// normally settles within two or three attempts.
 const MAX_FEE_ATTEMPTS: usize = 8;
+
+/// How much more a transaction has to pay than the one that it replaces, or nodes turn it down.
+const MIN_FEE_INCREASE: u64 = 10_000_000;
 
 /// The fee rate, in mojos per cost, that a transaction is priced at when the wallet calculates
 /// its fee. It's the minimum at which farmers that enforce a minimum block fee include it in a
@@ -91,6 +94,18 @@ impl PricedTransaction for MadePartialOffer {
     }
 }
 
+impl PricedTransaction for VaultCreation {
+    fn priced_coin_spends(&self) -> Cow<'_, [CoinSpend]> {
+        Cow::Borrowed(&self.coin_spends)
+    }
+}
+
+impl PricedTransaction for MadeVaultOperation {
+    fn priced_coin_spends(&self) -> Cow<'_, [CoinSpend]> {
+        Cow::Borrowed(&self.coin_spends)
+    }
+}
+
 /// Only the transaction that splits an offer's coins is priced, since the offer's own cost
 /// isn't known until it's taken. If nothing needed splitting, there's nothing to pay for.
 impl PricedTransaction for PreSplitOffer {
@@ -130,6 +145,11 @@ impl CostRules {
         Ok((cost, paid_fee(&conditions)?))
     }
 
+    /// The fee that the coin spends pay.
+    pub(crate) fn fee(&self, coin_spends: &[CoinSpend]) -> Result<u64> {
+        self.price(coin_spends).map(|(_, fee)| fee)
+    }
+
     /// The cost the mempool charges for the coin spends, or `None` if they aren't a complete
     /// transaction, such as one side of an offer. It's the cost the fee is priced against.
     pub(crate) fn cost(&self, coin_spends: &[CoinSpend]) -> Option<u64> {
@@ -147,6 +167,17 @@ fn paid_fee(conditions: &OwnedSpendBundleConditions) -> Result<u64> {
         .ok_or_else(|| {
             Error::InvalidAmount("the transaction creates more than it spends".to_string())
         })
+}
+
+/// The least that a transaction with the given cost has to pay to replace one that nodes already have.
+/// They only take one that pays both enough more in total and more for its cost.
+fn lowest_replacement_fee(replaced: (u64, u64), cost: u64) -> u64 {
+    let (replaced_cost, replaced_fee) = replaced;
+    let same_rate = u128::from(replaced_fee) * u128::from(cost) / u128::from(replaced_cost.max(1));
+
+    replaced_fee
+        .saturating_add(MIN_FEE_INCREASE)
+        .max(u64::try_from(same_rate + 1).unwrap_or(u64::MAX))
 }
 
 /// What's left of `amount` once `fee` is taken out of it, for a transaction whose fee is
@@ -300,31 +331,29 @@ impl Sage {
     }
 
     /// Starts pricing a transaction with a fee of `fee`, and at `fee_per_cost` mojos per cost
-    /// if it's set. Use it through [`build_with_fee`].
+    /// if it's set. If it replaces a transaction that nodes may already have, those are the coin
+    /// spends in `replaced`, which is empty otherwise. Use it through [`build_with_fee`].
     pub(crate) async fn fee_pricer(
         &self,
         fee: u64,
         fee_per_cost: Option<f64>,
+        replaced: &[CoinSpend],
     ) -> Result<FeePricer> {
-        let Some(fee_per_cost) = fee_per_cost else {
-            return Ok(FeePricer {
-                fee,
-                rate: None,
-                attempts: 0,
-            });
-        };
-
-        if !fee_per_cost.is_finite() || fee_per_cost < 0.0 {
+        if let Some(fee_per_cost) = fee_per_cost
+            && (!fee_per_cost.is_finite() || fee_per_cost < 0.0)
+        {
             return Err(Error::InvalidAmount(format!(
                 "fee per cost must be a non-negative number, not {fee_per_cost}"
             )));
         }
 
-        Ok(FeePricer {
-            fee,
-            rate: Some((fee_per_cost, self.cost_rules().await?)),
-            attempts: 0,
-        })
+        let rules = if fee_per_cost.is_some() || !replaced.is_empty() {
+            Some(self.cost_rules().await?)
+        } else {
+            None
+        };
+
+        FeePricer::new(fee, fee_per_cost, rules, replaced)
     }
 }
 
@@ -333,20 +362,45 @@ impl Sage {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FeePricer {
     fee: u64,
-    rate: Option<(f64, CostRules)>,
+    fee_per_cost: Option<f64>,
+    /// Only needed if the fee depends on the cost.
+    rules: Option<CostRules>,
+    /// The cost and fee of the transaction that this one replaces.
+    replaced: Option<(u64, u64)>,
     attempts: usize,
 }
 
 impl FeePricer {
+    fn new(
+        fee: u64,
+        fee_per_cost: Option<f64>,
+        rules: Option<CostRules>,
+        replaced: &[CoinSpend],
+    ) -> Result<Self> {
+        let replaced = match rules {
+            Some(rules) if !replaced.is_empty() => Some(rules.price(replaced)?),
+            _ => None,
+        };
+
+        Ok(Self {
+            fee,
+            fee_per_cost,
+            rules,
+            replaced,
+            attempts: 0,
+        })
+    }
+
     /// The fee to build the next attempt with.
     pub(crate) fn fee(&self) -> u64 {
         self.fee
     }
 
     /// Returns whether the transaction's fee covers its cost. If it doesn't, the fee is raised
-    /// by the difference for the next attempt.
+    /// by the difference for the next attempt. An exact fee is left to the user, so it's an error if
+    /// that's too low to replace what it's supposed to, once it's known what would be enough.
     pub(crate) fn covers(&mut self, transaction: &impl PricedTransaction) -> Result<bool> {
-        let Some((fee_per_cost, rules)) = self.rate else {
+        let Some(rules) = self.rules else {
             return Ok(true);
         };
 
@@ -357,9 +411,19 @@ impl FeePricer {
         }
 
         let (cost, paid) = rules.price(&coin_spends)?;
-        let needed = fee_for_cost(cost, fee_per_cost);
+        let lowest_fee = self
+            .replaced
+            .map_or(0, |replaced| lowest_replacement_fee(replaced, cost));
+        let needed = self.fee_per_cost.map_or(lowest_fee, |fee_per_cost| {
+            fee_for_cost(cost, fee_per_cost).max(lowest_fee)
+        });
 
         if paid >= needed {
+            // Another coin can make the transaction cost more, so this is only known by now.
+            if self.fee_per_cost.is_none() && self.attempts > 0 {
+                return Err(Error::VaultFeeNotRaised(paid));
+            }
+
             return Ok(true);
         }
 
@@ -389,11 +453,23 @@ impl FeePricer {
 /// stops at the first attempt whose fee covers its cost. Since a higher fee can change which
 /// coins are selected, that fee can be a little more than the final coins need.
 ///
+/// If it replaces a transaction that nodes may already have, `replacing` is followed by the coin
+/// spends of that one, or an empty slice if there turns out not to be one. With a fee rate, it also
+/// pays enough for nodes to take it instead then. Without one, `$base_fee` is never changed. If
+/// that's too low, it's only rebuilt to find out what would be enough, which the error says.
+///
 /// It's a macro rather than a function taking an async closure, since the futures of async
 /// closures that borrow aren't `Send`, which the RPC server needs.
 macro_rules! build_with_fee {
-    ($sage:expr, $base_fee:expr, $fee_per_cost:expr, |$fee:ident| $build:expr) => {{
-        let mut pricer = $sage.fee_pricer($base_fee, $fee_per_cost).await?;
+    ($sage:expr, $base_fee:expr, $fee_per_cost:expr, |$fee:ident| $build:expr) => {
+        build_with_fee!($sage, $base_fee, $fee_per_cost, replacing & [], |$fee| {
+            $build
+        })
+    };
+    ($sage:expr, $base_fee:expr, $fee_per_cost:expr, replacing $replaced:expr, |$fee:ident| $build:expr) => {{
+        let mut pricer = $sage
+            .fee_pricer($base_fee, $fee_per_cost, $replaced)
+            .await?;
 
         loop {
             let $fee = pricer.fee();
@@ -417,6 +493,105 @@ mod tests {
         assert_eq!(amount_after_fee(1_000, 300).ok(), Some(700));
         assert!(amount_after_fee(1_000, 1_000).is_err());
         assert!(amount_after_fee(1_000, 1_001).is_err());
+    }
+
+    /// Coins that anyone can spend, which create `created` between them.
+    fn spends(coins: u8, amount: u64, created: u64) -> Vec<CoinSpend> {
+        let mut allocator = Allocator::new();
+        let mut spends = Vec::new();
+
+        for id in 0..coins {
+            let conditions = if id == 0 && created > 0 {
+                Conditions::new().create_coin(Bytes32::default(), created, Memos::None)
+            } else {
+                Conditions::new()
+            };
+            let solution = conditions
+                .to_clvm(&mut allocator)
+                .expect("it can be allocated");
+
+            spends.push(CoinSpend::new(
+                Coin::new(Bytes32::new([id; 32]), 1_u8.tree_hash().into(), amount),
+                Program::from(vec![1]),
+                Program::from_clvm(&allocator, solution).expect("it can be serialized"),
+            ));
+        }
+
+        spends
+    }
+
+    fn rules() -> CostRules {
+        CostRules {
+            constants: &MAINNET_CONSTANTS,
+            height: Some(8_000_000),
+        }
+    }
+
+    #[test]
+    fn test_lowest_replacement_fee() {
+        // The same cost only has to pay the least that's more.
+        assert_eq!(lowest_replacement_fee((1_000, 500), 1_000), 10_000_500);
+        assert_eq!(lowest_replacement_fee((1_000, 0), 5_000), 10_000_000);
+
+        // Twice the cost has to pay more than twice as much, even though that's far above it.
+        let paid = 100_000_000;
+        assert_eq!(lowest_replacement_fee((1_000, paid), 2_000), 200_000_001);
+        assert_eq!(lowest_replacement_fee((1_000, paid), 500), 110_000_000);
+        assert_eq!(lowest_replacement_fee((3, paid), 10), 333_333_334);
+        assert_eq!(lowest_replacement_fee((1, u64::MAX), 2), u64::MAX);
+    }
+
+    #[test]
+    fn test_replacing_with_a_higher_cost() -> Result<()> {
+        let amount = 1_000_000_000;
+        let replaced = spends(1, amount, amount - 100_000_000);
+        let (replaced_cost, replaced_fee) = rules().price(&replaced)?;
+        assert_eq!(replaced_fee, 100_000_000);
+
+        // It takes another coin now, so it's not enough to pay a bit more in total.
+        let build = |fee| spends(3, amount, 3 * amount - fee);
+        let (cost, _) = rules().price(&build(0))?;
+        let same_rate = 100_000_000 * cost / replaced_cost;
+        assert!(
+            same_rate > 110_000_000,
+            "{cost} isn't enough above {replaced_cost}"
+        );
+
+        let mut pricer = FeePricer::new(0, Some(0.0), Some(rules()), &replaced)?;
+        while !pricer.covers(&build(pricer.fee()))? {}
+        let paid = rules().fee(&build(pricer.fee()))?;
+        assert!(
+            paid > same_rate && paid < same_rate + 1_000_000,
+            "{paid}, not {same_rate}"
+        );
+
+        // An exact fee isn't changed.
+        let exact = |fee, build: &dyn Fn(u64) -> Vec<CoinSpend>| -> Result<u64> {
+            let mut pricer = FeePricer::new(fee, None, Some(rules()), &replaced)?;
+            while !pricer.covers(&build(pricer.fee()))? {}
+            Ok(pricer.fee())
+        };
+        assert_eq!(exact(paid, &build)?, paid);
+
+        // If it's too low, the error says what's enough, even if that takes another coin.
+        let build_with_more = |fee| {
+            let coins = if fee < 110_000_000 { 1 } else { 3 };
+            spends(coins, amount, u64::from(coins) * amount - fee)
+        };
+        for fee in [0, 110_000_000, paid - 1] {
+            for build in [&build as &dyn Fn(u64) -> Vec<CoinSpend>, &build_with_more] {
+                let result = exact(fee, build);
+                assert!(
+                    matches!(result, Err(Error::VaultFeeNotRaised(least)) if least == paid),
+                    "{result:?}, not {paid}"
+                );
+            }
+        }
+
+        // Without anything to replace, it's not looked at.
+        let mut pricer = FeePricer::new(5, None, None, &[])?;
+        assert!(pricer.covers(&build(5))?);
+        Ok(())
     }
 
     fn estimate(estimates: [u64; 3], current_fee_rate: Option<f64>) -> GetFeeEstimateResponse {

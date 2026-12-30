@@ -22,7 +22,11 @@ use chia_wallet_sdk::{
 use futures_util::{StreamExt, future::BoxFuture, stream};
 use sage_config::TESTNET11;
 use sage_database::{Database, Derivation, SharedDatabase};
-use sqlx::{SqlitePool, migrate};
+use sqlx::{
+    SqlitePool, migrate,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+};
+use tempfile::TempDir;
 use tokio::{
     net::TcpListener,
     sync::{
@@ -35,8 +39,8 @@ use tokio_tungstenite::{accept_async, connect_async};
 use tracing::debug;
 
 use crate::{
-    MempoolSource, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts,
-    Transaction, Wallet, WalletError, WalletKind, WalletPeer, insert_transaction, run_conditions,
+    MempoolSource, PeerState, SyncCommand, SyncEvent, SyncManager, SyncOptions, Timeouts, Wallet,
+    WalletError, WalletKind, WalletPeer, run_conditions, vault_p2_puzzle_hash,
 };
 
 /// A spend of a coin whose puzzle outputs the given conditions, for transactions that a
@@ -71,14 +75,14 @@ pub fn assert_before_seconds(coin_spends: &[CoinSpend]) -> anyhow::Result<Vec<u6
     Ok(timestamps)
 }
 
-static INDEX: Mutex<u32> = Mutex::const_new(0);
-
 #[derive(Debug)]
 pub struct TestWallet {
     pub sim: Arc<PeerSimulator>,
     pub agg_sig: AggSigConstants,
     pub peer: Peer,
     pub pool: SqlitePool,
+    /// Where the wallet's databases are.
+    pub folder: TempDir,
     pub wallet: Arc<Wallet>,
     pub master_sk: SecretKey,
     pub puzzle_hash: Bytes32,
@@ -124,30 +128,12 @@ impl TestWallet {
         key_index: u32,
         options: SyncOptions,
     ) -> anyhow::Result<Self> {
-        let db_index = {
-            let mut lock = INDEX.lock().await;
-            let index = *lock;
-            *lock += 1;
-            index
-        };
-        let pool =
-            SqlitePool::connect(&format!("file:testdb{db_index}?mode=memory&cache=shared")).await?;
-        migrate!("../../migrations").run(&pool).await?;
-        let db = Database::new(pool.clone());
-        db.run_rust_migrations("TXCH".to_string()).await?;
-
-        let shared_pool = SqlitePool::connect(&format!(
-            "file:testshareddb{db_index}?mode=memory&cache=shared"
-        ))
-        .await?;
-        migrate!("../../migrations").run(&shared_pool).await?;
-        let shared_db = SharedDatabase::new(shared_pool);
+        let (folder, pool, db, shared_db) = test_databases().await?;
 
         let sk = BlsPair::default().sk.derive_unhardened(key_index);
         let pk = sk.public_key();
         let fingerprint = pk.get_fingerprint();
         let intermediate_pk = master_to_wallet_unhardened_intermediate(&pk);
-        let genesis_challenge = TESTNET11_CONSTANTS.genesis_challenge;
 
         let intermediate_hardened_sk = master_to_wallet_hardened_intermediate(&sk);
 
@@ -185,13 +171,78 @@ impl TestWallet {
             sim.lock().await.new_coin(puzzle_hash.into(), balance);
         }
 
+        let mut test = Self::connect(
+            sim,
+            folder,
+            pool,
+            db,
+            shared_db,
+            fingerprint,
+            WalletKind::Bls { intermediate_pk },
+            sk,
+            [puzzle_hash.into(), hardened_puzzle_hash.into()],
+            key_index,
+            options,
+        )
+        .await?;
+
+        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+        assert_eq!(
+            test.wallet.db.xch_balance().await?,
+            balance as u128 + existing_balance
+        );
+
+        Ok(test)
+    }
+
+    /// Opens a vault as a wallet on the same simulator, with the keys that Sage has for it.
+    pub async fn vault(&self, launcher_id: Bytes32, keys: Vec<PublicKey>) -> anyhow::Result<Self> {
+        let (folder, pool, db, shared_db) = test_databases().await?;
+        let puzzle_hash = vault_p2_puzzle_hash(launcher_id, 0);
+
+        let mut test = Self::connect(
+            self.sim.clone(),
+            folder,
+            pool,
+            db,
+            shared_db,
+            self.index + 1000,
+            WalletKind::Vault { launcher_id, keys },
+            self.master_sk.clone(),
+            [puzzle_hash, puzzle_hash],
+            self.index + 1000,
+            self.options,
+        )
+        .await?;
+
+        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
+            .await;
+
+        Ok(test)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect(
+        sim: Arc<PeerSimulator>,
+        folder: TempDir,
+        pool: SqlitePool,
+        db: Database,
+        shared_db: SharedDatabase,
+        fingerprint: u32,
+        kind: WalletKind,
+        master_sk: SecretKey,
+        [puzzle_hash, hardened_puzzle_hash]: [Bytes32; 2],
+        index: u32,
+        options: SyncOptions,
+    ) -> anyhow::Result<Self> {
         let state = Arc::new(Mutex::new(PeerState::default()));
         let wallet = Arc::new(Wallet::new(
             db,
             shared_db,
             fingerprint,
-            WalletKind::Bls { intermediate_pk },
-            genesis_challenge,
+            kind,
+            TESTNET11_CONSTANTS.genesis_challenge,
             AggSigConstants::new(TESTNET11_CONSTANTS.agg_sig_me_additional_data),
             None,
         ));
@@ -217,31 +268,23 @@ impl TestWallet {
 
         tokio::spawn(sync_manager.sync());
 
-        let mut test = TestWallet {
+        Ok(TestWallet {
             sim,
             agg_sig: AggSigConstants::new(TESTNET11_CONSTANTS.agg_sig_me_additional_data),
             peer,
             pool,
+            folder,
             wallet,
-            master_sk: sk,
-            puzzle_hash: puzzle_hash.into(),
-            hardened_puzzle_hash: hardened_puzzle_hash.into(),
+            master_sk,
+            puzzle_hash,
+            hardened_puzzle_hash,
             sender,
             events,
-            index: key_index,
+            index,
             state,
             options,
             mempool,
-        };
-
-        test.consume_until(|event| matches!(event, SyncEvent::Subscribed))
-            .await;
-        assert_eq!(
-            test.wallet.db.xch_balance().await?,
-            balance as u128 + existing_balance
-        );
-
-        Ok(test)
+        })
     }
 
     pub async fn resync(&mut self) -> anyhow::Result<()> {
@@ -269,15 +312,10 @@ impl TestWallet {
     pub async fn push_bundle(&self, spend_bundle: SpendBundle) -> anyhow::Result<()> {
         let peer = self.state.lock().await.acquire_peer().expect("no peer");
 
-        let subscriptions = insert_transaction(
-            &self.wallet.db,
-            &peer,
-            TESTNET11_CONSTANTS.genesis_challenge,
-            spend_bundle.name(),
-            Transaction::from_coin_spends(spend_bundle.coin_spends)?,
-            spend_bundle.aggregated_signature,
-        )
-        .await?;
+        let subscriptions = self
+            .wallet
+            .insert_submitted_transaction(&peer, spend_bundle, true)
+            .await?;
 
         self.sender
             .send(SyncCommand::SubscribeCoins {
@@ -335,6 +373,35 @@ impl TestWallet {
     }
 }
 
+/// Empty databases for a wallet, and the one that it shares with others, in a folder that's removed
+/// once it's dropped. They're files like the app's, because connections to a database in memory lock
+/// each other out of tables, which fails with a deadlock instead of waiting.
+pub async fn test_databases() -> anyhow::Result<(TempDir, SqlitePool, Database, SharedDatabase)> {
+    let folder = tempfile::tempdir()?;
+
+    let pool = test_pool(&folder, "wallet").await?;
+    let db = Database::new(pool.clone());
+    db.run_rust_migrations("TXCH".to_string()).await?;
+
+    let shared_db = SharedDatabase::new(test_pool(&folder, "shared").await?);
+
+    Ok((folder, pool, db, shared_db))
+}
+
+async fn test_pool(folder: &TempDir, name: &str) -> anyhow::Result<SqlitePool> {
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(folder.path().join(format!("{name}.sqlite")))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Off)
+            .busy_timeout(Duration::from_mins(1)),
+    )
+    .await?;
+    migrate!("../../migrations").run(&pool).await?;
+    Ok(pool)
+}
+
 pub fn default_test_options() -> SyncOptions {
     SyncOptions {
         target_peers: 0,
@@ -352,6 +419,7 @@ pub fn default_test_options() -> SyncOptions {
             puzzle_delay: Duration::from_millis(100),
             transaction_delay: Duration::from_millis(100),
             offer_delay: Duration::from_millis(100),
+            vault_operation_delay: Duration::from_millis(100),
             ..Default::default()
         },
         testing: true,

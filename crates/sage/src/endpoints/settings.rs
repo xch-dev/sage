@@ -11,7 +11,7 @@ use sage_api::{
     SetSelectedTheme, SetSelectedThemeResponse, SetTargetPeers, SetTargetPeersResponse,
     SetTransactionExpiration, SetTransactionExpirationResponse,
 };
-use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, RpcAccess, TESTNET11};
+use sage_config::{MAINNET, MIN_TRANSACTION_EXPIRATION, RpcAccess, TESTNET11, WalletKind};
 use sage_wallet::SyncCommand;
 use tracing::Level;
 
@@ -136,6 +136,10 @@ impl Sage {
             .find(|w| w.fingerprint == req.fingerprint)
             .ok_or(Error::UnknownFingerprint)?;
 
+        if matches!(config.kind, WalletKind::Vault { .. }) && config.network != req.name {
+            return Err(Error::VaultNetwork);
+        }
+
         config.network = req.name;
 
         self.save_config()?;
@@ -216,6 +220,11 @@ impl Sage {
         else {
             return Err(Error::UnknownFingerprint);
         };
+
+        if req.change_address.is_some() && matches!(wallet_config.kind, WalletKind::Vault { .. }) {
+            return Err(Error::VaultChangeAddress);
+        }
+
         wallet_config.change_address = req.change_address;
         self.save_config()?;
         self.switch_wallet().await?;

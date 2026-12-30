@@ -186,6 +186,23 @@ gate_requests! {
     GenerateMnemonic { ; use_24_words }
     ImportWallet { ; name key derivation_index hardened unhardened save_secrets login emoji }
     ImportWatchWallet { ; name addresses login emoji }
+    FindVaults { ; query time_limit }
+    GetVaultPayers {}
+    CreateVault { auto_submit: submits; name custody_keys custody_threshold recovery_keys recovery_threshold save_recovery_keys recovery_wait payer fee fee_per_cost emoji }
+    RaiseVaultOperationFee { auto_submit: submits; fee fee_per_cost }
+    CancelVaultOperation { auto_submit: submits; fee fee_per_cost }
+    ChangeVaultKeys { auto_submit: submits; custody_keys custody_threshold recovery_keys recovery_threshold save_recovery_keys recovery_wait payer fee fee_per_cost }
+    StartVaultRecovery { auto_submit: submits; recovery_keys custody_keys custody_threshold payer fee fee_per_cost }
+    ContinueVaultRecovery { ; recovery_keys }
+    StopVaultRecovery { auto_submit: submits; recovery_keys recovery_threshold save_recovery_keys payer fee fee_per_cost }
+    FinishVaultRecovery { auto_submit: submits; payer fee fee_per_cost accept_unknown_keys when_ready }
+    AcknowledgeVaultRecovery {}
+    ImportVault { ; name vault_id recovery_kit key login emoji }
+    GetVault {}
+    AddVaultKey { ; key }
+    GetVaultRecoveryKit {}
+    GetReservedCoins {}
+    TakeBackReservedCoins { auto_submit: submits; coin_ids fee fee_per_cost }
     AddWatchAddresses { fingerprint: wallet; addresses }
     RemoveWatchAddresses { fingerprint: wallet; addresses }
     DeleteWallet { fingerprint: wallet; delete_keys }
@@ -198,7 +215,7 @@ gate_requests! {
     GetKey { fingerprint: wallet }
     GetKeys {}
     AddKey { ; key }
-    DeleteKey { fingerprint: wallet }
+    DeleteKey { fingerprint: wallet; delete_vault_key }
     GetSecretKey { fingerprint: wallet }
     GetSyncStatus {}
     GetVersion {}
@@ -305,12 +322,12 @@ gate_requests! {
         selected_coin_ids fee_per_cost
     }
     SignCoinSpends { auto_submit: never_submits; coin_spends partial aggregated_signature }
-    ViewCoinSpends { ; coin_spends }
+    ViewCoinSpends { ; coin_spends for_signing }
     SubmitTransaction { ; spend_bundle }
     MakeOffer {
         receive_address: recipients, confirmed_handles: confirmations;
         requested_assets offered_assets fee expires_at_second auto_import coin_ids
-        pre_split_fee pre_split_fee_per_cost require_explicit_terms
+        pre_split_fee pre_split_fee_per_cost require_explicit_terms never_expires reserve_coins
     }
     MakePartialOffer {
         ;

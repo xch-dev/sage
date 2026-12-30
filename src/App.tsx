@@ -28,6 +28,7 @@ import { PromptTurnProvider } from './contexts/PromptTurnContext';
 import { SafeAreaProvider } from './contexts/SafeAreaContext';
 import { UpdateProvider } from './contexts/UpdateContext';
 import { WalletConnectProvider } from './contexts/WalletConnectContext';
+import { VaultProvider } from './contexts/VaultContext';
 import { WalletProvider } from './contexts/WalletContext';
 import { StartupError } from './components/StartupError';
 import useInitialization from './hooks/useInitialization';
@@ -37,9 +38,12 @@ import { loadCatalog } from './i18n';
 import Addresses from './pages/Addresses';
 import AddWallet from './pages/AddWallet';
 import CollectionMetaData from './pages/CollectionMetaData';
+import { ChangeVaultKeys } from './pages/ChangeVaultKeys';
 import CreateProfile from './pages/CreateProfile';
+import CreateVault from './pages/CreateVault';
 import CreateWallet from './pages/CreateWallet';
 import { DidList } from './pages/DidList';
+import ImportVault from './pages/ImportVault';
 import ImportWallet from './pages/ImportWallet';
 import ImportWatchWallet from './pages/ImportWatchWallet';
 import IssueToken from './pages/IssueToken';
@@ -47,6 +51,7 @@ import Login from './pages/Login';
 import { MakeOffer } from './pages/MakeOffer';
 import MintNft from './pages/MintNft';
 import { MintOption } from './pages/MintOption';
+import NewVault from './pages/NewVault';
 import Nft from './pages/Nft';
 import { NftList } from './pages/NftList';
 import { Offer } from './pages/Offer';
@@ -55,6 +60,8 @@ import Option from './pages/Option';
 import { OptionList } from './pages/OptionList';
 import PeerList from './pages/PeerList';
 import QRScanner from './pages/QrScanner';
+import { RecoverVault } from './pages/RecoverVault';
+import { ReplaceRecoveryKey } from './pages/ReplaceRecoveryKey';
 import { SavedOffer } from './pages/SavedOffer';
 import Send from './pages/Send';
 import Settings from './pages/Settings';
@@ -63,6 +70,7 @@ import Token from './pages/Token';
 import { TokenList } from './pages/TokenList';
 import Transaction from './pages/Transaction';
 import { Transactions } from './pages/Transactions';
+import { VaultKeys } from './pages/VaultKeys';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
 import { AgentApprovals } from '@/components/AgentApprovals';
@@ -111,8 +119,11 @@ const router = createHashRouter(
       <Route path='/' element={<Login />} />
       <Route path='/add' element={<AddWallet />} />
       <Route path='/create' element={<CreateWallet />} />
+      <Route path='/create/vault' element={<CreateVault />} />
       <Route path='/import' element={<ImportWallet />} />
       <Route path='/import/addresses' element={<ImportWatchWallet />} />
+      <Route path='/import/vault' element={<ImportVault />} />
+      <Route path='/vault/new' element={<NewVault />} />
       <Route path='/wallet' element={<Wallet />}>
         <Route path='' element={<TokenList />} />
         <Route path='token/:asset_id' element={<Token />} />
@@ -152,6 +163,12 @@ const router = createHashRouter(
         <Route path='make' element={<MakeOffer />} />
         <Route path='view/:offer' element={<Offer />} />
         <Route path='view_saved/:offer_id' element={<SavedOffer />} />
+      </Route>
+      <Route path='/keys' element={<Wallet />}>
+        <Route path='' element={<VaultKeys />} />
+        <Route path='change' element={<ChangeVaultKeys />} />
+        <Route path='recover' element={<RecoverVault />} />
+        <Route path='replace-recovery' element={<ReplaceRecoveryKey />} />
       </Route>
       <Route path='/apps' element={<Wallet />}>
         <Route
@@ -232,22 +249,24 @@ function AppInner() {
       <I18nProvider i18n={i18n}>
         <HandleChangeDialog />
         <WalletProvider>
-          <RustThemeSync />
-          <PeerProvider>
-            <AppsProvider>
-              <PromptTurnProvider>
-                {/* Outside WalletConnect, whose requests show what they're worth. */}
-                <PriceProvider>
-                  <WalletConnectProvider>
-                    <UpdateProvider>
-                      <RouterProvider router={router} />
-                    </UpdateProvider>
-                  </WalletConnectProvider>
-                </PriceProvider>
-                {supportsSageApps && <AgentApprovals />}
-              </PromptTurnProvider>
-            </AppsProvider>
-          </PeerProvider>
+          <VaultProvider>
+            <RustThemeSync />
+            <PeerProvider>
+              <AppsProvider>
+                <PromptTurnProvider>
+                  {/* Outside WalletConnect, whose requests show what they're worth. */}
+                  <PriceProvider>
+                    <WalletConnectProvider>
+                      <UpdateProvider>
+                        <RouterProvider router={router} />
+                      </UpdateProvider>
+                    </WalletConnectProvider>
+                  </PriceProvider>
+                  {supportsSageApps && <AgentApprovals />}
+                </PromptTurnProvider>
+              </AppsProvider>
+            </PeerProvider>
+          </VaultProvider>
         </WalletProvider>
       </I18nProvider>
     )

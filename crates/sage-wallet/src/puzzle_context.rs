@@ -31,7 +31,7 @@ impl PuzzleContext {
         genesis_challenge: Bytes32,
         kind: &ChildKind,
     ) -> Result<Self, WalletError> {
-        match kind {
+        match kind.asset() {
             ChildKind::Nft { info, .. } => {
                 let minter_hash =
                     fetch_minter_hash(peer, genesis_challenge, info.launcher_id).await?;
@@ -243,7 +243,7 @@ pub async fn fetch_option(
         &parent.solution,
         underlying.coin,
     ) {
-        Ok(kind) => kind,
+        Ok(kind) => kind.without_purpose(),
         Err(error) => {
             warn!("Failed to parse underlying coin kind: {error}");
             return Ok(None);

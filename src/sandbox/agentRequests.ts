@@ -138,6 +138,7 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
           fee: '0',
           feeTicker: 'TXCH',
           preSplitFee: null,
+          reservesCoins: false,
           expiresAtSecond: null,
         },
       };

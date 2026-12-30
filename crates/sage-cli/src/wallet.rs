@@ -119,6 +119,9 @@ async fn status(client: &Client, json: bool) -> Result<()> {
     if matches!(wallet.kind, WalletKind::Watch { .. }) {
         println!("Kind:     watch-only");
     }
+    if let WalletKind::Vault { vault_id, .. } = &wallet.kind {
+        println!("Kind:     vault ({vault_id})");
+    }
     println!("Network:  {}", wallet.network_id);
     println!(
         "Balance:  {} {} spendable",

@@ -4,7 +4,7 @@ use chia_wallet_sdk::{
         bls::{master_to_wallet_hardened, master_to_wallet_unhardened, sign},
         puzzle_types::{DeriveSynthetic, Proof},
     },
-    driver::{P2DelegatedConditionsLayer, P2OneOfManyLayer},
+    driver::{P2ConditionsOrSingleton, P2DelegatedConditionsLayer, P2OneOfManyLayer, P2Singleton},
     prelude::*,
     types::MerkleTree,
 };
@@ -19,7 +19,7 @@ use sage_api::{
     },
 };
 use sage_database::{AssetFilter, CoinFilterMode, CoinSortMode, DeserializePrimitive, P2Puzzle};
-use sage_wallet::{Status, WalletError, submit_to_peers};
+use sage_wallet::{Status, VaultSpender, VaultStatus, WalletError, WalletKind, submit_to_peers};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -114,6 +114,23 @@ impl Sage {
                     .root(),
                 )
                 .construct_puzzle(&mut ctx)?,
+                P2Puzzle::Vault { nonce } => {
+                    // Only the solution depends on the vault's current coin and what it signs.
+                    let nothing = Spend::new(NodePtr::NIL, NodePtr::NIL);
+                    P2Singleton::new(wallet.launcher_id()?, nonce as usize)
+                        .spend(&mut ctx, Bytes32::default(), 1, nothing)?
+                        .puzzle
+                }
+                P2Puzzle::VaultReserved(reserved) => {
+                    let nothing = Spend::new(NodePtr::NIL, NodePtr::NIL);
+                    P2ConditionsOrSingleton::new(
+                        wallet.launcher_id()?,
+                        reserved.nonce as usize,
+                        reserved.fixed_conditions_hash,
+                    )
+                    .p2_singleton_spend(&mut ctx, Bytes32::default(), 1, nothing)?
+                    .puzzle
+                }
                 P2Puzzle::External => return Err(WalletError::WatchOnly.into()),
             };
 
@@ -181,11 +198,22 @@ impl Sage {
             .asset_balance(asset_filter(req.kind, req.asset_id)?)
             .await?;
 
-        // A watch wallet can't sign for its coins, so none of them can be spent.
-        let (spendable, spendable_coin_count) = if self.is_watch_only() {
-            (0, 0)
-        } else {
+        // Custody keys can stop a recovery even while ordinary spends are unavailable.
+        // Use the same checks as a send, without waiting for a peer to sync the vault.
+        let can_spend = match &wallet.kind {
+            WalletKind::Watch => false,
+            WalletKind::Bls { .. } => true,
+            WalletKind::Vault { launcher_id, keys } => {
+                let status =
+                    VaultStatus::load(&mut wallet.db.read_tx().await?, *launcher_id).await?;
+                !wallet.db.is_vault_changing().await?
+                    && VaultSpender::new(*launcher_id, &status, keys).is_ok()
+            }
+        };
+        let (spendable, spendable_coin_count) = if can_spend {
             (balance.selectable, balance.selectable_coin_count)
+        } else {
+            (0, 0)
         };
 
         Ok(GetAssetBalanceResponse {
@@ -273,9 +301,9 @@ impl Sage {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
         let spend_bundle = rust_bundle(req.spend_bundle)?;
-        // This endpoint broadcasts before queueing. Check the draft first and keep
-        // the wallet's handle history out of the response to the requesting app.
-        let Ok(checked) = self
+        // Check before either queueing or broadcasting. Keep the wallet's
+        // handle history out of the response to the requesting app.
+        let Ok(mut checked) = self
             .check_submission(&spend_bundle.coin_spends, SubmissionMode::Immediate)
             .await
         else {
@@ -290,10 +318,22 @@ impl Sage {
 
         let transaction_id = spend_bundle.name();
 
+        // What a vault signed can still be confirmed after a peer turns it down, so it's saved
+        // whatever happens.
+        let is_vault_transaction = wallet.is_vault_transaction(&spend_bundle).await?;
+
+        if is_vault_transaction {
+            // The queue retries with an updated vault coin even if this peer refuses it.
+            self.submit_rechecked(spend_bundle.clone(), false, &spends, checked.take())
+                .await?;
+        }
+
         match submit_to_peers(&peers, spend_bundle.clone()).await? {
             Status::Pending(status) => {
-                self.submit_rechecked(spend_bundle, &spends, checked)
-                    .await?;
+                if !is_vault_transaction {
+                    self.submit_rechecked(spend_bundle, false, &spends, checked)
+                        .await?;
+                }
 
                 info!("Successfully submitted and inserted transaction {transaction_id}");
 

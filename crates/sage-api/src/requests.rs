@@ -7,6 +7,7 @@ mod offers;
 mod settings;
 mod splash;
 mod transactions;
+mod vaults;
 mod xchandles;
 
 pub use action_system::*;
@@ -18,6 +19,7 @@ pub use offers::*;
 pub use settings::*;
 pub use splash::*;
 pub use transactions::*;
+pub use vaults::*;
 pub use xchandles::*;
 
 pub mod wallet_connect;

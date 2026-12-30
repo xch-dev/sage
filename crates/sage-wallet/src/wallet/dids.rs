@@ -109,10 +109,15 @@ impl Wallet {
 mod tests {
     use std::time::Duration;
 
-    use crate::TestWallet;
-
+    use chia_wallet_sdk::{
+        driver::{HashedPtr, Launcher},
+        prelude::*,
+        test::BlsPair,
+    };
     use test_log::test;
-    use tokio::time::sleep;
+    use tokio::time::{sleep, timeout};
+
+    use crate::{TestWallet, push};
 
     #[test(tokio::test)]
     async fn test_create_did() -> anyhow::Result<()> {
@@ -274,6 +279,46 @@ mod tests {
         assert!(alice.wallet.db.spendable_did(did_id).await?.is_some());
         assert!(bob.wallet.db.spendable_did(did_id).await?.is_none());
 
+        Ok(())
+    }
+
+    /// Anyone can send one that needs any number of verifications, and the number is part of its
+    /// puzzle.
+    #[test(tokio::test)]
+    async fn test_did_with_many_verifications() -> anyhow::Result<()> {
+        let alice = TestWallet::new(0).await?;
+        let payer = BlsPair::new(1000);
+        let layer = StandardLayer::new(payer.pk);
+        let coin = alice.sim.lock().await.new_coin(layer.tree_hash().into(), 1);
+
+        let mut ctx = SpendContext::new();
+        let (create, did) = Launcher::new(coin.coin_id(), 1).create_did(
+            &mut ctx,
+            None,
+            u64::MAX,
+            HashedPtr::NIL,
+            &layer,
+        )?;
+        layer.spend(&mut ctx, coin, create)?;
+        let did = did.transfer(&mut ctx, &layer, alice.puzzle_hash, Conditions::new())?;
+        push(&alice, ctx.take(), &[payer.sk]).await?;
+
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(row) = alice.wallet.db.did(did.info.launcher_id).await? {
+                    let info = row.info;
+                    assert_eq!(info.num_verifications_required, u64::MAX);
+                    return anyhow::Ok(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        alice
+            .wallet
+            .transfer_dids(vec![did.info.launcher_id], alice.puzzle_hash, 0, None)
+            .await?;
         Ok(())
     }
 }

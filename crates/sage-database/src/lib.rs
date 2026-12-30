@@ -3,6 +3,7 @@ mod nft_metadata;
 mod serialized_primitives;
 mod tables;
 mod utils;
+mod vault_layout;
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ pub use maintenance::*;
 pub use nft_metadata::*;
 pub use serialized_primitives::*;
 pub use tables::*;
+pub use vault_layout::*;
 
 pub(crate) use utils::*;
 
@@ -184,6 +186,18 @@ pub enum DatabaseError {
 
     #[error("Public key not found for puzzle hash")]
     PublicKeyNotFound,
+
+    #[error("Vault address not found")]
+    VaultAddressNotFound,
+
+    #[error("The layout of the vault is missing its recovery side or target")]
+    VaultConfigNotFound,
+
+    #[error("Invalid vault key")]
+    InvalidVaultKey,
+
+    #[error("Streamable error: {0}")]
+    Streamable(#[from] chia_wallet_sdk::chia::traits::Error),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, DatabaseError>;

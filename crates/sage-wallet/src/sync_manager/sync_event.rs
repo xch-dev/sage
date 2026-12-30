@@ -22,6 +22,8 @@ pub enum SyncEvent {
         offer_id: Bytes32,
         status: OfferStatus,
     },
+    /// The vault moved to another coin, such as when its keys change or a recovery starts.
+    VaultUpdated,
     PuzzleBatchSynced,
     CatInfo,
     /// Coins of a token weren't kept, since they can be taken back and conflict with its others.

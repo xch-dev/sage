@@ -96,7 +96,7 @@ pub struct WalletCreateOfferParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_split_fee: Option<WalletCreateOfferAmount>,
     /// Unix time in seconds. It must be in the future; omit it for an offer that
-    /// never expires.
+    /// never expires for a regular wallet. Vault offers expire after seven days by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_second: Option<u64>,
 }
@@ -179,6 +179,8 @@ pub struct WalletCreateOfferApprovalSummary {
     pub fee_ticker: String,
     /// The fee for splitting the offered coins first, in mojos, if the offer splits them.
     pub pre_split_fee: Option<String>,
+    /// Whether the vault sets coins aside for this offer.
+    pub reserves_coins: bool,
     pub expires_at_second: Option<u64>,
 }
 
@@ -385,6 +387,8 @@ impl ValidatedOffer {
             fee: Amount::Number(self.fee),
             receive_address: None,
             expires_at_second: self.expires_at_second,
+            never_expires: None,
+            reserve_coins: None,
             // Import it, so the offer is listed on the Offers page, can be cancelled
             // there, and its coins are reserved like any offer made in Sage.
             auto_import: true,
@@ -515,6 +519,7 @@ fn approval_summary(
         fee_ticker,
         pre_split_fee: pre_split_fee.map(|fee| fee.to_string()),
         expires_at_second: offer.expires_at_second,
+        reserves_coins: offer.reserve_coins.unwrap_or(false),
     })
 }
 
@@ -662,6 +667,15 @@ impl WalletCallMethod for WalletCreateOffer {
             return Ok(call);
         };
         validate_expiry(offer.expires_at_second, now_seconds())?;
+        let (expires, reserve) = gate
+            .lookups()
+            .offer_defaults(offer.expires_at_second)
+            .await
+            .map_err(|err| {
+                CallError::from_gate(self.name(), err, false, |err| self.wallet_error(err))
+            })?;
+        offer.expires_at_second = expires;
+        offer.reserve_coins = Some(reserve);
         // The gate binds approval to this exact offer, including an explicit absence of
         // revocation terms. Don't let the spend pick up a revoker learned while waiting.
         for leg in &mut offer.requested_assets {
@@ -734,6 +748,21 @@ mod tests {
             asset_id: asset_id.map(ToString::to_string),
             amount: 1000,
         }
+    }
+
+    #[test]
+    fn approval_shows_the_completed_offers_vault_settings() {
+        let mut offer = validate(json!({
+            "offerAssets": [{ "amount": 1000 }],
+            "requestAssets": [{ "assetId": CAT_ID, "amount": 250 }]
+        }))
+        .expect("valid params")
+        .to_request();
+        offer.expires_at_second = Some(NOW + 100);
+        offer.reserve_coins = Some(true);
+        let summary = approval_summary(&offer, vec![], vec![], "TXCH".to_string()).unwrap();
+        assert_eq!(summary.expires_at_second, offer.expires_at_second);
+        assert!(summary.reserves_coins);
     }
 
     #[test]
@@ -892,6 +921,7 @@ mod tests {
     #[test]
     fn result_carries_the_split_transaction() {
         let response = |pre_split_transaction_id: Option<&str>| MakeOfferResponse {
+            reserved_coins: false,
             offer: "offer1".to_string(),
             offer_id: "id".to_string(),
             pre_split_transaction_id: pre_split_transaction_id.map(ToString::to_string),

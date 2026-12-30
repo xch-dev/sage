@@ -1,4 +1,5 @@
 import { AddressCard } from '@/components/AddressCard';
+import { NoAddressYet } from '@/components/NoAddressYet';
 import { ActionBar } from '@/components/PageLayout';
 import { Button } from '@/components/ui/button';
 import {
@@ -39,7 +40,7 @@ export function ReceiveDialog({
             <AddressCard address={address} />
           ) : (
             <p role='status' className='text-sm text-muted-foreground'>
-              <Trans>Connecting to wallet...</Trans>
+              <NoAddressYet />
             </p>
           )}
         </div>

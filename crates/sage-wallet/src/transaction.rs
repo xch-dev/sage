@@ -139,7 +139,9 @@ pub fn check_usual_conditions(coin_spends: &[CoinSpend]) -> Result<(), WalletErr
 
 /// What a spend does, or nothing if any of its conditions aren't known to nodes, or aren't written
 /// the usual way.
-fn run_usual_conditions(coin_spend: &CoinSpend) -> Result<Option<Vec<Condition>>, WalletError> {
+pub(crate) fn run_usual_conditions(
+    coin_spend: &CoinSpend,
+) -> Result<Option<Vec<Condition>>, WalletError> {
     let mut allocator = Allocator::new();
     let puzzle = coin_spend.puzzle_reveal.to_clvm(&mut allocator)?;
     let solution = coin_spend.solution.to_clvm(&mut allocator)?;
@@ -165,7 +167,7 @@ fn run_usual_conditions(coin_spend: &CoinSpend) -> Result<Option<Vec<Condition>>
 
 /// Reads a list of conditions, or nothing if any of them aren't known, or aren't written the usual
 /// way. Sage could read those differently than a node does.
-fn usual_conditions(
+pub(crate) fn usual_conditions(
     allocator: &mut Allocator,
     output: NodePtr,
 ) -> Result<Option<Vec<Condition>>, WalletError> {

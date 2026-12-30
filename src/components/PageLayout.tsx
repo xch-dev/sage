@@ -160,6 +160,27 @@ export function ChoiceRow({
   );
 }
 
+/** Something to know about, that doesn't lead anywhere. */
+export function InfoRow({
+  icon: Icon,
+  title,
+  description,
+  children,
+}: PropsWithChildren<Omit<ChoiceRowProps, 'onClick'>>) {
+  return (
+    <div className='flex items-start gap-3 rounded-lg border p-3'>
+      <span className='flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground'>
+        <Icon className='h-4 w-4' aria-hidden='true' />
+      </span>
+      <div className='min-w-0 flex-1 text-sm'>
+        <div className='font-medium'>{title}</div>
+        <div className='text-muted-foreground'>{description}</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** A setting that's either on or off. */
 export function SwitchRow({
   label,

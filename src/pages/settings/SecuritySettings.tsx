@@ -17,8 +17,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
+import { useVault } from '@/contexts/VaultContext';
 import { useBiometric } from '@/hooks/useBiometric';
 import { useErrors } from '@/hooks/useErrors';
+import { vaultDetails } from '@/lib/walletKind';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { platform } from '@tauri-apps/plugin-os';
@@ -76,6 +78,7 @@ function keyKindName(kind: KeyInfo['kind']) {
 /** The keys in the keychain. Wallets add and remove their own keys, so this is
  *  only needed for lower level access, such as keys that aren't wallets. */
 function KeySettings() {
+  const { refreshVault } = useVault();
   const { addError } = useErrors();
   const { promptIfEnabled } = useBiometric();
 
@@ -103,12 +106,16 @@ function KeySettings() {
     refresh();
   }, [refresh]);
 
-  // A BLS key belongs to the BLS wallet with the same fingerprint.
-  const walletFor = (key: KeyInfo) =>
-    wallets?.find(
-      (wallet) =>
-        wallet.fingerprint === key.fingerprint && wallet.kind === 'bls',
-    ) ?? null;
+  const walletsUsing = (key: KeyInfo) =>
+    wallets?.filter((wallet) => key.used_by.includes(wallet.fingerprint)) ?? [];
+  const namesUsing = (key: KeyInfo) =>
+    walletsUsing(key).map((wallet) => wallet.name);
+
+  // Any other wallet needs its key, so that's only removed along with the wallet.
+  const canDelete = (key: KeyInfo) =>
+    wallets !== null &&
+    walletsUsing(key).every((wallet) => vaultDetails(wallet) !== null);
+  const deletingFromVaults = deleting ? namesUsing(deleting).join(', ') : '';
 
   const deleteKey = async () => {
     if (!deleting) return;
@@ -122,8 +129,14 @@ function KeySettings() {
     }
 
     commands
-      .deleteKey({ fingerprint: deleting.fingerprint })
-      .then(refresh)
+      .deleteKey({
+        fingerprint: deleting.fingerprint,
+        delete_vault_key: deletingFromVaults !== '',
+      })
+      .then(() => {
+        refresh();
+        return refreshVault();
+      })
       .catch(addError)
       .finally(() => {
         setPendingDelete(false);
@@ -156,16 +169,17 @@ function KeySettings() {
         )}
 
         {keys?.map((key) => {
-          const wallet = walletFor(key);
           const fingerprint = key.fingerprint;
-          const walletName = wallet?.name;
+          const walletNames = namesUsing(key).join(', ');
 
           return (
             <SettingItem
               key={fingerprint}
               label={fingerprint.toString()}
               description={
-                walletName ? t`Used by ${walletName}` : t`Not used by a wallet`
+                walletNames
+                  ? t`Used by ${walletNames}`
+                  : t`Not used by a wallet`
               }
               control={
                 <div className='flex items-center gap-2'>
@@ -193,7 +207,7 @@ function KeySettings() {
                             <Trans>Details</Trans>
                           </span>
                         </DropdownMenuItem>
-                        {wallets !== null && !wallet && (
+                        {canDelete(key) && (
                           <DropdownMenuItem
                             className='cursor-pointer text-red-600 focus:text-red-500'
                             onClick={() => setDeleting(key)}
@@ -218,7 +232,7 @@ function KeySettings() {
 
       <KeyDetailsDialog
         keyInfo={details}
-        wallet={details ? walletFor(details) : null}
+        walletNames={details ? namesUsing(details) : []}
         onClose={() => setDetails(null)}
       />
 
@@ -232,7 +246,13 @@ function KeySettings() {
               <Trans>Delete Key</Trans>
             </DialogTitle>
             <DialogDescription>
-              {deleting?.has_secrets ? (
+              {deletingFromVaults ? (
+                <Trans>
+                  This key is used by {deletingFromVaults}. Without a backup of
+                  it, you may not be able to spend from or recover the vault
+                  anymore. This cannot be undone.
+                </Trans>
+              ) : deleting?.has_secrets ? (
                 <Trans>
                   Are you sure you want to delete this key? Its secret key will
                   be removed from this device, so make sure you have a backup.

@@ -5,7 +5,7 @@ use chia_wallet_sdk::{
 };
 use itertools::Itertools;
 
-use crate::{Wallet, WalletError, check_usual_conditions};
+use crate::{PendingVaultSpend, Wallet, WalletError, check_usual_conditions};
 
 #[derive(Debug)]
 pub struct TakenOffer {
@@ -95,6 +95,13 @@ impl Wallet {
         offer: Offer,
         fee_actions: Vec<Action>,
     ) -> Result<TakenOffer, WalletError> {
+        // The vault can only be spent once in a transaction.
+        if self.kind.launcher_id().is_some_and(|launcher_id| {
+            PendingVaultSpend::find(launcher_id, &offer.spend_bundle().coin_spends).is_some()
+        }) {
+            return Err(WalletError::OwnVaultOffer);
+        }
+
         let arbitrage = offer.arbitrage();
 
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
@@ -122,7 +129,8 @@ impl Wallet {
         self.select_spends_excluding(&mut ctx, &mut spends, &actions, &offer_input_coin_ids)
             .await?;
 
-        let receive = receive_actions(&mut ctx, &spends, &actions, &arbitrage.requested)?;
+        let coin_ids = self.source_coin_ids(&mut ctx, &spends).await?;
+        let receive = receive_actions(&mut ctx, &spends, coin_ids, &actions, &arbitrage.requested)?;
         actions.extend(receive);
 
         // Reset DIDs, and have each requested NFT reveal the trade prices that match the royalties
@@ -163,15 +171,14 @@ impl Wallet {
 }
 
 /// Receives what the settlement coins give with payments that only this transaction asks for, since
-/// the nonce is made from the wallet's own coins.
+/// the nonce is made from the wallet's own coins, which are the ones that it starts from.
 pub(crate) fn receive_actions(
     ctx: &mut SpendContext,
     spends: &Spends,
+    coin_ids: Vec<Bytes32>,
     actions: &[Action],
     received: &ArbitrageSide,
 ) -> Result<Vec<Action>, WalletError> {
-    let coin_ids = spends.non_settlement_coin_ids();
-
     if coin_ids.is_empty() {
         return Ok(Vec::new());
     }

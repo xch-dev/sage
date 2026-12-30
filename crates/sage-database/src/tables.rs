@@ -10,6 +10,7 @@ mod p2_puzzles;
 mod partial_offers;
 mod pending_handle_sends;
 mod transactions;
+mod vaults;
 mod xchandles;
 
 pub use assets::*;
@@ -23,4 +24,5 @@ pub use p2_puzzles::*;
 pub use partial_offers::*;
 pub use pending_handle_sends::*;
 pub use transactions::*;
+pub use vaults::*;
 pub use xchandles::*;

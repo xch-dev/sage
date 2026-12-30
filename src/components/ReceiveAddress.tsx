@@ -1,12 +1,17 @@
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { AddressItem } from './AddressItem';
+import { NoAddressYet } from './NoAddressYet';
 
 export function ReceiveAddress({ className }: { className?: string }) {
   const { receive_address } = useWalletState().sync;
 
   if (!receive_address || receive_address === 'Unknown') {
-    return <div className={className}>Connecting to wallet...</div>;
+    return (
+      <div className={className}>
+        <NoAddressYet />
+      </div>
+    );
   }
 
   return (

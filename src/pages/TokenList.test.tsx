@@ -27,7 +27,11 @@ const prices = vi.hoisted(
     ]),
 );
 
-const access = vi.hoisted(() => ({ isReadOnly: false, isWatchOnly: false }));
+const access = vi.hoisted(() => ({
+  isReadOnly: false,
+  isWatchOnly: false,
+  isVault: false,
+}));
 
 vi.mock('@/bindings', () => ({
   commands: {
@@ -51,6 +55,7 @@ vi.mock('@/hooks/usePrices', () => ({
       (Number(balance) * (prices.get(id) ?? 0)).toFixed(2),
   }),
 }));
+vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => 'macos' }));
 vi.mock('@/hooks/useErrors', () => ({ useErrors: () => ({}) }));
 vi.mock('@/hooks/useNetwork', () => ({ useNetwork: () => ({}) }));
 vi.mock('@/state', () => ({
@@ -154,12 +159,17 @@ it.each([
   [{ isReadOnly: false, isWatchOnly: false }, 'Wallet'],
   [{ isReadOnly: true, isWatchOnly: false }, 'WalletCold'],
   [{ isReadOnly: true, isWatchOnly: true }, 'WalletWatch Only'],
+  [{ isReadOnly: false, isWatchOnly: false, isVault: true }, 'WalletVault'],
 ])('marks a wallet that is %o', async (kind, title) => {
   Object.assign(access, kind);
   mount();
   await screen.findAllByRole('listitem');
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title);
-  Object.assign(access, { isReadOnly: false, isWatchOnly: false });
+  Object.assign(access, {
+    isReadOnly: false,
+    isWatchOnly: false,
+    isVault: false,
+  });
 });
 
 it('changes what the list shows from its menu', async () => {

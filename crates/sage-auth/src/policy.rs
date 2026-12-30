@@ -4,7 +4,7 @@ use std::any::Any;
 #[allow(clippy::enum_glob_use)]
 use crate::Capability::*;
 use crate::{
-    Caller, Capability, RequestFacts, filter_wallets, hide_handle_history_add,
+    Caller, Capability, RequestFacts, filter_wallet, filter_wallets, hide_handle_history_add,
     hide_handle_history_contact, hide_handle_history_contacts, hide_handle_history_get,
     hide_handle_history_import, hide_handle_history_lookup, hide_handle_history_resolve,
     hide_handle_history_update,
@@ -169,7 +169,10 @@ pub const HOST_OPERATIONS: &[&str] = &[
 /// Operations that share a row, in the order of the spec's appendix.
 static TABLE: &[(&[&str], Access)] = &[
     // Reads
-    (&["get_wallet"], read(WalletGetWallet, Active)),
+    (
+        &["get_wallet"],
+        Access::Grant(Policy::new(WalletGetWallet, Active).filter(filter_wallet)),
+    ),
     (
         &["get_wallets"],
         Access::Grant(Policy::new(WalletGetWallets, List).filter(filter_wallets)),
@@ -386,6 +389,23 @@ static TABLE: &[(&[&str], Access)] = &[
             "generate_mnemonic",
             "import_wallet",
             "import_watch_wallet",
+            "find_vaults",
+            "get_vault_payers",
+            "create_vault",
+            "raise_vault_operation_fee",
+            "cancel_vault_operation",
+            "change_vault_keys",
+            "start_vault_recovery",
+            "continue_vault_recovery",
+            "stop_vault_recovery",
+            "finish_vault_recovery",
+            "acknowledge_vault_recovery",
+            "import_vault",
+            "get_vault",
+            "add_vault_key",
+            "get_vault_recovery_kit",
+            "get_reserved_coins",
+            "take_back_reserved_coins",
             "add_watch_addresses",
             "remove_watch_addresses",
             "delete_wallet",
@@ -496,6 +516,13 @@ mod tests {
     }
 
     #[test]
+    fn host_operations_have_wallet_support_rules() {
+        for operation in HOST_OPERATIONS {
+            assert!(sage::endpoint_support(operation).is_some(), "{operation}");
+        }
+    }
+
+    #[test]
     fn owner_only_operations_are_exactly_these() {
         let expected: BTreeSet<&str> = [
             "login",
@@ -503,6 +530,23 @@ mod tests {
             "generate_mnemonic",
             "import_wallet",
             "import_watch_wallet",
+            "find_vaults",
+            "get_vault_payers",
+            "create_vault",
+            "raise_vault_operation_fee",
+            "cancel_vault_operation",
+            "change_vault_keys",
+            "start_vault_recovery",
+            "continue_vault_recovery",
+            "stop_vault_recovery",
+            "finish_vault_recovery",
+            "acknowledge_vault_recovery",
+            "import_vault",
+            "get_vault",
+            "add_vault_key",
+            "get_vault_recovery_kit",
+            "get_reserved_coins",
+            "take_back_reserved_coins",
             "add_watch_addresses",
             "remove_watch_addresses",
             "delete_wallet",

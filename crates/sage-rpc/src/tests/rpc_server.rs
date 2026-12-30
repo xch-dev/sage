@@ -201,8 +201,9 @@ fn a_refusal_is_forbidden() {
 
 /// `get_xch_usd_price` asks an outside service, so it is skipped. Most endpoints stop at parsing
 /// `{}`, which needs fields; only the ones named below get as far as the gate and run, against
-/// the temporary wallet directory of `TestApp` with peer discovery off. `sage-auth` tests that
-/// the owner is allowed every operation.
+/// the temporary wallet directory of `TestApp` with peer discovery off. There are no wallets,
+/// so `get_vault_payers` has no held coins to check with peers. `sage-auth` tests that the
+/// owner is allowed every operation.
 #[tokio::test]
 async fn the_owner_is_never_refused() -> Result<()> {
     let app = TestApp::new().await?;
@@ -246,6 +247,7 @@ async fn the_owner_is_never_refused() -> Result<()> {
     assert_eq!(
         reached_the_gate,
         BTreeSet::from([
+            "acknowledge_vault_recovery",
             "export_contacts",
             "get_all_cats",
             "get_cats",
@@ -259,10 +261,14 @@ async fn the_owner_is_never_refused() -> Result<()> {
             "get_offers",
             "get_peers",
             "get_pending_transactions",
+            "get_reserved_coins",
             "get_spendable_coin_count",
             "get_sync_status",
             "get_token",
             "get_user_themes",
+            "get_vault",
+            "get_vault_payers",
+            "get_vault_recovery_kit",
             "get_version",
             "get_wallet",
             "get_wallets",

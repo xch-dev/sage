@@ -25,10 +25,14 @@ vi.mock('@/bindings', () => ({
     getToken,
   },
 }));
+const wallet = vi.hoisted(() => ({ isVault: false }));
+vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => wallet }));
 vi.mock('theme-o-rama', () => ({
   useTheme: () => ({ currentTheme: null }),
 }));
-vi.mock('@/lib/marketplaces', () => ({ marketplaces: [] }));
+vi.mock('@/lib/marketplaces', () => ({
+  marketplaces: [{ id: 'market', name: 'Market', isSupported: () => true }],
+}));
 vi.mock('@/hooks/useFeeRates', () => ({
   useFeeRates: () => rates.current,
 }));
@@ -42,6 +46,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   rates.current = null;
+  wallet.isVault = false;
 });
 
 const offerState: OfferState = {
@@ -54,7 +59,11 @@ const offerState: OfferState = {
   preSplitFee: '',
 };
 
-function renderDialog(preSplitFee: string | null, state = offerState) {
+function renderDialog(
+  preSplitFee: string | null,
+  state = offerState,
+  upload = false,
+) {
   const onConfirm = vi.fn();
   render(
     <I18nProvider i18n={i18n}>
@@ -66,6 +75,7 @@ function renderDialog(preSplitFee: string | null, state = offerState) {
         splitNftOffers={false}
         fee='0'
         preSplitFee={preSplitFee}
+        enabledMarketplaces={upload ? { market: true } : undefined}
       />
     </I18nProvider>,
   );
@@ -174,6 +184,39 @@ it('only confirms the revocation terms shown for the requested token', async () 
     onConfirm.mock.calls[0][1].requested.tokens[0].hidden_puzzle_hash,
   ).toBe(hash);
   getToken.mockResolvedValue({ token: null });
+});
+
+describe('MakeOfferConfirmationDialog for a vault', () => {
+  it('waits for the reservation before making the offer public', () => {
+    wallet.isVault = true;
+    renderDialog('0.001', offerState, true);
+    expect(screen.getByText(/public on Market after/)).toBeTruthy();
+    expect(screen.queryByText(/immediately public/)).toBeNull();
+
+    cleanup();
+    renderDialog(null, offerState, true);
+    expect(screen.getByText(/immediately public/)).toBeTruthy();
+    expect(screen.queryByText(/public on Market after/)).toBeNull();
+  });
+
+  it('warns about an offer that never expires, unless its coins are set aside', () => {
+    wallet.isVault = true;
+    renderDialog(null);
+    expect(screen.getByText('Never expires')).toBeTruthy();
+    expect(screen.getByText(/can hold up a recovery/)).toBeTruthy();
+
+    cleanup();
+    renderDialog('0.001');
+    expect(screen.queryByText(/can hold up a recovery/)).toBeNull();
+    expect(screen.getByText('Reserved Coins')).toBeTruthy();
+    expect(screen.queryByText('Pre-split Coins')).toBeNull();
+  });
+
+  it("doesn't mention recoveries or the expiration to other wallets", () => {
+    renderDialog(null);
+    expect(screen.queryByText('Expiration')).toBeNull();
+    expect(screen.queryByText(/can hold up a recovery/)).toBeNull();
+  });
 });
 
 it('shows the revoker specified by a site even without a wallet lookup', () => {

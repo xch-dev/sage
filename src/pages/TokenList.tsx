@@ -11,6 +11,7 @@ import { TokenListView } from '@/components/TokenListView';
 import { TokenOptions } from '@/components/TokenOptions';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ReadOnlyButton } from '@/components/ReadOnlyButton';
+import { VaultNotices } from '@/components/vaults/VaultNotices';
 import {
   Tooltip,
   TooltipContent,
@@ -40,7 +41,8 @@ import { commands, events, TokenRecord } from '../bindings';
 import { useWalletState } from '../state';
 
 export function TokenList() {
-  const { isReadOnly, isWatchOnly, isTransactionDisabled } = useWallet();
+  const { isReadOnly, isWatchOnly, isVault, isTransactionDisabled } =
+    useWallet();
   const navigate = useNavigate();
   const walletState = useWalletState();
   const { getBalanceInFiat, getPriceInFiat, fiatCurrency } = usePrices();
@@ -188,7 +190,15 @@ export function TokenList() {
               <Trans>Wallet</Trans>
             </span>
             <WalletKindBadge
-              access={isWatchOnly ? 'watch' : isReadOnly ? 'cold' : null}
+              access={
+                isVault
+                  ? 'vault'
+                  : isWatchOnly
+                    ? 'watch'
+                    : isReadOnly
+                      ? 'cold'
+                      : null
+              }
             />
           </span>
         }
@@ -209,6 +219,7 @@ export function TokenList() {
               </AlertDescription>
             </Alert>
           )}
+          {isVault && <VaultNotices />}
 
           <Panel>
             <div>
@@ -300,7 +311,7 @@ export function TokenList() {
               <Coins className='mr-2 h-4 w-4' aria-hidden='true' />
               <Trans>Issue Token</Trans>
             </ReadOnlyButton>
-            {isTransactionDisabled && (
+            {isTransactionDisabled && !isVault && (
               <p role='status' className='text-sm text-muted-foreground'>
                 <Trans>Open a wallet with signing keys to issue a token.</Trans>
               </p>

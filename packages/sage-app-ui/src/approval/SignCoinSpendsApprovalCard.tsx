@@ -104,9 +104,11 @@ function OutputDetails({
           ? ' · Spent again'
           : output.burning
             ? ' · Burn'
-            : output.receiving
-              ? ' · Your address'
-              : ''}
+            : output.purpose === 'vault_marker'
+              ? ' · Lets your recovery key find this vault'
+              : output.receiving
+                ? ' · Your address'
+                : ''}
       </div>
       <ApprovalDetailRow
         label='Amount'

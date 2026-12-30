@@ -42,6 +42,9 @@ vi.mock('@/components/Container', () => ({
 vi.mock('@/components/OfferOptions', () => ({ OfferOptions: () => null }));
 vi.mock('@/components/Pagination', () => ({ Pagination: () => null }));
 vi.mock('@/components/ReadOnlyButton', () => ({ ReadOnlyButton: () => null }));
+vi.mock('@/components/vaults/ReservedCoins', () => ({
+  ReservedCoins: () => null,
+}));
 vi.mock('@/components/OffersMultiSelectActions', () => ({
   OffersMultiSelectActions: () => null,
 }));

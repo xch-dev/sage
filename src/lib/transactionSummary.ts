@@ -29,6 +29,8 @@ export interface CreatedCoin {
   asset: Asset;
   /** Whether the output comes back to this wallet (change, or a self-send). */
   toSelf: boolean;
+  /** Whether it's worth nothing, and only there so that a recovery key can find the vault. */
+  isMarker: boolean;
   /** What others can still do with the output. */
   warnings: string[];
   /** Identifies the asset: XCH, a CAT's asset ID, or a singleton's ID. */
@@ -62,6 +64,11 @@ export interface UnidentifiedItem {
 export interface CalculatedTransaction {
   spent: SpentCoin[];
   created: CreatedCoin[];
+  /**
+   * Whether it does something to the vault itself, which has no asset. The coins of others don't
+   * either, unless the transaction was made elsewhere.
+   */
+  changesVault: boolean;
   /** What the wallet would sign away without it being certain where that goes. */
   unaccounted: UnaccountedItem[];
   /** The coins that the wallet would sign away, although it can't tell what they are. */
@@ -132,6 +139,7 @@ export function calculateTransaction(
         coinId: output.coin_id,
         address: t`New ${ticker} tokens`,
         toSelf: false,
+        isMarker: false,
         warnings: [],
       },
       BigNumber(output.amount),
@@ -265,6 +273,7 @@ export function calculateTransaction(
   return {
     spent: spent.sort((a, b) => a.sort - b.sort),
     created: created.sort((a, b) => a.sort - b.sort),
+    changesVault: inputs.some((input) => input.asset === null),
     unaccounted: (summary.unaccounted ?? []).map((item) =>
       describeUnaccounted(xch, item),
     ),
@@ -336,11 +345,13 @@ function xchAsset({ ticker, precision }: Unit): Asset {
 
 function outputRecipient(output: TransactionOutput) {
   const toSelf = !output.burning && output.receiving;
+  const isMarker = output.purpose === 'vault_marker';
   const warnings: string[] = [];
   let address = output.address;
 
   if (output.burning) address = t`Permanently Burned`;
   else if (toSelf) address = t`You`;
+  else if (isMarker) address = t`Lets your recovery key find this vault`;
   else if (output.purpose === 'trade') address = t`Whoever completes the trade`;
   else if (output.clawback) address = output.clawback.receiver_address;
 
@@ -355,7 +366,7 @@ function outputRecipient(output: TransactionOutput) {
     );
   }
 
-  return { coinId: output.coin_id, address, toSelf, warnings };
+  return { coinId: output.coin_id, address, toSelf, isMarker, warnings };
 }
 
 export function formatFungibleAmount({
@@ -398,7 +409,7 @@ export function groupSentAssets(created: CreatedCoin[]): SentAssetGroup[] {
   >();
 
   for (const coin of created) {
-    if (coin.toSelf) continue;
+    if (coin.toSelf || coin.isMarker) continue;
 
     const group = groups.get(coin.assetKey);
 

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(COALESCE((SELECT MAX(created_height) FROM coins), 0),\n                        COALESCE((SELECT MAX(spent_height) FROM coins), 0),\n                        COALESCE((SELECT MAX(created_height) FROM vault_coins), 0),\n                        COALESCE((SELECT MAX(spent_height) FROM vault_coins), 0)) AS \"height!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "height!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b7deb16cf6f305582761a72c3f6385cdb48b2474f58b755166310e0d6c0a06fc"
+}

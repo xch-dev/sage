@@ -26,11 +26,24 @@ impl Database {
     pub async fn latest_coin_height(&self) -> Result<u32> {
         let height: i64 = sqlx::query_scalar!(
             r#"SELECT MAX(COALESCE((SELECT MAX(created_height) FROM coins), 0),
-                        COALESCE((SELECT MAX(spent_height) FROM coins), 0)) AS "height!: i64""#,
+                        COALESCE((SELECT MAX(spent_height) FROM coins), 0),
+                        COALESCE((SELECT MAX(created_height) FROM vault_coins), 0),
+                        COALESCE((SELECT MAX(spent_height) FROM vault_coins), 0)) AS "height!: i64""#,
         )
         .fetch_one(&self.pool)
         .await?;
         height.convert()
+    }
+
+    /// What time it is on chain, as far as this wallet knows. That's what time locks go by, rather
+    /// than this device's clock.
+    pub async fn chain_timestamp(&self) -> Result<Option<u64>> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT timestamp FROM blocks WHERE timestamp IS NOT NULL ORDER BY height DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .convert()
     }
 
     /// Invalidate checkpoints before replay can change any coins they covered. Keep the
@@ -77,6 +90,10 @@ async fn unsynced_blocks(conn: impl SqliteExecutor<'_>, limit: u32) -> Result<Ve
         UNION
         SELECT spent_height AS height FROM coins
         INNER JOIN blocks ON blocks.height = coins.spent_height
+        WHERE blocks.timestamp IS NULL
+        UNION
+        SELECT created_height AS height FROM vault_coins
+        INNER JOIN blocks ON blocks.height = vault_coins.created_height
         WHERE blocks.timestamp IS NULL
         ORDER BY height DESC
         LIMIT ?

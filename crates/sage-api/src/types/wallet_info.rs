@@ -25,4 +25,14 @@ pub enum WalletKind {
         /// The addresses being watched. The first one is the receive address
         addresses: Vec<String>,
     },
+    /// A vault, whose keys can be changed without changing its address. The keys that Sage has for
+    /// it are separate entries in the keychain
+    Vault {
+        /// The vault ID, which starts with `vault1`
+        vault_id: String,
+        /// The hex encoded launcher ID, which is the same thing as the vault ID
+        launcher_id: String,
+        /// The fingerprints of the keys that Sage has for the vault
+        keys: Vec<u32>,
+    },
 }
