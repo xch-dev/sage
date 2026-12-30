@@ -270,6 +270,10 @@ pub struct IssueCat {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(default = false))]
     pub revocable: bool,
+    /// Whether more of the CAT can be issued later by this wallet
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    pub multi_issuance: bool,
     /// Transaction fee
     pub fee: Amount,
     /// Fee rate in mojos per cost. When set, the fee is raised until it covers the

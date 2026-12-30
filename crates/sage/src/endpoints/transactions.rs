@@ -197,11 +197,16 @@ impl Sage {
         } else {
             None
         };
+        let multi_issuance_key = if req.multi_issuance {
+            Some(wallet.multi_issuance_key().await?)
+        } else {
+            None
+        };
 
         // The asset id comes from the coin that's spent to issue it, so it's taken from the
         // transaction that's priced.
         let (coin_spends, asset_id) = build_with_fee!(self, fee, req.fee_per_cost, |fee| wallet
-            .issue_cat_with_hidden_puzzle_hash(amount, fee, None, hidden_puzzle_hash)
+            .issue_cat_with_hidden_puzzle_hash(amount, fee, multi_issuance_key, hidden_puzzle_hash)
             .await?);
         let mut tx = wallet.db.tx().await?;
 

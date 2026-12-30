@@ -149,6 +149,7 @@ it('keeps the form busy through fee lookup and preparation, then opens confirmat
       ticker: 'TST',
       amount: '1234',
       revocable: false,
+      multi_issuance: false,
       fee: '0',
       fee_per_cost: 5,
       auto_submit: false,
@@ -276,7 +277,7 @@ it('shows the exact submitted details and refreshes them after cancellation', as
   fireEvent.change(screen.getByLabelText('Name'), {
     target: { value: 'Next' },
   });
-  fireEvent.click(screen.getByRole('switch'));
+  fireEvent.click(screen.getByRole('switch', { name: 'Revocable CAT' }));
   fireEvent.click(button);
   await screen.findByText('9007199254740991.123 TST');
   expect(mocks.issueCat).toHaveBeenNthCalledWith(
@@ -290,6 +291,20 @@ it('shows the exact submitted details and refreshes them after cancellation', as
   screen.getByText('Next');
   screen.getByText('Yes');
   expect(screen.queryByText('Test')).toBeNull();
+});
+
+it('issues a multi-issuance token only when the switch is on, and says so', async () => {
+  const button = mount();
+  fill();
+  expect(screen.queryByText(/supply will not be fixed/)).toBeNull();
+  fireEvent.click(screen.getByRole('switch', { name: 'Multi-issuance' }));
+  screen.getByText(/supply will not be fixed/);
+  fireEvent.click(button);
+  await screen.findByText('Token Details');
+  screen.getByText(/able to issue more of this token later/);
+  expect(mocks.issueCat).toHaveBeenCalledWith(
+    expect.objectContaining({ multi_issuance: true, revocable: false }),
+  );
 });
 
 it('associates the custom fee input with its label', () => {

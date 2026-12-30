@@ -51,6 +51,7 @@ export default function IssueToken() {
     amount: positiveAmount(3),
     fee: feeAmount(precision),
     revocable: z.boolean(),
+    multiIssuance: z.boolean(),
   });
 
   type Values = z.infer<typeof formSchema>;
@@ -65,6 +66,7 @@ export default function IssueToken() {
       ticker: '',
       amount: '',
       revocable: false,
+      multiIssuance: false,
     },
   });
 
@@ -81,6 +83,7 @@ export default function IssueToken() {
         ticker: values.ticker,
         amount: toMojos(values.amount, 3),
         revocable: values.revocable,
+        multi_issuance: values.multiIssuance,
         auto_submit: false,
         ...fees,
       });
@@ -234,6 +237,48 @@ export default function IssueToken() {
                 </Alert>
               )}
 
+              <FormField
+                control={form.control}
+                name='multiIssuance'
+                render={({ field }) => (
+                  <FormItem className='flex items-center justify-between gap-4 rounded-lg border p-4'>
+                    <div className='space-y-1'>
+                      <Label htmlFor='multiIssuance'>
+                        <Trans>Multi-issuance</Trans>
+                      </Label>
+                      <p className='text-sm text-muted-foreground'>
+                        <Trans>
+                          Allow this wallet to issue more of the token later.
+                        </Trans>
+                      </p>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        id='multiIssuance'
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+
+              {form.watch('multiIssuance') && (
+                <Alert variant='warning'>
+                  <TriangleAlertIcon className='h-4 w-4' aria-hidden='true' />
+                  <AlertTitle>
+                    <Trans>Multi-issuance CAT Warning</Trans>
+                  </AlertTitle>
+                  <AlertDescription>
+                    <Trans>
+                      The total supply will not be fixed. This wallet will be
+                      able to increase it later, so holders must trust the
+                      issuer.
+                    </Trans>
+                  </AlertDescription>
+                </Alert>
+              )}
+
               {isTransactionDisabled ? (
                 <p role='status'>
                   <Trans>
@@ -285,6 +330,7 @@ export default function IssueToken() {
                 ticker={prepared.values.ticker}
                 amount={prepared.values.amount}
                 revocable={prepared.values.revocable}
+                multiIssuance={prepared.values.multiIssuance}
               />
             ),
           }}

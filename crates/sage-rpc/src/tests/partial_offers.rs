@@ -139,6 +139,7 @@ async fn setup(app: &mut TestApp) -> Result<(u32, u32, String)> {
         ticker: "PRT".to_string(),
         amount: Amount::u64(1000),
         revocable: false,
+        multi_issuance: false,
         fee: Amount::u64(0),
         auto_submit: true,
         fee_per_cost: None,

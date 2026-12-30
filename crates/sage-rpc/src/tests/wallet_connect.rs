@@ -75,6 +75,7 @@ async fn asset_balance_leaves_offered_coins_out_of_spendable() -> Result<()> {
         ticker: "BAL".to_string(),
         amount: Amount::u64(1_000),
         revocable: false,
+        multi_issuance: false,
         fee: Amount::u64(0),
         auto_submit: true,
         fee_per_cost: None,
