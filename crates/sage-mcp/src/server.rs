@@ -856,7 +856,9 @@ mod tests {
         let ask = async || {
             let (_, permissions) = call_text(&f, &auth, &session, "get_permissions").await;
             let permissions: Value = serde_json::from_str(&permissions).unwrap();
-            let (_, denied) = call_text(&f, &auth, &session, "get_version").await;
+            // Not allowed in any of the states below.
+            let (is_error, denied) = call_text(&f, &auth, &session, "send_xch").await;
+            assert!(is_error && denied.contains("permission_denied"), "{denied}");
             let hint = denied.contains("request_permissions");
             (
                 permissions["level"].clone(),
