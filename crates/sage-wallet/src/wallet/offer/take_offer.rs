@@ -1,13 +1,8 @@
 use chia_wallet_sdk::{
-    driver::{
-        FeeAction, PartialOfferBundle, TransferNftById, calculate_royalty_payments,
-        calculate_trade_price_amounts, calculate_trade_prices, payable_trade_prices,
-    },
+    driver::{FeeAction, PartialOfferBundle, TransferNftById},
     prelude::*,
 };
-use indexmap::IndexMap;
 use itertools::Itertools;
-use sage_database::NftOfferInfo;
 
 use crate::{Wallet, WalletError};
 
@@ -15,6 +10,43 @@ use crate::{Wallet, WalletError};
 pub struct TakenOffer {
     pub offer: Offer,
     pub spend_bundle: SpendBundle,
+}
+
+/// A revocable CAT settlement announcement does not establish that the
+/// normal payment was made. Check the parsed terms before quoting or taking
+/// an NFT trade with a pass-through, a maker royalty or overlapping tokens.
+pub fn check_aggregate_payment(offer: &Offer) -> Result<(), WalletError> {
+    let info = offer.asset_info();
+    if !info.cats().any(|id| {
+        info.cat(*id)
+            .is_some_and(|cat| cat.hidden_puzzle_hash.is_some())
+    }) {
+        return Ok(());
+    }
+    let passes_through = offer
+        .offered_coins()
+        .nfts
+        .keys()
+        .any(|id| offer.requested_payments().nfts.contains_key(id));
+    let royalties = offer.offered_royalty_amounts()?;
+    let offered = offer.offered_coins().amounts();
+    let requested = offer.requested_payments().amounts();
+    let taker_royalties = offer.requested_royalty_amounts()?;
+    let nft_trade =
+        !offer.offered_coins().nfts.is_empty() || !offer.requested_payments().nfts.is_empty();
+    let overlap = (offered.xch > 0 && (requested.xch > 0 || taker_royalties.xch > 0))
+        || offered
+            .cats
+            .keys()
+            .any(|id| requested.cats.contains_key(id) || taker_royalties.cats.contains_key(id));
+    if passes_through
+        || royalties.xch > 0
+        || royalties.cats.values().any(|amount| *amount > 0)
+        || (nft_trade && overlap)
+    {
+        return Err(WalletError::UnverifiedAggregatePayment);
+    }
+    Ok(())
 }
 
 impl Wallet {
@@ -25,6 +57,7 @@ impl Wallet {
     ) -> Result<TakenOffer, WalletError> {
         let mut ctx = SpendContext::new();
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        check_aggregate_payment(&offer)?;
 
         self.take_parsed_offer(ctx, offer, vec![Action::fee(fee)])
             .await
@@ -60,62 +93,15 @@ impl Wallet {
         offer: Offer,
         fee_actions: Vec<Action>,
     ) -> Result<TakenOffer, WalletError> {
-        let arbitrage = offer.arbitrage();
-
-        let mut requested_nfts = IndexMap::new();
-
-        for launcher_id in arbitrage.requested.nfts {
-            let Some(nft) = offer.asset_info().nft(launcher_id) else {
-                return Err(WalletError::MissingNft(launcher_id));
-            };
-
-            let metadata = ctx.serialize(&nft.metadata)?;
-
-            requested_nfts.insert(
-                launcher_id,
-                NftOfferInfo {
-                    metadata,
-                    metadata_updater_puzzle_hash: nft.metadata_updater_puzzle_hash,
-                    royalty_puzzle_hash: nft.royalty_puzzle_hash,
-                    royalty_basis_points: nft.royalty_basis_points,
-                },
-            );
-        }
-
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
-
-        let offer_amounts = OfferAmounts {
-            xch: arbitrage.offered.xch,
-            cats: arbitrage.offered.cats.clone(),
-        };
-
-        let requested_amounts = OfferAmounts {
-            xch: arbitrage.requested.xch,
-            cats: arbitrage.requested.cats.clone(),
-        };
-
-        let offer_royalties = requested_nfts
-            .iter()
-            .map(|(&launcher_id, nft)| {
-                RoyaltyInfo::new(
-                    launcher_id,
-                    nft.royalty_puzzle_hash,
-                    nft.royalty_basis_points,
-                )
-            })
-            .filter(|info| info.basis_points > 0)
-            .collect_vec();
-
-        let offer_trade_price_amounts =
-            calculate_trade_price_amounts(&offer_amounts, offer_royalties.len());
 
         // Make payments
         let mut actions = fee_actions;
 
-        // Pay royalties
-        let royalty_payments =
-            calculate_royalty_payments(&mut ctx, &offer_trade_price_amounts, &offer_royalties)?;
-        actions.extend(royalty_payments.actions());
+        // Pay the royalty each offered NFT asserts for the trade prices its own maker committed
+        // to, including NFTs that are also requested and only pass through settlement. Nothing is
+        // pooled across makers, and NFTs that committed to no trade price are owed nothing.
+        actions.extend(offer.requested_royalty_payments(&mut ctx)?.actions());
 
         // Pay requested payments
         let mut spends = Spends::new(change_puzzle_hash);
@@ -132,9 +118,9 @@ impl Wallet {
         self.select_spends_excluding(&mut ctx, &mut spends, &actions, &offer_input_coin_ids)
             .await?;
 
-        // Reset DIDs and reveal trade prices
-        let mut royalty_nft_count = 0;
-
+        // Reset DIDs, and have each requested NFT reveal the trade prices that match the royalties
+        // its buyer already paid. Like the offered side, this comes from what the maker committed
+        // to (their gross offered amounts), never from the net arbitrage.
         for nft in spends.nfts.values().rev() {
             let nft = nft.last()?;
 
@@ -142,31 +128,16 @@ impl Wallet {
                 continue;
             }
 
-            if nft.asset.info.royalty_basis_points > 0 {
-                royalty_nft_count += 1;
-            }
-        }
-
-        let trade_prices = calculate_trade_prices(
-            &calculate_trade_price_amounts(&requested_amounts, royalty_nft_count),
-            offer.asset_info(),
-        )?;
-
-        for nft in spends.nfts.values().rev() {
-            let nft = nft.last()?;
-
-            if !nft.kind.is_conditions() {
-                continue;
-            }
+            let launcher_id = nft.asset.info.launcher_id;
 
             actions.insert(
                 0,
                 Action::update_nft(
-                    Id::Existing(nft.asset.info.launcher_id),
+                    Id::Existing(launcher_id),
                     vec![],
                     Some(TransferNftById::new(
                         None,
-                        payable_trade_prices(&trade_prices, nft.asset.info.royalty_basis_points),
+                        offer.requested_nft_trade_prices(launcher_id),
                     )),
                 ),
             );

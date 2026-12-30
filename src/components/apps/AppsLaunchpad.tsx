@@ -18,6 +18,10 @@ import { Plus, TriangleAlert } from 'lucide-react';
 import { AppsPageActionsMenu } from '@/components/apps/AppsPageActionsMenu';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTile } from '@/components/apps/AppTile';
+import {
+  UninstallAppDialog,
+  type UninstallTarget,
+} from '@/components/apps/UninstallAppDialog';
 import { formatAppError } from '@/lib/apps/formatAppError.ts';
 import { openAppPermissionsReview } from '@/lib/apps/openAppUpdate.ts';
 
@@ -28,6 +32,7 @@ type CorruptedEntry = Extract<ListedSageAppView, { kind: 'corrupted' }>;
 
 type AppContextMenuState = {
   app: InstalledEntry;
+  trigger: HTMLDivElement;
   x: number;
   y: number;
 } | null;
@@ -92,6 +97,8 @@ async function openApp(appId: string) {
 
 export function AppsLaunchpad() {
   const [contextMenu, setContextMenu] = useState<AppContextMenuState>(null);
+  const [uninstallTarget, setUninstallTarget] =
+    useState<UninstallTarget | null>(null);
   const [sandboxRerunPending, setSandboxRerunPending] = useState(false);
   const [sandboxRerunError, setSandboxRerunError] = useState<string | null>(
     null,
@@ -116,7 +123,6 @@ export function AppsLaunchpad() {
     loading,
     error,
     refresh,
-    uninstallApp,
     clearAppStorage,
     pendingUpdates,
     busyAppIds,
@@ -519,6 +525,7 @@ export function AppsLaunchpad() {
 
                   setContextMenu({
                     app,
+                    trigger: event.currentTarget,
                     x: position.x,
                     y: position.y,
                   });
@@ -545,7 +552,7 @@ export function AppsLaunchpad() {
                 <CorruptedAppCard
                   key={entry.id}
                   app={entry}
-                  onRemove={() => uninstallApp(entry.id)}
+                  onRemove={setUninstallTarget}
                 />
               ))}
             </div>
@@ -624,16 +631,22 @@ export function AppsLaunchpad() {
             return;
           }
 
-          setUpdateCheckStateByAppId((prev) => ({
-            ...prev,
-            [contextMenu.app.common.identity.id]: 'idle',
-          }));
-
-          void uninstallApp(contextMenu.app.common.identity.id).finally(() => {
-            closeContextMenu();
+          const { identity, activeSnapshot } = contextMenu.app.common;
+          setUninstallTarget({
+            appId: identity.id,
+            name: activeSnapshot.manifest.name,
+            trigger: contextMenu.trigger,
           });
+          closeContextMenu();
         }}
       />
+
+      {uninstallTarget && (
+        <UninstallAppDialog
+          target={uninstallTarget}
+          onClose={() => setUninstallTarget(null)}
+        />
+      )}
     </div>
   );
 }

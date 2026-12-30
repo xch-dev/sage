@@ -1,4 +1,7 @@
+use std::sync::Weak;
+
 use sage_api::{Amount, HandleConfirmation, SendXch};
+use sage_wallet::Wallet;
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -9,6 +12,17 @@ use crate::{CallerId, Refusal, is_handle};
 pub const APPROVAL_TIMEOUT_MS: u64 = 180_000;
 pub const MAX_PENDING_PER_CALLER: usize = 3;
 
+/// A reopened wallet can have the same fingerprint and network. Keep its
+/// identity on the host without keeping the wallet itself alive.
+#[derive(Debug, Clone)]
+pub struct HandleWallet(pub(crate) Weak<Wallet>);
+
+impl PartialEq for HandleWallet {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 /// What the user is asked to approve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalRequest {
@@ -18,6 +32,7 @@ pub struct ApprovalRequest {
     /// The wallet that was open.
     pub fingerprint: Option<u32>,
     pub network: String,
+    pub handle_wallet: Option<HandleWallet>,
 }
 
 /// What the user may change about a request while approving it. Everything else stays as it was
@@ -99,7 +114,10 @@ impl Approval {
         {
             return Err(Refusal::ApprovalInvalid);
         }
-        if approved.fingerprint != current.fingerprint || approved.network != current.network {
+        if approved.fingerprint != current.fingerprint
+            || approved.network != current.network
+            || approved.handle_wallet != current.handle_wallet
+        {
             return Err(Refusal::WalletChanged);
         }
         Ok(())
@@ -252,6 +270,7 @@ mod tests {
 
     fn request(caller: CallerId) -> ApprovalRequest {
         ApprovalRequest {
+            handle_wallet: None,
             caller,
             operation: "send_xch",
             request: json!({"amount": 1}),

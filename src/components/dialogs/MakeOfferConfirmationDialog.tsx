@@ -22,6 +22,7 @@ import {
 } from '@/lib/fees';
 import { marketplaces } from '@/lib/marketplaces';
 import { isMutableNft, mutableNftLabel } from '@/lib/nftUpdater';
+import { requestsValue } from '@/lib/offerUpload';
 import { emptyNftRecord, getAssetDisplayName } from '@/lib/utils';
 import { Assets, OfferState, TokenAmount } from '@/state';
 import { t } from '@lingui/core/macro';
@@ -538,33 +539,17 @@ export function MakeOfferConfirmationDialog({
                 )}
               </h3>
 
-              {(() => {
-                const hasRequestedTokens = offerState.requested.tokens.some(
-                  (token) => new BigNumber(token.amount || '0').gt(0),
-                );
-                const hasRequestedNfts =
-                  offerState.requested.nfts.filter((n) => n).length > 0;
-                const hasRequestedOptions =
-                  offerState.requested.options.filter((o) => o).length > 0;
-                if (
-                  !hasRequestedTokens &&
-                  !hasRequestedNfts &&
-                  !hasRequestedOptions
-                ) {
-                  return (
-                    <div className='flex items-center gap-2 p-3 mb-2 rounded border border-yellow-400 bg-yellow-50 text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-200'>
-                      <AlertTriangle className='h-5 w-5 text-yellow-500 shrink-0' />
-                      <span className='font-semibold'>
-                        <Trans>
-                          Warning: This is a one-sided offer. You are not
-                          requesting anything in return.
-                        </Trans>
-                      </span>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
+              {!requestsValue(offerState) && (
+                <div className='flex items-center gap-2 p-3 mb-2 rounded border border-yellow-400 bg-yellow-50 text-yellow-900 dark:bg-yellow-900/20 dark:text-yellow-200'>
+                  <AlertTriangle className='h-5 w-5 text-yellow-500 shrink-0' />
+                  <span className='font-semibold'>
+                    <Trans>
+                      Warning: This is a one-sided offer. You are not requesting
+                      anything in return.
+                    </Trans>
+                  </span>
+                </div>
+              )}
               <AssetDisplay assets={offerState.requested} type='requested' />
             </div>
           </div>

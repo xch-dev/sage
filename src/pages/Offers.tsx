@@ -1,5 +1,6 @@
 import Container from '@/components/Container';
 import { NfcScanDialog } from '@/components/dialogs/NfcScanDialog';
+import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
 import { ViewOfferDialog } from '@/components/dialogs/ViewOfferDialog';
 import Header from '@/components/Header';
 import { OfferOptions } from '@/components/OfferOptions';
@@ -41,6 +42,7 @@ export function Offers() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [isNfcAvailable, setIsNfcAvailable] = useState(false);
   const [showScanUi, setShowScanUi] = useState(false);
+  const [splashOfferId, setSplashOfferId] = useState<string | null>(null);
 
   const [params, setParams] = useOfferParams();
   const { offers, total, isLoading, loaded, isPastEnd, isCurrent, refresh } =
@@ -349,6 +351,7 @@ export function Offers() {
                     record={record}
                     key={record.offer_id}
                     refresh={refresh}
+                    onSubmitToSplash={() => setSplashOfferId(record.offer_id)}
                     selectionState={selectionStateFor(record.offer_id)}
                     size={params.cardSize}
                   />
@@ -360,6 +363,14 @@ export function Offers() {
       </Container>
 
       <NfcScanDialog open={showScanUi} onOpenChange={setShowScanUi} />
+
+      {splashOfferId !== null && (
+        <SubmitToSplashDialog
+          open
+          onOpenChange={() => setSplashOfferId(null)}
+          offerIds={[splashOfferId]}
+        />
+      )}
 
       {selected.length > 0 && (
         <OffersMultiSelectActions

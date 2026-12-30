@@ -184,7 +184,6 @@ export default function App() {
           <ErrorProvider>
             <BiometricProvider>
               <AppInner />
-              <HandleChangeDialog />
               <ThemeAwareToastContainer />
             </BiometricProvider>
           </ErrorProvider>
@@ -223,6 +222,7 @@ function AppInner() {
     initialized &&
     isLocaleInitialized && (
       <I18nProvider i18n={i18n}>
+        <HandleChangeDialog />
         <WalletProvider>
           <RustThemeSync />
           <PeerProvider>

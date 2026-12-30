@@ -1,4 +1,4 @@
-import { NftUpdaterKind, OfferAsset } from '@/bindings';
+import type { NftUpdaterKind, OfferSummary } from '@/bindings';
 import { t } from '@lingui/core/macro';
 
 /**
@@ -24,13 +24,22 @@ export function mutableNftLabel(name: string | null, nftId: string): string {
   return name ? `${name} (${shortId})` : shortId;
 }
 
-/** Labels for the mutable NFTs in one side of an offer. */
-export function mutableOfferNftLabels(assets: OfferAsset[]): string[] {
-  return assets
-    .filter((asset) => isMutableNft(asset.nft_metadata_updater_kind))
-    .map((asset) =>
-      asset.asset.asset_id
-        ? mutableNftLabel(asset.asset.name, asset.asset.asset_id)
-        : (asset.asset.name ?? t`Unknown NFT`),
-    );
+/** An NFT may appear on both sides. Only its full ID identifies it. */
+export function mutableOfferNftLabels({
+  taker,
+  maker,
+}: OfferSummary): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const { asset, nft_metadata_updater_kind } of [...taker, ...maker]) {
+    if (!isMutableNft(nft_metadata_updater_kind)) continue;
+    const id = asset.asset_id;
+    if (!id) {
+      labels.push(asset.name ?? t`Unknown NFT`);
+    } else if (!seen.has(id)) {
+      seen.add(id);
+      labels.push(mutableNftLabel(asset.name, id));
+    }
+  }
+  return labels;
 }

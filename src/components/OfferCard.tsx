@@ -1,11 +1,19 @@
 import { commands, OfferRecordStatus, OfferSummary } from '@/bindings';
 import { Assets } from '@/components/Assets';
+import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
 import { MarketplaceCard } from '@/components/MarketplaceCard';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
+import {
+  TakeOfferAmounts,
+  UnverifiedTradeWarning,
+  unverifiedTrade,
+  takeOfferAmounts,
+} from '@/components/TakeOfferAmounts';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
+import { canSubmitToSplash } from '@/lib/splash';
 import { cn, formatTimestamp, fromMojos } from '@/lib/utils';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useWalletState } from '@/state';
@@ -20,6 +28,7 @@ import {
   Copy,
   HandCoinsIcon,
   InfoIcon,
+  RadioTower,
   Share,
   ShoppingBasketIcon,
   Tags,
@@ -29,6 +38,7 @@ import { toast } from 'react-toastify';
 import { LabeledItem } from './LabeledItem';
 import { PartialOfferDetails } from './PartialOfferDetails';
 import { PartialOfferBadge } from './PartialOfferProgress';
+import { Button } from './ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 
 // Interface to track CAT presence in wallet
@@ -43,6 +53,8 @@ interface OfferCardProps {
   content?: React.ReactNode;
   /** Tighter padding and no section descriptions, for dialogs. */
   compact?: boolean;
+  /** Show the taker's balance changes on the offer review and approval screens. */
+  taking?: boolean;
 }
 
 export function OfferCard({
@@ -53,11 +65,13 @@ export function OfferCard({
   summary: offerSummary,
   content,
   compact = false,
+  taking = false,
 }: OfferCardProps) {
   const walletState = useWalletState();
   const { isTestnet } = useNetwork();
   // State to track which CATs are present in the wallet
   const [catPresence, setCatPresence] = useState<CatPresence>({});
+  const [isSplashOpen, setIsSplashOpen] = useState(false);
   const isMobile = platform() === 'ios' || platform() === 'android';
 
   const handleShare = async () => {
@@ -96,6 +110,7 @@ export function OfferCard({
 
   if (!offerSummary) return null;
 
+  const amounts = taking ? takeOfferAmounts(offerSummary) : null;
   const headerClass = cn('pb-2', compact && 'p-4 pb-2');
   const contentClass = compact ? 'p-4 pt-0' : undefined;
   const titleClass = cn(
@@ -237,60 +252,69 @@ export function OfferCard({
         />
       )}
 
-      <MutableNftWarning
-        labels={[
-          ...mutableOfferNftLabels(offerSummary.taker),
-          ...mutableOfferNftLabels(offerSummary.maker),
-        ]}
-      />
+      <MutableNftWarning labels={mutableOfferNftLabels(offerSummary)} />
 
-      <div
-        className={cn(
-          'grid grid-cols-1 @xl:grid-cols-2',
-          compact ? 'gap-3' : 'gap-4',
-        )}
-      >
-        <Card>
-          <CardHeader className={headerClass}>
-            <CardTitle className={titleClass}>
-              <ShoppingBasketIcon className='mr-2 h-5 w-5' aria-hidden='true' />
-              <Trans>Requested</Trans>
-            </CardTitle>
-            {!compact && (
-              <p className='text-sm text-muted-foreground'>
-                <Trans>
-                  The assets the taker will have to pay to fulfill the offer.
-                </Trans>
-              </p>
-            )}
-          </CardHeader>
-          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
-            <Assets
-              assets={offerSummary.taker}
-              catPresence={catPresence}
-              unknownAmounts={hasUnknownTerms(offerSummary)}
-            />
-            {content}
-          </CardContent>
-        </Card>
+      {taking && unverifiedTrade(offerSummary) ? (
+        <UnverifiedTradeWarning />
+      ) : amounts ? (
+        <>
+          <TakeOfferAmounts amounts={amounts} catPresence={catPresence} />
+          {content}
+        </>
+      ) : (
+        <div
+          className={cn(
+            'grid grid-cols-1 @xl:grid-cols-2',
+            compact ? 'gap-3' : 'gap-4',
+          )}
+        >
+          <Card>
+            <CardHeader className={headerClass}>
+              <CardTitle className={titleClass}>
+                <ShoppingBasketIcon
+                  className='mr-2 h-5 w-5'
+                  aria-hidden='true'
+                />
+                <Trans>Requested</Trans>
+              </CardTitle>
+              {!compact && (
+                <p className='text-sm text-muted-foreground'>
+                  <Trans>
+                    The assets the taker will have to pay to fulfill the offer.
+                  </Trans>
+                </p>
+              )}
+            </CardHeader>
+            <CardContent className={cn('flex flex-col gap-3', contentClass)}>
+              <Assets
+                assets={offerSummary.taker}
+                catPresence={catPresence}
+                unknownAmounts={hasUnknownTerms(offerSummary)}
+              />
+              {content}
+            </CardContent>
+          </Card>
 
-        <Card>
-          <CardHeader className={headerClass}>
-            <CardTitle className={titleClass}>
-              <HandCoinsIcon className='mr-2 h-5 w-5' aria-hidden='true' />
-              <Trans>Offered</Trans>
-            </CardTitle>
-            {!compact && (
-              <p className='text-sm text-muted-foreground'>
-                <Trans>The assets being given to the taker in the offer.</Trans>
-              </p>
-            )}
-          </CardHeader>
-          <CardContent className={cn('flex flex-col gap-3', contentClass)}>
-            <Assets assets={offerSummary.maker} catPresence={catPresence} />
-          </CardContent>
-        </Card>
-      </div>
+          <Card>
+            <CardHeader className={headerClass}>
+              <CardTitle className={titleClass}>
+                <HandCoinsIcon className='mr-2 h-5 w-5' aria-hidden='true' />
+                <Trans>Offered</Trans>
+              </CardTitle>
+              {!compact && (
+                <p className='text-sm text-muted-foreground'>
+                  <Trans>
+                    The assets being given to the taker in the offer.
+                  </Trans>
+                </p>
+              )}
+            </CardHeader>
+            <CardContent className={cn('flex flex-col gap-3', contentClass)}>
+              <Assets assets={offerSummary.maker} catPresence={catPresence} />
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {offerId && !offerSummary.partial && (
         <Card>
@@ -329,6 +353,39 @@ export function OfferCard({
             )}
           </CardContent>
         </Card>
+      )}
+
+      {offerId &&
+        status &&
+        canSubmitToSplash({ status, summary: offerSummary }) && (
+          <Card>
+            <CardHeader className={headerClass}>
+              <CardTitle className={titleClass}>
+                <RadioTower className='mr-2 h-5 w-5' aria-hidden='true' />
+                <Trans>Splash</Trans>
+              </CardTitle>
+              <p className='text-sm text-muted-foreground'>
+                <Trans>
+                  Share your offer with everyone on the Splash peer-to-peer
+                  network, using a Splash node you run.
+                </Trans>
+              </p>
+            </CardHeader>
+            <CardContent className={contentClass}>
+              <Button variant='outline' onClick={() => setIsSplashOpen(true)}>
+                <Trans>Submit to Splash</Trans>
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+      {/* It stays open if the offer is taken meanwhile, which hides the card. */}
+      {offerId && (
+        <SubmitToSplashDialog
+          open={isSplashOpen}
+          onOpenChange={setIsSplashOpen}
+          offerIds={[offerId]}
+        />
       )}
     </div>
   );

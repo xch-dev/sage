@@ -72,7 +72,7 @@ export function OptionSummary({ option }: { option: OptionRecord | null }) {
           {option?.name ?? t`Unnamed option`}
         </span>
         {option && (
-          <span className='truncate text-xs text-muted-foreground'>
+          <span className='whitespace-normal wrap-anywhere text-xs text-muted-foreground'>
             <OptionTerms option={option} />
           </span>
         )}
@@ -102,7 +102,16 @@ function OptionTerms({ option }: { option: OptionRecord }) {
 function assetAmount(asset: Asset, amount: Amount) {
   const name = getAssetDisplayName(asset.name, asset.ticker, asset.kind);
   if (asset.kind !== 'token') return name;
-  const value = fromMojos(amount, asset.precision).toFormat();
+  // Match the option card's device locale without rounding through a JS number.
+  const parts = new Intl.NumberFormat(navigator.language).formatToParts(
+    12345.6,
+  );
+  const value = fromMojos(amount, asset.precision).toFormat({
+    groupSize: 3,
+    groupSeparator: parts.find((part) => part.type === 'group')?.value ?? '',
+    decimalSeparator:
+      parts.find((part) => part.type === 'decimal')?.value ?? '.',
+  });
   return `${value} ${asset.ticker ?? name}`;
 }
 

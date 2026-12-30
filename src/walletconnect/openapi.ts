@@ -87,7 +87,7 @@ const methods = {
   chia_createOffer: [
     'Offers',
     'Create a signed offer',
-    'Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nNFT royalties can add to the XCH or CAT payment when the offer is taken. A request-only offer needs a positive network fee. For NFTs and options, use the Bech32m ID and an amount of 1 on either side.',
+    'Sage saves the offer and reserves the selected coins locally, which can tie up more than the offered amount. Anyone with the returned signed offer can take it. The result also includes the offer ID. Use `expiresAt` for a future Unix timestamp in seconds. Sage rejects `expiresAtSecond`.\n\nSet `preSplitFee` to a fixed number of mojos, including zero, to split coins before creating the offer. Sage rejects `preSplitFeePerCost`. Exact coins skip the split. Otherwise the split pays this fee even if nobody takes the offer. When the result includes `preSplitTransactionId`, wait for that transaction to confirm before sharing the offer.\n\nNFT royalties can add to the XCH or CAT payment when the offer is taken. A request-only offer needs a positive network fee. For NFTs and options, use the Bech32m ID and an amount of 1 on either side.',
   ],
   chia_createPartialOffer: [
     'Offers',
@@ -201,7 +201,11 @@ const cat = { assetId: 'a'.repeat(64), amount: '1000' };
 const requests: { [M in WalletConnectCommand]?: wire.Params<M> } = {
   chip0002_getAssetBalance: { type: null, assetId: null },
   chip0002_getAssetCoins: { type: null, assetId: null, limit: 10 },
-  chia_createOffer: { offerAssets: [xch], requestAssets: [cat] },
+  chia_createOffer: {
+    offerAssets: [xch],
+    requestAssets: [cat],
+    preSplitFee: '1000',
+  },
   chia_createPartialOffer: {
     offerAsset: xch,
     requestAsset: cat,

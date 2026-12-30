@@ -7,8 +7,8 @@ use serde_with::{hex::Hex, serde_as};
 use specta::Type;
 
 use crate::{
-    Config, GlobalConfig, InheritedNetwork, Network, NetworkConfig, NetworkList, RpcConfig, Wallet,
-    WalletConfig, WalletDefaults, WalletKind,
+    Config, DEFAULT_SPLASH_NODE_URL, GlobalConfig, InheritedNetwork, Network, NetworkConfig,
+    NetworkList, RpcConfig, Wallet, WalletConfig, WalletDefaults, WalletKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -137,6 +137,7 @@ pub fn migrate_config(old: OldConfig) -> Result<(Config, WalletConfig), ParseInt
             target_peers: old.network.target_peers,
             discover_peers: old.network.discover_peers,
             mempool_discovery: true,
+            splash_node_url: DEFAULT_SPLASH_NODE_URL.to_string(),
         },
         rpc: RpcConfig {
             enabled: old.rpc.run_on_startup,

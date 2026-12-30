@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use sage::MakeOfferRoyalties;
 use sage_api::{
-    GetNetwork, GetSecretKey, GetWallet, MakeOffer, SendXch, SignCoinSpends,
-    wallet_connect::SignMessageWithPublicKey,
+    GetSecretKey, MakeOffer, SendXch, SignCoinSpends, wallet_connect::SignMessageWithPublicKey,
 };
 use sage_auth::{
     Approval, ApprovalChange, ApprovalRequest, CallerSource, Gate, GateError, Pending, Session,
@@ -26,6 +25,7 @@ pub enum WalletCall {
     SendXch(SendXch),
     SignCoinSpends(SignCoinSpends),
     SignMessage(SignMessageWithPublicKey),
+    CreatePartialOffer(Box<crate::AppPartialOffer>),
     CreateOffer {
         offer: MakeOffer,
         /// What the user is shown, once `WalletCallMethod::complete` has priced them. The offer isn't
@@ -38,6 +38,7 @@ impl WalletCall {
     /// The call as JSON, which is the same for two calls that ask for the same thing.
     pub fn to_json(&self) -> Result<Value, serde_json::Error> {
         match self {
+            Self::CreatePartialOffer(call) => serde_json::to_value(&call.request),
             Self::GetSecretKey(request) => serde_json::to_value(request),
             Self::SendXch(request) => serde_json::to_value(request),
             Self::SignCoinSpends(request) => serde_json::to_value(request),
@@ -51,12 +52,19 @@ impl WalletCall {
     }
 
     /// What the user is shown.
-    async fn approval_body(&self, gate: &Gate) -> Result<WalletApprovalBody, MethodError> {
+    async fn approval_body(
+        &self,
+        gate: &Gate,
+        needed: &ApprovalRequest,
+    ) -> Result<WalletApprovalBody, MethodError> {
         match self {
+            Self::CreatePartialOffer(call) => Ok(WalletApprovalBody::CreatePartialOffer {
+                summary: Box::new(call.summary.clone()),
+            }),
             Self::GetSecretKey(request) => Ok(WalletApprovalBody::GetSecretKey {
                 fingerprint: request.fingerprint,
             }),
-            Self::SendXch(request) => Ok(send_xch_approval(gate, request).await),
+            Self::SendXch(request) => Ok(send_xch_approval(gate, needed, request).await),
             Self::SignCoinSpends(request) => sign_coin_spends_approval(gate, request).await,
             Self::SignMessage(request) => Ok(WalletApprovalBody::SignMessage {
                 message: request.message.clone(),
@@ -91,12 +99,24 @@ impl WalletCall {
             call @ (Self::GetSecretKey(_)
             | Self::SignCoinSpends(_)
             | Self::SignMessage(_)
+            | Self::CreatePartialOffer(_)
             | Self::CreateOffer { .. }) => call,
         })
     }
 
     pub async fn run(self, session: Session) -> Result<MethodOutput, GateError> {
         Ok(match self {
+            Self::CreatePartialOffer(call) => {
+                Box::new(crate::WalletCreatePartialOfferResult::from(
+                    session
+                        .make_app_partial_offer(
+                            call.request,
+                            &call.wallet,
+                            call.summary.requested_revocation_address.is_some(),
+                        )
+                        .await?,
+                ))
+            }
             Self::GetSecretKey(request) => Box::new(session.get_secret_key(request).await?),
             Self::SendXch(request) => Box::new(session.send_xch(request).await?),
             Self::SignCoinSpends(request) => Box::new(WalletSignCoinSpendsResult::from(
@@ -199,24 +219,12 @@ pub async fn ask_for_approval(
     needed: ApprovalRequest,
     call: WalletCall,
 ) -> Result<Started, MethodError> {
-    let body = call.approval_body(gate).await;
+    let body = call.approval_body(gate, &needed).await;
 
-    let unreadable = |err: GateError| MethodError::internal_error(err.to_string());
-    let open = gate
-        .lookups()
-        .get_wallet(GetWallet { fingerprint: None })
+    gate.lookups()
+        .check_approval_wallet(&needed)
         .await
-        .map_err(unreadable)?;
-    let network = gate
-        .lookups()
-        .get_network(GetNetwork {})
-        .await
-        .map_err(unreadable)?;
-    if open.wallet.map(|wallet| wallet.fingerprint) != needed.fingerprint
-        || network.network.name != needed.network
-    {
-        return Err(MethodError::wallet_changed());
-    }
+        .map_err(|_| MethodError::wallet_changed())?;
 
     Ok(Started::NeedsApproval {
         needed,

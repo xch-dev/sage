@@ -8,6 +8,8 @@ export function approvalTitle(kind: RustBridgeApprovalRequest['kind']) {
       return 'Approve secret key access';
     case 'signCoinSpends':
       return 'Approve coin-spend signatures';
+    case 'createPartialOffer':
+      return 'Approve partial offer';
     case 'createOffer':
       return 'Approve offer';
     case 'signMessage':

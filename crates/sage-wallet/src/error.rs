@@ -56,6 +56,9 @@ pub enum WalletError {
     #[error("Missing spend with id {0}")]
     MissingSpend(Bytes32),
 
+    #[error("Sage cannot verify the payment for this NFT trade involving a revocable token")]
+    UnverifiedAggregatePayment,
+
     #[error("Invalid partial offer: {0}")]
     InvalidPartialOffer(&'static str),
 
@@ -249,6 +252,7 @@ impl WalletError {
             | Self::Uri(..)
             | Self::Coinset(..)
             | Self::MissingSpend(..)
+            | Self::UnverifiedAggregatePayment
             | Self::InvalidPartialOffer(..)
             | Self::TooManyPartialOfferFills
             | Self::MissingChild(..)

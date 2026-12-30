@@ -24,6 +24,7 @@ interface NftCardListProps {
   updateNfts: (page: number) => void;
   page: number;
   multiSelect?: boolean;
+  bulkPreviewPending: boolean;
   selected?: string[];
   setSelected?: React.Dispatch<React.SetStateAction<string[]>>;
   addError?: (error: Error) => void;
@@ -43,6 +44,7 @@ export function NftCardList({
   updateNfts,
   page,
   multiSelect = false,
+  bulkPreviewPending,
   selected = [],
   setSelected,
   addError,
@@ -152,6 +154,7 @@ export function NftCardList({
         nft={nft}
         key={nft.coin_id}
         updateNfts={() => updateNfts(page)}
+        bulkPreviewPending={bulkPreviewPending}
         selectionState={
           multiSelect
             ? [

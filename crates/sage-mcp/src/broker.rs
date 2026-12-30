@@ -442,6 +442,10 @@ impl AgentBroker {
                 ));
             }
         };
+        // A retry must not join a dialog from a previous wallet session.
+        if matches!(&call, WalletCall::SendXch(_)) {
+            self.close_stale_handles().await;
+        }
         let (fingerprint, network) = self.open_wallet().await?;
         let identity = Identity {
             tool: tool.name,
@@ -699,8 +703,55 @@ impl AgentBroker {
         }
     }
 
+    /// Reopening the same wallet preserves its fingerprint and network, but
+    /// a handle approval still belongs to the original session.
+    async fn close_stale_handles(&self) {
+        let handles: Vec<_> = self
+            .requests()
+            .queue
+            .iter()
+            .filter_map(|pending| {
+                let request = pending.request()?;
+                request.handle_wallet.as_ref()?;
+                Some((pending.data.record_id.clone(), request.clone()))
+            })
+            .collect();
+        let mut stale = Vec::new();
+        for (id, request) in handles {
+            if self
+                .0
+                .gate
+                .lookups()
+                .check_approval_wallet(&request)
+                .await
+                .is_err()
+            {
+                stale.push(id);
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        let now_ms = self.now();
+        let closed = {
+            let mut requests = self.requests();
+            for id in stale {
+                if let Some(record) = requests.record(&id)
+                    && matches!(record.progress, Progress::Waiting)
+                {
+                    record.finish(Err(wallet_changed()), false, now_ms);
+                }
+            }
+            requests.drop_finished_asks()
+        };
+        if closed {
+            self.0.host.approvals_changed(false);
+        }
+    }
+
     /// Closes requests that expired, or whose wallet or network isn't in use any more.
     async fn close_stale(&self) {
+        self.close_stale_handles().await;
         let open = self.open_wallet().await;
         let now_ms = self.now();
         let closed = {

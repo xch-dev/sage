@@ -278,6 +278,8 @@ async fn the_same_call_joins_the_one_that_waits() {
     assert_eq!(first, id(second));
     assert_eq!(first, id(third));
     assert_ne!(first, f.ask("send_xch", &send("2")).await);
+    // The first dialog can still be preparing when the second is shown.
+    f.shown(first).await;
     assert_eq!(f.waiting().await.len(), 2);
     assert_eq!(f.arrived(), 2);
 }
@@ -713,6 +715,30 @@ async fn a_withheld_send_may_have_been_sent() {
     let error = f.collect(&id).await.unwrap_err();
     assert_eq!(error.code, "permission_denied");
     assert!(error.message.contains(MAY_HAVE_BEEN_SENT));
+}
+
+#[tokio::test]
+async fn reopening_the_wallet_closes_handle_approvals_without_a_retry() {
+    let f = Fixture::new().await;
+    let mut args = send("1");
+    args["address"] = json!("@alice");
+    let id = f.ask("send_xch", &args).await;
+    f.sage.write().await.switch_wallet().await.unwrap();
+    assert!(f.waiting().await.is_empty());
+    assert_eq!(f.code(&id).await, "wallet_changed");
+}
+
+#[tokio::test]
+async fn reopening_the_wallet_does_not_join_a_stale_handle_approval() {
+    let f = Fixture::new().await;
+    let mut args = send("1");
+    args["address"] = json!("@alice");
+    let first = f.ask("send_xch", &args).await;
+    f.sage.write().await.switch_wallet().await.unwrap();
+    let second = f.ask("send_xch", &args).await;
+    assert_ne!(first, second);
+    assert_eq!(f.code(&first).await, "wallet_changed");
+    assert_eq!(f.waiting().await, [second]);
 }
 
 #[tokio::test]

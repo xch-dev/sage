@@ -451,6 +451,42 @@ describe('WalletConnectProvider take offer requests', () => {
 
   const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+  it('keeps approval disabled when the wallet cannot verify a trade', async () => {
+    host.viewOffer.mockRejectedValue({
+      kind: 'invalid',
+      reason: 'Unverified payment',
+    });
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+    await screen.findByText(/Sage could not verify this offer/);
+    expect(
+      screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled'),
+    ).toBe(true);
+    expect(screen.queryByText('Loading offer details...')).toBeNull();
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
+  it('blocks a loaded NFT trade when the wallet reports a revocable CAT', async () => {
+    const token = {
+      asset: { kind: 'token', asset_id: 'cat', revocation_address: 'revoker' },
+      amount: '1000',
+      royalty: '0',
+    };
+    host.offer = {
+      maker: [token, { asset: { kind: 'nft', asset_id: 'nft1example' } }],
+      taker: [{ ...token, amount: '500' }],
+      partial: null,
+    };
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    await screen.findByText('Offer details');
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(approve.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(approve);
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
   it('can approve an offer that has not expired', async () => {
     host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 60));
     await renderProvider();
@@ -687,6 +723,88 @@ describe('WalletConnectProvider fees', () => {
       fee: 10,
       address: 'txch1abc',
     });
+  });
+
+  const offer = {
+    offerAssets: [{ assetId: '', amount: 1000 }],
+    requestAssets: [{ assetId: 'aa', amount: 50 }],
+    fee: 10,
+  };
+
+  it.each([
+    [0, '0 XCH'],
+    ['5000000', '0.000005 XCH'],
+    ['18446744073709551615', '18,446,744.073709551615 XCH'],
+  ] as const)(
+    'keeps a fixed split fee of %s when editing the offer fee',
+    async (preSplitFee, display) => {
+      await renderProvider();
+      await emit(
+        'session_request',
+        request('chia_createOffer', { ...offer, preSplitFee }),
+      );
+      await screen.findByText('Split fee, if needed');
+      expect(screen.getByText(display)).toBeTruthy();
+      expect(screen.getByText(/even if nobody takes the offer/)).toBeTruthy();
+      await editFee(EDITED_FEE);
+      expect(screen.getByText('Offer fee')).toBeTruthy();
+      expect(screen.getByText(display)).toBeTruthy();
+      await approve();
+      expect(approvedParams()).toEqual({
+        ...offer,
+        fee: EDITED_FEE_MOJOS,
+        preSplitFee,
+      });
+    },
+  );
+
+  it.each(['1e-500000', '1e500000', '0.1', '18446744073709551616'])(
+    'rejects a malformed suggested fee of %s before opening an approval',
+    async (fee) => {
+      await renderProvider();
+      const req = request('chia_createOffer', {
+        ...offer,
+        preSplitFee: 0,
+        fee,
+      });
+      await emit('session_request', req);
+      expect(responses()).toMatchObject([
+        { id: req.id, error: { code: 4001 } },
+      ]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(host.handleCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it('shows both fees in the same locale without losing a mojo', async () => {
+    const language = vi
+      .spyOn(navigator, 'language', 'get')
+      .mockReturnValue('de-DE');
+    try {
+      await renderProvider();
+      await emit(
+        'session_request',
+        request('chia_createOffer', {
+          ...offer,
+          fee: '100000000000000001',
+          preSplitFee: '18446744073709551615',
+        }),
+      );
+      await screen.findByText('Split fee, if needed');
+      expect(screen.getByText('100.000,000000000001 XCH')).toBeTruthy();
+      expect(screen.getByText('18.446.744,073709551615 XCH')).toBeTruthy();
+    } finally {
+      language.mockRestore();
+    }
+  });
+
+  it('omits the split fee when no split was requested', async () => {
+    await renderProvider();
+    await emit('session_request', request('chia_createOffer', offer));
+    await screen.findByRole('button', { name: 'Approve' });
+    expect(screen.queryByText('Split fee, if needed')).toBeNull();
+    await approve();
+    expect(approvedParams()).toEqual(offer);
   });
 
   it('takes an offer with the fee edited in the dialog', async () => {

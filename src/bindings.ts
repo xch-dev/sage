@@ -422,6 +422,12 @@ async getSelectedTheme(req: GetSelectedTheme) : Promise<GetSelectedThemeResponse
 async setSelectedTheme(req: SetSelectedTheme) : Promise<EmptyResponse> {
     return await TAURI_INVOKE("set_selected_theme", { req });
 },
+async setSplashNodeUrl(req: SetSplashNodeUrl) : Promise<SetSplashNodeUrlResponse> {
+    return await TAURI_INVOKE("set_splash_node_url", { req });
+},
+async submitOfferToSplash(req: SubmitOfferToSplash) : Promise<EmptyResponse> {
+    return await TAURI_INVOKE("submit_offer_to_splash", { req });
+},
 async getRpcStatus() : Promise<RpcStatus> {
     return await TAURI_INVOKE("get_rpc_status");
 },
@@ -1158,7 +1164,7 @@ fee_per_cost?: number | null;
  * Whether to automatically submit the transaction
  */
 auto_submit?: boolean }
-export type Capability = "wallet.get_wallet" | "wallet.get_wallets" | "wallet.get_address" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_are_coins_spendable" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.get_tokens" | "wallet.get_nfts" | "wallet.get_dids" | "wallet.get_options" | "wallet.get_offers" | "wallet.inspect" | "wallet.get_database_stats" | "wallet.get_node_info" | "wallet.send_xch" | "wallet.bulk_send_xch" | "wallet.send_cats" | "wallet.multi_send" | "wallet.transfer_nfts" | "wallet.transfer_dids" | "wallet.transfer_options" | "wallet.manage_clawbacks" | "wallet.manage_coins" | "wallet.normalize_dids" | "wallet.issue_cats" | "wallet.create_dids" | "wallet.mint_nfts" | "wallet.mint_options" | "wallet.edit_nfts" | "wallet.exercise_options" | "wallet.cancel_options" | "wallet.create_transaction" | "wallet.sign_coin_spends" | "wallet.submit_transaction" | "wallet.make_offers" | "wallet.take_offers" | "wallet.cancel_offers" | "wallet.edit_offers" | "wallet.edit_contacts" | "wallet.edit_cat_records" | "wallet.edit_did_records" | "wallet.edit_option_records" | "wallet.edit_nft_records" | "wallet.get_public_keys" | "wallet.get_asset_balance" | "wallet.get_asset_coins" | "wallet.filter_unlocked_coins" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_secret_key" | "wallet.send_xch_auto_submit" | "wallet.prepare_transactions"
+export type Capability = "wallet.get_wallet" | "wallet.get_wallets" | "wallet.get_address" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_are_coins_spendable" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.get_tokens" | "wallet.get_nfts" | "wallet.get_dids" | "wallet.get_options" | "wallet.get_offers" | "wallet.inspect" | "wallet.get_database_stats" | "wallet.get_node_info" | "wallet.send_xch" | "wallet.bulk_send_xch" | "wallet.send_cats" | "wallet.multi_send" | "wallet.transfer_nfts" | "wallet.transfer_dids" | "wallet.transfer_options" | "wallet.manage_clawbacks" | "wallet.manage_coins" | "wallet.normalize_dids" | "wallet.issue_cats" | "wallet.create_dids" | "wallet.mint_nfts" | "wallet.mint_options" | "wallet.edit_nfts" | "wallet.exercise_options" | "wallet.cancel_options" | "wallet.create_transaction" | "wallet.sign_coin_spends" | "wallet.submit_transaction" | "wallet.make_offers" | "wallet.take_offers" | "wallet.cancel_offers" | "wallet.edit_offers" | "wallet.edit_contacts" | "wallet.edit_cat_records" | "wallet.edit_did_records" | "wallet.edit_option_records" | "wallet.edit_nft_records" | "wallet.get_public_keys" | "wallet.get_asset_balance" | "wallet.get_token_names" | "wallet.get_asset_coins" | "wallet.filter_unlocked_coins" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_secret_key" | "wallet.send_xch_auto_submit" | "wallet.prepare_transactions"
 /**
  * Validate and check an address
  */
@@ -3445,7 +3451,11 @@ export type NetworkConfig = { default_network: string; target_peers: number; dis
  * before they're confirmed, including after a resync. This tells Coinset which mempool
  * transactions involve the wallet.
  */
-mempool_discovery: boolean }
+mempool_discovery: boolean; 
+/**
+ * The HTTP address of the Splash node that offers are submitted to when the user asks.
+ */
+splash_node_url: string }
 export type NetworkKind = "mainnet" | "testnet" | "unknown"
 export type NetworkList = { networks: Network[] }
 export type NewNftUri = { 
@@ -4336,6 +4346,22 @@ export type SetSelectedTheme = {
  */
 theme: string | null }
 /**
+ * Set the Splash node that offers are submitted to
+ */
+export type SetSplashNodeUrl = { 
+/**
+ * The node's HTTP address (null to reset it to the default)
+ */
+url: string | null }
+/**
+ * Response with the Splash node that was saved
+ */
+export type SetSplashNodeUrlResponse = { 
+/**
+ * The address as it was saved, which may be written differently than it was entered
+ */
+url: string }
+/**
  * Set target number of peers to maintain
  */
 export type SetTargetPeers = { 
@@ -4525,6 +4551,14 @@ export type StartAppUpdateArgs = { mode: StartAppUpdateMode; appId: string }
 export type StartAppUpdateMode = "reviewUpdate" | "reviewPermissions"
 export type StartDonationArgs = { appId: string }
 export type StartSystemAppArgs = ({ kind: "appInstall" } & StartAppInstallArgs) | ({ kind: "appUpdate" } & StartAppUpdateArgs) | ({ kind: "donation" } & StartDonationArgs) | { kind: "sandboxTests" }
+/**
+ * Submit one of the wallet's offers to a Splash node, which broadcasts it publicly
+ */
+export type SubmitOfferToSplash = { offer_id: string; 
+/**
+ * The node's HTTP address, as it was shown to the user when they approved this
+ */
+node_url: string }
 /**
  * Submit a transaction to the network
  */
@@ -4839,7 +4873,7 @@ visible: boolean }
  * Response after updating an option
  */
 export type UpdateOptionResponse = Record<string, never>
-export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.sign_coin_spends" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
+export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.get_token_names" | "wallet.sign_coin_spends" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
 export type UserSageAppPendingUpdateDecisionReviewView = { requiredUserGrantableCapabilities: UserBridgeCapability[]; requiredNetworkWhitelist: SageNetworkWhitelistEntry[]; requiredNetworkWhitelistByNetwork: Partial<{ [key in string]: SageNetworkWhitelistEntry[] }> }
 export type UserSageAppPendingUpdateDecisionView = { kind: "apply" } | ({ kind: "review" } & UserSageAppPendingUpdateDecisionReviewView)
 export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; 
@@ -4904,7 +4938,7 @@ export type Wallet =
 /**
  * What the user is shown before approving a wallet call.
  */
-export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; ticker: string; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; ticker: string; partialSign: boolean } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
+export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; ticker: string; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; ticker: string; partialSign: boolean } | { kind: "createPartialOffer"; summary: WalletCreatePartialOfferApprovalSummary } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
 export type WalletCreateOfferApprovalAsset = { kind: WalletCreateOfferApprovalAssetKind; assetId: string | null; name: string | null; ticker: string | null; 
 /**
  * Decimal places used to show `amount`.
@@ -4943,6 +4977,19 @@ feeTicker: string;
  * The fee for splitting the offered coins first, in mojos, if the offer splits them.
  */
 preSplitFee: string | null; expiresAtSecond: number | null }
+export type WalletCreatePartialOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset; requested: WalletCreateOfferApprovalAsset; 
+/**
+ * The address that can take the requested CAT back, if the wallet knows it as revocable.
+ */
+requestedRevocationAddress: string | null; 
+/**
+ * Smallest payment in mojos that can fill the offer when it is created.
+ */
+smallestFill: string; 
+/**
+ * The network fee that each fill must pay, in mojos.
+ */
+requiredFee: string | null; fee: string; feeTicker: string; feePrecision: number; expiresAtSecond: number | null }
 export type WalletDefaults = { delta_sync: boolean; 
 /**
  * How many seconds after a transaction is created that it can no longer be confirmed, or 0

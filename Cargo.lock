@@ -7012,11 +7012,15 @@ name = "sage-auth"
 version = "0.14.0"
 dependencies = [
  "async-trait",
+ "chia-wallet-sdk",
+ "futures-util",
  "rustls",
  "sage",
  "sage-api",
  "sage-api-macro",
  "sage-config",
+ "sage-database",
+ "sage-wallet",
  "serde",
  "serde_json",
  "specta",
@@ -7287,6 +7291,7 @@ dependencies = [
  "async-trait",
  "chia-wallet-sdk",
  "erased-serde",
+ "hex",
  "sage",
  "sage-api",
  "sage-auth",

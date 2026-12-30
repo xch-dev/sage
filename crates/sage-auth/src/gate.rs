@@ -25,7 +25,8 @@ use tokio::sync::RwLock;
 
 use crate::{
     Access, Approval, ApprovalRequest, Caller, CallerId, CallerSource, Capability, GateError,
-    GateRequest, PermissionSet, Policy, Refusal, RequestFacts, WalletRule, WalletScope, policy_for,
+    GateRequest, HandleWallet, PermissionSet, Policy, Refusal, RequestFacts, WalletRule,
+    WalletScope, policy_for,
 };
 
 /// The only way for a grantee to reach the wallet.
@@ -168,6 +169,13 @@ async fn allow(
     // An approval names the wallet the user saw, so it's checked even if none is needed any more.
     if needs_approval || approval.is_some() {
         let current = ApprovalRequest {
+            handle_wallet: if operation == "send_xch" && facts.uses_handles() {
+                Some(HandleWallet(Arc::downgrade(
+                    &sage.wallet().map_err(|_| Refusal::NoWallet)?,
+                )))
+            } else {
+                None
+            },
             caller: caller.id.clone(),
             operation,
             request: serde_json::to_value(request)
@@ -244,6 +252,9 @@ fn permission_denied(operation: &str) -> Refusal {
 /// The operation's policy, if the caller holds a capability that can allow it. Preparing a
 /// transaction also depends on the request, which [`authorize`] checks.
 fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusal> {
+    if operation == "make_app_partial_offer" && !matches!(caller.id, CallerId::App(_)) {
+        return Err(permission_denied(operation));
+    }
     match policy_for(operation) {
         Some(Access::Grant(policy))
             if caller.holds(policy.capability)
@@ -339,7 +350,14 @@ macro_rules! host_operations {
     };
 }
 
+impl GateRequest for Vec<[u8; 32]> {
+    fn facts(&self) -> RequestFacts<'_> {
+        RequestFacts::default()
+    }
+}
+
 host_operations! {
+    get_token_names(Vec<[u8; 32]>) -> Vec<(Option<String>, Option<String>)>;
     make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
     get_asset_balance(GetAssetBalance) -> GetAssetBalanceResponse;
     get_asset_coins(GetAssetCoins) -> GetAssetCoinsResponse;
@@ -369,9 +387,95 @@ lookups! {
     get_token(GetToken) -> GetTokenResponse;
     get_nft(GetNft) -> GetNftResponse;
     get_option(GetOption) -> GetOptionResponse;
-    resolve_handle(ResolveHandle) -> ResolveHandleResponse;
     make_offer_royalties(MakeOffer) -> MakeOfferRoyalties;
     view_coin_spends(ViewCoinSpends) -> ViewCoinSpendsResponse;
+}
+
+impl ApprovalRequest {
+    fn check_wallet(&self, sage: &Sage) -> Result<(), Refusal> {
+        if self.network != sage.network().name || self.fingerprint != open_wallet(sage).ok() {
+            return Err(Refusal::WalletChanged);
+        }
+        if let Some(expected) = &self.handle_wallet {
+            let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
+            if !expected.0.ptr_eq(&Arc::downgrade(&current)) {
+                return Err(Refusal::WalletChanged);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Lookups {
+    pub async fn check_approval_wallet(self, needed: &ApprovalRequest) -> Result<(), Refusal> {
+        let sage = self.0.sage.read().await;
+        needed.check_wallet(&sage)
+    }
+
+    /// Only the handle preview releases the guard. The approved send still
+    /// runs through Session under the gate's usual permission and wallet checks.
+    pub async fn resolve_handle(
+        self,
+        needed: &ApprovalRequest,
+        request: ResolveHandle,
+    ) -> Result<ResolveHandleResponse, GateError> {
+        let lookup = {
+            let sage = self.0.sage.read().await;
+            needed.check_wallet(&sage)?;
+            if needed.handle_wallet.is_none() {
+                return Err(Refusal::ApprovalInvalid.into());
+            }
+            sage.prepare_handle_lookup(request)
+        };
+        let selected = lookup.await;
+        // Peer state is reset in place. Never query a replacement network's peer.
+        needed.check_wallet(&*self.0.sage.read().await)?;
+        let outcome = selected?.verify().await;
+        // Even a rejected reply can change the cache. Apply it under the guard.
+        let sage = self.0.sage.read().await;
+        needed.check_wallet(&sage)?;
+        Ok(outcome.resolve().await?)
+    }
+}
+
+/// A weak reference distinguishes closing and reopening the same wallet
+/// without keeping it alive while an approval waits.
+#[derive(Debug, Clone)]
+pub struct PartialOfferWallet(std::sync::Weak<sage_wallet::Wallet>);
+
+impl Lookups {
+    pub async fn partial_offer_wallet(self) -> Result<PartialOfferWallet, GateError> {
+        let sage = self.0.sage.read().await;
+        Ok(PartialOfferWallet(Arc::downgrade(&sage.wallet()?)))
+    }
+}
+
+impl Session {
+    pub async fn make_app_partial_offer(
+        self,
+        request: sage_api::MakePartialOffer,
+        wallet: &PartialOfferWallet,
+        revocable: bool,
+    ) -> Result<sage_api::MakePartialOfferResponse, GateError> {
+        let sage = self.sage.read().await;
+        let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
+        if !wallet.0.ptr_eq(&Arc::downgrade(&current)) {
+            return Err(Refusal::WalletChanged.into());
+        }
+        let allowed = allow(
+            &self.subject,
+            self.approval,
+            &sage,
+            "make_app_partial_offer",
+            &request,
+        )
+        .await?;
+        if revocable {
+            return Err(sage::Error::RevocableAppPayment.into());
+        }
+        let response = sage.make_app_partial_offer(request).await?;
+        finish(allowed, response)
+    }
 }
 
 /// What `make_offer_with_royalties` is checked and approved as.
@@ -430,6 +534,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    mod handle_approval;
     use std::time::Duration;
 
     use sage_api::{
@@ -1094,6 +1199,15 @@ mod tests {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
         let agent = grantee(CallerId::Agent, Capability::ALL);
+        assert_eq!(
+            refusal(
+                session(&sage, agent.clone())
+                    .precheck("make_app_partial_offer")
+                    .await
+            )
+            .code(),
+            "permission_denied"
+        );
 
         let submit = SendXch {
             auto_submit: true,
@@ -1118,6 +1232,7 @@ mod tests {
 
         let approval = approve(
             ApprovalRequest {
+                handle_wallet: None,
                 caller: agent.id.clone(),
                 operation: "get_secret_key",
                 request: serde_json::to_value(secret_key()).unwrap(),
@@ -1579,6 +1694,7 @@ mod tests {
         let sage = sage.read().await;
         let grantee = Subject::Grantee(TestSource::new(caller(Capability::ALL)));
         let approval = Pendable::Operation(ApprovalRequest {
+            handle_wallet: None,
             caller: CallerId::App("a".to_string()),
             operation: "get_version",
             request: Value::Null,
@@ -1633,6 +1749,10 @@ mod tests {
         assert_denied(
             refusal(denied().get_public_keys(derivations()).await),
             "get_public_keys",
+        );
+        assert_denied(
+            refusal(denied().get_token_names(vec![[0; 32]]).await),
+            "get_token_names",
         );
         let balance: GetAssetBalance = parse(json!({}));
         assert_denied(

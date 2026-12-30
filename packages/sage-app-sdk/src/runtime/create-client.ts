@@ -190,9 +190,25 @@ export function createSageClient(core: BridgeRuntimeCore): SageClient {
         );
       },
 
+      async createPartialOffer(
+        input: Generated.WalletCreatePartialOfferParams,
+      ) {
+        return await callHost<Generated.WalletCreatePartialOfferResult>(
+          'wallet.createPartialOffer',
+          input,
+        );
+      },
+
       async getAssetBalance(input: Generated.WalletGetAssetBalanceParams) {
         return await callHost<Generated.WalletGetAssetBalanceResult>(
           'wallet.getAssetBalance',
+          input,
+        );
+      },
+
+      async getTokenNames(input: Generated.WalletGetTokenNamesParams) {
+        return await callHost<Generated.WalletGetTokenNamesResult>(
+          'wallet.getTokenNames',
           input,
         );
       },

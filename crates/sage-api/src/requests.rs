@@ -5,6 +5,7 @@ mod data;
 mod keys;
 mod offers;
 mod settings;
+mod splash;
 mod transactions;
 mod xchandles;
 
@@ -15,6 +16,7 @@ pub use data::*;
 pub use keys::*;
 pub use offers::*;
 pub use settings::*;
+pub use splash::*;
 pub use transactions::*;
 pub use xchandles::*;
 

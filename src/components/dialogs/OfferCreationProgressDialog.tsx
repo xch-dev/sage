@@ -1,3 +1,4 @@
+import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,6 +14,7 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useNetwork } from '@/hooks/useNetwork';
 import { useOfferProcessor } from '@/hooks/useOfferProcessor';
 import { marketplaces } from '@/lib/marketplaces';
+import { requestsValue } from '@/lib/offerUpload';
 import { queuePendingOfferUpload } from '@/lib/pendingOfferUploads';
 import { OfferState } from '@/state';
 import { t } from '@lingui/core/macro';
@@ -54,6 +56,7 @@ export function OfferCreationProgressDialog({
   );
   const [currentMarketplaceIndex, setCurrentMarketplaceIndex] = useState(0);
   const [currentOfferIndex, setCurrentOfferIndex] = useState(0);
+  const [isSplashOpen, setIsSplashOpen] = useState(false);
   const totalOffers = splitNftOffers
     ? offerState.offered.nfts.filter((n) => n).length
     : 1;
@@ -296,6 +299,14 @@ export function OfferCreationProgressDialog({
     (createdOffer) => createdOffer.isPending,
   );
 
+  // An offer whose coins don't exist yet shouldn't be shared, and anyone could
+  // take one that requests nothing for free.
+  const splashOfferIds = requestsValue(offerState)
+    ? createdOffers
+        .filter((createdOffer) => !createdOffer.isPending)
+        .map((createdOffer) => createdOffer.offerId)
+    : [];
+
   const getPendingMessage = () => {
     if (offerState.partial) {
       return (
@@ -440,11 +451,24 @@ export function OfferCreationProgressDialog({
               <Trans>Cancel</Trans>
             </Button>
           ) : (
-            <Button onClick={() => handleDone()}>
-              <Trans>Done</Trans>
-            </Button>
+            <>
+              {splashOfferIds.length > 0 && (
+                <Button variant='outline' onClick={() => setIsSplashOpen(true)}>
+                  <Trans>Submit to Splash</Trans>
+                </Button>
+              )}
+              <Button onClick={() => handleDone()}>
+                <Trans>Done</Trans>
+              </Button>
+            </>
           )}
         </DialogFooter>
+
+        <SubmitToSplashDialog
+          open={isSplashOpen}
+          onOpenChange={setIsSplashOpen}
+          offerIds={splashOfferIds}
+        />
       </DialogContent>
     </Dialog>
   );

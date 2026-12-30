@@ -5,12 +5,14 @@ import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
 import { deleteOffers, fetchOfferRecords } from '@/lib/offers';
 import { canCancelOffer, canDeleteOffer } from '@/lib/partialOffers';
+import { canSubmitToSplash } from '@/lib/splash';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { CircleOff, TrashIcon } from 'lucide-react';
+import { CircleOff, RadioTower, TrashIcon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'react-toastify';
 import { CancelOffersFlow } from './dialogs/CancelOffersFlow';
+import { SubmitToSplashDialog } from './dialogs/SubmitToSplashDialog';
 import { MultiSelectActionBar } from './MultiSelectActionBar';
 import { DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu';
 
@@ -41,6 +43,11 @@ export function OffersMultiSelectActions({
   // selection.
   const [cancelOffers, setCancelOffers] = useState<OfferRecord[]>([]);
 
+  const [isSplashOpen, setIsSplashOpen] = useState(false);
+  const [isLoadingSplash, setIsLoadingSplash] = useState(false);
+  const [splashOfferIds, setSplashOfferIds] = useState<string[]>([]);
+  const [splashSkippedCount, setSplashSkippedCount] = useState(0);
+
   const selectedCount = selected.length;
   const cancelOffersCount = cancelOffers.length;
 
@@ -65,6 +72,32 @@ export function OffersMultiSelectActions({
     }
   };
 
+  const openSplashDialog = async () => {
+    setIsLoadingSplash(true);
+
+    try {
+      const records = await fetchOfferRecords(selected, (error) =>
+        addError(error as CustomError),
+      );
+      const offerIds = records
+        .filter(canSubmitToSplash)
+        .map((offer) => offer.offer_id);
+
+      if (offerIds.length === 0) {
+        toast.info(
+          t`None of the selected offers can be submitted to Splash. Only active offers that request something can be. A partial offer also needs known terms and enough left to fill.`,
+        );
+        return;
+      }
+
+      setSplashSkippedCount(records.length - offerIds.length);
+      setSplashOfferIds(offerIds);
+      setIsSplashOpen(true);
+    } finally {
+      setIsLoadingSplash(false);
+    }
+  };
+
   return (
     <>
       <MultiSelectActionBar
@@ -75,6 +108,21 @@ export function OffersMultiSelectActions({
         onSelectAll={onSelectAll}
         onClearSelection={onClearSelection}
       >
+        <DropdownMenuItem
+          className='cursor-pointer'
+          disabled={selectedCount === 0 || isLoadingSplash}
+          onClick={(e) => {
+            e.stopPropagation();
+            openSplashDialog();
+          }}
+          aria-label={t`Submit ${selectedCount} selected offers to Splash`}
+        >
+          <RadioTower className='mr-2 h-4 w-4' aria-hidden='true' />
+          <span>
+            <Trans>Submit to Splash</Trans>
+          </span>
+        </DropdownMenuItem>
+
         <DropdownMenuItem
           className='cursor-pointer'
           disabled={
@@ -108,6 +156,13 @@ export function OffersMultiSelectActions({
           </span>
         </DropdownMenuItem>
       </MultiSelectActionBar>
+
+      <SubmitToSplashDialog
+        open={isSplashOpen}
+        onOpenChange={setIsSplashOpen}
+        offerIds={splashOfferIds}
+        skippedCount={splashSkippedCount}
+      />
 
       <CancelOffersFlow
         open={isCancelOpen}

@@ -95,8 +95,8 @@ export function DataTable<TData extends RowData>({
   getRowStyles,
   getRowId,
   showTotalRows = true,
-  rowLabel = 'row',
-  rowLabelPlural = 'rows',
+  rowLabel = t`row`,
+  rowLabelPlural = t`rows`,
 }: DataTableProps<TData>) {
   const table = useTable({
     features: dataTableFeatures,
@@ -111,15 +111,15 @@ export function DataTable<TData extends RowData>({
 
   const length = data.length;
   const maxRows = state?.maxRows;
-  const rowLabelText = length !== 1 ? rowLabelPlural : rowLabel;
+  const rowLabelText = (maxRows ?? length) === 1 ? rowLabel : rowLabelPlural;
   const showingLabel = maxRows
-    ? t`Showing ${length} of ${maxRows} ${rowLabelPlural}`
+    ? t`Showing ${length} of ${maxRows} ${rowLabelText}`
     : t`Showing ${length} ${rowLabelText}`;
 
   return (
     <div>
       <div className='border rounded-lg table-theme'>
-        <Table aria-label='Table' style={{ border: 'none' }}>
+        <Table style={{ border: 'none' }}>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id}>

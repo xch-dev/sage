@@ -117,6 +117,7 @@ capabilities! {
     WalletEditNftRecords, "wallet.edit_nft_records", "Edit NFT records", "Show and hide NFTs and collections in Sage, and download NFT data again, which contacts outside servers.", false, true;
     WalletGetPublicKeys, "wallet.get_public_keys", "Read wallet public keys", "Read public keys derived by the active wallet.", false, false;
     WalletGetAssetBalance, "wallet.get_asset_balance", "Read wallet asset balance", "Read confirmed and spendable balances for XCH, CAT, DID or NFT assets.", false, false;
+    WalletGetTokenNames, "wallet.get_token_names", "Read saved token names and tickers", "Look up token names and tickers in the selected wallet, including edits and hidden tokens.", false, false;
     WalletGetAssetCoins, "wallet.get_asset_coins", "Read wallet asset coins", "List spendable XCH, CAT, DID or NFT coins.", false, false;
     WalletFilterUnlockedCoins, "wallet.filter_unlocked_coins", "Filter unlocked wallet coins", "Check which supplied coin IDs are currently spendable.", false, false;
     WalletCreateOffer, "wallet.create_offer", "Create offers with royalties", "Create offers from the wallet's coins, listed on the Offers page with their coins reserved.", false, true;
@@ -130,7 +131,11 @@ capabilities! {
 impl Capability {
     /// Whether only apps may hold it. Checked when a grant is saved and again on every use.
     pub fn is_app_only(self) -> bool {
-        self.reveals_secrets() || self == Self::WalletSendXchAutoSubmit
+        self.reveals_secrets()
+            || matches!(
+                self,
+                Self::WalletSendXchAutoSubmit | Self::WalletGetTokenNames
+            )
     }
 
     /// Parses a key, including aliases from older grants.
@@ -181,6 +186,7 @@ mod tests {
         "wallet.filter_unlocked_coins",
         "wallet.get_asset_coins",
         "wallet.get_asset_balance",
+        "wallet.get_token_names",
         "wallet.sign_coin_spends",
         "wallet.create_offer",
         "wallet.sign_message",
@@ -283,11 +289,12 @@ mod tests {
     }
 
     #[test]
-    fn only_apps_may_hold_secrets_and_automatic_sends() {
+    fn only_apps_may_hold_secrets_token_names_and_automatic_sends() {
         let app_only: Vec<_> = Capability::ALL.iter().filter(|c| c.is_app_only()).collect();
         assert_eq!(
             app_only,
             [
+                &Capability::WalletGetTokenNames,
                 &Capability::WalletGetSecretKey,
                 &Capability::WalletSendXchAutoSubmit
             ]
@@ -298,7 +305,7 @@ mod tests {
     fn every_capability_is_complete_and_unique() {
         let keys: BTreeSet<_> = Capability::ALL.iter().map(|c| c.key()).collect();
         assert_eq!(keys.len(), Capability::ALL.len());
-        assert_eq!(keys.len(), 65);
+        assert_eq!(keys.len(), 66);
         for c in Capability::ALL {
             assert_eq!(Capability::from_key(c.key()), Some(*c));
             assert_eq!(serde_json::to_value(c).unwrap(), json!(c.key()));

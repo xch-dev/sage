@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
+import { i18n } from '@lingui/core';
 import BigNumber from 'bignumber.js';
 import { describe, expect, it } from 'vitest';
-import { formatCompactNumber, formatRelativeTime } from './i18n';
+import { formatCompactNumber, formatRelativeTime, loadCatalog } from './i18n';
 
 describe('formatCompactNumber', () => {
   it('abbreviates large values', () => {
@@ -38,4 +39,21 @@ describe('formatRelativeTime', () => {
   it('uses seconds under a minute', () => {
     expect(formatRelativeTime(seconds(now) - 5, now)).toBe('5s ago');
   });
+});
+
+describe('multi-recipient summary', () => {
+  // Keep the test itself out of Lingui's extracted message references.
+  const summaryId = 'sending_to_recipients';
+  it.each(['en-US', 'de-DE', 'es-MX', 'zh-CN'])(
+    'keeps the payment and recipient count in their own tags in %s',
+    async (locale) => {
+      await loadCatalog(locale);
+      const message = i18n._(summaryId, {
+        groupLabel: '2.51 TXCH',
+        recipientCount: 3,
+      });
+      expect(message).toContain('<0>2.51 TXCH</0>');
+      expect(message).toContain('<1>3</1>');
+    },
+  );
 });
