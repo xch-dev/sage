@@ -71,6 +71,7 @@ struct AuthenticatedAgent {
 
 #[derive(Debug)]
 pub struct AgentServerHandle {
+    broker: AgentBroker,
     local_addr: SocketAddr,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -86,7 +87,9 @@ impl AgentServerHandle {
         self.local_addr
     }
 
+    /// Stops the server, after ending what agents are waiting for.
     pub async fn stop(self) {
+        self.broker.shut();
         let _ = self.shutdown.send(());
         let mut task = self.task;
         match timeout(SHUTDOWN_TIMEOUT, &mut task).await {
@@ -142,13 +145,14 @@ async fn start_limited_server(
 
     let config = StreamableHttpServerConfig::default();
     let cancel = config.cancellation_token.clone();
-    let router = build_router(broker, version, config);
+    let router = build_router(broker.clone(), version, config);
     let (shutdown, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(serve(listener, router, limits, shutdown_rx, move || {
         cancel.cancel();
     }));
 
     Ok(AgentServerHandle {
+        broker,
         local_addr,
         shutdown,
         task,

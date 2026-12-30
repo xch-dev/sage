@@ -430,30 +430,24 @@ async fn holding_everything_does_not_skip_the_user() {
 }
 
 #[tokio::test]
-async fn a_request_survives_a_port_change() {
+async fn stopping_the_server_ends_a_waiting_request() {
     let both = Both::new().await;
     login(&both.bridge.state, both.bridge.first).await;
     both.grant("wallet.signMessage", None).await;
     let params = json!({ "message": "hi", "publicKey": both.bridge.public_key().await });
     let (call, pending) = both.ask("wallet.signMessage", &params).await;
 
-    let server = start_agent_server(both.broker.clone(), "1".to_string(), 0);
-    let server = server.await.unwrap();
     call.abort();
     both.server.stop().await;
+    assert!(both.broker.pending().await.unwrap().is_empty());
 
-    let approve = Decision::Approve {
-        response: None,
-        handle_change_acknowledged: false,
-    };
-    both.broker.resolve(&pending.id, approve).unwrap();
+    // Starting again doesn't bring it back.
+    let server = start_agent_server(both.broker.clone(), "1".to_string(), 0);
+    let server = server.await.unwrap();
     let mcp = Mcp::connect(server.port(), &both.token).await;
     let id = json!({ "requestId": pending.id });
-    assert!(
-        mcp.call("get_request_result", &id)
-            .await
-            .unwrap()
-            .is_string()
-    );
+    let ended = mcp.call("get_request_result", &id).await.unwrap_err();
+    assert_eq!(ended.0, "unauthorized");
+    assert!(ended.1.contains("stopped the agent server"), "{}", ended.1);
     server.stop().await;
 }

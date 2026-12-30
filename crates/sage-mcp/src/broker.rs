@@ -1013,7 +1013,7 @@ impl AgentBroker {
     }
 
     /// Refuses new calls until a server starts again, and ends everything agents are waiting for.
-    pub fn shut(&self) {
+    pub(crate) fn shut(&self) {
         self.0.serving.store(false, Ordering::SeqCst);
         self.close(CloseReason::ServerOff, |_| true);
     }

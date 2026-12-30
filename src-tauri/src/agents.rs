@@ -110,9 +110,7 @@ impl AgentServerState {
         }
     }
 
-    /// Stops the server, after ending what agents are waiting for.
-    async fn stop(&mut self, broker: &AgentBroker) {
-        broker.shut();
+    async fn stop(&mut self) {
         if let Some(handle) = self.handle.take() {
             handle.stop().await;
         }
@@ -357,8 +355,7 @@ pub async fn agents_start_server(
 #[command]
 #[specta]
 pub async fn agents_stop_server(state: State<'_, AgentsState>) -> Result<()> {
-    let broker = state.broker()?;
-    state.server.lock().await.stop(broker).await;
+    state.server.lock().await.stop().await;
     Ok(())
 }
 
@@ -692,7 +689,7 @@ mod tests {
             assert_eq!(status.port, 0);
             assert_eq!(status.run_on_startup, run_on_startup);
 
-            server.stop(&broker).await;
+            server.stop().await;
             assert_eq!(server.status(settings).running_port, None);
             std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("port freed");
             assert_eq!(store.get_server_settings().await.unwrap(), settings);
@@ -723,7 +720,7 @@ mod tests {
         let status = server.status(settings);
         assert_eq!(status.running_port, Some(port));
         assert_eq!(status.error, None);
-        server.stop(&broker).await;
+        server.stop().await;
     }
 
     #[tokio::test]
@@ -749,7 +746,7 @@ mod tests {
         let startup = server.start_on_startup(&store, starter(&broker)).await;
         assert!(startup.is_ok());
         assert_eq!(server.status(settings).running_port, Some(port));
-        server.stop(&broker).await;
+        server.stop().await;
     }
 
     #[tokio::test]
@@ -766,7 +763,7 @@ mod tests {
         store.set_server_port(busy_port).await.unwrap();
         server.start(&store, starter(&broker)).await.unwrap();
         assert_eq!(server.handle.as_ref().map(AgentServerHandle::port), port);
-        server.stop(&broker).await;
+        server.stop().await;
     }
 
     #[test]
