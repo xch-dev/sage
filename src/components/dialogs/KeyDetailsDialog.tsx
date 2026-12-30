@@ -111,7 +111,13 @@ export function KeyDetailsDialog({
                     <Trans>Secret Key</Trans>
                   </h3>
                   <p className='break-all text-sm text-muted-foreground'>
-                    <Spoiler theme={spoilerTheme}>{secrets.secret_key}</Spoiler>
+                    <Spoiler
+                      className='block'
+                      forceFallback
+                      theme={spoilerTheme}
+                    >
+                      {secrets.secret_key}
+                    </Spoiler>
                   </p>
                 </div>
                 {secrets.mnemonic && (
@@ -120,7 +126,13 @@ export function KeyDetailsDialog({
                       <Trans>Mnemonic</Trans>
                     </h3>
                     <p className='wrap-break-word text-sm text-muted-foreground'>
-                      <Spoiler theme={spoilerTheme}>{secrets.mnemonic}</Spoiler>
+                      <Spoiler
+                        className='block'
+                        forceFallback
+                        theme={spoilerTheme}
+                      >
+                        {secrets.mnemonic}
+                      </Spoiler>
                     </p>
                   </div>
                 )}

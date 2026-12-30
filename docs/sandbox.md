@@ -14,8 +14,8 @@ offers, mint, and so on. For automated coverage of backend behavior, use the tes
 pnpm sandbox
 ```
 
-The first run builds the `sage-sandbox` binary, which takes a while. After that a start takes a few
-seconds. When everything is ready it prints:
+The first run builds the `sage-sandbox` binary and the workspace packages the UI imports (through
+`pnpm dev:prepare`, which caches them), which takes a while. After that a start takes a few seconds. When everything is ready it prints:
 
 ```
   alice  http://alice.localhost:<port>  (bridge http://127.0.0.1:<port>/alice)
@@ -61,7 +61,7 @@ tests and never reuses wallet data.
   simulator. Each wallet starts with 100 TXCH in ten 10 TXCH coins. Their mnemonics are fixed, so
   fingerprints and addresses are the same on every run.
 - A bridge (`crates/sage-sandbox`) that serves both backends over plain HTTP in place of Tauri's IPC,
-  and stands in for the XCHandles API and Coinset's fee estimates.
+  and stands in for the XCHandles API, Coinset's fee estimates and a Splash node.
 - Vite, with `src/sandbox/install.ts` injected ahead of the app. It sends every Tauri command to the
   bridge, forwards sync events to the app, and gives the plugins the UI uses browser stand-ins. Vite
   only injects it in sandbox mode, so it never ships in a build.
@@ -136,12 +136,22 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
 
 `window.__SAGE_SANDBOX__` has:
 
-| Field         | Contents                                                                    |
-| ------------- | --------------------------------------------------------------------------- |
-| `wallet`      | The wallet this tab talks to                                                |
-| `clipboard`   | The last text the app copied, since a browser clipboard may not be readable |
-| `openedUrls`  | URLs the app asked to open externally                                       |
-| `unsupported` | Commands that failed because the sandbox has no stand-in for them           |
+| Field            | Contents                                                                    |
+| ---------------- | --------------------------------------------------------------------------- |
+| `wallet`         | The wallet this tab talks to                                                |
+| `clipboard`      | The last text the app copied, since a browser clipboard may not be readable |
+| `openedUrls`     | URLs the app asked to open externally                                       |
+| `unsupported`    | Commands that failed because the sandbox has no stand-in for them           |
+| `askAsAgent`     | Shows a sample request from an AI agent. See below                          |
+| `agentDecisions` | What the user decided about those requests                                  |
+
+`askAsAgent(kind, overrides)` shows the dialog that an agent's request opens. The kind is `sendXch`,
+`signMessage`, `signCoinSpends`, `createOffer` or `permissionGrants`. The overrides replace parts of the request, such as
+`{ agentNameShared: true }`. Nothing is sent or signed when it's approved.
+
+```js
+await __SAGE_SANDBOX__.askAsAgent('sendXch');
+```
 
 ## What doesn't work
 
@@ -152,11 +162,17 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
   in the settings (9257 by default, the same as the desktop app), with the sandbox wallet's own
   certificate, so `sage-cli` and Sage's apps can't use it. Pick a port that's in use to check how
   the settings show a server that fails to start.
+- The agent (MCP) server settings, since starting it would bind a real port. Settings shows it
+  stopped with no agents, and changing anything there fails. Agents' requests can be shown with
+  `askAsAgent`.
 - CAT names from the token registry, NFT metadata and images from their URIs, and block timestamps.
   The backends run in Sage's test mode, which turns these background lookups off.
 - Mempool states. The simulator confirms transactions immediately, so a pending transaction never
   shows as pending.
 - Fiat prices still come from the real price APIs.
+- Refusals from a Splash node. The stand-in accepts every offer and does nothing with it. Resetting
+  the node's URL in Settings goes back to `http://localhost:4000`, where a real node could be
+  running, so don't submit offers after that.
 
 ## Changing the sandbox
 

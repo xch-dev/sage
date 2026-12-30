@@ -10,10 +10,15 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useWallet } from '@/contexts/WalletContext';
 import { useErrors } from '@/hooks/useErrors';
+import { toCustomError } from '@/lib/errors';
+import { offersEnabled } from '@/lib/features';
+import { splashProjectUrl } from '@/lib/urls';
 import { clearState, fetchState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useEffect, useState } from 'react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { platform } from '@tauri-apps/plugin-os';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   commands,
@@ -157,6 +162,8 @@ export function NetworkSettings() {
         mempoolDiscovery={mempoolDiscovery ?? config?.mempool_discovery ?? true}
         setMempoolDiscovery={setMempoolDiscovery}
       />
+
+      {offersEnabled && <SplashSettings />}
     </>
   );
 }
@@ -207,6 +214,140 @@ function SyncSettings({
                 .finally(() => setMempoolDiscovery(checked));
             }}
           />
+        }
+      />
+    </SettingsSection>
+  );
+}
+
+export function SplashSettings() {
+  const { addError } = useErrors();
+  const isMobile = platform() === 'ios' || platform() === 'android';
+
+  const [savedUrl, setSavedUrl] = useState<string | null>(null);
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  // Only the latest change is shown, such as a reset clicked, or more typed,
+  // while the field is still being saved.
+  const latestChange = useRef(0);
+  const pendingSaves = useRef(0);
+  /** Whether the field was edited since it was last saved or reset. */
+  const isEdited = useRef(false);
+  const isMounted = useRef(false);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    commands
+      .networkConfig()
+      .then((config) => {
+        setSavedUrl(config.splash_node_url);
+        setUrl(config.splash_node_url);
+      })
+      .catch(addError);
+  }, [addError]);
+
+  /** Saves the URL, or goes back to the default if it's null. */
+  const save = (url: string | null) => {
+    const id = ++latestChange.current;
+    pendingSaves.current += 1;
+    isEdited.current = false;
+    setError(null);
+
+    commands
+      .setSplashNodeUrl({ url })
+      .then((saved) => {
+        setSavedUrl(saved.url);
+        if (id !== latestChange.current) return;
+        setUrl(saved.url);
+      })
+      .catch((error) => {
+        if (id !== latestChange.current) return;
+        // The field isn't there to show it if the user has left the page.
+        if (isMounted.current) setError(toCustomError(error).reason);
+        else addError(toCustomError(error));
+      })
+      .finally(() => {
+        pendingSaves.current -= 1;
+      });
+  };
+
+  return (
+    <SettingsSection
+      title={t`Splash`}
+      description={t`Splash is a peer-to-peer network for sharing offers. Nothing is sent to it unless you choose Submit to Splash on an offer.`}
+    >
+      <SettingItem
+        label={t`Splash Node URL`}
+        description={
+          isMobile
+            ? t`The node to submit offers to, started with --listen-offer-submission. If it runs on your computer, enter that computer's address, since localhost is this device. It must also accept connections from your network, for example with --listen-offer-submission 0.0.0.0:4000.`
+            : t`The node to submit offers to, started with --listen-offer-submission. The default is a node on this computer.`
+        }
+        control={
+          <div className='flex w-full gap-2 sm:w-[340px]'>
+            <Input
+              type='url'
+              aria-label={t`Splash Node URL`}
+              aria-invalid={error !== null}
+              autoCapitalize='none'
+              autoCorrect='off'
+              spellCheck={false}
+              value={url}
+              disabled={savedUrl === null}
+              onChange={(event) => {
+                latestChange.current += 1;
+                isEdited.current = true;
+                setError(null);
+                setUrl(event.target.value);
+              }}
+              onBlur={() => {
+                // While a save is pending, the field can still show what was
+                // there before it, so only an edit is saved over it.
+                const isChanged =
+                  pendingSaves.current > 0
+                    ? isEdited.current
+                    : url !== savedUrl;
+                if (isChanged) save(url);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+            />
+            <Button
+              variant='outline'
+              disabled={savedUrl === null}
+              onClick={() => save(null)}
+            >
+              <Trans>Reset</Trans>
+            </Button>
+          </div>
+        }
+      >
+        {error && (
+          <p role='alert' className='mt-2 text-sm text-destructive'>
+            {error}
+          </p>
+        )}
+      </SettingItem>
+
+      <SettingItem
+        label={t`Get Splash`}
+        description={t`You need a Splash node to submit offers. It's free software that you run yourself.`}
+        control={
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={() => openUrl(splashProjectUrl).catch(addError)}
+          >
+            <Trans>View on GitHub</Trans>
+          </Button>
         }
       />
     </SettingsSection>

@@ -422,6 +422,12 @@ async getSelectedTheme(req: GetSelectedTheme) : Promise<GetSelectedThemeResponse
 async setSelectedTheme(req: SetSelectedTheme) : Promise<EmptyResponse> {
     return await TAURI_INVOKE("set_selected_theme", { req });
 },
+async setSplashNodeUrl(req: SetSplashNodeUrl) : Promise<SetSplashNodeUrlResponse> {
+    return await TAURI_INVOKE("set_splash_node_url", { req });
+},
+async submitOfferToSplash(req: SubmitOfferToSplash) : Promise<EmptyResponse> {
+    return await TAURI_INVOKE("submit_offer_to_splash", { req });
+},
 async getRpcStatus() : Promise<RpcStatus> {
     return await TAURI_INVOKE("get_rpc_status");
 },
@@ -442,6 +448,12 @@ async getRpcPort() : Promise<number> {
 },
 async setRpcPort(port: number) : Promise<null> {
     return await TAURI_INVOKE("set_rpc_port", { port });
+},
+async getRpcAccess() : Promise<RpcAccess> {
+    return await TAURI_INVOKE("get_rpc_access");
+},
+async setRpcAccess(access: RpcAccess) : Promise<null> {
+    return await TAURI_INVOKE("set_rpc_access", { access });
 },
 async getLogLevel() : Promise<string> {
     return await TAURI_INVOKE("get_log_level");
@@ -475,6 +487,12 @@ async appsEnterWorkspace() : Promise<null> {
 },
 async appsLeaveWorkspace() : Promise<null> {
     return await TAURI_INVOKE("apps_leave_workspace");
+},
+/**
+ * Hides apps while a dialog of the main window is open, since they're drawn above it.
+ */
+async appsSetCovered(covered: boolean) : Promise<null> {
+    return await TAURI_INVOKE("apps_set_covered", { covered });
 },
 async appsInvokeBridge(request: RustBridgeRequest) : Promise<BridgeInvokeReply> {
     return await TAURI_INVOKE("apps_invoke_bridge", { request });
@@ -555,6 +573,48 @@ async appsGetAutoUpdateEnabled() : Promise<boolean> {
 },
 async appsSetAutoUpdateEnabled(enabled: boolean) : Promise<boolean> {
     return await TAURI_INVOKE("apps_set_auto_update_enabled", { enabled });
+},
+async agentsGetServerStatus() : Promise<AgentServerStatus> {
+    return await TAURI_INVOKE("agents_get_server_status");
+},
+async agentsSetServerSettings(enabled: boolean, port: number) : Promise<AgentServerStatus> {
+    return await TAURI_INVOKE("agents_set_server_settings", { enabled, port });
+},
+async agentsListAgents() : Promise<Agent[]> {
+    return await TAURI_INVOKE("agents_list_agents");
+},
+async agentsListCapabilities() : Promise<AgentCapabilityView[]> {
+    return await TAURI_INVOKE("agents_list_capabilities");
+},
+async agentsCreateAgent(edit: AgentEdit) : Promise<CreatedAgent> {
+    return await TAURI_INVOKE("agents_create_agent", { edit });
+},
+async agentsUpdateAgent(id: string, edit: AgentEdit, expectedUpdatedAtMs: number) : Promise<Agent> {
+    return await TAURI_INVOKE("agents_update_agent", { id, edit, expectedUpdatedAtMs });
+},
+async agentsRotateAgentToken(id: string) : Promise<string> {
+    return await TAURI_INVOKE("agents_rotate_agent_token", { id });
+},
+async agentsRevokeAgent(id: string) : Promise<null> {
+    return await TAURI_INVOKE("agents_revoke_agent", { id });
+},
+/**
+ * Stops an agent and rejects what it's asking for, or lets it go on.
+ */
+async agentsSetPaused(id: string, paused: boolean) : Promise<Agent> {
+    return await TAURI_INVOKE("agents_set_paused", { id, paused });
+},
+/**
+ * Agents' requests that wait for the user, oldest first.
+ */
+async agentsListApprovals() : Promise<AgentApprovalView[]> {
+    return await TAURI_INVOKE("agents_list_approvals");
+},
+/**
+ * Tells an agent what the user decided. `response` is what they chose in the dialog.
+ */
+async agentsResolveApproval(id: string, approved: boolean, response: RustBridgeApprovalResponse | null, handleChangeAcknowledged: boolean) : Promise<null> {
+    return await TAURI_INVOKE("agents_resolve_approval", { id, approved, response, handleChangeAcknowledged });
 }
 }
 
@@ -689,6 +749,60 @@ address: string;
  */
 handles: HandleRecord[] }
 export type AddressKind = "own" | "burn" | "launcher" | "offer" | "external" | "unknown"
+/**
+ * A registered agent and its grant.
+ */
+export type Agent = { id: string; name: string; capabilities: Capability[]; walletScope: WalletScope; 
+/**
+ * Whether it may ask the user for more permissions.
+ */
+canRequestPermissions: boolean; 
+/**
+ * Whether the user has stopped it for now.
+ */
+paused: boolean; createdAtMs: number; updatedAtMs: number; lastUsedAtMs: number | null }
+/**
+ * What the dialog shows: the card for a wallet call, as for apps, or for permissions.
+ */
+export type AgentApprovalBody = WalletApprovalBody | AgentGrantBody
+/**
+ * An agent's request, as its dialog shows it.
+ */
+export type AgentApprovalView = ({ id: string; agentId: string; agentName: string; agentCreatedAtMs: number; 
+/**
+ * Whether another agent has the same name.
+ */
+agentNameShared: boolean; fingerprint: number; network: string; body: AgentApprovalBody; createdAtMs: number; expiresAtMs: number; earlier: EarlierAgentRequest | null; 
+/**
+ * When the user last approved another request of this kind from the same agent.
+ */
+similarApprovedAtMs: number | null }) & { walletName: string | null }
+/**
+ * How the permissions list groups what agents can be granted.
+ */
+export type AgentCapabilityGroup = "read" | "lookUpOnline" | 
+/**
+ * Acts on the wallet, and asks the user each time.
+ */
+"actAsking" | "actWithoutAsking"
+/**
+ * A capability as the user sees it when granting it.
+ */
+export type AgentCapabilityView = { key: string; label: string; description: string; externallyObservable: boolean; revealsSecrets: boolean; group: AgentCapabilityGroup; 
+/**
+ * Whether it's ticked for a new agent.
+ */
+grantedByDefault: boolean }
+/**
+ * What the user can set about an agent.
+ */
+export type AgentEdit = { name: string; capabilities: Capability[]; walletScope: WalletScope; canRequestPermissions: boolean }
+export type AgentGrantBody = { kind: "permissionGrants"; capabilities: AgentCapabilityView[] }
+export type AgentServerStatus = { running: boolean; enabled: boolean; port: number; 
+/**
+ * Why the server failed to start with Sage, while it is still stopped.
+ */
+startError: string | null }
 export type Amount = string | number
 export type AppLaunchGateResult = { allowed: boolean; kind: string; capability: SandboxCapability | null; message: string | null }
 export type AppModalPresentation = { visibleOverAppIds: string[]; visibleOverLaunchpad: boolean; priority: number }
@@ -1021,6 +1135,7 @@ fee_per_cost?: number | null;
  * Whether to automatically submit the transaction
  */
 auto_submit?: boolean }
+export type Capability = "wallet.get_wallet" | "wallet.get_wallets" | "wallet.get_address" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_are_coins_spendable" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.get_tokens" | "wallet.get_nfts" | "wallet.get_dids" | "wallet.get_options" | "wallet.get_offers" | "wallet.inspect" | "wallet.get_database_stats" | "wallet.get_node_info" | "wallet.send_xch" | "wallet.bulk_send_xch" | "wallet.send_cats" | "wallet.multi_send" | "wallet.transfer_nfts" | "wallet.transfer_dids" | "wallet.transfer_options" | "wallet.manage_clawbacks" | "wallet.manage_coins" | "wallet.normalize_dids" | "wallet.issue_cats" | "wallet.create_dids" | "wallet.mint_nfts" | "wallet.mint_options" | "wallet.edit_nfts" | "wallet.exercise_options" | "wallet.cancel_options" | "wallet.create_transaction" | "wallet.sign_coin_spends" | "wallet.submit_transaction" | "wallet.make_offers" | "wallet.take_offers" | "wallet.cancel_offers" | "wallet.edit_offers" | "wallet.edit_contacts" | "wallet.edit_cat_records" | "wallet.edit_did_records" | "wallet.edit_option_records" | "wallet.edit_nft_records" | "wallet.get_public_keys" | "wallet.get_asset_balance" | "wallet.get_token_names" | "wallet.get_asset_coins" | "wallet.filter_unlocked_coins" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_secret_key" | "wallet.send_xch_auto_submit" | "wallet.prepare_transactions"
 /**
  * Validate and check an address
  */
@@ -1282,6 +1397,7 @@ auto_submit?: boolean;
  * confirmed here before it can be used.
  */
 confirmed_handles?: HandleConfirmation[] }
+export type CreatedAgent = { agent: Agent; token: string }
 /**
  * Delete a contact from the address book
  */
@@ -1371,6 +1487,18 @@ num_verifications_required: number; created_height: number | null; created_times
  * The open offer the DID is locked in, if any
  */
 offer_id: string | null }
+/**
+ * The earlier request that a repeat asks to do again.
+ */
+export type EarlierAgentRequest = { finishedAtMs: number; 
+/**
+ * Why it failed.
+ */
+error: string | null; 
+/**
+ * Whether it may have put a transaction on the network although it failed.
+ */
+mayHaveBeenSent: boolean }
 export type EmptyResponse = Record<string, never>
 export type EnvironmentThemeView = { name: string; displayName: string; mostLike?: string | null; inherits?: string | null; cssVars: Partial<{ [key in string]: string }> }
 export type Error = { kind: ErrorKind; reason: string; 
@@ -2081,6 +2209,10 @@ thumbnail: string | null }
  * List NFTs with filtering
  */
 export type GetNfts = { 
+/**
+ * Filter by exact NFT launcher ID
+ */
+nft_id?: string | null; 
 /**
  * Filter by collection ID
  */
@@ -3290,7 +3422,11 @@ export type NetworkConfig = { default_network: string; target_peers: number; dis
  * before they're confirmed, including after a resync. This tells Coinset which mempool
  * transactions involve the wallet.
  */
-mempool_discovery: boolean }
+mempool_discovery: boolean; 
+/**
+ * The HTTP address of the Splash node that offers are submitted to when the user asks.
+ */
+splash_node_url: string }
 export type NetworkKind = "mainnet" | "testnet" | "unknown"
 export type NetworkList = { networks: Network[] }
 export type NewNftUri = { 
@@ -3883,6 +4019,14 @@ export type ResyncCatResponse = Record<string, never>
  */
 export type ResyncResponse = Record<string, never>
 /**
+ * What clients with the RPC server's certificate can do.
+ */
+export type RpcAccess = "full" | 
+/**
+ * Read the wallet and build unsigned transactions.
+ */
+"prepare_only" | "read_only"
+/**
  * Whether the app's RPC server is running.
  */
 export type RpcStatus = { running: boolean; 
@@ -3891,6 +4035,10 @@ export type RpcStatus = { running: boolean;
  */
 error: string | null }
 export type RuntimeTargetParams = { appId: string }
+/**
+ * What the user chose while approving, for calls that let them.
+ */
+export type RustBridgeApprovalResponse = { kind: "sendXch"; response: WalletSendXchApprovalResponse }
 export type RustBridgeErrorPayload = { code: string; message: string }
 export type RustBridgeErrorResponse = { bridgeVersion: string; id: string; ok: boolean; error: RustBridgeErrorPayload }
 export type RustBridgeInvokeResult = ({ kind: "success" } & RustBridgeSuccessResponse) | ({ kind: "error" } & RustBridgeErrorResponse) | { kind: "pending" }
@@ -4169,6 +4317,22 @@ export type SetSelectedTheme = {
  */
 theme: string | null }
 /**
+ * Set the Splash node that offers are submitted to
+ */
+export type SetSplashNodeUrl = { 
+/**
+ * The node's HTTP address (null to reset it to the default)
+ */
+url: string | null }
+/**
+ * Response with the Splash node that was saved
+ */
+export type SetSplashNodeUrlResponse = { 
+/**
+ * The address as it was saved, which may be written differently than it was entered
+ */
+url: string }
+/**
  * Set target number of peers to maintain
  */
 export type SetTargetPeers = { 
@@ -4362,6 +4526,14 @@ export type StartAppUpdateArgs = { mode: StartAppUpdateMode; appId: string }
 export type StartAppUpdateMode = "reviewUpdate" | "reviewPermissions"
 export type StartDonationArgs = { appId: string }
 export type StartSystemAppArgs = ({ kind: "appInstall" } & StartAppInstallArgs) | ({ kind: "appUpdate" } & StartAppUpdateArgs) | ({ kind: "donation" } & StartDonationArgs) | { kind: "sandboxTests" }
+/**
+ * Submit one of the wallet's offers to a Splash node, which broadcasts it publicly
+ */
+export type SubmitOfferToSplash = { offer_id: string; 
+/**
+ * The node's HTTP address, as it was shown to the user when they approved this
+ */
+node_url: string }
 /**
  * Submit a transaction to the network
  */
@@ -4676,7 +4848,7 @@ visible: boolean }
  * Response after updating an option
  */
 export type UpdateOptionResponse = Record<string, never>
-export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.sign_coin_spends" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
+export type UserBridgeCapability = "bridge.send" | "app.get_info" | "app.lifecycle.ready_to_stop" | "app.lifecycle.set_before_stop_listener" | "app.get_capabilities" | "app.request_capability_grant" | "app.request_network_whitelist_grant" | "app.request_permission_grants" | "wallet.get_wallet" | "wallet.get_secret_key" | "wallet.send_xch" | "wallet.send_xch_auto_submit" | "wallet.get_sync_status" | "wallet.get_version" | "wallet.get_xch_usd_price" | "wallet.check_address" | "wallet.resolve_handle" | "wallet.get_handles" | "wallet.get_contacts" | "wallet.filter_unlocked_coins" | "wallet.get_asset_coins" | "wallet.get_asset_balance" | "wallet.get_token_names" | "wallet.sign_coin_spends" | "wallet.create_offer" | "wallet.sign_message" | "wallet.send_transaction" | "wallet.get_public_keys" | "wallet.get_derivations" | "wallet.get_spendable_coin_count" | "wallet.get_coins_by_ids" | "wallet.get_coins" | "wallet.get_pending_transactions" | "wallet.get_transaction" | "wallet.get_transactions" | "wallet.listen_selected_wallet_changed" | "environment.theme.get_current" | "environment.theme.css_vars" | "environment.theme.listen_changed" | "environment.get_network" | "environment.open_external_url" | "storage.persistent_webview"
 export type UserSageAppPendingUpdateDecisionReviewView = { requiredUserGrantableCapabilities: UserBridgeCapability[]; requiredNetworkWhitelist: SageNetworkWhitelistEntry[]; requiredNetworkWhitelistByNetwork: Partial<{ [key in string]: SageNetworkWhitelistEntry[] }> }
 export type UserSageAppPendingUpdateDecisionView = { kind: "apply" } | ({ kind: "review" } & UserSageAppPendingUpdateDecisionReviewView)
 export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; decision: UserSageAppPendingUpdateDecisionView }
@@ -4734,6 +4906,61 @@ export type Wallet =
  * The p2 puzzle hashes being watched. The first one is the wallet's receive address.
  */
 { type: "watch"; p2_puzzle_hashes: string[] }) & { name: string; fingerprint: number; network?: string | null; delta_sync: boolean | null; emoji?: string | null; change_address?: string | null }
+/**
+ * What the user is shown before approving a wallet call.
+ */
+export type WalletApprovalBody = { kind: "getSecretKey"; fingerprint: number } | { kind: "sendXch"; summary: WalletSendXchParams; ticker: string; handle?: WalletSendXchHandle | null } | { kind: "signCoinSpends"; summary: WalletSignCoinSpendsApprovalSummary; ticker: string; partialSign: boolean } | { kind: "createPartialOffer"; summary: WalletCreatePartialOfferApprovalSummary } | { kind: "createOffer"; summary: WalletCreateOfferApprovalSummary } | { kind: "signMessage"; message: string; publicKey: string }
+export type WalletCreateOfferApprovalAsset = { kind: WalletCreateOfferApprovalAssetKind; assetId: string | null; name: string | null; ticker: string | null; 
+/**
+ * Decimal places used to show `amount`.
+ */
+precision: number; 
+/**
+ * False when the wallet has no record of the CAT and `precision` is the
+ * 3-decimal CAT default.
+ */
+precisionKnown: boolean; 
+/**
+ * A non-XCH asset whose name or ticker is "XCH", which the approval must not
+ * let pass for real XCH.
+ */
+impersonatesXch: boolean; 
+/**
+ * The amount in mojos.
+ */
+amount: string; 
+/**
+ * NFT royalties paid on top of an offered XCH or CAT amount, in mojos, for the royalty NFTs
+ * the offer requests. Zero for requested assets.
+ */
+royalty: string; 
+/**
+ * `amount` plus `royalty`: what the offer spends of this asset, in mojos.
+ */
+total: string }
+export type WalletCreateOfferApprovalAssetKind = "xch" | "cat" | "nft" | "option"
+export type WalletCreateOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset[]; requested: WalletCreateOfferApprovalAsset[]; fee: string; 
+/**
+ * What the fees are paid in: XCH, or its name on a testnet.
+ */
+feeTicker: string; 
+/**
+ * The fee for splitting the offered coins first, in mojos, if the offer splits them.
+ */
+preSplitFee: string | null; expiresAtSecond: number | null }
+export type WalletCreatePartialOfferApprovalSummary = { offered: WalletCreateOfferApprovalAsset; requested: WalletCreateOfferApprovalAsset; 
+/**
+ * The address that can take the requested CAT back, if the wallet knows it as revocable.
+ */
+requestedRevocationAddress: string | null; 
+/**
+ * Smallest payment in mojos that can fill the offer when it is created.
+ */
+smallestFill: string; 
+/**
+ * The network fee that each fill must pay, in mojos.
+ */
+requiredFee: string | null; fee: string; feeTicker: string; feePrecision: number; expiresAtSecond: number | null }
 export type WalletDefaults = { delta_sync: boolean; 
 /**
  * How many seconds after a transaction is created that it can no longer be confirmed, or 0
@@ -4758,6 +4985,58 @@ export type WalletKind =
  * The addresses being watched. The first one is the receive address
  */
 addresses: string[] } }
+/**
+ * Which wallets a caller may use. Matches the format Sage Apps already store.
+ */
+export type WalletScope = { kind: "allWallets" } | { kind: "selectedWallets"; fingerprints: number[] }
+export type WalletSendXchApprovalResponse = { selectedFee: string; 
+/**
+ * The address the user reviewed the handle recipient as resolving to, if the
+ * recipient is a handle. The send is rejected if the handle resolves elsewhere by the
+ * time it's submitted. Without it, a handle which changed since it was last sent to is
+ * rejected.
+ */
+confirmedAddress?: string | null }
+/**
+ * A handle recipient, resolved by Sage when the approval was requested so that the user
+ * can review the verified address before approving.
+ */
+export type WalletSendXchHandle = { record?: HandleRecord | null; 
+/**
+ * Why the handle couldn't be resolved, in which case the send can't be approved.
+ */
+error?: string | null }
+export type WalletSendXchParams = { 
+/**
+ * An address, or an XCHandles handle written as `@handle`. Sending to a handle always
+ * asks the user for approval, so that they can review the verified address it resolves
+ * to. It fails with `recipient_changed` if the handle changed since it was last sent to
+ * and the user didn't confirm the new address, or `recipient_unresolved` if it can't be
+ * verified.
+ */
+address: string; amount: string; fee: string; memos?: string[] | null; clawback?: number | null }
+export type WalletSignCoinSpendsAmount = string | number
+export type WalletSignCoinSpendsApprovalAsset = { assetId: string | null; name: string | null; ticker: string | null; precision: number; kind: WalletSignCoinSpendsApprovalAssetKind; 
+/**
+ * Whether it isn't XCH but its name or ticker reads as if it were.
+ */
+impersonatesXch: boolean }
+export type WalletSignCoinSpendsApprovalAssetKind = "token" | "nft" | "did" | "option"
+export type WalletSignCoinSpendsApprovalInput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; asset: WalletSignCoinSpendsApprovalAsset | null; outputs: WalletSignCoinSpendsApprovalOutput[] }
+export type WalletSignCoinSpendsApprovalOutput = { coinId: string; amount: WalletSignCoinSpendsAmount; address: string; 
+/**
+ * Whether its address is the wallet's, which doesn't guarantee that the wallet keeps it.
+ */
+receiving: boolean; burning: boolean }
+export type WalletSignCoinSpendsApprovalSummary = { 
+/**
+ * The fee the transaction actually pays, including any that isn't declared.
+ */
+fee: WalletSignCoinSpendsAmount; 
+/**
+ * The sum of the transaction's `RESERVE_FEE` conditions.
+ */
+declaredFee: WalletSignCoinSpendsAmount; inputs: WalletSignCoinSpendsApprovalInput[] }
 export type WindowTargetParams = { windowLabel: string }
 /**
  * The XCHandles deployment used to resolve handles on a network.

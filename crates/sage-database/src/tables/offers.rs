@@ -98,7 +98,7 @@ impl Database {
     }
 
     pub async fn offers(&self, status: Option<OfferStatus>) -> Result<Vec<OfferRow>> {
-        offers(&self.pool, status).await
+        offers(&self.pool, status, None).await
     }
 
     /// A page of the wallet's offers of both kinds, in one list.
@@ -115,7 +115,7 @@ impl Database {
         asset_id: Bytes32,
         status: Option<OfferStatus>,
     ) -> Result<Vec<OfferRow>> {
-        offers_for_asset(&self.pool, asset_id, status).await
+        offers(&self.pool, status, Some(asset_id)).await
     }
 }
 
@@ -160,52 +160,8 @@ impl DatabaseTx<'_> {
         asset_id: Bytes32,
         status: Option<OfferStatus>,
     ) -> Result<Vec<OfferRow>> {
-        offers_for_asset(&mut *self.tx, asset_id, status).await
+        offers(&mut *self.tx, status, Some(asset_id)).await
     }
-}
-
-async fn offers_for_asset(
-    conn: impl SqliteExecutor<'_>,
-    asset_id: Bytes32,
-    status: Option<OfferStatus>,
-) -> Result<Vec<OfferRow>> {
-    let status_value = status.map(|s| s as u8);
-    let asset_id_ref = asset_id.as_ref();
-
-    let rows = sqlx::query!(
-        "SELECT
-            offers.hash as offer_id,
-            encoded_offer,
-            fee,
-            status,
-            expiration_height,
-            expiration_timestamp,
-            inserted_timestamp
-        FROM offers
-        INNER JOIN offer_assets ON offers.id = offer_assets.offer_id
-        INNER JOIN assets ON offer_assets.asset_id = assets.id
-        WHERE assets.hash = ? AND offers.status = ? OR ? IS NULL
-        ORDER BY inserted_timestamp DESC",
-        asset_id_ref,
-        status_value,
-        status_value
-    )
-    .fetch_all(conn)
-    .await?;
-
-    rows.into_iter()
-        .map(|row| {
-            Ok(OfferRow {
-                offer_id: row.offer_id.convert()?,
-                encoded_offer: row.encoded_offer,
-                expiration_height: row.expiration_height.map(|h| h as u32),
-                expiration_timestamp: row.expiration_timestamp.map(|t| t as u64),
-                fee: row.fee.convert()?,
-                status: offer_status(row.status)?,
-                inserted_timestamp: row.inserted_timestamp as u64,
-            })
-        })
-        .collect()
 }
 
 async fn offer_assets(
@@ -377,36 +333,45 @@ async fn offer(conn: impl SqliteExecutor<'_>, offer_id: Bytes32) -> Result<Optio
 async fn offers(
     conn: impl SqliteExecutor<'_>,
     status: Option<OfferStatus>,
+    asset_id: Option<Bytes32>,
 ) -> Result<Vec<OfferRow>> {
-    let status_value = status.map(|s| s as u8);
-    let rows = sqlx::query!(
-        "SELECT
-            hash as offer_id,
-            encoded_offer,
-            fee,
-            status,
-            expiration_height,
-            expiration_timestamp,
-            inserted_timestamp
-        FROM offers 
-        WHERE status = ? OR ? IS NULL
-        ORDER BY inserted_timestamp DESC",
-        status_value,
-        status_value
-    )
-    .fetch_all(conn)
-    .await?;
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT hash, encoded_offer, fee, status, expiration_height,
+                expiration_timestamp, inserted_timestamp
+         FROM offers WHERE 1=1",
+    );
 
+    // An `OR ? IS NULL` here makes SQLite scan the full history on every queue poll.
+    if let Some(status) = status {
+        query.push(" AND status = ").push_bind(status as u8);
+    }
+
+    if let Some(asset_id) = asset_id {
+        // Start from the status index when polling active offers, or from the asset
+        // index across all statuses. Both return an offer once if it has the asset twice.
+        if status.is_some() {
+            query.push(" AND EXISTS (SELECT 1 FROM offer_assets WHERE offer_id = offers.id AND ");
+        } else {
+            query.push(" AND id IN (SELECT offer_id FROM offer_assets WHERE ");
+        }
+        query
+            .push("asset_id = (SELECT id FROM assets WHERE hash = ")
+            .push_bind(asset_id.to_vec())
+            .push("))");
+    }
+
+    query.push(" ORDER BY inserted_timestamp DESC, id ASC");
+    let rows = query.build().fetch_all(conn).await?;
     rows.into_iter()
         .map(|row| {
             Ok(OfferRow {
-                offer_id: row.offer_id.convert()?,
-                encoded_offer: row.encoded_offer,
-                expiration_height: row.expiration_height.map(|h| h as u32),
-                expiration_timestamp: row.expiration_timestamp.map(|t| t as u64),
-                fee: row.fee.convert()?,
-                status: offer_status(row.status)?,
-                inserted_timestamp: row.inserted_timestamp as u64,
+                offer_id: row.try_get::<Vec<u8>, _>("hash")?.convert()?,
+                encoded_offer: row.try_get("encoded_offer")?,
+                expiration_height: row.try_get("expiration_height")?,
+                expiration_timestamp: row.try_get("expiration_timestamp")?,
+                fee: row.try_get::<Vec<u8>, _>("fee")?.convert()?,
+                status: offer_status(row.try_get("status")?)?,
+                inserted_timestamp: row.try_get("inserted_timestamp")?,
             })
         })
         .collect()
@@ -432,7 +397,7 @@ pub(crate) fn offer_status(value: i64) -> Result<OfferStatus> {
 
 /// Appends the search condition of an offers page to the normal offers branch.
 fn push_offer_search(
-    query: &mut QueryBuilder<'_, Sqlite>,
+    query: &mut QueryBuilder<Sqlite>,
     find_text: Option<&str>,
     find_id: Option<Bytes32>,
     side: OfferSearchSide,
@@ -485,7 +450,7 @@ fn push_offer_search(
 /// Appends the search condition of an offers page to the partial offers branch, which has one
 /// asset on each side, stored by its hash.
 fn push_partial_offer_search(
-    query: &mut QueryBuilder<'_, Sqlite>,
+    query: &mut QueryBuilder<Sqlite>,
     find_text: Option<&str>,
     find_id: Option<Bytes32>,
     side: OfferSearchSide,
@@ -757,6 +722,96 @@ mod tests {
             find_text: Some(value.to_string()),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn asset_lookup_returns_each_matching_offer_once_across_statuses() {
+        let db = setup().await;
+        insert_test_offer(&db, 5, OfferStatus::Pending, 400, None, MARMOT, MARMOT).await;
+        let rows = db.offers_for_asset(MARMOT, None).await.unwrap();
+        let ids: Vec<_> = rows.iter().map(|row| row.offer_id[0]).collect();
+        assert_eq!(ids, [5, 4, 2, 1]);
+        assert_eq!(db.offers(None).await.unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn status_lookups_keep_insertion_order_within_a_second() -> anyhow::Result<()> {
+        let db = setup().await;
+        let offer_id = Bytes32::new([5; 32]);
+        let mut tx = db.tx().await?;
+        tx.insert_offer(OfferRow {
+            offer_id,
+            encoded_offer: "offer5".to_string(),
+            expiration_height: Some(1234),
+            expiration_timestamp: None,
+            fee: 500,
+            status: OfferStatus::Active,
+            inserted_timestamp: 300, // Same second as offer 3, which has a timestamp deadline.
+        })
+        .await?;
+        tx.insert_offer_asset(offer_id, SPACE, 1, 0, false).await?;
+        tx.commit().await?;
+
+        let active = Some(OfferStatus::Active);
+        for rows in [
+            db.offers(active).await?,
+            db.offers_for_asset(SPACE, active).await?,
+        ] {
+            let ids: Vec<_> = rows.iter().map(|row| row.offer_id[0]).collect();
+            assert_eq!(ids, [3, 5, 1]);
+            assert_eq!(rows[1].fee, 500);
+            assert_eq!(rows[1].expiration_height, Some(1234));
+            assert_eq!(rows[1].expiration_timestamp, None);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn active_lookups_skip_expired_history() -> anyhow::Result<()> {
+        let db = setup().await;
+        sqlx::query(
+            "WITH RECURSIVE history(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n < 5000
+            )
+            INSERT INTO offers (hash, encoded_offer, fee, status)
+            SELECT randomblob(32), 'expired', zeroblob(8), ? FROM history",
+        )
+        .bind(OfferStatus::Expired as u8)
+        .execute(&db.pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO offer_assets (offer_id, asset_id, amount, royalty, is_requested)
+             SELECT offers.id, assets.id, zeroblob(8), zeroblob(8), 0
+             FROM offers, assets WHERE offers.status = ? AND assets.hash = ?",
+        )
+        .bind(OfferStatus::Expired as u8)
+        .bind(MARMOT.as_ref())
+        .execute(&db.pool)
+        .await?;
+
+        // Interrupt a scan without relying on wall time or the wording of EXPLAIN.
+        // An indexed lookup takes far fewer than 10,000 SQLite instructions.
+        db.pool
+            .acquire()
+            .await?
+            .lock_handle()
+            .await?
+            .set_progress_handler(10_000, || false);
+        let active = Some(OfferStatus::Active);
+        let rows = db.offers_for_asset(MARMOT, active).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].offer_id, Bytes32::new([1; 32]));
+        assert_eq!(rows[0].expiration_timestamp, Some(5000));
+        assert_eq!(db.offers(active).await?.len(), 2);
+        assert!(db.offers(Some(OfferStatus::Pending)).await?.is_empty());
+        assert_eq!(db.offers_for_asset(PURE, None).await?.len(), 2);
+        let page = OffersPageParams {
+            status: active,
+            limit: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(ids(&db, page).await, (vec![3], 2));
+        Ok(())
     }
 
     #[tokio::test]

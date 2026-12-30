@@ -1,6 +1,25 @@
 import { z } from 'zod';
+import {
+  CONTACT_NAME_LIMIT,
+  CONTACT_NOTE_LIMIT,
+  CONTACTS_PAGE,
+  OFFERS_PAGE,
+} from './limits';
 
 const safeAmount = z.number().or(z.string());
+
+// Only whole mojos can be paid. Bound suggested fees before expanding them
+// into localized decimal amounts in an approval.
+const fixedFee = z
+  .number()
+  .int()
+  .nonnegative()
+  .or(
+    z
+      .string()
+      .regex(/^[0-9]{1,20}$/)
+      .refine((value) => value.length < 20 || value <= '18446744073709551615'),
+  );
 
 const coinType = z.object({
   parent_coin_info: z.string(),
@@ -261,7 +280,7 @@ export const walletConnectCommands = {
   },
   chip0002_filterUnlockedCoins: {
     paramsType: z.object({ coinNames: z.array(z.string()).min(1) }),
-    returnType: z.array(z.string()),
+    returnType: z.object({ coin_ids: z.array(z.string()) }),
     confirm: false,
   },
   chip0002_getAssetCoins: {
@@ -331,7 +350,7 @@ export const walletConnectCommands = {
   chia_takeOffer: {
     paramsType: z.object({
       offer: z.string(),
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       // How much of a partial offer's requested asset to pay, in mojos.
       // Leave it out to take everything that's left. A normal offer is
       // always taken whole, so this is an error for one.
@@ -357,7 +376,7 @@ export const walletConnectCommands = {
       // When the offer stops being fillable.
       expiresAt: expiresAt.optional(),
       expiresAtSecond: misspelledExpiresAt,
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
     }),
     returnType: z.object({
       id: z.string(),
@@ -381,22 +400,36 @@ export const walletConnectCommands = {
     paramsType: z.object({
       offerAssets: z.array(assetAmount),
       requestAssets: z.array(assetAmount),
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       // When the offer stops being takeable. Leave it out for an offer that
       // never expires.
       expiresAt: expiresAt.optional(),
       expiresAtSecond: misspelledExpiresAt,
+      // First split the coins the offer would spend into the exact amounts it
+      // offers, in a transaction paying this fee, so the offer spends one coin
+      // per asset and the rest of the balance isn't locked up by it. The offer
+      // is pending until that transaction confirms, so it shouldn't be shared
+      // before then. If the coins are already the exact amounts, nothing is
+      // split.
+      preSplitFee: fixedFee.optional(),
+      // Reject rates explicitly instead of silently dropping the field.
+      preSplitFeePerCost: z
+        .never({ error: 'Use a fixed split fee in preSplitFee' })
+        .optional(),
     }),
     returnType: z.object({
       id: z.string(),
       offer: z.string(),
+      // Set when the coins had to be split: the offer is pending until this
+      // transaction confirms.
+      preSplitTransactionId: z.string().optional(),
     }),
     confirm: true,
   },
   chia_cancelOffer: {
     paramsType: z.object({
       id: z.string(),
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       // Only removes the offer from the wallet, without spending its coins.
       // Anyone who already has the offer file can still take it. A partial
       // offer holds its funds on chain, so this is an error for one that's
@@ -414,7 +447,7 @@ export const walletConnectCommands = {
       .object({
         offset: z.number().int().min(0).optional(),
         // Each record is read with its assets, so a call returns at most a page.
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(OFFERS_PAGE.max).optional(),
         status: offerStatus.optional(),
         kind: offerKind.optional(),
         sortMode: z.enum(['created', 'expiration']).optional(),
@@ -476,7 +509,7 @@ export const walletConnectCommands = {
     paramsType: z.object({
       assetId: z.string().optional(),
       amount: safeAmount,
-      fee: safeAmount.optional(),
+      fee: fixedFee.optional(),
       address: z.string(),
       memos: z.array(z.string()).optional(),
     }),
@@ -570,7 +603,7 @@ export const walletConnectCommands = {
       .object({
         search: z.string().optional(),
         // One approval shares at most a page of contacts.
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(CONTACTS_PAGE.max).optional(),
         offset: z.number().int().min(0).optional(),
       })
       .optional(),
@@ -588,12 +621,18 @@ export const walletConnectCommands = {
         .string()
         .trim()
         .min(1)
-        .refine((name) => [...name].length <= 64, 'name is too long'),
+        .refine(
+          (name) => [...name].length <= CONTACT_NAME_LIMIT,
+          'name is too long',
+        ),
       recipient: z.string().trim().min(1),
       note: z
         .string()
         .trim()
-        .refine((note) => [...note].length <= 1000, 'note is too long')
+        .refine(
+          (note) => [...note].length <= CONTACT_NOTE_LIMIT,
+          'note is too long',
+        )
         .optional(),
     }),
     returnType: contactRecord,
@@ -627,6 +666,24 @@ export const walletConnectCommands = {
 
 // Define a union of valid commands
 export type WalletConnectCommand = keyof typeof walletConnectCommands;
+
+// The documentation generator names these shared schemas without registering
+// global Zod metadata in the wallet.
+export {
+  assetAmount,
+  coinSpendType,
+  coinType,
+  contactRecord,
+  handleRecord,
+  handleSlot,
+  nft,
+  nftMint,
+  offerAssetRecord,
+  offerRecord,
+  partialOfferRecord,
+  pendingTransfer,
+  spendBundleType,
+};
 
 type Config<C extends WalletConnectCommand> = (typeof walletConnectCommands)[C];
 

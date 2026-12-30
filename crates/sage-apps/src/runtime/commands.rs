@@ -9,8 +9,8 @@ use crate::{
     SageAppRuntimeRecordView, SystemKillRuntimeResult, clear_active_taskbar_runtime,
     enter_apps_workspace, focus_taskbar_runtime, get_runtime_by_app_id, get_webview_in_sage_window,
     kill_taskbar_runtime, leave_apps_workspace, list_runtimes, reorder_taskbar_runtimes,
-    start_app_install_runtime, start_app_update_runtime, start_donation_runtime,
-    start_sandbox_tests_runtime, start_user_app,
+    set_covered_by_dialog, start_app_install_runtime, start_app_update_runtime,
+    start_donation_runtime, start_sandbox_tests_runtime, start_user_app,
 };
 
 #[derive(Debug, Deserialize, Type)]
@@ -104,6 +104,17 @@ pub async fn apps_leave_workspace(
     leave_apps_workspace(&app_handle, &apps_state).await?;
 
     Ok(())
+}
+
+/// Hides apps while a dialog of the main window is open, since they're drawn above it.
+#[tauri::command]
+#[specta::specta]
+pub async fn apps_set_covered(
+    app_handle: AppHandle,
+    apps_state: State<'_, AppsHostState>,
+    covered: bool,
+) -> Result<(), String> {
+    set_covered_by_dialog(&app_handle, &apps_state, covered).await
 }
 
 #[tauri::command]

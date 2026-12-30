@@ -20,6 +20,7 @@ use chia_wallet_sdk::test::PeerSimulator;
 use futures_util::{Stream, stream};
 use sage::Sage;
 use sage_api::SyncEvent as ApiEvent;
+use sage_config::RpcAccess;
 use sage_rpc::RpcServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,7 +51,7 @@ impl FromRef<BridgeState> for FeeEstimatesState {
     }
 }
 
-/// Starts the wallets, pointed at the stand-ins for the XCHandles and Coinset APIs that `listener`
+/// Starts the wallets, pointed at the stand-ins for other APIs that `listener`
 /// will serve, and returns the bridge to serve on it along with the wallets' details.
 pub async fn start_bridge(
     data_dir: &FsPath,
@@ -73,9 +74,10 @@ fn bridge_router(wallets: Vec<SandboxWallet>) -> Router {
 
     Router::new()
         .route("/", get(status))
-        .route("/:wallet/invoke/:command", post(invoke))
-        .route("/:wallet/events", get(events))
-        .route("/xchandles/*path", any(xchandles))
+        .route("/{wallet}/invoke/{command}", post(invoke))
+        .route("/{wallet}/events", get(events))
+        .route("/xchandles/{*path}", any(xchandles))
+        .route("/splash", post(splash))
         .route("/coinset/get_fee_estimate", post(get_fee_estimate))
         .route("/fee-estimates", get(fee_estimates).post(set_fee_estimates))
         .with_state(BridgeState {
@@ -188,6 +190,12 @@ async fn invoke_command(sage: &mut Sage, command: &str, args: Value) -> Result<V
             sage.set_rpc_port(port)?;
             Ok(Value::Null)
         }
+        "get_rpc_access" => BridgeError::to_value(sage.config.rpc.access),
+        "set_rpc_access" => {
+            let RpcAccessArgs { access } = parse_args(args)?;
+            sage.set_rpc_access(access)?;
+            Ok(Value::Null)
+        }
         "get_log_level" => BridgeError::to_value(&sage.config.global.log_level),
         "set_log_level" => {
             let LogLevelArgs { level } = parse_args(args)?;
@@ -226,6 +234,11 @@ struct FingerprintArgs {
 #[derive(Deserialize)]
 struct PortArgs {
     port: u16,
+}
+
+#[derive(Deserialize)]
+struct RpcAccessArgs {
+    access: RpcAccess,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +296,12 @@ async fn xchandles() -> Response {
         })),
     )
         .into_response()
+}
+
+/// Stands in for a Splash node, so that a sandbox offer isn't sent to a real one running on this
+/// computer. It accepts every offer, and does nothing with it.
+async fn splash() -> Json<Value> {
+    Json(json!({ "success": true }))
 }
 
 pub(crate) fn bad_request(error: BridgeError) -> Response {

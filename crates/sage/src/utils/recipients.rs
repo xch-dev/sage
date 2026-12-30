@@ -10,26 +10,20 @@
 //! - A transaction which isn't submitted straight away remembers which handles it pays, and
 //!   they're resolved again right before it's submitted. If any of them changed in the
 //!   meantime, it isn't submitted.
-//! - Once a transaction is submitted, the addresses its handles resolved to are recorded as
-//!   the addresses last sent to.
-//!
-//! Requests without any handles behave exactly as they did before handles were supported.
+//! - Once a transaction is submitted, its handles' addresses are recorded as last sent.
+//!   If several drafts produce identical spends, only handles common to all tracked
+//!   drafts can be acknowledged. A later address-only draft can make a match ambiguous.
 
 use std::collections::{HashMap, HashSet};
 
 use chia_wallet_sdk::{prelude::*, utils::Address};
 use futures_util::future::join_all;
-use indexmap::{IndexMap, IndexSet};
-use sage_api::{HandleConfirmation, RecipientError, RecipientErrorKind};
+use indexmap::IndexSet;
+use sage_api::{HandleConfirmation, HandleRecord, RecipientError, RecipientErrorKind};
 use sage_wallet::{Handle, HandleResolution, XchandlesError};
 use tracing::warn;
 
-use crate::{ConfirmationInfo, Error, Result, Sage};
-
-/// How many transactions which haven't been submitted yet to remember the handle
-/// recipients of. The oldest are forgotten first, and are then submitted without being
-/// checked again, as if they had been signed elsewhere.
-const MAX_PENDING_TRANSACTIONS: usize = 64;
+use crate::{ConfirmationInfo, Deadline, Error, Result, Sage};
 
 /// A handle recipient, and the verified address it was resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,28 +32,16 @@ pub struct HandleSend {
     pub puzzle_hash: Bytes32,
 }
 
-/// The handle recipients of transactions which were created but haven't been submitted,
-/// keyed by [`pending_key`].
-#[derive(Debug, Default)]
-pub struct PendingHandleSends(IndexMap<Bytes32, Vec<HandleSend>>);
+pub(crate) enum SubmissionMode {
+    Queued,
+    Immediate,
+}
 
-impl PendingHandleSends {
-    pub fn insert(&mut self, key: Bytes32, sends: Vec<HandleSend>) {
-        self.0.shift_remove(&key);
-        self.0.insert(key, sends);
-
-        while self.0.len() > MAX_PENDING_TRANSACTIONS {
-            self.0.shift_remove_index(0);
-        }
-    }
-
-    pub fn remove(&mut self, key: Bytes32) -> Option<Vec<HandleSend>> {
-        self.0.shift_remove(&key)
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
+/// A successful recheck. Even if no handle can be acknowledged, the draft's
+/// checks can be removed once this transaction has been queued.
+pub(crate) struct CheckedHandleSends {
+    pub key: Bytes32,
+    pub to_record: Vec<HandleSend>,
 }
 
 /// Recipients which were resolved ahead of time, keyed by the recipient as it was given.
@@ -146,6 +128,17 @@ impl Sage {
         confirmations: &[HandleConfirmation],
         info: &mut ConfirmationInfo,
     ) -> Result<Vec<Bytes32>> {
+        self.resolve_with_destinations(inputs, confirmations, info, &HashMap::new())
+            .await
+    }
+
+    async fn resolve_with_destinations(
+        &self,
+        inputs: &[&str],
+        confirmations: &[HandleConfirmation],
+        info: &mut ConfirmationInfo,
+        destinations: &HashMap<Handle, Bytes32>,
+    ) -> Result<Vec<Bytes32>> {
         // Surrounding whitespace is ignored, as it is when recipients are previewed.
         let inputs: Vec<&str> = inputs.iter().map(|input| input.trim()).collect();
         let inputs = inputs.as_slice();
@@ -187,7 +180,7 @@ impl Sage {
         let mut reported = HashSet::new();
 
         for &input in inputs {
-            match self.check_recipient(input, &confirmed, &resolutions)? {
+            match self.check_recipient(input, &confirmed, &resolutions, destinations)? {
                 Ok(puzzle_hash) => puzzle_hashes.push(puzzle_hash),
                 Err(error) => {
                     if reported.insert(input) {
@@ -280,6 +273,7 @@ impl Sage {
         input: &str,
         confirmed: &HashMap<Handle, Bytes32>,
         resolutions: &HashMap<Handle, std::result::Result<HandleResolution, XchandlesError>>,
+        destinations: &HashMap<Handle, Bytes32>,
     ) -> Result<std::result::Result<Bytes32, RecipientError>> {
         let invalid = |reason: String, handle: Option<&Handle>| RecipientError {
             recipient: input.to_string(),
@@ -322,7 +316,12 @@ impl Sage {
 
         let current = resolution.row.resolved_puzzle_hash;
 
-        let Some(previous) = unconfirmed_change(resolution, confirmed.get(&handle).copied()) else {
+        let previous = destinations
+            .get(&handle)
+            .copied()
+            .filter(|&address| address != current)
+            .or_else(|| unconfirmed_change(resolution, confirmed.get(&handle).copied()));
+        let Some(previous) = previous else {
             return Ok(Ok(current));
         };
 
@@ -355,50 +354,83 @@ impl Sage {
         })
     }
 
-    /// Remembers the handle recipients of a transaction which wasn't submitted, so that
-    /// they can be checked again when it is.
-    pub(crate) fn remember_handle_sends(&self, coin_spends: &[CoinSpend], sends: Vec<HandleSend>) {
-        if sends.is_empty() {
-            return;
-        }
-
-        self.pending_handle_sends
-            .lock()
-            .expect("pending handle sends lock poisoned")
-            .insert(pending_key(coin_spends), sends);
+    /// Save all recipients together before returning a draft. A failed write must not
+    /// leave the caller with a transaction that would skip a recipient check.
+    pub(crate) async fn remember_handle_sends(
+        &self,
+        key: Bytes32,
+        sends: &[HandleSend],
+    ) -> Result<()> {
+        let recipients: Vec<_> = sends
+            .iter()
+            .map(|send| (send.handle.as_str(), send.puzzle_hash))
+            .collect();
+        self.wallet()?
+            .db
+            .save_pending_handle_sends(key, &recipients)
+            .await?;
+        Ok(())
     }
 
-    /// Resolves the handle recipients of a transaction again right before it's submitted,
-    /// so that a handle which changed since the transaction was reviewed can't redirect it.
-    ///
-    /// Returns the handle sends to record once the transaction has been submitted.
-    pub(crate) async fn recheck_handle_sends(
+    /// Keep these rows until submission succeeds, including on a failed lookup or retry.
+    pub(crate) async fn check_submission(
         &self,
         coin_spends: &[CoinSpend],
-    ) -> Result<Vec<HandleSend>> {
+        mode: SubmissionMode,
+    ) -> Result<Option<CheckedHandleSends>> {
         let key = pending_key(coin_spends);
+        let rows = self.wallet()?.db.pending_handle_sends(key).await?;
 
-        let Some(sends) = self
-            .pending_handle_sends
-            .lock()
-            .expect("pending handle sends lock poisoned")
-            .remove(key)
-        else {
-            return Ok(Vec::new());
-        };
-
-        let result = self.recheck_sends(&sends).await;
-
-        if result.is_err() {
-            // The transaction may be submitted again, for example once the handle can be
-            // verified, so it has to be checked again then too.
-            self.pending_handle_sends
-                .lock()
-                .expect("pending handle sends lock poisoned")
-                .insert(key, sends.clone());
+        // Immediate submission leaves unrelated bundles to the peer. Never look
+        // up a draft's handles when it can no longer be included in a block.
+        if (matches!(mode, SubmissionMode::Queued) || !rows.is_empty())
+            && self
+                .deadline_has_passed(Deadline::of_spends(coin_spends))
+                .await
+        {
+            return Err(Error::TransactionExpired);
+        }
+        if rows.is_empty() {
+            return Ok(None);
         }
 
-        result.map(|()| sends)
+        let mut sends = Vec::with_capacity(rows.len());
+        for row in &rows {
+            sends.push(HandleSend {
+                handle: Handle::parse(&row.handle).map_err(XchandlesError::from)?,
+                puzzle_hash: row.puzzle_hash,
+            });
+        }
+        self.recheck_sends(&sends).await?;
+        let to_record = sends
+            .into_iter()
+            .zip(rows)
+            .filter_map(|(send, row)| row.record_sent.then_some(send))
+            .collect();
+        Ok(Some(CheckedHandleSends { key, to_record }))
+    }
+
+    /// The addresses in the prepared mints are fixed, but another payment
+    /// may have changed the last address sent to while the files downloaded.
+    /// Check both the original destinations and the current confirmation rules.
+    pub(crate) async fn recheck_mint_recipients(
+        &self,
+        sends: &[HandleSend],
+        confirmations: &[HandleConfirmation],
+    ) -> Result<Vec<HandleRecord>> {
+        let names = sends
+            .iter()
+            .map(|send| send.handle.to_string())
+            .collect::<Vec<_>>();
+        let inputs = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let destinations = sends
+            .iter()
+            .map(|send| (send.handle.clone(), send.puzzle_hash))
+            .collect();
+        let mut info = ConfirmationInfo::default();
+        self.resolve_with_destinations(&inputs, confirmations, &mut info, &destinations)
+            .await?;
+        Ok(info.handles)
     }
 
     async fn recheck_sends(&self, sends: &[HandleSend]) -> Result<()> {
@@ -619,17 +651,5 @@ mod tests {
             pending_key(&[b.clone(), a.clone()])
         );
         assert_ne!(pending_key(&[a]), pending_key(&[b]));
-    }
-
-    #[test]
-    fn test_pending_handle_sends_are_bounded() {
-        let mut pending = PendingHandleSends::default();
-
-        for i in 0..=MAX_PENDING_TRANSACTIONS {
-            pending.insert(Bytes32::new([u8::try_from(i).unwrap(); 32]), Vec::new());
-        }
-
-        assert_eq!(pending.remove(Bytes32::new([0; 32])), None);
-        assert!(pending.remove(Bytes32::new([1; 32])).is_some());
     }
 }

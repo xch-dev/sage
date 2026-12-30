@@ -1,7 +1,7 @@
 use std::collections::hash_map::Entry;
 
 use chia_wallet_sdk::prelude::*;
-use sqlx::{Row, SqliteConnection, SqliteExecutor, query};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqliteExecutor, query};
 
 use crate::tables::transactions::{CUSTODY_COLUMNS, CUSTODY_JOINS, create_transaction_coin};
 use crate::{Convert, Database, DatabaseTx, Result, TransactionCoin};
@@ -388,7 +388,7 @@ async fn mempool_items_with_coins(
         "
     );
 
-    let rows = sqlx::query(&sql).fetch_all(conn).await?;
+    let rows = sqlx::query(AssertSqlSafe(sql)).fetch_all(conn).await?;
 
     // Group rows by mempool item hash, preserving order
     let mut order: Vec<Bytes32> = Vec::new();

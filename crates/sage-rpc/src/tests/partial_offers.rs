@@ -1,21 +1,34 @@
 //! Partial offers are made, listed, filled, imported and cancelled through the same endpoints
 //! as other offers.
 
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
-use chia_wallet_sdk::prelude::*;
+use axum::http::StatusCode;
+use chia_wallet_sdk::{
+    driver::{PartialOfferAsset, PartialOfferBundle, decode_partial_offer},
+    prelude::*,
+};
+use sage::SplashError;
 use sage_api::{
     Amount, CancelOffer, CombineOffers, DeleteDatabase, DeleteOffer, DeleteWallet, GetCats,
     GetOffer, GetOffers, GetPendingTransactions, GetToken, ImportOffer, IssueCat, Login,
-    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, Resync, TakeOffer,
-    ViewOffer, ViewOfferResponse,
+    MakePartialOffer, OfferAmount, OfferKind, OfferRecord, OfferRecordStatus, OfferSummary, Resync,
+    SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
 };
-
-use sage_wallet::incremental_sync;
+use sage_database::OfferStatus;
+use sage_wallet::{decode_partial_offer_coin, incremental_sync, rewind_partial_offer};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::TestApp;
+use super::{
+    TestApp,
+    splash::{MockSplash, submit},
+    wait_until,
+};
 
 fn amount(asset_id: Option<&str>, amount: u64) -> OfferAmount {
     OfferAmount {
@@ -141,23 +154,107 @@ async fn setup(app: &mut TestApp) -> Result<(u32, u32, String)> {
     Ok((alice, bob, cat_id))
 }
 
+fn partial_offer_request(cat_id: &str) -> MakePartialOffer {
+    MakePartialOffer {
+        offered_asset: amount(None, 600),
+        requested_asset: amount(Some(cat_id), 300),
+        min_requested_amount: Some(Amount::u64(10)),
+        required_fee: None,
+        expires_at_second: None,
+        fee: Amount::u64(0),
+        fee_per_cost: None,
+        coin_ids: None,
+    }
+}
+
 async fn make(app: &mut TestApp, cat_id: &str) -> Result<(String, String)> {
     let response = app
-        .make_partial_offer(MakePartialOffer {
-            offered_asset: amount(None, 600),
-            requested_asset: amount(Some(cat_id), 300),
-            min_requested_amount: Some(Amount::u64(10)),
-            required_fee: None,
-            expires_at_second: None,
-            fee: Amount::u64(0),
-            fee_per_cost: None,
-            coin_ids: None,
-        })
+        .make_partial_offer(partial_offer_request(cat_id))
         .await?;
 
     assert!(response.offer.starts_with("partial1"));
 
     Ok((response.offer, response.offer_id))
+}
+
+fn requested_asset(offer: &str) -> Result<PartialOfferAsset> {
+    let bundle = PartialOfferBundle::from_spend_bundle(
+        &mut Allocator::new(),
+        &decode_partial_offer(offer)?,
+    )?;
+    Ok(bundle.partial_offer().info.requested_asset)
+}
+
+#[tokio::test]
+async fn test_partial_offer_accepts_an_approved_non_revocable_cat() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_, _, cat_id) = setup(&mut app).await?;
+    let sage = app.sage.read().await;
+    let made = sage
+        .make_app_partial_offer(partial_offer_request(&cat_id))
+        .await?;
+    assert_eq!(
+        requested_asset(&made.offer)?,
+        PartialOfferAsset::Cat {
+            asset_id: hex::decode(cat_id)?.try_into()?,
+            hidden_puzzle_hash: None,
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_checks_revocation_after_waiting_for_the_spend_lock() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (_, _, cat_id) = setup(&mut app).await?;
+    let sage = app.sage.read().await;
+    let wallet = sage.wallet()?;
+    let req = partial_offer_request(&cat_id);
+    let asset_id: Bytes32 = hex::decode(&cat_id)?.try_into()?;
+    let hash = Bytes32::new([7; 32]);
+    // Queue the approved request, then simulate sync learning a revocation address.
+    let guard = wallet.lock_spends().await;
+    let pending = sage.make_app_partial_offer(req.clone());
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("the spend lock is held"),
+        () = std::future::ready(()) => {}
+    }
+    let mut tx = wallet.db.tx().await?;
+    tx.update_hidden_puzzle_hash(asset_id, Some(hash)).await?;
+    tx.commit().await?;
+    drop(guard);
+    // Tokio queues mutex waiters in order. A new waiter must not get the
+    // lock first, even if an early database lookup would also have yielded.
+    tokio::select! {
+        biased;
+        _ = wallet.lock_spends() => panic!("the approved request was not queued"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(matches!(
+        pending.await,
+        Err(sage::Error::RevocableAppPayment)
+    ));
+
+    assert!(matches!(
+        sage.make_app_partial_offer(req.clone()).await,
+        Err(sage::Error::RevocableAppPayment)
+    ));
+    assert!(
+        sage.get_offers(GetOffers::default())
+            .await?
+            .offers
+            .is_empty()
+    );
+    // An explicitly supplied revocation hash must also fail on the app path.
+    let mut explicit = req;
+    explicit.requested_asset.hidden_puzzle_hash = Some(hex::encode(hash));
+    assert!(matches!(
+        sage.make_app_partial_offer(explicit).await,
+        Err(sage::Error::RevocableAppPayment)
+    ));
+    Ok(())
 }
 
 #[tokio::test]
@@ -655,6 +752,194 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     Ok(())
 }
 
+/// Whether the partial offer still holds this much of what it offers.
+fn has_left(summary: &OfferSummary, amount: u64) -> bool {
+    summary
+        .partial
+        .as_ref()
+        .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(amount))
+}
+
+/// Every offer that the Splash node received, in order.
+fn sent_offers(splash: &MockSplash) -> Vec<Value> {
+    splash
+        .requests()
+        .into_iter()
+        .map(|(_, _, _, body)| body)
+        .collect()
+}
+
+#[tokio::test]
+async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+    let splash = MockSplash::start().await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (encoded, offer_id) = make(&mut app, &cat_id).await?;
+    let id = hex::decode(&offer_id)?.try_into()?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    // It can't be filled once it ends.
+    let wallet = app.sage.read().await.wallet()?;
+    for (status, error) in [
+        (OfferStatus::Completed, SplashError::OfferNotActive),
+        (OfferStatus::Cancelled, SplashError::OfferNotActive),
+        (OfferStatus::Expired, SplashError::OfferExpired),
+    ] {
+        let mut tx = wallet.db.tx().await?;
+        tx.update_partial_offer_status(id, status).await?;
+        tx.commit().await?;
+        assert_eq!(submit(&app, &offer_id, &splash.url).await, Err(error));
+    }
+    assert!(splash.requests().is_empty());
+
+    let mut tx = wallet.db.tx().await?;
+    tx.update_partial_offer_status(id, OfferStatus::Active)
+        .await?;
+    tx.commit().await?;
+
+    submit(&app, &offer_id, &splash.url).await?;
+    assert_eq!(sent_offers(&splash), [json!({ "offer": encoded })]);
+
+    // Splash versions before 0.3.0 only take regular offers.
+    splash.respond(
+        StatusCode::OK,
+        r#"{"success":false,"error":"Invalid offer format"}"#,
+    );
+    let refused = submit(&app, &offer_id, &splash.url).await.unwrap_err();
+    assert_eq!(
+        refused,
+        SplashError::PartialRefused("Invalid offer format".to_string())
+    );
+    assert!(refused.to_string().contains("older than Splash 0.3.0"));
+    splash.respond(StatusCode::OK, r#"{"success":true}"#);
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+    app.take_offer(take(&encoded, Some(100), true)).await?;
+    wait_for_view(&app, &encoded, |view| has_left(&view.offer, 400)).await?;
+
+    // What's sent after a fill describes the coin that holds what's left.
+    app.login(Login { fingerprint: alice }).await?;
+    let record = wait_for_offer(&app, &offer_id, |record| {
+        is_active(record) && has_left(&record.summary, 400)
+    })
+    .await?;
+    assert_ne!(record.offer, encoded);
+
+    submit(&app, &offer_id, &splash.url).await?;
+    assert_eq!(
+        sent_offers(&splash).last(),
+        Some(&json!({ "offer": record.offer }))
+    );
+    let sent = decode_partial_offer_coin(&record.offer)?;
+    assert_eq!(sent.coin.amount, 400);
+
+    // Reading the fills again starts from the first coin, which looks like the whole offer until
+    // its spend is found. Without a peer, it stays that way.
+    {
+        let sage = app.sage.read().await;
+        let mut peers = sage.peer_state.lock().await;
+        for peer in peers.peers() {
+            peers.remove_peer(peer.socket_addr().ip());
+        }
+    }
+    let first_coin = decode_partial_offer_coin(&encoded)?.coin;
+    let wallet = app.sage.read().await.wallet()?;
+    let mut tx = wallet.db.tx().await?;
+    rewind_partial_offer(&mut tx, CoinState::new(first_coin, None, Some(1))).await?;
+    tx.commit().await?;
+
+    let record = offer(&app, &offer_id).await?;
+    assert!(is_active(&record));
+    assert_eq!(record.offer, encoded);
+    assert_eq!(
+        submit(&app, &offer_id, &splash.url).await,
+        Err(SplashError::NothingToFill)
+    );
+    assert_eq!(splash.requests().len(), 3);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_with_unknown_terms_is_not_submitted_to_splash() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, _bob, cat_id) = setup(&mut app).await?;
+    let splash = MockSplash::start().await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    let (encoded, offer_id) = make(&mut app, &cat_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+    forget_and_find(&app, alice, &offer_id).await?;
+    wait_for_offer(&app, &offer_id, is_active).await?;
+
+    assert_eq!(
+        submit(&app, &offer_id, &splash.url).await,
+        Err(SplashError::UnknownTerms)
+    );
+    assert!(splash.requests().is_empty());
+
+    app.import_offer(ImportOffer {
+        offer: encoded.clone(),
+    })
+    .await?;
+    submit(&app, &offer_id, &splash.url).await?;
+    assert_eq!(sent_offers(&splash), [json!({ "offer": encoded })]);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_partial_offer_with_nothing_to_fill_is_not_submitted_to_splash() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+    let splash = MockSplash::start().await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    // Each fill must pay more than half, so nothing can be filled after the first.
+    let response = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 600),
+            requested_asset: amount(Some(&cat_id), 300),
+            min_requested_amount: Some(Amount::u64(200)),
+            required_fee: None,
+            expires_at_second: None,
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    wait_for_offer(&app, &response.offer_id, is_active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+    app.take_offer(take(&response.offer, Some(200), true))
+        .await?;
+    wait_for_view(&app, &response.offer, |view| has_left(&view.offer, 200)).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    wait_for_offer(&app, &response.offer_id, |record| {
+        is_active(record) && has_left(&record.summary, 200)
+    })
+    .await?;
+
+    assert_eq!(
+        submit(&app, &response.offer_id, &splash.url).await,
+        Err(SplashError::NothingToFill)
+    );
+    assert!(splash.requests().is_empty());
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_partial_offer_view_adds_up_its_fills() -> Result<()> {
     let mut app = TestApp::new().await?;
@@ -687,13 +972,7 @@ async fn test_partial_offer_view_adds_up_its_fills() -> Result<()> {
     app.wait_for_coins().await;
 
     // The taker sees what the fill paid, not what the difference in what's left suggests.
-    let view = wait_for_view(&app, &encoded, |view| {
-        view.offer
-            .partial
-            .as_ref()
-            .is_some_and(|partial| partial.remaining_offered_amount == Amount::u64(2))
-    })
-    .await?;
+    let view = wait_for_view(&app, &encoded, |view| has_left(&view.offer, 2)).await?;
     let partial = view.offer.partial.expect("partial offer details");
     assert_eq!(partial.filled_requested_amount, Amount::u64(5));
     assert_eq!(partial.filled_offered_amount, Amount::u64(1));
@@ -1000,6 +1279,82 @@ async fn test_partial_offer_for_another_variant_of_a_held_cat_is_not_taken() -> 
         .token
         .expect("the token should exist");
     assert_eq!(token.revocation_address, None);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_expired_partial_offer_is_not_filled_or_submitted() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    let (alice, bob, cat_id) = setup(&mut app).await?;
+
+    app.login(Login { fingerprint: alice }).await?;
+    app.wait_for_coins().await;
+
+    // Long enough to fill the offer before it expires, and short enough to wait for.
+    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 20;
+
+    let response = app
+        .make_partial_offer(MakePartialOffer {
+            offered_asset: amount(None, 600),
+            requested_asset: amount(Some(&cat_id), 300),
+            min_requested_amount: Some(Amount::u64(10)),
+            required_fee: None,
+            expires_at_second: Some(expires_at),
+            fee: Amount::u64(0),
+            fee_per_cost: None,
+            coin_ids: None,
+        })
+        .await?;
+    wait_for_offer(&app, &response.offer_id, is_active).await?;
+
+    app.login(Login { fingerprint: bob }).await?;
+    app.wait_for_coins().await;
+
+    // Filled while it's valid, and left waiting to be submitted.
+    let taken = app
+        .take_offer(take(&response.offer, Some(100), false))
+        .await?;
+
+    wait_until(expires_at).await?;
+
+    let view = app
+        .view_offer(ViewOffer {
+            offer: response.offer.clone(),
+        })
+        .await?;
+    assert!(matches!(view.status, OfferRecordStatus::Expired));
+
+    let refused = Box::pin(app.sage.read().await.take_offer(take(
+        &response.offer,
+        Some(100),
+        true,
+    )))
+    .await;
+    assert!(
+        matches!(refused, Err(sage::Error::OfferExpired)),
+        "an expired partial offer must not be filled: {refused:?}"
+    );
+
+    // What was signed before it expired isn't submitted after.
+    let refused = app
+        .sage
+        .read()
+        .await
+        .submit_transaction(SubmitTransaction {
+            spend_bundle: taken.spend_bundle,
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(sage::Error::TransactionExpired)),
+        "an expired fill must not be submitted: {refused:?}"
+    );
+
+    let pending = app
+        .get_pending_transactions(GetPendingTransactions {})
+        .await?
+        .transactions;
+    assert!(pending.is_empty(), "nothing must be queued: {pending:?}");
 
     Ok(())
 }

@@ -16,8 +16,8 @@ use sage_wallet::{
 };
 
 use crate::{
-    Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount, parse_asset_id,
-    parse_hash, selectable_coin_ids, unix_time,
+    Deadline, Error, Result, Sage, build_with_fee, encode_offer_status, parse_amount,
+    parse_asset_id, parse_hash, parse_token_id, selectable_coin_ids, unix_time,
 };
 
 fn invalid(reason: &'static str) -> Error {
@@ -73,27 +73,70 @@ struct PartialOfferState {
     fills: Vec<PartialOfferFillRow>,
 }
 
+enum PartialOfferSource {
+    Wallet,
+    App,
+}
+
 impl Sage {
     pub async fn make_partial_offer(
         &self,
         req: MakePartialOffer,
     ) -> Result<MakePartialOfferResponse> {
+        self.make_partial_offer_checked(req, PartialOfferSource::Wallet)
+            .await
+    }
+
+    /// App approvals cannot authorize a revocable CAT as payment. A settlement
+    /// announcement for such a token does not prove that the maker was paid.
+    pub async fn make_app_partial_offer(
+        &self,
+        req: MakePartialOffer,
+    ) -> Result<MakePartialOfferResponse> {
+        self.make_partial_offer_checked(req, PartialOfferSource::App)
+            .await
+    }
+
+    async fn make_partial_offer_checked(
+        &self,
+        req: MakePartialOffer,
+        source: PartialOfferSource,
+    ) -> Result<MakePartialOfferResponse> {
         let wallet = self.wallet()?;
         let spends = wallet.lock_spends().await;
 
-        let offered_asset_id = req.offered_asset.asset_id.map(parse_asset_id).transpose()?;
+        let offered_asset_id = match req.offered_asset.asset_id {
+            Some(asset_id) => Some(parse_token_id(&wallet, asset_id).await?),
+            None => None,
+        };
 
         let requested_asset = if let Some(asset_id) = req.requested_asset.asset_id {
             let asset_id = parse_asset_id(asset_id)?;
 
-            let hidden_puzzle_hash =
-                if let Some(hidden_puzzle_hash) = req.requested_asset.hidden_puzzle_hash {
-                    Some(parse_hash(hidden_puzzle_hash)?)
-                } else {
-                    wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?
-                };
-
-            self.cache_cat(asset_id, hidden_puzzle_hash).await?;
+            let hidden_puzzle_hash = match source {
+                PartialOfferSource::App => {
+                    // The approval is for plain CAT consideration only. The
+                    // cache lookup itself can discover a revocation address.
+                    if req.requested_asset.hidden_puzzle_hash.is_some()
+                        || self
+                            .cache_cat(asset_id, None)
+                            .await?
+                            .hidden_puzzle_hash
+                            .is_some()
+                    {
+                        return Err(Error::RevocableAppPayment);
+                    }
+                    None
+                }
+                PartialOfferSource::Wallet => {
+                    let hash = match req.requested_asset.hidden_puzzle_hash {
+                        Some(hash) => Some(parse_hash(hash)?),
+                        None => wallet.fetch_offer_cat_hidden_puzzle_hash(asset_id).await?,
+                    };
+                    self.cache_cat(asset_id, hash).await?;
+                    hash
+                }
+            };
 
             PartialOfferAsset::Cat {
                 asset_id,
@@ -131,6 +174,16 @@ impl Sage {
 
         let partial_offer = made.partial_offer;
 
+        // A sync during coin selection must not silently change what was approved.
+        if matches!(source, PartialOfferSource::App)
+            && let PartialOfferAsset::Cat { asset_id, .. } = requested_asset
+            && wallet
+                .fetch_offer_cat_hidden_puzzle_hash(asset_id)
+                .await?
+                .is_some()
+        {
+            return Err(Error::RevocableAppPayment);
+        }
         let spend_bundle = self.sign(made.coin_spends, false).await?;
         let transaction_id = spend_bundle.name();
 
@@ -206,12 +259,8 @@ impl Sage {
 
         let partial_offer = *bundle.partial_offer();
 
-        if partial_offer
-            .info
-            .expiration
-            .is_some_and(|expiration| expiration <= unix_time())
-        {
-            return Err(invalid("the offer has expired"));
+        if Deadline::at_timestamp(partial_offer.info.expiration).has_passed(unix_time(), None) {
+            return Err(Error::OfferExpired);
         }
 
         // A CAT is either revocable, with one hidden puzzle hash, or it isn't. If the wallet
@@ -292,9 +341,7 @@ impl Sage {
         };
 
         let status = if matches!(status, OfferStatus::Pending | OfferStatus::Active)
-            && info
-                .expiration
-                .is_some_and(|expiration| expiration <= unix_time())
+            && Deadline::at_timestamp(info.expiration).has_passed(unix_time(), None)
         {
             OfferStatus::Expired
         } else {

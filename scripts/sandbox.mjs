@@ -14,7 +14,7 @@ import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn } from 'cross-spawn';
 import { agentCommand, runCommand, signalProcessTree } from './run-command.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -257,6 +257,13 @@ async function main() {
     buildArgs.push('--features', 'tokio/test-util');
   }
   await runCommand(...agentCommand('cargo', buildArgs), {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  });
+
+  // The UI imports the workspace packages, whose build output is not checked in.
+  log('Building the workspace packages...');
+  await runCommand('pnpm', ['run', 'dev:prepare'], {
     cwd: repoRoot,
     stdio: 'inherit',
   });

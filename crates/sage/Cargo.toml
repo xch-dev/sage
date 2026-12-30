@@ -37,7 +37,6 @@ bip39 = { workspace = true }
 itertools = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
-bech32 = { workspace = true }
 base64 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 bincode = { workspace = true }
@@ -45,4 +44,5 @@ serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+hex-literal = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

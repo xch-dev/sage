@@ -26,8 +26,8 @@ use sage_api::{
     TransactionCoinRecord, TransactionRecord,
 };
 use sage_database::{
-    AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftGroupSearch, NftRow, NftSortMode,
-    OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
+    AssetFilter, AssetKind, CoinFilterMode, CoinSortMode, NftFilter, NftGroupSearch, NftRow,
+    NftSortMode, OptionSortMode, ParsedNftMetadata, Transaction, TransactionCoin,
 };
 use sage_wallet::WalletKind;
 
@@ -277,6 +277,16 @@ impl Sage {
         }
 
         Ok(GetCoinsResponse { coins, total })
+    }
+
+    /// App-only lookup of saved labels. Keep names in request order and never
+    /// query a remote catalog or return balances.
+    pub async fn get_token_names(
+        &self,
+        ids: Vec<[u8; 32]>,
+    ) -> Result<Vec<(Option<String>, Option<String>)>> {
+        let hashes = ids.into_iter().map(Into::into).collect::<Vec<_>>();
+        Ok(self.wallet()?.db.token_names(&hashes).await?)
     }
 
     pub async fn get_all_cats(&self, _req: GetAllCats) -> Result<GetAllCatsResponse> {
@@ -721,8 +731,11 @@ impl Sage {
         let (nfts, total) = wallet
             .db
             .owned_nfts(
-                req.name,
-                group,
+                NftFilter {
+                    launcher_id: req.nft_id.map(parse_nft_id).transpose()?,
+                    name: req.name,
+                    group,
+                },
                 sort_mode,
                 req.include_hidden,
                 req.limit,

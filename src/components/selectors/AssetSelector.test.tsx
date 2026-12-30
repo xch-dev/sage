@@ -13,6 +13,16 @@ import {
 import { bech32m } from 'bech32';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+const liveOption = {
+  launcher_id: 'option1live',
+  name: 'Live option',
+  expiration_seconds: 4102444800,
+  underlying_asset: { kind: 'token', ticker: 'CAT', precision: 3 },
+  underlying_amount: '1234000',
+  strike_asset: { kind: 'token', ticker: 'XCH', precision: 12 },
+  strike_amount: '12345678901234567',
+};
+
 vi.mock('@/bindings', () => ({
   commands: {
     getCats: vi.fn(() =>
@@ -63,19 +73,15 @@ vi.mock('@/bindings', () => ({
       }),
     ),
     getNft: vi.fn(() => Promise.resolve({ nft: null })),
-    getOption: vi.fn(() => Promise.resolve({ option: null })),
+    getOption: vi.fn(({ option_id }: { option_id: string }) =>
+      Promise.resolve({
+        option: option_id === liveOption.launcher_id ? liveOption : null,
+      }),
+    ),
     getOptions: vi.fn(() =>
       Promise.resolve({
         options: [
-          {
-            launcher_id: 'option1live',
-            name: 'Live option',
-            expiration_seconds: 4102444800,
-            underlying_asset: { kind: 'token', ticker: 'CAT', precision: 3 },
-            underlying_amount: 1000,
-            strike_asset: { kind: 'token', ticker: 'XCH', precision: 12 },
-            strike_amount: 1000000000000,
-          },
+          liveOption,
           {
             launcher_id: 'option1expired',
             name: 'Expired option',
@@ -359,6 +365,30 @@ describe('AssetSelector pickers', () => {
     );
   });
 
+  it('only offers currently owned NFTs when searching by ID', async () => {
+    const nftId = bech32m.encode(
+      'nft',
+      bech32m.toWords(new Uint8Array(32).fill(7)),
+    );
+    renderOffering(empty);
+    fireEvent.click(screen.getByRole('button', { name: 'NFT' }));
+    await screen.findByRole('option', { name: /First NFT/ });
+    vi.mocked(commands.getNfts).mockResolvedValueOnce({ nfts: [], total: 0 });
+    fireEvent.change(
+      screen.getByPlaceholderText('Search by name or paste an NFT ID'),
+      { target: { value: nftId } },
+    );
+    await screen.findByText('No visible NFT matches this ID.');
+    expect(commands.getNfts).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nft_id: nftId,
+        name: null,
+        include_hidden: false,
+      }),
+    );
+    expect(screen.queryByRole('option')).toBeNull();
+  });
+
   it('searches NFTs by name', async () => {
     renderOffering(empty);
 
@@ -445,7 +475,14 @@ describe('AssetSelector pickers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Option' }));
     const option = await screen.findByRole('option', { name: /Live option/ });
-    expect(screen.getByText('1 CAT for 1 XCH', { exact: false })).toBeTruthy();
+    const expiry = new Date(4102444800 * 1000).toLocaleDateString(undefined, {
+      dateStyle: 'medium',
+    });
+    const terms = screen.getByText(
+      `1,234 CAT for 12,345.678901234567 XCH, expires ${expiry}`,
+    );
+    // Otherwise same-pair contracts can look identical in a narrow picker.
+    expect(terms.closest('.truncate')).toBeNull();
     expect(screen.queryByRole('option', { name: /Expired option/ })).toBeNull();
 
     fireEvent.click(option);
@@ -453,6 +490,30 @@ describe('AssetSelector pickers', () => {
       ...empty,
       options: ['option1live'],
     });
+  });
+
+  it('lets selected option rows grow to keep the expiry visible', async () => {
+    renderOffering({ ...empty, options: [liveOption.launcher_id] });
+    const terms = await screen.findByText(
+      /1,234 CAT for 12,345.678901234567 XCH, expires /,
+    );
+    expect(terms.closest('.truncate, .h-12')).toBeNull();
+  });
+
+  it('preserves exact option amounts with German separators in both rows', async () => {
+    const language = vi
+      .spyOn(navigator, 'language', 'get')
+      .mockReturnValue('de-DE');
+    try {
+      renderOffering({ ...empty, options: [liveOption.launcher_id] });
+      const amounts = '1.234 CAT for 12.345,678901234567 XCH';
+      await screen.findByText(amounts, { exact: false });
+      fireEvent.click(screen.getByRole('button', { name: 'Option' }));
+      await screen.findByRole('option', { name: /Live option/ });
+      expect(screen.getAllByText(amounts, { exact: false })).toHaveLength(2);
+    } finally {
+      language.mockRestore();
+    }
   });
 
   it('shows requestable tokens a page at a time, held tokens first', async () => {

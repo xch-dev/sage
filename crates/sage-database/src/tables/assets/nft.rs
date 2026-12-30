@@ -22,6 +22,13 @@ pub enum NftGroupSearch {
     NoOwnerDid,
 }
 
+#[derive(Debug, Default)]
+pub struct NftFilter {
+    pub launcher_id: Option<Bytes32>,
+    pub name: Option<String>,
+    pub group: Option<NftGroupSearch>,
+}
+
 #[derive(Debug, Clone)]
 pub struct NftCoinInfo {
     pub collection_hash: Bytes32,
@@ -164,8 +171,7 @@ impl Database {
 
     pub async fn owned_nfts(
         &self,
-        name_search: Option<String>,
-        group_search: Option<NftGroupSearch>,
+        filter: NftFilter,
         sort_mode: NftSortMode,
         include_hidden: bool,
         limit: u32,
@@ -195,13 +201,18 @@ impl Database {
             query.push("AND (asset_is_visible = 1 AND (owned_nfts.collection_id IS NULL OR collections.is_visible = 1))");
         }
 
-        if let Some(name_search) = name_search {
+        if let Some(launcher_id) = filter.launcher_id {
+            query.push(" AND owned_nfts.asset_hash = ");
+            query.push_bind(launcher_id.to_vec());
+        }
+
+        if let Some(name_search) = filter.name {
             let pattern = format!("%{name_search}%");
-            query.push("AND asset_name LIKE ");
+            query.push(" AND asset_name LIKE ");
             query.push_bind(pattern);
         }
 
-        if let Some(group) = group_search {
+        if let Some(group) = filter.group {
             match group {
                 NftGroupSearch::Collection(id) => {
                     query.push(" AND collections.hash = ");

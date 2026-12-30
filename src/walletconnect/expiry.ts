@@ -1,4 +1,4 @@
-import { nowSeconds } from '@/lib/expiration';
+import { hasOfferExpired } from '@/lib/expiration';
 import { WalletConnectError } from './errors';
 
 // The methods whose params can set when the offer they make expires, as
@@ -31,7 +31,7 @@ export function assertNotExpired(expiresAt: number | undefined) {
 }
 
 function isExpired(expiresAt: unknown) {
-  return typeof expiresAt === 'number' && expiresAt <= nowSeconds();
+  return typeof expiresAt === 'number' && hasOfferExpired(expiresAt);
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   expirationDurationSeconds,
   expirationTimestamp,
   futureExpirationTimestamp,
+  hasOfferExpired,
   MAX_EXPIRATION_SECONDS,
 } from './expiration';
 
@@ -143,5 +144,19 @@ describe('futureExpirationTimestamp', () => {
         now,
       ),
     ).toThrow('too far');
+  });
+});
+
+describe('hasOfferExpired', () => {
+  it('expires from the second of its deadline on', () => {
+    expect(hasOfferExpired(1000, 998_000)).toBe(false);
+    expect(hasOfferExpired(1000, 999_999)).toBe(false);
+    expect(hasOfferExpired(1000, 1_000_000)).toBe(true);
+    expect(hasOfferExpired(1000, 1_500_000)).toBe(true);
+  });
+
+  it('never expires without a deadline', () => {
+    expect(hasOfferExpired(null, Number.MAX_SAFE_INTEGER)).toBe(false);
+    expect(hasOfferExpired(undefined, Number.MAX_SAFE_INTEGER)).toBe(false);
   });
 });

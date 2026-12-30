@@ -1,3 +1,5 @@
+#[cfg(not(mobile))]
+use std::sync::Arc;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -13,12 +15,21 @@ use tauri::path::BaseDirectory;
 use tauri_specta::{Builder, ErrorHandlingMode, collect_commands, collect_events};
 use tokio::sync::{Mutex, RwLock};
 
+#[cfg(not(mobile))]
+mod agents;
 mod app_state;
 mod commands;
+#[cfg(target_os = "linux")]
+mod decorated_size;
 mod error;
+#[cfg(target_os = "linux")]
+mod linux_webview;
 
 #[cfg(not(mobile))]
 use sage_apps as apps;
+
+#[cfg(not(mobile))]
+use sage_auth::Gate;
 
 #[cfg(not(mobile))]
 use sage_apps::{
@@ -169,6 +180,8 @@ macro_rules! sage_commands {
             commands::send_transaction_immediately,
             commands::get_selected_theme,
             commands::set_selected_theme,
+            commands::set_splash_node_url,
+            commands::submit_offer_to_splash,
             commands::get_rpc_status,
             commands::start_rpc_server,
             commands::stop_rpc_server,
@@ -176,6 +189,8 @@ macro_rules! sage_commands {
             commands::set_rpc_run_on_startup,
             commands::get_rpc_port,
             commands::set_rpc_port,
+            commands::get_rpc_access,
+            commands::set_rpc_access,
             commands::get_log_level,
             commands::set_log_level,
             commands::switch_wallet,
@@ -197,6 +212,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .commands(sage_commands![
             apps::apps_enter_workspace,
             apps::apps_leave_workspace,
+            apps::apps_set_covered,
             apps::apps_invoke_bridge,
             apps::apps_invoke_system_bridge,
             apps::apps_subscribe_bridge,
@@ -221,6 +237,17 @@ fn specta_builder() -> Builder<tauri::Wry> {
             apps::apps_dev_reload_runtime,
             apps::apps_get_auto_update_enabled,
             apps::apps_set_auto_update_enabled,
+            agents::agents_get_server_status,
+            agents::agents_set_server_settings,
+            agents::agents_list_agents,
+            agents::agents_list_capabilities,
+            agents::agents_create_agent,
+            agents::agents_update_agent,
+            agents::agents_rotate_agent_token,
+            agents::agents_revoke_agent,
+            agents::agents_set_paused,
+            agents::agents_list_approvals,
+            agents::agents_resolve_approval,
         ])
         .events(collect_events![SyncEvent])
 }
@@ -394,6 +421,13 @@ pub fn run() {
                 in_memory_webview_storage,
             )?;
 
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main")
+                && let Err(error) = decorated_size::restore(&window)
+            {
+                tracing::warn!("failed to correct the restored window size: {error}");
+            }
+
             let path = root_override.unwrap_or(default_root);
             let app_state = AppState::new(RwLock::new(Sage::new(&path, false)));
 
@@ -418,6 +452,14 @@ pub fn run() {
                         );
                     }
                 }
+
+                // Sage still opens without the agents database, and reports why in agent settings.
+                let agents = agents::AgentsState::open(
+                    &path,
+                    Gate::new(app.state::<AppState>().inner().clone()),
+                    Arc::new(agents::MainWindow(app.handle().clone())),
+                );
+                app.manage(tauri::async_runtime::block_on(agents));
 
                 let apps_db = tauri::async_runtime::block_on(apps::AppsDb::initialize(&path))
                     .expect("failed to initialize Sage apps database");
@@ -526,7 +568,13 @@ fn create_main_window(
         let _ = data_store_identifier;
     }
 
-    builder.build()?;
+    let window = builder.build()?;
+
+    #[cfg(target_os = "linux")]
+    linux_webview::fit_to_window(&window)?;
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
 
     Ok(())
 }
@@ -650,6 +698,7 @@ mod tests {
             .filter_map(|line| {
                 line.strip_prefix("commands::")
                     .or_else(|| line.strip_prefix("apps::"))
+                    .or_else(|| line.strip_prefix("agents::"))
             })
             .filter_map(|line| line.strip_suffix(','))
             .collect();

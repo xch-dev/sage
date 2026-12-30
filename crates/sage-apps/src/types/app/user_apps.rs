@@ -9,8 +9,8 @@ use crate::{
     BridgeCapability, SageAppCommon, SageAppCommonRaw, SageAppCompatibility, SageAppIconView,
     SageAppIdentity, SageAppManifestRecoveryHeaderV0, SageAppSnapshot, SageAppStorage, SageAppUrl,
     SageAppWalletScope, SageGrantedPermissions, SageGrantedSystemPermissions,
-    SageRequestedPermissions, SharedRuntime, SystemSageApp, UserSageAppPendingUpdate,
-    UserSageAppPendingUpdateView,
+    SageRequestedPermissions, SharedRuntime, SystemSageApp, UserBridgeCapability,
+    UserSageAppPendingUpdate, UserSageAppPendingUpdateView,
 };
 
 #[derive(Debug)]
@@ -173,6 +173,10 @@ impl SharedSageApp {
         })
     }
 
+    pub(crate) fn effective_capabilities(&self) -> Vec<UserBridgeCapability> {
+        self.with(SageApp::effective_capabilities)
+    }
+
     pub(crate) fn webview_label(&self) -> String {
         self.with(|app| {
             if app.is_system() {
@@ -324,6 +328,15 @@ impl UserSageApp {
 }
 
 impl SageApp {
+    /// What the user granted, and the required capabilities that can't be toggled.
+    pub(crate) fn effective_capabilities(&self) -> Vec<UserBridgeCapability> {
+        let common = self.common();
+        common
+            .requested_permissions()
+            .capabilities()
+            .resolve_effective_grants(common.granted_permissions().capabilities().copied())
+    }
+
     pub(crate) fn is_user(&self) -> bool {
         matches!(self, Self::User(_))
     }

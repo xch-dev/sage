@@ -1,3 +1,5 @@
+mod agent_send;
+
 use std::{net::SocketAddr, time::Duration};
 
 use anyhow::Result;
@@ -248,6 +250,13 @@ async fn test_hand_written_commands() -> Result<()> {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (status, _) = bridge
+        .invoke("alice", "set_rpc_access", json!({ "access": "read_only" }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = bridge.invoke("alice", "get_rpc_access", json!({})).await;
+    assert_eq!(body, json!("read_only"));
+
+    let (status, _) = bridge
         .invoke("alice", "set_log_level", json!({ "level": "debug" }))
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -463,6 +472,42 @@ async fn test_handle_lookups_reach_the_xchandles_stand_in() -> Result<()> {
         !body.to_string().contains("error sending request"),
         "the stand-in wasn't reached: {body}"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_offers_are_submitted_to_the_splash_stand_in() -> Result<()> {
+    let bridge = TestBridge::start().await?;
+
+    let (status, config) = bridge.invoke("alice", "network_config", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    let node_url = config["splash_node_url"].as_str().expect("missing URL");
+    // The default address could be a real node's.
+    assert!(node_url.ends_with("/splash"), "{node_url}");
+
+    let xch = |amount: &str| json!([{ "asset_id": null, "amount": amount }]);
+    let (status, offer) = bridge
+        .invoke(
+            "alice",
+            "make_offer",
+            json!({ "req": {
+                "offered_assets": xch("2"),
+                "requested_assets": xch("1"),
+                "fee": "0",
+            } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{offer}");
+
+    let (status, body) = bridge
+        .invoke(
+            "alice",
+            "submit_offer_to_splash",
+            json!({ "req": { "offer_id": offer["offer_id"], "node_url": node_url } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     Ok(())
 }
