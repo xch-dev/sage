@@ -12,11 +12,12 @@ sage:<action>?<param>=<value>&...
 
 `sage://<action>?...` is accepted as well, and both the scheme and the action are case-insensitive. There are no positional payloads: a link without an action (such as a bare `sage:offer1...` or `sage:xch1...`) is rejected.
 
-| Outcome                                                     | What the user sees                       |
-| ----------------------------------------------------------- | ---------------------------------------- |
-| Unknown action                                              | `Unsupported deep link action: <action>` |
-| No action, or a required parameter missing or invalid       | `Invalid deep link`                      |
-| An optional parameter is invalid (e.g. a non-numeric `fee`) | The parameter is ignored                 |
+| Outcome                                                          | What the user sees                       |
+| ---------------------------------------------------------------- | ---------------------------------------- |
+| Unknown action                                                   | `Unsupported deep link action: <action>` |
+| No action, or a required parameter missing or invalid            | `Invalid deep link`                      |
+| `asset_id` is malformed                                          | `Invalid deep link`                      |
+| Another optional parameter is invalid (e.g. a non-numeric `fee`) | The parameter is ignored                 |
 
 ### `take_offer`: view and take an offer
 
@@ -25,7 +26,7 @@ sage:take_offer?offer=<offer_string>[&fee=<fee_in_mojos>]
 sage:take_offer?url=<offer_url>[&fee=<fee_in_mojos>]
 ```
 
-Opens the offer view. Exactly one of `offer` or `url` is required.
+Opens the offer view. Exactly one of `offer` or `url` is required. Builds without offers, such as the iOS App Store one, show `Offers aren't available in this version of Sage` instead.
 
 | Parameter | Required       | Description                                                                                                 |
 | --------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -57,13 +58,13 @@ sage:send?address=<address>[&amount=<amount_in_mojos>][&fee=<fee_in_mojos>][&mem
 
 Opens the send screen with pre-filled values.
 
-| Parameter  | Required | Description                                                          |
-| ---------- | -------- | -------------------------------------------------------------------- |
-| `address`  | Yes      | The destination address (xch1... or txch1...)                        |
-| `amount`   | No       | Amount to send in mojos (1 XCH = 1,000,000,000,000 mojos)            |
-| `fee`      | No       | Transaction fee in mojos                                             |
-| `memos`    | No       | Memo text to attach to the transaction (at most 1,000 characters)    |
-| `asset_id` | No       | 64-char hex CAT asset id. Omit to send XCH/TXCH (network-dependent). |
+| Parameter  | Required | Description                                                                                                                                            |
+| ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `address`  | Yes      | The destination address (xch1... or txch1...)                                                                                                          |
+| `amount`   | No       | Amount to send in mojos (1 XCH = 1,000,000,000,000 mojos)                                                                                              |
+| `fee`      | No       | Transaction fee in mojos                                                                                                                               |
+| `memos`    | No       | Memo text to attach to the transaction (at most 1,000 characters)                                                                                      |
+| `asset_id` | No       | 64-char hex CAT asset id. Omit to send XCH/TXCH (network-dependent). A malformed one makes the whole link invalid, so it never turns into an XCH send. |
 
 If `address` belongs to a different network than the active wallet (for example a `txch1...` address while on mainnet), the app shows an error toast naming both networks instead of navigating.
 

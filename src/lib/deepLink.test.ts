@@ -249,12 +249,23 @@ describe('parseDeepLinkUrl', () => {
     });
 
     it('drops invalid optional parameters', () => {
-      const url = `sage:send?address=${XCH}&amount=-1&fee=abc&memos=${'m'.repeat(1001)}&asset_id=xyz`;
+      const url = `sage:send?address=${XCH}&amount=-1&fee=abc&memos=${'m'.repeat(1001)}`;
       expect(parseDeepLinkUrl(url)).toEqual({
         ok: true,
         link: { action: 'send', address: XCH },
       });
     });
+
+    it.each(['', 'xyz', 'a'.repeat(63)])(
+      'rejects the asset id "%s" rather than sending XCH',
+      (assetId) => {
+        expect(
+          parseDeepLinkUrl(
+            `sage:send?address=${XCH}&amount=1000&asset_id=${assetId}`,
+          ),
+        ).toEqual({ ok: false, error: 'invalid_params' });
+      },
+    );
 
     it.each(['nft', 'col'])('rejects a %s id as an address', (prefix) => {
       const id = bech32m.encode(prefix, bech32m.toWords(new Uint8Array(32)));

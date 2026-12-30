@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   toast: { error: vi.fn(), info: vi.fn() },
   wallet: { wallet: null as object | null, isInitialized: false },
   platform: { supportsSageApps: true },
+  features: { offersEnabled: true },
   initialUrls: null as string[] | null,
   onOpenUrl: null as ((urls: string[]) => void) | null,
   commands: {
@@ -44,6 +45,11 @@ vi.mock('@/contexts/WalletContext', () => ({ useWallet: () => mocks.wallet }));
 vi.mock('@/lib/apps/platform', () => ({
   get supportsSageApps() {
     return mocks.platform.supportsSageApps;
+  },
+}));
+vi.mock('@/lib/features', () => ({
+  get offersEnabled() {
+    return mocks.features.offersEnabled;
   },
 }));
 vi.mock('@/bindings', () => ({ commands: mocks.commands }));
@@ -75,6 +81,7 @@ beforeEach(() => {
   sessionStorage.clear();
   mocks.wallet = { wallet: {}, isInitialized: true };
   mocks.platform.supportsSageApps = true;
+  mocks.features.offersEnabled = true;
   mocks.initialUrls = null;
   mocks.commands.validateAddress.mockResolvedValue(true);
   mocks.commands.getNetwork.mockResolvedValue(MAINNET);
@@ -198,6 +205,15 @@ describe('useDeepLink', () => {
   });
 
   describe('take_offer', () => {
+    it("doesn't open offers in a build without them", async () => {
+      mocks.features.offersEnabled = false;
+      await open(`sage:take_offer?url=${encodeURIComponent(OFFER_URL)}`);
+      expect(mocks.toast.error).toHaveBeenCalledWith(
+        "Offers aren't available in this version of Sage",
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
     it('opens an offer page link on mainnet', async () => {
       await open(
         `sage:take_offer?url=${encodeURIComponent(OFFER_URL)}&fee=100`,

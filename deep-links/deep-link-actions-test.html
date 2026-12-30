@@ -495,10 +495,18 @@ memos=test memo</textarea>
               ['address', v.address],
               ['amount', '-5'],
               ['fee', 'abc'],
-              ['asset_id', 'xyz'],
             ]),
             OK,
             'Send XCH, only the address prefilled',
+          ],
+          [
+            'Malformed asset_id',
+            link('send', [
+              ['address', v.address],
+              ['asset_id', 'xyz'],
+            ]),
+            ERR,
+            'Toast: Invalid deep link',
           ],
           [
             'Other network: testnet address',

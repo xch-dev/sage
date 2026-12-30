@@ -151,12 +151,13 @@ function parseSend(params: URLSearchParams): SendDeepLink | null {
   const memos = params.get('memos');
   const assetId = params.get('asset_id');
 
+  // Ignoring this one would send XCH in place of the CAT that was asked for
+  if (assetId !== null && !isValidAssetId(assetId)) return null;
+
   if (isMojos(amount)) link.amount = amount;
   if (isMojos(fee)) link.fee = fee;
   if (memos && memos.length <= MAX_MEMO_LENGTH) link.memos = memos;
-  if (assetId && isValidAssetId(assetId)) {
-    link.assetId = assetId.toLowerCase();
-  }
+  if (assetId) link.assetId = assetId.toLowerCase();
   return link;
 }
 

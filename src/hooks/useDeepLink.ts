@@ -2,6 +2,7 @@ import { DEEP_LINK_NAV_STATE } from '@/components/DeepLinkNotice';
 import { useWallet } from '@/contexts/WalletContext';
 import { supportsSageApps } from '@/lib/apps/platform';
 import { DeepLink, isDeepLink, parseDeepLinkUrl } from '@/lib/deepLink';
+import { offersEnabled } from '@/lib/features';
 import { addressInfo } from '@/lib/utils';
 import { t } from '@lingui/core/macro';
 import { useEffect, useState } from 'react';
@@ -130,6 +131,11 @@ async function openDeepLink(link: DeepLink, navigate: NavigateFunction) {
   }
 
   if (link.action === 'take_offer') {
+    if (!offersEnabled) {
+      toast.error(t`Offers aren't available in this version of Sage`);
+      return;
+    }
+
     // Every marketplace a link can name is mainnet-only. Raw offer strings
     // don't say which network they're for, so they can't be checked here.
     if (link.offer.startsWith('https://')) {

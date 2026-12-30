@@ -76,9 +76,7 @@ function hostnameOf(url: string) {
 
 function extractOfferId(url: string) {
   try {
-    const segments = url.split('/');
-    const lastSegment = segments[segments.length - 1];
-    return lastSegment;
+    return new URL(url).pathname.replace(/\/+$/, '').split('/').pop() || null;
   } catch {
     return null;
   }

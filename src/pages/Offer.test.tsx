@@ -10,7 +10,7 @@ import {
   screen,
 } from '@testing-library/react';
 import { ReactNode } from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { InitialEntry, MemoryRouter, Route, Routes } from 'react-router-dom';
 import {
   afterEach,
   beforeAll,
@@ -117,10 +117,10 @@ function viewedOffer(status: string, expirationTimestamp: number | null) {
   };
 }
 
-async function renderOffer() {
+async function renderOffer(entry: InitialEntry = '/offers/view/offer1test') {
   render(
     <I18nProvider i18n={i18n}>
-      <MemoryRouter initialEntries={['/offers/view/offer1test']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path='/offers/view/:offer' element={<Offer />} />
         </Routes>
@@ -170,6 +170,26 @@ describe('Offer', () => {
       fireEvent.click(takeButton());
     });
     expect(host.takeOffer).toHaveBeenCalledTimes(1);
+  });
+
+  it("fills in a link's fee and says the page came from a link", async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', null));
+    await renderOffer({
+      pathname: '/offers/view/offer1test',
+      search: '?fee=2000000',
+      state: { fromDeepLink: true },
+    });
+
+    expect(screen.getByLabelText<HTMLInputElement>('Network fee').value).toBe(
+      '0.000002',
+    );
+    screen.getByText('Opened from a link');
+  });
+
+  it("doesn't say an offer opened in Sage came from a link", async () => {
+    host.viewOffer.mockResolvedValue(viewedOffer('active', null));
+    await renderOffer();
+    expect(screen.queryByText('Opened from a link')).toBeNull();
   });
 
   it("doesn't take an offer when the biometric prompt is refused", async () => {
