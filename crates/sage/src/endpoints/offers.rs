@@ -25,11 +25,12 @@ use sage_wallet::{
 use tracing::{debug, warn};
 
 use crate::{
-    ConfirmationInfo, Deadline, Error, Result, Sage, amounts_with_royalty_cats, build_with_fee,
-    check_requested_singletons, decode_offer_status, encode_nft_updater_kind, encode_offer_status,
-    is_partial_offer, json_bundle, offer_expiration, offered_option_info, parse_amount,
-    parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id, parse_offer_id,
-    parse_option_id, parse_token_id, requested_option_info, selectable_coin_ids, unix_time,
+    ConfirmationInfo, Deadline, Error, Result, Sage, SpendOrigin, amounts_with_royalty_cats,
+    build_with_fee, check_requested_singletons, decode_offer_status, encode_nft_updater_kind,
+    encode_offer_status, is_partial_offer, json_bundle, offer_expiration, offered_option_info,
+    parse_amount, parse_asset_id, parse_coin_ids, parse_did_id, parse_hash, parse_nft_id,
+    parse_offer_id, parse_option_id, parse_token_id, requested_option_info, selectable_coin_ids,
+    unix_time,
 };
 
 /// The royalties a [`MakeOffer`] pays on top of the offered amounts, in mojos: XCH, then CATs by

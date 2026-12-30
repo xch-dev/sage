@@ -63,7 +63,7 @@ use rand_chacha::ChaCha8Rng;
 use rustls::crypto::aws_lc_rs::default_provider;
 use sage::{Sage, json_spend, run_vault_operations, rust_spend};
 use sage_api::{
-    Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode, CoinJson,
+    Action as ApiAction, AddNftUri, Amount, BulkMintNfts, CancelOffer, CoinFilterMode,
     CoinSortMode, CoinSpendJson, CombineOffers, CreateDid, CreateTransaction, GetAreCoinsSpendable,
     GetCats, GetCoins, GetCoinsByIds, GetDids, GetHandle, GetHandles, GetNft,
     GetNftMetadataUpdater, GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions,
@@ -3052,6 +3052,8 @@ async fn test_take_combined_offer_with_pass_through_nft() -> Result<()> {
     };
     let make_offer = |offered_assets, requested_assets| MakeOffer {
         require_explicit_terms: false,
+        never_expires: None,
+        reserve_coins: None,
         confirmed_handles: Vec::new(),
         requested_assets,
         offered_assets,

@@ -129,7 +129,8 @@ impl Wallet {
         self.select_spends_excluding(&mut ctx, &mut spends, &actions, &offer_input_coin_ids)
             .await?;
 
-        let receive = receive_actions(&mut ctx, &spends, &actions, &arbitrage.requested)?;
+        let coin_ids = self.source_coin_ids(&mut ctx, &spends).await?;
+        let receive = receive_actions(&mut ctx, &spends, coin_ids, &actions, &arbitrage.requested)?;
         actions.extend(receive);
 
         // Reset DIDs, and have each requested NFT reveal the trade prices that match the royalties

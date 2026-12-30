@@ -35,6 +35,7 @@ mod options;
 mod partial_offer;
 #[cfg(test)]
 mod selected_singleton_tests;
+mod shared_coins;
 mod signed_coins;
 mod signing;
 mod wallet_kind;
