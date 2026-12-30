@@ -20,6 +20,7 @@ pub use deadline::*;
 pub use fees::*;
 pub use fingerprints::*;
 pub use offer_status::*;
+pub use offer_summary::*;
 pub use parse::*;
 pub use recipients::*;
 pub use time::*;

@@ -451,6 +451,42 @@ describe('WalletConnectProvider take offer requests', () => {
 
   const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+  it('keeps approval disabled when the wallet cannot verify a trade', async () => {
+    host.viewOffer.mockRejectedValue({
+      kind: 'invalid',
+      reason: 'Unverified payment',
+    });
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+    await screen.findByText(/Sage could not verify this offer/);
+    expect(
+      screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled'),
+    ).toBe(true);
+    expect(screen.queryByText('Loading offer details...')).toBeNull();
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
+  it('blocks a loaded NFT trade when the wallet reports a revocable CAT', async () => {
+    const token = {
+      asset: { kind: 'token', asset_id: 'cat', revocation_address: 'revoker' },
+      amount: '1000',
+      royalty: '0',
+    };
+    host.offer = {
+      maker: [token, { asset: { kind: 'nft', asset_id: 'nft1example' } }],
+      taker: [{ ...token, amount: '500' }],
+      partial: null,
+    };
+    await renderProvider();
+    await emit('session_request', request('chia_takeOffer', { offer: 'o' }));
+
+    await screen.findByText('Offer details');
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(approve.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(approve);
+    expect(host.handleCommand).not.toHaveBeenCalled();
+  });
+
   it('can approve an offer that has not expired', async () => {
     host.viewOffer.mockResolvedValue(viewedOffer('active', nowSeconds() + 60));
     await renderProvider();

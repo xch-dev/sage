@@ -9,6 +9,7 @@ import {
 } from '@/bindings';
 import { AdvancedTransactionSummary } from '@/components/AdvancedTransactionSummary';
 import { HandleResolution } from '@/components/HandleResolution';
+import { unverifiedTrade } from '@/components/TakeOfferAmounts';
 import { formatExactMojos } from '@/lib/formatExactMojos';
 import { OfferCard } from '@/components/OfferCard';
 import { OfferExpiredWarning } from '@/components/OfferExpiredWarning';
@@ -898,6 +899,7 @@ function TakeOfferDialog({
   const [offer, setOffer] = useState<OfferSummary | null>(null);
   const [status, setStatus] = useState<OfferRecordStatus | null>(null);
   const [handleNfts, setHandleNfts] = useState<OfferHandleNft[]>([]);
+  const [failed, setFailed] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const { addError } = useErrors();
 
@@ -908,16 +910,22 @@ function TakeOfferDialog({
   const isExpired = status === 'expired' || reachedExpiry;
 
   useEffect(() => {
-    onReadyChange?.(isLoaded && !isExpired);
-  }, [isLoaded, isExpired, onReadyChange]);
+    onReadyChange?.(
+      isLoaded && !isExpired && offer !== null && !unverifiedTrade(offer),
+    );
+  }, [isLoaded, isExpired, offer, onReadyChange]);
 
   useEffect(() => {
     // The offer can't be approved until it has been shown.
+    let active = true;
     setIsLoaded(false);
+    setFailed(false);
+    setOffer(null);
 
     commands
       .viewOffer({ offer: params.offer ?? '' })
       .then((data) => {
+        if (!active) return;
         setOffer(data.offer);
         setStatus(data.status);
         setHandleNfts(data.handle_nfts ?? []);
@@ -934,7 +942,14 @@ function TakeOfferDialog({
 
         setIsLoaded(true);
       })
-      .catch(addError);
+      .catch((error) => {
+        if (!active) return;
+        setFailed(true);
+        addError(error);
+      });
+    return () => {
+      active = false;
+    };
   }, [params, addError, onParamsChange]);
 
   return (
@@ -950,8 +965,15 @@ function TakeOfferDialog({
           feeMojos={feeMojos ?? params.fee ?? 0}
         />
       )}
-      {offer ? (
-        <OfferCard summary={offer} compact />
+      {failed ? (
+        <p role='alert'>
+          <Trans>
+            Sage could not verify this offer. Reject the request and ask the
+            site for a new offer.
+          </Trans>
+        </p>
+      ) : offer ? (
+        <OfferCard summary={offer} compact taking />
       ) : (
         <div className='p-4 text-center'>
           <Trans>Loading offer details...</Trans>

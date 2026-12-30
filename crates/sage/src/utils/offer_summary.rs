@@ -15,6 +15,20 @@ use crate::{
     unix_time,
 };
 
+/// Returns `amounts` along with the CATs that only `royalties` are paid in, with an amount of
+/// zero. An NFT's trade prices can be in a CAT that the offer doesn't otherwise pay, and that
+/// royalty has to be listed like any other.
+pub fn amounts_with_royalty_cats(
+    mut amounts: OfferAmounts,
+    royalties: &OfferAmounts,
+) -> OfferAmounts {
+    for &asset_id in royalties.cats.keys() {
+        amounts.cats.entry(asset_id).or_insert(0);
+    }
+
+    amounts
+}
+
 impl Sage {
     /// XCH and CATs on one side of an offer, before its NFTs and options.
     async fn summarize_offer_amounts(
@@ -62,14 +76,17 @@ impl Sage {
         let mut ctx = SpendContext::new();
 
         let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        sage_wallet::check_aggregate_payment(&offer)?;
 
         // Get expiration information
         let status = offer_expiration(&mut ctx, &offer)?;
 
-        let offered_amounts = offer.offered_coins().amounts();
-        let requested_amounts = offer.requested_payments().amounts();
         let offered_royalties = offer.offered_royalty_amounts()?;
         let requested_royalties = offer.requested_royalty_amounts()?;
+        let offered_amounts =
+            amounts_with_royalty_cats(offer.offered_coins().amounts(), &offered_royalties);
+        let requested_amounts =
+            amounts_with_royalty_cats(offer.requested_payments().amounts(), &requested_royalties);
 
         let mut maker = self
             .summarize_offer_amounts(
