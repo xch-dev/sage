@@ -355,7 +355,7 @@ async fn an_offer_the_wallet_cannot_cover_was_not_sent() {
 #[tokio::test]
 async fn a_partial_offer_that_expired_while_the_user_decided_was_not_sent() {
     let f = Fixture::new().await;
-    let expires = unix_timestamp_ms() as u64 / 1000 + 3;
+    let expires = unix_timestamp_ms() as u64 / 1000 + 5;
     let offer = json!({
         "offerAsset": { "assetId": "cd".repeat(32), "amount": 1 },
         "requestAsset": { "amount": 1 },
@@ -369,6 +369,21 @@ async fn a_partial_offer_that_expired_while_the_user_decided_was_not_sent() {
     let error = f.collect(&id).await.unwrap_err();
     assert_eq!(error.code, "invalid_request", "{error:?}");
     assert!(error.message.contains("in the past"), "{error:?}");
+    assert!(!error.message.contains("get_transactions"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_partial_offer_of_a_token_the_wallet_lacks_was_not_sent() {
+    let f = Fixture::new().await;
+    let offer = json!({
+        "offerAsset": { "assetId": "cd".repeat(32), "amount": 1 },
+        "requestAsset": { "amount": 1 },
+    });
+    let id = f.ask("create_partial_offer", &offer).await;
+    f.broker.resolve(&id, approve()).unwrap();
+    let error = f.collect(&id).await.unwrap_err();
+    assert_eq!(error.code, "invalid_request", "{error:?}");
+    assert!(error.message.contains("Missing asset"), "{error:?}");
     assert!(!error.message.contains("get_transactions"), "{error:?}");
 }
 

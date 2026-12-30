@@ -513,7 +513,7 @@ mod tests {
             "invalid_request"
         );
         assert_eq!(code(WalletError::InsufficientFunds), "insufficient_funds");
-        // The offer may be on its way by the time others are raised.
+        // Others aren't known to come before signing, so agents are still warned.
         assert_eq!(code(WalletError::UnknownPublicKey), "internal_error");
     }
 }
