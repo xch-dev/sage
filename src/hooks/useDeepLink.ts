@@ -122,7 +122,11 @@ export function useDeepLink() {
       openDeepLink(link, navigate);
     } else if (linkToConfirm) {
       // Swapping it would let one link collect the answer meant for another
-      toast.info(t`Another link was ignored while this one is open`);
+      if (JSON.stringify(link) !== JSON.stringify(linkToConfirm)) {
+        toast.info(
+          t`Another link was ignored. Answer the first one, then retry`,
+        );
+      }
     } else {
       setLinkToConfirm(link);
     }

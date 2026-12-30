@@ -176,7 +176,7 @@ describe('useDeepLink', () => {
         mocks.onOpenUrl?.([`sage:send?address=${XCH}&amount=999`]),
       );
       expect(mocks.toast.info).toHaveBeenCalledWith(
-        'Another link was ignored while this one is open',
+        'Another link was ignored. Answer the first one, then retry',
       );
       await act(async () => hook.result.current.confirmLink());
       await waitFor(() =>
@@ -186,6 +186,22 @@ describe('useDeepLink', () => {
         ),
       );
       expect(mocks.navigate).toHaveBeenCalledTimes(1);
+    });
+
+    it('says nothing when the same link arrives twice', async () => {
+      const hook = await mount();
+      await act(async () => mocks.onOpenUrl?.([link]));
+      await act(async () => mocks.onOpenUrl?.([link]));
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      expect(mocks.toast.info).not.toHaveBeenCalled();
+    });
+
+    it('asks even on the page the link is for', async () => {
+      window.location.hash = '#/wallet/send/xch';
+      const hook = await mount();
+      await act(async () => mocks.onOpenUrl?.([`sage:send?address=${XCH}`]));
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      expect(mocks.navigate).not.toHaveBeenCalled();
     });
 
     it("doesn't ask about a link that can't open", async () => {
