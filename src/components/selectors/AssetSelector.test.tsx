@@ -100,18 +100,29 @@ vi.mock('@/bindings', () => ({
 }));
 vi.mock('@/components/ui/masked-input', () => ({
   TokenAmountInput: (props: {
+    'aria-label': string;
     value: string;
-    onValueChange: (values: { value: string }) => void;
+    onValueChange: (
+      values: { value: string },
+      sourceInfo: { source: 'prop' | 'event' },
+    ) => void;
   }) => (
     <input
-      aria-label='Amount'
+      aria-label={props['aria-label']}
       value={props.value}
-      onChange={(e) => props.onValueChange({ value: e.target.value })}
+      onChange={(e) =>
+        props.onValueChange({ value: e.target.value }, { source: 'event' })
+      }
+      // Stands in for the input reporting a value it was given.
+      onBlur={() =>
+        props.onValueChange({ value: props.value }, { source: 'prop' })
+      }
     />
   ),
 }));
 
 import { commands, TokenRecord } from '@/bindings';
+import { SwapPriceControl } from '@/hooks/useOfferPriceControl';
 import { Assets } from '@/state';
 import { AssetSelector } from './AssetSelector';
 
@@ -194,6 +205,7 @@ function renderSelector(props: {
   assets: Assets;
   offering?: boolean;
   emptyMessage?: string;
+  priceControl?: SwapPriceControl;
 }) {
   const setAssets = vi.fn();
   render(
@@ -204,6 +216,7 @@ function renderSelector(props: {
         assets={props.assets}
         setAssets={setAssets}
         emptyMessage={props.emptyMessage}
+        priceControl={props.priceControl}
         fee='0'
       />
     </I18nProvider>,
@@ -628,5 +641,75 @@ describe('AssetSelector row edits', () => {
       ...noAssets,
       options: ['option1example'],
     });
+  });
+});
+
+describe('AssetSelector price', () => {
+  const control = (overrides: Partial<SwapPriceControl>): SwapPriceControl => ({
+    byPrice: false,
+    value: '',
+    unit: 'XCH per CAT',
+    amountsPrice: null,
+    priceAmount: null,
+    setByPrice: vi.fn(),
+    setValue: vi.fn(),
+    flip: vi.fn(),
+    ...overrides,
+  });
+
+  it('shows the price the amounts give and switches to entering one', () => {
+    const priceControl = control({ amountsPrice: '1.2 XCH per CAT' });
+    renderSelector({ assets: tokens(null, '33.6'), priceControl });
+
+    expect(screen.getByText('1.2 XCH per CAT')).toBeTruthy();
+    expect(screen.getByLabelText('Amount')).toHaveProperty('value', '33.6');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Price' }));
+    expect(priceControl.setByPrice).toHaveBeenCalledWith(true);
+  });
+
+  it('enters a price in place of the amount', () => {
+    const priceControl = control({
+      byPrice: true,
+      value: '1.2',
+      priceAmount: '33.6 XCH',
+    });
+    const setAssets = renderSelector({
+      assets: tokens(null, '33.6'),
+      priceControl,
+    });
+
+    expect(screen.getByText('= 33.6 XCH')).toBeTruthy();
+    expect(screen.queryByLabelText('Amount')).toBeNull();
+    const input = screen.getByLabelText('Price');
+    expect(input).toHaveProperty('value', '1.2');
+
+    fireEvent.blur(input);
+    expect(priceControl.setValue).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '1.3' } });
+    expect(priceControl.setValue).toHaveBeenCalledWith('1.3');
+    expect(setAssets).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Price in XCH per CAT. Enter it the other way round',
+      }),
+    );
+    expect(priceControl.flip).toHaveBeenCalled();
+  });
+
+  it('leaves rows alone when there is more than one token', () => {
+    renderSelector({
+      assets: {
+        ...noAssets,
+        tokens: [
+          { asset_id: null, amount: '1' },
+          { asset_id: 'cat1', amount: '2' },
+        ],
+      },
+      priceControl: control({ amountsPrice: '1.2 XCH per CAT' }),
+    });
+    expect(screen.queryByText('1.2 XCH per CAT')).toBeNull();
   });
 });

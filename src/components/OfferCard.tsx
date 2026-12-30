@@ -4,6 +4,7 @@ import { SubmitToSplashDialog } from '@/components/dialogs/SubmitToSplashDialog'
 import { MarketplaceCard } from '@/components/MarketplaceCard';
 import { MutableNftWarning } from '@/components/MutableNftWarning';
 import { NumberFormat } from '@/components/NumberFormat';
+import { OfferPrice } from '@/components/OfferPrice';
 import {
   TakeOfferAmounts,
   UnverifiedTradeWarning,
@@ -11,6 +12,7 @@ import {
   takeOfferAmounts,
 } from '@/components/TakeOfferAmounts';
 import { offerStatusLabel } from '@/components/OfferStatusBadge';
+import { summarySwap } from '@/lib/offerPrice';
 import { marketplaces } from '@/lib/marketplaces';
 import { mutableOfferNftLabels } from '@/lib/nftUpdater';
 import { canSubmitToSplash } from '@/lib/splash';
@@ -223,6 +225,14 @@ export function OfferCard({
                   }
                 />
               </div>
+            )}
+
+            {summarySwap(offerSummary) && (
+              <LabeledItem label={t`Price`} content={null}>
+                <div className='text-sm'>
+                  <OfferPrice summary={offerSummary} flippable />
+                </div>
+              </LabeledItem>
             )}
 
             {/* A partial offer's fees are paid by whoever fills it. */}

@@ -20,7 +20,18 @@ interface DialogProps {
   onConfirm: (preSplitFee: string | null) => void;
 }
 
+interface SelectorProps {
+  prefix: string;
+  assets: Assets;
+  setAssets: (assets: Assets) => void;
+  priceControl?: SwapPriceControl | null;
+}
+
 const dialog = vi.hoisted(() => ({ props: null as DialogProps | null }));
+const selectors = vi.hoisted(
+  () => ({}) as Record<string, SelectorProps | undefined>,
+);
+const addError = vi.hoisted(() => vi.fn());
 // Whether each fee input, by its label, allows an automatic fee.
 const feeInputs = vi.hoisted(() => new Map<string, boolean>());
 const progress = vi.hoisted(() => ({
@@ -29,11 +40,14 @@ const progress = vi.hoisted(() => ({
 }));
 
 vi.mock('@/bindings', () => ({
-  commands: {},
+  commands: { getToken: vi.fn(() => Promise.resolve({ token: null })) },
   events: { syncEvent: { listen: vi.fn(() => Promise.resolve(vi.fn())) } },
 }));
 vi.mock('@/components/selectors/AssetSelector', () => ({
-  AssetSelector: () => null,
+  AssetSelector: (props: SelectorProps) => {
+    selectors[props.prefix] = props;
+    return null;
+  },
 }));
 vi.mock('@/components/Container', () => ({
   default: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -42,7 +56,19 @@ vi.mock('@/components/ExpirationInput', () => ({
   ExpirationInput: () => null,
 }));
 vi.mock('@/components/Header', () => ({ default: () => null }));
-vi.mock('@/components/ReadOnlyButton', () => ({ ReadOnlyButton: () => null }));
+vi.mock('@/components/ReadOnlyButton', () => ({
+  ReadOnlyButton: ({
+    children,
+    onClick,
+  }: {
+    children: ReactNode;
+    onClick: () => void;
+  }) => (
+    <button type='button' onClick={onClick}>
+      {children}
+    </button>
+  ),
+}));
 vi.mock('@/components/ui/masked-input', () => ({
   // Named like the real input, which defaults to "Network fee amount".
   FeeAmountInput: (props: {
@@ -56,7 +82,7 @@ vi.mock('@/components/ui/masked-input', () => ({
   }) => <MockFeeInput {...props} />,
 }));
 vi.mock('@/hooks/useErrors', () => ({
-  useErrors: () => ({ addError: vi.fn() }),
+  useErrors: () => ({ addError }),
 }));
 vi.mock('@/hooks/useDefaultOfferExpiry', () => ({
   useDefaultOfferExpiry: () => ({ expiry: { enabled: false } }),
@@ -78,7 +104,8 @@ vi.mock('@/components/dialogs/OfferCreationProgressDialog', () => ({
   },
 }));
 
-import { useOfferState } from '@/state';
+import type { SwapPriceControl } from '@/hooks/useOfferPriceControl';
+import { Assets, OfferState, useOfferState } from '@/state';
 import { MakeOffer } from './MakeOffer';
 
 beforeAll(() => {
@@ -121,6 +148,9 @@ afterEach(() => {
   cleanup();
   useOfferState.setState(null);
   dialog.props = null;
+  delete selectors.offer;
+  delete selectors.requested;
+  addError.mockClear();
   feeInputs.clear();
   localStorage.clear();
 });
@@ -361,5 +391,204 @@ describe('MakeOffer settings', () => {
 
     fireEvent.click(toggle('Expiration'));
     expect(useOfferState.getState()?.expiration).toBeNull();
+  });
+});
+
+describe('MakeOffer price', () => {
+  const USDC = 'a'.repeat(64);
+
+  const tokens = (asset_id: string | null, amount: string): Assets => ({
+    tokens: [{ asset_id, amount }],
+    nfts: [],
+    options: [],
+  });
+
+  function renderSwap(
+    offered: string,
+    requested: string,
+    price: OfferState['price'] = null,
+  ) {
+    useOfferState.setState({
+      fee: '',
+      expiration: null,
+      offered: tokens(USDC, offered),
+      requested: tokens(null, requested),
+      splitNftOffers: false,
+      preSplit: false,
+      preSplitFee: '',
+      price,
+    });
+    renderPage();
+  }
+
+  const stored = () => useOfferState.getState();
+  const requestedAmount = () => stored()?.requested.tokens[0]?.amount;
+  const priceControl = () => selectors.requested?.priceControl;
+
+  it('only offers a price control for the requested token', () => {
+    renderSwap('28', '33.6');
+    expect(priceControl()).toBeTruthy();
+    expect(selectors.offer?.priceControl).toBeUndefined();
+  });
+
+  it('keeps the requested amount in step with the price', () => {
+    renderSwap('', '');
+
+    act(() => priceControl()?.setByPrice(true));
+    expect(stored()?.price).toEqual({ value: '', quoteIsRequested: true });
+
+    act(() => priceControl()?.setValue('1.2'));
+    expect(requestedAmount()).toBe('');
+
+    act(() => selectors.offer?.setAssets(tokens(USDC, '28')));
+    expect(requestedAmount()).toBe('33.6');
+
+    act(() => priceControl()?.setValue('1.25'));
+    expect(requestedAmount()).toBe('35');
+    expect(priceControl()?.priceAmount).toBe('35 XCH');
+
+    // Clearing the price keeps the amount, but hides it as the price's amount.
+    act(() => priceControl()?.setValue(''));
+    expect(requestedAmount()).toBe('35');
+    expect(priceControl()?.priceAmount).toBeNull();
+  });
+
+  it('fills in the defaults on the first change to a new offer', () => {
+    renderPage();
+    act(() => selectors.offer?.setAssets(tokens(USDC, '28')));
+    expect(stored()).toMatchObject({
+      offered: tokens(USDC, '28'),
+      requested: { tokens: [], nfts: [], options: [] },
+      fee: '',
+      expiration: null,
+      splitNftOffers: false,
+    });
+    expect(typeof stored()?.preSplit).toBe('boolean');
+  });
+
+  it('keeps an entered requested amount when switching to a price', () => {
+    renderSwap('', '5');
+    act(() => priceControl()?.setByPrice(true));
+    expect(requestedAmount()).toBe('5');
+
+    act(() => priceControl()?.setByPrice(false));
+    expect(stored()?.price).toBeNull();
+    expect(requestedAmount()).toBe('5');
+  });
+
+  it('stops pricing when the requested token is removed', () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    act(() =>
+      selectors.requested?.setAssets({ tokens: [], nfts: [], options: [] }),
+    );
+    expect(stored()?.price).toBeNull();
+  });
+
+  it('keeps an amount typed while a second token hid the price', () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    const second = { asset_id: 'b'.repeat(64), amount: '' };
+    const request = (...rows: Assets['tokens']) =>
+      act(() =>
+        selectors.requested?.setAssets({ tokens: rows, nfts: [], options: [] }),
+      );
+    request({ asset_id: null, amount: '33.6' }, second);
+    request({ asset_id: null, amount: '50' }, second);
+    request({ asset_id: null, amount: '50' });
+
+    expect(requestedAmount()).toBe('50');
+    expect(priceControl()?.byPrice).toBe(false);
+  });
+
+  it("doesn't refill the amount when the requested token changes", () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    act(() => selectors.requested?.setAssets(tokens('b'.repeat(64), '')));
+    expect(requestedAmount()).toBe('');
+    expect(stored()?.price).toBeNull();
+  });
+
+  it('follows the exact amounts a price came from', () => {
+    renderSwap('3', '1');
+    act(() => priceControl()?.setByPrice(true));
+    expect(priceControl()?.value).toBe('0.333333333333');
+    act(() => selectors.offer?.setAssets(tokens(USDC, '6')));
+    expect(requestedAmount()).toBe('2');
+  });
+
+  it('turns the price round without changing the amounts', () => {
+    renderSwap('28', '33.6');
+    act(() => priceControl()?.setByPrice(true));
+    expect(priceControl()).toMatchObject({
+      value: '1.2',
+      unit: 'XCH per aaaa...aaaa',
+    });
+    act(() => priceControl()?.flip());
+    expect(priceControl()).toMatchObject({
+      value: '0.833333333333',
+      unit: 'aaaa...aaaa per XCH',
+    });
+    expect(requestedAmount()).toBe('33.6');
+    act(() => priceControl()?.flip());
+    expect(priceControl()?.value).toBe('1.2');
+    expect(requestedAmount()).toBe('33.6');
+  });
+
+  it('follows a price typed over one the amounts gave', () => {
+    renderSwap('28', '33.6');
+    act(() => priceControl()?.setByPrice(true));
+    act(() => priceControl()?.setValue('1.25'));
+    expect(requestedAmount()).toBe('35');
+
+    act(() => priceControl()?.flip());
+    expect(priceControl()?.value).toBe('0.8');
+    act(() => priceControl()?.setValue('0.5'));
+    expect(requestedAmount()).toBe('56');
+  });
+
+  it("doesn't fill in an empty price when it's turned round", () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    act(() => priceControl()?.setValue(''));
+    act(() => selectors.offer?.setAssets(tokens(USDC, '10')));
+    act(() => priceControl()?.flip());
+    expect(priceControl()).toMatchObject({
+      value: '',
+      unit: 'aaaa...aaaa per XCH',
+    });
+  });
+
+  it('prices an XCH offer in XCH', () => {
+    renderSwap('', '');
+    act(() => {
+      selectors.offer?.setAssets(tokens(null, '10'));
+      selectors.requested?.setAssets(tokens(USDC, ''));
+    });
+    act(() => priceControl()?.setByPrice(true));
+    expect(priceControl()?.unit).toBe('XCH per aaaa...aaaa');
+
+    // 10 XCH at 2 XCH each asks for 5.
+    act(() => priceControl()?.setValue('2'));
+    expect(requestedAmount()).toBe('5');
+  });
+
+  it('applies every change made in one event', () => {
+    renderSwap('28', '', { value: '1.2', quoteIsRequested: true });
+    act(() => {
+      selectors.offer?.setAssets(tokens(USDC, '10'));
+      selectors.requested?.setAssets({
+        ...tokens(null, ''),
+        nfts: [''],
+      });
+    });
+    expect(stored()?.offered.tokens[0].amount).toBe('10');
+    expect(stored()?.requested.nfts).toEqual(['']);
+    expect(requestedAmount()).toBe('12');
+  });
+
+  it("won't make a priced offer without a price above zero", () => {
+    renderSwap('28', '33.6', { value: '', quoteIsRequested: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Offer' }));
+    expect(addError).toHaveBeenCalledWith({
+      kind: 'invalid',
+      reason: 'Enter a price above zero.',
+    });
   });
 });
