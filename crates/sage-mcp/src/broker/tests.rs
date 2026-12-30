@@ -771,8 +771,8 @@ fn bound_to_session() -> [(&'static str, Value); 2] {
     let mut handle = send("1");
     handle["address"] = json!("@alice");
     let offer = json!({
-        "offerAsset": { "amount": 1000 },
-        "requestAsset": { "assetId": "cd".repeat(32), "amount": 10 },
+        "offerAsset": { "assetId": "cd".repeat(32), "amount": 10 },
+        "requestAsset": { "amount": 1000 },
     });
     [("send_xch", handle), ("create_partial_offer", offer)]
 }
@@ -801,12 +801,13 @@ async fn reopening_the_wallet_does_not_join_a_stale_session_approval() {
         assert_eq!(f.waiting().await, [second.clone()], "{tool}");
 
         // The new offer belongs to the open session, so approving it isn't refused for that.
-        let decision = match tool {
-            "send_xch" => Decision::Reject,
-            _ => approve(),
+        let (decision, code) = match tool {
+            "send_xch" => (Decision::Reject, "user_denied"),
+            // The wallet doesn't have the token.
+            _ => (approve(), "invalid_request"),
         };
         f.broker.resolve(&second, decision).unwrap();
-        assert_ne!(f.code(&second).await, "wallet_changed", "{tool}");
+        assert_eq!(f.code(&second).await, code, "{tool}");
     }
 }
 

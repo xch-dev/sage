@@ -246,11 +246,13 @@ async fn an_approved_partial_offer_is_made_once_until_asked_again() -> Result<()
     let agent = BobsAgent::start(Capability::WalletCreateOffer).await?;
     let locked = 5 * MOJOS_PER_XCH + FEE;
 
-    // A token the wallet knows, so that nothing has to be looked up online.
-    let wallet = agent.bob.sage.read().await.wallet()?;
-    let mut token = wallet.db.asset([0; 32].into()).await?.expect("no XCH");
-    token.hash = [0xab; 32].into();
-    wallet.db.insert_asset(token).await?;
+    // A token both wallets know, so that nothing has to be looked up online.
+    for sage in [&agent.alice.sage, &agent.bob.sage] {
+        let wallet = sage.read().await.wallet()?;
+        let mut token = wallet.db.asset([0; 32].into()).await?.expect("no XCH");
+        token.hash = [0xab; 32].into();
+        wallet.db.insert_asset(token).await?;
+    }
 
     let token_id = "ab".repeat(32);
     let offer = json!({

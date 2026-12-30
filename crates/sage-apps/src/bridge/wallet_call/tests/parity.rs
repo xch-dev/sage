@@ -465,8 +465,8 @@ async fn an_agents_partial_offer_stays_bound_to_what_the_user_saw() -> anyhow::R
     };
     let code = async |call: JoinHandle<Outcome>| call.await.unwrap().unwrap_err().0;
 
-    // Reopening the same wallet starts a new session. The lock is held throughout, because the
-    // broker closes the request if it finds no wallet open.
+    // Reopening the same wallet starts a new session. Nothing is awaited between that and the
+    // approval, because the broker closes the request as soon as it looks.
     let (call, asked) = both.ask(NAME, &partial_request()).await;
     let body = serde_json::to_value(&asked.body)?;
     assert_eq!(body["summary"]["smallestFill"], "4");
