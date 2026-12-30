@@ -270,7 +270,7 @@ fn unknown_request() -> ToolError {
 
 /// Whether running the tool can put a transaction on the network.
 fn sends(tool: &str) -> bool {
-    matches!(tool, "send_xch" | "create_offer")
+    matches!(tool, "send_xch" | "create_offer" | "create_partial_offer")
 }
 
 /// Whether a call that ran may have put a transaction on the network although it failed. The other
@@ -356,6 +356,13 @@ fn check_approval(
                 "The handle's address has changed, which has to be confirmed".to_string(),
             ));
         }
+    }
+    if let WalletApprovalBody::CreatePartialOffer { summary } = body
+        && summary.requested_revocation_address.is_some()
+    {
+        return Err(ResolveError::Invalid(
+            "Sage can't verify payment in a revocable token".to_string(),
+        ));
     }
     call.change(tool.name, response)
         .map(|_| ())

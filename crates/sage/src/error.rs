@@ -174,7 +174,9 @@ pub enum Error {
     #[error("The offer's NFT royalties are not the ones that were approved")]
     OfferRoyaltiesChanged,
 
-    #[error("Sage cannot verify payment of a revocable token for an app partial offer")]
+    #[error(
+        "Sage cannot verify payment of a revocable token, so a partial offer cannot request one"
+    )]
     RevocableAppPayment,
 
     #[error("The offer's expiration is in the past")]

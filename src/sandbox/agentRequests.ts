@@ -1,14 +1,13 @@
 import type { AgentApprovalBody, AgentApprovalView } from '@/bindings';
 
 export type WaitingRequest = AgentApprovalView;
-export type SampleRequest = Exclude<
-  AgentApprovalBody['kind'],
-  'getSecretKey' | 'createPartialOffer'
->;
+export type SampleRequest = Exclude<AgentApprovalBody['kind'], 'getSecretKey'>;
 
 const ADDRESS =
   'txch1sntd5k68tqrklyn2wzchwdguz8xtcj05c7clldc7fuh8xfemvqlqvfyqz5';
 const EXPIRES_IN_MS = 180_000;
+
+const EXPIRES_AT_SECOND = 1_900_000_000;
 
 const OFFERED_XCH = {
   kind: 'xch',
@@ -29,6 +28,17 @@ function hex(text: string): string {
     char.charCodeAt(0).toString(16).padStart(2, '0'),
   ).join('');
 }
+
+const REQUESTED_CAT = {
+  ...OFFERED_XCH,
+  kind: 'cat',
+  assetId: 'c5'.repeat(32),
+  name: 'Spacebucks',
+  ticker: 'SBX',
+  precision: 3,
+  amount: '250000',
+  total: '250000',
+} as const;
 
 function sampleBody(kind: SampleRequest): AgentApprovalBody {
   const xch = {
@@ -115,22 +125,26 @@ function sampleBody(kind: SampleRequest): AgentApprovalBody {
         kind,
         summary: {
           offered: [OFFERED_XCH],
-          requested: [
-            {
-              ...OFFERED_XCH,
-              kind: 'cat',
-              assetId: 'c5'.repeat(32),
-              name: 'Spacebucks',
-              ticker: 'SBX',
-              precision: 3,
-              amount: '250000',
-              total: '250000',
-            },
-          ],
+          requested: [REQUESTED_CAT],
           fee: '0',
           feeTicker: 'TXCH',
           preSplitFee: null,
           expiresAtSecond: null,
+        },
+      };
+    case 'createPartialOffer':
+      return {
+        kind,
+        summary: {
+          offered: OFFERED_XCH,
+          requested: REQUESTED_CAT,
+          requestedRevocationAddress: null,
+          smallestFill: '1000',
+          requiredFee: null,
+          fee: '10000000',
+          feeTicker: 'TXCH',
+          feePrecision: 12,
+          expiresAtSecond: EXPIRES_AT_SECOND,
         },
       };
   }

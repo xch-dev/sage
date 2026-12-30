@@ -4,6 +4,7 @@ use sage_api::{Amount, GetToken, MakePartialOffer, MakePartialOfferResponse, Off
 use sage_auth::{Gate, PartialOfferWallet};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use utoipa::ToSchema;
 
 use super::create_offer::{
     ValidatedLeg, WalletCreateOfferAmount, WalletCreateOfferApprovalAsset,
@@ -16,7 +17,7 @@ use crate::{CallError, MethodError, MethodParams, WalletCall, WalletCallMethod, 
 pub struct WalletCreatePartialOffer;
 
 /// Mirrors the `WalletConnect` command `chia_createPartialOffer`.
-#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Deserialize, Serialize, Type, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WalletCreatePartialOfferParams {
     /// The XCH or CAT to lock in the offer.
@@ -110,9 +111,7 @@ fn validate_fungible_leg(
 
 fn validate_params(
     params: &WalletCreatePartialOfferParams,
-    now_seconds: u64,
 ) -> Result<ValidatedPartialOffer, MethodError> {
-    validate_expiry(params.expires_at_second, now_seconds)?;
     if params
         .expires_at_second
         .is_some_and(|t| t > super::create_offer::MAX_EXPIRES_AT_SECOND)
@@ -159,7 +158,7 @@ fn validate_params(
 fn offer_amount(leg: &ValidatedLeg) -> OfferAmount {
     OfferAmount {
         asset_id: leg.asset_id.clone(),
-        // Never taken from the app: the wallet uses the hidden puzzle hash it knows for the CAT.
+        // Never taken from the caller: the wallet uses the hidden puzzle hash it knows for the CAT.
         hidden_puzzle_hash: None,
         amount: Amount::Number(leg.amount),
     }
@@ -264,7 +263,7 @@ async fn partial_asset(
     ))
 }
 
-/// Captured under the same wallet instance as the approval. The app cannot
+/// Captured under the same wallet instance as the approval. The caller cannot
 /// supply these fields or change the request while approval is pending.
 #[derive(Debug, Clone)]
 pub struct AppPartialOffer {
@@ -290,7 +289,7 @@ impl WalletMethod for WalletCreatePartialOffer {
 impl WalletCallMethod for WalletCreatePartialOffer {
     async fn call(&self, gate: &Gate, params: MethodParams<'_>) -> Result<WalletCall, CallError> {
         let params: WalletCreatePartialOfferParams = params.required(self.name())?;
-        let terms = validate_params(&params, now_seconds())?;
+        let terms = validate_params(&params)?;
         let wallet = gate
             .lookups()
             .partial_offer_wallet()
@@ -302,6 +301,14 @@ impl WalletCallMethod for WalletCreatePartialOffer {
             summary,
             wallet,
         })))
+    }
+
+    /// The expiry is checked here, so a repeat of a finished call can still be recognized.
+    async fn complete(&self, _gate: &Gate, call: WalletCall) -> Result<WalletCall, CallError> {
+        if let WalletCall::CreatePartialOffer(offer) = &call {
+            validate_expiry(offer.request.expires_at_second, now_seconds())?;
+        }
+        Ok(call)
     }
 
     fn wallet_error(&self, error: sage::Error) -> MethodError {
@@ -333,7 +340,7 @@ mod tests {
 
     fn validate(changes: Value) -> Result<ValidatedPartialOffer, MethodError> {
         let params = serde_json::from_value(request(changes)).expect("params should decode");
-        validate_params(&params, NOW)
+        validate_params(&params)
     }
 
     fn error_message(changes: Value) -> String {
@@ -427,7 +434,6 @@ mod tests {
 
     #[test]
     fn expiry_must_be_a_date_in_the_future() {
-        assert!(error_message(json!({ "expiresAtSecond": NOW })).contains("in the past"));
         assert!(error_message(json!({ "expiresAtSecond": u64::MAX })).contains("9999"));
     }
 

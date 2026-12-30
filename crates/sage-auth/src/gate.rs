@@ -252,9 +252,6 @@ fn permission_denied(operation: &str) -> Refusal {
 /// The operation's policy, if the caller holds a capability that can allow it. Preparing a
 /// transaction also depends on the request, which [`authorize`] checks.
 fn grant_for(caller: &Caller, operation: &str) -> Result<&'static Policy, Refusal> {
-    if operation == "make_app_partial_offer" && !matches!(caller.id, CallerId::App(_)) {
-        return Err(permission_denied(operation));
-    }
     match policy_for(operation) {
         Some(Access::Grant(policy))
             if caller.holds(policy.capability)
@@ -1199,16 +1196,6 @@ mod tests {
         let (sage, a, _, _dir) = two_wallets().await;
         login(&sage, a).await;
         let agent = grantee(CallerId::Agent, Capability::ALL);
-        assert_eq!(
-            refusal(
-                session(&sage, agent.clone())
-                    .precheck("make_app_partial_offer")
-                    .await
-            )
-            .code(),
-            "permission_denied"
-        );
-
         let submit = SendXch {
             auto_submit: true,
             ..send_xch()

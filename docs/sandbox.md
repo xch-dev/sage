@@ -146,7 +146,7 @@ The UI keeps fee rates for up to a minute, so reload the page to see a change at
 | `agentDecisions` | What the user decided about those requests                                  |
 
 `askAsAgent(kind, overrides)` shows the dialog that an agent's request opens. The kind is `sendXch`,
-`signMessage`, `signCoinSpends`, `createOffer` or `permissionGrants`. The overrides replace parts of the request, such as
+`signMessage`, `signCoinSpends`, `createOffer`, `createPartialOffer` or `permissionGrants`. The overrides replace parts of the request, such as
 `{ agentNameShared: true }`. Nothing is sent or signed when it's approved.
 
 ```js

@@ -554,8 +554,13 @@ async fn revoking_or_rotating_stops_an_approved_call_that_has_not_started() {
 #[tokio::test]
 async fn a_lost_send_may_have_been_sent() {
     let f = Fixture::new().await;
+    let partial = json!({
+        "offerAsset": { "amount": 1 },
+        "requestAsset": { "assetId": "ab".repeat(32), "amount": 1 },
+    });
     for (tool, arguments, warns) in [
         ("send_xch", send("1"), true),
+        ("create_partial_offer", partial, true),
         ("sign_message", f.message("hi").await, false),
     ] {
         let id = f.ask(tool, &arguments).await;
@@ -577,7 +582,16 @@ async fn completed_calls_are_retrievable_after_their_deadline() {
         "requestAssets": [],
         "expiresAtSecond": 1_700_000_000,
     });
-    for (name, args) in [("send_xch", send_args), ("create_offer", offer_args)] {
+    let partial_args = json!({
+        "offerAsset": { "amount": 1 },
+        "requestAsset": { "assetId": "ab".repeat(32), "amount": 1 },
+        "expiresAtSecond": 1_700_000_000,
+    });
+    for (name, args) in [
+        ("send_xch", send_args),
+        ("create_offer", offer_args),
+        ("create_partial_offer", partial_args),
+    ] {
         let tool = find(name);
         let source = f.broker.source(&f.me.token_hash);
         let json = args.to_string();
