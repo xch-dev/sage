@@ -4,6 +4,8 @@ use image::{DynamicImage, ImageFormat, ImageReader};
 use thiserror::Error;
 use webp::Decoder;
 
+use super::{mime_essence, svg::render_svg};
+
 #[derive(Debug, Error)]
 pub enum ThumbnailError {
     #[error("Failed to load image: {0}")]
@@ -14,6 +16,12 @@ pub enum ThumbnailError {
 
     #[error("Failed to decode webp image")]
     Webp,
+
+    #[error("Failed to parse SVG: {0}")]
+    Svg(#[from] resvg::usvg::Error),
+
+    #[error("SVG is too complex to render")]
+    SvgTooComplex,
 }
 
 #[derive(Debug, Clone)]
@@ -22,13 +30,16 @@ pub struct Thumbnail {
     pub thumbnail: Vec<u8>,
 }
 
+/// The longest side of a thumbnail, in pixels.
+const THUMBNAIL_SIZE: u32 = 256;
+
 pub fn thumbnail(bytes: &[u8], mime: &str) -> Result<Option<Thumbnail>, ThumbnailError> {
     let Some(image) = load_image(bytes, mime)? else {
         return Ok(None);
     };
 
     let icon = image.thumbnail(64, 64);
-    let thumbnail = image.thumbnail(256, 256);
+    let thumbnail = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
 
     let mut icon_bytes = Vec::new();
     let mut thumbnail_bytes = Vec::new();
@@ -53,6 +64,10 @@ fn load_image(bytes: &[u8], mime: &str) -> Result<Option<DynamicImage>, Thumbnai
                 .ok_or(ThumbnailError::Webp)?
                 .to_image(),
         ));
+    }
+
+    if mime_essence(mime).eq_ignore_ascii_case("image/svg+xml") {
+        return render_svg(bytes, THUMBNAIL_SIZE).map(Some);
     }
 
     let Some(format) = mime_to_image_format(mime) else {

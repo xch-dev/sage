@@ -92,6 +92,10 @@ const URI_DEADLINE: Duration = Duration::from_secs(30);
 /// MintGarden thumbnails are optional, so they get less time than the file.
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Making a thumbnail is only waited for this long, so that a file that's slow
+/// to render doesn't hold up the others.
+const RENDER_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// See [`RaceOptions::hedge_delay`].
 pub const HEDGE_DELAY: Duration = Duration::from_secs(2);
 
@@ -378,7 +382,7 @@ fn sniff_mime_type(blob: &[u8]) -> Option<String> {
 }
 
 /// The type and subtype of a MIME type, without any parameters.
-fn mime_essence(mime_type: &str) -> &str {
+pub(super) fn mime_essence(mime_type: &str) -> &str {
     mime_type.split(';').next().unwrap_or_default().trim()
 }
 
@@ -424,18 +428,23 @@ impl Download {
             let blob_clone = blob.clone();
             let mime_type_clone = mime_type.clone();
 
-            thumbnail =
-                match spawn_blocking(move || make_thumbnail(&blob_clone, &mime_type_clone)).await {
-                    Ok(Ok(thumbnail)) => thumbnail,
-                    Ok(Err(error)) => {
-                        debug!("No thumbnail created for {hash}: {error}");
-                        None
-                    }
-                    Err(error) => {
-                        debug!("Failed to create thumbnail for {hash}: {error}");
-                        None
-                    }
-                };
+            let task = spawn_blocking(move || make_thumbnail(&blob_clone, &mime_type_clone));
+
+            thumbnail = match timeout(RENDER_TIMEOUT, task).await {
+                Ok(Ok(Ok(thumbnail))) => thumbnail,
+                Ok(Ok(Err(error))) => {
+                    debug!("No thumbnail created for {hash}: {error}");
+                    None
+                }
+                Ok(Err(error)) => {
+                    debug!("Failed to create thumbnail for {hash}: {error}");
+                    None
+                }
+                Err(_) => {
+                    debug!("Gave up on creating a thumbnail for {hash}");
+                    None
+                }
+            };
 
             let elapsed = start.elapsed();
 
