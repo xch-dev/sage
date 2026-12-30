@@ -1,13 +1,20 @@
+mod replay;
+
 use chia_wallet_sdk::{
     chia::puzzle_types::{LineageProof, Proof},
+    clvmr::ClvmFlags,
     driver::{
         Clawback as ClawbackV1, ClawbackV2, Layer, P2OneOfManyLayer, PartialOfferAsset,
         PartialOfferInfo,
     },
     prelude::*,
     puzzles::{AUGMENTED_CONDITION_HASH, SINGLETON_LAUNCHER_HASH},
-    types::puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
+    types::{
+        default_clvm_flags,
+        puzzles::{AugmentedConditionArgs, AugmentedConditionSolution},
+    },
 };
+use replay::ParentReplay;
 use sage_database::{
     NftUpdaterKindExt, ParsedNftMetadata, SerializePrimitive, SerializedDidInfo, SerializedNftInfo,
 };
@@ -97,14 +104,31 @@ impl ChildKind {
         parent_solution: &Program,
         coin: Coin,
     ) -> Result<Self, WalletError> {
+        Self::from_parent_with_flags(
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            coin,
+            default_clvm_flags(),
+        )
+    }
+
+    pub(crate) fn from_parent_with_flags(
+        parent_coin: Coin,
+        parent_puzzle: &Program,
+        parent_solution: &Program,
+        coin: Coin,
+        flags: ClvmFlags,
+    ) -> Result<Self, WalletError> {
         let mut allocator = Allocator::new();
 
-        let parent_puzzle_ptr = parent_puzzle.to_clvm(&mut allocator)?;
-        let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle_ptr);
-        let parent_solution = parent_solution.to_clvm(&mut allocator)?;
-
-        let output = run_puzzle(&mut allocator, parent_puzzle.ptr(), parent_solution)?;
-        let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
+        let (mut replay, conditions) = ParentReplay::new(
+            &mut allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            flags,
+        )?;
 
         let Some(create_coin) = conditions
             .into_iter()
@@ -122,14 +146,7 @@ impl ChildKind {
             return Ok(Self::Unknown);
         };
 
-        Self::from_parent_cached(
-            &mut allocator,
-            parent_coin,
-            parent_puzzle,
-            parent_solution,
-            create_coin,
-            &mut None,
-        )
+        Self::from_parent_cached(&mut allocator, create_coin, &mut replay)
     }
 
     pub fn parse_children(
@@ -137,74 +154,66 @@ impl ChildKind {
         parent_puzzle: &Program,
         parent_solution: &Program,
     ) -> Result<Vec<(Coin, Self)>, WalletError> {
+        Self::parse_children_with_flags(
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            default_clvm_flags(),
+        )
+    }
+
+    pub(crate) fn parse_children_with_flags(
+        parent_coin: Coin,
+        parent_puzzle: &Program,
+        parent_solution: &Program,
+        flags: ClvmFlags,
+    ) -> Result<Vec<(Coin, Self)>, WalletError> {
         let mut allocator = Allocator::new();
 
-        let parent_puzzle_ptr = parent_puzzle.to_clvm(&mut allocator)?;
-        let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle_ptr);
-        let parent_solution = parent_solution.to_clvm(&mut allocator)?;
-
-        let output = run_puzzle(&mut allocator, parent_puzzle.ptr(), parent_solution)?;
-        let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
-
-        let mut clawbacks_v1 = None;
+        let (mut replay, conditions) = ParentReplay::new(
+            &mut allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            flags,
+        )?;
 
         Ok(conditions
             .into_iter()
             .filter_map(Condition::into_create_coin)
             .filter_map(|create_coin| {
-                Self::from_parent_cached(
-                    &mut allocator,
-                    parent_coin,
-                    parent_puzzle,
-                    parent_solution,
-                    create_coin,
-                    &mut clawbacks_v1,
-                )
-                .ok()
-                .map(|kind| {
-                    (
-                        Coin::new(
-                            parent_coin.coin_id(),
-                            create_coin.puzzle_hash,
-                            create_coin.amount,
-                        ),
-                        kind,
-                    )
-                })
+                Self::from_parent_cached(&mut allocator, create_coin, &mut replay)
+                    .ok()
+                    .map(|kind| {
+                        (
+                            Coin::new(
+                                parent_coin.coin_id(),
+                                create_coin.puzzle_hash,
+                                create_coin.amount,
+                            ),
+                            kind,
+                        )
+                    })
             })
             .collect())
     }
 
     fn from_parent_cached(
         allocator: &mut Allocator,
-        parent_coin: Coin,
-        parent_puzzle: Puzzle,
-        parent_solution: NodePtr,
         create_coin: CreateCoin<NodePtr>,
-        clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
+        replay: &mut ParentReplay,
     ) -> Result<Self, WalletError> {
-        let mut kind = Self::from_parent_puzzle(
-            allocator,
-            parent_coin,
-            parent_puzzle,
-            parent_solution,
-            create_coin,
-            clawbacks_v1,
-        )?;
+        let mut kind = Self::from_parent_puzzle(allocator, create_coin, replay)?;
 
         if let Self::PartialOffer {
             p2_puzzle_hash,
             published,
             ..
         } = &mut kind
-            && let Some(info) = find_published_partial_offer(
-                allocator,
-                parent_puzzle,
-                parent_solution,
-                *p2_puzzle_hash,
-            )
+            && let Some(info) =
+                find_published_partial_offer(allocator, replay.output, *p2_puzzle_hash)
             && let Some(authorizing_puzzle_hash) =
-                authorizing_puzzle_hash(allocator, parent_coin, parent_puzzle, parent_solution)
+                authorizing_puzzle_hash(allocator, replay.coin, replay.puzzle, replay.solution)
         {
             *published = Some(PublishedPartialOffer {
                 info,
@@ -223,9 +232,9 @@ impl ChildKind {
                 fixed_conditions,
                 authorizing_puzzle_hash: authorizing_puzzle_hash(
                     allocator,
-                    parent_coin,
-                    parent_puzzle,
-                    parent_solution,
+                    replay.coin,
+                    replay.puzzle,
+                    replay.solution,
                 ),
             });
         }
@@ -273,12 +282,10 @@ impl ChildKind {
 
     fn from_parent_puzzle(
         allocator: &mut Allocator,
-        parent_coin: Coin,
-        parent_puzzle: Puzzle,
-        parent_solution: NodePtr,
         create_coin: CreateCoin<NodePtr>,
-        clawbacks_v1: &mut Option<Vec<ClawbackV1>>,
+        replay: &mut ParentReplay,
     ) -> Result<Self, WalletError> {
+        let parent_coin = replay.coin;
         let coin = Coin::new(
             parent_coin.coin_id(),
             create_coin.puzzle_hash,
@@ -296,7 +303,7 @@ impl ChildKind {
             return Ok(Self::Launcher);
         }
 
-        match Cat::parse_children(allocator, parent_coin, parent_puzzle, parent_solution) {
+        match replay.cats(allocator) {
             // If there was an error parsing the CAT, we can exit early.
             Err(error) => {
                 warn!("Invalid CAT: {}", error);
@@ -305,7 +312,7 @@ impl ChildKind {
 
             // If the coin is a CAT coin, return the relevant information.
             Ok(Some(cats)) => {
-                let Some(cat) = cats.into_iter().find(|cat| cat.coin == coin) else {
+                let Some(cat) = cats.get(&coin) else {
                     warn!("CAT coin not found in children");
                     return Ok(Self::Unknown);
                 };
@@ -343,7 +350,7 @@ impl ChildKind {
         }
 
         if coin.amount % 2 == 1 {
-            match Nft::parse_child(allocator, parent_coin, parent_puzzle, parent_solution) {
+            match replay.nft(allocator) {
                 // If there was an error parsing the NFT, we can exit early.
                 Err(error) => {
                     warn!("Invalid NFT: {}", error);
@@ -386,7 +393,7 @@ impl ChildKind {
                 Ok(None) => {}
             }
 
-            match Did::parse_child(allocator, parent_coin, parent_puzzle, parent_solution, coin) {
+            match replay.did(allocator, coin, create_coin.memos) {
                 // If there was an error parsing the DID, we can exit early.
                 Err(error) => {
                     warn!("Invalid DID: {}", error);
@@ -449,12 +456,7 @@ impl ChildKind {
                 Ok(None) => {}
             }
 
-            match OptionContract::parse_child(
-                allocator,
-                parent_coin,
-                parent_puzzle,
-                parent_solution,
-            ) {
+            match replay.option(allocator) {
                 // If there was an error parsing the option contract, we can exit early.
                 Err(error) => {
                     warn!("Invalid option contract: {}", error);
@@ -511,21 +513,8 @@ impl ChildKind {
             });
         }
 
-        // V1 structure lives in parent REMARK conditions (not CREATE_COIN memos). Parsing them
-        // requires running the parent puzzle, so do it at most once for all of its children.
-        let clawbacks_v1 = clawbacks_v1.get_or_insert_with(|| {
-            ClawbackV1::parse_children(allocator, parent_puzzle, parent_solution)
-                .unwrap_or_else(|error| {
-                    warn!("Failed to parse clawback v1 from parent: {error}");
-                    None
-                })
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|clawback| i64::try_from(clawback.timelock).is_ok())
-                .collect()
-        });
-
-        if let Some(&info) = clawbacks_v1
+        if let Some(&info) = replay
+            .clawbacks(allocator)
             .iter()
             .find(|clawback| clawback.tree_hash() == coin.puzzle_hash.into())
         {
@@ -757,13 +746,10 @@ fn authorizing_puzzle_hash(
 
 /// Finds the terms of a partial offer in the conditions of the spend that made it.
 fn find_published_partial_offer(
-    allocator: &mut Allocator,
-    parent_puzzle: Puzzle,
-    parent_solution: NodePtr,
+    allocator: &Allocator,
+    output: NodePtr,
     p2_puzzle_hash: Bytes32,
 ) -> Option<PartialOfferInfo> {
-    let output = run_puzzle(allocator, parent_puzzle.ptr(), parent_solution).ok()?;
-
     Vec::<Condition>::from_clvm(allocator, output)
         .ok()?
         .into_iter()
@@ -845,6 +831,169 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn historical_cat_recovers_the_hinted_coin_under_its_original_rules() -> anyhow::Result<()> {
+        use chia_wallet_sdk::{
+            clvm_traits::{clvm_list, clvm_quote},
+            driver::SingleCatSpend,
+            types::consensus_flags,
+        };
+        let mut ctx = SpendContext::new();
+        let receiver = Bytes32::new([7; 32]);
+        let conditions = Conditions::new().create_coin(receiver, 30, ctx.hint(receiver)?);
+        // This inner puzzle uses modpow, disabled by soft fork 8.
+        let puzzle = ctx.alloc(&clvm_list!(
+            3,
+            clvm_list!(60, clvm_quote!(2), clvm_quote!(3), clvm_quote!(5)),
+            clvm_quote!(conditions),
+            ()
+        ))?;
+        let info = CatInfo::new(Bytes32::new([2; 32]), None, ctx.tree_hash(puzzle).into());
+        let grandparent = Cat::new(
+            Coin::new(Bytes32::new([3; 32]), info.puzzle_hash().into(), 30),
+            None,
+            info,
+        );
+        let parent = grandparent.child(info.p2_puzzle_hash, 30);
+        let child = parent.child(receiver, 30);
+        parent.spend(
+            &mut ctx,
+            SingleCatSpend::eve(
+                parent.coin,
+                info.inner_puzzle_hash().into(),
+                Spend::new(puzzle, NodePtr::NIL),
+            ),
+        )?;
+        let spend = ctx.take().remove(0);
+        let args = (&spend.puzzle_reveal, &spend.solution);
+        assert!(ChildKind::from_parent(parent.coin, args.0, args.1, child.coin).is_err());
+        for network in [&*MAINNET_CONSTANTS, &*TESTNET11_CONSTANTS] {
+            let historical =
+                consensus_flags(network, Some(network.soft_fork8_height - 1)).to_clvm_flags();
+            let kind = ChildKind::from_parent_with_flags(
+                parent.coin,
+                args.0,
+                args.1,
+                child.coin,
+                historical,
+            )?;
+            let ChildKind::Cat {
+                info,
+                lineage_proof,
+                ..
+            } = kind
+            else {
+                panic!("expected the hinted CAT")
+            };
+            assert_eq!(info, child.info);
+            assert_eq!(Some(lineage_proof), child.lineage_proof);
+            let children =
+                ChildKind::parse_children_with_flags(parent.coin, args.0, args.1, historical)?;
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].0, child.coin);
+            assert_eq!(children[0].1.cat_info(), Some(&child.info));
+            let current = consensus_flags(network, Some(network.soft_fork8_height)).to_clvm_flags();
+            assert!(
+                ChildKind::parse_children_with_flags(parent.coin, args.0, args.1, current).is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn historical_nft_recovers_the_hinted_coin_under_its_original_rules() -> anyhow::Result<()> {
+        use chia_wallet_sdk::{
+            chia::puzzle_types::{
+                nft::{NftOwnershipLayerSolution, NftStateLayerSolution},
+                singleton::SingletonSolution,
+            },
+            clvm_traits::{clvm_list, clvm_quote},
+            types::consensus_flags,
+        };
+
+        let mut ctx = SpendContext::new();
+        let receiver = Bytes32::new([7; 32]);
+        // Both the p2 puzzle and the updater use an operator that was valid
+        // when this transfer was confirmed.
+        let new_metadata = ctx.alloc_hashed(&clvm_list!(1, 2))?;
+        let new_updater_puzzle_hash = Bytes32::new([9; 32]);
+        let update = NewMetadataOutput {
+            metadata_info: NewMetadataInfo {
+                new_metadata,
+                new_updater_puzzle_hash,
+            },
+            conditions: NodePtr::NIL,
+        };
+        let updater = ctx.alloc(&clvm_list!(
+            3,
+            clvm_list!(60, clvm_quote!(2), clvm_quote!(3), clvm_quote!(5)),
+            clvm_quote!(update),
+            ()
+        ))?;
+        let conditions = Conditions::new()
+            .create_coin(receiver, 1, ctx.hint(receiver)?)
+            .update_nft_metadata(updater, NodePtr::NIL);
+        let puzzle = ctx.alloc(&clvm_list!(
+            3,
+            clvm_list!(60, clvm_quote!(2), clvm_quote!(3), clvm_quote!(5)),
+            clvm_quote!(conditions),
+            ()
+        ))?;
+        let mut mint = NftMint::new(HashedPtr::NIL, ctx.tree_hash(puzzle).into(), 0, None);
+        mint.metadata_updater_puzzle_hash = ctx.tree_hash(updater).into();
+        let (_, nft) = Launcher::new(Bytes32::new([4; 32]), 1).mint_nft(&mut ctx, &mint)?;
+        ctx.take();
+        // Construct the spend without asking today's SDK to infer its child.
+        let spend = nft.info.into_layers(puzzle).construct_spend(
+            &mut ctx,
+            SingletonSolution {
+                lineage_proof: nft.proof,
+                amount: nft.coin.amount,
+                inner_solution: NftStateLayerSolution {
+                    inner_solution: NftOwnershipLayerSolution {
+                        inner_solution: NodePtr::NIL,
+                    },
+                },
+            },
+        )?;
+        ctx.spend(nft.coin, spend)?;
+        let spend = ctx.take().remove(0);
+        let child = nft.child_with(
+            NftInfo {
+                p2_puzzle_hash: receiver,
+                metadata: new_metadata,
+                metadata_updater_puzzle_hash: new_updater_puzzle_hash,
+                ..nft.info
+            },
+            1,
+        );
+        let flags = consensus_flags(
+            &MAINNET_CONSTANTS,
+            Some(MAINNET_CONSTANTS.soft_fork8_height - 1),
+        )
+        .to_clvm_flags();
+        let kind = ChildKind::from_parent_with_flags(
+            nft.coin,
+            &spend.puzzle_reveal,
+            &spend.solution,
+            child.coin,
+            flags,
+        )?;
+        let ChildKind::Nft {
+            info,
+            lineage_proof,
+            ..
+        } = kind
+        else {
+            panic!("expected the hinted NFT")
+        };
+        assert_eq!(info.p2_puzzle_hash, receiver);
+        assert_eq!(info.launcher_id, nft.info.launcher_id);
+        assert_eq!(info.metadata_updater_puzzle_hash, new_updater_puzzle_hash);
+        assert_eq!(lineage_proof, nft.child_lineage_proof());
+        Ok(())
+    }
+
     /// Sends a DID to the given p2 puzzle hash, with memos that hint the given puzzle hash
     /// and always claim a clawback, whether or not the DID is actually sent to one.
     fn transfer_did(p2_puzzle_hash: Bytes32, hint: Bytes32) -> anyhow::Result<ChildKind> {
@@ -871,13 +1020,45 @@ mod tests {
         let child = did.child(p2_puzzle_hash, did.info.metadata, 1);
 
         let spend = ctx.take().remove(0);
-
-        Ok(ChildKind::from_parent(
+        // A nonzero DID mode runs the p2 puzzle, even when today's typed
+        // solution decoder doesn't recognize the value as Spend.
+        use chia_wallet_sdk::{
+            chia::puzzle_types::singleton::SingletonSolution, types::consensus_flags,
+        };
+        let solution = spend.solution.to_clvm(&mut ctx)?;
+        let mut outer = SingletonSolution::<NodePtr>::from_clvm(&ctx, solution)?;
+        let (_, rest) = <(u8, NodePtr)>::from_clvm(&ctx, outer.inner_solution)?;
+        outer.inner_solution = ctx.alloc(&(2_u8, rest))?;
+        let historical = ChildKind::from_parent_with_flags(
+            spend.coin,
+            &spend.puzzle_reveal,
+            &ctx.serialize(&outer)?,
+            child.coin,
+            consensus_flags(&MAINNET_CONSTANTS, Some(1)).to_clvm_flags(),
+        )?;
+        let current = ChildKind::from_parent(
             spend.coin,
             &spend.puzzle_reveal,
             &spend.solution,
             child.coin,
-        )?)
+        )?;
+        match (&historical, &current) {
+            (
+                ChildKind::Did {
+                    info: a,
+                    lineage_proof: al,
+                    clawback: ac,
+                },
+                ChildKind::Did {
+                    info: b,
+                    lineage_proof: bl,
+                    clawback: bc,
+                },
+            ) => assert_eq!((a, al, ac), (b, bl, bc)),
+            (ChildKind::Unknown, ChildKind::Unknown) => (),
+            _ => panic!("inconsistent DID transfer"),
+        }
+        Ok(current)
     }
 
     #[test]

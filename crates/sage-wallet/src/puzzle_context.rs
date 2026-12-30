@@ -8,6 +8,7 @@ use chia_wallet_sdk::{
     driver::SingletonLayer,
     prelude::*,
     puzzles::SINGLETON_LAUNCHER_HASH,
+    types::run_puzzle_with_flags,
 };
 use tokio::time::sleep;
 use tracing::warn;
@@ -114,8 +115,15 @@ pub async fn fetch_minter_hash(
         {
             let p2_solution = solution.inner_solution.inner_solution.inner_solution;
 
-            if let Ok(output) = run_puzzle(&mut allocator, p2_puzzle.ptr(), p2_solution)
-                && let Ok(conditions) = Conditions::<NodePtr>::from_clvm(&allocator, output)
+            let height = (!peer.is_pending_spend(child.coin.coin_id())).then_some(spent_height);
+            let flags = peer.replay_flags(genesis_challenge, height).await?;
+            if let Ok(result) = run_puzzle_with_flags(
+                &mut allocator,
+                p2_puzzle.ptr(),
+                p2_solution,
+                MAINNET_CONSTANTS.max_block_cost_clvm,
+                flags,
+            ) && let Ok(conditions) = Conditions::<NodePtr>::from_clvm(&allocator, result.1)
             {
                 minter_hash = conditions.into_iter().find_map(|cond| match cond {
                     Condition::TransferNft(transfer) => transfer.launcher_id,
@@ -193,17 +201,20 @@ pub async fn fetch_option(
         return Ok(None);
     }
 
-    let launcher_parent = peer
-        .fetch_coin_spend(launcher.coin.parent_coin_info, genesis_challenge)
+    let (launcher_parent, height) = peer
+        .fetch_coin_spend_with_height(launcher.coin.parent_coin_info, genesis_challenge)
         .await?;
 
     let launcher_parent_puzzle = launcher_parent.puzzle_reveal.to_clvm(&mut allocator)?;
     let launcher_parent_solution = launcher_parent.solution.to_clvm(&mut allocator)?;
-    let output = run_puzzle(
+    let output = run_puzzle_with_flags(
         &mut allocator,
         launcher_parent_puzzle,
         launcher_parent_solution,
-    )?;
+        MAINNET_CONSTANTS.max_block_cost_clvm,
+        peer.replay_flags(genesis_challenge, height).await?,
+    )?
+    .1;
     let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
 
     let Some(CreateCoin {
@@ -237,11 +248,15 @@ pub async fn fetch_option(
         return Ok(None);
     };
 
-    let underlying_kind = match ChildKind::from_parent(
+    let height = underlying
+        .created_height
+        .filter(|_| !peer.is_pending_spend(underlying.coin.parent_coin_info));
+    let underlying_kind = match ChildKind::from_parent_with_flags(
         parent.coin,
         &parent.puzzle_reveal,
         &parent.solution,
         underlying.coin,
+        peer.replay_flags(genesis_challenge, height).await?,
     ) {
         Ok(kind) => kind.without_purpose(),
         Err(error) => {

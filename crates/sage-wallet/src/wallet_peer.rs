@@ -135,6 +135,8 @@ pub struct WalletPeer {
     /// The timestamp of every block, since the simulator doesn't reply with block headers.
     #[cfg(test)]
     block_timestamp: Option<u64>,
+    #[cfg(test)]
+    non_transaction_height: Option<u32>,
 }
 
 impl WalletPeer {
@@ -156,6 +158,8 @@ impl WalletPeer {
             hidden_coins: Vec::new(),
             #[cfg(test)]
             block_timestamp: None,
+            #[cfg(test)]
+            non_transaction_height: None,
         }
     }
 
@@ -198,6 +202,8 @@ impl WalletPeer {
             hidden_coins: self.hidden_coins.clone(),
             #[cfg(test)]
             block_timestamp: self.block_timestamp,
+            #[cfg(test)]
+            non_transaction_height: self.non_transaction_height,
         }
     }
 
@@ -443,14 +449,28 @@ impl WalletPeer {
         coin_id: Bytes32,
         genesis_challenge: Bytes32,
     ) -> Result<CoinSpend, WalletError> {
+        Ok(self
+            .fetch_coin_spend_with_height(coin_id, genesis_challenge)
+            .await?
+            .0)
+    }
+
+    pub(crate) async fn fetch_coin_spend_with_height(
+        &self,
+        coin_id: Bytes32,
+        genesis_challenge: Bytes32,
+    ) -> Result<(CoinSpend, Option<u32>), WalletError> {
         if let Some(coin_spend) = self.pending_coin_spends.get(&coin_id) {
-            return Ok(coin_spend.clone());
+            return Ok((coin_spend.clone(), None));
         }
 
         let coin_state = self.fetch_coin(coin_id, genesis_challenge).await?;
         let spent_height = coin_state.spent_height.ok_or(WalletError::PeerMisbehaved)?;
         let (puzzle_reveal, solution) = self.fetch_puzzle_solution(coin_id, spent_height).await?;
-        Ok(CoinSpend::new(coin_state.coin, puzzle_reveal, solution))
+        Ok((
+            CoinSpend::new(coin_state.coin, puzzle_reveal, solution),
+            Some(spent_height),
+        ))
     }
 
     pub async fn fetch_optional_coin_spend(
@@ -723,10 +743,41 @@ impl WalletPeer {
         Err(WalletError::PeerMisbehaved)
     }
 
+    /// Use the rules in effect at the preceding transaction block. Only
+    /// look up headers when the gap could straddle an activation height.
+    pub(crate) async fn replay_flags(
+        &self,
+        genesis: Bytes32,
+        height: Option<u32>,
+    ) -> Result<chia_wallet_sdk::clvmr::ClvmFlags, WalletError> {
+        use chia_wallet_sdk::types::{consensus_flags, default_clvm_flags};
+        let Some(height) = height else {
+            return Ok(default_clvm_flags());
+        };
+        let network = if genesis == MAINNET_CONSTANTS.genesis_challenge {
+            &*MAINNET_CONSTANTS
+        } else if genesis == TESTNET11_CONSTANTS.genesis_challenge {
+            &*TESTNET11_CONSTANTS
+        } else {
+            return Ok(default_clvm_flags());
+        };
+        let flags = |h| consensus_flags(network, Some(h)).to_clvm_flags();
+        let previous = height.saturating_sub(1);
+        let latest = flags(previous);
+        if latest == flags(previous.saturating_sub(MAX_TIP_LOOKBACK)) {
+            return Ok(latest);
+        }
+        Ok(flags(self.latest_transaction_block(previous).await?.height))
+    }
+
     async fn block_header_timestamp(
         &self,
         height: u32,
     ) -> Result<(Bytes32, Option<u64>), WalletError> {
+        #[cfg(test)]
+        if self.non_transaction_height == Some(height) {
+            return Ok((Bytes32::default(), None));
+        }
         #[cfg(test)]
         if let Some(timestamp) = self.block_timestamp {
             return check_timestamp(Some(timestamp))
@@ -793,6 +844,33 @@ mod tests {
         let (peer, _receiver) = Peer::from_websocket(client?.0, PeerOptions::default())?;
 
         Ok((WalletPeer::new(peer), node?))
+    }
+
+    #[tokio::test]
+    async fn replay_flags_use_the_previous_transaction_block() -> anyhow::Result<()> {
+        use chia_wallet_sdk::types::{consensus_flags, default_clvm_flags};
+
+        let peer = connect_to_test().await?.0.with_block_timestamp(5);
+        for network in [&*MAINNET_CONSTANTS, &*TESTNET11_CONSTANTS] {
+            let genesis = network.genesis_challenge;
+            let height = network.soft_fork8_height;
+            let before = consensus_flags(network, Some(height - 1)).to_clvm_flags();
+            let after = consensus_flags(network, Some(height)).to_clvm_flags();
+            assert_ne!(before, after);
+            assert_eq!(peer.replay_flags(genesis, Some(height)).await?, before);
+            assert_eq!(peer.replay_flags(genesis, Some(height + 1)).await?, after);
+            let mut skipped = peer.clone();
+            skipped.non_transaction_height = Some(height);
+            assert_eq!(
+                skipped.replay_flags(genesis, Some(height + 1)).await?,
+                before
+            );
+            assert_eq!(
+                peer.replay_flags(genesis, None).await?,
+                default_clvm_flags()
+            );
+        }
+        Ok(())
     }
 
     async fn next_request(node: &mut WebSocketStream<TcpStream>) -> anyhow::Result<Message> {

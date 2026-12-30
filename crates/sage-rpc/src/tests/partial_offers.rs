@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use axum::http::StatusCode;
 use chia_wallet_sdk::{
-    driver::{PartialOfferAsset, PartialOfferBundle, decode_partial_offer},
+    driver::{PartialOffer, PartialOfferAsset, PartialOfferBundle, decode_partial_offer},
     prelude::*,
 };
 use sage::SplashError;
@@ -20,7 +20,7 @@ use sage_api::{
     SubmitTransaction, TakeOffer, ViewOffer, ViewOfferResponse,
 };
 use sage_database::OfferStatus;
-use sage_wallet::{decode_partial_offer_coin, incremental_sync, rewind_partial_offer};
+use sage_wallet::{incremental_sync, rewind_partial_offer};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -178,12 +178,12 @@ async fn make(app: &mut TestApp, cat_id: &str) -> Result<(String, String)> {
     Ok((response.offer, response.offer_id))
 }
 
-fn requested_asset(offer: &str) -> Result<PartialOfferAsset> {
+fn decoded_offer(offer: &str) -> Result<PartialOffer> {
     let bundle = PartialOfferBundle::from_spend_bundle(
         &mut Allocator::new(),
         &decode_partial_offer(offer)?,
     )?;
-    Ok(bundle.partial_offer().info.requested_asset)
+    Ok(*bundle.partial_offer())
 }
 
 #[tokio::test]
@@ -195,7 +195,7 @@ async fn test_partial_offer_accepts_an_approved_non_revocable_cat() -> Result<()
         .make_app_partial_offer(partial_offer_request(&cat_id))
         .await?;
     assert_eq!(
-        requested_asset(&made.offer)?,
+        decoded_offer(&made.offer)?.info.requested_asset,
         PartialOfferAsset::Cat {
             asset_id: hex::decode(cat_id)?.try_into()?,
             hidden_puzzle_hash: None,
@@ -725,20 +725,77 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     };
     assert!(app.cancel_offer(cancel.clone()).await.is_err());
 
-    // Importing the offer string fills them in.
-    let imported = app
-        .import_offer(ImportOffer {
-            offer: encoded.clone(),
+    // An older backup can include the confirmed parent and unrelated
+    // creation spends that the current SDK cannot use in a trade.
+    use chia_wallet_sdk::{
+        chia::puzzle_types::Memos,
+        driver::{OLD_SETTLEMENT_PAYMENT_HASH, decode_partial_offer, encode_partial_offer},
+        test::Simulator,
+    };
+    let mut backup = decode_partial_offer(&encoded)?;
+    let parent = backup.coin_spends[0].coin.parent_coin_info;
+    let mut ctx = SpendContext::new();
+    let maker = Simulator::new().bls(1);
+    StandardLayer::new(maker.pk).spend(
+        &mut ctx,
+        maker.coin,
+        Conditions::new().create_coin(OLD_SETTLEMENT_PAYMENT_HASH.into(), 1, Memos::None),
+    )?;
+    let mut creation = ctx.take();
+    creation.push(
+        app.sim
+            .lock()
+            .await
+            .coin_spend(parent)
+            .expect("confirmed parent"),
+    );
+    assert!(matches!(
+        Offer::from_spend_bundle(
+            &mut ctx,
+            &SpendBundle::new(creation.clone(), Signature::default())
+        ),
+        Err(DriverError::OldSettlementPayment)
+    ));
+    backup.coin_spends.extend(creation);
+    let backup = encode_partial_offer(&backup)?;
+    let view = app
+        .view_offer(ViewOffer {
+            offer: backup.clone(),
         })
         .await?;
-    assert_eq!(imported.offer_id, offer_id);
-
-    // Importing it again changes nothing.
-    let imported = app
-        .import_offer(ImportOffer {
-            offer: encoded.clone(),
+    assert!(!view.offer.partial.expect("synced offer").is_verified);
+    let trade_error = app
+        .take_offer(take(&backup, None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        trade_error
+            .to_string()
+            .contains("old settlement payments puzzle"),
+        "{trade_error}"
+    );
+    // Also make the actual parent impossible to replay. The synced coin,
+    // not a supplied creation spend, is the authority for recovery.
+    let mut unreplayable = decode_partial_offer(&backup)?;
+    let spend = unreplayable
+        .coin_spends
+        .iter_mut()
+        .find(|spend| spend.coin.coin_id() == parent)
+        .expect("creation spend");
+    spend.solution = ctx.serialize(&NodePtr::NIL)?;
+    assert!(
+        chia_wallet_sdk::driver::PartialOfferBundle::from_spend_bundle(&mut ctx, &unreplayable)
+            .is_err()
+    );
+    let backup = encode_partial_offer(&unreplayable)?;
+    assert!(app.take_offer(take(&backup, None, false)).await.is_err());
+    let view = app
+        .view_offer(ViewOffer {
+            offer: backup.clone(),
         })
         .await?;
+    assert!(!view.offer.partial.expect("synced offer").is_verified);
+    let imported = app.import_offer(ImportOffer { offer: backup }).await?;
     assert_eq!(imported.offer_id, offer_id);
 
     let record = offer(&app, &offer_id).await?;
@@ -747,6 +804,14 @@ async fn test_partial_offer_found_on_chain_is_imported() -> Result<()> {
     let partial = record.summary.partial.expect("partial offer details");
     assert!(partial.is_verified);
     assert_eq!(partial.remaining_requested_amount, Some(Amount::u64(300)));
+
+    // Importing it again changes nothing.
+    let imported = app
+        .import_offer(ImportOffer {
+            offer: encoded.clone(),
+        })
+        .await?;
+    assert_eq!(imported.offer_id, offer_id);
 
     app.cancel_offer(cancel).await?;
 
@@ -841,7 +906,7 @@ async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
         sent_offers(&splash).last(),
         Some(&json!({ "offer": record.offer }))
     );
-    let sent = decode_partial_offer_coin(&record.offer)?;
+    let sent = decoded_offer(&record.offer)?;
     assert_eq!(sent.coin.amount, 400);
 
     // Reading the fills again starts from the first coin, which looks like the whole offer until
@@ -853,7 +918,7 @@ async fn test_partial_offer_is_submitted_to_splash() -> Result<()> {
             peers.remove_peer(peer.socket_addr().ip());
         }
     }
-    let first_coin = decode_partial_offer_coin(&encoded)?.coin;
+    let first_coin = decoded_offer(&encoded)?.coin;
     let wallet = app.sage.read().await.wallet()?;
     let mut tx = wallet.db.tx().await?;
     rewind_partial_offer(&mut tx, CoinState::new(first_coin, None, Some(1))).await?;

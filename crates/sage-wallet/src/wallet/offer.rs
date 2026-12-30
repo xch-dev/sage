@@ -11,6 +11,81 @@ pub use combine_offers::*;
 pub use make_offer::*;
 pub use take_offer::*;
 
+use std::collections::HashSet;
+
+use chia_wallet_sdk::{clvm_utils::tree_hash_from_bytes, prelude::*};
+
+use crate::is_placeholder_spend;
+
+/// Tracking and cancelling a saved offer only depend on the maker's spends. Older versions
+/// accepted some requests for singleton payments that the SDK now rejects.
+pub(crate) fn parse_maker_spends(
+    ctx: &mut Allocator,
+    bundle: SpendBundle,
+) -> Result<Offer, DriverError> {
+    let bundle = saved_maker_bundle(bundle)?;
+    if let Ok(offer) = Offer::from_spend_bundle(ctx, &bundle) {
+        return Ok(offer);
+    }
+
+    // Older versions stored maker spends whose assets the SDK now rejects.
+    // Tracking must match every maker solution in the same block. Never pass
+    // this result to a trade or a quote.
+    Ok(Offer::new(
+        bundle,
+        OfferCoins::new(),
+        RequestedPayments::new(),
+        AssetInfo::new(),
+    ))
+}
+
+/// Cancellation only needs verified input reveals, never a replay of every
+/// maker puzzle under today's rules.
+fn saved_maker_bundle(mut bundle: SpendBundle) -> Result<SpendBundle, DriverError> {
+    bundle
+        .coin_spends
+        .retain(|spend| !is_placeholder_spend(spend));
+    for spend in &bundle.coin_spends {
+        if tree_hash_from_bytes(&spend.puzzle_reveal).ok() != Some(spend.coin.puzzle_hash.into()) {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+    }
+    Ok(bundle)
+}
+
+/// An input whose parent is also spent in the offer is ephemeral. For saved
+/// offers, use the coin lineage directly. Executing old puzzles again under
+/// today's rules could prevent tracking or cancelling an existing offer.
+pub(crate) fn saved_offer_inputs(bundle: &SpendBundle) -> impl Iterator<Item = Coin> + '_ {
+    let spends = &bundle.coin_spends;
+    let spent = spends
+        .iter()
+        .map(|cs| cs.coin.coin_id())
+        .collect::<HashSet<_>>();
+    spends
+        .iter()
+        .map(|cs| cs.coin)
+        .filter(move |coin| !spent.contains(&coin.parent_coin_info))
+}
+
+/// Only parse offers whose assets Sage can show on both sides of the trade.
+pub fn parse_offer(ctx: &mut Allocator, bundle: &SpendBundle) -> Result<Offer, DriverError> {
+    let offer = Offer::from_spend_bundle(ctx, bundle)?;
+    check_offer_assets(&offer)?;
+    Ok(offer)
+}
+
+pub(super) fn check_offer_assets(offer: &Offer) -> Result<(), DriverError> {
+    if !offer.offered_coins().metadata_singletons.is_empty()
+        || !offer.requested_payments().metadata_singletons.is_empty()
+    {
+        return Err(DriverError::Custom(
+            "Sage does not support offers with metadata singletons".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::HashSet, slice};

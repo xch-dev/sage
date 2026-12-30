@@ -14,7 +14,7 @@ use tracing::warn;
 
 use crate::{
     OfferSettlement, PeerState, PendingVaultSpend, SyncEvent, VaultStatus, WalletError,
-    decode_partial_offer_coin, is_vault_offer_over,
+    decode_partial_offer_hint, is_vault_offer_over, parse_maker_spends, saved_offer_inputs,
 };
 
 #[derive(Debug)]
@@ -71,6 +71,7 @@ impl OfferQueue {
         let mut input_coin_ids = HashMap::new();
         let mut pending_offer_coins = HashMap::new();
         let mut over_offer_ids = HashSet::new();
+        let mut unchecked_offer_ids = HashSet::new();
 
         let vault_status = match self.launcher_id {
             Some(launcher_id) => {
@@ -82,15 +83,23 @@ impl OfferQueue {
         for row in &offers {
             let mut allocator = Allocator::new();
 
-            let spend_bundle = decode_offer(&row.encoded_offer)?;
-            let offer = Offer::from_spend_bundle(&mut allocator, &spend_bundle)?;
+            let offer = match decode_offer(&row.encoded_offer)
+                .and_then(|bundle| parse_maker_spends(&mut allocator, bundle))
+            {
+                Ok(offer) => offer,
+                Err(error) => {
+                    warn!(%error, offer_id = %row.offer_id, "Cannot check saved offer");
+                    unchecked_offer_ids.insert(row.offer_id);
+                    continue;
+                }
+            };
 
             // Using the vault for something else only cancels the offer if its spend can't move to
             // the vault's newest coin.
             let vault_spend = self
                 .launcher_id
                 .and_then(|launcher_id| {
-                    PendingVaultSpend::find(launcher_id, &spend_bundle.coin_spends)
+                    PendingVaultSpend::find(launcher_id, &offer.spend_bundle().coin_spends)
                 })
                 .filter(|spend| spend.is_movable);
 
@@ -104,10 +113,7 @@ impl OfferQueue {
                 OfferSettlement::new(&offer, &movable_coin_ids),
             );
 
-            let input_coins = offer
-                .cancellable_coin_spends()?
-                .into_iter()
-                .map(|coin_spend| coin_spend.coin)
+            let input_coins = saved_offer_inputs(offer.spend_bundle())
                 .filter(|coin| !movable_coin_ids.contains(&coin.coin_id()))
                 .collect::<Vec<_>>();
 
@@ -176,8 +182,6 @@ impl OfferQueue {
 
         // Offers whose settlement couldn't be checked are left as they are until the next batch,
         // rather than being considered cancelled or expired when they may have been taken.
-        let mut unchecked_offer_ids = HashSet::new();
-
         for (&offer_id, settlement) in &settlements {
             match settlement.is_settled(&peer, &chain_coin_states).await {
                 Ok(true) => {
@@ -306,7 +310,7 @@ impl OfferQueue {
                 let parent_coin_id = row
                     .encoded_offer
                     .as_deref()
-                    .and_then(|offer| decode_partial_offer_coin(offer).ok())
+                    .and_then(|offer| decode_partial_offer_hint(offer).ok())
                     .filter(|partial_offer| partial_offer.coin.coin_id() == row.offer_id)
                     .map(|partial_offer| partial_offer.coin.parent_coin_info);
 
@@ -436,7 +440,11 @@ impl OfferQueue {
 mod tests {
     use std::cell::Cell;
 
-    use chia_wallet_sdk::driver::encode_offer;
+    use chia_wallet_sdk::{
+        chia::puzzle_types::offer::{NotarizedPayment, Payment},
+        driver::{OLD_SETTLEMENT_PAYMENT_HASH, encode_offer},
+        puzzles::SETTLEMENT_PAYMENT_HASH,
+    };
     use sage_database::OfferRow;
     use test_log::test;
 
@@ -566,6 +574,245 @@ mod tests {
         amounts.sort_unstable();
 
         Ok(amounts)
+    }
+
+    #[test(tokio::test)]
+    async fn test_cancel_saved_offer_with_unrecognized_maker_output() -> anyhow::Result<()> {
+        check_saved_maker_spends(false).await
+    }
+
+    #[test(tokio::test)]
+    async fn test_confirm_saved_offer_with_unrecognized_maker_output() -> anyhow::Result<()> {
+        check_saved_maker_spends(true).await
+    }
+
+    async fn legacy_funding() -> anyhow::Result<(TestWallet, Coin, StandardLayer)> {
+        let alice = TestWallet::new(1000).await?;
+        let coin = alice.wallet.db.selectable_xch_coins().await?[0];
+        let pk = alice
+            .wallet
+            .db
+            .public_key(coin.puzzle_hash)
+            .await?
+            .expect("funding key");
+        Ok((alice, coin, StandardLayer::new(pk)))
+    }
+
+    async fn cancel_legacy(
+        alice: &mut TestWallet,
+        legacy: SpendBundle,
+        coin: Coin,
+    ) -> anyhow::Result<()> {
+        let spends = alice.wallet.cancel_offer(legacy, 0).await?;
+        assert_eq!(spends.len(), 1);
+        assert_eq!(spends[0].coin, coin);
+        alice.transact(spends).await?;
+        Ok(())
+    }
+
+    async fn check_saved_maker_spends(confirm: bool) -> anyhow::Result<()> {
+        let (mut alice, coin, owner) = legacy_funding().await?;
+        let mut ctx = SpendContext::new();
+        let metadata = ctx.alloc_hashed(&())?;
+        let (launch, eve) = Launcher::new(coin.coin_id(), 1).create_eve_metadata_singleton(
+            &mut ctx,
+            metadata,
+            Bytes32::default(),
+            alice.puzzle_hash,
+        )?;
+        owner.spend(
+            &mut ctx,
+            coin,
+            launch.create_coin(SETTLEMENT_PAYMENT_HASH.into(), 999, Memos::None),
+        )?;
+        // The old SDK didn't inspect the inner puzzle of this singleton.
+        let _ = eve.transfer(
+            &mut ctx,
+            &owner,
+            OLD_SETTLEMENT_PAYMENT_HASH.into(),
+            Conditions::new(),
+        )?;
+        let legacy = SpendBundle::new(ctx.take(), Signature::default());
+        assert!(matches!(
+            Offer::from_spend_bundle(&mut ctx, &legacy),
+            Err(DriverError::OldSettlementPayment)
+        ));
+
+        // The SDK stopped before the last spend. Tracking must still validate its reveal.
+        let mut corrupt = legacy.clone();
+        let mut extra = legacy.coin_spends[0].clone();
+        extra.coin.puzzle_hash = Bytes32::default();
+        corrupt.coin_spends.push(extra);
+        assert!(matches!(
+            Offer::from_spend_bundle(&mut ctx, &corrupt),
+            Err(DriverError::OldSettlementPayment)
+        ));
+        assert!(matches!(
+            parse_maker_spends(&mut ctx, corrupt),
+            Err(DriverError::WrongPuzzleHash)
+        ));
+
+        let id = insert_pending_offer(&alice, &legacy, false).await?;
+        assert_eq!(next_offer_status(&mut alice, id).await, OfferStatus::Active);
+        let expected = if confirm {
+            alice.transact(legacy.coin_spends).await?;
+            OfferStatus::Completed
+        } else {
+            cancel_legacy(&mut alice, legacy, coin).await?;
+            OfferStatus::Cancelled
+        };
+        assert_eq!(next_offer_status(&mut alice, id).await, expected);
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_cancel_saved_offer_after_execution_rules_change() -> anyhow::Result<()> {
+        use chia_wallet_sdk::clvm_traits::{clvm_list, clvm_quote};
+        let (mut alice, coin, owner) = legacy_funding().await?;
+        let mut ctx = SpendContext::new();
+        // This delegated puzzle used to produce a normal settlement payment.
+        // The current rules disable opcode 60, even for a previously saved offer.
+        let conditions =
+            Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None);
+        let puzzle = ctx.alloc(&clvm_list!(
+            3,
+            clvm_list!(60, clvm_quote!(2), clvm_quote!(3), clvm_quote!(5)),
+            clvm_quote!(conditions),
+            ()
+        ))?;
+        let spend = owner.delegated_inner_spend(&mut ctx, Spend::new(puzzle, NodePtr::NIL))?;
+        ctx.spend(coin, spend)?;
+        let legacy = SpendBundle::new(ctx.take(), Signature::default());
+        let parsed = parse_maker_spends(&mut ctx, legacy.clone())?;
+        assert!(parsed.cancellable_coin_spends().is_err());
+
+        // A separate, unreadable record must not stop this offer's updates.
+        let mut corrupt = legacy.clone();
+        corrupt.coin_spends[0].coin.puzzle_hash = Bytes32::default();
+        let bad = insert_pending_offer(&alice, &corrupt, false).await?;
+        let id = insert_pending_offer(&alice, &legacy, false).await?;
+        assert_eq!(next_offer_status(&mut alice, id).await, OfferStatus::Active);
+        cancel_legacy(&mut alice, legacy, coin).await?;
+        assert_eq!(
+            next_offer_status(&mut alice, id).await,
+            OfferStatus::Cancelled
+        );
+        assert_eq!(
+            alice.wallet.db.offer(bad).await?.unwrap().status,
+            OfferStatus::Pending
+        );
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_cancel_saved_offer_with_opaque_inner_destination() -> anyhow::Result<()> {
+        use chia_wallet_sdk::{
+            chia::puzzle_types::{nft::NftStateLayerSolution, singleton::SingletonSolution},
+            clvm_traits::clvm_quote,
+        };
+        let (mut alice, coin, owner) = legacy_funding().await?;
+        let mut ctx = SpendContext::new();
+        // The state layer hashes an empty destination into a full outer puzzle hash.
+        // The new SDK cannot interpret it as an inner address.
+        let puzzle = ctx.alloc(&clvm_quote!(vec![(51, ((), (1, ())))]))?;
+        let destination = ctx.tree_hash(puzzle).into();
+        let metadata = ctx.alloc_hashed(&())?;
+        let (launch, eve) = Launcher::new(coin.coin_id(), 1).create_eve_metadata_singleton(
+            &mut ctx,
+            metadata,
+            Bytes32::default(),
+            destination,
+        )?;
+        owner.spend(
+            &mut ctx,
+            coin,
+            launch.create_coin(SETTLEMENT_PAYMENT_HASH.into(), 999, Memos::None),
+        )?;
+        let spend = eve.info.into_layers(puzzle).construct_spend(
+            &mut ctx,
+            SingletonSolution {
+                lineage_proof: eve.proof,
+                amount: 1,
+                inner_solution: NftStateLayerSolution {
+                    inner_solution: NodePtr::NIL,
+                },
+            },
+        )?;
+        ctx.spend(eve.coin, spend)?;
+        let legacy = SpendBundle::new(ctx.take(), Signature::default());
+        assert!(matches!(
+            Offer::from_spend_bundle(&mut ctx, &legacy),
+            Err(DriverError::MissingChild)
+        ));
+        let id = insert_pending_offer(&alice, &legacy, false).await?;
+        assert_eq!(next_offer_status(&mut alice, id).await, OfferStatus::Active);
+        cancel_legacy(&mut alice, legacy, coin).await?;
+        assert_eq!(
+            next_offer_status(&mut alice, id).await,
+            OfferStatus::Cancelled
+        );
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn test_cancel_stored_offer_with_legacy_singleton_payment() -> anyhow::Result<()> {
+        let mut alice = TestWallet::new(1000).await?;
+        let offer = alice
+            .wallet
+            .make_offer(
+                Offered {
+                    xch: 300,
+                    ..Default::default()
+                },
+                Requested::default(),
+                None,
+            )
+            .await?;
+        let mut ctx = SpendContext::new();
+        let mut payments = RequestedPayments::new();
+        let id = Bytes32::new([1; 32]);
+        // The old check counted payments across groups, ignoring empty groups.
+        payments.options.insert(
+            id,
+            vec![
+                NotarizedPayment::new(id, vec![Payment::new(id, 1, Memos::None)]),
+                NotarizedPayment::new(Bytes32::new([2; 32]), vec![]),
+            ],
+        );
+        let mut info = AssetInfo::new();
+        info.insert_option(id, OptionAssetInfo::new(id, id))?;
+        let legacy = Offer::new(offer.clone(), OfferCoins::new(), payments, info)
+            .to_spend_bundle(&mut ctx)?;
+        assert!(matches!(
+            Offer::from_spend_bundle(&mut ctx, &legacy),
+            Err(DriverError::UnsupportedSingletonPayment)
+        ));
+
+        let id = insert_pending_offer(&alice, &legacy, false).await?;
+        assert_eq!(next_offer_status(&mut alice, id).await, OfferStatus::Active);
+        assert!(selectable_amounts(&alice).await?.is_empty());
+
+        let other = insert_pending_offer(&alice, &offer, false).await?;
+        assert_eq!(
+            next_offer_status(&mut alice, other).await,
+            OfferStatus::Active
+        );
+
+        let spends = alice.wallet.cancel_offer(legacy, 0).await?;
+        alice.transact(spends).await?;
+        alice.wait_for_coins().await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            for offer_id in [id, other] {
+                while alice.wallet.db.offer(offer_id).await?.unwrap().status
+                    != OfferStatus::Cancelled
+                {
+                    sleep(Duration::from_millis(50)).await;
+                }
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        Ok(())
     }
 
     #[test(tokio::test)]

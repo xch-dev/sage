@@ -368,7 +368,9 @@ fn asset_id(asset: &SpendableAsset) -> Result<Id, WalletError> {
         SpendableAsset::Cat(cat) => Id::Existing(cat.info.asset_id),
         SpendableAsset::Nft(nft) => Id::Existing(nft.info.launcher_id),
         SpendableAsset::Option(option) => Id::Existing(option.info.launcher_id),
-        SpendableAsset::Did(_) | SpendableAsset::RevokedCat(_) => {
+        SpendableAsset::Did(_)
+        | SpendableAsset::RevokedCat(_)
+        | SpendableAsset::MetadataSingleton(_) => {
             return Err(WalletError::UnsupportedReservedOffer);
         }
     })
@@ -376,4 +378,19 @@ fn asset_id(asset: &SpendableAsset) -> Result<Id, WalletError> {
 
 fn random_secret_key() -> SecretKey {
     SecretKey::from_seed(&random::<[u8; 32]>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reserved_offer_rejects_metadata_singleton() -> anyhow::Result<()> {
+        let mut ctx = SpendContext::new();
+        let eve = crate::test_metadata_singleton(&mut ctx)?;
+        assert!(matches!(
+            asset_id(&SpendableAsset::MetadataSingleton(eve)),
+            Err(WalletError::UnsupportedReservedOffer)
+        ));
+        Ok(())
+    }
 }

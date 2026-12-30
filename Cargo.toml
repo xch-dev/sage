@@ -94,7 +94,7 @@ tauri-specta = "2.0.0-rc.21"
 utoipa = "6.0.0"
 
 # Chia
-chia-wallet-sdk = { version = "0.39.0", features = ["rustls", "offer-compression", "peer-simulator", "action-layer", "chip-0052"] }
+chia-wallet-sdk = { git = "https://github.com/xch-dev/chia-wallet-sdk.git", rev = "46be13edbadfcf84308213e10217c0af1478c09d", features = ["clear-signing-core", "rustls", "offer-compression", "peer-simulator", "action-layer", "chip-0052"] }
 chia_streamable_macro = "0.54.0"
 chia-traits = "0.54.0"
 chia-sha2 = "0.54.0"

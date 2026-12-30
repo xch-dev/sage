@@ -242,7 +242,7 @@ pub async fn finish(test: &TestWallet, vault: &TestVault) -> anyhow::Result<Test
 
 pub async fn melt(test: &TestWallet, vault: &TestVault, custody: u64) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
-    let delegated = ctx.delegated_spend(Conditions::new().melt_singleton())?;
+    let delegated = ctx.delegated_spend(Conditions::new().melt_singleton(None))?;
     let custody = key(custody);
     let spend = spend_custody_side(&mut ctx, &vault.layout, delegated, &[custody.pk])?;
     vault.vault.spend(&mut ctx, &spend)?;

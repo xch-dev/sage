@@ -20,7 +20,7 @@ use sage_database::{
 use sage_wallet::{
     Offered, PendingVaultSpend, PreSplitOffer, Requested, RequestedCat, SpendGuard, TakenOffer,
     Wallet, WalletError, WalletKind, check_usual_conditions, combine_offers, offer_royalty_amounts,
-    sort_offer,
+    parse_offer, sort_offer,
 };
 use tracing::{debug, warn};
 
@@ -490,7 +490,7 @@ impl Sage {
             ));
         }
 
-        let parsed = Offer::from_spend_bundle(&mut SpendContext::new(), &offer)?;
+        let parsed = parse_offer(&mut SpendContext::new(), &offer)?;
         check_requested_singletons(&parsed)?;
 
         for &asset_id in parsed.asset_info().cats() {
@@ -690,7 +690,7 @@ impl Sage {
         }
 
         let mut ctx = SpendContext::new();
-        let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
+        let offer = parse_offer(&mut ctx, &spend_bundle)?;
         check_usual_conditions(&spend_bundle.coin_spends)?;
         check_requested_singletons(&offer)?;
         let mut coin_ids = Vec::new();
@@ -1040,21 +1040,31 @@ impl Sage {
     }
 
     async fn offer_record(&self, wallet: &Wallet, offer: OfferRow) -> Result<OfferRecord> {
-        let assets = wallet.db.offer_assets(offer.offer_id).await?;
+        let mut assets = wallet.db.offer_assets(offer.offer_id).await?;
 
         let mut maker = Vec::new();
         let mut taker = Vec::new();
-
-        // The wallet's current CAT metadata need not match the terms of a saved offer.
-        // Decode once, and only for offers containing a CAT.
-        let parsed = if assets
+        // A vault also needs the maker spends to identify reserved coins.
+        let has_cats = assets
             .iter()
-            .any(|row| row.asset.kind == AssetKind::Token && row.asset.hash != Bytes32::default())
-        {
-            let bundle = decode_offer(&offer.encoded_offer)?;
-            Some(Offer::from_spend_bundle(&mut SpendContext::new(), &bundle)?)
+            .any(|row| row.asset.kind == AssetKind::Token && row.asset.hash != Bytes32::default());
+        let bundle = if has_cats || wallet.kind.launcher_id().is_some() {
+            decode_offer(&offer.encoded_offer)
+                .inspect_err(|error| warn!(%error, "Cannot decode saved offer"))
+                .ok()
         } else {
             None
+        };
+        let assets_info = if has_cats {
+            bundle
+                .as_ref()
+                .and_then(|bundle| saved_offer_terms(bundle).ok())
+                .unwrap_or_else(|| {
+                    assets.clear();
+                    AssetInfo::new()
+                })
+        } else {
+            AssetInfo::new()
         };
 
         for OfferedAsset {
@@ -1065,11 +1075,8 @@ impl Sage {
             ..
         } in assets
         {
-            if let Some(parsed) = &parsed
-                && asset.kind == AssetKind::Token
-            {
-                asset.hidden_puzzle_hash = parsed
-                    .asset_info()
+            if asset.kind == AssetKind::Token {
+                asset.hidden_puzzle_hash = assets_info
                     .cat(asset.hash)
                     .and_then(|cat| cat.hidden_puzzle_hash);
             }
@@ -1138,14 +1145,13 @@ impl Sage {
             }
         }
 
-        let reserved_coins = match wallet.kind.launcher_id() {
-            Some(launcher_id) => PendingVaultSpend::find(
-                launcher_id,
-                &decode_offer(&offer.encoded_offer)?.coin_spends,
-            )
-            .is_none(),
-            None => false,
-        };
+        // A damaged local copy cannot prove that a change of keys will
+        // invalidate the offer. Another party may still have a usable copy.
+        let reserved_coins = wallet.kind.launcher_id().is_some_and(|launcher_id| {
+            bundle.as_ref().is_none_or(|bundle| {
+                PendingVaultSpend::find(launcher_id, &bundle.coin_spends).is_none()
+            })
+        });
 
         Ok(OfferRecord {
             offer_id: hex::encode(offer.offer_id),
@@ -1259,10 +1265,91 @@ fn parse_find_id(value: String) -> Option<Bytes32> {
         .or_else(|| parse_option_id(value).ok())
 }
 
+// Only for previously saved records. If a newer SDK no longer runs a
+// maker's puzzle, the ordinary CAT transfer still keeps its revocation
+// layer. A spend through the hidden puzzle can change it, so in that case
+// only the actual child outputs can establish the terms.
+fn saved_cat_terms(bundle: &SpendBundle) -> std::result::Result<AssetInfo, DriverError> {
+    let mut ctx = SpendContext::new();
+    let mut terms = AssetInfo::new();
+    for spend in &bundle.coin_spends {
+        let reveal = spend.puzzle_reveal.to_clvm(&mut ctx)?;
+        let puzzle = Puzzle::parse(&ctx, reveal);
+        if puzzle.curried_puzzle_hash() != spend.coin.puzzle_hash.into() {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+        let Some((info, _)) = CatInfo::parse(&ctx, puzzle)? else {
+            continue;
+        };
+        if !sage_wallet::is_placeholder_spend(spend) {
+            let solution = spend.solution.to_clvm(&mut ctx)?;
+            match Cat::parse_children(&mut ctx, spend.coin, puzzle, solution) {
+                Ok(Some(children)) => {
+                    // A ring input that creates no children contributes no terms.
+                    for child in children {
+                        terms.insert_cat(
+                            child.info.asset_id,
+                            CatAssetInfo::new(child.info.hidden_puzzle_hash),
+                        )?;
+                    }
+                    continue;
+                }
+                Err(error)
+                    if Cat::parse(&ctx, spend.coin, puzzle, solution)?
+                        .is_none_or(|cat| cat.revoked) =>
+                {
+                    return Err(error);
+                }
+                Err(_) => (),
+                Ok(None) => return Err(DriverError::MissingAssetInfo),
+            }
+        }
+        terms.insert_cat(info.asset_id, CatAssetInfo::new(info.hidden_puzzle_hash))?;
+    }
+    Ok(terms)
+}
+
+fn saved_offer_terms(bundle: &SpendBundle) -> std::result::Result<AssetInfo, DriverError> {
+    match parse_offer(&mut SpendContext::new(), bundle) {
+        Ok(offer) => Ok(offer.asset_info().clone()),
+        Err(error) => {
+            warn!(%error, "Cannot verify saved offer terms");
+            saved_cat_terms(bundle)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{add_offer_amount, parse_find_id};
     use chia_wallet_sdk::prelude::*;
+
+    #[test]
+    fn saved_cat_terms_use_the_child_after_revocation() -> Result<(), DriverError> {
+        use chia_wallet_sdk::puzzles::SETTLEMENT_PAYMENT_HASH;
+        let mut ctx = SpendContext::new();
+        let id = Bytes32::new([1; 32]);
+        let hidden = ctx.delegated_spend(Conditions::new().create_coin(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            30,
+            Memos::None,
+        ))?;
+        let info = CatInfo::new(
+            id,
+            Some(ctx.tree_hash(hidden.puzzle).into()),
+            Bytes32::new([2; 32]),
+        );
+        let coin = Coin::new(id, info.puzzle_hash().into(), 30);
+        let cat = Cat::new(coin, None, info);
+        Cat::spend_all(&mut ctx, &[CatSpend::revoke(cat, hidden)])?;
+        let bundle = SpendBundle::new(ctx.take(), Signature::default());
+        let terms = super::saved_cat_terms(&bundle)?;
+        assert_eq!(
+            terms.cat(id).expect("settlement child").hidden_puzzle_hash,
+            None
+        );
+        Ok(())
+    }
 
     #[test]
     fn offer_totals_refuse_to_wrap() {

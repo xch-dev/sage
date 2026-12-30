@@ -20,8 +20,8 @@ use sage_database::{
 };
 use sage_wallet::{
     Handle, HandleResolution, OFFLINE_MAX_AGE_SECONDS, PendingTransferResponse, RESOLVE_TIMEOUT,
-    VerifiedHandle, WalletPeer, XchandlesClient, XchandlesError, chain_tip, resolve_and_store,
-    resolve_handle, verify_pending_transfer,
+    VerifiedHandle, WalletPeer, XchandlesClient, XchandlesError, chain_tip, parse_offer,
+    resolve_and_store, resolve_handle, verify_pending_transfer,
 };
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
@@ -589,7 +589,7 @@ impl Sage {
         };
 
         let mut ctx = SpendContext::new();
-        let offer = Offer::from_spend_bundle(&mut ctx, spend_bundle)?;
+        let offer = parse_offer(&mut ctx, spend_bundle)?;
 
         let mut claimed = Vec::new();
 

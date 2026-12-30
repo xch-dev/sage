@@ -245,11 +245,16 @@ async fn verify_resolved_singleton(
             .fetch_puzzle_solution(coin.parent_coin_info, parent_spent_height)
             .await?;
 
-        let (kind, p2_puzzle_hash) = match ChildKind::from_parent(
+        let (kind, p2_puzzle_hash) = match ChildKind::from_parent_with_flags(
             parent_state.coin,
             &parent_puzzle,
             &parent_solution,
             coin,
+            peer.replay_flags(
+                genesis_challenge,
+                (!peer.is_pending_spend(coin.parent_coin_info)).then_some(parent_spent_height),
+            )
+            .await?,
         )? {
             // What's sent to a vault's reserved coin can't be found again, unlike what's sent to the
             // vault itself. The memos that say it's reserved could be made up, but there's no way to

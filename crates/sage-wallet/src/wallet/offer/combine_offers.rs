@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use chia_wallet_sdk::prelude::*;
 
-use crate::{WalletError, is_placeholder_spend};
+use crate::{WalletError, is_placeholder_spend, parse_offer};
 
 pub fn sort_offer(spend_bundle: SpendBundle) -> SpendBundle {
     let mut offered_coin_spends = Vec::new();
@@ -44,7 +44,7 @@ pub fn combine_offers(spend_bundles: &[SpendBundle]) -> Result<SpendBundle, Wall
             }
         }
 
-        let offer = Offer::from_spend_bundle(&mut ctx, spend_bundle)?;
+        let offer = parse_offer(&mut ctx, spend_bundle)?;
 
         match &mut combined {
             Some(combined) => combined.extend(offer)?,

@@ -899,6 +899,153 @@ fn quoted_spend_with(
     )))
 }
 
+fn transfer_metadata_singleton(
+    ctx: &mut SpendContext,
+    maker: &chia_wallet_sdk::test::BlsPairWithCoin,
+    destination: Bytes32,
+) -> Result<MetadataSingleton> {
+    let metadata = ctx.alloc_hashed(&())?;
+    let (_, eve) = Launcher::new(maker.coin.coin_id(), 1).create_eve_metadata_singleton(
+        ctx,
+        metadata,
+        ANY_METADATA_UPDATER_HASH.into(),
+        maker.puzzle_hash,
+    )?;
+    ctx.take();
+    let _ = eve.transfer(
+        ctx,
+        &StandardLayer::new(maker.pk),
+        destination,
+        Conditions::new(),
+    )?;
+    Ok(eve)
+}
+
+/// The SDK can trade metadata singletons, but Sage has no way to show them in an offer.
+#[tokio::test]
+async fn test_unsupported_singleton_on_either_side_of_an_offer() -> Result<()> {
+    let mut app = TestApp::new().await?;
+    app.setup_bls(1000).await?;
+
+    let mut ctx = SpendContext::new();
+    let maker = Simulator::new().bls(1);
+    let eve = transfer_metadata_singleton(&mut ctx, &maker, SETTLEMENT_PAYMENT_HASH.into())?;
+    let metadata = eve.info.metadata;
+    let offered = SpendBundle::new(ctx.take(), Signature::default());
+
+    let mut payments = RequestedPayments::new();
+    payments.xch.push(NotarizedPayment::new(
+        maker.coin.coin_id(),
+        vec![Payment::new(maker.puzzle_hash, 100, Memos::None)],
+    ));
+    let id = eve.info.launcher_id;
+    payments.metadata_singletons.insert(
+        id,
+        vec![NotarizedPayment::new(
+            maker.coin.coin_id(),
+            vec![Payment::new(maker.puzzle_hash, 1, Memos::None)],
+        )],
+    );
+    let mut info = AssetInfo::new();
+    info.insert_metadata_singleton(
+        id,
+        MetadataSingletonAssetInfo::new(metadata, eve.info.metadata_updater_puzzle_hash),
+    )?;
+    let requested = Offer::new(
+        SpendBundle::new(vec![], Signature::default()),
+        OfferCoins::new(),
+        payments,
+        info,
+    )
+    .to_spend_bundle(&mut ctx)?;
+
+    // Exercise the view and take checks independently of the earlier handle lookup.
+    for network in &mut app.sage.write().await.network_list.networks {
+        network.inherit = None;
+        network.xchandles = None;
+    }
+
+    let wallet = app.sage.read().await.wallet()?;
+    // The maker's unconfirmed partial-offer creation can include unrelated
+    // spends. A singleton sent to settlement would be filled alongside it.
+    use chia_wallet_sdk::driver::{
+        PartialOfferAsset, PartialOfferBundle, PartialOfferInfo, encode_partial_offer,
+    };
+    let info = PartialOfferInfo::from_amounts(
+        PartialOfferAsset::Xch,
+        PartialOfferAsset::Cat {
+            asset_id: Bytes32::new([7; 32]),
+            hidden_puzzle_hash: None,
+        },
+        maker.puzzle_hash,
+        std::num::NonZeroU64::MIN,
+        std::num::NonZeroU64::MIN,
+    );
+    let memos = info.creation_memos(&mut ctx)?;
+    StandardLayer::new(maker.pk).spend(
+        &mut ctx,
+        maker.coin,
+        Conditions::new().create_coin(info.p2_puzzle_hash(), 1, memos),
+    )?;
+    let mut creation = offered.clone();
+    creation.coin_spends.extend(ctx.take());
+    let partial = PartialOfferBundle::from_maker_spend_bundle(&mut ctx, creation, info)?;
+    let encoded = encode_partial_offer(&partial.clone().to_spend_bundle(&mut ctx)?)?;
+    let error = wallet.take_partial_offer(&partial, 1, 0).await.unwrap_err();
+    assert!(error.to_string().contains("metadata singleton"), "{error}");
+    let view = app
+        .view_offer(ViewOffer {
+            offer: encoded.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert!(view.to_string().contains("metadata singleton"), "{view}");
+    assert!(
+        app.import_offer(ImportOffer { offer: encoded })
+            .await
+            .is_err()
+    );
+
+    for bundle in [offered, requested] {
+        let offer = encode_offer(&bundle)?;
+        let error = wallet.take_offer(bundle, 0).await.unwrap_err();
+        assert!(error.to_string().contains("metadata singleton"), "{error}");
+        let view = app
+            .view_offer(ViewOffer {
+                offer: offer.clone(),
+            })
+            .await;
+        let combine = app
+            .combine_offers(sage_api::CombineOffers {
+                offers: vec![offer.clone()],
+            })
+            .await;
+        let import = app
+            .import_offer(ImportOffer {
+                offer: offer.clone(),
+            })
+            .await;
+        let take = app
+            .take_offer(TakeOffer {
+                offer,
+                amount: None,
+                fee: Amount::u64(0),
+                fee_per_cost: None,
+                auto_submit: false,
+            })
+            .await;
+        for error in [
+            view.unwrap_err(),
+            combine.unwrap_err(),
+            import.unwrap_err(),
+            take.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("metadata singleton"), "{error}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_taken_offer_declares_its_fee() -> Result<()> {
     let mut app = TestApp::new().await?;
@@ -1222,6 +1369,15 @@ async fn test_offer_that_has_not_expired_is_taken_and_submitted() -> Result<()> 
 
 #[tokio::test]
 async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<()> {
+    check_reused_xch_coin(300, 0).await
+}
+
+#[tokio::test]
+async fn test_request_only_offer_with_a_fee() -> Result<()> {
+    check_reused_xch_coin(0, 10).await
+}
+
+async fn check_reused_xch_coin(offered: u64, fee: u64) -> Result<()> {
     let mut app = TestApp::new().await?;
 
     let alice = app.setup_bls(1000).await?;
@@ -1246,15 +1402,18 @@ async fn test_offer_not_completed_by_another_offer_of_the_same_coin() -> Result<
         amount: Amount::u64(amount),
     };
 
-    // Both offers spend the same coin for the same amount, so they create the same settlement
-    // coin, and only differ in what they ask for. Neither is imported, so the coin isn't reserved.
+    // Both offers spend the same coin and differ only in what they ask for. When the
+    // maker just pays a fee, neither offer creates a settlement coin.
     let make_offer = async |app: &TestApp, requested: u64| {
         app.make_offer(MakeOffer {
             require_explicit_terms: false,
             confirmed_handles: Vec::new(),
             requested_assets: vec![offer_amount(requested)],
-            offered_assets: vec![offer_amount(300)],
-            fee: Amount::u64(0),
+            offered_assets: (offered > 0)
+                .then(|| offer_amount(offered))
+                .into_iter()
+                .collect(),
+            fee: Amount::u64(fee),
             receive_address: None,
             expires_at_second: None,
             never_expires: None,
@@ -1299,6 +1458,172 @@ fn offer_requesting_cats(
         info,
     );
     Ok(encode_offer(&offer.to_spend_bundle(&mut ctx)?)?)
+}
+
+#[tokio::test]
+async fn saved_cat_terms_survive_legacy_singletons() -> Result<()> {
+    use chia_wallet_sdk::driver::{OLD_SETTLEMENT_PAYMENT_HASH, decode_offer};
+    use sage_api::GetOffersForAsset;
+    use sage_database::OfferRow;
+
+    let mut app = TestApp::new().await?;
+    app.setup_bls(0).await?;
+    let wallet = app.sage.read().await.wallet()?;
+    let hash = |byte| Bytes32::new([byte; 32]);
+    let cat = hash(2);
+    let revoker = hash(3);
+    let regular = offer_requesting_cats([(cat, None, [10, 20])])?;
+    let regular_id = app
+        .import_offer(ImportOffer { offer: regular })
+        .await?
+        .offer_id;
+    let requested = offer_requesting_cats([(cat, Some(revoker), [10, 20])])?;
+    let mut ctx = SpendContext::new();
+
+    // The old parser ignored the retired settlement puzzle inside a metadata singleton.
+    let mut maker = decode_offer(&requested)?;
+    let owner = Simulator::new().bls(1);
+    let _ = transfer_metadata_singleton(&mut ctx, &owner, OLD_SETTLEMENT_PAYMENT_HASH.into())?;
+    maker.coin_spends.extend(ctx.take());
+    assert!(matches!(
+        Offer::from_spend_bundle(&mut ctx, &maker),
+        Err(DriverError::OldSettlementPayment)
+    ));
+
+    // The old flattened payment check saw exactly one odd payment despite the empty group.
+    let mut request = decode_offer(&requested)?;
+    let mut payments = RequestedPayments::new();
+    payments.options.insert(
+        hash(4),
+        vec![
+            NotarizedPayment::new(hash(5), vec![Payment::new(hash(6), 1, Memos::None)]),
+            NotarizedPayment::new(hash(7), vec![]),
+        ],
+    );
+    let mut info = AssetInfo::new();
+    info.insert_option(hash(4), OptionAssetInfo::new(hash(8), hash(9)))?;
+    let option = Offer::new(
+        SpendBundle::new(vec![], Signature::default()),
+        OfferCoins::new(),
+        payments,
+        info,
+    )
+    .to_spend_bundle(&mut ctx)?;
+    request.coin_spends.extend(option.coin_spends);
+    assert!(matches!(
+        Offer::from_spend_bundle(&mut ctx, &request),
+        Err(DriverError::UnsupportedSingletonPayment)
+    ));
+
+    // A CAT spend whose inner puzzle the current SDK can no longer execute.
+    // Its ordinary transfer keeps the same revocation layer.
+    use chia_wallet_sdk::{clvm_traits::clvm_list, driver::SingleCatSpend};
+    let conditions = Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 30, Memos::None);
+    let puzzle = ctx.alloc(&clvm_list!(
+        3,
+        clvm_list!(60, clvm_quote!(2), clvm_quote!(3), clvm_quote!(5)),
+        clvm_quote!(conditions),
+        ()
+    ))?;
+    let info = CatInfo::new(cat, Some(revoker), ctx.tree_hash(puzzle).into());
+    let coin = Coin::new(hash(12), info.puzzle_hash().into(), 30);
+    Cat::new(coin, None, info).spend(
+        &mut ctx,
+        SingleCatSpend::eve(
+            coin,
+            info.inner_puzzle_hash().into(),
+            Spend::new(puzzle, NodePtr::NIL),
+        ),
+    )?;
+    let retired = SpendBundle::new(ctx.take(), Signature::default());
+    assert!(Offer::from_spend_bundle(&mut ctx, &retired).is_err());
+
+    // When the retired puzzle is the hidden path, the child terms
+    // cannot be inferred from the parent.
+    let revoked_info = CatInfo::new(cat, Some(ctx.tree_hash(puzzle).into()), hash(14));
+    let coin = Coin::new(hash(13), revoked_info.puzzle_hash().into(), 30);
+    let mut spend = SingleCatSpend::eve(
+        coin,
+        revoked_info.inner_puzzle_hash().into(),
+        Spend::new(puzzle, NodePtr::NIL),
+    );
+    spend.revoke = true;
+    Cat::new(coin, None, revoked_info).spend(&mut ctx, spend)?;
+    let revoked = SpendBundle::new(ctx.take(), Signature::default());
+    assert!(Offer::from_spend_bundle(&mut ctx, &revoked).is_err());
+
+    let mut tx = wallet.db.tx().await?;
+    for (id, bundle) in [
+        (hash(10), maker),
+        (hash(11), request),
+        (hash(12), retired),
+        (hash(13), revoked),
+    ] {
+        tx.insert_offer(OfferRow {
+            offer_id: id,
+            encoded_offer: encode_offer(&bundle)?,
+            expiration_height: None,
+            expiration_timestamp: None,
+            fee: 0,
+            status: OfferStatus::Active,
+            inserted_timestamp: 1,
+        })
+        .await?;
+        tx.insert_offer_asset(id, cat, 30, 0, id == hash(10) || id == hash(11))
+            .await?;
+    }
+    tx.commit().await?;
+    let all = app.get_offers(GetOffers::default()).await?.offers;
+    let filtered = app
+        .get_offers_for_asset(GetOffersForAsset {
+            asset_id: hex::encode(cat),
+        })
+        .await?
+        .offers;
+    for page in [&all, &filtered] {
+        assert_eq!(page.len(), 5);
+        let unreadable = page
+            .iter()
+            .find(|item| item.offer_id == hex::encode(hash(13)))
+            .unwrap();
+        assert!(unreadable.summary.maker.is_empty());
+        assert!(unreadable.summary.taker.is_empty());
+        let regular = page
+            .iter()
+            .find(|item| item.offer_id == regular_id)
+            .unwrap();
+        assert!(regular.summary.taker[0].asset.revocation_address.is_none());
+    }
+    for id in [hash(10), hash(11), hash(12)] {
+        let offer_id = hex::encode(id);
+        let single = app
+            .get_offer(GetOffer {
+                offer_id: offer_id.clone(),
+            })
+            .await?
+            .offer;
+        for record in [
+            &single,
+            all.iter().find(|r| r.offer_id == offer_id).unwrap(),
+            filtered.iter().find(|r| r.offer_id == offer_id).unwrap(),
+        ] {
+            let side = if id == hash(12) {
+                &record.summary.maker
+            } else {
+                &record.summary.taker
+            };
+            let address = side[0].asset.revocation_address.as_deref().unwrap();
+            assert_eq!(Address::decode(address)?.puzzle_hash, revoker);
+        }
+        assert!(
+            app.view_offer(ViewOffer {
+                offer: single.offer
+            })
+            .await
+            .is_err()
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

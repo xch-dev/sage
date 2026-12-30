@@ -314,6 +314,32 @@ async fn exact_vault_coins_still_pay_the_fixed_reservation_fee() -> Result<()> {
 }
 
 #[tokio::test]
+async fn unreadable_vault_offer_still_requires_cancellation() -> Result<()> {
+    let (app, _, _) = setup().await?;
+    let wallet = app.sage.read().await.wallet()?;
+    let id = Bytes32::new([9; 32]);
+    let mut tx = wallet.db.tx().await?;
+    tx.insert_offer(sage_database::OfferRow {
+        offer_id: id,
+        encoded_offer: "offer1damaged".to_string(),
+        expiration_height: None,
+        expiration_timestamp: None,
+        fee: 0,
+        status: sage_database::OfferStatus::Active,
+        inserted_timestamp: 1,
+    })
+    .await?;
+    tx.commit().await?;
+    let record = offer(&app, &hex::encode(id)).await?;
+    assert!(matches!(record.status, OfferRecordStatus::Active));
+    assert!(
+        record.reserved_coins,
+        "changing keys might not end this offer"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_reserved_vault_offer() -> Result<()> {
     let (app, vault, bob) = setup().await?;
 

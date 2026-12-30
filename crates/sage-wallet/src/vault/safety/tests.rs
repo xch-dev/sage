@@ -864,7 +864,7 @@ fn test_keys_only_change_when_asked() -> anyhow::Result<()> {
     test.refuse(action, coin_spends, VaultSafetyError::KeysChanged);
 
     // Neither can the vault be closed, or change its amount.
-    let melt = Condition::MeltSingleton(MeltSingleton {});
+    let melt = Condition::MeltSingleton(MeltSingleton::default());
     let coin_spends = test.custody(&mut ctx, &[melt, test.names_coin(), expires()])?;
     test.refuse(SPEND, coin_spends, VaultSafetyError::Melted);
 
@@ -1208,7 +1208,7 @@ async fn test_issue_token() -> anyhow::Result<()> {
             funds.coin_id(),
             None,
             1000,
-            RunCatTail::new(program, solution),
+            RunCatTail::new(None, program, solution),
             Conditions::new().create_coin(address, 1000, Memos::None),
         )?;
         let eve_id = cats[0].coin.parent_coin_info;
@@ -1253,7 +1253,7 @@ fn test_issued_token_goes_where_its_puzzle_says() -> anyhow::Result<()> {
     let conditions = ctx.alloc(
         &Conditions::new()
             .create_coin(address, 1000, Memos::None)
-            .run_cat_tail(program, solution),
+            .run_cat_tail(None, program, solution),
     )?;
     let spend = CatSpend::new(Cat::new(coin, None, info), Spend::new(puzzle, conditions));
     Cat::spend_all(&mut ctx, &[spend])?;

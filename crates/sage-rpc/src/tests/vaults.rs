@@ -812,7 +812,7 @@ async fn test_requests_with_unidentified_coins() -> Result<()> {
             info.underlying_delegated_puzzle_hash.into(),
             vec![held_coin_id],
         )
-        .melt_singleton();
+        .melt_singleton(None);
     let (spend, approved_option) = vault.p2_spend(&mut ctx, option.coin.coin_id(), exercised)?;
     option.spend(&mut ctx, spend)?;
     let option_spends = ctx.take();
@@ -1005,7 +1005,7 @@ async fn test_requests_cant_bring_in_a_revocable_token() -> Result<()> {
     let puzzle = ctx.alloc(&clvm_quote!(
         Conditions::new()
             .create_coin(vault.address(), 1000, hint)
-            .run_cat_tail(tail, NodePtr::NIL)
+            .run_cat_tail(None, tail, NodePtr::NIL)
     ))?;
     let puzzle_hash: Bytes32 = ctx.tree_hash(puzzle).into();
 

@@ -142,6 +142,9 @@ pub enum WalletError {
     #[error("This offer can't be made with reserved coins")]
     UnsupportedReservedOffer,
 
+    #[error("Sage cannot spend metadata singletons")]
+    UnsupportedMetadataSingleton,
+
     #[error("This vault's key can't sign an offer along with splitting coins for it")]
     CannotSplitVaultOffer,
 
@@ -348,6 +351,7 @@ impl WalletError {
             | Self::ViewOnlyVault
             | Self::CannotReserveCoins
             | Self::UnsupportedReservedOffer
+            | Self::UnsupportedMetadataSingleton
             | Self::CannotSplitVaultOffer
             | Self::OwnVaultOffer
             | Self::HeldCoin(..)

@@ -1,14 +1,12 @@
 use std::time::Duration;
 
 use chia_wallet_sdk::prelude::*;
-use sage_database::{
-    NftOfferInfo, NftUpdaterKindExt, OptionOfferInfo, ParsedNftMetadata, SerializePrimitive,
-};
+use sage_database::{NftOfferInfo, OptionOfferInfo};
 use tokio::time::sleep;
 
 use crate::{
-    PuzzleContext, Wallet, WalletError, WalletPeer, fetch_minter_hash, fetch_option, insert_nft,
-    insert_option,
+    ChildKind, PuzzleContext, Wallet, WalletError, WalletPeer, fetch_minter_hash, fetch_option,
+    insert_nft, insert_option,
 };
 
 impl Wallet {
@@ -38,78 +36,33 @@ impl Wallet {
 
         let minter_hash = fetch_minter_hash(peer, self.genesis_challenge, launcher_id).await?;
 
-        let mut allocator = Allocator::new();
-        let mut current_id = launcher_id;
-        let mut parent = None;
-
-        let nft = loop {
-            let Some(child) = peer.try_fetch_singleton_child(current_id).await? else {
-                return Ok(None);
-            };
-
-            if child.spent_height.is_some() {
-                parent = Some(child);
-                current_id = child.coin.coin_id();
-                sleep(Duration::from_secs(1)).await;
-                continue;
-            }
-
-            // The singleton has never been spent since it was launched, or it isn't one
-            let Some(parent) = parent else {
-                return Ok(None);
-            };
-
-            let (parent_puzzle_reveal, parent_solution) = peer
-                .fetch_puzzle_solution(
-                    parent.coin.coin_id(),
-                    parent.spent_height.ok_or(WalletError::PeerMisbehaved)?,
-                )
-                .await?;
-
-            let parent_puzzle = parent_puzzle_reveal.to_clvm(&mut allocator)?;
-            let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle);
-            let parent_solution = parent_solution.to_clvm(&mut allocator)?;
-
-            if let Some(nft) =
-                Nft::parse_child(&mut allocator, parent.coin, parent_puzzle, parent_solution)
-                    .ok()
-                    .flatten()
-            {
-                break nft;
-            }
-
+        let Some((coin, ChildKind::Nft { info, metadata, .. })) =
+            self.offer_singleton(peer, launcher_id).await?
+        else {
             return Ok(None);
         };
-
-        let metadata = Program::from_clvm(&allocator, nft.info.metadata.ptr())?;
-        let parsed_metadata = ParsedNftMetadata::parse(
-            &allocator,
-            nft.info.metadata.ptr(),
-            nft.info.metadata_updater_kind(),
-        );
+        let offer_details = NftOfferInfo {
+            metadata: info.metadata.clone(),
+            metadata_updater_puzzle_hash: info.metadata_updater_puzzle_hash,
+            royalty_puzzle_hash: info.royalty_puzzle_hash,
+            royalty_basis_points: info.royalty_basis_points,
+        };
 
         let mut tx = self.db.tx().await?;
 
         insert_nft(
             &mut tx,
-            CoinState::new(nft.coin, None, None),
+            CoinState::new(coin, None, None),
             None,
-            nft.serialize(&allocator)?.info,
-            parsed_metadata,
+            info,
+            metadata,
             PuzzleContext::Nft { minter_hash },
         )
         .await?;
 
         tx.commit().await?;
 
-        let offer_details = Some(NftOfferInfo {
-            metadata,
-            metadata_updater_puzzle_hash: nft.info.metadata_updater_puzzle_hash,
-            royalty_puzzle_hash: nft.info.royalty_puzzle_hash,
-            royalty_basis_points: nft.info.royalty_basis_points,
-        });
-
-        Ok(offer_details)
+        Ok(Some(offer_details))
     }
 
     pub async fn fetch_offer_option_info(
@@ -125,54 +78,13 @@ impl Wallet {
             return Ok(None);
         };
 
-        let mut allocator = Allocator::new();
-        let mut current_id = launcher_id;
-        let mut parent = None;
-
-        let option = loop {
-            let Some(child) = peer.try_fetch_singleton_child(current_id).await? else {
-                return Ok(None);
-            };
-
-            if child.spent_height.is_some() {
-                parent = Some(child);
-                current_id = child.coin.coin_id();
-                sleep(Duration::from_secs(1)).await;
-                continue;
-            }
-
-            // The singleton has never been spent since it was launched, or it isn't one
-            let Some(parent) = parent else {
-                return Ok(None);
-            };
-
-            let (parent_puzzle_reveal, parent_solution) = peer
-                .fetch_puzzle_solution(
-                    parent.coin.coin_id(),
-                    parent.spent_height.ok_or(WalletError::PeerMisbehaved)?,
-                )
-                .await?;
-
-            let parent_puzzle = parent_puzzle_reveal.to_clvm(&mut allocator)?;
-            let parent_puzzle = Puzzle::parse(&allocator, parent_puzzle);
-            let parent_solution = parent_solution.to_clvm(&mut allocator)?;
-
-            if let Some(option) = OptionContract::parse_child(
-                &mut allocator,
-                parent.coin,
-                parent_puzzle,
-                parent_solution,
-            )
-            .ok()
-            .flatten()
-            {
-                break option;
-            }
-
+        let Some((coin, ChildKind::Option { info, .. })) =
+            self.offer_singleton(peer, launcher_id).await?
+        else {
             return Ok(None);
         };
 
-        let Some(context) = fetch_option(peer, self.genesis_challenge, &option.info).await? else {
+        let Some(context) = fetch_option(peer, self.genesis_challenge, &info).await? else {
             return Ok(None);
         };
 
@@ -180,9 +92,9 @@ impl Wallet {
 
         let is_inserted = insert_option(
             &mut tx,
-            CoinState::new(option.coin, None, None),
+            CoinState::new(coin, None, None),
             None,
-            option.info,
+            info,
             context,
         )
         .await?;
@@ -194,10 +106,52 @@ impl Wallet {
         }
 
         let offer_details = Some(OptionOfferInfo {
-            underlying_coin_hash: option.info.underlying_coin_id,
-            underlying_delegated_puzzle_hash: option.info.underlying_delegated_puzzle_hash,
+            underlying_coin_hash: info.underlying_coin_id,
+            underlying_delegated_puzzle_hash: info.underlying_delegated_puzzle_hash,
         });
 
         Ok(offer_details)
+    }
+
+    /// Follow the launcher to the live coin, using the same historical
+    /// execution rules and output checks as wallet sync.
+    async fn offer_singleton(
+        &self,
+        peer: &WalletPeer,
+        launcher_id: Bytes32,
+    ) -> Result<Option<(Coin, ChildKind)>, WalletError> {
+        let mut current_id = launcher_id;
+        let mut parent = None;
+        while let Some(child) = peer.try_fetch_singleton_child(current_id).await? {
+            if let Some(height) = child.spent_height {
+                parent = Some((child.coin, height));
+                current_id = child.coin.coin_id();
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            let Some((coin, height)) = parent else {
+                return Ok(None);
+            };
+            let (puzzle, solution) = peer.fetch_puzzle_solution(current_id, height).await?;
+            let flags = peer
+                .replay_flags(
+                    self.genesis_challenge,
+                    (!peer.is_pending_spend(current_id)).then_some(height),
+                )
+                .await?;
+            let Ok(kind) =
+                ChildKind::from_parent_with_flags(coin, &puzzle, &solution, child.coin, flags)
+            else {
+                return Ok(None);
+            };
+            let kind = kind.without_purpose();
+            let id = match &kind {
+                ChildKind::Nft { info, .. } => info.launcher_id,
+                ChildKind::Option { info, .. } => info.launcher_id,
+                _ => return Ok(None),
+            };
+            return Ok((id == launcher_id).then_some((child.coin, kind)));
+        }
+        Ok(None)
     }
 }

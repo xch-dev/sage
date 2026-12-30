@@ -195,7 +195,7 @@ fn test_exclusive_coins() -> anyhow::Result<()> {
     let tail = ctx.alloc(&clvm_quote!(()))?;
     let asset_id = ctx.tree_hash(tail).into();
     let send = Conditions::new().create_coin(MERCHANT, 5, Memos::None);
-    let issue = send.clone().run_cat_tail(tail, NodePtr::NIL);
+    let issue = send.clone().run_cat_tail(None, tail, NodePtr::NIL);
 
     let mut own_spend = |conditions: Conditions| -> anyhow::Result<(Program, Program)> {
         let delegated = ctx.delegated_spend(conditions)?;
