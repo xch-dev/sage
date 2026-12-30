@@ -59,7 +59,7 @@ export function OfferRowCard({
   const { isTransactionDisabled } = useWallet();
   const { addError } = useErrors();
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  // Null when the offer is too large for a link, so the menu item is disabled
+  // Null when a link can't carry the offer, so the menu item is disabled
   const offerLink = useMemo(
     () => buildTakeOfferLink(record.offer),
     [record.offer],
@@ -108,6 +108,11 @@ export function OfferRowCard({
             <Link2 className='mr-2 h-4 w-4' aria-hidden='true' />
             <span>
               <Trans>Copy Sage link</Trans>
+              {record.offer && !offerLink && (
+                <span className='block text-xs text-muted-foreground'>
+                  <Trans>Too large for a link</Trans>
+                </span>
+              )}
             </span>
           </DropdownMenuItem>
 

@@ -285,8 +285,16 @@ pub fn run() {
     // keyed on the app identifier rather than the root, so it's skipped with `SAGE_ROOT` set,
     // which would otherwise stop instances using different roots from running side by side.
     // Deep links launched by the OS don't carry `SAGE_ROOT`, so they go to the default root.
+    // Debug builds share the installed app's identifier, so on macOS, where links don't need
+    // the lock, they skip it rather than exit whenever the installed app is running.
     #[cfg(not(mobile))]
-    if sage_config::sage_root_override().is_none() {
+    if sage_config::sage_root_override().is_none()
+        && !cfg!(all(debug_assertions, target_os = "macos"))
+    {
+        if cfg!(debug_assertions) {
+            eprintln!("Exits here if Sage is already running. Set SAGE_ROOT to run beside it.");
+        }
+
         tauri_builder =
             tauri_builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
                 if let Some(window) = app.get_webview_window("main") {

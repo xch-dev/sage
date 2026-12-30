@@ -11,12 +11,13 @@ const MAX_APP_URL_LENGTH = 2048;
 const MAX_MEMO_LENGTH = 1000;
 const MAX_U64 = 18446744073709551615n;
 const OFFER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const OFFER_PREFIXES = ['offer', 'partial'];
 // Bech32m ids for things that can't be paid, so not a network prefix
-const NON_WALLET_PREFIXES = ['nft', 'col', 'offer'];
+const NON_WALLET_PREFIXES = ['nft', 'col', 'offer', 'partial'];
 
 interface TakeOfferDeepLink {
   action: 'take_offer';
-  /** Either a raw `offer1...` string or a canonical marketplace offer URL. */
+  /** Either a raw `offer1...` or `partial1...` string or a canonical marketplace offer URL. */
   offer: string;
   fee?: string;
 }
@@ -81,20 +82,15 @@ function isWellFormedAddress(address: string): boolean {
 function parseOfferString(value: string): string | null {
   // bech32m is case-insensitive but must not be mixed case
   const offer = /^[A-Z0-9]+$/.test(value) ? value.toLowerCase() : value;
-  if (
-    !offer.startsWith('offer1') ||
-    offer.length > MAX_OFFER_LENGTH ||
-    !/^[a-z0-9]+$/.test(offer)
-  ) {
+  if (offer.length > MAX_OFFER_LENGTH || !/^[a-z0-9]+$/.test(offer)) {
     return null;
   }
 
   // Verify the checksum so a truncated or made-up offer is rejected here
   // rather than surfacing as an internal decode error on the offer page
   try {
-    return bech32m.decode(offer, MAX_OFFER_LENGTH).prefix === 'offer'
-      ? offer
-      : null;
+    const { prefix } = bech32m.decode(offer, MAX_OFFER_LENGTH);
+    return OFFER_PREFIXES.includes(prefix) ? offer : null;
   } catch {
     return null;
   }

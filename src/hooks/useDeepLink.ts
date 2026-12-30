@@ -24,22 +24,29 @@ export function openInAppDeepLink(text: string): boolean {
   return true;
 }
 
+interface PendingLink {
+  link: DeepLink;
+  /** Ask first, for a link from outside Sage, such as a web page. */
+  confirm: boolean;
+}
+
 /** Handles `sage:` deep links; per-platform setup is in deep-links/README.md. */
 export function useDeepLink() {
   const navigate = useNavigate();
   const { wallet, isInitialized } = useWallet();
-  const [pendingLink, setPendingLink] = useState<DeepLink | null>(null);
+  const [pending, setPending] = useState<PendingLink | null>(null);
+  const [linkToConfirm, setLinkToConfirm] = useState<DeepLink | null>(null);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let isMounted = true;
 
     // The first actionable link wins; unusable ones before it get a toast
-    const queueFirstActionable = (urls: string[]) => {
+    const queueFirstActionable = (urls: string[], confirm: boolean) => {
       for (const url of urls) {
         const result = parseDeepLinkUrl(url);
         if (result.ok) {
-          setPendingLink(result.link);
+          setPending({ link: result.link, confirm });
           return;
         }
 
@@ -51,7 +58,8 @@ export function useDeepLink() {
         }
       }
     };
-    queueInAppLinks = queueFirstActionable;
+    // Scanning or pasting a link in Sage is already a choice to open it
+    queueInAppLinks = (urls) => queueFirstActionable(urls, false);
 
     (async () => {
       try {
@@ -64,14 +72,14 @@ export function useDeepLink() {
         const initialUrls = await getCurrent();
         if (!isMounted) return;
         if (initialUrls && !wasHandled(initialUrls)) {
-          queueFirstActionable(initialUrls);
+          queueFirstActionable(initialUrls, true);
         }
 
         // Links opened while running; the single-instance plugin forwards
         // these from a second launch on Windows and Linux
         const stop = await onOpenUrl((urls) => {
           wasHandled(urls);
-          queueFirstActionable(urls);
+          queueFirstActionable(urls, true);
         });
         if (isMounted) unlisten = stop;
         else stop();
@@ -91,16 +99,27 @@ export function useDeepLink() {
   // A cold-launch link can arrive before WalletContext's initial lookup has
   // settled, so hold it until then rather than reporting "not logged in"
   useEffect(() => {
-    if (!pendingLink || !isInitialized) return;
-    setPendingLink(null);
+    if (!pending || !isInitialized) return;
+    setPending(null);
 
     if (!wallet) {
       toast.error(t`Please log into a wallet first`);
       return;
     }
 
-    openDeepLink(pendingLink, navigate);
-  }, [pendingLink, isInitialized, wallet, navigate]);
+    if (pending.confirm) setLinkToConfirm(pending.link);
+    else openDeepLink(pending.link, navigate);
+  }, [pending, isInitialized, wallet, navigate]);
+
+  return {
+    linkToConfirm,
+    confirmLink: () => {
+      setLinkToConfirm(null);
+      // The wallet may have been logged out since the question was asked
+      if (linkToConfirm) setPending({ link: linkToConfirm, confirm: false });
+    },
+    dismissLink: () => setLinkToConfirm(null),
+  };
 }
 
 async function openDeepLink(link: DeepLink, navigate: NavigateFunction) {

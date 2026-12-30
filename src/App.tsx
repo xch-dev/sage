@@ -11,7 +11,6 @@ import {
   RouterProvider,
   useLocation,
 } from 'react-router-dom';
-import { useDeepLink } from './hooks/useDeepLink';
 import { Slide, ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import { ThemeProvider, useTheme } from 'theme-o-rama';
@@ -66,15 +65,19 @@ import { Transactions } from './pages/Transactions';
 import Wallet from './pages/Wallet';
 import { AppsProvider } from '@/contexts/AppsContext.tsx';
 import { AgentApprovals } from '@/components/AgentApprovals';
+import { DeepLinks } from '@/components/DeepLinks';
 import { HandleChangeDialog } from '@/components/HandleChangeDialog';
 import { RustThemeSync } from '@/components/RustThemeSync.tsx';
 import { Apps } from '@/pages/Apps.tsx';
 import { supportsSageApps } from '@/lib/apps/platform';
 
 function RootLayout() {
-  useDeepLink();
-
-  return <Outlet />;
+  return (
+    <>
+      <DeepLinks />
+      <Outlet />
+    </>
+  );
 }
 
 // Remounts its page on every navigation (each history entry has its own key),

@@ -1,6 +1,6 @@
 /** A prompt that Sage's main window shows, or the apps' own approval window. */
 export type Turn =
-  { kind: 'walletconnect' | 'agent'; id: string } | { kind: 'app' };
+  { kind: 'walletconnect' | 'agent' | 'link'; id: string } | { kind: 'app' };
 
 export interface WaitingPrompts {
   /** The first WalletConnect prompt in the queue. */
@@ -9,6 +9,8 @@ export interface WaitingPrompts {
   app: boolean;
   /** The first agent request in the queue. */
   agent: string | null;
+  /** A `sage:` link that's waiting to be opened. */
+  link: string | null;
 }
 
 function isWaiting(turn: Turn, waiting: WaitingPrompts): boolean {
@@ -17,7 +19,8 @@ function isWaiting(turn: Turn, waiting: WaitingPrompts): boolean {
 
 /**
  * Whose turn it is, so that prompts never cover each other. The one that's
- * showing stays until it's answered. Agents go last.
+ * showing stays until it's answered. Agents go
+ * after WalletConnect and apps, and links go last.
  */
 export function nextTurn(
   current: Turn | null,
@@ -29,5 +32,6 @@ export function nextTurn(
   }
   if (waiting.app) return { kind: 'app' };
   if (waiting.agent !== null) return { kind: 'agent', id: waiting.agent };
+  if (waiting.link !== null) return { kind: 'link', id: waiting.link };
   return null;
 }

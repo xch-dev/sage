@@ -99,9 +99,11 @@ async function mount() {
   return hook;
 }
 
+// Opens a link from outside Sage and agrees to it, if Sage asks
 async function open(url: string) {
-  await mount();
+  const hook = await mount();
   await act(async () => mocks.onOpenUrl?.([url]));
+  await act(async () => hook.result.current.confirmLink());
 }
 
 describe('useDeepLink', () => {
@@ -115,6 +117,10 @@ describe('useDeepLink', () => {
 
       mocks.wallet = { wallet: {}, isInitialized: true };
       hook.rerender();
+      await waitFor(() =>
+        expect(hook.result.current.linkToConfirm).not.toBeNull(),
+      );
+      await act(async () => hook.result.current.confirmLink());
 
       await waitFor(() =>
         expect(mocks.navigate).toHaveBeenCalledWith(
@@ -127,17 +133,46 @@ describe('useDeepLink', () => {
     it('does not replay the launch link when the hook remounts', async () => {
       mocks.initialUrls = [`sage:send?address=${XCH}`];
       const first = await mount();
-      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(first.result.current.linkToConfirm).not.toBeNull(),
+      );
       first.unmount();
 
-      await mount();
+      const second = await mount();
       await act(() => Promise.resolve());
-      expect(mocks.navigate).toHaveBeenCalledTimes(1);
+      expect(second.result.current.linkToConfirm).toBeNull();
     });
 
     it('asks the user to log in when there is no wallet', async () => {
       mocks.wallet = { wallet: null, isInitialized: true };
       await open(`sage:send?address=${XCH}`);
+      expect(mocks.toast.error).toHaveBeenCalledWith(
+        'Please log into a wallet first',
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('links from outside Sage', () => {
+    const link = `sage:take_offer?url=${encodeURIComponent(OFFER_URL)}`;
+
+    it('does nothing until the user agrees', async () => {
+      const hook = await mount();
+      await act(async () => mocks.onOpenUrl?.([link]));
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      await act(async () => hook.result.current.dismissLink());
+      expect(hook.result.current.linkToConfirm).toBeNull();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('opens nothing if the wallet was logged out meanwhile', async () => {
+      const hook = await mount();
+      await act(async () => mocks.onOpenUrl?.([link]));
+      mocks.wallet = { wallet: null, isInitialized: true };
+      hook.rerender();
+      await act(async () => hook.result.current.confirmLink());
       expect(mocks.toast.error).toHaveBeenCalledWith(
         'Please log into a wallet first',
       );
@@ -159,12 +194,15 @@ describe('useDeepLink', () => {
     });
 
     it('opens the first usable link after reporting the ones before it', async () => {
-      await mount();
+      const hook = await mount();
       await act(async () =>
         mocks.onOpenUrl?.(['sage:nope', `sage:send?address=${XCH}`]),
       );
       expect(mocks.toast.error).toHaveBeenCalledTimes(1);
-      await waitFor(() => expect(mocks.navigate).toHaveBeenCalled());
+      expect(hook.result.current.linkToConfirm).toEqual({
+        action: 'send',
+        address: XCH,
+      });
     });
   });
 
@@ -278,14 +316,15 @@ describe('useDeepLink', () => {
   });
 
   describe('openInAppDeepLink', () => {
-    it('opens a scanned or pasted sage: link', async () => {
-      await mount();
+    it('opens a scanned or pasted sage: link without asking', async () => {
+      const hook = await mount();
       let handled = false;
       act(() => {
         handled = openInAppDeepLink(` sage:send?address=${XCH} `);
       });
       expect(handled).toBe(true);
       await waitFor(() => expect(mocks.navigate).toHaveBeenCalled());
+      expect(hook.result.current.linkToConfirm).toBeNull();
     });
 
     it('treats a malformed sage: link as handled and reports it', async () => {

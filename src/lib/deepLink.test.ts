@@ -102,6 +102,23 @@ describe('parseDeepLinkUrl', () => {
       ).toBe(false);
     });
 
+    it('accepts a partial offer, but no other kind of string', () => {
+      const encode = (prefix: string) =>
+        bech32m.encode(prefix, bech32m.toWords(new Uint8Array(40)));
+      const partial = encode('partial');
+      expect(parseDeepLinkUrl(`sage:take_offer?offer=${partial}`)).toEqual({
+        ok: true,
+        link: { action: 'take_offer', offer: partial },
+      });
+      expect(parseDeepLinkUrl(buildTakeOfferLink(partial) ?? '').ok).toBe(true);
+
+      for (const prefix of ['nft', 'offer1x', 'partially']) {
+        expect(
+          parseDeepLinkUrl(`sage:take_offer?offer=${encode(prefix)}`).ok,
+        ).toBe(false);
+      }
+    });
+
     it('rejects malformed offers', () => {
       for (const offer of [
         'notanoffer',
