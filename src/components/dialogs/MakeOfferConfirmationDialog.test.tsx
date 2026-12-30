@@ -166,11 +166,11 @@ describe('MakeOfferConfirmationDialog price', () => {
 
   it('shows the price the way round the maker entered it', () => {
     renderSwap(swapState(false));
-    expect(screen.getByText('0.833333 aaaa...aaaa/XCH')).toBeTruthy();
+    expect(screen.getByText('0.833333 aaaa...aaaa per XCH')).toBeTruthy();
   });
 
   it('shows XCH as the quote when the price was entered as amounts', () => {
     renderSwap(swapState());
-    expect(screen.getByText('1.2 XCH/aaaa...aaaa')).toBeTruthy();
+    expect(screen.getByText('1.2 XCH per aaaa...aaaa')).toBeTruthy();
   });
 });

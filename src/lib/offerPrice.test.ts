@@ -1,7 +1,8 @@
 import { Asset, OfferAsset, PartialOfferSummary } from '@/bindings';
 import { OfferState } from '@/state';
+import { i18n } from '@lingui/core';
 import BigNumber from 'bignumber.js';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   applyOfferPrice,
   flippedPrice,
@@ -12,6 +13,10 @@ import {
   stateSwapTokens,
   summarySwap,
 } from './offerPrice';
+
+beforeAll(() => {
+  i18n.loadAndActivate({ locale: 'en', messages: {} });
+});
 
 const USDC = 'a'.repeat(64);
 
@@ -168,6 +173,32 @@ describe('priceFromAmounts', () => {
   });
 });
 
+describe('very small prices', () => {
+  it('survives being worked out, turned round and applied', () => {
+    // 0.001 XCH for 10 billion tokens.
+    const value = priceFromAmounts('10000000000', '0.001', true);
+    expect(value).toBe('0.0000000000001');
+    expect(priceFromAmounts('16000000000000000', '0.000000000001', true)).toBe(
+      `0.${'0'.repeat(28)}63`,
+    );
+    const large = flippedPrice({ value, quoteIsRequested: true });
+    expect(large.value).toBe('10000000000000');
+    for (const price of [{ value, quoteIsRequested: true }, large]) {
+      expect(requestedAmountAtPrice('20000000000', price, 12)).toBe('0.002');
+    }
+  });
+
+  it('keeps the amount following a price turned round to a tiny one', () => {
+    const price = flippedPrice({
+      value: '5000000000000',
+      quoteIsRequested: true,
+    });
+    expect(price.value).toBe('0.0000000000002');
+    const next = applyOfferPrice(state('2', '', price));
+    expect(next.requested.tokens[0].amount).toBe('10000000000000');
+  });
+});
+
 describe('flippedPrice', () => {
   it('returns to the same price without changing the amount', () => {
     const typed = { value: '3', quoteIsRequested: false };
@@ -193,9 +224,11 @@ describe('flippedPrice', () => {
 
 describe('formatQuote', () => {
   it.each([
-    ['0.00000000123456', '0.000000001235 XCH/USDC'],
-    ['0.0123456789', '0.0123457 XCH/USDC'],
-    ['1234567.891', '1,234,567.89 XCH/USDC'],
+    ['0.00000000123456', '0.00000000123456 XCH per USDC'],
+    ['0.0000000000001', '0.0000000000001 XCH per USDC'],
+    [`5${'0'.repeat(24)}`, `5${'0'.repeat(24)} XCH per USDC`],
+    ['0.0123456789', '0.0123457 XCH per USDC'],
+    ['1234567.891', '1,234,567.89 XCH per USDC'],
   ])('shows %s as %s', (value, shown) => {
     expect(
       formatQuote({ value: BigNumber(value), base: 'USDC', quote: 'XCH' }),

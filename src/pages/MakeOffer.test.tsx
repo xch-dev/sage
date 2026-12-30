@@ -519,12 +519,12 @@ describe('MakeOffer price', () => {
     act(() => priceControl()?.setByPrice(true));
     expect(priceControl()).toMatchObject({
       value: '1.2',
-      unit: 'XCH/aaaa...aaaa',
+      unit: 'XCH per aaaa...aaaa',
     });
     act(() => priceControl()?.flip());
     expect(priceControl()).toMatchObject({
       value: '0.833333333333',
-      unit: 'aaaa...aaaa/XCH',
+      unit: 'aaaa...aaaa per XCH',
     });
     expect(requestedAmount()).toBe('33.6');
     act(() => priceControl()?.flip());
@@ -551,7 +551,7 @@ describe('MakeOffer price', () => {
     act(() => priceControl()?.flip());
     expect(priceControl()).toMatchObject({
       value: '',
-      unit: 'aaaa...aaaa/XCH',
+      unit: 'aaaa...aaaa per XCH',
     });
   });
 
@@ -562,7 +562,7 @@ describe('MakeOffer price', () => {
       selectors.requested?.setAssets(tokens(USDC, ''));
     });
     act(() => priceControl()?.setByPrice(true));
-    expect(priceControl()?.unit).toBe('XCH/aaaa...aaaa');
+    expect(priceControl()?.unit).toBe('XCH per aaaa...aaaa');
 
     // 10 XCH at 2 XCH each asks for 5.
     act(() => priceControl()?.setValue('2'));

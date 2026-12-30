@@ -3,7 +3,17 @@ import { formatNumber } from '@/i18n';
 import { offerSwapTokens } from '@/lib/partialOffers';
 import { formatAddress, fromMojos } from '@/lib/utils';
 import { OfferPriceInput, OfferState, PriceAmounts } from '@/state';
+import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
+
+// A price can be far smaller than the 20 decimal places BigNumber divides to.
+const PreciseNumber = BigNumber.clone({
+  DECIMAL_PLACES: 50,
+  EXPONENTIAL_AT: 1e9,
+});
+
+/** The most decimal places a price can have. */
+export const PRICE_PRECISION = 30;
 
 /** One side of a token swap, in whole units. */
 export interface PriceSide {
@@ -18,7 +28,7 @@ export interface SwapPrice {
   requested: PriceSide;
 }
 
-/** A price in quote units per one base unit, such as 1.2 XCH/USDC. */
+/** A price in quote units per one base unit, such as 1.2 XCH per USDC. */
 export interface Quote {
   value: BigNumber;
   base: string;
@@ -39,7 +49,7 @@ export function quoteFor(swap: SwapPrice, quoteIsRequested: boolean): Quote {
     ? [swap.offered, swap.requested]
     : [swap.requested, swap.offered];
   return {
-    value: quote.amount.div(base.amount),
+    value: PreciseNumber(quote.amount).div(base.amount),
     base: base.unit,
     quote: quote.unit,
   };
@@ -136,7 +146,7 @@ export function requestedAmountAtPrice(
   const amounts = priceAmounts(price);
   if (!offered || !amounts) return '';
 
-  return offered
+  return PreciseNumber(offered)
     .times(amounts.requested)
     .div(amounts.offered)
     .decimalPlaces(requestedPrecision, BigNumber.ROUND_UP)
@@ -154,9 +164,11 @@ export function priceFromAmounts(
   if (!offered || !requested) return '';
 
   const value = quoteIsRequested
-    ? requested.div(offered)
-    : offered.div(requested);
-  return value.decimalPlaces(12, BigNumber.ROUND_HALF_UP).toFixed();
+    ? PreciseNumber(requested).div(offered)
+    : PreciseNumber(offered).div(requested);
+  // At least 12 decimal places and 12 significant digits.
+  const places = Math.min(PRICE_PRECISION, Math.max(12, 11 - (value.e ?? 0)));
+  return value.decimalPlaces(places, BigNumber.ROUND_HALF_UP).toFixed();
 }
 
 /** The other way round of a price, which keeps standing for the same amounts. */
@@ -220,15 +232,15 @@ export function applyOfferPrice(
 /** Enough decimal places to show six significant digits of a price. */
 export function priceFractionDigits(value: BigNumber) {
   if (!value.isFinite() || value.isZero()) return 2;
-  const magnitude = Math.floor(Math.log10(value.abs().toNumber()));
-  return Math.min(12, Math.max(2, 5 - magnitude));
+  return Math.min(PRICE_PRECISION, Math.max(2, 5 - (value.e ?? 0)));
 }
 
 export function formatQuote({ value, base, quote }: Quote) {
+  const digits = priceFractionDigits(value);
   const shown = formatNumber({
-    value,
+    value: value.decimalPlaces(digits, BigNumber.ROUND_HALF_UP),
     minimumFractionDigits: 0,
-    maximumFractionDigits: priceFractionDigits(value),
+    maximumFractionDigits: digits,
   });
-  return `${shown} ${quote}/${base}`;
+  return t`${shown} ${quote} per ${base}`;
 }

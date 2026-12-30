@@ -143,8 +143,8 @@ describe.each(['preview', 'confirmation'])('offer %s', (view) => {
     'prices a token %s in XCH, and either way round',
     async (_, maker, taker) => {
       await show([maker], [taker]);
-      fireEvent.click(screen.getByRole('button', { name: '1.2 XCH/USDC' }));
-      screen.getByRole('button', { name: '0.833333 USDC/XCH' });
+      fireEvent.click(screen.getByRole('button', { name: '1.2 XCH per USDC' }));
+      screen.getByRole('button', { name: '0.833333 USDC per XCH' });
     },
   );
 
@@ -157,7 +157,7 @@ describe.each(['preview', 'confirmation'])('offer %s', (view) => {
       fills: [],
     } as unknown as OfferSummary['partial']);
     expect(screen.queryByText('Price')).toBeNull();
-    expect(screen.queryByText(/XCH\/USDC/)).toBeNull();
+    expect(screen.queryByText(/XCH per USDC/)).toBeNull();
   });
 
   it.each([

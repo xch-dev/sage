@@ -648,7 +648,7 @@ describe('AssetSelector price', () => {
   const control = (overrides: Partial<SwapPriceControl>): SwapPriceControl => ({
     byPrice: false,
     value: '',
-    unit: 'XCH/CAT',
+    unit: 'XCH per CAT',
     amountsPrice: null,
     priceAmount: null,
     setByPrice: vi.fn(),
@@ -658,10 +658,10 @@ describe('AssetSelector price', () => {
   });
 
   it('shows the price the amounts give and switches to entering one', () => {
-    const priceControl = control({ amountsPrice: '1.2 XCH/CAT' });
+    const priceControl = control({ amountsPrice: '1.2 XCH per CAT' });
     renderSelector({ assets: tokens(null, '33.6'), priceControl });
 
-    expect(screen.getByText('1.2 XCH/CAT')).toBeTruthy();
+    expect(screen.getByText('1.2 XCH per CAT')).toBeTruthy();
     expect(screen.getByLabelText('Amount')).toHaveProperty('value', '33.6');
 
     fireEvent.click(screen.getByRole('button', { name: 'Price' }));
@@ -693,7 +693,7 @@ describe('AssetSelector price', () => {
 
     fireEvent.click(
       screen.getByRole('button', {
-        name: 'Price in XCH/CAT. Enter it the other way round',
+        name: 'Price in XCH per CAT. Enter it the other way round',
       }),
     );
     expect(priceControl.flip).toHaveBeenCalled();
@@ -708,8 +708,8 @@ describe('AssetSelector price', () => {
           { asset_id: 'cat1', amount: '2' },
         ],
       },
-      priceControl: control({ amountsPrice: '1.2 XCH/CAT' }),
+      priceControl: control({ amountsPrice: '1.2 XCH per CAT' }),
     });
-    expect(screen.queryByText('1.2 XCH/CAT')).toBeNull();
+    expect(screen.queryByText('1.2 XCH per CAT')).toBeNull();
   });
 });

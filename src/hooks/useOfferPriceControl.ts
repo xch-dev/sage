@@ -10,6 +10,7 @@ import {
   stateSwapTokens,
 } from '@/lib/offerPrice';
 import { OfferPriceInput, OfferState } from '@/state';
+import { t } from '@lingui/core/macro';
 import BigNumber from 'bignumber.js';
 
 /** Lets the requested token of a swap be entered as a price. */
@@ -17,7 +18,7 @@ export interface SwapPriceControl {
   byPrice: boolean;
   /** The price being entered, in `unit`. */
   value: string;
-  /** Such as XCH/USDC. */
+  /** Such as XCH per USDC. */
   unit: string;
   /** The price the amounts give, while they're entered as amounts. */
   amountsPrice: string | null;
@@ -66,7 +67,7 @@ export function useOfferPriceControl(
   return {
     byPrice: !!price,
     value: price?.value ?? '',
-    unit: `${quote}/${base}`,
+    unit: t`${quote} per ${base}`,
     amountsPrice:
       swap && !price
         ? formatQuote(

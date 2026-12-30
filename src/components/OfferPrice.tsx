@@ -20,7 +20,7 @@ export interface SwapPriceLabelProps {
   className?: string;
 }
 
-/** The price of a token swap, such as 1.2 XCH/USDC. */
+/** The price of a token swap, such as 1.2 XCH per USDC. */
 export function SwapPriceLabel({
   swap,
   flippable = false,

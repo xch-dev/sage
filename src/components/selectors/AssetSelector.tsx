@@ -7,7 +7,11 @@ import { useOwnedOption } from '@/hooks/useOwnedOption';
 import { useRequestedNft } from '@/hooks/useRequestedNft';
 import { optionsEnabled } from '@/lib/features';
 import { SwapPriceControl } from '@/hooks/useOfferPriceControl';
-import { shortAssetId, tokenInputPrecision } from '@/lib/offerPrice';
+import {
+  PRICE_PRECISION,
+  shortAssetId,
+  tokenInputPrecision,
+} from '@/lib/offerPrice';
 import { cn, fromMojos, isValidAddress, toDecimal } from '@/lib/utils';
 import { Assets } from '@/state';
 import BigNumber from 'bignumber.js';
@@ -267,7 +271,6 @@ export function AssetSelector({
           BigNumber(amount.toString()).gt(maxValue);
         const price = assets.tokens.length === 1 ? priceControl : null;
         const byPrice = !!price?.byPrice;
-        const priceUnit = price?.unit ?? '';
 
         return (
           <OfferAssetRow
@@ -333,7 +336,6 @@ export function AssetSelector({
                 className={cn(
                   'h-12 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0',
                   offering && 'pr-11',
-                  byPrice && 'pr-28',
                 )}
                 placeholder={byPrice ? t`Price` : t`Amount`}
                 value={byPrice ? (price?.value ?? '') : amount}
@@ -344,27 +346,12 @@ export function AssetSelector({
                     price?.setValue(values.value);
                   }
                 }}
-                precision={byPrice ? 12 : tokenInputPrecision(assetId)}
+                precision={
+                  byPrice ? PRICE_PRECISION : tokenInputPrecision(assetId)
+                }
                 hideMaxButton
                 autoFocus={tokenIds[i] === focusId}
               />
-              {price && byPrice && (
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  className='absolute right-1.5 top-1/2 h-8 max-w-[6.5rem] -translate-y-1/2 gap-1 px-2 font-normal text-muted-foreground hover:text-foreground'
-                  onClick={price.flip}
-                  aria-label={t`Price in ${priceUnit}. Enter it the other way round`}
-                  title={t`Enter the price the other way round`}
-                >
-                  <span className='truncate'>{priceUnit}</span>
-                  <ArrowLeftRight
-                    className='h-3 w-3 shrink-0'
-                    aria-hidden='true'
-                  />
-                </Button>
-              )}
               {offering && (
                 <Button
                   type='button'
@@ -485,13 +472,14 @@ export function AssetSelector({
 
 /** Switches a swap's requested token between an amount and a price. */
 function PriceFooter({ control }: { control: SwapPriceControl }) {
+  const priceUnit = control.unit;
   const modes = [
     { byPrice: false, label: t`Amount` },
     { byPrice: true, label: t`Price` },
   ];
 
   return (
-    <OfferAssetRowFooter className='justify-between'>
+    <OfferAssetRowFooter className='flex-wrap justify-between'>
       <div
         role='group'
         aria-label={t`Enter as`}
@@ -516,7 +504,22 @@ function PriceFooter({ control }: { control: SwapPriceControl }) {
           </button>
         ))}
       </div>
-      <span className='truncate' aria-live='polite'>
+      {control.byPrice && (
+        <button
+          type='button'
+          className='inline-flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+          onClick={control.flip}
+          aria-label={t`Price in ${priceUnit}. Enter it the other way round`}
+          title={t`Enter the price the other way round`}
+        >
+          <span className='truncate'>{priceUnit}</span>
+          <ArrowLeftRight className='h-3 w-3 shrink-0' aria-hidden='true' />
+        </button>
+      )}
+      <span
+        className={cn('truncate', control.byPrice && 'ml-auto')}
+        aria-live='polite'
+      >
         {control.byPrice
           ? control.priceAmount && `= ${control.priceAmount}`
           : control.amountsPrice}
