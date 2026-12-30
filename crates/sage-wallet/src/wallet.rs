@@ -326,6 +326,14 @@ impl Wallet {
         selected_coin_ids.extend(excluded_coin_ids);
 
         for &id in deltas.ids() {
+            // A pass-through NFT comes from the offer. Wallet-selected NFTs still need
+            // the current unspent coin lookup, even if a caller supplied a coin ID.
+            if let Some(nft) = spends.nfts.get(&id)
+                && nft.last()?.kind.is_settlement()
+            {
+                continue;
+            }
+
             let delta = deltas.get(&id).copied().unwrap_or_default();
             let required_amount = delta.output.saturating_sub(delta.input);
 
@@ -346,10 +354,6 @@ impl Wallet {
                         spends.add(coin);
                     }
                 }
-                Id::Existing(_)
-                    if spends.dids.contains_key(&id)
-                        || spends.nfts.contains_key(&id)
-                        || spends.options.contains_key(&id) => {}
                 Id::Existing(asset_id) => match self.db.asset_kind(asset_id).await? {
                     Some(AssetKind::Token) => {
                         if required_amount == 0

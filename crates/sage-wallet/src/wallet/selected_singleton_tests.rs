@@ -1,19 +1,16 @@
-//! Singletons the caller has already selected are spent as selected.
-//!
-//! `select_spends` skips the wallet lookup for a DID, NFT or option that is already in `spends`,
-//! rather than fetching it again and replacing the caller's spend. Taking an offer relies on this
-//! for NFTs that come from the offer instead of the wallet, which the aggregate offer tests cover.
-//! It also applies to every transaction builder that passes selected coins to `Wallet::spend`, so
-//! these tests check that sending a selected singleton the wallet owns still works. They pass
-//! with or without the skip.
+//! Wallet-selected singletons still require an ownership check. Only NFTs supplied by
+//! offer settlement may bypass it, as covered by the aggregate royalty tests.
 
 use chia_wallet_sdk::{chia::puzzle_types::nft::NftMetadata, driver::OptionType, prelude::*};
+use indexmap::indexmap;
 use test_log::test;
 
-use crate::{TestWallet, WalletNftMint, WalletOptionMint};
+use crate::{
+    Offered, Requested, TestWallet, WalletError, WalletNftMint, WalletOptionMint, combine_offers,
+};
 
 #[test(tokio::test)]
-async fn test_send_selected_nft() -> anyhow::Result<()> {
+async fn test_send_selected_nft_and_reject_stale_offer() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(2).await?;
     let mut bob = alice.next(0).await?;
 
@@ -70,6 +67,24 @@ async fn test_send_selected_nft() -> anyhow::Result<()> {
     assert!(alice.wallet.db.nft(launcher_id).await?.is_none());
     assert!(bob.wallet.db.nft(launcher_id).await?.is_some());
 
+    // The original coin is still in Alice's history, but she can no longer offer it.
+    let result = alice
+        .wallet
+        .make_offer(
+            Offered {
+                nfts: vec![launcher_id],
+                selected_coin_ids: vec![coin_id],
+                ..Default::default()
+            },
+            Requested {
+                xch: 100,
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+    assert!(matches!(result, Err(WalletError::MissingNft(id)) if id == launcher_id));
+
     Ok(())
 }
 
@@ -118,9 +133,10 @@ async fn test_send_selected_did() -> anyhow::Result<()> {
 }
 
 #[test(tokio::test)]
-async fn test_send_selected_option() -> anyhow::Result<()> {
+async fn test_send_selected_option_and_reject_pass_through() -> anyhow::Result<()> {
     let mut alice = TestWallet::new(1001).await?;
     let mut bob = alice.next(0).await?;
+    let carol = bob.next(100).await?;
 
     let (coin_spends, asset_id) = alice.wallet.issue_cat(1000, 0, None).await?;
     alice.transact(coin_spends).await?;
@@ -176,6 +192,47 @@ async fn test_send_selected_option() -> anyhow::Result<()> {
 
     assert!(alice.wallet.db.option(launcher_id).await?.is_none());
     assert!(bob.wallet.db.option(launcher_id).await?.is_some());
+
+    // An option supplied by settlement must not get the pass-through NFT exemption.
+    let info = bob
+        .wallet
+        .db
+        .offer_option_info(launcher_id)
+        .await?
+        .expect("missing option info");
+    let sale = bob
+        .wallet
+        .make_offer(
+            Offered {
+                options: vec![launcher_id],
+                ..Default::default()
+            },
+            Requested {
+                xch: 50,
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    let bid = carol
+        .wallet
+        .make_offer(
+            Offered {
+                xch: 100,
+                ..Default::default()
+            },
+            Requested {
+                options: indexmap! { launcher_id => info },
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    let result = alice
+        .wallet
+        .take_offer(combine_offers(&[sale, bid])?, 0)
+        .await;
+    assert!(matches!(result, Err(WalletError::MissingOption(id)) if id == launcher_id));
 
     Ok(())
 }
