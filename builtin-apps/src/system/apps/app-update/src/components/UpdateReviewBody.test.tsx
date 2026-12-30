@@ -73,7 +73,7 @@ function review({
   required = 'wallet.get_contacts',
   level = 'readOnly' as string | null,
   has = nowhere,
-  keeps = has,
+  keeps = undefined as Network | undefined,
   damaged = false,
   reads = [] as string[],
   adds = nowhere,
@@ -86,7 +86,7 @@ function review({
     },
   };
   const pendingUpdate = {
-    kept: { level, capabilities: reads, network: keeps },
+    kept: { level, capabilities: reads, network: keeps ?? has },
     manifest,
     manifestHash: 'hash',
     decision: {
