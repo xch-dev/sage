@@ -392,18 +392,26 @@ async fn test_forged_reserved_coins() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Many kinds of assets at once, including a revocable token.
 #[test(tokio::test)]
 async fn test_reserve_many_kinds_of_assets() -> anyhow::Result<()> {
+    reserve_many_kinds_of_assets(false).await
+}
+
+#[test(tokio::test)]
+async fn test_reject_reserved_nft_trade_with_revocable_royalty() -> anyhow::Result<()> {
+    reserve_many_kinds_of_assets(true).await
+}
+
+async fn reserve_many_kinds_of_assets(revocable: bool) -> anyhow::Result<()> {
     let mut alice = TestWallet::new(4000).await?;
     let paid = issue(&mut alice).await?;
     let (_vault, mut wallet) = open_vault(&alice, &[2000]).await?;
     let keys = [key(1).sk];
 
-    let hidden = wallet.puzzle_hash;
-    let (coin_spends, revocable) = wallet
+    let hidden = revocable.then_some(wallet.puzzle_hash);
+    let (coin_spends, token) = wallet
         .wallet
-        .issue_cat_with_hidden_puzzle_hash(500, 0, None, Some(hidden))
+        .issue_cat_with_hidden_puzzle_hash(500, 0, None, hidden)
         .await?;
     transact_for_vault(&wallet, coin_spends, &keys).await?;
     wait_for_sync(&mut wallet).await?;
@@ -442,7 +450,7 @@ async fn test_reserve_many_kinds_of_assets() -> anyhow::Result<()> {
     };
     let offered = Offered {
         xch: 200,
-        cats: indexmap! { revocable => 100 },
+        cats: indexmap! { token => 100 },
         nfts: vec![mine[0].info.launcher_id],
         fee: 7,
         ..Default::default()
@@ -497,28 +505,37 @@ async fn test_reserve_many_kinds_of_assets() -> anyhow::Result<()> {
         .fold(assertions[0].clone(), |a, b| {
             a.intersection(b).copied().collect()
         });
-    // The CAT, the NFT, and royalties in XCH and in the revocable token.
+    // The CAT, the NFT, and royalties in XCH and in the offered token.
     assert!(common.len() >= 4);
 
-    let taken = take(&alice, &offer).await?;
-    assert!(is_accepted(&alice, taken.clone()).await?);
+    let taken = if revocable {
+        // Settlement announcements cannot prove a revocable royalty was paid.
+        assert!(matches!(
+            alice.wallet.take_offer(offer.clone(), 0).await,
+            Err(WalletError::UnverifiedAggregatePayment)
+        ));
+        None
+    } else {
+        let taken = take(&alice, &offer).await?;
+        assert!(is_accepted(&alice, taken.clone()).await?);
 
-    // Any of the coins alone, with its own payments left as they are, isn't enough.
-    for index in 0..taken.coin_spends.len() {
-        let mut less = taken.clone();
-        less.coin_spends.remove(index);
-        assert!(!is_accepted(&alice, less).await?, "without {index}");
-    }
+        // Any of the coins alone, with its own payments left as they are, isn't enough.
+        for index in 0..taken.coin_spends.len() {
+            let mut less = taken.clone();
+            less.coin_spends.remove(index);
+            assert!(!is_accepted(&alice, less).await?, "without {index}");
+        }
+        Some(taken)
+    };
 
     let coin_spends = wallet.wallet.cancel_offer(offer, 0).await?;
     transact_for_vault(&wallet, coin_spends, &keys).await?;
     wait_for_status(&wallet, offer_id, OfferStatus::Cancelled).await?;
     wait_for_sync(&mut wallet).await?;
-    assert_eq!(
-        wallet.wallet.db.selectable_cat_balance(revocable).await?,
-        500
-    );
-    assert!(!is_accepted(&alice, taken).await?);
+    assert_eq!(wallet.wallet.db.selectable_cat_balance(token).await?, 500);
+    if let Some(taken) = taken {
+        assert!(!is_accepted(&alice, taken).await?);
+    }
     Ok(())
 }
 
