@@ -1,14 +1,17 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use chia_wallet_sdk::prelude::*;
 use futures_lite::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use sage_assets::{Data, HEDGE_DELAY, RaceOptions, base64_data_uri, nft_sources, race_sources};
 use sage_database::{Database, DatabaseTx, FileUri, NftMetadataInfo, ResizedImageKind};
-use tokio::{sync::mpsc, time::sleep};
+use tokio::{
+    sync::{Mutex, mpsc},
+    time::{sleep, timeout},
+};
 use tracing::{debug, info, warn};
 
-use crate::{SyncEvent, WalletError, compute_nft_info};
+use crate::{ClvmFetch, PeerState, SyncEvent, WalletError, compute_nft_info, fetch_clvm_uris};
 use chia_wallet_sdk::types::TESTNET11_CONSTANTS;
 use sage_config::Network;
 
@@ -18,14 +21,21 @@ const FETCH_DEADLINE: Duration = Duration::from_mins(1);
 #[derive(Debug)]
 pub struct NftUriQueue {
     db: Database,
+    state: Arc<Mutex<PeerState>>,
     sync_sender: mpsc::Sender<SyncEvent>,
     network: Network,
 }
 
 impl NftUriQueue {
-    pub fn new(db: Database, sync_sender: mpsc::Sender<SyncEvent>, network: Network) -> Self {
+    pub fn new(
+        db: Database,
+        state: Arc<Mutex<PeerState>>,
+        sync_sender: mpsc::Sender<SyncEvent>,
+        network: Network,
+    ) -> Self {
         Self {
             db,
+            state,
             sync_sender,
             network,
         }
@@ -54,11 +64,10 @@ impl NftUriQueue {
         }
 
         let mut futures = FuturesUnordered::new();
-        let testnet = self.network.genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
 
         for (hash, items) in groups {
             let has_data = self.db.file_has_data(hash).await?;
-            futures.push(fetch_file(hash, items, has_data, testnet));
+            futures.push(self.fetch_file(hash, items, has_data));
         }
 
         while let Some(fetched) = futures.next().await {
@@ -83,6 +92,51 @@ impl NftUriQueue {
 
         Ok(())
     }
+
+    /// Fetches a file from the web (see [`fetch_file`]), and if the right one isn't there, from
+    /// the blockchain, for NFTs that have a `clvm://` URI.
+    async fn fetch_file(&self, hash: Bytes32, items: Vec<FileUri>, has_data: bool) -> Fetched {
+        let testnet = self.network.genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
+        let uris: Vec<String> = items.into_iter().map(|item| item.uri).collect();
+
+        let fetched = fetch_file(hash, uris.clone(), has_data, testnet).await;
+
+        if matches!(fetched.data, Some((_, true))) {
+            return fetched;
+        }
+
+        self.fetch_file_on_chain(uris, fetched).await
+    }
+
+    /// `fetched` is what came of fetching the file from the web.
+    async fn fetch_file_on_chain(&self, uris: Vec<String>, fetched: Fetched) -> Fetched {
+        let genesis_challenge = self.network.genesis_challenge;
+        let testnet = genesis_challenge == TESTNET11_CONSTANTS.genesis_challenge;
+        let hash = fetched.hash;
+
+        let on_chain = timeout(
+            FETCH_DEADLINE,
+            fetch_clvm_uris(&self.state, genesis_challenge, &uris, hash),
+        )
+        .await
+        .unwrap_or(ClvmFetch::TryLater);
+
+        match on_chain {
+            ClvmFetch::Found(download) => Fetched {
+                hash,
+                data: Some((download.into_data(testnet).await, true)),
+                checked_uris: uris,
+                failed_uris: Vec::new(),
+            },
+            ClvmFetch::NotFound => fetched,
+            // Don't count this against the URIs, since it's down to a temporary problem.
+            ClvmFetch::TryLater => Fetched {
+                checked_uris: uris,
+                failed_uris: Vec::new(),
+                ..fetched
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -100,9 +154,7 @@ struct Fetched {
 /// If `has_data` is set, a file that doesn't match its hash has already been
 /// saved, and this is a periodic retry to see if the right file has become
 /// available (for example, after MintGarden archives it).
-async fn fetch_file(hash: Bytes32, items: Vec<FileUri>, has_data: bool, testnet: bool) -> Fetched {
-    let uris: Vec<String> = items.into_iter().map(|item| item.uri).collect();
-
+async fn fetch_file(hash: Bytes32, uris: Vec<String>, has_data: bool, testnet: bool) -> Fetched {
     let outcome = race_sources(
         nft_sources(&uris, hash),
         RaceOptions {
@@ -222,4 +274,74 @@ async fn save_data(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sage_config::TESTNET11;
+
+    use super::*;
+    use crate::{
+        TestWallet,
+        clvm_uri::tests::{index, page, publish, uri},
+    };
+
+    #[tokio::test]
+    async fn counts_only_failures_that_are_not_temporary() -> anyhow::Result<()> {
+        let test = TestWallet::new(0).await?;
+        let (sync_sender, _receiver) = mpsc::channel(1);
+        let queue = NftUriQueue::new(
+            test.wallet.db.clone(),
+            test.state.clone(),
+            sync_sender,
+            TESTNET11.clone(),
+        );
+
+        // This program returns the name.
+        let program = publish(&test, page(&[0x02])?).await?;
+        let index = publish(&test, index(&[&[program]])?).await?;
+        let there = vec!["https://example.invalid".to_string(), uri(index, "7.json")];
+        let missing = vec![uri(Bytes32::new([0xee; 32]), "7.json")];
+
+        let failed = |hash, uris: &[String]| Fetched {
+            hash,
+            data: None,
+            checked_uris: Vec::new(),
+            failed_uris: uris.to_vec(),
+        };
+        let right = sage_assets::Download::from_named_blob(b"7.json".to_vec(), "").hash;
+
+        let fetched = queue
+            .fetch_file_on_chain(there.clone(), failed(right, &there))
+            .await;
+        let (data, is_hash_match) = fetched.data.unwrap();
+        assert_eq!(data.blob, b"7.json");
+        assert_eq!(data.mime_type, "application/json");
+        assert!(is_hash_match);
+        assert_eq!(fetched.checked_uris, there);
+        assert!(fetched.failed_uris.is_empty());
+
+        // The file isn't on chain either.
+        for (hash, uris) in [(Bytes32::default(), &there), (right, &missing)] {
+            let fetched = queue
+                .fetch_file_on_chain(uris.clone(), failed(hash, uris))
+                .await;
+            assert!(fetched.data.is_none());
+            assert!(fetched.checked_uris.is_empty());
+            assert_eq!(fetched.failed_uris, *uris);
+        }
+
+        // It may be, but there's nobody to ask.
+        test.state.lock().await.reset();
+        tokio::time::pause();
+        let unknown = vec![uri(Bytes32::new([0xef; 32]), "7.json")];
+        let fetched = queue
+            .fetch_file_on_chain(unknown.clone(), failed(right, &unknown))
+            .await;
+        assert!(fetched.data.is_none());
+        assert_eq!(fetched.checked_uris, unknown);
+        assert!(fetched.failed_uris.is_empty());
+
+        Ok(())
+    }
 }

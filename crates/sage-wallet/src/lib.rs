@@ -1,4 +1,5 @@
 mod child_kind;
+mod clvm_uri;
 mod coin_kind;
 mod database;
 mod error;
@@ -12,6 +13,7 @@ mod wallet_peer;
 mod xchandles;
 
 pub use child_kind::*;
+pub use clvm_uri::*;
 pub use coin_kind::*;
 pub use database::*;
 pub use error::*;
