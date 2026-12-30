@@ -10,6 +10,7 @@ import BigNumber from 'bignumber.js';
 const PreciseNumber = BigNumber.clone({
   DECIMAL_PLACES: 50,
   EXPONENTIAL_AT: 1e9,
+  STRICT: false,
 });
 
 /** The most decimal places a price can have. */

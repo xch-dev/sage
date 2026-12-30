@@ -507,7 +507,7 @@ function PriceFooter({ control }: { control: SwapPriceControl }) {
       {control.byPrice && (
         <button
           type='button'
-          className='inline-flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+          className='inline-flex min-w-0 items-center gap-1 rounded-sm py-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
           onClick={control.flip}
           aria-label={t`Price in ${priceUnit}. Enter it the other way round`}
           title={t`Enter the price the other way round`}

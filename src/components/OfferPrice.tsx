@@ -54,7 +54,7 @@ export function SwapPriceLabel({
       }}
       title={t`Show the price the other way round`}
     >
-      <span className='truncate'>{text}</span>
+      <span className='text-left [overflow-wrap:anywhere]'>{text}</span>
       <ArrowLeftRight
         className='h-3 w-3 shrink-0 text-muted-foreground'
         aria-hidden='true'

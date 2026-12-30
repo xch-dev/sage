@@ -2,7 +2,7 @@ import { Asset, OfferAsset, PartialOfferSummary } from '@/bindings';
 import { OfferState } from '@/state';
 import { i18n } from '@lingui/core';
 import BigNumber from 'bignumber.js';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   applyOfferPrice,
   flippedPrice,
@@ -174,6 +174,33 @@ describe('priceFromAmounts', () => {
 });
 
 describe('very small prices', () => {
+  // 1 mojo for 16 quadrillion tokens.
+  const tiny = () => {
+    const swap = summarySwap({
+      maker: [side(usdc, 16)],
+      taker: [side(xch, 1)],
+    });
+    if (!swap) throw new Error('expected a swap');
+    swap.offered.amount = BigNumber('16000000000000000');
+    return formatQuote(quoteFor(swap, true));
+  };
+  const shown = `0.${'0'.repeat(28)}63 XCH per USDC`;
+
+  it('shows a price below 20 decimal places', () => {
+    expect(tiny()).toBe(shown);
+  });
+
+  it('shows it in a webview that formats at most 20 decimal places', () => {
+    const format = vi
+      .spyOn(Number.prototype, 'toLocaleString')
+      .mockImplementation(() => {
+        throw new RangeError('maximumFractionDigits value is out of range.');
+      });
+    expect(tiny()).toBe(shown);
+    expect(format).toHaveBeenCalled();
+    format.mockRestore();
+  });
+
   it('survives being worked out, turned round and applied', () => {
     // 0.001 XCH for 10 billion tokens.
     const value = priceFromAmounts('10000000000', '0.001', true);
