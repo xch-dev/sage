@@ -4880,7 +4880,7 @@ export type UserSageAppPendingUpdateDecisionReviewView = { requiredUserGrantable
 export type UserSageAppPendingUpdateDecisionView = { kind: "apply" } | ({ kind: "review" } & UserSageAppPendingUpdateDecisionReviewView)
 export type UserSageAppPendingUpdateView = { appUrl: SageAppUrl; manifestHash: string; manifest: SageAppPackageManifest; 
 /**
- * What the app has after the update, before what the user agrees to in the review.
+ * What the app keeps after the update, and the websites that the update requires.
  */
 kept: SageGrantedPermissionsInput; decision: UserSageAppPendingUpdateDecisionView }
 export type UserSageAppSource = { kind: "zip" } | { kind: "url"; app_url: SageAppUrl }

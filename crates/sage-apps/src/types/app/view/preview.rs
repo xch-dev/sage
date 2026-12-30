@@ -13,7 +13,7 @@ pub struct UserSageAppPendingUpdateView {
     app_url: SageAppUrl,
     manifest_hash: String,
     manifest: SageAppPackageManifest,
-    /// What the app has after the update, before what the user agrees to in the review.
+    /// What the app keeps after the update, and the websites that the update requires.
     kept: SageGrantedPermissionsInput,
     decision: UserSageAppPendingUpdateDecisionView,
 }
