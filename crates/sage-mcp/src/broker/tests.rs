@@ -766,28 +766,48 @@ async fn a_withheld_send_may_have_been_sent() {
     assert!(error.message.contains(MAY_HAVE_BEEN_SENT));
 }
 
-#[tokio::test]
-async fn reopening_the_wallet_closes_handle_approvals_without_a_retry() {
-    let f = Fixture::new().await;
-    let mut args = send("1");
-    args["address"] = json!("@alice");
-    let id = f.ask("send_xch", &args).await;
-    f.sage.write().await.switch_wallet().await.unwrap();
-    assert!(f.waiting().await.is_empty());
-    assert_eq!(f.code(&id).await, "wallet_changed");
+/// Calls whose approval ends with the wallet session.
+fn bound_to_session() -> [(&'static str, Value); 2] {
+    let mut handle = send("1");
+    handle["address"] = json!("@alice");
+    let offer = json!({
+        "offerAsset": { "amount": 1000 },
+        "requestAsset": { "assetId": "cd".repeat(32), "amount": 10 },
+    });
+    [("send_xch", handle), ("create_partial_offer", offer)]
 }
 
 #[tokio::test]
-async fn reopening_the_wallet_does_not_join_a_stale_handle_approval() {
+async fn reopening_the_wallet_closes_session_approvals_without_a_retry() {
     let f = Fixture::new().await;
-    let mut args = send("1");
-    args["address"] = json!("@alice");
-    let first = f.ask("send_xch", &args).await;
-    f.sage.write().await.switch_wallet().await.unwrap();
-    let second = f.ask("send_xch", &args).await;
-    assert_ne!(first, second);
-    assert_eq!(f.code(&first).await, "wallet_changed");
-    assert_eq!(f.waiting().await, [second]);
+    for (tool, args) in bound_to_session() {
+        let id = f.ask(tool, &args).await;
+        f.sage.write().await.switch_wallet().await.unwrap();
+        assert!(f.waiting().await.is_empty(), "{tool}");
+        assert_eq!(f.code(&id).await, "wallet_changed", "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn reopening_the_wallet_does_not_join_a_stale_session_approval() {
+    let f = Fixture::new().await;
+    for (tool, args) in bound_to_session() {
+        let first = f.ask(tool, &args).await;
+        assert_eq!(f.ask(tool, &args).await, first, "{tool}");
+        f.sage.write().await.switch_wallet().await.unwrap();
+        let second = f.ask(tool, &args).await;
+        assert_ne!(first, second, "{tool}");
+        assert_eq!(f.code(&first).await, "wallet_changed", "{tool}");
+        assert_eq!(f.waiting().await, [second.clone()], "{tool}");
+
+        // The new offer belongs to the open session, so approving it isn't refused for that.
+        let decision = match tool {
+            "send_xch" => Decision::Reject,
+            _ => approve(),
+        };
+        f.broker.resolve(&second, decision).unwrap();
+        assert_ne!(f.code(&second).await, "wallet_changed", "{tool}");
+    }
 }
 
 #[tokio::test]

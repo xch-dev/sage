@@ -5,7 +5,8 @@ use sage_api::{
     GetSecretKey, MakeOffer, SendXch, SignCoinSpends, wallet_connect::SignMessageWithPublicKey,
 };
 use sage_auth::{
-    Approval, ApprovalChange, ApprovalRequest, CallerSource, Gate, GateError, Pending, Session,
+    Approval, ApprovalChange, ApprovalRequest, CallerSource, Gate, GateError, Pending, Refusal,
+    Session,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +50,21 @@ impl WalletCall {
                 "cats": serde_json::to_value(&royalties.cats)?,
             })),
         }
+    }
+
+    /// Whether an approval is only good until the wallet is closed, even if it's opened again.
+    pub fn needs_same_session(&self, needed: &ApprovalRequest) -> bool {
+        needed.handle_wallet.is_some() || matches!(self, Self::CreatePartialOffer(_))
+    }
+
+    /// Checks that the wallet in use is still the one the approval is for.
+    pub async fn check_wallet(&self, gate: &Gate, needed: &ApprovalRequest) -> Result<(), Refusal> {
+        gate.lookups().check_approval_wallet(needed).await?;
+        if let Self::CreatePartialOffer(offer) = self {
+            let lookups = gate.lookups();
+            lookups.check_partial_offer_wallet(&offer.wallet).await?;
+        }
+        Ok(())
     }
 
     /// What the user is shown.
@@ -221,8 +237,7 @@ pub async fn ask_for_approval(
 ) -> Result<Started, MethodError> {
     let body = call.approval_body(gate, &needed).await;
 
-    gate.lookups()
-        .check_approval_wallet(&needed)
+    call.check_wallet(gate, &needed)
         .await
         .map_err(|_| MethodError::wallet_changed())?;
 

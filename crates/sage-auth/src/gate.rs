@@ -440,7 +440,24 @@ impl Lookups {
 #[derive(Debug, Clone)]
 pub struct PartialOfferWallet(std::sync::Weak<sage_wallet::Wallet>);
 
+impl PartialOfferWallet {
+    fn check(&self, sage: &Sage) -> Result<(), Refusal> {
+        let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
+        if !self.0.ptr_eq(&Arc::downgrade(&current)) {
+            return Err(Refusal::WalletChanged);
+        }
+        Ok(())
+    }
+}
+
 impl Lookups {
+    pub async fn check_partial_offer_wallet(
+        self,
+        wallet: &PartialOfferWallet,
+    ) -> Result<(), Refusal> {
+        wallet.check(&*self.0.sage.read().await)
+    }
+
     pub async fn partial_offer_wallet(self) -> Result<PartialOfferWallet, GateError> {
         let sage = self.0.sage.read().await;
         Ok(PartialOfferWallet(Arc::downgrade(&sage.wallet()?)))
@@ -455,10 +472,7 @@ impl Session {
         revocable: bool,
     ) -> Result<sage_api::MakePartialOfferResponse, GateError> {
         let sage = self.sage.read().await;
-        let current = sage.wallet().map_err(|_| Refusal::WalletChanged)?;
-        if !wallet.0.ptr_eq(&Arc::downgrade(&current)) {
-            return Err(Refusal::WalletChanged.into());
-        }
+        wallet.check(&sage)?;
         let allowed = allow(
             &self.subject,
             self.approval,
