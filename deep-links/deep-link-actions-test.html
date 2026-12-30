@@ -161,7 +161,10 @@
       <code>/Applications</code> build receives links. The offer defaults are a
       real dexie.space offer (it may since have been taken, but still opens for
       viewing); set the asset id to a CAT your wallet holds. The "Expected"
-      column describes what Sage should do.
+      column describes what Sage should do once you choose Open in its "Open
+      this link?" prompt. Links expected to fail show their message without
+      asking, except a different network or an unknown asset, which show it
+      after.
     </p>
 
     <section>
@@ -289,6 +292,17 @@ memos=test memo</textarea>
             link('take_offer', [['offer', v.offer]]),
             OK,
             'Offer view',
+          ],
+          [
+            'Partial offer string (made up)',
+            link('take_offer', [
+              [
+                'offer',
+                'partial1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9gznt5',
+              ],
+            ]),
+            ERR,
+            'Asks first, then an error, since no such offer exists',
           ],
           [
             'Raw offer + fee',

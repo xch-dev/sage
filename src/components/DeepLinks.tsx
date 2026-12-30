@@ -12,7 +12,7 @@ import { useDeepLink } from '@/hooks/useDeepLink';
 import { DeepLink } from '@/lib/deepLink';
 import { Trans } from '@lingui/react/macro';
 
-/** Handles `sage:` links, asking before one from outside Sage opens. */
+/** Handles `sage:` links, asking before opening one the user may not expect. */
 export function DeepLinks() {
   const { linkToConfirm, confirmLink, dismissLink } = useDeepLink();
   const hasTurn = usePromptTurn(
@@ -29,9 +29,12 @@ export function DeepLinks() {
             <Trans>Open this link?</Trans>
           </DialogTitle>
           <DialogDescription asChild>
-            <div className='space-y-2 break-words'>
+            <div className='space-y-2'>
               <p>
                 <LinkRequest link={linkToConfirm} />
+              </p>
+              <p className='line-clamp-3 break-all font-mono text-xs text-foreground'>
+                {linkTarget(linkToConfirm)}
               </p>
               <p>
                 <Trans>
@@ -41,7 +44,7 @@ export function DeepLinks() {
             </div>
           </DialogDescription>
         </DialogHeader>
-        <DialogFooter className='gap-2'>
+        <DialogFooter>
           {/* First, so that it has focus and a stray Enter doesn't open the link */}
           <Button variant='outline' onClick={dismissLink}>
             <Trans>Cancel</Trans>
@@ -55,31 +58,41 @@ export function DeepLinks() {
   );
 }
 
+/** What tells one link from another, so the user knows which one they agree to. */
+function linkTarget(link: DeepLink) {
+  switch (link.action) {
+    case 'send':
+      return link.address;
+    case 'take_offer':
+      return link.offer;
+    case 'install_app':
+      return link.url;
+  }
+}
+
 function LinkRequest({ link }: { link: DeepLink }) {
   switch (link.action) {
     case 'send':
       return (
         <Trans>
-          A link from outside Sage wants to fill in a payment. You can check it
+          This link fills in a payment to the address below. You can check it
           before sending anything.
         </Trans>
       );
     case 'take_offer':
       return (
         <Trans>
-          A link from outside Sage wants to show you an offer. Sage may load
-          images from addresses the offer&apos;s maker chose, which can reveal
-          your IP address to them.
+          This link shows you the offer below. Sage may load images from
+          addresses the offer&apos;s maker chose, which can reveal your IP
+          address to them.
         </Trans>
       );
-    case 'install_app': {
-      const { url } = link;
+    case 'install_app':
       return (
         <Trans>
-          A link from outside Sage wants to install the app at {url}. You can
-          review it before installing anything.
+          This link installs the app below. You can review it before installing
+          anything.
         </Trans>
       );
-    }
   }
 }

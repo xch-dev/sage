@@ -282,15 +282,13 @@ pub fn run() {
     let mut tauri_builder = tauri::Builder::default();
 
     // The single instance plugin has to be registered before every other plugin. Its lock is
-    // keyed on the app identifier rather than the root, so it's skipped with `SAGE_ROOT` set,
+    // keyed on the app identifier rather than the root, so it's skipped with another root set,
     // which would otherwise stop instances using different roots from running side by side.
     // Deep links launched by the OS don't carry `SAGE_ROOT`, so they go to the default root.
     // Debug builds share the installed app's identifier, so on macOS, where links don't need
     // the lock, they skip it rather than exit whenever the installed app is running.
     #[cfg(not(mobile))]
-    if sage_config::sage_root_override().is_none()
-        && !cfg!(all(debug_assertions, target_os = "macos"))
-    {
+    if uses_default_root() && !cfg!(all(debug_assertions, target_os = "macos")) {
         if cfg!(debug_assertions) {
             eprintln!("Exits here if Sage is already running. Set SAGE_ROOT to run beside it.");
         }
@@ -503,6 +501,14 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Whether `SAGE_ROOT` is unset, or points at the default root.
+#[cfg(not(mobile))]
+fn uses_default_root() -> bool {
+    sage_config::sage_root_override().is_none_or(|root| {
+        sage_config::default_sage_root().is_some_and(|default| is_same_path(&root, &default))
+    })
 }
 
 /// Returns the root set by `SAGE_ROOT`, unless it's the default root.

@@ -22,6 +22,11 @@ pub fn sage_root() -> Option<PathBuf> {
     resolve_sage_root(sage_root_override(), dirs::data_dir())
 }
 
+/// Returns the root used without `SAGE_ROOT`.
+pub fn default_sage_root() -> Option<PathBuf> {
+    resolve_sage_root(None, dirs::data_dir())
+}
+
 fn parse_sage_root(value: Option<OsString>) -> Option<PathBuf> {
     value.filter(|value| !value.is_empty()).map(|value| {
         let root = PathBuf::from(value);

@@ -97,7 +97,7 @@ sage:install_app?url=https://xch.place
 
 ## Links inside Sage
 
-- **Confirmation:** a link from outside Sage, such as from a web page, asks "Open this link?" first. Opening it replaces the current page, and an offer can load images from addresses its maker chose, which reveals the user's IP address. Links scanned or pasted in Sage open straight away.
+- **Confirmation:** a link from outside Sage, such as from a web page, shows its address, offer or app and asks "Open this link?" first. A second link that arrives meanwhile is ignored. Opening it replaces the current page, and an offer can load images from addresses its maker chose, which reveals the user's IP address. A link scanned or pasted in Sage opens straight away if it's what the page is for: a `send` link on the send page, or a `take_offer` link on the offers pages. Any other asks too.
 - **Notice:** pages opened by a `send` or `take_offer` link show an "Opened from a link" notice, so prefilled details aren't mistaken for the user's own.
 - **Scanning and pasting:** a `sage:` link scanned from a QR code, read from an image, or pasted with a field's paste button is handled like any other link, rather than being put into the field. That lets one QR code work with a phone camera and with Sage's own scanner.
 - **Copy Sage link:** the Receive dialog has a "Copy Sage link" button that builds `sage:send?address=<receive address>` (plus `asset_id` for a CAT). The saved-offer menu has "Copy Sage link" for `sage:take_offer?offer=...`, disabled when the offer is too large for a link. Both separate parameters with `%26`, so they work on Android as-is.
@@ -140,7 +140,7 @@ The consequence is that the `%26` form cannot carry a literal `&` inside a memo 
 
 Without `SAGE_ROOT`, a second launch of Sage on Windows, Linux or macOS exits and hands its arguments, including any link, to the running instance, which comes to the front. That's how a link reaches an already-running Sage on Windows and Linux.
 
-That lock is keyed on the app identifier rather than the root, so it's skipped when `SAGE_ROOT` is set, and instances using different roots can still run side by side. Debug builds share the installed app's identifier. On macOS they skip the lock, so one started beside the installed Sage says that Sage is already running instead of quitting silently. On Windows and Linux they keep it, since links need it, and log a line before they exit. Set `SAGE_ROOT` to run a debug build beside the installed app.
+That lock is keyed on the app identifier rather than the root, so it's skipped when `SAGE_ROOT` points anywhere but the default root, and instances using different roots can still run side by side. Debug builds share the installed app's identifier. On macOS they skip the lock, so one started beside the installed Sage says that Sage is already running instead of quitting silently. On Windows and Linux they keep it, since links need it, and log a line at startup saying so. Set `SAGE_ROOT` to run a debug build beside the installed app.
 
 Links opened by the OS don't carry `SAGE_ROOT`:
 

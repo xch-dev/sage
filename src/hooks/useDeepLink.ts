@@ -26,8 +26,10 @@ export function openInAppDeepLink(text: string): boolean {
 
 interface PendingLink {
   link: DeepLink;
-  /** Ask first, for a link from outside Sage, such as a web page. */
-  confirm: boolean;
+  /** From outside Sage, such as a web page, rather than scanned or pasted. */
+  external: boolean;
+  /** The user has agreed to open it. */
+  confirmed?: boolean;
 }
 
 /** Handles `sage:` deep links; per-platform setup is in deep-links/README.md. */
@@ -42,11 +44,11 @@ export function useDeepLink() {
     let isMounted = true;
 
     // The first actionable link wins; unusable ones before it get a toast
-    const queueFirstActionable = (urls: string[], confirm: boolean) => {
+    const queueFirstActionable = (urls: string[], external: boolean) => {
       for (const url of urls) {
         const result = parseDeepLinkUrl(url);
         if (result.ok) {
-          setPending({ link: result.link, confirm });
+          setPending({ link: result.link, external });
           return;
         }
 
@@ -58,7 +60,6 @@ export function useDeepLink() {
         }
       }
     };
-    // Scanning or pasting a link in Sage is already a choice to open it
     queueInAppLinks = (urls) => queueFirstActionable(urls, false);
 
     (async () => {
@@ -107,29 +108,52 @@ export function useDeepLink() {
       return;
     }
 
-    if (pending.confirm) setLinkToConfirm(pending.link);
-    else openDeepLink(pending.link, navigate);
-  }, [pending, isInitialized, wallet, navigate]);
+    const { link, external, confirmed } = pending;
+    if (link.action === 'take_offer' && !offersEnabled) {
+      toast.error(t`Offers aren't available in this version of Sage`);
+      return;
+    }
+    if (link.action === 'install_app' && !supportsSageApps) {
+      toast.error(t`Sage apps aren't supported on this device`);
+      return;
+    }
+
+    if (confirmed || (!external && isExpectedHere(link))) {
+      openDeepLink(link, navigate);
+    } else if (linkToConfirm) {
+      // Swapping it would let one link collect the answer meant for another
+      toast.info(t`Another link was ignored while this one is open`);
+    } else {
+      setLinkToConfirm(link);
+    }
+  }, [pending, isInitialized, wallet, navigate, linkToConfirm]);
 
   return {
     linkToConfirm,
     confirmLink: () => {
       setLinkToConfirm(null);
       // The wallet may have been logged out since the question was asked
-      if (linkToConfirm) setPending({ link: linkToConfirm, confirm: false });
+      if (linkToConfirm) {
+        setPending({ link: linkToConfirm, external: false, confirmed: true });
+      }
     },
     dismissLink: () => setLinkToConfirm(null),
   };
+}
+
+/** Whether a link that was scanned or pasted does what the current page is for. */
+function isExpectedHere(link: DeepLink) {
+  const page = window.location.hash.slice(1);
+  return (
+    (link.action === 'send' && page.startsWith('/wallet/send')) ||
+    (link.action === 'take_offer' && page.startsWith('/offers'))
+  );
 }
 
 async function openDeepLink(link: DeepLink, navigate: NavigateFunction) {
   if (link.action === 'install_app') {
     // The installer is a modal shown over the apps launchpad. Only the URL
     // field is prefilled; nothing is fetched until the user asks to review it.
-    if (!supportsSageApps) {
-      toast.error(t`Sage apps aren't supported on this device`);
-      return;
-    }
     navigate('/apps');
 
     // Starting the installer while it's open just returns the open one, which
@@ -150,11 +174,6 @@ async function openDeepLink(link: DeepLink, navigate: NavigateFunction) {
   }
 
   if (link.action === 'take_offer') {
-    if (!offersEnabled) {
-      toast.error(t`Offers aren't available in this version of Sage`);
-      return;
-    }
-
     // Every marketplace a link can name is mainnet-only. Raw offer strings
     // don't say which network they're for, so they can't be checked here.
     if (link.offer.startsWith('https://')) {

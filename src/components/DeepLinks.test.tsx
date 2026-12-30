@@ -61,6 +61,7 @@ describe('DeepLinks', () => {
   it('asks with Cancel focused, so a stray Enter opens nothing', () => {
     show();
     screen.getByText('Open this link?');
+    screen.getByText('xch1abc');
     expect(document.activeElement?.textContent).toBe('Cancel');
 
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
@@ -83,7 +84,7 @@ describe('DeepLinks', () => {
 
     mocks.link = { action: 'install_app', url: 'https://xch.place/' };
     show();
-    screen.getByText(/https:\/\/xch\.place\//);
+    screen.getByText('https://xch.place/');
   });
 
   it('waits its turn behind other prompts', () => {

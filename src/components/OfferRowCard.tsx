@@ -109,7 +109,7 @@ export function OfferRowCard({
             <span>
               <Trans>Copy Sage link</Trans>
               {record.offer && !offerLink && (
-                <span className='block text-xs text-muted-foreground'>
+                <span className='block text-xs'>
                   <Trans>Too large for a link</Trans>
                 </span>
               )}

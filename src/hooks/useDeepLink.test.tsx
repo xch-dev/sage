@@ -79,6 +79,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
+  window.location.hash = '';
   mocks.wallet = { wallet: {}, isInitialized: true };
   mocks.platform.supportsSageApps = true;
   mocks.features.offersEnabled = true;
@@ -165,6 +166,34 @@ describe('useDeepLink', () => {
       await act(async () => hook.result.current.dismissLink());
       expect(hook.result.current.linkToConfirm).toBeNull();
       expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('keeps asking about the first link when another arrives', async () => {
+      const hook = await mount();
+      const first = `sage:send?address=${XCH}&amount=1`;
+      await act(async () => mocks.onOpenUrl?.([first]));
+      await act(async () =>
+        mocks.onOpenUrl?.([`sage:send?address=${XCH}&amount=999`]),
+      );
+      expect(mocks.toast.info).toHaveBeenCalledWith(
+        'Another link was ignored while this one is open',
+      );
+      await act(async () => hook.result.current.confirmLink());
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith(
+          `/wallet/send/xch?address=${XCH}&amount=1`,
+          FROM_LINK,
+        ),
+      );
+      expect(mocks.navigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("doesn't ask about a link that can't open", async () => {
+      mocks.features.offersEnabled = false;
+      const hook = await mount();
+      await act(async () => mocks.onOpenUrl?.([link]));
+      expect(hook.result.current.linkToConfirm).toBeNull();
+      expect(mocks.toast.error).toHaveBeenCalledTimes(1);
     });
 
     it('opens nothing if the wallet was logged out meanwhile', async () => {
@@ -316,7 +345,20 @@ describe('useDeepLink', () => {
   });
 
   describe('openInAppDeepLink', () => {
-    it('opens a scanned or pasted sage: link without asking', async () => {
+    it('asks when a scanned or pasted link leaves the page it was for', async () => {
+      window.location.hash = '#/wallet/send/xch';
+      const hook = await mount();
+      act(() => {
+        openInAppDeepLink(
+          `sage:take_offer?url=${encodeURIComponent(OFFER_URL)}`,
+        );
+      });
+      expect(hook.result.current.linkToConfirm).not.toBeNull();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('opens a scanned or pasted sage: link the page is for without asking', async () => {
+      window.location.hash = '#/wallet/send/xch';
       const hook = await mount();
       let handled = false;
       act(() => {
