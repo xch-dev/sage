@@ -1,10 +1,6 @@
 use chia_wallet_sdk::{
     chia::puzzle_types::offer::{NotarizedPayment, Payment},
-    driver::{
-        ArbitrageSide, Deltas, FeeAction, PartialOfferBundle, TransferNftById,
-        calculate_royalty_payments, calculate_trade_price_amounts, calculate_trade_prices,
-        coin_amount, payable_trade_prices,
-    },
+    driver::{ArbitrageSide, Deltas, FeeAction, PartialOfferBundle, TransferNftById, coin_amount},
     prelude::*,
 };
 use itertools::Itertools;
@@ -100,6 +96,7 @@ impl Wallet {
         fee_actions: Vec<Action>,
     ) -> Result<TakenOffer, WalletError> {
         let arbitrage = offer.arbitrage();
+
         let change_puzzle_hash = self.change_p2_puzzle_hash().await?;
 
         // Make payments

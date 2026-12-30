@@ -63,8 +63,8 @@ use sage_api::{
     GetNftMetadataUpdater, GetNftThumbnail, GetOffer, GetOffers, GetPeers, GetPendingTransactions,
     GetSyncStatus, GetToken, GetVersion, GetWallet, HandleFilterMode, HandleStatus,
     HandleVerification, Id as ApiId, ImportOffer, ImportWallet, IssueCat, Login,
-    LookupAddressHandles, MakeOffer, MakePartialOffer, NewNftUri, NftUpdaterKind, NftUriKind, OfferAmount,
-    OfferAsset, OfferRecordStatus, ResolveHandle, Resync, SendXch, SignCoinSpends,
+    LookupAddressHandles, MakeOffer, MakePartialOffer, NewNftUri, NftUpdaterKind, NftUriKind,
+    OfferAmount, OfferAsset, OfferRecordStatus, ResolveHandle, Resync, SendXch, SignCoinSpends,
     SubmitTransaction, TakeOffer, UpdateCat, UpdateDid, UpdateNft, UpdateNftAction, UpdateOption,
     ViewCoinSpends, ViewOffer, wallet_connect::FilterUnlockedCoins,
 };
@@ -3009,6 +3009,7 @@ async fn test_take_combined_offer_with_pass_through_nft() -> Result<()> {
         amount: Amount::u64(amount),
     };
     let make_offer = |offered_assets, requested_assets| MakeOffer {
+        require_explicit_terms: false,
         confirmed_handles: Vec::new(),
         requested_assets,
         offered_assets,
