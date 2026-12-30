@@ -8,7 +8,7 @@ pub async fn update_app_wallet_scope_for_app(
     wallet_scope: SageAppWalletScope,
 ) -> anyhow::Result<()> {
     let apps_state = app_handle.state::<crate::AppsHostState>();
-    let manager = AppMutationManager::new(app_handle, &apps_state);
+    let manager = AppMutationManager::new(&apps_state);
 
     manager
         .mutate_shared_app(app, move |ctx| {

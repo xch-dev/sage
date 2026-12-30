@@ -218,7 +218,7 @@ async fn apply_permission_change(
         |(_, persistent)| persistent,
     );
 
-    let update_result = mutate_granted_permissions(app_handle, apps_state, app, change).await??;
+    let update_result = mutate_granted_permissions(apps_state, app, change).await??;
 
     emit_granted_permissions_change(app_handle, &app_id, update_result.change()).await;
 
@@ -275,12 +275,11 @@ async fn apply_permission_change(
 }
 
 async fn mutate_granted_permissions(
-    app_handle: &AppHandle,
-    apps_state: &State<'_, AppsHostState>,
+    apps_state: &AppsHostState,
     app: &SharedSageApp,
     change: PermissionChange,
 ) -> anyhow::Result<Result<AppUpdateResult, AccessRefused>> {
-    let manager = AppMutationManager::new(app_handle, apps_state);
+    let manager = AppMutationManager::new(apps_state);
 
     manager
         .mutate_shared_app(app, move |ctx| {
@@ -359,14 +358,15 @@ mod tests {
     use std::{collections::BTreeMap, path::Path};
 
     use sage_auth::AccessLevel;
-    use tempfile::tempdir;
+    use tempfile::{TempDir, tempdir};
 
     use super::*;
     use crate::{
-        FakeInstallSource, SageApp, SageAppManifestFile, SageAppPackageManifest,
-        SageAppPackageManifestParts, SageGrantedPermissionsInput, SageNetworkWhitelistEntry,
-        SageRequestedCapabilities, SageRequestedNetworkPermissions, SageRequestedNetworkWhitelist,
-        UserSageAppSource, install_app_from_source_for_test,
+        AppRequestPermissionGrants, AppsDb, BridgeContext, BridgeMethod, FakeInstallSource,
+        SageApp, SageAppManifestFile, SageAppPackageManifest, SageAppPackageManifestParts,
+        SageGrantedPermissionsInput, SageNetworkWhitelistEntry, SageRequestedCapabilities,
+        SageRequestedNetworkPermissions, SageRequestedNetworkWhitelist, UserSageAppSource,
+        bridge_request, insert_app_for_test, install_app_from_source_for_test,
     };
 
     fn network_whitelist_entry(scheme: &str, host: &str) -> SageNetworkWhitelistEntry {
@@ -662,6 +662,100 @@ mod tests {
         let send = [UserBridgeCapability::WalletSendXch];
         let picked = SageGrantedPermissionsInput::at_level(AccessLevel::Transact, send);
         assert!(is_refused(ask(&picked, send_and_site()).1));
+    }
+
+    /// An app that can send, asking for sending and `site` in one dialog.
+    struct Asking {
+        state: AppsHostState,
+        app: SharedSageApp,
+        dialog: RustBridgeApprovalBody,
+        _dir: TempDir,
+    }
+
+    impl Asking {
+        async fn new() -> Self {
+            let dir = tempdir().unwrap();
+            let requested = SageRequestedPermissions::new(
+                SageRequestedNetworkPermissions::new([], [site()], []).unwrap(),
+                SageRequestedCapabilities::new([], [UserBridgeCapability::WalletSendXch]),
+            )
+            .unwrap();
+            let app = sample_app_with_requested_permissions(dir.path(), "app-1", requested).await;
+            let db = AppsDb::initialize(dir.path()).await.unwrap();
+            insert_app_for_test(&db, &app).await;
+            let root = dir.path().to_path_buf();
+            let state = AppsHostState::new(root.clone(), root, db);
+
+            let send = [UserBridgeCapability::WalletSendXch];
+            set(&state, &app, &send).await;
+
+            let params = serde_json::json!({
+                "capabilities": ["wallet.send_xch"],
+                "networkWhitelist": [{ "entry": site() }],
+            });
+            let method = AppRequestPermissionGrants;
+            let ctx = BridgeContext {
+                app: &app,
+                approved: None,
+            };
+            let request = method.approval_request(ctx, &bridge_request(method.name(), &params));
+            let dialog = request.unwrap().expect("the website needs a dialog").body;
+            Self {
+                state,
+                app,
+                dialog,
+                _dir: dir,
+            }
+        }
+
+        async fn approve(&self) -> Result<AppUpdateResult, AccessRefused> {
+            let change = PermissionChange::Add {
+                asked: send_and_site(),
+                approved: AskedPermissions::approved(Some(&self.dialog)),
+            };
+            mutate_granted_permissions(&self.state, &self.app, change)
+                .await
+                .unwrap()
+        }
+
+        /// What a restart would load, which has to match what the running app has.
+        async fn saved(&self) -> SageGrantedPermissions {
+            let saved = self.state.db.get_user_app("app-1").await.unwrap().unwrap();
+            let saved = saved.common().granted_permissions().clone();
+            let now = self
+                .app
+                .with(|app| app.common().granted_permissions().clone());
+            assert_eq!(saved, now);
+            saved
+        }
+    }
+
+    /// Saves the user's own choice of capabilities.
+    async fn set(state: &AppsHostState, app: &SharedSageApp, to: &[UserBridgeCapability]) {
+        let to = SageGrantedPermissionsInput::new(to.iter().copied(), [], BTreeMap::new());
+        let to = app.with(|app| to.resolve(app.common().requested_permissions()));
+        mutate_granted_permissions(state, app, PermissionChange::Set(to.unwrap()))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_approved_request_is_saved() {
+        let asking = Asking::new().await;
+        asking.approve().await.unwrap();
+        let saved = asking.saved().await;
+        assert!(saved.has_capability(UserBridgeCapability::WalletSendXch));
+        assert_eq!(entries(saved.network().whitelist_iter().cloned()), [site()]);
+    }
+
+    #[tokio::test]
+    async fn a_grant_removed_while_the_dialog_waits_stays_removed() {
+        let asking = Asking::new().await;
+        set(&asking.state, &asking.app, &[]).await;
+        assert!(asking.approve().await.is_err());
+        // The website the dialog did show isn't added either.
+        assert_eq!(asking.saved().await, SageGrantedPermissions::default());
     }
 
     #[tokio::test]

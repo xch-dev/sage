@@ -1,14 +1,11 @@
 use std::pin::Pin;
 
 use anyhow::Result;
-use tauri::{AppHandle, State};
 
 use crate::{AppMutationDraft, AppsDbTx, AppsHostState, SageApp, SharedSageApp};
 
 pub(crate) struct AppMutationManager<'a> {
-    #[allow(dead_code)]
-    app_handle: &'a AppHandle,
-    apps_state: &'a State<'a, AppsHostState>,
+    apps_state: &'a AppsHostState,
 }
 
 pub(crate) struct AppMutationContext {
@@ -35,11 +32,8 @@ impl AppMutationContext {
 }
 
 impl<'a> AppMutationManager<'a> {
-    pub(crate) fn new(app_handle: &'a AppHandle, apps_state: &'a State<'a, AppsHostState>) -> Self {
-        Self {
-            app_handle,
-            apps_state,
-        }
+    pub(crate) fn new(apps_state: &'a AppsHostState) -> Self {
+        Self { apps_state }
     }
 
     pub(crate) async fn mutate_shared_app<T>(
