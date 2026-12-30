@@ -9,6 +9,7 @@ mod recipients;
 mod rpc_server;
 mod spend_lock;
 mod spend_preview;
+mod splash;
 mod wallet_connect;
 mod wallets;
 mod watch_wallets;
@@ -628,6 +629,14 @@ async fn test_offer_with_a_past_expiration_is_refused() -> Result<()> {
     app.make_offer(request(Some(now + 60 * 60))).await?;
 
     Ok(())
+}
+
+fn xch(amount: u64) -> OfferAmount {
+    OfferAmount {
+        asset_id: None,
+        hidden_puzzle_hash: None,
+        amount: Amount::u64(amount),
+    }
 }
 
 /// Waits until this computer's clock reaches a Unix time.

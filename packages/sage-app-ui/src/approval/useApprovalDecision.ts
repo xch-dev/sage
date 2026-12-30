@@ -37,6 +37,12 @@ export function useApprovalDecision(
   const handleChangeAcknowledged = id !== null && acknowledged === id;
 
   function decide(): ApprovalDecision {
+    if (
+      approval?.kind === 'createPartialOffer' &&
+      approval.summary.requestedRevocationAddress !== null
+    ) {
+      return { error: 'Sage cannot verify payment in a revocable token.' };
+    }
     if (approval?.kind !== 'sendXch') {
       return { error: null, response: undefined, handleChangeAcknowledged };
     }

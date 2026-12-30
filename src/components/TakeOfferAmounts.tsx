@@ -128,7 +128,7 @@ export function TakeOfferAmounts({
           <h3 className='font-medium'>
             <Trans>You pay</Trans>
           </h3>
-          <Assets exactAmounts assets={paying} catPresence={catPresence} />
+          <Assets assets={paying} catPresence={catPresence} />
         </>
       )}
       {receiving.length > 0 && (
@@ -136,7 +136,7 @@ export function TakeOfferAmounts({
           <h3 className='font-medium'>
             <Trans>You receive</Trans>
           </h3>
-          <Assets exactAmounts assets={receiving} catPresence={catPresence} />
+          <Assets assets={receiving} catPresence={catPresence} />
         </>
       )}
       {!paying.length && !receiving.length && (
@@ -153,7 +153,7 @@ export function TakeOfferAmounts({
               send nor receive them.
             </Trans>
           </p>
-          <Assets exactAmounts assets={passThrough} catPresence={catPresence} />
+          <Assets assets={passThrough} catPresence={catPresence} />
         </div>
       )}
       {(makerRoyalties.length > 0 || takerRoyalties.length > 0) && (
@@ -164,21 +164,13 @@ export function TakeOfferAmounts({
           {takerRoyalties.length > 0 && (
             <>
               <Trans>Paid by you, already included above</Trans>
-              <Assets
-                exactAmounts
-                assets={takerRoyalties}
-                catPresence={catPresence}
-              />
+              <Assets assets={takerRoyalties} catPresence={catPresence} />
             </>
           )}
           {makerRoyalties.length > 0 && (
             <>
               <Trans>Paid by the maker to the creator</Trans>
-              <Assets
-                exactAmounts
-                assets={makerRoyalties}
-                catPresence={catPresence}
-              />
+              <Assets assets={makerRoyalties} catPresence={catPresence} />
             </>
           )}
         </details>

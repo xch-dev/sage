@@ -119,7 +119,7 @@ export function PermissionRow({
       />
 
       <div className='min-w-0 flex items-center gap-1.5'>
-        <span className='truncate font-medium'>{entry.label}</span>
+        <span className='wrap-anywhere font-medium'>{entry.label}</span>
         <CapabilityHelp description={entry.description} />
       </div>
     </label>

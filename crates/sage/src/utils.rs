@@ -10,6 +10,7 @@ mod offer_summary;
 mod parse;
 mod recipients;
 mod spends;
+mod text;
 mod time;
 
 pub use coin_selection::*;
@@ -23,3 +24,5 @@ pub use offer_summary::*;
 pub use parse::*;
 pub use recipients::*;
 pub use time::*;
+
+pub(crate) use text::*;

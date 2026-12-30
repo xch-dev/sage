@@ -110,6 +110,9 @@ export function offerCoApiUrl(isTestnet: boolean): string {
 
 // ── GitHub ──────────────────────────────────────────────────────────────────
 
+/** How to download and run a Splash node. */
+export const splashProjectUrl = 'https://github.com/dexie-space/splash';
+
 /** Sage's latest release. It leaves out drafts and prereleases. */
 export const sageLatestReleaseApiUrl =
   'https://api.github.com/repos/xch-dev/sage/releases/latest';

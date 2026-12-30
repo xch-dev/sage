@@ -1,6 +1,7 @@
 import type { RustBridgeApprovalRequest } from 'sage-system-app-sdk';
 import { CapabilityGrantApprovalCard } from './CapabilityGrantApprovalCard';
 import { CreateOfferApprovalCard } from './CreateOfferApprovalCard';
+import { CreatePartialOfferApprovalCard } from './CreatePartialOfferApprovalCard';
 import { GetSecretKeyApprovalCard } from './GetSecretKeyApprovalCard';
 import { NetworkWhitelistGrantApprovalCard } from './NetworkWhitelistGrantApprovalCard';
 import { OpenExternalUrlApprovalCard } from './OpenExternalUrlApprovalCard';
@@ -56,6 +57,11 @@ export function ApprovalBody({
 
     case 'createOffer':
       return <CreateOfferApprovalCard approval={approval} appName={appName} />;
+
+    case 'createPartialOffer':
+      return (
+        <CreatePartialOfferApprovalCard approval={approval} appName={appName} />
+      );
 
     case 'signMessage':
       return (

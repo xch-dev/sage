@@ -180,6 +180,8 @@ macro_rules! sage_commands {
             commands::send_transaction_immediately,
             commands::get_selected_theme,
             commands::set_selected_theme,
+            commands::set_splash_node_url,
+            commands::submit_offer_to_splash,
             commands::get_rpc_status,
             commands::start_rpc_server,
             commands::stop_rpc_server,

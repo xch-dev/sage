@@ -39,6 +39,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useErrors } from '@/hooks/useErrors';
 import { useLongPress } from '@/hooks/useLongPress';
+import { useReadableSurfaceColor } from '@/hooks/useReadableSurfaceColor';
 import { useWalletState } from '@/state';
 import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
@@ -162,12 +163,14 @@ const MobileRow = ({
   selected,
   onSelect,
   selectionMode,
+  surfaceColor,
 }: {
   peer: PeerRecord;
   onDelete: () => void;
   selected: boolean;
   onSelect: (peer: PeerRecord, forceModeOn?: boolean) => void;
   selectionMode: boolean;
+  surfaceColor: string;
 }) => {
   const [{ x }, api] = useSpring(() => ({
     x: 0,
@@ -222,15 +225,8 @@ const MobileRow = ({
       <animated.div
         {...bind()}
         {...longPressHandlers}
-        style={{
-          x,
-          // this removes transparency of the secondary color
-          backgroundColor:
-            // because otherwise the trashcan shows through when there is
-            //transparency or a background image set
-            'color-mix(in srgb, var(--secondary) 100%, transparent)',
-        }}
-        className='relative p-4 touch-pan-y select-none'
+        style={{ x, backgroundColor: surfaceColor }}
+        className='relative p-4 touch-pan-y select-none text-foreground'
       >
         <div className='flex items-center space-x-3'>
           {selectionMode && (
@@ -246,12 +242,12 @@ const MobileRow = ({
               <TooltipTrigger>
                 {peer.user_managed ? (
                   <UserIcon
-                    className='h-4 w-4 text-muted-foreground'
+                    className='h-4 w-4'
                     aria-label={t`Manually added peer`}
                   />
                 ) : (
                   <CableIcon
-                    className='h-4 w-4 text-muted-foreground'
+                    className='h-4 w-4'
                     aria-label={t`Auto-discovered peer`}
                   />
                 )}
@@ -265,15 +261,15 @@ const MobileRow = ({
           </TooltipProvider>
         </div>
 
-        <div className='mt-3 grid grid-cols-2 gap-2 text-sm text-muted-foreground'>
+        <div className='mt-3 grid grid-cols-2 gap-2 text-sm'>
           <div className='flex items-center space-x-2'>
-            <span className='text-muted-foreground'>
+            <span>
               <Trans>Height:</Trans>
             </span>
             <span>{peer.peak_height.toLocaleString()}</span>
           </div>
           <div className='flex items-center justify-end space-x-2'>
-            <span className='text-muted-foreground'>
+            <span>
               <Trans>Port:</Trans>
             </span>
             <span>{peer.port}</span>
@@ -302,6 +298,8 @@ export default function PeerList() {
   const peersToDeleteCount = peerToDelete?.length ?? 0;
 
   const isMobile = platform() === 'ios' || platform() === 'android';
+  // Mobile rows sit over their delete button, so they need a solid surface.
+  const surfaceColor = useReadableSurfaceColor();
 
   const columns: DataTableColumnDef<PeerRecord>[] = useMemo(() => {
     const actionsCellWithSetPeerToDelete = (props: {
@@ -546,6 +544,7 @@ export default function PeerList() {
                     selected={selectedPeers.has(peer.ip_addr)}
                     onSelect={handleSelect}
                     selectionMode={selectionMode}
+                    surfaceColor={surfaceColor}
                   />
                 ))}
               </div>

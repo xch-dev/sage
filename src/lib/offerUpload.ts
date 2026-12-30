@@ -6,6 +6,7 @@ import {
   mintGardenOfferUrl,
 } from '@/lib/urls';
 import { OfferState } from '@/state';
+import BigNumber from 'bignumber.js';
 import bs58 from 'bs58';
 
 export async function getOfferHash(offer: string): Promise<string> {
@@ -15,6 +16,31 @@ export async function getOfferHash(offer: string): Promise<string> {
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   const hashBytes = new Uint8Array(hashArray);
   return bs58.encode(hashBytes);
+}
+
+/**
+ * Whether an offer requests anything of value. One that doesn't could be taken
+ * for free by anyone who sees it. The amount of a requested NFT or option isn't
+ * saved, so only a token's is checked.
+ *
+ * `isOneSideOffer` is only for what the marketplaces take: it doesn't count the
+ * options requested while creating an offer, or check a saved token's amount.
+ */
+export function requestsValue(offer: OfferSummary | OfferState): boolean {
+  if ('taker' in offer) {
+    return offer.taker.some(
+      ({ asset, amount }) =>
+        asset.kind !== 'token' || !BigNumber(amount).isZero(),
+    );
+  }
+
+  const { tokens, nfts, options } = offer.requested;
+
+  return (
+    tokens.some(({ amount }) => BigNumber(amount).gt(0)) ||
+    nfts.some(Boolean) ||
+    options.some(Boolean)
+  );
 }
 
 export function isOneSideOffer(summary: OfferSummary | OfferState) {

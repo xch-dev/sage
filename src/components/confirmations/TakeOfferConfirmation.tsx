@@ -22,10 +22,6 @@ export function TakeOfferConfirmation({ offer }: TakeOfferConfirmationProps) {
   const summary = 'summary' in offer ? offer.summary : offer;
   const amounts = takeOfferAmounts(summary);
   const [catPresence, setCatPresence] = useState<CatPresence>({});
-  const mutableNftLabels = [
-    ...mutableOfferNftLabels(summary.taker),
-    ...mutableOfferNftLabels(summary.maker),
-  ];
 
   useEffect(() => {
     commands.getCats({}).then((data) => {
@@ -50,7 +46,7 @@ export function TakeOfferConfirmation({ offer }: TakeOfferConfirmationProps) {
         </Trans>
       </ConfirmationAlert>
 
-      <MutableNftWarning labels={mutableNftLabels} />
+      <MutableNftWarning labels={mutableOfferNftLabels(summary)} />
 
       {unverifiedTrade(summary) ? (
         <UnverifiedTradeWarning />

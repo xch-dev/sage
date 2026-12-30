@@ -6,11 +6,11 @@ use chia_wallet_sdk::{driver::spend_bundle_cost, prelude::*};
 use sage::{rust_bundle, rust_spend};
 use sage_api::{
     Action as ApiAction, Amount, CoinSpendJson, CreateTransaction, FeeAction, GetCats, GetFeeRate,
-    GetOptions, GetSyncStatus, Id as ApiId, IssueCat, Login, MakeOffer, MintOption, OfferAmount,
-    OptionAsset, OptionFilter, OptionSortMode, SendAction, SendXch, TakeOffer, TransactionSummary,
+    GetOptions, GetSyncStatus, Id as ApiId, IssueCat, Login, MakeOffer, MintOption, OptionAsset,
+    OptionFilter, OptionSortMode, SendAction, SendXch, TakeOffer, TransactionSummary,
 };
 
-use super::TestApp;
+use super::{TestApp, xch};
 
 /// One XCH, so that the fee at the recommended rate fits in the balance.
 const BALANCE: u64 = 1_000_000_000_000;
@@ -27,14 +27,6 @@ fn send(address: String, amount: u64, fee: u64, fee_per_cost: Option<f64>) -> Se
         clawback: None,
         auto_submit: false,
         coin_ids: None,
-    }
-}
-
-fn xch(amount: u64) -> OfferAmount {
-    OfferAmount {
-        asset_id: None,
-        hidden_puzzle_hash: None,
-        amount: Amount::u64(amount),
     }
 }
 

@@ -102,6 +102,7 @@ impl SandboxWallet {
         sage.config.network.target_peers = 1;
         sage.config.network.discover_peers = false;
         sage.config.network.default_network = "testnet11".to_string();
+        sage.config.network.splash_node_url = format!("{bridge_url}/splash");
         sage.fee_estimator = Some(CoinsetClient::new(format!("{bridge_url}/coinset")));
 
         let mut receiver = sage
