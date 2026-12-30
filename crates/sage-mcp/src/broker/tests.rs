@@ -798,7 +798,7 @@ async fn reopening_the_wallet_does_not_join_a_stale_session_approval() {
         let second = f.ask(tool, &args).await;
         assert_ne!(first, second, "{tool}");
         assert_eq!(f.code(&first).await, "wallet_changed", "{tool}");
-        assert_eq!(f.waiting().await, [second.clone()], "{tool}");
+        assert_eq!(f.waiting().await, std::slice::from_ref(&second), "{tool}");
 
         // The new offer belongs to the open session, so approving it isn't refused for that.
         let (decision, code) = match tool {
