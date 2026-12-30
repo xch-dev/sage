@@ -10,12 +10,15 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RpcStatus } from '../../bindings';
+import type { AgentServerStatus, RpcStatus } from '../../bindings';
 import { AgentSettings } from './AgentSettings';
 
 const commands = vi.hoisted(() => ({
   agentsGetServerStatus: vi.fn(),
-  agentsSetServerSettings: vi.fn(),
+  agentsStartServer: vi.fn(),
+  agentsStopServer: vi.fn(),
+  agentsSetRunOnStartup: vi.fn(),
+  agentsSetServerPort: vi.fn(),
   agentsListAgents: vi.fn(),
   agentsListCapabilities: vi.fn(),
   agentsRotateAgentToken: vi.fn(),
@@ -26,6 +29,7 @@ const commands = vi.hoisted(() => ({
 }));
 
 const addError = vi.hoisted(() => vi.fn());
+const promptIfEnabled = vi.hoisted(() => vi.fn());
 const writeText = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText }));
@@ -46,7 +50,7 @@ vi.mock('@/hooks/useErrors', () => ({
 }));
 
 vi.mock('@/hooks/useBiometric', () => ({
-  useBiometric: () => ({ promptIfEnabled: () => Promise.resolve(true) }),
+  useBiometric: () => ({ promptIfEnabled }),
 }));
 
 vi.mock('@/contexts/WalletContext', () => ({
@@ -67,13 +71,20 @@ function renderWith(rpcStatus: RpcStatus) {
   );
 }
 
-beforeEach(() => {
+function serverStatus(changes: Partial<AgentServerStatus> = {}) {
   commands.agentsGetServerStatus.mockResolvedValue({
-    running: true,
-    enabled: true,
+    runningPort: 9258,
+    runOnStartup: true,
     port: 9258,
-    startError: null,
+    error: null,
+    available: true,
+    ...changes,
   });
+}
+
+beforeEach(() => {
+  promptIfEnabled.mockResolvedValue(true);
+  serverStatus();
   commands.agentsListCapabilities.mockResolvedValue([]);
   commands.agentsListAgents.mockResolvedValue([
     {
@@ -111,42 +122,186 @@ describe('AgentSettings', () => {
     expect(await screen.findByText(RPC_WARNING)).toBeDefined();
   });
 
-  it('locks port and server controls through a failed shutdown and recovery', async () => {
+  function controls(action: 'Start' | 'Stop') {
+    return {
+      button: screen.getByRole<HTMLButtonElement>('button', { name: action }),
+      startup: screen.getByRole<HTMLButtonElement>('switch', {
+        name: 'Run on startup',
+      }),
+      port: screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Port' }),
+    };
+  }
+
+  it('starts and stops the server without changing run on startup', async () => {
+    serverStatus({ runningPort: null, runOnStartup: false });
+    renderWith({ running: false, error: null });
+    await waitFor(() => expect(controls('Start').button.disabled).toBe(false));
+
+    serverStatus({ runOnStartup: false });
+    fireEvent.click(controls('Start').button);
+    await screen.findByText('Running');
+    expect(promptIfEnabled).toHaveBeenCalledTimes(1);
+    expect(commands.agentsStartServer).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => expect(controls('Stop').button.disabled).toBe(false));
+    serverStatus({ runningPort: null, runOnStartup: false });
+    fireEvent.click(controls('Stop').button);
+    await screen.findByText('Stopped');
+    // Stopping needs no verification.
+    expect(promptIfEnabled).toHaveBeenCalledTimes(1);
+    expect(commands.agentsStopServer).toHaveBeenCalledTimes(1);
+    expect(commands.agentsSetRunOnStartup).not.toHaveBeenCalled();
+  });
+
+  it('changes run on startup without starting or stopping the server', async () => {
+    renderWith({ running: false, error: null });
+    await screen.findByText('Running');
+    const { startup } = controls('Stop');
+    expect(startup.getAttribute('aria-checked')).toBe('true');
+
+    serverStatus({ runOnStartup: false });
+    fireEvent.click(startup);
+    await waitFor(() =>
+      expect(startup.getAttribute('aria-checked')).toBe('false'),
+    );
+    expect(promptIfEnabled).toHaveBeenCalledTimes(1);
+    expect(commands.agentsSetRunOnStartup).toHaveBeenCalledExactlyOnceWith(
+      false,
+    );
+    expect(screen.getByText('Running')).toBeDefined();
+    expect(commands.agentsStartServer).not.toHaveBeenCalled();
+    expect(commands.agentsStopServer).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing when the user is not verified', async () => {
+    promptIfEnabled.mockResolvedValue(false);
+    serverStatus({ runningPort: null, runOnStartup: false });
+    renderWith({ running: false, error: null });
+    await waitFor(() => expect(controls('Start').button.disabled).toBe(false));
+
+    for (const control of ['button', 'startup'] as const) {
+      fireEvent.click(controls('Start')[control]);
+      await waitFor(() =>
+        expect(controls('Start').button.disabled).toBe(false),
+      );
+    }
+    expect(promptIfEnabled).toHaveBeenCalledTimes(2);
+    expect(commands.agentsStartServer).not.toHaveBeenCalled();
+    expect(commands.agentsSetRunOnStartup).not.toHaveBeenCalled();
+  });
+
+  it('shows why a start failed, and keeps the rest usable', async () => {
+    const reason = 'Another program is using port 9258.';
+    commands.agentsStartServer.mockRejectedValueOnce({ reason });
+    serverStatus({ runningPort: null, runOnStartup: false });
+    renderWith({ running: false, error: null });
+    await waitFor(() => expect(controls('Start').button.disabled).toBe(false));
+
+    serverStatus({ runningPort: null, runOnStartup: false, error: reason });
+    fireEvent.click(controls('Start').button);
+    expect(await screen.findByText(reason)).toBeDefined();
+    expect(addError).toHaveBeenCalledWith({ reason });
+    await waitFor(() => expect(controls('Start').button.disabled).toBe(false));
+    const add = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add agent',
+    });
+    expect(add.disabled).toBe(false);
+  });
+
+  it('explains an agents database that did not open, and locks everything', async () => {
+    const reason = "The agents database couldn't be opened: disk full";
+    serverStatus({
+      runningPort: null,
+      runOnStartup: false,
+      error: reason,
+      available: false,
+    });
+    renderWith({ running: false, error: null });
+    expect(await screen.findByText(reason)).toBeDefined();
+
+    const { button, startup, port } = controls('Start');
+    const add = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add agent',
+    });
+    for (const control of [button, startup, port, add]) {
+      expect(control.disabled).toBe(true);
+    }
+    expect(commands.agentsListCapabilities).not.toHaveBeenCalled();
+    expect(addError).not.toHaveBeenCalled();
+  });
+
+  it('saves a valid port when leaving the field, for the next start', async () => {
+    renderWith({ running: false, error: null });
+    await screen.findByText('Running');
+    const { port } = controls('Stop');
+    expect(port.value).toBe('9258');
+
+    fireEvent.change(port, { target: { value: '1023' } });
+    expect(
+      screen.getByText('The port must be between 1024 and 65535'),
+    ).toBeDefined();
+    fireEvent.blur(port);
+    expect(port.value).toBe('9258');
+    expect(commands.agentsSetServerPort).not.toHaveBeenCalled();
+
+    commands.agentsSetServerPort.mockResolvedValue(null);
+    serverStatus({ port: 9300 });
+    fireEvent.change(port, { target: { value: '9300' } });
+    fireEvent.blur(port);
+    await waitFor(() =>
+      expect(commands.agentsGetServerStatus).toHaveBeenCalledTimes(2),
+    );
+    expect(commands.agentsSetServerPort).toHaveBeenCalledExactlyOnceWith(9300);
+    expect(port.value).toBe('9300');
+    expect(screen.getByText('Running')).toBeDefined();
+    expect(commands.agentsStartServer).not.toHaveBeenCalled();
+    expect(commands.agentsStopServer).not.toHaveBeenCalled();
+  });
+
+  it('sets agents up with the port in use while another one is saved', async () => {
+    commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
+    serverStatus({ port: 9300 });
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    expect(
+      await screen.findByText(/moves from port 9258 to 9300/),
+    ).toBeDefined();
+    expect(screen.getByText(/claude mcp add/).textContent).toContain(
+      'http://127.0.0.1:9258/mcp',
+    );
+  });
+
+  it('locks the server controls through a failed stop and recovery', async () => {
     let fail!: () => void;
-    commands.agentsSetServerSettings.mockReturnValueOnce(
+    commands.agentsStopServer.mockReturnValueOnce(
       new Promise((_, reject) => {
         fail = () => reject(new Error('Stop failed'));
       }),
     );
     renderWith({ running: false, error: null });
     await screen.findByText('Running');
-    const toggle = screen.getByRole<HTMLButtonElement>('switch', {
-      name: 'Enable agent server',
-    });
-    const port = screen.getByLabelText<HTMLInputElement>('Port');
-    fireEvent.change(port, { target: { value: '9261' } });
-    const apply = screen.getByRole<HTMLButtonElement>('button', {
-      name: 'Apply',
-    });
+    const { button, startup, port } = controls('Stop');
     const checkLocked = () => {
-      expect(toggle.disabled && port.disabled && apply.disabled).toBe(true);
-      fireEvent.click(apply);
-      expect(commands.agentsSetServerSettings).toHaveBeenCalledExactlyOnceWith(
-        false,
-        9261,
-      );
+      expect(button.disabled && startup.disabled && port.disabled).toBe(true);
+      fireEvent.click(button);
+      expect(commands.agentsStopServer).toHaveBeenCalledTimes(1);
     };
-    fireEvent.click(toggle);
+    fireEvent.click(button);
     checkLocked();
+
     let recover!: () => void;
     commands.agentsGetServerStatus.mockReturnValueOnce(
       new Promise((resolve) => {
         recover = () =>
           resolve({
-            running: false,
-            enabled: false,
+            runningPort: null,
+            runOnStartup: true,
             port: 9258,
-            startError: null,
+            error: null,
+            available: true,
           });
       }),
     );
@@ -157,8 +312,7 @@ describe('AgentSettings', () => {
     checkLocked();
     recover();
     await screen.findByText('Stopped');
-    expect(toggle.disabled || port.disabled || apply.disabled).toBe(false);
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(button.disabled || startup.disabled || port.disabled).toBe(false);
   });
 
   it('waits for permission defaults before allowing a new agent or edits', async () => {

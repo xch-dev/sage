@@ -103,6 +103,7 @@ impl AgentServerHandle {
 
 #[cfg(test)]
 fn agent_router(broker: AgentBroker, version: String) -> Router {
+    broker.open();
     build_router(broker, version, StreamableHttpServerConfig::default())
 }
 
@@ -137,6 +138,7 @@ async fn start_limited_server(
         .await
         .map_err(|err| bind_error(err, port))?;
     let local_addr = listener.local_addr()?;
+    broker.open();
 
     let config = StreamableHttpServerConfig::default();
     let cancel = config.cancellation_token.clone();
@@ -161,7 +163,7 @@ fn bind_error(err: io::Error, port: u16) -> anyhow::Error {
              have sent it their tokens, so rotate them."
         )
     } else {
-        err.into()
+        anyhow::Error::new(err).context(format!("The agent server couldn't listen on port {port}"))
     }
 }
 

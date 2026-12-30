@@ -16,7 +16,8 @@ use sqlx::{
 use crate::{Agent, AgentEdit, grantable_capabilities};
 
 const DB_FILE: &str = "agents.sqlite";
-const AGENT_SERVER_ENABLED_KEY: &str = "agent_server_enabled";
+// Named from when one switch both turned the server on and had it start with Sage.
+const RUN_ON_STARTUP_KEY: &str = "agent_server_enabled";
 const AGENT_SERVER_PORT_KEY: &str = "agent_server_port";
 
 /// The port the agent server listens on unless the user changes it.
@@ -27,19 +28,19 @@ const AGENT_COLUMNS: &str = "agent_id, name, capabilities_json, wallet_scope_jso
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("src/migrations");
 
-/// Whether the agent server runs, and where.
+/// Whether the agent server starts with Sage, and the port it listens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "tauri", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentServerSettings {
-    pub enabled: bool,
+    pub run_on_startup: bool,
     pub port: u16,
 }
 
 impl Default for AgentServerSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            run_on_startup: false,
             port: DEFAULT_AGENT_SERVER_PORT,
         }
     }
@@ -416,10 +417,10 @@ impl AgentStore {
         let defaults = AgentServerSettings::default();
 
         Ok(AgentServerSettings {
-            enabled: self
-                .read_setting(AGENT_SERVER_ENABLED_KEY)
+            run_on_startup: self
+                .read_setting(RUN_ON_STARTUP_KEY)
                 .await?
-                .unwrap_or(defaults.enabled),
+                .unwrap_or(defaults.run_on_startup),
             port: self
                 .read_setting(AGENT_SERVER_PORT_KEY)
                 .await?
@@ -427,16 +428,13 @@ impl AgentStore {
         })
     }
 
-    pub async fn set_server_settings(
-        &self,
-        settings: AgentServerSettings,
-    ) -> Result<AgentServerSettings> {
-        self.write_setting(AGENT_SERVER_ENABLED_KEY, &settings.enabled)
-            .await?;
-        self.write_setting(AGENT_SERVER_PORT_KEY, &settings.port)
-            .await?;
+    pub async fn set_run_on_startup(&self, run_on_startup: bool) -> Result<()> {
+        self.write_setting(RUN_ON_STARTUP_KEY, &run_on_startup)
+            .await
+    }
 
-        Ok(settings)
+    pub async fn set_server_port(&self, port: u16) -> Result<()> {
+        self.write_setting(AGENT_SERVER_PORT_KEY, &port).await
     }
 
     async fn read_setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
@@ -903,11 +901,30 @@ mod tests {
             store.get_server_settings().await.unwrap(),
             AgentServerSettings::default()
         );
-        let next = AgentServerSettings {
-            enabled: true,
+
+        store.set_server_port(9300).await.unwrap();
+        let mut expected = AgentServerSettings {
+            run_on_startup: false,
             port: 9300,
         };
-        store.set_server_settings(next).await.unwrap();
-        assert_eq!(store.get_server_settings().await.unwrap(), next);
+        assert_eq!(store.get_server_settings().await.unwrap(), expected);
+
+        store.set_run_on_startup(true).await.unwrap();
+        expected.run_on_startup = true;
+        assert_eq!(store.get_server_settings().await.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn the_old_single_switch_becomes_run_on_startup() {
+        let (store, _dir) = store().await;
+        for (saved, run_on_startup) in [("true", true), ("false", false)] {
+            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('agent_server_enabled', ?)")
+                .bind(saved)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            let settings = store.get_server_settings().await.unwrap();
+            assert_eq!(settings.run_on_startup, run_on_startup);
+        }
     }
 }

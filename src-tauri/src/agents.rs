@@ -30,11 +30,15 @@ type ServerStart = Pin<Box<dyn Future<Output = anyhow::Result<AgentServerHandle>
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentServerStatus {
-    pub running: bool,
-    pub enabled: bool,
+    /// The port the server is listening on, while it runs.
+    pub running_port: Option<u16>,
+    pub run_on_startup: bool,
+    /// The saved port, which the server uses the next time it starts.
     pub port: u16,
-    /// Why the server failed to start with Sage, while it is still stopped.
-    pub start_error: Option<String>,
+    /// Why the server last failed to start, or can't.
+    pub error: Option<String>,
+    /// Whether the agents database is open. Nothing here works without it.
+    pub available: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -65,7 +69,53 @@ pub struct AgentApprovalView {
 #[derive(Debug, Default)]
 struct AgentServerState {
     handle: Option<AgentServerHandle>,
-    start_error: Option<String>,
+    /// Why the server last failed to start.
+    error: Option<String>,
+}
+
+impl AgentServerState {
+    /// Starts the server unless it's already running.
+    async fn start<F, Fut>(&mut self, port: u16, start: F) -> anyhow::Result<()>
+    where
+        F: FnOnce(u16) -> Fut,
+        Fut: Future<Output = anyhow::Result<AgentServerHandle>>,
+    {
+        if self.handle.is_some() {
+            return Ok(());
+        }
+
+        match start(port).await {
+            Ok(handle) => {
+                self.handle = Some(handle);
+                self.error = None;
+                Ok(())
+            }
+            Err(err) => {
+                error!("failed to start agent server: {err:#}");
+                self.error = Some(format!("{err:#}"));
+                Err(err)
+            }
+        }
+    }
+
+    /// Stops the server, after ending what agents are waiting for.
+    async fn stop(&mut self, broker: &AgentBroker) {
+        broker.shut();
+        if let Some(handle) = self.handle.take() {
+            handle.stop().await;
+        }
+        self.error = None;
+    }
+
+    fn status(&self, settings: AgentServerSettings) -> AgentServerStatus {
+        AgentServerStatus {
+            running_port: self.handle.as_ref().map(AgentServerHandle::port),
+            run_on_startup: settings.run_on_startup,
+            port: settings.port,
+            error: self.error.clone(),
+            available: true,
+        }
+    }
 }
 
 /// Shows agents' requests in the main window.
@@ -213,89 +263,15 @@ fn internal(err: anyhow::Error) -> Error {
     error(ErrorKind::Internal, format!("{err:#}"))
 }
 
-fn server_status(settings: AgentServerSettings, server: &AgentServerState) -> AgentServerStatus {
-    let running_port = server.handle.as_ref().map(AgentServerHandle::port);
-    AgentServerStatus {
-        running: running_port.is_some(),
-        enabled: settings.enabled,
-        port: running_port.unwrap_or(settings.port),
-        start_error: match running_port {
-            Some(_) => None,
-            None => server.start_error.clone().filter(|_| settings.enabled),
-        },
-    }
-}
-
 /// The status while the store couldn't be opened, which reports why.
-fn status_without_store(open_error: impl Into<String>) -> AgentServerStatus {
+fn status_without_store(reason: String) -> AgentServerStatus {
     AgentServerStatus {
-        running: false,
-        enabled: false,
+        running_port: None,
+        run_on_startup: false,
         port: DEFAULT_AGENT_SERVER_PORT,
-        start_error: Some(open_error.into()),
+        error: Some(reason),
+        available: false,
     }
-}
-
-/// Moves the server to `enabled`/`port`, leaving the old one running if the new bind fails.
-async fn change_server<F, Fut>(
-    server: &mut Option<AgentServerHandle>,
-    enabled: bool,
-    port: u16,
-    start: F,
-) -> anyhow::Result<()>
-where
-    F: FnOnce(u16) -> Fut,
-    Fut: Future<Output = anyhow::Result<AgentServerHandle>>,
-{
-    if !enabled {
-        if let Some(handle) = server.take() {
-            handle.stop().await;
-        }
-        return Ok(());
-    }
-
-    if server.as_ref().is_some_and(|handle| handle.port() == port) {
-        return Ok(());
-    }
-
-    let handle = start(port).await?;
-    if let Some(old) = server.replace(handle) {
-        old.stop().await;
-    }
-    Ok(())
-}
-
-/// Stores `next` and moves the server to it, restoring the stored settings if either step fails.
-async fn apply_server_settings<F, Fut>(
-    broker: &AgentBroker,
-    server: &mut Option<AgentServerHandle>,
-    next: AgentServerSettings,
-    start: F,
-) -> anyhow::Result<()>
-where
-    F: FnOnce(u16) -> Fut,
-    Fut: Future<Output = anyhow::Result<AgentServerHandle>>,
-{
-    let store = broker.store();
-    let previous = store.get_server_settings().await?;
-
-    let result = match store.set_server_settings(next).await {
-        Ok(_) => {
-            // The setting already stops new calls. This ends those that were let in before.
-            if !next.enabled {
-                broker.close_all(CloseReason::ServerOff);
-            }
-            change_server(server, next.enabled, next.port, start).await
-        }
-        Err(err) => Err(err),
-    };
-
-    if result.is_err()
-        && let Err(err) = store.set_server_settings(previous).await
-    {
-        error!("failed to restore agent server settings: {err}");
-    }
-    result
 }
 
 fn server_starter(app_handle: &AppHandle, broker: &AgentBroker) -> impl FnOnce(u16) -> ServerStart {
@@ -325,7 +301,7 @@ async fn forget_deleted_wallets(app_state: &AppState, store: &AgentStore) {
     });
 }
 
-pub async fn start_agent_server_if_enabled(app_handle: AppHandle) {
+pub async fn start_agent_server_on_startup(app_handle: AppHandle) {
     let state = app_handle.state::<AgentsState>();
     let (Some(store), Some(broker)) = (&state.store, &state.broker) else {
         return;
@@ -341,56 +317,75 @@ pub async fn start_agent_server_if_enabled(app_handle: AppHandle) {
         }
     };
 
-    if !settings.enabled {
-        return;
-    }
-
-    let mut server = state.server.lock().await;
-    let start = server_starter(&app_handle, broker);
-    if let Err(err) = change_server(&mut server.handle, true, settings.port, start).await {
-        error!("failed to start agent server: {err}");
-        server.start_error = Some(err.to_string());
+    if settings.run_on_startup {
+        // The app is usable without the agent server, so the settings show why it failed.
+        let start = server_starter(&app_handle, broker);
+        let _ = state.server.lock().await.start(settings.port, start).await;
     }
 }
 
 #[command]
 #[specta]
 pub async fn agents_get_server_status(state: State<'_, AgentsState>) -> Result<AgentServerStatus> {
-    let Some(store) = &state.store else {
-        return Ok(status_without_store(
-            state.open_error.clone().unwrap_or_default(),
-        ));
+    let store = match state.store() {
+        Ok(store) => store,
+        Err(err) => return Ok(status_without_store(err.reason)),
     };
 
     let server = state.server.lock().await;
     let settings = store.get_server_settings().await.map_err(internal)?;
-    Ok(server_status(settings, &server))
+    Ok(server.status(settings))
+}
+
+/// Starts the server until it's stopped or Sage closes.
+#[command]
+#[specta]
+pub async fn agents_start_server(
+    app_handle: AppHandle,
+    state: State<'_, AgentsState>,
+) -> Result<()> {
+    let broker = state.broker()?;
+    let mut server = state.server.lock().await;
+    let settings = broker.store().get_server_settings().await;
+    let start = server_starter(&app_handle, broker);
+    server
+        .start(settings.map_err(internal)?.port, start)
+        .await
+        .map_err(internal)
 }
 
 #[command]
 #[specta]
-pub async fn agents_set_server_settings(
-    app_handle: AppHandle,
-    state: State<'_, AgentsState>,
-    enabled: bool,
-    port: u16,
-) -> Result<AgentServerStatus> {
+pub async fn agents_stop_server(state: State<'_, AgentsState>) -> Result<()> {
     let broker = state.broker()?;
+    state.server.lock().await.stop(broker).await;
+    Ok(())
+}
 
+#[command]
+#[specta]
+pub async fn agents_set_run_on_startup(
+    state: State<'_, AgentsState>,
+    run_on_startup: bool,
+) -> Result<()> {
+    let saved = state.store()?.set_run_on_startup(run_on_startup).await;
+    saved.map_err(internal)
+}
+
+/// Saves the port for the next time the server starts.
+#[command]
+#[specta]
+pub async fn agents_set_server_port(state: State<'_, AgentsState>, port: u16) -> Result<()> {
+    let store = state.store()?;
     if port < MIN_AGENT_SERVER_PORT {
         return Err(bad_request(format!(
-            "Port must be between {MIN_AGENT_SERVER_PORT} and 65535"
+            "The port must be between {MIN_AGENT_SERVER_PORT} and 65535"
         )));
     }
 
-    let mut server = state.server.lock().await;
-    let settings = AgentServerSettings { enabled, port };
-    let start = server_starter(&app_handle, broker);
-    apply_server_settings(broker, &mut server.handle, settings, start)
-        .await
-        .map_err(internal)?;
-    server.start_error = None;
-    Ok(server_status(settings, &server))
+    // Held so that a start that follows right away uses the new port.
+    let _server = state.server.lock().await;
+    store.set_server_port(port).await.map_err(internal)
 }
 
 #[command]
@@ -671,60 +666,76 @@ mod tests {
         AgentBroker::new(gate, store.clone(), Arc::new(NoHost))
     }
 
-    #[tokio::test]
-    async fn failed_start_keeps_stored_settings() {
-        let dir = tempdir().unwrap();
-        let store = AgentStore::open(dir.path()).await.unwrap();
-        let before = store.get_server_settings().await.unwrap();
-
-        let occupied = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let busy_port = occupied.local_addr().unwrap().port();
-        let next = AgentServerSettings {
-            enabled: true,
-            port: busy_port,
-        };
-
-        let mut server = None;
-        assert!(
-            apply_server_settings(&broker(&store), &mut server, next, starter(&broker(&store)))
-                .await
-                .is_err()
-        );
-        assert!(server.is_none());
-        assert_eq!(store.get_server_settings().await.unwrap(), before);
+    /// Listens on a port of its own, so that nothing else can.
+    fn occupy_port() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
     }
 
     #[tokio::test]
-    async fn failed_port_change_keeps_old_server() {
+    async fn starting_and_stopping_keep_the_saved_settings() {
         let dir = tempdir().unwrap();
         let store = AgentStore::open(dir.path()).await.unwrap();
-        let mut server = None;
-        change_server(&mut server, true, 0, starter(&broker(&store)))
-            .await
-            .unwrap();
-        let old_port = server.as_ref().unwrap().port();
+        let broker = broker(&store);
+        let mut server = AgentServerState::default();
 
-        let occupied = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let busy_port = occupied.local_addr().unwrap().port();
-        assert!(
-            change_server(&mut server, true, busy_port, starter(&broker(&store)))
-                .await
-                .is_err()
-        );
-        assert_eq!(server.as_ref().map(AgentServerHandle::port), Some(old_port));
+        for run_on_startup in [false, true] {
+            store.set_run_on_startup(run_on_startup).await.unwrap();
+            let settings = store.get_server_settings().await.unwrap();
 
-        let settings = AgentServerSettings {
-            enabled: true,
-            port: busy_port,
-        };
-        let mut state = AgentServerState {
-            handle: server,
-            start_error: Some("stale".to_string()),
-        };
-        let status = server_status(settings, &state);
-        assert_eq!(status.port, old_port);
-        assert_eq!(status.start_error, None);
-        state.handle.take().unwrap().stop().await;
+            server.start(0, starter(&broker)).await.unwrap();
+            let status = server.status(settings);
+            let port = status.running_port.unwrap();
+            // The saved port, not the one it's on.
+            assert_eq!(status.port, DEFAULT_AGENT_SERVER_PORT);
+            assert_eq!(status.run_on_startup, run_on_startup);
+
+            server.stop(&broker).await;
+            assert_eq!(server.status(settings).running_port, None);
+            std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("port freed");
+            assert_eq!(store.get_server_settings().await.unwrap(), settings);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_is_reported_until_it_works() {
+        let dir = tempdir().unwrap();
+        let store = AgentStore::open(dir.path()).await.unwrap();
+        let broker = broker(&store);
+        // Reported whether or not it runs on startup.
+        let settings = store.get_server_settings().await.unwrap();
+        assert!(!settings.run_on_startup);
+        let mut server = AgentServerState::default();
+
+        let (occupied, port) = occupy_port();
+        assert!(server.start(port, starter(&broker)).await.is_err());
+        let status = server.status(settings);
+        assert_eq!(status.running_port, None);
+        assert!(status.available);
+        assert!(status.error.unwrap().contains(&port.to_string()));
+        assert_eq!(store.get_server_settings().await.unwrap(), settings);
+
+        drop(occupied);
+        server.start(port, starter(&broker)).await.unwrap();
+        let status = server.status(settings);
+        assert_eq!(status.running_port, Some(port));
+        assert_eq!(status.error, None);
+        server.stop(&broker).await;
+    }
+
+    #[tokio::test]
+    async fn starting_again_keeps_the_running_server() {
+        let dir = tempdir().unwrap();
+        let broker = broker(&AgentStore::open(dir.path()).await.unwrap());
+        let mut server = AgentServerState::default();
+        server.start(0, starter(&broker)).await.unwrap();
+        let port = server.handle.as_ref().map(AgentServerHandle::port);
+
+        let (_occupied, busy_port) = occupy_port();
+        server.start(busy_port, starter(&broker)).await.unwrap();
+        assert_eq!(server.handle.as_ref().map(AgentServerHandle::port), port);
+        server.stop(&broker).await;
     }
 
     #[test]
@@ -738,59 +749,19 @@ mod tests {
         assert!(validate_wallet_scope(&scope(&[7, 9]), &[7, 8]).is_err());
     }
 
-    #[test]
-    fn start_error_is_reported_only_while_enabled_and_stopped() {
-        let state = AgentServerState {
-            handle: None,
-            start_error: Some("address in use".to_string()),
-        };
-        let enabled = AgentServerSettings {
-            enabled: true,
-            port: 9258,
-        };
-        let disabled = AgentServerSettings {
-            enabled: false,
-            port: 9258,
-        };
-
-        assert_eq!(
-            server_status(enabled, &state).start_error.as_deref(),
-            Some("address in use")
-        );
-        assert_eq!(server_status(disabled, &state).start_error, None);
-    }
-
-    #[test]
-    fn status_reports_the_open_error_even_when_disabled() {
-        let status = status_without_store("disk full");
-        assert!(!status.running && !status.enabled);
-        assert_eq!(status.port, 9258);
-        assert_eq!(status.start_error.as_deref(), Some("disk full"));
-    }
-
     #[tokio::test]
-    async fn port_change_replaces_server_and_disable_stops_it() {
+    async fn status_reports_why_the_store_did_not_open() {
         let dir = tempdir().unwrap();
-        let store = AgentStore::open(dir.path()).await.unwrap();
-        let mut server = None;
-        change_server(&mut server, true, 0, starter(&broker(&store)))
-            .await
-            .unwrap();
-        let old_port = server.as_ref().unwrap().port();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let gate = Gate::new(Arc::new(RwLock::new(Sage::new(Path::new("unused"), true))));
+        let state = AgentsState::open(&file, gate, Arc::new(NoHost)).await;
 
-        let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let new_port = free.local_addr().unwrap().port();
-        drop(free);
-        change_server(&mut server, true, new_port, starter(&broker(&store)))
-            .await
-            .unwrap();
-        assert_eq!(server.as_ref().map(AgentServerHandle::port), Some(new_port));
-        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, old_port)).expect("old port freed");
-
-        change_server(&mut server, false, new_port, starter(&broker(&store)))
-            .await
-            .unwrap();
-        assert!(server.is_none());
+        let status = status_without_store(state.store().unwrap_err().reason);
+        assert!(!status.available && !status.run_on_startup);
+        assert_eq!((status.running_port, status.port), (None, 9258));
+        let error = status.error.unwrap();
+        assert!(error.starts_with("The agents database couldn't be opened: "));
     }
 
     #[test]

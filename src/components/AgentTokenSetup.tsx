@@ -1,4 +1,5 @@
 import { CopyBox } from '@/components/CopyBox';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -18,6 +19,8 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 interface AgentTokenSetupProps {
   token: string;
   port: number;
+  /** The port the server moves to when it next starts, which may be the same. */
+  nextPort: number;
   /** Picks the client to show first. */
   agentName: string;
   /** Whether the token replaces one that a client is already set up with. */
@@ -28,6 +31,7 @@ interface AgentTokenSetupProps {
 export function AgentTokenSetup({
   token,
   port,
+  nextPort,
   agentName,
   replaced,
 }: AgentTokenSetupProps) {
@@ -46,6 +50,17 @@ export function AgentTokenSetup({
 
   return (
     <div className='min-w-0 space-y-5'>
+      {nextPort !== port && (
+        <Alert variant='warning'>
+          <AlertDescription>
+            <Trans>
+              The agent server moves from port {port} to {nextPort} the next
+              time it starts. This setup uses {port}, so change the port in your
+              client then.
+            </Trans>
+          </AlertDescription>
+        </Alert>
+      )}
       <Tabs defaultValue={/codex/i.test(agentName) ? 'codex' : 'claude-code'}>
         <TabsList
           ref={tabs}

@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, time::Duration};
 use reqwest::{Client, Response};
 use sage_auth::{Capability, Policy, WalletScope};
 use sage_mcp::{
-    Agent, AgentBroker, AgentEdit, AgentServerHandle, AgentServerSettings, AgentStore, AgentToken,
-    ApprovalHost, Decision, PendingAgentApproval, UpdatedAgent, start_agent_server,
+    Agent, AgentBroker, AgentEdit, AgentServerHandle, AgentStore, AgentToken, ApprovalHost,
+    Decision, PendingAgentApproval, UpdatedAgent, start_agent_server,
 };
 use tokio::{task::JoinHandle, time::timeout};
 
@@ -146,11 +146,6 @@ impl Both {
     async fn new() -> Self {
         let bridge = Bridge::new(&[]).await;
         let store = AgentStore::open(bridge.dir.path()).await.unwrap();
-        let settings = AgentServerSettings {
-            enabled: true,
-            ..Default::default()
-        };
-        store.set_server_settings(settings).await.unwrap();
         let agent = Agent {
             id: "agent".to_string(),
             name: "Agent".to_string(),

@@ -12,8 +12,7 @@ use tokio::{sync::RwLock, time::timeout};
 
 use super::*;
 use crate::{
-    Agent, AgentEdit, AgentServerSettings, UpdatedAgent, agent, find_agent_tool, login, open_store,
-    two_wallets,
+    Agent, AgentEdit, UpdatedAgent, agent, find_agent_tool, login, open_store, two_wallets,
 };
 
 const ADDRESS: &str = "txch19hutewzq3z4l6y3fsw5laatre79tuz5p43jlvag0yz466xx9l7vs4vnpem";
@@ -97,8 +96,10 @@ impl Fixture {
         let clock: Clock =
             Arc::new(move || unix_timestamp_ms() as u64 + skipped.load(Ordering::SeqCst));
         let gate = Gate::new(sage.clone());
+        let broker = AgentBroker::with_clock(gate, store, host.clone(), clock);
+        broker.open();
         Self {
-            broker: AgentBroker::with_clock(gate, store, host.clone(), clock),
+            broker,
             host,
             skipped_ms,
             sage,
@@ -182,14 +183,6 @@ impl Fixture {
 
     fn store(&self) -> &AgentStore {
         self.broker.store()
-    }
-
-    async fn set_server(&self, enabled: bool) {
-        let settings = AgentServerSettings {
-            enabled,
-            ..Default::default()
-        };
-        self.store().set_server_settings(settings).await.unwrap();
     }
 
     async fn set_agent(&self, capabilities: &[Capability], scope: WalletScope) {
@@ -519,6 +512,24 @@ async fn closing_ends_waiting_requests() {
 }
 
 #[tokio::test]
+async fn calls_follow_the_running_server_and_not_run_on_startup() {
+    let f = Fixture::new().await;
+    let settings = f.store().get_server_settings().await.unwrap();
+    assert!(!settings.run_on_startup);
+    let id = f.ask("send_xch", &send("1")).await;
+
+    f.store().set_run_on_startup(true).await.unwrap();
+    f.broker.shut();
+    assert!(f.waiting().await.is_empty());
+    let refused = f.call("send_xch", &send("2"), soon()).await;
+    assert_eq!(refused.unwrap_err().code, "unauthorized");
+
+    f.broker.open();
+    assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));
+    f.ask("send_xch", &send("2")).await;
+}
+
+#[tokio::test]
 async fn an_approved_call_that_has_not_started_can_be_cancelled() {
     let f = Fixture::new().await;
     let id = f.ask("sign_message", &f.message("hi").await).await;
@@ -527,9 +538,8 @@ async fn an_approved_call_that_has_not_started_can_be_cancelled() {
     f.broker.resolve(&id, approve()).unwrap();
     sleep(Duration::from_millis(50)).await;
     // Off and straight back on again.
-    f.set_server(false).await;
-    f.broker.close_all(CloseReason::ServerOff);
-    f.set_server(true).await;
+    f.broker.shut();
+    f.broker.open();
     drop(wallet);
 
     assert_eq!(f.collect(&id).await, Err(CloseReason::ServerOff.error()));

@@ -33,17 +33,14 @@ import {
   hasSelectableWallet,
   hasUnsavedAgentChanges,
   initialAgentCapabilities,
-  isAgentStoreUnavailable,
-  isValidAgentPort,
-  MAX_AGENT_PORT,
   MIN_AGENT_PORT,
-  shouldReportAgentLoadError,
 } from '@/lib/agentPermissions';
 import { formatTimestamp } from '@/lib/utils';
 import { plural, t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useCallback, useEffect, useState } from 'react';
-import { ServerStatusIndicator, SettingsSection } from './SettingsSection';
+import { ServerControl, ServerPortSetting } from './ServerSettings';
+import { SettingItem, SettingsSection } from './SettingsSection';
 
 const REFRESH_INTERVAL_MS = 5000;
 
@@ -81,8 +78,7 @@ export function AgentSettings() {
   const { wallet } = useWallet();
 
   const [status, setStatus] = useState<AgentServerStatus | null>(null);
-  const [savingServer, setSavingServer] = useState(false);
-  const [portInput, setPortInput] = useState(String(DEFAULT_AGENT_PORT));
+  const [changingServer, setChangingServer] = useState(false);
   const [rpcRunning, setRpcRunning] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [definitions, setDefinitions] = useState<AgentCapabilityView[] | null>(
@@ -97,29 +93,21 @@ export function AgentSettings() {
     commands.agentsListAgents().then(setAgents).catch(addError);
   }, [addError]);
 
-  const statusLoaded = status !== null;
-  const statusStartError = status?.startError ?? null;
+  const refreshStatus = useCallback(
+    () => commands.agentsGetServerStatus().then(setStatus).catch(addError),
+    [addError],
+  );
 
-  // Load once the status is known, and again when a start error clears. While one is set, a
-  // failure is not toasted because the section already shows the reason.
+  // Without the agents database these always fail, and the section already shows the reason.
+  const available = status?.available ?? false;
   useEffect(() => {
-    if (!statusLoaded) return;
-    const report = shouldReportAgentLoadError({ startError: statusStartError });
-    const onError = (error: unknown) => {
-      if (report) addError(error as CustomError);
-    };
-    commands.agentsListCapabilities().then(setDefinitions).catch(onError);
-    commands.agentsListAgents().then(setAgents).catch(onError);
-  }, [addError, statusLoaded, statusStartError]);
+    if (!available) return;
+    commands.agentsListCapabilities().then(setDefinitions).catch(addError);
+    refreshAgents();
+  }, [addError, available, refreshAgents]);
 
   useEffect(() => {
-    commands
-      .agentsGetServerStatus()
-      .then((s) => {
-        setStatus(s);
-        setPortInput(String(s.port));
-      })
-      .catch(addError);
+    refreshStatus();
     commands
       .getRpcStatus()
       .then((rpc) => setRpcRunning(rpc.running))
@@ -128,6 +116,10 @@ export function AgentSettings() {
     // Agents are used, and the RPC server toggled, outside this component. A failure here was
     // already reported by the first load, so it isn't repeated on every tick.
     const interval = setInterval(() => {
+      commands
+        .agentsGetServerStatus()
+        .then(setStatus)
+        .catch(() => undefined);
       commands
         .agentsListAgents()
         .then(setAgents)
@@ -139,21 +131,28 @@ export function AgentSettings() {
     }, REFRESH_INTERVAL_MS);
 
     return () => clearInterval(interval);
-  }, [addError]);
+  }, [addError, refreshStatus]);
 
-  const portValid = isValidAgentPort(portInput);
-
-  const applySettings = async (enabled: boolean, port: number) => {
-    setSavingServer(true);
+  // Locks the controls until the new status is in, so a slow stop can't be followed by a start.
+  const changeServer = async (
+    change: () => Promise<unknown>,
+    { verify }: { verify: boolean },
+  ) => {
+    setChangingServer(true);
     try {
-      if (enabled && !(await promptIfEnabled())) return;
-      setStatus(await commands.agentsSetServerSettings(enabled, port));
+      if (verify && !(await promptIfEnabled())) return;
+      await change();
     } catch (error) {
       addError(error as CustomError);
-      await commands.agentsGetServerStatus().then(setStatus).catch(addError);
     } finally {
-      setSavingServer(false);
+      await refreshStatus();
+      setChangingServer(false);
     }
+  };
+
+  // Doesn't lock the controls, since clicking one of them is what saves the port.
+  const savePort = (port: number) => {
+    commands.agentsSetServerPort(port).catch(addError).finally(refreshStatus);
   };
 
   const setPaused = async (agent: Agent, paused: boolean) => {
@@ -179,84 +178,29 @@ export function AgentSettings() {
     }
   };
 
-  const port = status?.port ?? DEFAULT_AGENT_PORT;
   const revokingName = revoking?.name ?? '';
-  const startError = status?.startError ?? '';
-  const storeUnavailable = isAgentStoreUnavailable(status);
-  const portChanged =
-    status !== null && portValid && Number(portInput) !== port;
+  const running = status !== null && status.runningPort !== null;
+  const serverLocked = changingServer || !available;
 
   return (
-    <SettingsSection title={t`Agents`}>
-      <div className='p-3 space-y-3'>
-        <div className='flex items-center justify-between gap-4'>
-          <ServerStatusIndicator running={status?.running ?? false} />
-          <Switch
-            checked={status?.enabled ?? false}
-            disabled={
-              savingServer ||
-              status === null ||
-              storeUnavailable ||
-              (!status.enabled && !portValid)
-            }
-            onCheckedChange={(checked) =>
-              applySettings(checked, portValid ? Number(portInput) : port)
-            }
-            aria-label={t`Enable agent server`}
-          />
-        </div>
-        <div className='text-sm text-muted-foreground'>
-          <Trans>
-            Lets AI agents connect to this wallet over MCP on 127.0.0.1.
-          </Trans>
-        </div>
-        <div className='flex items-end gap-2'>
-          <div className='space-y-1'>
-            <Label htmlFor='agent-port'>
-              <Trans>Port</Trans>
-            </Label>
-            <Input
-              id='agent-port'
-              disabled={savingServer || status === null}
-              className='w-32'
-              inputMode='numeric'
-              value={portInput}
-              onChange={(e) => setPortInput(e.target.value)}
-              aria-invalid={!portValid}
-            />
-          </div>
-          {portChanged && (
-            <Button
-              size='sm'
-              disabled={savingServer}
-              onClick={() =>
-                applySettings(status?.enabled ?? false, Number(portInput))
-              }
-            >
-              <Trans>Apply</Trans>
-            </Button>
-          )}
-        </div>
-        {!portValid && (
-          <div className='text-sm text-destructive'>
-            <Trans>
-              Port must be between {MIN_AGENT_PORT} and {MAX_AGENT_PORT}.
-            </Trans>
-          </div>
-        )}
-        {status?.startError && (
-          <div className='text-sm text-destructive'>
-            {status.enabled ? (
-              <Trans>
-                The agent server couldn&apos;t start: {startError}. Turn it off
-                and on again to retry.
-              </Trans>
-            ) : (
-              <Trans>The agent server couldn&apos;t start: {startError}.</Trans>
-            )}
-          </div>
-        )}
-        {rpcRunning && (
+    <SettingsSection
+      title={t`Agents`}
+      description={t`Lets AI agents connect to this wallet over MCP on 127.0.0.1.`}
+    >
+      <ServerControl
+        running={running}
+        error={status?.error ?? null}
+        disabled={serverLocked}
+        onStart={() =>
+          changeServer(commands.agentsStartServer, { verify: true })
+        }
+        onStop={() =>
+          changeServer(commands.agentsStopServer, { verify: false })
+        }
+      />
+
+      {rpcRunning && (
+        <div className='p-3'>
           <Alert variant='warning'>
             <AlertDescription>
               <Trans>
@@ -267,14 +211,39 @@ export function AgentSettings() {
               </Trans>
             </AlertDescription>
           </Alert>
-        )}
-      </div>
+        </div>
+      )}
+
+      <SettingItem
+        label={t`Run on startup`}
+        description={t`Automatically start the agent server when the app launches`}
+        control={
+          <Switch
+            checked={status?.runOnStartup ?? false}
+            disabled={serverLocked}
+            onCheckedChange={(checked) =>
+              changeServer(() => commands.agentsSetRunOnStartup(checked), {
+                verify: true,
+              })
+            }
+          />
+        }
+      />
+
+      <ServerPortSetting
+        description={t`The port the agent server listens on. A change applies the next time the server starts, and each agent then needs the new port.`}
+        savedPort={status?.port ?? null}
+        min={MIN_AGENT_PORT}
+        invalidMessage={t`The port must be between ${MIN_AGENT_PORT} and 65535`}
+        disabled={serverLocked}
+        onSave={savePort}
+      />
 
       <div className='p-3 space-y-3'>
         <div className='flex items-center justify-end'>
           <Button
             size='sm'
-            disabled={storeUnavailable || definitions === null}
+            disabled={!available || definitions === null}
             onClick={() => {
               setEditing(null);
               setDialogOpen(true);
@@ -353,7 +322,8 @@ export function AgentSettings() {
         setOpen={setDialogOpen}
         agent={editing}
         definitions={definitions ?? []}
-        port={port}
+        port={status?.runningPort ?? status?.port ?? DEFAULT_AGENT_PORT}
+        nextPort={status?.port ?? DEFAULT_AGENT_PORT}
         currentFingerprint={wallet?.fingerprint}
         onChanged={refreshAgents}
       />
@@ -392,7 +362,10 @@ interface AgentDialogProps {
   setOpen: (open: boolean) => void;
   agent: Agent | null;
   definitions: AgentCapabilityView[];
+  /** The port agents connect to now. */
   port: number;
+  /** The port they connect to once the server restarts. */
+  nextPort: number;
   currentFingerprint?: number;
   onChanged: () => void;
 }
@@ -403,6 +376,7 @@ function AgentDialog({
   agent,
   definitions,
   port,
+  nextPort,
   currentFingerprint,
   onChanged,
 }: AgentDialogProps) {
@@ -535,6 +509,7 @@ function AgentDialog({
           <AgentTokenSetup
             token={token}
             port={port}
+            nextPort={nextPort}
             agentName={agentName}
             replaced={agent !== null}
           />
