@@ -2980,7 +2980,7 @@ async fn test_royalty_in_unrequested_cat_is_listed() -> Result<()> {
 
         let deltas = spends.apply(&mut ctx, &actions)?;
         wallet
-            .complete_spends_without_expiration(&mut ctx, &deltas, spends)
+            .complete_spends_with_vault_expiration(&mut ctx, &deltas, spends, None)
             .await?;
 
         let coin_spends = ctx.take();
