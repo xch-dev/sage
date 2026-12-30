@@ -294,7 +294,7 @@ async fn an_approved_partial_offer_is_made_once_until_asked_again() -> Result<()
         panic!("expected one offer: {saved:?}");
     };
     assert_eq!(json!(saved.offer_id), made["id"]);
-    assert_eq!(saved.status, OfferRecordStatus::Active);
+    assert!(matches!(saved.status, OfferRecordStatus::Active));
     let offer_string = made["offer"].as_str().expect("no offer").to_string();
     let alice = agent.alice.sage.read().await;
     let viewed = alice
@@ -303,7 +303,7 @@ async fn an_approved_partial_offer_is_made_once_until_asked_again() -> Result<()
         })
         .await?;
     drop(alice);
-    assert_eq!(viewed.status, OfferRecordStatus::Active);
+    assert!(matches!(viewed.status, OfferRecordStatus::Active));
     let summary = viewed.offer;
     let ([maker], [taker]) = (&summary.maker[..], &summary.taker[..]) else {
         panic!("expected one asset on each side: {summary:?}");
