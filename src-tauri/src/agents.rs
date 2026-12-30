@@ -74,8 +74,20 @@ struct AgentServerState {
 }
 
 impl AgentServerState {
-    /// Starts the server unless it's already running.
-    async fn start<F, Fut>(&mut self, port: u16, start: F) -> anyhow::Result<()>
+    /// Starts the server when Sage does, if the user wants that.
+    async fn start_on_startup<F, Fut>(&mut self, store: &AgentStore, start: F) -> anyhow::Result<()>
+    where
+        F: FnOnce(u16) -> Fut,
+        Fut: Future<Output = anyhow::Result<AgentServerHandle>>,
+    {
+        if store.get_server_settings().await?.run_on_startup {
+            self.start(store, start).await?;
+        }
+        Ok(())
+    }
+
+    /// Starts the server on the saved port, unless it's already running.
+    async fn start<F, Fut>(&mut self, store: &AgentStore, start: F) -> anyhow::Result<()>
     where
         F: FnOnce(u16) -> Fut,
         Fut: Future<Output = anyhow::Result<AgentServerHandle>>,
@@ -84,6 +96,7 @@ impl AgentServerState {
             return Ok(());
         }
 
+        let port = store.get_server_settings().await?.port;
         match start(port).await {
             Ok(handle) => {
                 self.handle = Some(handle);
@@ -91,7 +104,6 @@ impl AgentServerState {
                 Ok(())
             }
             Err(err) => {
-                error!("failed to start agent server: {err:#}");
                 self.error = Some(format!("{err:#}"));
                 Err(err)
             }
@@ -309,18 +321,10 @@ pub async fn start_agent_server_on_startup(app_handle: AppHandle) {
 
     forget_deleted_wallets(&app_handle.state::<AppState>(), store).await;
 
-    let settings = match store.get_server_settings().await {
-        Ok(settings) => settings,
-        Err(err) => {
-            error!("failed to read agent server settings: {err}");
-            return;
-        }
-    };
-
-    if settings.run_on_startup {
-        // The app is usable without the agent server, so the settings show why it failed.
-        let start = server_starter(&app_handle, broker);
-        let _ = state.server.lock().await.start(settings.port, start).await;
+    let start = server_starter(&app_handle, broker);
+    let mut server = state.server.lock().await;
+    if let Err(err) = server.start_on_startup(store, start).await {
+        error!("failed to start agent server: {err:#}");
     }
 }
 
@@ -345,13 +349,9 @@ pub async fn agents_start_server(
     state: State<'_, AgentsState>,
 ) -> Result<()> {
     let broker = state.broker()?;
-    let mut server = state.server.lock().await;
-    let settings = broker.store().get_server_settings().await;
     let start = server_starter(&app_handle, broker);
-    server
-        .start(settings.map_err(internal)?.port, start)
-        .await
-        .map_err(internal)
+    let mut server = state.server.lock().await;
+    server.start(broker.store(), start).await.map_err(internal)
 }
 
 #[command]
@@ -679,16 +679,17 @@ mod tests {
         let store = AgentStore::open(dir.path()).await.unwrap();
         let broker = broker(&store);
         let mut server = AgentServerState::default();
+        store.set_server_port(0).await.unwrap();
 
         for run_on_startup in [false, true] {
             store.set_run_on_startup(run_on_startup).await.unwrap();
             let settings = store.get_server_settings().await.unwrap();
 
-            server.start(0, starter(&broker)).await.unwrap();
+            server.start(&store, starter(&broker)).await.unwrap();
             let status = server.status(settings);
             let port = status.running_port.unwrap();
             // The saved port, not the one it's on.
-            assert_eq!(status.port, DEFAULT_AGENT_SERVER_PORT);
+            assert_eq!(status.port, 0);
             assert_eq!(status.run_on_startup, run_on_startup);
 
             server.stop(&broker).await;
@@ -703,13 +704,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = AgentStore::open(dir.path()).await.unwrap();
         let broker = broker(&store);
+        let (occupied, port) = occupy_port();
+        store.set_server_port(port).await.unwrap();
         // Reported whether or not it runs on startup.
         let settings = store.get_server_settings().await.unwrap();
         assert!(!settings.run_on_startup);
         let mut server = AgentServerState::default();
 
-        let (occupied, port) = occupy_port();
-        assert!(server.start(port, starter(&broker)).await.is_err());
+        assert!(server.start(&store, starter(&broker)).await.is_err());
         let status = server.status(settings);
         assert_eq!(status.running_port, None);
         assert!(status.available);
@@ -717,7 +719,7 @@ mod tests {
         assert_eq!(store.get_server_settings().await.unwrap(), settings);
 
         drop(occupied);
-        server.start(port, starter(&broker)).await.unwrap();
+        server.start(&store, starter(&broker)).await.unwrap();
         let status = server.status(settings);
         assert_eq!(status.running_port, Some(port));
         assert_eq!(status.error, None);
@@ -725,15 +727,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn starts_with_sage_only_if_the_user_wants_that() {
+        let dir = tempdir().unwrap();
+        let store = AgentStore::open(dir.path()).await.unwrap();
+        let broker = broker(&store);
+        let mut server = AgentServerState::default();
+        let (occupied, port) = occupy_port();
+        store.set_server_port(port).await.unwrap();
+
+        // Off for a new user. Trying to start would fail, since the port is taken.
+        let startup = server.start_on_startup(&store, starter(&broker)).await;
+        assert!(startup.is_ok() && server.handle.is_none());
+
+        store.set_run_on_startup(true).await.unwrap();
+        let settings = store.get_server_settings().await.unwrap();
+        let startup = server.start_on_startup(&store, starter(&broker)).await;
+        assert!(startup.is_err() && server.error.is_some());
+        assert_eq!(store.get_server_settings().await.unwrap(), settings);
+
+        drop(occupied);
+        let startup = server.start_on_startup(&store, starter(&broker)).await;
+        assert!(startup.is_ok());
+        assert_eq!(server.status(settings).running_port, Some(port));
+        server.stop(&broker).await;
+    }
+
+    #[tokio::test]
     async fn starting_again_keeps_the_running_server() {
         let dir = tempdir().unwrap();
-        let broker = broker(&AgentStore::open(dir.path()).await.unwrap());
+        let store = AgentStore::open(dir.path()).await.unwrap();
+        let broker = broker(&store);
         let mut server = AgentServerState::default();
-        server.start(0, starter(&broker)).await.unwrap();
+        store.set_server_port(0).await.unwrap();
+        server.start(&store, starter(&broker)).await.unwrap();
         let port = server.handle.as_ref().map(AgentServerHandle::port);
 
         let (_occupied, busy_port) = occupy_port();
-        server.start(busy_port, starter(&broker)).await.unwrap();
+        store.set_server_port(busy_port).await.unwrap();
+        server.start(&store, starter(&broker)).await.unwrap();
         assert_eq!(server.handle.as_ref().map(AgentServerHandle::port), port);
         server.stop(&broker).await;
     }

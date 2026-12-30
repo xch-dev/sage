@@ -322,8 +322,8 @@ export function AgentSettings() {
         setOpen={setDialogOpen}
         agent={editing}
         definitions={definitions ?? []}
-        port={status?.runningPort ?? status?.port ?? DEFAULT_AGENT_PORT}
-        nextPort={status?.port ?? DEFAULT_AGENT_PORT}
+        runningPort={status?.runningPort ?? null}
+        savedPort={status?.port ?? DEFAULT_AGENT_PORT}
         currentFingerprint={wallet?.fingerprint}
         onChanged={refreshAgents}
       />
@@ -362,10 +362,8 @@ interface AgentDialogProps {
   setOpen: (open: boolean) => void;
   agent: Agent | null;
   definitions: AgentCapabilityView[];
-  /** The port agents connect to now. */
-  port: number;
-  /** The port they connect to once the server restarts. */
-  nextPort: number;
+  runningPort: number | null;
+  savedPort: number;
   currentFingerprint?: number;
   onChanged: () => void;
 }
@@ -375,8 +373,8 @@ function AgentDialog({
   setOpen,
   agent,
   definitions,
-  port,
-  nextPort,
+  runningPort,
+  savedPort,
   currentFingerprint,
   onChanged,
 }: AgentDialogProps) {
@@ -508,8 +506,8 @@ function AgentDialog({
         {token ? (
           <AgentTokenSetup
             token={token}
-            port={port}
-            nextPort={nextPort}
+            runningPort={runningPort}
+            savedPort={savedPort}
             agentName={agentName}
             replaced={agent !== null}
           />

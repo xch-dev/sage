@@ -18,9 +18,10 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 
 interface AgentTokenSetupProps {
   token: string;
-  port: number;
-  /** The port the server moves to when it next starts, which may be the same. */
-  nextPort: number;
+  /** The port the server is on, or null while it's stopped. */
+  runningPort: number | null;
+  /** The port the server uses the next time it starts. */
+  savedPort: number;
   /** Picks the client to show first. */
   agentName: string;
   /** Whether the token replaces one that a client is already set up with. */
@@ -30,11 +31,12 @@ interface AgentTokenSetupProps {
 /** How to connect a client with a token that is shown only now. */
 export function AgentTokenSetup({
   token,
-  port,
-  nextPort,
+  runningPort,
+  savedPort,
   agentName,
   replaced,
 }: AgentTokenSetupProps) {
+  const port = runningPort ?? savedPort;
   const snippets = mcpClientSnippets(token, port, {
     replaced,
     windows: platform() === 'windows',
@@ -50,11 +52,21 @@ export function AgentTokenSetup({
 
   return (
     <div className='min-w-0 space-y-5'>
-      {nextPort !== port && (
+      {runningPort === null && (
         <Alert variant='warning'>
           <AlertDescription>
             <Trans>
-              The agent server moves from port {port} to {nextPort} the next
+              The agent server is stopped. Start it before you connect your
+              client.
+            </Trans>
+          </AlertDescription>
+        </Alert>
+      )}
+      {savedPort !== port && (
+        <Alert variant='warning'>
+          <AlertDescription>
+            <Trans>
+              The agent server moves from port {port} to {savedPort} the next
               time it starts. This setup uses {port}, so change the port in your
               client then.
             </Trans>

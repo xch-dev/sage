@@ -274,6 +274,23 @@ describe('AgentSettings', () => {
     );
   });
 
+  it('says to start a stopped server before connecting an agent', async () => {
+    commands.agentsRotateAgentToken.mockResolvedValue('sage_agent_new');
+    serverStatus({ runningPort: null, port: 9300 });
+    renderWith({ running: false, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Rotate token' }),
+    );
+    expect(
+      await screen.findByText(/The agent server is stopped\. Start it/),
+    ).toBeDefined();
+    expect(screen.queryByText(/moves from port/)).toBeNull();
+    expect(screen.getByText(/claude mcp add/).textContent).toContain(
+      'http://127.0.0.1:9300/mcp',
+    );
+  });
+
   it('locks the server controls through a failed stop and recovery', async () => {
     let fail!: () => void;
     commands.agentsStopServer.mockReturnValueOnce(
