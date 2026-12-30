@@ -902,11 +902,15 @@ impl AgentBroker {
     /// Why approving would add nothing, if the user has stopped the agent from asking meanwhile. The
     /// request keeps waiting, so the dialog can say so.
     pub async fn check_may_add(&self, id: &str) -> Result<(), ResolveError> {
-        let token_hash = {
+        let (token_hash, asked) = {
             let requests = self.requests();
             let mut waiting = requests.queue.iter().map(|pending| &pending.data);
             match waiting.find(|ask| ask.record_id == id) {
-                Some(ask) if matches!(ask.work, Work::Grant(_)) => ask.token_hash.clone(),
+                Some(Ask {
+                    work: Work::Grant(asked),
+                    token_hash,
+                    ..
+                }) => (token_hash.clone(), asked.clone()),
                 _ => return Ok(()),
             }
         };
@@ -917,6 +921,10 @@ impl AgentBroker {
         };
         if own.can_request_permissions {
             return Ok(());
+        }
+        if asked.iter().all(|c| own.capabilities.contains(c)) {
+            let reason = "This agent already has what it asked for. Reject the request.";
+            return Err(ResolveError::Invalid(reason.to_string()));
         }
         let why = match own.level {
             Some(_) => "You gave this agent an access level",

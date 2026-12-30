@@ -1065,7 +1065,7 @@ async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
     let f = Fixture::new().await;
     f.let_it_ask().await;
 
-    let id = f.ask_for(&[CONTACTS]).await;
+    let id = f.ask_for(&[CONTACTS, "wallet.sign_coin_spends"]).await;
     // A level never lets it ask, even for something that was already waiting.
     let edit = AgentEdit {
         access: AgentAccess::Level {
@@ -1087,6 +1087,14 @@ async fn an_approval_grants_nothing_once_the_agent_may_not_ask() {
     let refused = f.request(&["wallet.send_xch"], soon()).await.unwrap_err();
     assert_eq!(refused.code, "permission_denied");
     assert!(refused.message.contains("access level"));
+
+    f.set_agent(&GRANT, WalletScope::AllWallets).await;
+    f.let_it_ask().await;
+    let id = f.ask_for(&[CONTACTS]).await;
+    f.edit(&edit).await;
+    let told = f.broker.check_may_add(&id).await.unwrap_err();
+    assert!(told.to_string().starts_with("This agent already has"));
+    f.broker.resolve(&id, Decision::Reject).unwrap();
 
     f.set_agent(&GRANT, WalletScope::AllWallets).await;
     let refused = f.request(&[CONTACTS], soon()).await.unwrap_err();
