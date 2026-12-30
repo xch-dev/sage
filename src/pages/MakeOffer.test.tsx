@@ -532,6 +532,29 @@ describe('MakeOffer price', () => {
     expect(requestedAmount()).toBe('33.6');
   });
 
+  it('follows a price typed over one the amounts gave', () => {
+    renderSwap('28', '33.6');
+    act(() => priceControl()?.setByPrice(true));
+    act(() => priceControl()?.setValue('1.25'));
+    expect(requestedAmount()).toBe('35');
+
+    act(() => priceControl()?.flip());
+    expect(priceControl()?.value).toBe('0.8');
+    act(() => priceControl()?.setValue('0.5'));
+    expect(requestedAmount()).toBe('56');
+  });
+
+  it("doesn't fill in an empty price when it's turned round", () => {
+    renderSwap('28', '33.6', { value: '1.2', quoteIsRequested: true });
+    act(() => priceControl()?.setValue(''));
+    act(() => selectors.offer?.setAssets(tokens(USDC, '10')));
+    act(() => priceControl()?.flip());
+    expect(priceControl()).toMatchObject({
+      value: '',
+      unit: 'aaaa...aaaa/XCH',
+    });
+  });
+
   it('prices an XCH offer in XCH', () => {
     renderSwap('', '');
     act(() => {

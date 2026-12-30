@@ -5,7 +5,6 @@ import {
   flippedPrice,
   formatQuote,
   positive,
-  priceAmounts,
   priceFromAmounts,
   quoteFor,
   stateSwapTokens,
@@ -96,12 +95,6 @@ export function useOfferPriceControl(
             price?.quoteIsRequested ?? defaultQuoteIsRequested(offeredAssetId),
         },
       }),
-    flip: () =>
-      price &&
-      setState({
-        price: priceAmounts(price)
-          ? flippedPrice(price)
-          : priceOfAmounts(!price.quoteIsRequested),
-      }),
+    flip: () => price && setState({ price: flippedPrice(price) }),
   };
 }
